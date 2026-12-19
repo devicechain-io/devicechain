@@ -105,6 +105,11 @@ var exemptions = []Exemption{
 		Reason: "the instance's JWT signing keys, shared by every tenant's tokens.",
 	},
 	{
+		Schema: "user-management", Name: "iam_control_activation_signing_keys", Class: ClassExempt,
+		Reason: "instance-wide activation verification keys with no tenant data. Retained because " +
+			"any owner database can still have a release that needs them.",
+	},
+	{
 		Schema: "user-management", Name: "system_settings", Class: ClassExempt,
 		Reason: "instance-wide settings; no tenant dimension.",
 	},

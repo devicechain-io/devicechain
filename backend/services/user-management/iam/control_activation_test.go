@@ -91,11 +91,13 @@ func activationFixture(t *testing.T) (*Store, journalRequest) {
 
 type fixtureKeys ed25519.PrivateKey
 
-func (k fixtureKeys) SignActivation(b []byte) ([]byte, error) {
-	return ed25519.Sign(ed25519.PrivateKey(k), b), nil
+func (k fixtureKeys) Sign(_ context.Context, purpose cj.ActivationPurpose, b []byte) ([]byte, error) {
+	return cj.SignActivationEvidence(purpose, ed25519.PrivateKey(k), b)
 }
-func (k fixtureKeys) VerifyActivation(b, sig []byte) bool {
-	return ed25519.Verify(ed25519.PrivateKey(k).Public().(ed25519.PublicKey), b, sig)
+func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence []byte) ([]byte, error) {
+	return cj.VerifyActivationEvidence(purpose, evidence, func(string) (ed25519.PublicKey, error) {
+		return ed25519.PrivateKey(k).Public().(ed25519.PublicKey), nil
+	})
 }
 
 func cleanCensus() cr.Census {
@@ -535,7 +537,7 @@ func TestActivationRechecksBeforeCommit(t *testing.T) {
 				at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second)
 				grant.ValidUntil = &at
 				grant.ObservedAt = at.Add(-time.Second)
-				sig, err := c.keys.SignActivation(cr.Statement(grant.ActivationReceipt))
+				sig, err := cr.Attest(ctx, c.keys, grant.ActivationReceipt)
 				require.NoError(t, err)
 				sum := sha256.Sum256(sig)
 				require.NoError(t, db.Model(&journalReceipt{}).Where("kind = ?", cj.ReceiptGrantsClear).UpdateColumns(map[string]any{"observed_at": grant.ObservedAt, "valid_until": at, "evidence": sig, "evidence_hash": sum[:]}).Error)

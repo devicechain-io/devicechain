@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"math"
 	"time"
 
@@ -54,9 +55,11 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 		}
 		key := cr.Requirement{Owner: r.Owner, Kind: r.Kind, Subject: r.Subject}
 		digest := sha256.Sum256(r.Evidence)
-		if !matchesReceipt(r, row.proof(hash), key) || !bytes.Equal(stored.EvidenceHash, digest[:]) || c.keys == nil ||
-			!c.keys.VerifyActivation(cr.Statement(r), r.Evidence) || r.Kind == cj.ReceiptAbort {
+		if !matchesReceipt(r, row.proof(hash), key) || !bytes.Equal(stored.EvidenceHash, digest[:]) || c.keys == nil || r.Kind == cj.ReceiptAbort {
 			return nil, nil, errActivationFenced
+		}
+		if err := cr.Authenticate(db, c.keys, r); err != nil {
+			return nil, nil, fmt.Errorf("%w: %s %s receipt: %w", errActivationFenced, r.Owner, r.Kind, err)
 		}
 		if r.ErasureEpoch != nil {
 			if floor, ok := floors[r.Owner]; ok && floor != *r.ErasureEpoch {
@@ -214,8 +217,9 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			}
 		}
 		// Attest only the verified statement. Persist no service bearer or
-		// ephemeral pod key. Replays use the original immutable attestation.
-		receipt.Evidence, err = c.keys.SignActivation(cr.Statement(receipt))
+		// ephemeral pod key. Replays use the original immutable attestation, which
+		// JWT key rotation does not affect.
+		receipt.Evidence, err = cr.Attest(ctx, c.keys, receipt)
 		if err != nil {
 			return err
 		}

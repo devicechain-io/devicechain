@@ -17,7 +17,6 @@ backend/core/changekind
 backend/core/config
 backend/core/conflict
 backend/core/control
-backend/core/controljournal
 backend/core/credbinding
 backend/core/credential
 backend/core/credential/credentialtest

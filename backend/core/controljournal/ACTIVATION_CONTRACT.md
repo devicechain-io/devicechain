@@ -25,6 +25,8 @@ every ID already on `main`.
 | 20270405000104-105 | device-management (2B) | owner identities and releases, then policy and staged SHARED guard |
 | 20270405000106-107 | command-delivery (2C) | owner identities and releases, then policy and enqueue, dispatch and coverage guards |
 | 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
+| 20270405000109 | user-management | queued returns |
+| 20270405000140 | user-management | activation signing key registry |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -49,6 +51,19 @@ dormant API sweep entries. No inter-service FKs or migration ordering dependenci
 | update-management | STAGED, ISSUER_IDLE, GRANTS_CLEAR, RELEASED |
 
 Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `store`. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
+
+## Stored evidence and its keys
+
+`SignActivationEvidence` and `VerifyActivationEvidence` define the stored envelope: version, key ID, Ed25519 signature, then the signed payload. The signature covers the purpose, so evidence made for one purpose never verifies for another. Persist it verbatim and verify those exact bytes. The purposes are fixed:
+
+| Purpose | Signed by | Use |
+| --- | --- | --- |
+| `stored-receipt` | user-management | every receipt in the journal except a release |
+| `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
+| `key-endorsement`, `activation-binding` | user-management | reserved for owner enrolment and owner operations |
+| `owner-operation` | an owner's per-boot key | reserved for owner endpoints |
+
+user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The private half is sealed under the instance root key and exists only while the key is active. The public half is committed to `iam_control_activation_signing_keys` in the same transaction, before its first signature. A database trigger refuses to delete or change it, because an owner database can hold a release that names it. A replacement instance root key needs the matching escrow restore, as for the JWT keys.
 
 ## Owner state
 

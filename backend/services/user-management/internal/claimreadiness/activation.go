@@ -4,18 +4,57 @@
 package claimreadiness
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"gorm.io/gorm"
 )
 
+// Keys is the durable activation signer. Evidence carries its signed payload, the key ID
+// and a purpose. Verify reads the key registry through the caller's own transaction.
 type Keys interface {
-	SignActivation([]byte) ([]byte, error)
-	VerifyActivation([]byte, []byte) bool
+	Sign(context.Context, cj.ActivationPurpose, []byte) ([]byte, error)
+	Verify(*gorm.DB, cj.ActivationPurpose, []byte) ([]byte, error)
+}
+
+// Only user-management's release decision is an authorization. Every other stored
+// receipt, its own census included, records what was observed.
+func receiptPurpose(r cj.ActivationReceipt) cj.ActivationPurpose {
+	if r.Owner == cj.UserManagement && r.Kind == cj.ReceiptRelease {
+		return cj.PurposeReleaseAuthorization
+	}
+	return cj.PurposeStoredReceipt
+}
+
+// Attest signs the receipt's columns. The result is stored unchanged as its evidence.
+func Attest(ctx context.Context, keys Keys, r cj.ActivationReceipt) ([]byte, error) {
+	return keys.Sign(ctx, receiptPurpose(r), Statement(r))
+}
+
+// Authenticate verifies the stored evidence bytes and that they state exactly the stored
+// columns. A signed field this build does not know is refused, not ignored.
+func Authenticate(db *gorm.DB, keys Keys, r cj.ActivationReceipt) error {
+	payload, err := keys.Verify(db, receiptPurpose(r), r.Evidence)
+	if err != nil {
+		return err
+	}
+	var signed cj.ActivationReceipt
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&signed); err != nil {
+		return fmt.Errorf("decode signed activation receipt: %w", err)
+	}
+	if !bytes.Equal(Statement(signed), Statement(r)) {
+		return errors.New("signed activation receipt differs from the stored columns")
+	}
+	return nil
 }
 
 type Requirement struct {

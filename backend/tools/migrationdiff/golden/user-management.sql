@@ -48,6 +48,8 @@ ALTER TABLE ONLY "user-management".iam_control_activation_requests
  ADD CONSTRAINT ux_control_request_epoch UNIQUE (tenant_id, epoch);
 ALTER TABLE ONLY "user-management".iam_control_activation_returns
  ADD CONSTRAINT iam_control_activation_returns_pkey PRIMARY KEY (tenant_id, incarnation, after_epoch);
+ALTER TABLE ONLY "user-management".iam_control_activation_signing_keys
+ ADD CONSTRAINT iam_control_activation_signing_keys_pkey PRIMARY KEY (key_id);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
 ALTER TABLE ONLY "user-management".iam_identities
@@ -199,6 +201,13 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "user-management".refuse_control_signer_key_removal() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ RAISE EXCEPTION 'activation verification keys are retained' USING ERRCODE = '23514';
+ END;
+ $$;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -558,6 +567,13 @@ CREATE TABLE "user-management".iam_control_activation_returns (
  CONSTRAINT iam_control_activation_returns_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
  CONSTRAINT iam_control_activation_returns_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
+CREATE TABLE "user-management".iam_control_activation_signing_keys (
+ key_id character varying(64) NOT NULL,
+ public_key bytea NOT NULL,
+ active boolean NOT NULL,
+ CONSTRAINT control_signer_kid_length CHECK ((length((key_id)::text) = 64)),
+ CONSTRAINT control_signer_public_length CHECK ((length(public_key) = 32))
+);
 CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  tenant_id character varying(128) NOT NULL,
  revision bigint NOT NULL,
@@ -897,6 +913,7 @@ CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
+CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key OR TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
@@ -923,3 +940,4 @@ CREATE UNIQUE INDEX idx_tenant_purges_token_epoch ON "user-management".iam_tenan
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "user-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX ux_control_epoch_decision ON "user-management".iam_control_activation_receipts USING btree (tenant_id, incarnation, epoch) WHERE (((owner)::text = 'user-management'::text) AND ((kind)::text = ANY ((ARRAY['RELEASE'::character varying, 'ABORT'::character varying])::text[])));
 CREATE UNIQUE INDEX ux_control_request_open ON "user-management".iam_control_activation_requests USING btree (tenant_id) WHERE (finished_at IS NULL);
+CREATE UNIQUE INDEX ux_control_signer_active ON "user-management".iam_control_activation_signing_keys USING btree (active) WHERE active;
