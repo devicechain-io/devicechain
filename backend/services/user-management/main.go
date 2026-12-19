@@ -52,8 +52,11 @@ var (
 	NatsManager     *messaging.NatsManager
 	GraphQLManager  *gqlcore.GraphQLManager
 	IdentityManager *identity.Manager
-	SettingsService *settings.Service
-	BlobStore       blob.Store
+	// ControlActivationSigner signs and checks the claims activation journal. No endpoint
+	// exposes it, and while enforcement is off nothing asks it to sign.
+	ControlActivationSigner *identity.ActivationSigner
+	SettingsService         *settings.Service
+	BlobStore               blob.Store
 
 	// PurgeCoordinator reclaims a deleted tenant's data and then releases its token
 	// (ADR-077). nil when disabled by a negative interval.
@@ -197,6 +200,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	secretStore, err := secrets.NewFromConfig(ctx, Microservice.InstanceConfiguration.Infrastructure.Secrets, RdbManager.Database)
 	if err != nil {
 		return err
+	}
+	// The first activation creates its key, never this start. A key that cannot be used blocks
+	// claims activation only, so it is reported and the service starts.
+	ControlActivationSigner = identity.NewActivationSigner(RdbManager, secretStore)
+	if err := ControlActivationSigner.Check(ctx); err != nil {
+		log.Error().Err(err).Msg("The claims activation signing key cannot be used. Claims activation is blocked until it is restored. Nothing else is affected.")
 	}
 
 	// The ADR-024 store. It is built HERE, before the admin handler is registered below,
@@ -668,7 +677,7 @@ func registerAdminHandler() {
 		})
 		// No owner is wired: enforcement is off in this build and the owners serve no endpoint
 		// for it. A tenant that would need one is reported as RECOVERY_REQUIRED.
-		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, nil, IdentityManager, "")
+		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, nil, ControlActivationSigner, "")
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }

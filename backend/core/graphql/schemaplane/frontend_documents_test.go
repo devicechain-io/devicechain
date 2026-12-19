@@ -34,6 +34,7 @@ var frontendDocumentGroups = []struct {
 	{"packages/dashboards/src/internal/presence-doc.ts", "device-state", "DEVICE_PRESENCE_QUERY"},
 	{"packages/dashboards/src/internal/incident-reads.ts", "event-management", "STATE_CHANGE_EVENTS"},
 	{"packages/dashboards/src/internal/measurement-doc.ts", "event-management", "MEASUREMENT_STREAM MEASUREMENT_STREAM_MULTI"},
+	{"packages/dashboards/src/internal/fleet-latest-doc.ts", "device-state", "FLEET_LATEST_MEASUREMENT_QUERY"},
 	{"packages/dashboards/src/internal/latest-measurements.ts", "device-state", "PROJECTED"},
 	{"packages/dashboards/src/internal/latest-measurements.ts", "event-management", "STORED"},
 	{"apps/dashboard/src/queries.ts", "user-management", "LOGIN VERIFY_MFA SELECT_TENANT REFRESH BEGIN_SSO COMPLETE_SSO LOGOUT TENANT_BASEMAP"},

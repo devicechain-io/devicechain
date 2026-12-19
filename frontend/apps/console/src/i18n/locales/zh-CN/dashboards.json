@@ -710,5 +710,17 @@
   "widgetTypeStateTimeline": "状态时间线",
   "widgetLabelWorstFirst": "最严重在前",
   "widgetHintWorstFirst": "将处于最严重区间的设备放在网格左上角。关闭时保留设备群原有顺序。",
-  "widgetHintStateThresholds": "状态按从低到高排列。每行从其数值开始一个状态，延续至下一行；请设置标签（如停止、运行、故障）和着色等级。低于第一行时显示正常。每段表示一个时间桶平均值的状态。"
+  "widgetHintStateThresholds": "状态按从低到高排列。每行从其数值开始一个状态，延续至下一行；请设置标签（如停止、运行、故障）和着色等级。低于第一行时显示正常。每段表示一个时间桶平均值的状态。",
+  "widgetTypeFleetTotal": "设备群总计",
+  "widgetHintFleetStat": "显示设备最新读数的哪种统计：总和、平均值、最小值、最大值，或贡献读数的设备数。默认总和。",
+  "widgetLabelFleetTargetKind": "汇总范围",
+  "widgetFleetTargetGroup": "设备组",
+  "widgetFleetTargetDeviceType": "设备类型",
+  "widgetLabelFleetMaxAge": "读数最长时效（秒）",
+  "widgetHintFleetMaxAge": "最新读数早于此时效的设备视为已过期，不计入总计。默认 3600（一小时）。",
+  "pickerSelectGroup": "选择设备组…",
+  "pickerSearchGroups": "搜索设备组…",
+  "pickerEmptyGroups": "未找到设备组。",
+  "pickerFailedGroups": "无法加载设备组。",
+  "widgetFleetNotice": "设备群总计显示目标中查看者有权查看的所有设备的最新读数，并说明涵盖了多少台设备。它没有趋势、周期对比，也没有指向单个设备的链接，且不能作为公开链接发布。较旧版本的查看者会将其显示为不受支持的小组件。"
 }

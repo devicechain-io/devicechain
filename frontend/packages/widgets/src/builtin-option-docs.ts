@@ -86,6 +86,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   mode: 'Slider (default) or stepper: − / + and Send.',
   stat: 'Which figure to show. Default average.',
   sparkline: 'Draw the measurement’s trend over the span under the figure. Default off.',
+  fleetMaxAgeSeconds: 'The oldest a device’s latest reading may be, in seconds, and still count toward the total. Older readings are counted as stale in the coverage line under the figure. 60 to 604800; default 3600.',
   exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
@@ -168,6 +169,11 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
   },
   'stat-card': {
     title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
+  },
+  'fleet-total': {
+    title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
+    stat: 'Which total to show: the sum, average, minimum or maximum of each device’s latest reading, or how many devices contributed. Default sum.',
+    precision: 'Decimal places of the figure. A count is always whole.',
   },
   'device-status': {
     staleAfterSeconds: 'Marks the card stale once its status has not been read for longer than this many seconds (it is re-read every 15 seconds, so only reads that keep failing make it stale). A device that is merely silent is not stale: whether it is online is the status itself. Unset, the age is shown and nothing is marked stale.',

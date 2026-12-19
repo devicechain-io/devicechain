@@ -4,7 +4,7 @@ The web console: a static nginx Deployment + Service serving the Vite/React SPA
 no GraphQL, and talks to the services only from the browser over the ingress —
 so it is rendered here as a standalone workload rather than through the area loop.
 
-The ingress serves this Service at "/" (templates/ingress.yaml); /api/<area> is
+The ingress serves this Service at "/" (templates/gateway.yaml); /api/<area> is
 routed to the per-area Services instead. Disabled by setting frontend.enabled=false
 (e.g. a headless/ingest-only instance that needs no UI).
 

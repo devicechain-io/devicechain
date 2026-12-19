@@ -811,8 +811,12 @@ type parsedBoard struct {
 		Type       string                           `json:"type"`
 		Layout     map[string]struct{ Mode string } `json:"layout"`
 		Datasource *struct {
-			Kind         string   `json:"kind"`
-			Slot         string   `json:"slot"`
+			Kind   string `json:"kind"`
+			Slot   string `json:"slot"`
+			Target struct {
+				Kind  string `json:"kind"`
+				Token string `json:"token"`
+			} `json:"target"`
 			Measurements []string `json:"measurements"`
 		} `json:"datasource"`
 		Options map[string]any `json:"options"`
@@ -917,6 +921,15 @@ func TestWidgetlabBoardsAreStructurallySound(t *testing.T) {
 					t.Errorf("widget %q has no base placement; the parser rejects the board", w.Id)
 				}
 				if w.Datasource == nil {
+					continue
+				}
+				if w.Datasource.Kind == "fleet" {
+					// A fleet total names what it totals over (a group, a device type or a customer), not
+					// a slot a selector could re-point: it is no one subject's reading.
+					if w.Type != "fleet-total" || w.Datasource.Target.Kind == "" || w.Datasource.Target.Token == "" {
+						t.Errorf("widget %q (%s) binds a fleet datasource without a target or on a widget that "+
+							"is not a fleet total", w.Id, w.Type)
+					}
 					continue
 				}
 				if w.Datasource.Kind != "slot" {

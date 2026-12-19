@@ -555,3 +555,47 @@ func TestPinnedWriterCensus(t *testing.T) {
 		}
 	}
 }
+
+// The first activation key waits until every user-management pod is proved to run this
+// release.
+func TestIssuerProofCoversEveryUserManagementPod(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	const code = "USER_MANAGEMENT_RELEASE_UNPROVEN"
+	blocked := func(catalogue *releasecatalogue.Catalogue, pods []pod) []string {
+		t.Helper()
+		subjects := []string{}
+		for _, b := range (Census{Writers: classifyPods("acme", "", selfUID, catalogue, pods)}).IssuerBlockers() {
+			require.Equal(t, controljournal.UserManagement, b.Area)
+			require.Equal(t, code, b.Code)
+			subjects = append(subjects, b.Subject)
+		}
+		return subjects
+	}
+	require.Empty(t, blocked(c, release(c, releasePod(c, "um-b", "user-management"), releasePod(c, "em", "event-management"))))
+
+	released := testCatalogue("v1.18.0")
+	old := releasePod(released, "um-old", "user-management")
+	require.Equal(t, []string{"um-old"}, blocked(c, release(c, old)))
+	relabelled := old
+	relabelled.Metadata.Labels, relabelled.Spec.Volumes = nil, nil
+	relabelled.Spec.Containers = []container{{Name: "main", Image: pinned(released, "user-management")}}
+	relabelled.Status.ContainerStatuses = []containerState{running("main", runtimeID(released, "user-management", 0))}
+	require.Equal(t, []string{"um-old"}, blocked(c, release(c, relabelled)))
+	leaving := releasePod(c, "um-leaving", "user-management")
+	now := "2026-12-19T00:00:00Z"
+	leaving.Metadata.DeletionTimestamp = &now
+	require.Equal(t, []string{"um-leaving"}, blocked(c, release(c, leaving)))
+
+	// Nothing is proved without this release's catalogue, or without any pod at all.
+	require.Contains(t, blocked(nil, release(c)), "um")
+	require.Contains(t, blocked(released, release(c)), "um")
+	require.Equal(t, []string{""}, blocked(c, nil))
+
+	// The advisory readiness answer is about the two stores, as it was before.
+	check := New(nil, nil, func(context.Context) (map[string][]Writer, error) {
+		return classifyPods("acme", "", selfUID, c, release(c, old)), nil
+	}, config.ServiceEndpoint{}, config.ServiceEndpoint{})
+	for _, b := range check(t.Context(), "acme", "1") {
+		require.NotEqual(t, controljournal.UserManagement, b.Area)
+	}
+}

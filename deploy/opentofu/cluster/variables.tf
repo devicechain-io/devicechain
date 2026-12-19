@@ -214,6 +214,17 @@ variable "enable_ingress_nginx" {
   default     = false
 }
 
+variable "ingress_nginx_is_foreign" {
+  description = <<-EOT
+    The ingress-nginx on this cluster was NOT installed by this root (its state does not track it),
+    so a Helm release record of the same name and namespace is not this root's to guard or to take
+    over. dcctl sets it from the root's state; a hand-run apply leaves it false, which treats any
+    release record of that name as this root's own (the cautious reading for removal).
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "allow_ingress_nginx_removal" {
   description = <<-EOT
     Allow this apply to REMOVE ingress-nginx (enable_ingress_nginx = false over a cluster that

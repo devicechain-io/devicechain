@@ -291,15 +291,6 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	run.recordIs(installflow.RecordUnchanged)
 	run.enter(installflow.StepInstallCredentials)
-	// After the refusals, so a refused install (an older dcctl over a newer cluster) does not
-	// restamp this machine's record of the cluster with the dcctl it refused.
-	if err := WriteClusterRecord(ClusterRecord{
-		UID: uid, Cluster: binding.Cluster, KubeContext: binding.KubeContext, Managed: binding.Managed,
-		FirstSeenAt: time.Now().UTC(), DcctlVersion: opts.DcctlVersion,
-	}); err != nil {
-		c.println(color.YellowString("warning: could not record what is known about cluster %s (%v).",
-			binding.Describe(), err))
-	}
 
 	c.doing("settling the cluster's credentials")
 	live, err := clusterArchivePath(ctx, dyn, infraNamespace, RdbClusterName)
@@ -325,6 +316,19 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	if err := checkRelationalStoreOwner(ctx, st.KubeContext); err != nil {
 		return err
+	}
+	tf, err := prepareClusterPrereqs(ctx, st, clusterVars)
+	if err != nil {
+		return err
+	}
+	// After the refusals, so a refused install (an older dcctl over a newer cluster) does not
+	// restamp this machine's record of the cluster with the dcctl it refused.
+	if err := WriteClusterRecord(ClusterRecord{
+		UID: uid, Cluster: binding.Cluster, KubeContext: binding.KubeContext, Managed: binding.Managed,
+		FirstSeenAt: time.Now().UTC(), DcctlVersion: opts.DcctlVersion,
+	}); err != nil {
+		c.println(color.YellowString("warning: could not record what is known about cluster %s (%v).",
+			binding.Describe(), err))
 	}
 	// 🔴 BUILT BEFORE THE INSTALL RECORD IS OPENED, not inside it. On --build this
 	// is a ko build measured in minutes, and the preflight treats `ko` as OPTIONAL
@@ -443,7 +447,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	var outputs InstallOutputs
 	if err := c.runStreamed("applying cluster prerequisites (OpenTofu)", "cluster prerequisites", func() error {
-		outputs, err = applyClusterPrereqs(ctx, st, st.ClusterUID, clusterVars, infraNamespace)
+		outputs, err = applyClusterPrereqs(ctx, st, tf, clusterVars, infraNamespace)
 		return err
 	}); err != nil {
 		return err

@@ -238,7 +238,8 @@ func (s *gormStore) CreateIfAbsent(ctx context.Context, ref SecretRef, value []b
 
 // Resolve returns the cleartext for ref. SERVER-INTERNAL ONLY (never wire to a
 // resolver). It fails closed on a tampered or relabeled envelope: Open verifies the
-// handle-bound AAD and both GCM auth tags. Returns ErrSecretNotFound when absent.
+// handle-bound AAD and both GCM auth tags. Returns ErrSecretNotFound when absent
+// and ErrSecretUnreadable when it does not open.
 func (s *gormStore) Resolve(ctx context.Context, ref SecretRef) ([]byte, error) {
 	if err := ref.Valid(); err != nil {
 		return nil, err
@@ -257,7 +258,11 @@ func (s *gormStore) Resolve(ctx context.Context, ref SecretRef) ([]byte, error) 
 		KEKVersion: row.KEKVersion,
 		Alg:        row.Alg,
 	}
-	return Open(ctx, s.kp, env, aadFor(ref))
+	value, err := Open(ctx, s.kp, env, aadFor(ref))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrSecretUnreadable, err)
+	}
+	return value, nil
 }
 
 // Rotate replaces the value under an existing ref with a fresh DEK and a bumped

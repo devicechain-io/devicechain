@@ -609,6 +609,9 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		if msg := removedBodyCredentialStripNotice(previous); msg != "" {
 			out(ctx).println(color.YellowString(msg))
 		}
+		if msg := removedIngressValuesNotice(previous); msg != "" {
+			out(ctx).println(color.YellowString(msg))
+		}
 	}
 	return vals, doc, nil
 }
@@ -1495,10 +1498,8 @@ func (e *ErrLegacyNamedRelease) Error() string {
 
 // ingressValues is the chart's ingress block: the host, TLS, and which front end serves them.
 //
-// 🔴 THE FRONT END IS ALWAYS NAMED. The chart's own default stays nginx, for installs that
-// do not come through dcctl, so leaving it out here would render the retired controller's
-// objects for a State that never settled one. An unsettled State renders the Gateway, which
-// is what a new install gets.
+// The front end is always named, so an unsettled State renders the Gateway, which is what a
+// new install gets.
 func ingressValues(st *State) map[string]interface{} {
 	controller := st.IngressController
 	if controller == "" {
@@ -1510,10 +1511,8 @@ func ingressValues(st *State) map[string]interface{} {
 		"host":       st.Values["ingressHost"],
 		"tls":        map[string]interface{}{"enabled": !st.NoTLS},
 	}
-	if controller == frontEndGateway && st.LegacyIngress {
-		// The Ingress objects beside the Gateway while the host moves. They keep the instance's
-		// own certificate Secret (DNS still reaches them); the Gateway names a new one.
-		ing["legacy"] = map[string]interface{}{"enabled": true}
+	if st.LegacyRoutesChecked {
+		ing["removeLegacyRoutes"] = true
 	}
 	if controller == frontEndGateway && st.GatewayTLSSecret != "" {
 		ing["gateway"] = map[string]interface{}{"tlsSecretName": st.GatewayTLSSecret}

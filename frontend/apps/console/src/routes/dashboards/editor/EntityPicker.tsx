@@ -12,7 +12,7 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { useQuery } from '@/lib/hooks/use-query';
-import { listDevices, listDeviceTypes } from '@/lib/api/device-management';
+import { listDeviceGroupTargets, listDevices, listDeviceTypes } from '@/lib/api/device-management';
 import { listCustomers } from '@/lib/api/customers';
 import { listAreas } from '@/lib/api/areas';
 import { listAssets } from '@/lib/api/assets';
@@ -20,7 +20,7 @@ import '@/i18n/lazy/dashboards';
 
 // The entity kinds a dashboard datasource can point at: a device directly, or one
 // of the anchor target types.
-export type EntityKind = 'device' | 'customer' | 'area' | 'asset' | 'deviceType';
+export type EntityKind = 'device' | 'customer' | 'area' | 'asset' | 'deviceType' | 'group';
 
 // Per-kind i18n keys (dashboards namespace) for the picker's placeholder/search/empty
 // copy — a lookup rather than string interpolation of the raw `kind` value, since the
@@ -55,6 +55,13 @@ const KIND_KEYS: Record<
   },
   // A device type is a catalogue entry a stored dashboard can outlive, so this kind alone names a
   // stored token the list does not hold ("unknown type <token>") rather than showing it bare.
+  // A device group (a fleet total's target): static, or dynamic with a published selector.
+  group: {
+    select: 'pickerSelectGroup',
+    search: 'pickerSearchGroups',
+    empty: 'pickerEmptyGroups',
+    failed: 'pickerFailedGroups',
+  },
   deviceType: {
     select: 'pickerSelectDeviceType',
     search: 'pickerSearchDeviceTypes',
@@ -81,6 +88,9 @@ async function loadEntities(kind: EntityKind): Promise<Loaded> {
       return whole((await listAll(page => listAreas(page))).results);
     case 'asset':
       return whole((await listAll(page => listAssets(page))).results);
+    case 'group':
+      // listDeviceGroupTargets pages the whole list and refuses an incomplete read.
+      return whole(await listDeviceGroupTargets());
     case 'deviceType': {
       // The caller's scope is the server's to apply: this is the tenant catalogue read every
       // member may make (device types are configuration, not device-derived rows).

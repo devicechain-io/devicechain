@@ -367,7 +367,7 @@ el borde es un control de seguridad: los emisores de tokens de servicio (con sec
 responde 404 para ellos detrás de cualquier controlador. El emisor con secreto compartido está protegido por el secreto de servicio
 compartido, que se compara en tiempo constante; el ligado a un área, por la credencial propia montada del área que llama. Las rutas del chart no llevan ningún snippet de configuración. En un clúster que conserva `ingress-nginx`, `dcctl install` desactiva los snippets y restablece el nivel de riesgo de anotaciones predeterminado del controlador. Primero se niega a continuar mientras algún Ingress de la clase de ese controlador lleve una anotación `*-snippet`, e identifica cada uno: actualiza su instancia propietaria con `dcctl upgrade`, o elimina la anotación, y vuelve a ejecutar `dcctl install`. Consulta [las notas de actualización de v1.6.0](/1.6/deployment/releases-and-upgrades#v160-nginx-snippets-off).
 
-Si traes tu propio controlador, enruta los cinco ingress del chart. Un controlador que implemente la Gateway API puede servir en su lugar el Gateway y los HTTPRoutes que genera el chart (`ingress.controller: gateway`; el README del chart lista lo que debe hacer ese controlador):
+Si traes tu propio controlador, debe implementar la Gateway API y servir el Gateway y los HTTPRoutes que genera el chart (`ingress.controller: gateway`, el único valor; el README del chart lista lo que debe hacer ese controlador):
 
 - `/api/<area>` al puerto `graphql` del Service de cada área, quitando el prefijo.
 - `/` a la consola.

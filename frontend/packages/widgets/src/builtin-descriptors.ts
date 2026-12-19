@@ -158,6 +158,16 @@ const STALE_AFTER_SECONDS = {
   helpId: 'widgetHintStaleAfter',
 } as const satisfies RuntimeOptionSpec;
 
+// The oldest a device's latest reading may be and still count toward a fleet total.
+const FLEET_MAX_AGE = {
+  kind: 'number',
+  integer: true,
+  min: 60,
+  max: 604800,
+  labelId: 'widgetLabelFleetMaxAge',
+  helpId: 'widgetHintFleetMaxAge',
+} as const satisfies RuntimeOptionSpec;
+
 const UNIT = {
   kind: 'string',
   labelId: 'widgetLabelUnit',
@@ -1385,6 +1395,46 @@ export const builtinWidgetDescriptors = {
     defaults: { title: 'Stat card' },
     interactions: { selection: true },
     layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
+  }),
+
+  // A fleet total is a widget of its own, not a mode of the stat card: a viewer that predates it
+  // finds no such type in its catalog and shows the unsupported-widget placeholder, in the live
+  // viewer and in the synthetic preview alike, where a card that merely carried a different data
+  // source would be drawn as a single device's reading.
+  'fleet-total': defineRuntimeDescriptor({
+    id: 'fleet-total',
+    version: VERSION,
+    sdkApiVersion: 1,
+    optionsVersion: 1,
+    display: { title: 'Fleet total', category: 'Telemetry', titleId: 'widgetTypeFleetTotal', categoryId: 'widgetCategoryTelemetry' },
+    channel: 'aggregate',
+    datasource: { mode: 'required', selectors: ['fleet'] },
+    binding: {},
+    options: {
+      title: TITLE_OR_MEASUREMENT,
+      measurement: MEASUREMENT,
+      stat: {
+        kind: 'enum',
+        values: ['sum', 'avg', 'min', 'max', 'count'],
+        labelId: 'widgetLabelStat',
+        helpId: 'widgetHintFleetStat',
+        valueLabelIds: {
+          sum: 'widgetStatSum',
+          avg: 'widgetStatAvg',
+          min: 'widgetStatMin',
+          max: 'widgetStatMax',
+          count: 'widgetStatCount',
+        },
+        placeholderId: 'widgetPlaceholderDefault',
+      },
+      precision: PRECISION,
+      thresholds: THRESHOLDS,
+      showBandLabel: SHOW_BAND_LABEL,
+      fleetMaxAgeSeconds: FLEET_MAX_AGE,
+    },
+    defaults: { title: 'Fleet total' },
+    interactions: {},
+    layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 3 }, maxSpan: { cols: 6, rows: 4 } },
   }),
 
   'bar-chart': defineRuntimeDescriptor({
