@@ -138,7 +138,12 @@ func (api *Api) lockAttributeControl(tx *gorm.DB, device uint, active control.Ac
 	if err := api.lockMembershipWriterFamily(ctx, fact, "device", device); err != nil {
 		return fmt.Errorf("%w: %w", errControlDeferred, err)
 	}
-	if tx.Dialector.Name() == "postgres" {
+	state, _ := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	if state != nil && state.barrier.replay {
+		if err := lockControlClaims(ctx, fact); err != nil {
+			return err
+		}
+	} else if tx.Dialector.Name() == "postgres" {
 		if err := fact.Exec("SELECT pg_advisory_xact_lock_shared(?)", controlClaimsKey(active.Tenant)).Error; err != nil {
 			return fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
@@ -149,6 +154,34 @@ func (api *Api) lockAttributeControl(tx *gorm.DB, device uint, active control.Ac
 func (api *Api) readLockedAttributeControl(tx *gorm.DB, device uint, active control.Activation) (attributeControlCapture, error) {
 	ctx := controlFactContext(tx.Statement.Context)
 	fact := tx.WithContext(ctx)
+	state, _ := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	pending, err := outstandingHold(fact)
+	if err != nil {
+		return attributeControlCapture{}, errControlDeferred
+	}
+	caller := tx.Statement.Context
+	if state != nil && state.caller != nil {
+		caller = state.caller
+	}
+	if pending.Phase == "COMMITTED" && state != nil && state.barrier.matches(caller, pending) {
+		state.barrier.delivery = &pending
+		return attributeControlCapture{}, errMembershipReplayed
+	}
+	if pending.Phase == holdPending {
+		if state == nil || !state.barrier.matches(caller, pending) {
+			return attributeControlCapture{}, errControlDeferred
+		}
+		state.barrier.pending = &pending
+	}
+	if state != nil && state.barrier.replay {
+		now, err := controlClaimNow(fact)
+		if err != nil {
+			return attributeControlCapture{}, err
+		}
+		if err := state.barrier.verify(fact, now); err != nil {
+			return attributeControlCapture{}, err
+		}
+	}
 	capture := attributeControlCapture{at: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx)}
 	if err := api.readAttributeControlSnapshot(fact, active.Tenant, device, &capture.snapshot); err != nil {
 		return attributeControlCapture{}, fmt.Errorf("%w: %w", errControlDeferred, err)

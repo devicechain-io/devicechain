@@ -176,3 +176,17 @@ func TestDeviceV20Guard(t *testing.T) {
 	require.NoError(t, db.Exec(`DELETE FROM "device-management".control_activation_releases`).Error)
 	checkRefused("17:3:acme", true)
 }
+
+func TestHoldIntentBoundsAndFingerprint(t *testing.T) {
+	ddl := controlHoldIntentSnapshot{}.ddl()
+	for _, part := range []string{"tenant_id varchar(128)", "length(btrim(tenant_id)) > 0", "isfinite(started_at)", "octet_length(request) BETWEEN 1 AND 1048576", "octet_length(seal) BETWEEN 1 AND 65536", "octet_length(drain) BETWEEN 1 AND 65536", "octet_length(decision) BETWEEN 1 AND 65536"} {
+		require.Contains(t, ddl, part)
+	}
+	// Missing catalog data must fail closed, even if installation reported success.
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.Error(t, CheckControlHoldIntents(db))
+}

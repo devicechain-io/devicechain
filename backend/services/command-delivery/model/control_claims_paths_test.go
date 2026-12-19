@@ -4,6 +4,7 @@
 package model
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,12 +18,18 @@ import (
 	"testing"
 )
 
-// Each entry describes one source call. The inventory includes forwarding
-// edges where the gate lives in a different function, service or transaction.
-// Watching their callees also catches a new caller of a low-level writer.
+// Each entry describes one source call or an exception with a reviewed count.
+// The inventory includes forwarding edges where the gate lives in a different
+// function, service or transaction. Watching their callees also catches a new
+// caller of a low-level writer.
 type claimsPath struct {
 	file, caller, effect, before string
-	reason                       string
+	exception                    *claimsException
+}
+
+type claimsException struct {
+	count  int
+	reason string
 }
 
 const (
@@ -39,135 +46,136 @@ const (
 
 var claimsPaths = []claimsPath{
 	// Settings. All five patch entries share the transaction-local gate.
-	{claimsDM + "model/api_attributes.go", "Api.SetEntityAttribute", "applyAttributePatchTx", "", ""},
-	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "applyAttributePatchTx", "", ""},
-	{claimsDM + "model/api_configuration_restore.go", "Api.RestoreDeviceConfiguration", "applyConfigurationDocument", "", ""},
-	{claimsDM + "model/api_configuration_restore.go", "Api.CopyDeviceConfiguration", "applyConfigurationDocument", "", ""},
-	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "applyAttributePatchTx", "", ""},
-	{claimsDM + "model/api_facet_import.go", "Api.ImportFacetValues", "importFacetValue", "", ""},
-	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "applyAttributePatchTx", "", ""},
-	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "applyAttributePatchTx", "", ""},
-	{claimsDM + "model/api_attribute_owner.go", "Api.applyAttributePatchTx", "delete EntityAttribute", "admitAttributeKeys", ""},
-	{claimsDM + "model/api_attribute_owner.go", "Api.applyAttributePatchTx", "upsertAttributeOnTx", "admitAttributeKeys", ""},
-	{claimsDM + "model/api_attribute_owner.go", "Api.applyAttributePatchTx", "bumpAttributeGenerationTx", "admitAttributeKeys", ""},
-	{claimsDM + "model/api_attribute_owner.go", "upsertAttributeOnTx", "write EntityAttribute", "", ""},
-	{claimsDM + "model/api_attribute_generation.go", "bumpAttributeGenerationTx", "write AttributeGeneration", "", ""},
-	{claimsDM + "model/api_delete.go", "deleteEntityAttributesOnTx", "delete EntityAttribute", "", "Device/entity cascade deletes its owned data during teardown."},
-	{claimsDM + "model/api_delete.go", "deleteEntityAttributesOnTx", "delete AttributeGeneration", "", "Device cascade deletes the generation heads of the deleted owner."},
-	{claimsDM + "model/api_attribute_orphans.go", "deleteAttributeOrphanBatch", "delete EntityAttribute", "", "Orphan sweep rechecks owner absence before removing unreachable attributes."},
-	{claimsDM + "model/api_attribute_orphans.go", "deleteAttributeOrphanBatch", "delete AttributeGeneration", "", "Orphan sweep deletes the generation heads of the missing owner."},
-	{claimsDM + "model/api_configuration.go", "mintConfigurationRevision", "write DeviceConfigurationRevision", "", ""},
-	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "mintConfigurationRevision", "applyAttributePatchTx", ""},
-	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", ""},
+	{claimsDM + "model/api_attributes.go", "Api.SetEntityAttribute", "applyAttributePatchTx", "", nil},
+	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "applyAttributePatchTx", "", nil},
+	{claimsDM + "model/api_configuration_restore.go", "Api.RestoreDeviceConfiguration", "applyConfigurationDocument", "", nil},
+	{claimsDM + "model/api_configuration_restore.go", "Api.CopyDeviceConfiguration", "applyConfigurationDocument", "", nil},
+	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "applyAttributePatchTx", "", nil},
+	{claimsDM + "model/api_facet_import.go", "Api.ImportFacetValues", "importFacetValue", "", nil},
+	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "applyAttributePatchTx", "", nil},
+	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "applyAttributePatchTx", "", nil},
+	{claimsDM + "model/api_attribute_owner.go", "Api.applyAttributePatchTx", "delete EntityAttribute", "admitAttributeKeys", nil},
+	{claimsDM + "model/api_attribute_owner.go", "Api.applyAttributePatchTx", "upsertAttributeOnTx", "admitAttributeKeys", nil},
+	{claimsDM + "model/api_attribute_owner.go", "Api.applyAttributePatchTx", "bumpAttributeGenerationTx", "admitAttributeKeys", nil},
+	{claimsDM + "model/api_attribute_owner.go", "upsertAttributeOnTx", "write EntityAttribute", "", nil},
+	{claimsDM + "model/api_attribute_generation.go", "bumpAttributeGenerationTx", "write AttributeGeneration", "", nil},
+	{claimsDM + "model/api_delete.go", "deleteEntityAttributesOnTx", "delete EntityAttribute", "", &claimsException{1, "Device/entity cascade deletes its owned data during teardown."}},
+	{claimsDM + "model/api_delete.go", "deleteEntityAttributesOnTx", "delete AttributeGeneration", "", &claimsException{1, "Device cascade deletes the generation heads of the deleted owner."}},
+	{claimsDM + "model/api_attribute_orphans.go", "deleteAttributeOrphanBatch", "delete EntityAttribute", "", &claimsException{1, "Orphan sweep rechecks owner absence before removing unreachable attributes."}},
+	{claimsDM + "model/api_attribute_orphans.go", "deleteAttributeOrphanBatch", "delete AttributeGeneration", "", &claimsException{1, "Orphan sweep deletes the generation heads of the missing owner."}},
+	{claimsDM + "model/api_configuration.go", "mintConfigurationRevision", "write DeviceConfigurationRevision", "", nil},
+	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "mintConfigurationRevision", "applyAttributePatchTx", nil},
+	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", nil},
 	// Sync and repair can apply a changed profile declaration to stored SHARED values. Both admit
 	// the changed keys: sync before it mints, repair inside reconcileDeclaredConfiguration.
-	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admit", ""},
-	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "reconcileDeviceConfigurationOnTx", "applyAttributePatchTx", ""},
-	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "reconcileAttributePatchOnTx", "applyAttributePatchTx", ""},
-	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "reconcileAttributeWriteOnTx", "applyAttributePatchTx", ""},
-	{claimsDM + "model/api_group_scoping.go", "Api.writeAttrThenRecompute", "reconcileAttributeWriteOnTx", "write", ""},
-	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributeWriteOnTx", "reconcileAttributePatchOnTx", "", ""},
-	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeviceConfigurationOnTx", "", ""},
-	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeclaredConfiguration", "", ""},
-	{claimsDM + "model/api_configuration.go", "Api.reconcileDeviceConfigurationOnTx", "reconcileDeclaredConfiguration", "", ""},
-	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", ""},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "PublishDesiredConfiguration", "", ""},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.publishLatestConfiguration", "PublishDesiredConfiguration", "", "Lifecycle refresh replays an already committed configuration revision."},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "PublishDesiredConfiguration", "", ""},
-	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteToDevice", "", ""},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admit", nil},
+	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "reconcileDeviceConfigurationOnTx", "applyAttributePatchTx", nil},
+	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "reconcileAttributePatchOnTx", "applyAttributePatchTx", nil},
+	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "reconcileAttributeWriteOnTx", "applyAttributePatchTx", nil},
+	{claimsDM + "model/api_group_scoping.go", "Api.writeAttrThenRecompute", "reconcileAttributeWriteOnTx", "write", nil},
+	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributeWriteOnTx", "reconcileAttributePatchOnTx", "", nil},
+	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeviceConfigurationOnTx", "", nil},
+	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeclaredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration.go", "Api.reconcileDeviceConfigurationOnTx", "reconcileDeclaredConfiguration", "", nil},
+	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "PublishDesiredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.publishLatestConfiguration", "PublishDesiredConfiguration", "", &claimsException{1, "Lifecycle refresh replays an already committed configuration revision."}},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "PublishDesiredConfiguration", "", nil},
+	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
-	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", ""},
-	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", ""},
-	{claimsEP + "internal/react/dispatcher.go", "Dispatcher.dispatchAction", "commands.Send", "", ""},
-	{claimsEP + "main.go", "wireReactDispatcher", "NewCommandClient", "", ""},
-	{claimsEP + "processor/react_command_client.go", "commandClient.create", "Query:createCommandMutation", "", ""},
-	{claimsCD + "model/api_batch.go", "Api.CreateCommandBatch", "decideCommandBatch", "", ""},
-	{claimsCD + "model/api_batch_retry.go", "Api.RetryCommandBatch", "decideRetry", "", ""},
-	{claimsCD + "model/api_batch_retry.go", "Api.decideRetry", "decideCommandBatch", "", ""},
-	{claimsCD + "model/api_campaign.go", "Api.dispatchCampaignBatch", "decideCommandBatch", "", ""},
-	{claimsCD + "model/api_batch.go", "Api.decideCommandBatch", "insertBatchCommands", "admitEnqueue", ""},
-	{claimsCD + "model/api_batch.go", "insertBatchCommands", "write Command", "", ""},
-	{claimsCD + "model/agent_execution.go", "Api.executeCommandProposalAttempt", "insertProposalCommandTx", "", ""},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
+	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", nil},
+	{claimsEP + "internal/react/dispatcher.go", "Dispatcher.dispatchAction", "commands.Send", "", nil},
+	{claimsEP + "main.go", "wireReactDispatcher", "NewCommandClient", "", nil},
+	{claimsEP + "processor/react_command_client.go", "commandClient.create", "Query:createCommandMutation", "", nil},
+	{claimsCD + "model/api_batch.go", "Api.CreateCommandBatch", "decideCommandBatch", "", nil},
+	{claimsCD + "model/api_batch_retry.go", "Api.RetryCommandBatch", "decideRetry", "", nil},
+	{claimsCD + "model/api_batch_retry.go", "Api.decideRetry", "decideCommandBatch", "", nil},
+	{claimsCD + "model/api_campaign.go", "Api.dispatchCampaignBatch", "decideCommandBatch", "", nil},
+	{claimsCD + "model/api_batch.go", "Api.decideCommandBatch", "insertBatchCommands", "admitEnqueue", nil},
+	{claimsCD + "model/api_batch.go", "insertBatchCommands", "write Command", "", nil},
+	{claimsCD + "model/agent_execution.go", "Api.executeCommandProposalAttempt", "insertProposalCommandTx", "", nil},
 	// The one caller admits the enqueue in the same transaction.
-	{claimsCD + "model/agent_execution.go", "Api.insertProposalCommandTx", "write Command", "admitEnqueue", ""},
+	{claimsCD + "model/agent_execution.go", "Api.insertProposalCommandTx", "write Command", "admitEnqueue", nil},
 	// Broker publish and HTTP pull/re-pull.
-	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteToDevice", "CheckDispatchHandoff", ""},
-	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "", ""},
-	{claimsCD + "model/api.go", "Api.MarkSent", "applyDispatch", "", ""},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteToDevice", "CheckDispatchHandoff", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "", nil},
+	{claimsCD + "model/api.go", "Api.MarkSent", "applyDispatch", "", nil},
 	// pullCommands appends only what its claim callback won; each caller supplies a callback that
 	// reaches the claim (PullCommands: claimForPull -> applyDispatch; the HTTP handoff: ReserveDispatch).
-	{claimsCD + "model/api_pull.go", "Api.pullCommands", "append PulledCommand", "claim", ""},
-	{claimsCD + "model/api_pull.go", "Api.PullCommands", "claimForPull", "", ""},
-	{claimsCD + "model/api_pull_handoff.go", "Api.serveReservedPull", "ReserveDispatch", "", ""},
+	{claimsCD + "model/api_pull.go", "Api.pullCommands", "append PulledCommand", "claim", nil},
+	{claimsCD + "model/api_pull.go", "Api.PullCommands", "claimForPull", "", nil},
+	{claimsCD + "model/api_pull_handoff.go", "Api.serveReservedPull", "ReserveDispatch", "", nil},
 	// sendPull only serializes commands the handoff callback already won and reserved; it builds the
 	// wire body, and the send itself is the begin-checked right (checkBegin). Not an actuation.
+	// The scanner matches three appends here, including the reservation bookkeeping.
 	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "append PulledCommand", "",
-		"Serializes commands already won through ReserveDispatch; the send runs only under the begin-checked authorization."},
-	{claimsCD + "model/api_pull.go", "Api.claimForPull", "applyDispatch", "", ""},
-	{claimsCD + "graphql/mutations_pull.go", "SchemaResolver.PullCommands", "PullCommands", "", ""},
-	{claimsES + "commandpull/backend.go", "Backend.Pull", "Query:pullMutation", "", ""},
-	{claimsES + "processor/http_command_pull.go", "HttpEventSource.handleCommandPoll", "toWire", "Backend.Pull", ""},
+		&claimsException{3, "Serializes commands already won through ReserveDispatch; the send runs only under the begin-checked authorization."}},
+	{claimsCD + "model/api_pull.go", "Api.claimForPull", "applyDispatch", "", nil},
+	{claimsCD + "graphql/mutations_pull.go", "SchemaResolver.PullCommands", "PullCommands", "", nil},
+	{claimsES + "commandpull/backend.go", "Backend.Pull", "Query:pullMutation", "", nil},
+	{claimsES + "processor/http_command_pull.go", "HttpEventSource.handleCommandPoll", "toWire", "Backend.Pull", nil},
 	// A nonce confirmation (live) or mark-sent claim (wake) runs the same
 	// dispatch admission transaction before the adapter can proceed.
-	{claimsCD + "graphql/mutations.go", "SchemaResolver.ConfirmCommandDispatch", "ConfirmDispatch", "", ""},
-	{claimsCD + "model/api.go", "Api.ConfirmDispatch", "rotateDispatch", "", ""},
-	{claimsCD + "model/api.go", "Api.rotateDispatch", "applyDispatch", "", ""},
-	{claimsCD + "graphql/mutations.go", "SchemaResolver.MarkCommandSent", "MarkSentByToken", "", ""},
-	{claimsCD + "model/api.go", "Api.MarkSentByToken", "applyDispatch", "", ""},
-	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "dispatchAdmission", "", ""},
-	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "claim.Updates", "dispatchAdmission", ""},
-	{claimsCD + "model/control_dispatch.go", "Api.CheckDispatchHandoff", "dispatchAdmission", "", ""},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.ConfirmCommandDispatch", "ConfirmDispatch", "", nil},
+	{claimsCD + "model/api.go", "Api.ConfirmDispatch", "rotateDispatch", "", nil},
+	{claimsCD + "model/api.go", "Api.rotateDispatch", "applyDispatch", "", nil},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.MarkCommandSent", "MarkSentByToken", "", nil},
+	{claimsCD + "model/api.go", "Api.MarkSentByToken", "applyDispatch", "", nil},
+	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "dispatchAdmission", "", nil},
+	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "claim.Updates", "dispatchAdmission", nil},
+	{claimsCD + "model/control_dispatch.go", "Api.CheckDispatchHandoff", "dispatchAdmission", "", nil},
 	// The reservation wins the nonce through applyDispatch, which runs the claim's lock and observation
 	// and the dispatch admission in one transaction with the update; an unverified activation defers it.
-	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "applyDispatch", "", ""},
+	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "applyDispatch", "", nil},
 	// Begin re-runs the dispatch admission in the transaction that moves the attempt to in-flight, and
 	// refuses unless it matches the admission the reservation recorded.
-	{claimsCD + "model/dispatch_send.go", "DispatchStore.checkBegin", "dispatchAdmission", "", ""},
-	{claimsDL + "claimer.go", "Claimer.ClaimDispatch", "Query:ConfirmDispatchMutation", "", ""},
-	{claimsDL + "claimer.go", "Claimer.Claim", "Query:ClaimMutation", "", ""},
-	{claimsLW + "main.go", "buildPresenceLayer", "NewCommandClaimer", "", ""},
-	{claimsSP + "main.go", "buildDispatcher", "NewClaimer", "", ""},
-	{claimsOC + "main.go", "buildLpwan", "NewClaimer", "", ""},
-	{claimsLW + "downlink/claimer.go", "CommandClaimer.ClaimDispatch", "Query:confirmDispatchMutation", "", ""},
-	{claimsLW + "downlink/claimer.go", "CommandClaimer.Claim", "Query:claimMutation", "", ""},
-	{claimsLW + "downlink/dispatcher.go", "Dispatcher.claimLive", "claimer.ClaimDispatch", "", ""},
-	{claimsLW + "downlink/dispatcher.go", "Dispatcher.claim", "claimer.Claim", "", ""},
-	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "executeAndReport", "claimLive", ""},
-	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "executeAndReport", "claim", ""},
-	{claimsLW + "downlink/dispatcher.go", "Dispatcher.executeAndReport", "exec.Execute", "", ""},
+	{claimsCD + "model/dispatch_send.go", "DispatchStore.checkBegin", "dispatchAdmission", "", nil},
+	{claimsDL + "claimer.go", "Claimer.ClaimDispatch", "Query:ConfirmDispatchMutation", "", nil},
+	{claimsDL + "claimer.go", "Claimer.Claim", "Query:ClaimMutation", "", nil},
+	{claimsLW + "main.go", "buildPresenceLayer", "NewCommandClaimer", "", nil},
+	{claimsSP + "main.go", "buildDispatcher", "NewClaimer", "", nil},
+	{claimsOC + "main.go", "buildLpwan", "NewClaimer", "", nil},
+	{claimsLW + "downlink/claimer.go", "CommandClaimer.ClaimDispatch", "Query:confirmDispatchMutation", "", nil},
+	{claimsLW + "downlink/claimer.go", "CommandClaimer.Claim", "Query:claimMutation", "", nil},
+	{claimsLW + "downlink/dispatcher.go", "Dispatcher.claimLive", "claimer.ClaimDispatch", "", nil},
+	{claimsLW + "downlink/dispatcher.go", "Dispatcher.claim", "claimer.Claim", "", nil},
+	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "executeAndReport", "claimLive", nil},
+	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "executeAndReport", "claim", nil},
+	{claimsLW + "downlink/dispatcher.go", "Dispatcher.executeAndReport", "exec.Execute", "", nil},
 	// Ops.Execute is the legacy exchange, reached only through executeAndReport after the claim
 	// above. The reservation path sends through the CD-granted Consume callback in
 	// downlink/reservations.go, never through these two calls.
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Put", "", ""},
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Post", "", ""},
-	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", ""},
-	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", ""},
-	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", ""},
-	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishRebirth", "", ""},
-	{claimsSP + "host/commands.go", "Client.PublishMetric", "putOnWire", "", ""},
-	{claimsSP + "host/commands.go", "Client.PublishRebirth", "putOnWire", "", ""},
-	{claimsSP + "host/commands.go", "Client.sendCommand", "publishCommand", "", ""},
-	{claimsSP + "host/host.go", "writeCommand", "Publish:commandQoS", "", ""},
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Put", "", nil},
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Post", "", nil},
+	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", nil},
+	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", nil},
+	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", nil},
+	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishRebirth", "", nil},
+	{claimsSP + "host/commands.go", "Client.PublishMetric", "putOnWire", "", nil},
+	{claimsSP + "host/commands.go", "Client.PublishRebirth", "putOnWire", "", nil},
+	{claimsSP + "host/commands.go", "Client.sendCommand", "publishCommand", "", nil},
+	{claimsSP + "host/host.go", "writeCommand", "Publish:commandQoS", "", nil},
 	// claimLive and claimWake call the legacy claimer, or reserve against CD when a handoff client
 	// is wired (dispatchAvailable refuses to dispatch without one while control is enforced). The
 	// first `send` below signs the Send envelope for BeginSend; it is not a wire send. The second
 	// runs only inside the SendOnce.Consume callback of a granted reservation.
-	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", ""},
-	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", ""},
+	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", nil},
+	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", nil},
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
-		"Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."},
-	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", ""},
-	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Enqueue", "", ""},
+		&claimsException{1, "Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."}},
+	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", nil},
+	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Enqueue", "", nil},
 	// Every network-server client now builds a preparedEnqueue and sends through it: Enqueue after
 	// the adapter's claim, or the reservation path's Consume callback in lpwan/reservation.go.
-	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "client.Do", "", ""},
+	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "client.Do", "", nil},
 	// TODO(OTA assignment): wire firmware claim admission in v2.1.
 	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "",
-		"OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."},
-	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", ""},
-	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", ""},
+		&claimsException{1, "OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."}},
+	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
+	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "",
-		"OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."},
+		&claimsException{1, "OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."}},
 }
 
 // claimsPassed names the argument that must carry a caller's admission check into the
@@ -189,6 +197,9 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		if _, exists := expected[key]; exists {
 			t.Fatalf("duplicate reviewed actuation site: %+v", path)
 		}
+		if exception := path.exception; exception != nil && (exception.count < 1 || exception.reason == "") {
+			t.Fatalf("backend/%s: exception for %s in %s needs a positive count and a reason", path.file, path.effect, path.caller)
+		}
 		expected[key] = path
 		domain := claimsDomain(path.file)
 		if watched[domain] == nil {
@@ -196,7 +207,7 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		}
 		watched[domain][path.effect] = true
 	}
-	seen := make(map[site]int)
+	seen := make(map[site][]token.Position)
 	type matchedPath struct {
 		path     claimsPath
 		position token.Position
@@ -271,9 +282,8 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 					t.Errorf("%s: unreviewed actuation call %s in %s", position, effect, caller)
 					continue
 				}
-				seen[key]++
-				// A reasoned exception covers every call of its kind in the function.
-				if seen[key] > 1 && path.reason == "" {
+				seen[key] = append(seen[key], position)
+				if len(seen[key]) > 1 && path.exception == nil {
 					t.Errorf("%s: additional actuation call %s in %s needs its own review", position, effect, caller)
 				}
 				if arg := claimsPassed[caller]; arg != "" && !slices.ContainsFunc(call.Args, func(e ast.Expr) bool { return claimsName(e) == arg }) {
@@ -299,12 +309,13 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		t.Error("no production actuation calls found")
 	}
 	for _, path := range claimsPaths {
-		if seen[site{path.file, path.caller, path.effect}] == 0 {
-			kind := "required actuation call"
-			if path.reason != "" {
-				kind = "stale exception"
+		positions := seen[site{path.file, path.caller, path.effect}]
+		if exception := path.exception; exception != nil {
+			if err := claimsExceptionCountError(exception.count, positions); err != nil {
+				t.Errorf("backend/%s: exception for %s in %s %v", path.file, path.effect, path.caller, err)
 			}
-			t.Errorf("backend/%s: %s %s in %s matched no calls", path.file, kind, path.effect, path.caller)
+		} else if len(positions) == 0 {
+			t.Errorf("backend/%s: required actuation call %s in %s matched no calls", path.file, path.effect, path.caller)
 		}
 	}
 	for _, m := range matched {
@@ -316,16 +327,23 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		case path.caller == "Api.assignInTx" || path.caller == "DesiredWriter.PublishDesired":
 			admitted = otaReaderWired
 		}
-		if path.reason != "" {
+		if exception := path.exception; exception != nil {
 			if admitted {
-				t.Errorf("%s: stale exception for %s now that it passes admission: %s", m.position, path.caller, path.reason)
+				t.Errorf("%s: stale exception for %s now that it passes admission: %s", m.position, path.caller, exception.reason)
 			} else {
-				t.Logf("%s: exception for %s: %s", m.position, path.caller, path.reason)
+				t.Logf("%s: exception for %s: %s", m.position, path.caller, exception.reason)
 			}
 		} else if path.before != "" && !admitted {
 			t.Errorf("%s: %s reaches %s without first calling %s", m.position, path.caller, path.effect, path.before)
 		}
 	}
+}
+
+func claimsExceptionCountError(want int, positions []token.Position) error {
+	if len(positions) == want {
+		return nil
+	}
+	return fmt.Errorf("matched %d calls, want %d (call sites: %v)", len(positions), want, positions)
 }
 
 func claimsOTAReaderWired(file *ast.File) bool {

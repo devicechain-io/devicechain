@@ -123,6 +123,9 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, created.EntityType, created.EntityId, created.AttrKey, created.Scope)
 		return err
 	})
+	if errors.Is(err, errMembershipReplayed) {
+		return
+	}
 	if err != nil {
 		res.refuse(err)
 		return

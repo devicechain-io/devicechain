@@ -34,6 +34,7 @@ func TestPostgresConfigurationMintControlAdmission(t *testing.T) {
 			ctx := attributeTestTenant(tenant)
 			exerciseConfigurationMintControl(t, api, ctx, path, tenant, func() {
 				activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+				installHoldFake(api)
 			})
 		})
 	}
