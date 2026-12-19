@@ -56,6 +56,15 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 
 ## Forms & inputs
 
+- **Code outside a component library uses our components, never a browser-drawn
+  control.** If we have no component for the job, add one to the library and use
+  it. Inside the library, a semantic element (button, input) is fine as the base
+  of our component as long as the browser draws none of its visible interface,
+  including OS popups, calendars, spinner arrows and default sliders. Use
+  [`DatePicker`, `DateTimePicker` and `TimeField`](src/components/ui/date-time-field.tsx)
+  for wall-clock input. Keep time-zone conversion and range endpoint semantics
+  at the call site. The shared ESLint restrictions are enabled as each surface
+  completes its migration.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native
   `<select>`.** A native select renders an OS-drawn arrow that doesn't match the theme (a
   visible tell). Set `allowClear={false}` when the field is required. This applies even to

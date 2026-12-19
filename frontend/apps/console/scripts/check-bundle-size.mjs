@@ -114,6 +114,7 @@ export function lazyBoundaries() {
   return [
     { what: 'the optional alarm maintenance API', chunk: 'alarm-maintenance', markers: ['alarmSuppressionStatus'] },
     { what: 'the start maintenance dialog', chunk: 'StartMaintenanceDialog', markers: ['am-custom'] },
+    { what: 'the calendar and time picker', chunk: 'date-time-picker-panel', markers: ['date-time-picker-panel'] },
     // The chart engine: ECharts and zrender, fetched by the first chart to mount.
     { what: 'the chart engine (ECharts + zrender)', chunk: 'echart-engine', markers: ['_echarts_instance_', 'data-zr-dom-id'] },
     // The registry families (device types, assets, areas...) with their forms, and the automation
