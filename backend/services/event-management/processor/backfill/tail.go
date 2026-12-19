@@ -279,7 +279,6 @@ func (s *TailSweeper) sweep(ctx context.Context) (complete bool, err error) {
 
 func (s *TailSweeper) refreshWithLock(ctx context.Context, w chunkWindow) (bool, error) {
 	return s.rdb.TryAdvisoryLockSession(ctx, rdb.AdvisoryLockKey(lockName), func(db *gorm.DB) error {
-		defer func() { _ = db.WithContext(context.Background()).Exec(`RESET statement_timeout`).Error }()
 		// Same sanction as above: refreshWindow issues only set_config and refresh_continuous_aggregate.
 		return s.refreshWindow(ctx, db.WithContext(core.WithSystemContext(ctx)), w)
 	})

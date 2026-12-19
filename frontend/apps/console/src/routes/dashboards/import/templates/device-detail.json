@@ -14,11 +14,11 @@
   "schemaVersion": 3,
   "slots": {
     "device": {
-      "label": "Device",
+      "label": "templateLabelDevice",
       "type": "device"
     }
   },
-  "title": "Device detail",
+  "title": "templateDeviceDetailName",
   "widgets": [
     {
       "datasource": {
@@ -42,8 +42,8 @@
         "flashOnChange": true,
         "measurement": "temperature",
         "precision": 1,
-        "title": "Temperature",
-        "unit": "C"
+        "title": "templateLabelTemperature",
+        "unit": "°C"
       },
       "type": "latest-card"
     },
@@ -69,7 +69,7 @@
         "flashOnChange": true,
         "measurement": "humidity",
         "precision": 1,
-        "title": "Humidity",
+        "title": "templateLabelHumidity",
         "unit": "%"
       },
       "type": "latest-card"
@@ -96,8 +96,9 @@
         "max": 40,
         "measurement": "temperature",
         "min": 0,
-        "title": "Temperature",
-        "unit": "C"
+        "title": "templateLabelTemperature",
+        "unit": "°C",
+        "precision": 1
       },
       "type": "gauge"
     },
@@ -119,7 +120,7 @@
       },
       "options": {
         "state": "ACTIVE",
-        "title": "Active alarms"
+        "title": "templateLabelActiveAlarms"
       },
       "type": "alarm-count"
     },
@@ -143,7 +144,7 @@
         }
       },
       "options": {
-        "title": "Telemetry"
+        "title": "templateLabelTelemetry"
       },
       "type": "timeseries-chart"
     },
@@ -167,7 +168,7 @@
         }
       },
       "options": {
-        "title": "Location"
+        "title": "templateLabelLocation"
       },
       "type": "map"
     },
@@ -190,7 +191,7 @@
       "options": {
         "flashOnChange": true,
         "precision": 2,
-        "title": "Latest values"
+        "title": "templateLabelLatestValues"
       },
       "type": "table"
     },
@@ -213,7 +214,7 @@
       "options": {
         "maxRows": 25,
         "state": "ACTIVE",
-        "title": "Alarms"
+        "title": "templateLabelAlarms"
       },
       "type": "alarm-table"
     }
