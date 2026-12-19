@@ -5,7 +5,11 @@ package identity
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 	"time"
@@ -140,6 +144,51 @@ func TestOperatorDecision(t *testing.T) {
 	body.Quiescence = h.NodeConfirmedTermination
 	body.Termination = h.Proof{Source: "kubernetes", Record: "node confirmed all containers terminated", ReadAt: f.now}
 	roundTrip(t, ctx, f, g, key, report(issue(body)), want)
+}
+
+// The stop proof behind a decision goes stale. The verifier caps its life even when the
+// signer wrote a longer one, and an identical decision already recorded still replays.
+func TestOperatorDecisionLife(t *testing.T) {
+	f := setup(t)
+	holder, _ := f.grant(t, lpwan, cd, h.OpBegin)
+	a := f.attempt(holder.Producer)
+	body := h.OperatorDecision{
+		DecisionID: "decision", Attempt: a, SendHash: h.Digest{1}, Quiescence: h.NodeOffOrIsolated,
+		Reason: "isolated node", Incident: "INC-9", EvidenceChecked: "receipt unavailable",
+	}
+	c := operator()
+	admin := auth.WithClaims(t.Context(), &c)
+	allow := func(context.Context, h.OperatorDecision) error { return nil }
+	_, err := f.issuer.SignOperatorDecision(admin, allow, body, f.now, f.now.Add(h.MaxDecisionAge+time.Nanosecond))
+	require.ErrorIs(t, err, ErrEnvelope)
+	signed, err := f.issuer.SignOperatorDecision(admin, allow, body, f.now, f.now.Add(h.MaxDecisionAge))
+	require.NoError(t, err)
+	require.Equal(t, 15*time.Minute, h.MaxDecisionAge)
+
+	// A signer that does not know the limit writes a day.
+	signed.ValidUntil = f.now.Add(24 * time.Hour)
+	hash, err := decisionHash(signed)
+	require.NoError(t, err)
+	sig, err := rsa.SignPKCS1v15(rand.Reader, f.issuer.Key, crypto.SHA256, hash[:])
+	require.NoError(t, err)
+	signed.Signature = base64.RawURLEncoding.EncodeToString(sig)
+	disposition, err := DecisionDisposition(signed)
+	require.NoError(t, err)
+	r := h.Reconciliation{Attempt: a, Decision: &signed, Disposition: disposition, Outcome: h.AssumedHandoff}
+	want := Expected{Issuer: f.issuer.Issuer, Key: &f.issuer.Key.PublicKey, SendHash: body.SendHash}
+	expired := f.now.Add(h.MaxDecisionAge)
+	require.NoError(t, verifyDecision(r, want, f.now, false))
+	require.NoError(t, verifyDecision(r, want, expired.Add(-time.Nanosecond), false))
+	require.ErrorIs(t, verifyDecision(r, want, expired, false), ErrEnvelope)
+	require.ErrorIs(t, verifyDecision(r, want, f.now.Add(-time.Nanosecond), false), ErrEnvelope)
+
+	// The same envelope again, or the same decision in a new one, long after the window.
+	later := f.now.Add(48 * time.Hour)
+	require.NoError(t, verifyDecision(r, want, later, true), "Verify answers this one with ErrReplay")
+	want.PriorDecision = &disposition.DecisionHash
+	require.ErrorIs(t, verifyDecision(r, want, later, false), ErrReplay)
+	want.PriorDecision = &h.Digest{9}
+	require.ErrorIs(t, verifyDecision(r, want, later, false), ErrConflict)
 }
 
 func TestSignedAssumedStatus(t *testing.T) {

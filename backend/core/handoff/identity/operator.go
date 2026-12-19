@@ -39,7 +39,7 @@ func (i Certifier) SignOperatorDecision(ctx context.Context, authorize OperatorA
 	}
 	d.Actor = c.Subject
 	b := d.Attempt.Request.Binding
-	if i.Key == nil || !validRSA(&i.Key.PublicKey) || i.Issuer == "" || now.IsZero() || !until.After(now) ||
+	if i.Key == nil || !validRSA(&i.Key.PublicKey) || i.Issuer == "" || now.IsZero() || !until.After(now) || until.Sub(now) > h.MaxDecisionAge ||
 		!d.Valid() || !validAttempt(d.Attempt, d.Attempt.Holder) || strings.TrimSpace(b.Activation.Tenant) == "" || b.Incarnation == 0 {
 		return h.SignedOperatorDecision{}, ErrEnvelope
 	}
@@ -112,7 +112,9 @@ func verifyDecision(r h.Reconciliation, w Expected, now time.Time, replay bool) 
 		}
 		return ErrReplay
 	}
-	if !replay && (e.IssuedAt.IsZero() || now.Before(e.IssuedAt) || !now.Before(e.ValidUntil)) {
+	// The cap holds whatever the signer wrote, so it is not read from the envelope.
+	if !replay && (e.IssuedAt.IsZero() || now.Before(e.IssuedAt) || !now.Before(e.ValidUntil) ||
+		!now.Before(e.IssuedAt.Add(h.MaxDecisionAge))) {
 		return ErrEnvelope
 	}
 	return nil

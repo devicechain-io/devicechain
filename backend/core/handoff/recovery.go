@@ -99,8 +99,15 @@ func (d OperatorDecision) Valid() bool {
 	return false
 }
 
+// MaxDecisionAge bounds how long after IssuedAt CD may first accept an operator
+// decision. The proof that the holder stopped can go stale, so a later
+// acceptance needs a new decision.
+const MaxDecisionAge = 15 * time.Minute
+
 // SignedOperatorDecision is UM's attestation to CD. It has no workload key,
 // grants no send and requires verification independently of the reconciler.
+// It expires at ValidUntil or MaxDecisionAge after IssuedAt, whichever is
+// first. A decision CD has already recorded replays at any time.
 type SignedOperatorDecision struct {
 	Issuer      string
 	IssuerKeyID string
