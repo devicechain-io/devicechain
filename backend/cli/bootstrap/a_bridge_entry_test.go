@@ -417,6 +417,67 @@ func TestV2EntryChecksOAuthParityDuringMixedRollout(t *testing.T) {
 	}
 }
 
+func TestV2InstallRefusesNginxOnlyBeforeReturningWriteClients(t *testing.T) {
+	ctx := t.Context()
+	crd := bridgeTestCRD()
+	ing := ownedByRelease(classedIngress(InstanceNamespace("i"), "devicechain-api", "nginx"), "i")
+	_, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", crd, &ing)
+	st.OperatorNamespace = ns
+	inst := bridgeTestInstance(t, "v1.18.1")
+	inst.SetAnnotations(map[string]string{AnnotationIngressController: frontEndNginx})
+	dyn := bridgeTestDynamic(t, crd, inst)
+	old := installClients
+	t.Cleanup(func() { installClients = old })
+	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+
+	t.Run("before the install can claim the cluster", func(t *testing.T) {
+		typed.ClearActions()
+		dyn.ClearActions()
+		provider := &fakeProvider{name: "local", ensureBind: ClusterBinding{KubeContext: st.KubeContext}}
+		opts := InstallOptions{
+			Options:      Options{ImageRegistry: st.ImageRegistry, ImageVersion: st.ImageVersion},
+			DcctlVersion: st.ImageVersion,
+		}
+		err := Install(t.Context(), provider, opts)
+		require.ErrorAs(t, err, new(*ErrCutoverUnfinished))
+		require.ErrorContains(t, err, cutoverStepsV118)
+		assertV2EntryReadOnly(t, dyn.Actions())
+		assertV2EntryReadOnly(t, typed.Actions())
+	})
+
+	refused := func() {
+		t.Helper()
+		typed.ClearActions()
+		dyn.ClearActions()
+		d, k, err := connectAndRefuse(ctx, st, installSettingsFor(st), stateHere())
+		require.ErrorAs(t, err, new(*ErrCutoverUnfinished))
+		require.ErrorContains(t, err, cutoverStepsV118)
+		require.Nil(t, d)
+		require.Nil(t, k)
+		assertV2EntryReadOnly(t, dyn.Actions())
+		assertV2EntryReadOnly(t, typed.Actions())
+	}
+	refused()
+
+	// Helm still prunes a named Ingress whose ownership annotations were removed.
+	cfg, err := helmActionConfigFor("")
+	require.NoError(t, err)
+	rel, err := cfg.Releases.Deployed(helmReleaseNameFor("i"))
+	require.NoError(t, err)
+	rel.Manifest = "kind: Ingress\nmetadata:\n  name: " + ing.Name
+	require.NoError(t, cfg.Releases.Update(rel))
+	ing.Annotations = nil
+	_, err = typed.NetworkingV1().Ingresses(ing.Namespace).Update(ctx, &ing, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	refused()
+
+	// A dual-serving instance can still finish the drop with v2.
+	_, err = dyn.Resource(gatewayGVR).Namespace(ing.Namespace).Create(ctx, gwObj(ing.Namespace, nil, ""), metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = precheckV2Install(ctx, dyn, typed, st, false)
+	require.NoError(t, err)
+}
+
 func TestV2InstallRefusesIfAnotherInstanceHasNotConverged(t *testing.T) {
 	crd := bridgeTestCRD()
 	_, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", crd)
