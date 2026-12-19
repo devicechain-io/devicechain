@@ -290,6 +290,13 @@ export type HourlyMeasurementCountsQueryVariables = Exact<{
 
 export type HourlyMeasurementCountsQuery = { bucketedMeasurements: Array<{ bucketStart: string, count: number }> };
 
+export type DeviceReadingTrendsQueryVariables = Exact<{
+  criteria: MeasurementAggregationCriteria;
+}>;
+
+
+export type DeviceReadingTrendsQuery = { bucketedMeasurements: Array<{ name: string, bucketStart: string, avg: number | null }> };
+
 export type FailedEventsQueryVariables = Exact<{
   criteria: FailedEventSearchCriteria;
 }>;
@@ -505,6 +512,15 @@ export const HourlyMeasurementCountsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<HourlyMeasurementCountsQuery, HourlyMeasurementCountsQueryVariables>;
+export const DeviceReadingTrendsDocument = new TypedDocumentString(`
+    query DeviceReadingTrends($criteria: MeasurementAggregationCriteria!) {
+  bucketedMeasurements(criteria: $criteria) {
+    name
+    bucketStart
+    avg
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceReadingTrendsQuery, DeviceReadingTrendsQueryVariables>;
 export const FailedEventsDocument = new TypedDocumentString(`
     query FailedEvents($criteria: FailedEventSearchCriteria!) {
   failedEvents(criteria: $criteria) {

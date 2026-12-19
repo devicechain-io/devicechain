@@ -29,6 +29,7 @@ it('exports exactly the documented widgets runtime API', () => {
     'MapRuntimeProvider',
     'MapWidget',
     'PausedIndicator',
+    'Sparkline',
     'Table',
     'TenantBasemapProvider',
     'TimeRangeBar',

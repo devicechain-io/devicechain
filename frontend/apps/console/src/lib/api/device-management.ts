@@ -205,6 +205,22 @@ const DEVICE_BY_TOKEN = graphql(`
 // A device as the detail page reads it: the listing's fields plus the gateway it is behind.
 export type DeviceDetail = NonNullable<DeviceByTokenQuery['devicesByToken'][number]>;
 
+const DEVICE_INSTALLED_POSITION = graphql(`
+  query DeviceInstalledPosition($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      installedPosition {
+        latitude
+        longitude
+      }
+    }
+  }
+`);
+
+export async function getDeviceInstalledPosition(token: string) {
+  const data = await gql('device-management', DEVICE_INSTALLED_POSITION, { tokens: [token] });
+  return data.devicesByToken[0]?.installedPosition ?? null;
+}
+
 export async function getDevice(token: string): Promise<DeviceDetail | null> {
   const data = await gql('device-management', DEVICE_BY_TOKEN, { tokens: [token] });
   return data.devicesByToken[0] ?? null;
