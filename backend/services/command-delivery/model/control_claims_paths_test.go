@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,11 +58,10 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_attribute_orphans.go", "deleteAttributeOrphanBatch", "delete AttributeGeneration", "", "Orphan sweep deletes the generation heads of the missing owner."},
 	{claimsDM + "model/api_configuration.go", "mintConfigurationRevision", "write DeviceConfigurationRevision", "", ""},
 	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "mintConfigurationRevision", "applyAttributePatchTx", ""},
-	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "", ""},
-	// TODO(settings on sync and repair): check effective config changes from a
-	// newly active profile before sending the new revision to a device.
-	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admitAttributeKeys",
-		"Device sync can apply a changed profile declaration to stored SHARED values without a fresh claim verdict."},
+	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", ""},
+	// Sync and repair can apply a changed profile declaration to stored SHARED values. Both admit
+	// the changed keys: sync before it mints, repair inside reconcileDeclaredConfiguration.
+	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admit", ""},
 	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "reconcileDeviceConfigurationOnTx", "applyAttributePatchTx", ""},
 	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "reconcileAttributePatchOnTx", "applyAttributePatchTx", ""},
 	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "reconcileAttributeWriteOnTx", "applyAttributePatchTx", ""},
@@ -70,8 +70,7 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeviceConfigurationOnTx", "", ""},
 	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeclaredConfiguration", "", ""},
 	{claimsDM + "model/api_configuration.go", "Api.reconcileDeviceConfigurationOnTx", "reconcileDeclaredConfiguration", "", ""},
-	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "admitAttributeKeys",
-		"Attribute repair rebuilds the projection from stored SHARED values under the active profile."},
+	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", ""},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "PublishDesiredConfiguration", "", ""},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.publishLatestConfiguration", "PublishDesiredConfiguration", "", "Lifecycle refresh replays an already committed configuration revision."},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "PublishDesiredConfiguration", "", ""},
@@ -89,10 +88,8 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/api_batch.go", "Api.decideCommandBatch", "insertBatchCommands", "admitEnqueue", ""},
 	{claimsCD + "model/api_batch.go", "insertBatchCommands", "write Command", "", ""},
 	{claimsCD + "model/agent_execution.go", "Api.executeCommandProposalAttempt", "insertProposalCommandTx", "", ""},
-	// TODO(agent proposal execution): require enqueue admission in the proposal
-	// transaction before insertion and remove this exception.
-	{claimsCD + "model/agent_execution.go", "Api.insertProposalCommandTx", "write Command", "admitEnqueue",
-		"Agent proposal insertion reads and stamps SHADOW evidence but skips enqueue admission."},
+	// The one caller admits the enqueue in the same transaction.
+	{claimsCD + "model/agent_execution.go", "Api.insertProposalCommandTx", "write Command", "admitEnqueue", ""},
 	// Broker publish and HTTP pull/re-pull.
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteToDevice", "CheckDispatchHandoff", ""},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "", ""},
@@ -171,6 +168,13 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", ""},
 	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "",
 		"OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."},
+}
+
+// claimsPassed names the argument that must carry a caller's admission check into the
+// shared configuration mint, which can only run the check it is given.
+var claimsPassed = map[string]string{
+	"Api.repairAttribute":                  "admit",
+	"Api.reconcileDeviceConfigurationOnTx": "admissions",
 }
 
 // This is a source guard over the production Go effect APIs and their current
@@ -271,6 +275,9 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 				// A reasoned exception covers every call of its kind in the function.
 				if seen[key] > 1 && path.reason == "" {
 					t.Errorf("%s: additional actuation call %s in %s needs its own review", position, effect, caller)
+				}
+				if arg := claimsPassed[caller]; arg != "" && !slices.ContainsFunc(call.Args, func(e ast.Expr) bool { return claimsName(e) == arg }) {
+					t.Errorf("%s: %s reaches %s without passing %s", position, caller, effect, arg)
 				}
 				gate := path.before
 				switch path.effect {

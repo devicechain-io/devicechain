@@ -14,9 +14,9 @@ import (
 
 // Parent before configuration: delete holds the attribute advisory lock, then
 // the device FOR UPDATE, and never takes the configuration lock. Attribute
-// writers hold advisory -> device KEY SHARE -> ... -> configuration. Report and
-// sync never request the attribute advisory lock, so neither can close a cycle
-// with those paths. Holding KEY SHARE through commit also serializes capture
+// writers and claim-aware sync hold advisory -> device KEY SHARE -> ... -> configuration.
+// Reports and dormant sync only take device KEY SHARE -> configuration.
+// Holding KEY SHARE through commit also serializes capture
 // with a delete from any pod version. Existence is rechecked on every dialect.
 func lockConfigurationParent(tx *gorm.DB, deviceID uint) error {
 	read := tx.Select("id")
