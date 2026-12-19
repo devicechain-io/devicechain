@@ -177,3 +177,20 @@ describe('the alarm-scope option of a timeseries chart', () => {
     expect(back.widgets[0].options).toEqual({ markAlarms: true });
   });
 });
+
+describe('the comparison option of a timeseries chart', () => {
+  it('can be removed from the keyboard through a None entry', async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const field = screen.getByTestId('widget-option-field-compareTo');
+    const choose = async (value: string) => {
+      fireEvent.click(field.querySelector('button')!);
+      await waitFor(() => expect(document.querySelector(`[data-shot-value="${value}"]`)).toBeTruthy());
+      fireEvent.click(document.querySelector(`[data-shot-value="${value}"]`)!);
+    };
+    await choose('previousPeriod');
+    expect(last(onChange).options).toMatchObject({ compareTo: 'previousPeriod' });
+    await choose('__none__');
+    expect(last(onChange).options).not.toHaveProperty('compareTo');
+  });
+});

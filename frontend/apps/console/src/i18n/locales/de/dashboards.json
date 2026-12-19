@@ -19,7 +19,7 @@
   "widgetComparePreviousPeriod": "Vorheriger Zeitraum",
   "widgetCompareDayAgo": "24 Stunden früher",
   "widgetCompareWeekAgo": "168 Stunden früher",
-  "widgetHintTimeSeriesType": "Balken und Flächen zeigen gespeicherte Intervalle eines nach Messgröße gruppierten Geräts. Schwellenwertbereiche und CSV werden unterstützt, auch CSV im Wallboard-Download. Alarm- und Befehlsmarkierungen, die Zeitauswahl im Diagramm, exakte Messwerte und PNG sind nicht verfügbar.",
+  "widgetHintTimeSeriesType": "Balken und Flächen zeigen die gruppierten Intervalle der Messwerte eines Geräts, getrennt nach Messgröße. Schwellenwertbereiche und CSV werden unterstützt, auch CSV im Wallboard-Download. Alarm- und Befehlsmarkierungen, die Zeitauswahl im Diagramm, exakte Messwerte und PNG sind nicht verfügbar.",
   "widgetHintCompareTo": "Vergleichen Sie dieselbe Intervallstatistik mit einem früheren Zeitraum. Der vorherige Zeitraum wird um die Zeitspanne des Dashboards verschoben. Für Geräte, Bedienelemente und Export gelten dieselben Einschränkungen wie für Balken und Flächen.",
   "widgetLabelBucketResolution": "Intervallauflösung",
   "widgetHintBucketResolution": "Die Intervallgröße für den Diagrammverlauf oder das Minidiagramm der Statistikkarte wählen.",

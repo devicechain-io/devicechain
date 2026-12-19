@@ -3,7 +3,7 @@
 
 import { isForbiddenError } from '@devicechain/client';
 import { historyWindowFor, type DatasourceSelector, type MeasurementSample, type WidgetDataSource } from '@devicechain/dashboards';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useBoardRead, useReadingRefresh, type ReadingLoad } from './reading-feeds';
 import { bucketValue, type BucketStat } from './reading-options';
@@ -19,6 +19,23 @@ export interface ChartPeriod {
 
 type DeviceSelector = Extract<DatasourceSelector, { kind: 'device' }>;
 const MINUTE_MS = 60_000;
+// A read that has not answered by now becomes a visible failure instead of stalling the chart.
+export const PERIOD_DEADLINE_MS = 30_000;
+// Mutable only so a test can hold a read open past a refresh tick.
+export const deadline = { ms: PERIOD_DEADLINE_MS };
+export const PERIOD_TIMEOUT = 'PERIOD_TIMEOUT';
+
+function withDeadline(read: Promise<ChartPeriod>, period: Omit<ChartPeriod, 'read'>): Promise<ChartPeriod> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<ChartPeriod>((resolve) => {
+    timer = setTimeout(() => resolve({ ...period, read: { status: 'failed', error: new Error(PERIOD_TIMEOUT) } }), deadline.ms);
+  });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
+function period(span: number, end: number, shift: number): Omit<ChartPeriod, 'read'> {
+  return { from: Date.parse(historyWindowFor(span, end).startTime), to: end, shift };
+}
 
 async function readPeriod(
   hub: WidgetDataSource, ds: DeviceSelector, span: number, end: number, shift: number, interval: number, stat: BucketStat,
@@ -63,19 +80,38 @@ export function useChartPeriods(
   const tick = useReadingRefresh(pausedAt === undefined && Boolean(hub.bucketMeasurements), Math.min(interval, 300) * 1000);
   const { refresh, watch } = useBoardRead(hub, key, Boolean(hub.bucketMeasurements));
   const [answer, setAnswer] = useState<{ hub: WidgetDataSource; key: string; periods: ChartPeriod[] }>();
+  // One pair of reads in flight per chart. A tick or an input change that arrives meanwhile is
+  // merged into a single follow-up read, so a slow baseline cannot pile requests up.
+  const gate = useRef<{ running: boolean; again: boolean; run?: () => void }>({ running: false, again: false });
   useEffect(() => {
     let cancelled = false;
-    const now = hub.now?.() ?? Date.now();
-    const end = pausedAt ?? Math.floor(now / MINUTE_MS) * MINUTE_MS;
-    const reads = [readPeriod(hub, ds, span, end, 0, interval, stat)];
-    if (shift !== undefined) reads.push(readPeriod(hub, ds, span, end - shift, shift, interval, stat));
-    void Promise.all(reads).then((periods) => {
-      if (cancelled) return;
-      const failure = periods.find(({ read }) => read.status === 'failed')?.read;
-      watch.current?.settle(failure?.status === 'failed' ? (isForbiddenError(failure.error) ? 'unavailable' : 'failed') : 'ready');
-      setAnswer({ hub, key, periods });
-    });
-    return () => { cancelled = true; };
+    const state = gate.current;
+    const start = () => {
+      state.running = true;
+      state.again = false;
+      const now = hub.now?.() ?? Date.now();
+      const end = pausedAt ?? Math.floor(now / MINUTE_MS) * MINUTE_MS;
+      const reads = [withDeadline(readPeriod(hub, ds, span, end, 0, interval, stat), period(span, end, 0))];
+      if (shift !== undefined) {
+        reads.push(withDeadline(readPeriod(hub, ds, span, end - shift, shift, interval, stat), period(span, end - shift, shift)));
+      }
+      void Promise.all(reads).then((periods) => {
+        state.running = false;
+        if (!cancelled) {
+          const failure = periods.find(({ read }) => read.status === 'failed')?.read;
+          watch.current?.settle(failure?.status === 'failed' ? (isForbiddenError(failure.error) ? 'unavailable' : 'failed') : 'ready');
+          setAnswer({ hub, key, periods });
+        }
+        if (state.again) state.run?.();
+      });
+    };
+    state.run = start;
+    if (state.running) state.again = true;
+    else start();
+    return () => {
+      cancelled = true;
+      if (state.run === start) state.run = undefined;
+    };
     // The key compares all request inputs by value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hub, key, tick, refresh, watch]);

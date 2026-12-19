@@ -8,10 +8,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { aggregateStrings } from './aggregate-strings';
+import { deadline, PERIOD_DEADLINE_MS } from './chart-period-feed';
 
 import { DashboardRenderer } from './dashboard-renderer';
 
-type Point = [number, number | null, number?];
+type Point = [number, number | null, number?, boolean?];
 type PlotOption = {
   animation: boolean;
   series: Array<{ type: string; name: string; data: Point[]; areaStyle?: object; markArea?: object; barMinHeight?: number }>;
@@ -43,10 +45,10 @@ const daily = (first: number, values: Array<number | null>): MeasurementBucket[]
   sum === null ? [] : [{ name: 'meter', bucketStart: iso(first + DAY * i), avg: sum / 2, min: sum / 2, max: sum / 2, sum, count: 2 }]);
 const mount = (
   options: Record<string, unknown>,
-  read: (window: HistoryWindow) => MeasurementBucket[],
+  read: (window: HistoryWindow) => MeasurementBucket[] | Promise<MeasurementBucket[]>,
   range = timeRange,
 ) => {
-  const bucketMeasurements = vi.fn<NonNullable<WidgetDataSource['bucketMeasurements']>>(async (_ds, window) => read(window));
+  const bucketMeasurements = vi.fn<NonNullable<WidgetDataSource['bucketMeasurements']>>(async (_ds, window) => await read(window));
   const hub: WidgetDataSource = {
     bucketMeasurements,
     now: () => end,
@@ -199,4 +201,65 @@ it('shows a rejected current read even when the baseline returned data', async (
   const note = await screen.findByText(/Read limit exceeded/);
   expect(note.closest('[role="listitem"]')?.textContent).toContain('Current period');
   await waitFor(() => expect(screen.queryByTestId('chart')).toBeNull());
+});
+
+it('marks the buckets the window cuts as partial in the plot, the readout and CSV', async () => {
+  const cutEnd = end - 10 * 3_600_000;
+  const { evidence, container } = mount(sums, () => daily(start - DAY, [1, 2, 3, 4, 5, 6, 7, 8]),
+    { spanSeconds: 7 * 86_400, paused: true, pausedAt: cutEnd });
+  await screen.findByTestId('chart');
+  const data = plot().series[0].data as unknown as Array<Point | { value: Point }>;
+  const flags = data.map((item) => (Array.isArray(item) ? item[3] : item.value[3]));
+  expect(flags).toEqual([true, false, false, false, false, false, false, true]);
+  const first = data[0] as { value: Point };
+  expect(plot().tooltip.formatter([{ seriesIndex: 0, value: first.value }])).toContain('partial bucket');
+  expect(screen.getByText(/first or last bucket is cut/)).toBeDefined();
+  fireEvent.click(screen.getByText('Bucket values'));
+  fireEvent.click(screen.getByText('Current period · meter'));
+  expect(screen.getByRole('slider', { name: 'Bucket' }).getAttribute('aria-valuetext')).toMatch(/ · 1 · partial bucket$/);
+  const frame = container.querySelector('[data-widget-body]')!.parentElement!;
+  vi.spyOn(frame, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList);
+  const download = await evidence.capture('Meter');
+  expect(download.files[0].data).toEqual(expect.stringContaining('partial bucket'));
+});
+
+it.each([23, 25])('shows no earlier period when a %i-hour board shift is not a whole number of daily buckets', async (hours) => {
+  const { bucketMeasurements } = mount({ ...sums, compareTo: 'previousPeriod' }, (window) => daily(Date.parse(window.startTime), [1]),
+    { spanSeconds: hours * 3600, paused: true, pausedAt: end });
+  await screen.findByTestId('chart');
+  expect(bucketMeasurements).toHaveBeenCalledTimes(1);
+  expect(plot().series).toHaveLength(1);
+  expect(screen.getByText(/not a whole number of buckets/)).toBeDefined();
+});
+
+it('keeps one pair of reads in flight and merges the ticks between them', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  deadline.ms = 3_600_000;
+  try {
+    let release: () => void = () => {};
+    const { bucketMeasurements } = mount(sums, () => new Promise<MeasurementBucket[]>((resolve) => { release = () => resolve([]); }),
+      { spanSeconds: 7 * 86_400, paused: false } as typeof timeRange);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(300_000);
+    expect(bucketMeasurements).toHaveBeenCalledTimes(1);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bucketMeasurements).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); deadline.ms = PERIOD_DEADLINE_MS; }
+});
+
+it('turns a baseline that never answers into a visible failure while the current period still draws', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mount({ ...sums, compareTo: 'dayAgo' }, (window) => Date.parse(window.startTime) < start
+      ? new Promise<MeasurementBucket[]>(() => {}) : daily(start, [1, 2, 3, 4, 5, 6, 7]));
+    await vi.advanceTimersByTimeAsync(PERIOD_DEADLINE_MS + 1_000);
+    await screen.findByText(/took too long/);
+    expect(plot().series[0].data.length).toBe(7);
+  } finally { vi.useRealTimers(); }
+});
+
+it('names the statistics in German', () => {
+  expect(aggregateStrings('de-DE').stats.sum).toBe('Summe');
+  expect(aggregateStrings('de').loading).toBe('Wird geladen');
 });

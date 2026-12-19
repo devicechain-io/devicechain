@@ -229,11 +229,17 @@ function SchemaField({
       return (
         <FormField label={label} description={hint}>
           <Combobox
-            options={spec.values.map(
-              (value): ComboboxOption => ({ value, label: enumChoiceLabel(spec, value, lookup) }),
-            )}
+            options={[
+              // An optional comparison can be removed from the keyboard, not only by the clear icon.
+              ...(option === 'compareTo' && optString(ctx.widget, option)
+                ? [{ value: NO_CHOICE, label: enumPlaceholder(spec, lookup, t) } as ComboboxOption]
+                : []),
+              ...spec.values.map(
+                (value): ComboboxOption => ({ value, label: enumChoiceLabel(spec, value, lookup) }),
+              ),
+            ]}
             value={optString(ctx.widget, option)}
-            onChange={(v) => ctx.setOption(option, v || undefined)}
+            onChange={(v) => ctx.setOption(option, v && v !== NO_CHOICE ? v : undefined)}
             placeholder={enumPlaceholder(spec, lookup, t)}
           />
         </FormField>
@@ -254,6 +260,9 @@ const ROW_BUTTON = 'mt-2';
 // The `control` that picks a device type from the catalogue instead of asking for its token to be
 // typed. Open vocabulary: a descriptor that names it on a string option or a string list field
 // gets the picker, and the stored value is still the bare token.
+// The combobox value of the explicit "None" entry; never stored.
+const NO_CHOICE = '__none__';
+
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
 

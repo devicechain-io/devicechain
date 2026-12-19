@@ -12,10 +12,10 @@ import { errorCode } from '@devicechain/client';
 
 import { aggregateStrings } from '../aggregate-strings';
 import { chartHistory, chartInterval, chartPresentation } from '../reading-options';
-import { useChartPeriods, type ChartPeriod } from '../chart-period-feed';
+import { PERIOD_TIMEOUT, useChartPeriods, type ChartPeriod } from '../chart-period-feed';
 import { WidgetDataSourceContext } from '../widget-data-source';
 import { periodChartStrings } from './period-chart-strings';
-import { PeriodPlot, periodSeries } from './period-plot';
+import { isPartialBucket, PeriodPlot, periodSeries } from './period-plot';
 
 const DAY_MS = 86_400_000;
 
@@ -43,8 +43,13 @@ function DevicePeriods({ widget, hub, ds }: {
   const { type, compare } = chartPresentation(widget);
   const spec = chartHistory(widget);
   const interval = chartInterval(span, spec.interval);
-  const shift = compare === 'previousPeriod' ? boardSpan * 1000
+  const wanted = compare === 'previousPeriod' ? boardSpan * 1000
     : compare === 'dayAgo' ? DAY_MS : compare === 'weekAgo' ? 7 * DAY_MS : undefined;
+  // An earlier bucket lines up with a current one only when the shift is a whole number of
+  // buckets. Daylight-saving days (23 or 25 hours) fail this for daily buckets: refuse the
+  // overlay rather than draw buckets that cover different hours.
+  const misaligned = wanted !== undefined && wanted % (interval * 1000) !== 0;
+  const shift = misaligned ? undefined : wanted;
   const periods = useChartPeriods(hub, ds, span, range?.paused ? range.pausedAt : undefined, interval, spec.stat, shift);
   const title = optString(widget.options, 'title');
   const unit = spec.stat === 'count' ? undefined : optString(widget.options, 'unit');
@@ -80,7 +85,8 @@ function DevicePeriods({ widget, hub, ds }: {
     const table = samplesExport({
       subject: title ?? ds.deviceToken,
       samples: canPlot ? series.flatMap((s) => s.samples.map((sample) => ({
-        ...sample, name: `${sample.name} · ${name(s.label, s.period)}`,
+        ...sample,
+        name: `${sample.name} · ${name(s.label, s.period)}${isPartialBucket(s, Date.parse(sample.occurredTime!)) ? ` · ${words.clipped}` : ''}`,
       }))) : [],
       unit, precision, statistic: spec.stat, seriesIs: 'measurement', spanSeconds: span,
     });
@@ -106,6 +112,9 @@ function DevicePeriods({ widget, hub, ds }: {
         }}>
           <div>{aggregate.stats[spec.stat]} · {spanLabel(interval)}</div>
           {ignored && <div role="status">{words.historyOnly}</div>}
+          {misaligned && <div role="status">{words.misaligned}</div>}
+          {canPlot && series.some((s) => s.samples.some((x) => isPartialBucket(s, Date.parse(x.occurredTime!)))) &&
+            <div role="status">{words.clippedNote}</div>}
           {!grouped && <div role="status">{aggregate.loading}</div>}
           {grouped && <div role="list" aria-label={words.periods}>
             {grouped.map(({ label, dates, status }) => (
@@ -126,7 +135,10 @@ function periodStatus(
   period: ChartPeriod, series: ReturnType<typeof periodSeries>, words: ReturnType<typeof periodChartStrings>,
 ): string | undefined {
   const { read } = period;
-  if (read.status === 'failed') return errorCode(read.error) === 'LIMIT_EXCEEDED' ? words.capped : words.failed;
+  if (read.status === 'failed') {
+    if (read.error instanceof Error && read.error.message === PERIOD_TIMEOUT) return words.stalled;
+    return errorCode(read.error) === 'LIMIT_EXCEEDED' ? words.capped : words.failed;
+  }
   if (read.status === 'unavailable') return words.unsupported;
   if (read.status !== 'ready') return aggregateStrings().loading;
   if (read.samples.length === 0) return words.missing;
@@ -158,7 +170,8 @@ function SeriesValues({ entry, date, value }: {
   const position = Math.min(index, entry.count - 1);
   const at = entry.first + position * entry.width;
   const sample = entry.samples.find((s) => Date.parse(s.occurredTime ?? '') === at);
-  const detail = `${date(at)} · ${sample?.value == null ? words.noReading : value(sample.value)}`;
+  const detail = `${date(at)} · ${sample?.value == null ? words.noReading : value(sample.value)}${
+    sample?.value != null && isPartialBucket(entry, at) ? ` · ${words.clipped}` : ''}`;
   return (
     <details>
       <summary>{entry.name}</summary>

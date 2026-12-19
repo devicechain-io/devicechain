@@ -29,7 +29,13 @@ export function periodSeries(period: ChartPeriod, names: readonly string[], inte
 }
 
 type Series = ReturnType<typeof periodSeries>[number];
-type Point = [position: number, value: number | null, actualStart: number];
+type Point = [position: number, value: number | null, actualStart: number, partial: boolean];
+
+// A bucket the window cuts holds only part of a bucket's readings: its value is not a complete
+// sum, average or count, and must never be read as one.
+export function isPartialBucket(series: Pick<Series, 'period' | 'width'>, start: number): boolean {
+  return start < series.period.from || start + series.width > series.period.to;
+}
 
 function points(series: Series, gaps: boolean): Point[] {
   const { period, width } = series;
@@ -39,10 +45,10 @@ function points(series: Series, gaps: boolean): Point[] {
     const start = Date.parse(sample.occurredTime!);
     if (gaps && previous !== undefined && start - previous > width) {
       const missing = previous + width;
-      result.push([missing + width / 2 + period.shift, null, missing]);
+      result.push([missing + width / 2 + period.shift, null, missing, false]);
     }
     const center = (Math.max(start, period.from) + Math.min(start + width, period.to)) / 2;
-    result.push([center + period.shift, sample.value, start]);
+    result.push([center + period.shift, sample.value, start, isPartialBucket(series, start)]);
     previous = start;
   }
   return result;
@@ -92,7 +98,9 @@ export function PeriodPlot({ series, current, type, interval, date, value, unit,
       return {
         ...baseSeries[i],
         type: bar ? 'bar' : 'line',
-        data: points(s, !bar),
+        data: points(s, !bar).map((point) => (point[3] ? {
+          value: point, itemStyle: { color, opacity: 0.4, borderColor: color, borderType: 'dotted', borderWidth: 1 },
+        } : point)),
         encode: { x: 0, y: 1 },
         itemStyle: { color, opacity: earlier ? 0.42 : 1, borderColor: color, borderType: earlier ? 'dashed' : 'solid' },
         ...(bar ? { barMaxWidth: barWidth, barMinHeight: 2 } : {
@@ -109,8 +117,8 @@ export function PeriodPlot({ series, current, type, interval, date, value, unit,
       formatter: (rows: Array<{ seriesIndex: number; value: Point }>) => rows.map((row) => {
         const s = plotted[row.seriesIndex];
         const name = s.name.replace(/\{/g, '｛').replace(/\}/g, '｝');
-        const [, number, actual] = row.value;
-        return `${name} · ${date(actual)} · ${number === null ? words.noReading : value(number)}`;
+        const [, number, actual, partial] = row.value;
+        return `${name} · ${date(actual)} · ${number === null ? words.noReading : value(number)}${partial ? ` · ${words.clipped}` : ''}`;
       }).join('\n'),
     },
   };
