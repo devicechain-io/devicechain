@@ -380,7 +380,7 @@ func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		clear, err := api.CommandGrantsClear(tenant, stamp)
+		_, clear, err := api.CommandGrantsClear(tenant, stamp)
 		done <- result{clear, err}
 	}()
 	// Observe the actual wait from the blocking connection, without relying
@@ -399,19 +399,19 @@ WHERE relation = '"command-delivery".commands'::regclass AND mode = 'ShareLock'
 	_, parked, err := api.ParkClaim(tenant, cmd.Token, "before")
 	require.NoError(t, err)
 	require.True(t, parked)
-	clear, err := api.CommandGrantsClear(tenant, stamp)
+	_, clear, err := api.CommandGrantsClear(tenant, stamp)
 	require.NoError(t, err)
 	require.True(t, clear)
 	for i, table := range guards {
 		setGuard(table, " DISABLE TRIGGER "+names[i])
-		clear, err := api.CommandGrantsClear(tenant, stamp)
+		_, clear, err := api.CommandGrantsClear(tenant, stamp)
 		require.ErrorIs(t, err, errControlDeferred)
 		require.False(t, clear)
 		setGuard(table, " ENABLE ALWAYS TRIGGER "+names[i])
 	}
 	// An enabled v1.16 guard is drift too, even with both writer triggers armed.
 	setGuard("commands", " ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control")
-	clear, err = api.CommandGrantsClear(tenant, stamp)
+	_, clear, err = api.CommandGrantsClear(tenant, stamp)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, clear)
 	setGuard("commands", " DISABLE TRIGGER dc_enforce_dispatch_control")
