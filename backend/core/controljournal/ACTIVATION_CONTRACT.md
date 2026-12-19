@@ -63,7 +63,13 @@ Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `sto
 | `key-endorsement`, `activation-binding` | user-management | reserved for owner enrolment and owner operations |
 | `owner-operation` | an owner's per-boot key | reserved for owner endpoints |
 
-user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The private half is sealed under the instance root key and exists only while the key is active. The public half is committed to `iam_control_activation_signing_keys` in the same transaction, before its first signature. A database trigger refuses to delete or change it, because an owner database can hold a release that names it. A replacement instance root key needs the matching escrow restore, as for the JWT keys.
+user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
+
+A start only reads the key. A missing or unreadable key blocks activation (`ACTIVATION_KEY_MISSING`, `ACTIVATION_KEY_UNREADABLE`) and never stops user-management. Nothing creates another key in its place. The private half is sealed under the instance root key and exists only while the key is active. The public half is committed to `iam_control_activation_signing_keys` in the same transaction, before its first signature. A database trigger refuses to delete or change it, because an owner database can hold a release that names it. A replacement instance root key needs the matching escrow restore, as for the JWT keys.
+
+The signature does not name the instance. A database restored under another name must still verify its own receipts, so a copied database is the same trust domain as its original. Owner enrolment binds the instance on its own channel.
+
+`iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
 
 ## Owner state
 

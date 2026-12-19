@@ -314,7 +314,7 @@ witness_test() {
       echo "--- PASS: TestAttributeJournalHoldBracketsFleetPostingOnPostgres (0.01s)"
       ;;
     *'^TestClaimsV20ActivationSigner'*)
-      for suffix in FirstKey Journal OldPod; do
+      for suffix in FirstKey Registry Journal OldPod; do
         if [[ "$WORKER_PLANT" == claims-signer && "$suffix" == OldPod ]]; then continue; fi
         echo "--- PASS: TestClaimsV20ActivationSigner${suffix}Postgres (0.01s)"
       done

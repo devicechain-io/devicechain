@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- User management now stores a separate signing key for future activation proofs. JWT rotation no longer determines how long those proofs can be verified. The existing instance root-key escrow covers the new key. Activation enforcement remains disabled.
+- Future activation proofs will use a signing key of their own, so JWT rotation no longer determines how long they can be verified. The upgrade creates no key: the first activation will. The existing instance root-key escrow will cover it. Activation enforcement remains disabled.
 
 ## es
 
-- La gestión de usuarios ahora guarda una clave de firma independiente para las futuras pruebas de activación. La rotación de JWT ya no determina durante cuánto tiempo se pueden verificar esas pruebas. La custodia existente de la clave raíz de la instancia cubre la nueva clave. La aplicación de las reglas de activación sigue deshabilitada.
+- Las futuras pruebas de activación usarán su propia clave de firma, por lo que la rotación de JWT ya no determina durante cuánto tiempo se pueden verificar. La actualización no crea ninguna clave: lo hará la primera activación. La custodia existente de la clave raíz de la instancia la cubrirá. La aplicación de las reglas de activación sigue deshabilitada.
 
 ## zh-CN
 
-- 用户管理服务现在为未来的激活证明保存独立的签名密钥。JWT 密钥轮换不再决定这些证明的可验证期限。现有的实例根密钥托管机制涵盖新密钥。激活强制执行仍处于禁用状态。
+- 未来的激活证明将使用独立的签名密钥，因此 JWT 密钥轮换不再决定这些证明的可验证期限。升级不会创建密钥，首次激活时才会创建。现有的实例根密钥托管机制将涵盖该密钥。激活强制执行仍处于禁用状态。

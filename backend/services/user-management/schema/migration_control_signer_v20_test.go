@@ -29,4 +29,11 @@ func TestControlSignerRegistryConstraints(t *testing.T) {
 		"activation verification keys are retained")
 	require.ErrorContains(t, db.Exec("UPDATE iam_control_activation_signing_keys SET public_key = zeroblob(32) WHERE NOT active").Error,
 		"activation verification keys are retained")
+	require.ErrorContains(t, db.Exec("UPDATE iam_control_activation_signing_keys SET key_id = ? WHERE NOT active", strings.Repeat("c", 64)).Error,
+		"activation verification keys are retained")
+	require.ErrorContains(t, db.Exec("INSERT INTO iam_control_activation_signing_keys (key_id, public_key, active, tenant_id) VALUES (?, zeroblob(32), FALSE, 'acme')",
+		strings.Repeat("e", 64)).Error, "control_signer_instance_scope")
+	short := "INSERT INTO iam_control_activation_signing_keys (key_id, public_key, active) VALUES (?, zeroblob(?), FALSE)"
+	require.ErrorContains(t, db.Exec(short, strings.Repeat("d", 63), 32).Error, "control_signer_kid_length")
+	require.ErrorContains(t, db.Exec(short, strings.Repeat("d", 64), 31).Error, "control_signer_public_length")
 }

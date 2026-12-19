@@ -21,7 +21,10 @@ import (
 
 var ErrActivationFencedForTest = errActivationFenced
 
-const CompleteActivationForTest = completeActivation
+const (
+	PrepareActivationForTest  = prepareActivation
+	CompleteActivationForTest = completeActivation
+)
 
 func ActivationStoreForTest(t *testing.T) (*Store, *rdb.RdbManager, ControlRequest) {
 	t.Helper()
@@ -44,6 +47,32 @@ func ArmedCoordinatorForTest(s *Store, keys cr.Keys) *Coordinator {
 		return r, err
 	}
 	return c
+}
+
+// WithUserManagementPodsForTest copies c with another answer about user-management's pods.
+func WithUserManagementPodsForTest(c *Coordinator, pods []cr.Writer) *Coordinator {
+	out := *c
+	out.scan = func(context.Context, string, string) cr.Census {
+		census := cleanCensus()
+		census.Writers[cj.UserManagement] = pods
+		return census
+	}
+	return &out
+}
+
+func OnOwnerCallForTest(c *Coordinator, called func()) {
+	owners := c.owners
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		called()
+		return owners(ctx, v, p, w, d)
+	}
+}
+
+// ExpireLeaseForTest lets the next pass start without waiting out the last one's lease.
+func ExpireLeaseForTest(t *testing.T, s *Store) {
+	t.Helper()
+	require.NoError(t, s.sys(t.Context()).Model(&journalRequest{}).Where("finished_at IS NULL").
+		UpdateColumns(map[string]any{"lease_owner": nil, "lease_until": nil}).Error)
 }
 
 // StoredReceiptForTest reads one receipt, and ReplaceEvidenceForTest rewrites its evidence

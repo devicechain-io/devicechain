@@ -70,11 +70,20 @@ func activationPostgresChain(t *testing.T) func([]*gormigrate.Migration) *rdb.Rd
 
 func TestClaimsV20ActivationSignerFirstKeyPostgres(t *testing.T) {
 	connect := activationPostgres(t)
+	// Under repeatable read the second replica would look for a key in a snapshot from
+	// before the first one's commit, so the signer must not inherit this default.
+	var name string
+	first := connect().Database
+	require.NoError(t, first.Raw("SELECT current_database()").Scan(&name).Error)
+	require.NoError(t, first.Exec(`ALTER DATABASE "`+name+`" SET default_transaction_isolation = 'repeatable read'`).Error)
 	left, right := connect(), connect()
+	var isolation string
+	require.NoError(t, left.Database.Raw("SHOW default_transaction_isolation").Scan(&isolation).Error)
+	require.Equal(t, "repeatable read", isolation)
 	cfg := rootKeyConfig(t)
 	lm, ls := keysTestManager(t, left.Database, cfg)
 	rm, rs := keysTestManager(t, right.Database, cfg)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	// Queue both replicas behind a third session's lock while the table is
 	// empty. The second must see the first replica's committed key.
@@ -85,12 +94,10 @@ func TestClaimsV20ActivationSignerFirstKeyPostgres(t *testing.T) {
 	require.NoError(t, blocker.Exec("LOCK TABLE iam_control_activation_signing_keys IN SHARE ROW EXCLUSIVE MODE").Error)
 	results := make(chan error, 2)
 	go func() {
-		_, err := OpenActivationSigner(ctx, lm.db, ls)
-		results <- err
+		results <- NewActivationSigner(lm.db, ls).Mint(ctx, thisRelease())
 	}()
 	go func() {
-		_, err := OpenActivationSigner(ctx, rm.db, rs)
-		results <- err
+		results <- NewActivationSigner(rm.db, rs).Mint(ctx, thisRelease())
 	}()
 	require.Eventually(t, func() bool {
 		var waiting int
@@ -107,7 +114,76 @@ func TestClaimsV20ActivationSignerFirstKeyPostgres(t *testing.T) {
 	require.True(t, rows[0].Active)
 	require.Len(t, storedSecrets(t, sys), 1)
 
-	checkActivationWrongRoot(t, lm.db, rows[0].KeyID)
+	checkActivationWrongRoot(t, lm.db, func(s *ActivationSigner) error {
+		err := s.Check(ctx)
+		require.ErrorContains(t, err, rows[0].KeyID)
+		return err
+	})
+
+	// The wait for the registry lock is bounded, and a lock let go within it is retried.
+	signer := NewActivationSigner(lm.db, ls)
+	for name, hold := range map[string]time.Duration{"kept": time.Minute, "let go": activationKeyLockWait + activationKeyLockWait/2} {
+		holder := sys.Begin()
+		require.NoError(t, holder.Error)
+		require.NoError(t, holder.Exec("LOCK TABLE iam_control_activation_signing_keys IN SHARE ROW EXCLUSIVE MODE").Error)
+		released := time.AfterFunc(hold, func() { holder.Rollback() })
+		started := time.Now()
+		_, err := signer.Rotate(ctx)
+		if name == "kept" {
+			require.True(t, rdb.IsLockNotAvailable(err), "want a lock timeout, got %v", err)
+			require.NoError(t, signer.Check(ctx), "a reader never waits for the writer's lock")
+			require.Less(t, time.Since(started), 8*time.Second)
+			require.True(t, released.Stop())
+			require.NoError(t, holder.Rollback().Error)
+			continue
+		}
+		require.NoError(t, err)
+	}
+}
+
+// The database keeps every published key, and replaying the migration neither waits long for
+// a lock nor follows the session's search path.
+func TestClaimsV20ActivationSignerRegistryPostgres(t *testing.T) {
+	connect := activationPostgres(t)
+	mgr := connect()
+	_, store := keysTestManager(t, mgr.Database, rootKeyConfig(t))
+	signer := mintedSigner(t, mgr, store)
+	db := registry(t.Context(), signer)
+	for _, stmt := range []string{
+		"DELETE FROM iam_control_activation_signing_keys", "TRUNCATE iam_control_activation_signing_keys",
+		"UPDATE iam_control_activation_signing_keys SET key_id = repeat('a', 64)",
+		"UPDATE iam_control_activation_signing_keys SET public_key = decode(repeat('ab', 32), 'hex')",
+		"INSERT INTO iam_control_activation_signing_keys (key_id, public_key, active) VALUES (repeat('a', 63), decode(repeat('ab', 32), 'hex'), FALSE)",
+		"INSERT INTO iam_control_activation_signing_keys (key_id, public_key, active) VALUES (repeat('a', 64), decode(repeat('ab', 31), 'hex'), FALSE)",
+		"INSERT INTO iam_control_activation_signing_keys VALUES (repeat('b', 64), decode(repeat('ab', 32), 'hex'), FALSE, 'acme')",
+	} {
+		require.Equal(t, "23514", rdb.SQLState(db.Exec(stmt).Error), stmt)
+	}
+
+	// A tenant purge runs this statement on every table with a tenant column.
+	require.NoError(t, db.Exec("DELETE FROM iam_control_activation_signing_keys WHERE tenant_id = 'acme'").Error)
+
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	require.NoError(t, holder.Exec("LOCK TABLE iam_control_activation_signing_keys IN ACCESS EXCLUSIVE MODE").Error)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	err := schema.NewControlSignerV20().Migrate(registry(ctx, signer))
+	require.True(t, rdb.IsLockNotAvailable(err), "want a lock timeout, got %v", err)
+	require.NoError(t, holder.Rollback().Error)
+
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		if err := conn.Exec("SET search_path = public").Error; err != nil {
+			return err
+		}
+		defer conn.Exec("RESET search_path")
+		return schema.NewControlSignerV20().Migrate(conn)
+	}))
+	var stray bool
+	require.NoError(t, db.Raw("SELECT to_regclass('public.iam_control_activation_signing_keys') IS NOT NULL").Scan(&stray).Error)
+	require.False(t, stray)
+	require.NoError(t, signer.Check(t.Context()))
 }
 
 func TestClaimsV20ActivationSignerJournalPostgres(t *testing.T) {
@@ -169,8 +245,11 @@ func TestClaimsV20ActivationSignerOldPodPostgres(t *testing.T) {
 
 	upgraded := connect(schema.Migrations)
 	_, store := keysTestManager(t, upgraded.Database, cfg)
-	signer, err := OpenActivationSigner(ctx, upgraded, store)
-	require.NoError(t, err)
+	// This build starts beside the old pod and leaves the registry empty.
+	signer := NewActivationSigner(upgraded, store)
+	require.NoError(t, signer.Check(ctx))
+	require.Zero(t, keyCount(t, signer))
+	require.NoError(t, signer.Mint(ctx, thisRelease()))
 	evidence, err := signer.Sign(ctx, controljournal.PurposeStoredReceipt, []byte("statement"))
 	require.NoError(t, err)
 	_, err = signer.Rotate(ctx)
@@ -189,15 +268,15 @@ func TestClaimsV20ActivationSignerOldPodPostgres(t *testing.T) {
 	}
 
 	_, store = keysTestManager(t, upgraded.Database, cfg)
-	signer, err = OpenActivationSigner(ctx, upgraded, store)
-	require.NoError(t, err)
-	payload, err := signer.Verify(signer.database(ctx), controljournal.PurposeStoredReceipt, evidence)
+	signer = NewActivationSigner(upgraded, store)
+	require.NoError(t, signer.Check(ctx))
+	payload, err := signer.Verify(registry(ctx, signer), controljournal.PurposeStoredReceipt, evidence)
 	require.NoError(t, err)
 	require.Equal(t, "statement", string(payload))
 	var keys, active int64
-	require.NoError(t, signer.database(ctx).Model(&activationSigningKey{}).Count(&keys).Error)
-	require.NoError(t, signer.database(ctx).Model(&activationSigningKey{}).Where("active").Count(&active).Error)
+	require.NoError(t, registry(ctx, signer).Model(&activationSigningKey{}).Count(&keys).Error)
+	require.NoError(t, registry(ctx, signer).Model(&activationSigningKey{}).Where("active").Count(&active).Error)
 	require.EqualValues(t, 2, keys)
 	require.EqualValues(t, 1, active)
-	require.Equal(t, 2, len(storedSecrets(t, signer.database(ctx))), "one sealed half for each signer")
+	require.Equal(t, 2, len(storedSecrets(t, registry(ctx, signer))), "one sealed half for each signer")
 }

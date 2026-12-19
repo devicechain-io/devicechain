@@ -201,9 +201,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ControlActivationSigner, err = identity.OpenActivationSigner(ctx, RdbManager, secretStore)
-	if err != nil {
-		return err
+	// The first activation creates its key, never this start. A key that cannot be used blocks
+	// claims activation only, so it is reported and the service starts.
+	ControlActivationSigner = identity.NewActivationSigner(RdbManager, secretStore)
+	if err := ControlActivationSigner.Check(ctx); err != nil {
+		log.Error().Err(err).Msg("The claims activation signing key cannot be used. Claims activation is blocked until it is restored. Nothing else is affected.")
 	}
 
 	// The ADR-024 store. It is built HERE, before the admin handler is registered below,

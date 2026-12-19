@@ -495,7 +495,7 @@ stage_claims_journal() {
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in FirstKeyPostgres JournalPostgres OldPodPostgres; do
+  for witness in FirstKeyPostgres RegistryPostgres JournalPostgres OldPodPostgres; do
     if ! grep -q -- "^--- PASS: TestClaimsV20ActivationSigner$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20ActivationSigner$witness" >&2
       exit 1

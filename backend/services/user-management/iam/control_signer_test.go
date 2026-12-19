@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -47,14 +48,34 @@ func checkDurableSigner(t *testing.T, s *iam.Store, mgr *rdb.RdbManager, in iam.
 	open := func() *identity.ActivationSigner {
 		store, err := secrets.NewFromConfig(ctx, cfg, mgr.Database)
 		require.NoError(t, err)
-		signer, err := identity.OpenActivationSigner(ctx, mgr, store)
-		require.NoError(t, err)
-		return signer
+		return identity.NewActivationSigner(mgr, store)
 	}
 	signer := open()
 	c := iam.ArmedCoordinatorForTest(s, signer)
-	_, err = c.Request(ctx, in)
+	var keys int64
+	registered := func() int64 {
+		require.NoError(t, iam.SystemDBForTest(ctx, s).Table("iam_control_activation_signing_keys").Count(&keys).Error)
+		return keys
+	}
+
+	// An older user-management pod blocks the request, and later the first signature.
+	for name, pods := range map[string][]cr.Writer{"none found": nil, "an older one": {{Name: "um-old", ExpectedArea: true}}} {
+		status, err := iam.WithUserManagementPodsForTest(c, pods).Request(ctx, in)
+		require.NoError(t, err)
+		require.Equal(t, "BLOCKED", status.Phase, name)
+		require.Equal(t, "USER_MANAGEMENT_RELEASE_UNPROVEN", status.Blockers[0].Code, name)
+	}
+	status, err := c.Request(ctx, in)
 	require.NoError(t, err)
+	require.Equal(t, iam.PrepareActivationForTest, status.Phase)
+	require.Zero(t, registered(), "recording a request signs nothing")
+	called := 0
+	old := iam.WithUserManagementPodsForTest(c, []cr.Writer{{Name: "um-old", ExpectedArea: true}})
+	iam.OnOwnerCallForTest(old, func() { called++ })
+	require.ErrorContains(t, old.Resume(ctx), cr.ErrOldIssuer.Error())
+	require.Zero(t, registered())
+	require.Zero(t, called, "an owner was asked for a receipt nobody could sign")
+	iam.ExpireLeaseForTest(t, s)
 	for range 3 {
 		require.NoError(t, c.Resume(ctx))
 	}
@@ -65,7 +86,7 @@ func checkDurableSigner(t *testing.T, s *iam.Store, mgr *rdb.RdbManager, in iam.
 		require.NoError(t, c.Resume(ctx))
 	}
 	active := func() (*iam.ControlStatus, error) { return c.Status(ctx, in.Tenant) }
-	status, err := active()
+	status, err = active()
 	require.NoError(t, err)
 	require.Equal(t, iam.CompleteActivationForTest, status.Phase)
 	require.Equal(t, control.ModeEnforce, status.Effective)
@@ -80,25 +101,55 @@ func checkDurableSigner(t *testing.T, s *iam.Store, mgr *rdb.RdbManager, in iam.
 	require.NoError(t, err)
 	unpublished, err := cj.SignActivationEvidence(cj.PurposeReleaseAuthorization, foreign, cr.Statement(release))
 	require.NoError(t, err)
-	wrongPurpose, err := signer.Sign(ctx, cj.PurposeStoredReceipt, cr.Statement(release))
-	require.NoError(t, err)
 	other := release
 	other.Epoch++
 	otherOperation, err := cr.Attest(ctx, signer, other)
 	require.NoError(t, err)
-	unknownField, err := signer.Sign(ctx, cj.PurposeReleaseAuthorization,
-		append([]byte(`{"Later":1,`), cr.Statement(release)[1:]...))
-	require.NoError(t, err)
-	for name, evidence := range map[string][]byte{
-		"a key that was never published": unpublished, "another purpose": wrongPurpose,
-		"another operation": otherOperation, "a field this build does not know": unknownField,
+	statement := cr.Statement(release)
+	sign := func(purpose cj.ActivationPurpose, payload string) []byte {
+		evidence, err := signer.Sign(ctx, purpose, []byte(payload))
+		require.NoError(t, err)
+		return evidence
+	}
+	nested := strings.Replace(string(statement), `"Evidence":null`, `"Evidence":"AA=="`, 1)
+	require.NotEqual(t, string(statement), nested)
+	for name, bad := range map[string]struct {
+		receipt  cj.ActivationReceipt
+		evidence []byte
+	}{
+		"a key that was never published":   {release, unpublished},
+		"another operation":                {release, otherOperation},
+		"a release signed as a receipt":    {release, sign(cj.PurposeStoredReceipt, string(statement))},
+		"a receipt signed as a release":    {census, sign(cj.PurposeReleaseAuthorization, string(cr.Statement(census)))},
+		"a field this build does not know": {release, sign(cj.PurposeReleaseAuthorization, `{"Later":1,`+string(statement[1:]))},
+		"a second statement after it":      {release, sign(cj.PurposeReleaseAuthorization, string(statement)+string(statement))},
+		"evidence inside the evidence":     {release, sign(cj.PurposeReleaseAuthorization, nested)},
 	} {
-		iam.ReplaceEvidenceForTest(t, s, release.Owner, release.Kind, evidence)
+		iam.ReplaceEvidenceForTest(t, s, bad.receipt.Owner, bad.receipt.Kind, bad.evidence)
 		_, err := active()
 		require.ErrorIs(t, err, iam.ErrActivationFencedForTest, name)
+		iam.ReplaceEvidenceForTest(t, s, bad.receipt.Owner, bad.receipt.Kind, bad.receipt.Evidence)
 	}
-	iam.ReplaceEvidenceForTest(t, s, release.Owner, release.Kind, release.Evidence)
 	status, err = active()
 	require.NoError(t, err)
 	require.True(t, status.Active)
+
+	// A key that cannot be used blocks the next request and says which fault it is.
+	next := in
+	next.RequestID, next.ExpectedRevision, next.ExpectedEffectiveRevision = "next", 2, 2
+	store, err := secrets.NewFromConfig(ctx, cfg, mgr.Database)
+	require.NoError(t, err)
+	var names []string
+	db := iam.SystemDBForTest(ctx, s)
+	require.NoError(t, db.Model(&secrets.Secret{}).Where("name LIKE 'identity/activation-signing-key/%'").Pluck("name", &names).Error)
+	require.Len(t, names, 1)
+	ref := secrets.SecretRef{Scope: secrets.ScopeInstance, Name: names[0]}
+	require.NoError(t, store.Put(ctx, ref, []byte("short")))
+	status, err = c.Request(ctx, next)
+	require.NoError(t, err)
+	require.Equal(t, []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "ACTIVATION_KEY_UNREADABLE"}}, status.Blockers)
+	require.NoError(t, store.Delete(ctx, ref))
+	status, err = c.Request(ctx, next)
+	require.NoError(t, err)
+	require.Equal(t, []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "ACTIVATION_KEY_MISSING"}}, status.Blockers)
 }

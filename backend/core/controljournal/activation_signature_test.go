@@ -4,6 +4,7 @@
 package controljournal
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -55,4 +56,44 @@ func TestActivationEvidenceNamesTheKeyThatSignedIt(t *testing.T) {
 	copy(evidence[1+sha256.Size:], ed25519.Sign(signer, activationMessage(PurposeStoredReceipt, evidence)))
 	_, err = VerifyActivationEvidence(PurposeStoredReceipt, evidence, func(string) (ed25519.PublicKey, error) { return other, nil })
 	require.ErrorIs(t, err, ErrActivationEvidence)
+}
+
+// The signature covers the version and the key ID. A lookup that answers with the signing
+// key under any name leaves only the signature to notice a changed header.
+func TestActivationEvidenceSignsItsHeader(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	evidence, err := SignActivationEvidence(PurposeStoredReceipt, private, []byte("payload"))
+	require.NoError(t, err)
+	for _, at := range []int{0, 1, sha256.Size} {
+		changed := bytes.Clone(evidence)
+		changed[at] ^= 1
+		require.NotEqual(t, activationMessage(PurposeStoredReceipt, evidence), activationMessage(PurposeStoredReceipt, changed), "byte %d", at)
+	}
+}
+
+func TestActivationEvidenceRefusesItsShapeBeforeItsKey(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	evidence, err := SignActivationEvidence(PurposeStoredReceipt, private, []byte("payload"))
+	require.NoError(t, err)
+	untouched := func(string) (ed25519.PublicKey, error) {
+		t.Error("looked up a key for malformed evidence")
+		return nil, nil
+	}
+	later := bytes.Clone(evidence)
+	later[0]++
+	for name, bad := range map[string][]byte{
+		"empty": nil, "no payload": evidence[:activationEvidenceHeader], "a later version": later,
+		"too long": append(bytes.Clone(evidence), make([]byte, maxActivationEvidence)...),
+	} {
+		_, err := VerifyActivationEvidence(PurposeStoredReceipt, bad, untouched)
+		require.ErrorIs(t, err, ErrActivationEvidence, name)
+	}
+	_, err = VerifyActivationEvidence(PurposeStoredReceipt, evidence, nil)
+	require.ErrorIs(t, err, ErrActivationEvidence)
+	for _, payload := range [][]byte{nil, make([]byte, maxActivationEvidence-activationEvidenceHeader+1)} {
+		_, err = SignActivationEvidence(PurposeStoredReceipt, private, payload)
+		require.ErrorIs(t, err, ErrActivationEvidence)
+	}
 }

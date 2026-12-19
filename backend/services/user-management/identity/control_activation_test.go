@@ -4,54 +4,127 @@
 package identity
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/secrets/escrow"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-func TestActivationKeyWrongRootRefused(t *testing.T) {
-	db := keysTestDB(t)
-	ctx := t.Context()
-	rdbm := &rdb.RdbManager{Database: db}
-	_, store := keysTestManager(t, db, rootKeyConfig(t))
-	signer, err := OpenActivationSigner(ctx, rdbm, store)
-	require.NoError(t, err)
-	var row activationSigningKey
-	require.NoError(t, signer.database(ctx).Where("active").Take(&row).Error)
-	checkActivationWrongRoot(t, rdbm, row.KeyID)
-	require.Len(t, storedSecrets(t, db), 1)
-	require.NoError(t, store.Delete(ctx, row.ref()))
-	_, err = OpenActivationSigner(ctx, rdbm, store)
-	require.ErrorIs(t, err, secrets.ErrSecretNotFound)
-	require.ErrorContains(t, err, row.KeyID)
+// thisRelease is a census in which every user-management pod is attested.
+func thisRelease() claimreadiness.Census {
+	return claimreadiness.Census{Writers: map[string][]claimreadiness.Writer{
+		controljournal.UserManagement: {{Name: "um-0", UID: "um-0", ExpectedArea: true, Trusted: true}},
+	}}
 }
 
-func TestActivationSignerBootReusesCommittedKey(t *testing.T) {
-	db := keysTestDB(t)
+func registry(ctx context.Context, s *ActivationSigner) *gorm.DB {
+	return s.db.DB(core.WithSystemContext(ctx))
+}
+
+func mintedSigner(t *testing.T, db *rdb.RdbManager, store secrets.SecretStore) *ActivationSigner {
+	t.Helper()
+	signer := NewActivationSigner(db, store)
+	require.NoError(t, signer.Check(t.Context()))
+	require.NoError(t, signer.Mint(t.Context(), thisRelease()))
+	return signer
+}
+
+func keyCount(t *testing.T, s *ActivationSigner) (keys int64) {
+	t.Helper()
+	require.NoError(t, registry(t.Context(), s).Model(&activationSigningKey{}).Count(&keys).Error)
+	return keys
+}
+
+// Starting, checking, signing and rotating create nothing. The first key needs a census in
+// which every user-management pod runs this release.
+func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
+	db, ctx := keysTestDB(t), t.Context()
 	_, store := keysTestManager(t, db, rootKeyConfig(t))
-	ctx := t.Context()
-	var signer *ActivationSigner
+	signer := NewActivationSigner(&rdb.RdbManager{Database: db}, store)
 	for range 2 {
-		var err error
-		signer, err = OpenActivationSigner(ctx, &rdb.RdbManager{Database: db}, store)
-		require.NoError(t, err)
+		require.NoError(t, signer.Check(ctx), "an empty registry is the normal state")
 	}
-	var rows []activationSigningKey
-	require.NoError(t, signer.database(ctx).Find(&rows).Error)
-	require.Equal(t, 1, len(rows)) // a count only: never print the rows
-	require.True(t, rows[0].Active)
+	_, err := signer.Sign(ctx, controljournal.PurposeStoredReceipt, []byte("x"))
+	require.ErrorIs(t, err, errNoActivationKey)
+	_, err = signer.Rotate(ctx)
+	require.ErrorIs(t, err, errNoActivationKey)
+	old := thisRelease()
+	old.Writers[controljournal.UserManagement] = append(old.Writers[controljournal.UserManagement],
+		claimreadiness.Writer{Name: "um-old", UID: "um-old", ExpectedArea: true})
+	err = signer.Mint(ctx, old)
+	require.ErrorIs(t, err, claimreadiness.ErrOldIssuer)
+	require.ErrorContains(t, err, "um-old")
+	require.ErrorIs(t, signer.Mint(ctx, claimreadiness.Census{}), claimreadiness.ErrOldIssuer)
+	require.Zero(t, keyCount(t, signer))
+	require.Empty(t, storedSecrets(t, db))
+
+	require.NoError(t, signer.Mint(ctx, thisRelease()))
+	// With a key in place nothing is created, so nothing needs to be proved again.
+	restarted := NewActivationSigner(signer.db, store)
+	require.NoError(t, restarted.Check(ctx))
+	require.NoError(t, restarted.Mint(ctx, claimreadiness.Census{}))
+	require.EqualValues(t, 1, keyCount(t, restarted))
 	require.Len(t, storedSecrets(t, db), 1)
+}
+
+// The three ways to lack a key read differently, and none of them creates another.
+func TestActivationKeyFaultsReadDifferently(t *testing.T) {
+	db, ctx := keysTestDB(t), t.Context()
+	rdbm := &rdb.RdbManager{Database: db}
+	_, store := keysTestManager(t, db, rootKeyConfig(t))
+	signer := mintedSigner(t, rdbm, store)
+	var row activationSigningKey
+	require.NoError(t, registry(ctx, signer).Where("active").Take(&row).Error)
+	refused := func(s *ActivationSigner) error {
+		t.Helper()
+		err := s.Check(ctx)
+		require.ErrorContains(t, err, row.KeyID)
+		require.EqualError(t, s.Mint(ctx, thisRelease()), err.Error())
+		_, rotate := s.Rotate(ctx)
+		require.EqualError(t, rotate, err.Error())
+		require.EqualValues(t, 1, keyCount(t, s))
+		return err
+	}
+	checkActivationWrongRoot(t, rdbm, refused)
+
+	const read = "test:secret_read_failed"
+	lost := errors.New("connection reset")
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(read, func(tx *gorm.DB) {
+		if tx.Statement.Table == "secrets" {
+			_ = tx.AddError(lost)
+		}
+	}))
+	err := refused(signer)
+	require.ErrorIs(t, err, lost)
+	require.NotErrorIs(t, err, claimreadiness.ErrKeyMissing)
+	require.NotErrorIs(t, err, claimreadiness.ErrKeyUnreadable)
+	require.NotContains(t, err.Error(), "root key")
+	require.NoError(t, db.Callback().Query().Remove(read))
+
+	require.NoError(t, store.Put(ctx, row.ref(), make([]byte, ed25519.SeedSize-1)))
+	err = refused(signer)
+	require.ErrorIs(t, err, claimreadiness.ErrKeyUnreadable)
+	require.ErrorContains(t, err, "invalid sealed seed")
+
+	require.NoError(t, store.Delete(ctx, row.ref()))
+	err = refused(signer)
+	require.ErrorIs(t, err, claimreadiness.ErrKeyMissing)
+	require.NotErrorIs(t, err, claimreadiness.ErrKeyUnreadable)
+	require.NotContains(t, err.Error(), "root key")
 }
 
 func TestActivationSignerRequiresRegistryCommit(t *testing.T) {
@@ -59,68 +132,77 @@ func TestActivationSignerRequiresRegistryCommit(t *testing.T) {
 	_, store := keysTestManager(t, db, rootKeyConfig(t))
 	require.NoError(t, db.Exec(`CREATE TRIGGER reject_test_signing_key BEFORE INSERT ON iam_control_activation_signing_keys
 		BEGIN SELECT RAISE(ABORT, 'fixture: registry write refused'); END`).Error)
-	signer, err := OpenActivationSigner(t.Context(), &rdb.RdbManager{Database: db}, store)
-	require.ErrorContains(t, err, "fixture: registry write refused")
-	require.Nil(t, signer)
+	signer := NewActivationSigner(&rdb.RdbManager{Database: db}, store)
+	require.ErrorContains(t, signer.Mint(t.Context(), thisRelease()), "fixture: registry write refused")
 	require.Empty(t, storedSecrets(t, db))
+}
+
+// A key created in a caller's transaction could sign before it is committed.
+func TestActivationSignerRefusesACallersTransaction(t *testing.T) {
+	db := keysTestDB(t)
+	_, store := keysTestManager(t, db, rootKeyConfig(t))
+	signer := mintedSigner(t, &rdb.RdbManager{Database: db}, store)
+	require.NoError(t, registry(t.Context(), signer).Transaction(func(tx *gorm.DB) error {
+		_, err := NewActivationSigner(&rdb.RdbManager{Database: tx}, store).Rotate(t.Context())
+		require.ErrorContains(t, err, "requires its own transaction")
+		return nil
+	}))
 }
 
 // A registry that was restored or edited wrongly stops the signer. It never mints over it.
 func TestActivationSignerRefusesAnInconsistentRegistry(t *testing.T) {
-	fixture := func(t *testing.T) (*ActivationSigner, secrets.SecretStore, *rdb.RdbManager) {
+	fixture := func(t *testing.T) (*ActivationSigner, secrets.SecretStore) {
 		db := keysTestDB(t)
 		_, store := keysTestManager(t, db, rootKeyConfig(t))
-		mgr := &rdb.RdbManager{Database: db}
-		signer, err := OpenActivationSigner(t.Context(), mgr, store)
-		require.NoError(t, err)
-		return signer, store, mgr
+		return mintedSigner(t, &rdb.RdbManager{Database: db}, store), store
 	}
 	t.Run("no active key", func(t *testing.T) {
-		signer, store, mgr := fixture(t)
-		require.NoError(t, signer.database(t.Context()).Model(&activationSigningKey{}).Where("active").UpdateColumn("active", false).Error)
-		_, err := OpenActivationSigner(t.Context(), mgr, store)
-		require.ErrorIs(t, err, ErrActivationSigningKey)
-		_, err = signer.Sign(t.Context(), controljournal.PurposeStoredReceipt, []byte("x"))
-		require.ErrorIs(t, err, ErrActivationSigningKey)
+		signer, _ := fixture(t)
+		ctx := t.Context()
+		require.NoError(t, registry(ctx, signer).Model(&activationSigningKey{}).Where("active").UpdateColumn("active", false).Error)
+		require.ErrorIs(t, signer.Check(ctx), claimreadiness.ErrKeyMissing)
+		require.ErrorIs(t, signer.Mint(ctx, thisRelease()), claimreadiness.ErrKeyMissing)
+		_, err := signer.Sign(ctx, controljournal.PurposeStoredReceipt, []byte("x"))
+		require.ErrorIs(t, err, claimreadiness.ErrKeyMissing)
+		require.EqualValues(t, 1, keyCount(t, signer))
 	})
 	t.Run("public half of another key", func(t *testing.T) {
-		signer, store, mgr := fixture(t)
-		db := signer.database(t.Context())
+		signer, store := fixture(t)
+		db := registry(t.Context(), signer)
 		require.NoError(t, db.Model(&activationSigningKey{}).Where("active").UpdateColumn("active", false).Error)
 		public, _, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		row := activationSigningKey{KeyID: controljournal.ActivationKeyID(public), PublicKey: public, Active: true}
 		require.NoError(t, db.Create(&row).Error)
 		require.NoError(t, store.Put(t.Context(), row.ref(), make([]byte, ed25519.SeedSize)))
-		_, err = OpenActivationSigner(t.Context(), mgr, store)
-		require.ErrorIs(t, err, ErrActivationSigningKey)
+		err = signer.Check(t.Context())
+		require.ErrorIs(t, err, claimreadiness.ErrKeyUnreadable)
 		require.ErrorContains(t, err, "public and sealed halves differ")
 	})
 	t.Run("key ID of another key", func(t *testing.T) {
-		signer, _, _ := fixture(t)
+		signer, _ := fixture(t)
 		public, _, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		kid := strings.Repeat("a", 64)
-		require.NoError(t, signer.database(t.Context()).Create(&activationSigningKey{KeyID: kid, PublicKey: public}).Error)
+		require.NoError(t, registry(t.Context(), signer).Create(&activationSigningKey{KeyID: kid, PublicKey: public}).Error)
 		_, err = signer.PublicKey(t.Context(), kid)
 		require.ErrorContains(t, err, "invalid activation registry public key")
 	})
 }
 
-func checkActivationWrongRoot(t *testing.T, rdbm *rdb.RdbManager, keyID string) {
+// Even when the service-wide secret self-test is bypassed, the signer must refuse the wrong
+// root and name the key.
+func checkActivationWrongRoot(t *testing.T, rdbm *rdb.RdbManager, refused func(*ActivationSigner) error) {
 	t.Helper()
-	// Even when the service-wide secret self-test is bypassed, opening the
-	// signer must refuse the wrong root and identify the failing handle.
 	root, err := rootKeyConfig(t).DecodedRootKey()
 	require.NoError(t, err)
 	defer zero(root)
 	provider, err := secrets.NewInstanceKeyProvider(root)
 	require.NoError(t, err)
-	wrong, err := OpenActivationSigner(t.Context(), rdbm, secrets.NewStore(rdbm.Database, provider))
-	require.ErrorIs(t, err, ErrActivationSigningKey)
-	require.ErrorContains(t, err, keyID)
+	err = refused(NewActivationSigner(rdbm, secrets.NewStore(rdbm.Database, provider)))
+	require.ErrorIs(t, err, claimreadiness.ErrKeyUnreadable)
+	require.NotErrorIs(t, err, claimreadiness.ErrKeyMissing)
 	require.ErrorContains(t, err, "instance root key")
-	require.Nil(t, wrong)
 }
 
 func TestActivationKeyEscrowRestartAfterJWTPrune(t *testing.T) {
@@ -136,10 +218,9 @@ func checkActivationKeyEscrowRestart(t *testing.T, db *gorm.DB, restart func(*go
 	manager, store := keysTestManager(t, db, cfg)
 	jwt, err := manager.loadSigningKeysLocked(ctx)
 	require.NoError(t, err)
-	signer, err := OpenActivationSigner(ctx, manager.db, store)
-	require.NoError(t, err)
+	signer := mintedSigner(t, manager.db, store)
 	var first activationSigningKey
-	require.NoError(t, signer.database(ctx).Where("active").Take(&first).Error)
+	require.NoError(t, registry(ctx, signer).Where("active").Take(&first).Error)
 
 	payloads := map[controljournal.ActivationPurpose][]byte{
 		controljournal.PurposeStoredReceipt:        []byte("{ \"kind\": \"ACK\" }\n"),
@@ -150,7 +231,7 @@ func checkActivationKeyEscrowRestart(t *testing.T, db *gorm.DB, restart func(*go
 		proofs[purpose], err = signer.Sign(ctx, purpose, payload)
 		require.NoError(t, err)
 		if journal != nil {
-			journal(signer.database(ctx), proofs[purpose], purpose)
+			journal(registry(ctx, signer), proofs[purpose], purpose)
 		}
 	}
 	keyID, err := signer.Rotate(ctx)
@@ -158,11 +239,11 @@ func checkActivationKeyEscrowRestart(t *testing.T, db *gorm.DB, restart func(*go
 	require.NotEqual(t, first.KeyID, keyID)
 	_, err = store.Resolve(ctx, first.ref())
 	require.ErrorIs(t, err, secrets.ErrSecretNotFound)
-	err = signer.database(ctx).Delete(&first).Error
+	err = registry(ctx, signer).Delete(&first).Error
 	require.ErrorContains(t, err, "activation verification keys are retained")
-	require.ErrorContains(t, signer.database(ctx).Model(&first).UpdateColumn("public_key", make([]byte, ed25519.PublicKeySize)).Error,
+	require.ErrorContains(t, registry(ctx, signer).Model(&first).UpdateColumn("public_key", make([]byte, ed25519.PublicKeySize)).Error,
 		"activation verification keys are retained")
-	require.NoError(t, schema.NewControlSignerV20().Migrate(signer.database(ctx)))
+	require.NoError(t, schema.NewControlSignerV20().Migrate(registry(ctx, signer)))
 
 	// Age out the original JWT key via the real rotation and retention path.
 	now := time.Now().UTC()
@@ -198,15 +279,15 @@ func checkActivationKeyEscrowRestart(t *testing.T, db *gorm.DB, restart func(*go
 		db = restart(db)
 	}
 	newManager, restoredStore := keysTestManager(t, db, cfg)
-	restarted, err := OpenActivationSigner(ctx, newManager.db, restoredStore)
-	require.NoError(t, err)
+	restarted := NewActivationSigner(newManager.db, restoredStore)
+	require.NoError(t, restarted.Check(ctx))
 	for purpose, proof := range proofs {
 		if journal != nil {
-			persisted := journal(restarted.database(ctx), nil, purpose)
+			persisted := journal(registry(ctx, restarted), nil, purpose)
 			require.Equal(t, proof, persisted)
 			proof = persisted
 		}
-		got, err := restarted.Verify(restarted.database(ctx), purpose, proof)
+		got, err := restarted.Verify(registry(ctx, restarted), purpose, proof)
 		require.NoError(t, err)
 		require.Equal(t, payloads[purpose], got)
 	}

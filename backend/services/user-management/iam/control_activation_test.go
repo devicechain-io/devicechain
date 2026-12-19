@@ -94,6 +94,8 @@ type fixtureKeys ed25519.PrivateKey
 func (k fixtureKeys) Sign(_ context.Context, purpose cj.ActivationPurpose, b []byte) ([]byte, error) {
 	return cj.SignActivationEvidence(purpose, ed25519.PrivateKey(k), b)
 }
+func (fixtureKeys) Check(context.Context) error           { return nil }
+func (fixtureKeys) Mint(context.Context, cr.Census) error { return nil }
 func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence []byte) ([]byte, error) {
 	return cj.VerifyActivationEvidence(purpose, evidence, func(string) (ed25519.PublicKey, error) {
 		return ed25519.PrivateKey(k).Public().(ed25519.PublicKey), nil
@@ -104,7 +106,8 @@ func cleanCensus() cr.Census {
 	return cr.Census{
 		Writers: map[string][]cr.Writer{
 			cj.DeviceManagement: {{UID: "dm", ExpectedArea: true, IP: "127.0.0.1"}},
-			cj.CommandDelivery:  {{UID: "cd1", ExpectedArea: true, IP: "127.0.0.2"}, {UID: "cd2", ExpectedArea: true, IP: "127.0.0.3"}}},
+			cj.CommandDelivery:  {{UID: "cd1", ExpectedArea: true, IP: "127.0.0.2"}, {UID: "cd2", ExpectedArea: true, IP: "127.0.0.3"}},
+			cj.UserManagement:   {{Name: "um", UID: "um", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
 			cj.CommandDelivery:  {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},

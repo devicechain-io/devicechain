@@ -180,6 +180,13 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		}
 		hash = old
 	}
+	// The first signature of the instance creates its key, on this census's proof that no
+	// older user-management pod runs. An owner is called only once the answer can be signed.
+	if !set.complete(row.Phase, census) {
+		if err := c.keys.Mint(ctx, census); err != nil {
+			return err
+		}
+	}
 	proof := row.proof(hash)
 	for _, need := range required(row.Phase, census) {
 		if _, ok := set[need]; ok {

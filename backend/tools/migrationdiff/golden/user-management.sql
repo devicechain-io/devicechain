@@ -571,6 +571,8 @@ CREATE TABLE "user-management".iam_control_activation_signing_keys (
  key_id character varying(64) NOT NULL,
  public_key bytea NOT NULL,
  active boolean NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT control_signer_instance_scope CHECK ((tenant_id IS NULL)),
  CONSTRAINT control_signer_kid_length CHECK ((length((key_id)::text) = 64)),
  CONSTRAINT control_signer_public_length CHECK ((length(public_key) = 32))
 );
@@ -913,7 +915,8 @@ CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
-CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key OR TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
+CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key ON "user-management".iam_control_activation_signing_keys FOR EACH ROW EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
+CREATE TRIGGER retain_control_signer_table BEFORE TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
