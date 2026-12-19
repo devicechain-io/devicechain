@@ -139,10 +139,6 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 }
 
 func (w *Worker) pass(ctx context.Context, db *gorm.DB) error {
-	// The session settings below outlive the pass on a pooled connection otherwise.
-	defer func() {
-		_ = db.WithContext(context.Background()).Exec(`RESET statement_timeout`).Error
-	}()
 	// 🔴 THE ONE CROSS-TENANT READ: the list of active jobs (and the age of the oldest) across
 	// every tenant, from a table of a few rows. Nothing else runs under this context: each job
 	// is then worked under its own tenant (runJob), so every read and write of a tenant's data
