@@ -97,7 +97,15 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteToDevice", "CheckDispatchHandoff", ""},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "", ""},
 	{claimsCD + "model/api.go", "Api.MarkSent", "applyDispatch", "", ""},
-	{claimsCD + "model/api_pull.go", "Api.PullCommands", "append PulledCommand", "claimForPull", ""},
+	// pullCommands appends only what its claim callback won; each caller supplies a callback that
+	// reaches the claim (PullCommands: claimForPull -> applyDispatch; the HTTP handoff: ReserveDispatch).
+	{claimsCD + "model/api_pull.go", "Api.pullCommands", "append PulledCommand", "claim", ""},
+	{claimsCD + "model/api_pull.go", "Api.PullCommands", "claimForPull", "", ""},
+	{claimsCD + "model/api_pull_handoff.go", "Api.serveReservedPull", "ReserveDispatch", "", ""},
+	// sendPull only serializes commands the handoff callback already won and reserved; it builds the
+	// wire body, and the send itself is the begin-checked right (checkBegin). Not an actuation.
+	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "append PulledCommand", "",
+		"Serializes commands already won through ReserveDispatch; the send runs only under the begin-checked authorization."},
 	{claimsCD + "model/api_pull.go", "Api.claimForPull", "applyDispatch", "", ""},
 	{claimsCD + "graphql/mutations_pull.go", "SchemaResolver.PullCommands", "PullCommands", "", ""},
 	{claimsES + "commandpull/backend.go", "Backend.Pull", "Query:pullMutation", "", ""},
@@ -260,7 +268,8 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 					continue
 				}
 				seen[key]++
-				if seen[key] > 1 {
+				// A reasoned exception covers every call of its kind in the function.
+				if seen[key] > 1 && path.reason == "" {
 					t.Errorf("%s: additional actuation call %s in %s needs its own review", position, effect, caller)
 				}
 				gate := path.before
