@@ -109,7 +109,7 @@ exit 42''',
                 (APPLY, CHART_RESET + "\nError: Unsupported argument", 2, 42, 1),
                 (APPLY, "Error: Unsupported argument\n" + CHART_RESET, 2, 42, 1),
                 (APPLY, CHART_RESET + "\nchecksum mismatch", 2, 42, 1),
-                (APPLY, 'Error: Get "https://example.test/index.yaml": connection reset by peer', 2, 42, 1),
+                (APPLY, 'Error: Get "https://example.test/readme.html": connection reset by peer', 2, 42, 1),
                 (APPLY, 'Error: cannot re-use a name that is still in use', 2, 42, 1),
             ]:
                 with self.subTest(command=command, diagnostic=diagnostic):
@@ -127,6 +127,30 @@ exit 42''',
                                      ["5", "15", "45"][:want_calls - 1])
                     if want_status == 0:
                         self.assertEqual(result.stdout, "ready\n")
+
+    def test_shim_agrees_with_dcctl_on_the_shared_chart_cases(self):
+        # hack/testdata/chart-download-errors.json also pins dcctl's own rule (chartdownload_test.go).
+        import json
+        cases = json.loads((ROOT / "hack/testdata/chart-download-errors.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 10)
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            for name, body in {"sleep": ":", "tofu": '''echo "$*" >> calls
+if [ "$(wc -l < calls)" -eq 2 ]; then echo ready; exit 0; fi
+printf '%s\\n' "$DIAGNOSTIC" >&2
+exit 42'''}.items():
+                path = directory / name
+                path.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
+                path.chmod(0o755)
+            for case in cases:
+                with self.subTest(case["name"]):
+                    (directory / "calls").write_text("")
+                    env = dict(os.environ, GITHUB_WORKSPACE=ROOT.as_posix(), DC_CI_TOFU="./tofu",
+                               PATH=work + os.pathsep + os.environ["PATH"], DIAGNOSTIC=case["text"])
+                    result = subprocess.run([BASH, ROOT / "hack/ci-tofu.sh", "apply", "-no-color"], cwd=work, env=env,
+                                            capture_output=True, text=True, timeout=12)
+                    calls = len((directory / "calls").read_text().splitlines())
+                    self.assertEqual((result.returncode, calls), (0, 2) if case["retry"] else (42, 1), result.stderr)
 
     def setup_tofu(self, *args, **extra):
         env = dict(os.environ, NO_PROXY="127.0.0.1", TOFU_OS_ARCH="Linux-X64", **extra)

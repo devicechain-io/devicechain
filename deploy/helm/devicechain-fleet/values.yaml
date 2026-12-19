@@ -42,3 +42,16 @@ provider:
   databaseSecretName: "" # dsn
   authSecretName: "" # public.pem
   tlsSecretName: "" # tls.crt and tls.key
+
+# Optional dedicated identity runtime. Use independent, pre-created Secrets.
+# The database and broker are never taken from a managed instance.
+providerIdentity:
+  enabled: false
+  imageDigest: ""
+  brokerImageDigest: ""
+  issuer: ""
+  databaseSecretName: "" # host, port, database, username, password, ca.crt
+  rootSecretName: "" # root-key (base64 text encoding 32 random bytes)
+  tlsSecretName: "" # tls.crt and tls.key for provider identity HTTPS
+  brokerSecretName: "" # app-password, identity-password, ca.crt
+  brokerTlsSecretName: "" # broker tls.crt and tls.key
