@@ -14,6 +14,8 @@ El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCa
 
 Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
 
+Con la vista previa de instantáneas habilitada, al activar los contadores particionados o desplegar device-management la API rechaza temporalmente la creación de cambios masivos con instantáneas y devuelve `BULK_CHANGES_NOT_ACTIVATED`. Una vez que todas las réplicas de device-management ejecuten la misma versión con la vista previa habilitada, espera unos 35 segundos y vuelve a intentarlo.
+
 ## Acceso {#access}
 
 Inicia sesión como miembro del tenant con `--tenant`, `--email` y `--password`; usa `--otp` cuando se solicite un segundo factor. Selecciona el host con `--server` y `--tls`, o usa `--instance` para leer el host y la configuración TLS declarados.
