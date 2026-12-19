@@ -466,7 +466,9 @@ edit:
 
 ### Recovery policy references {#recovery-references}
 
-The installed Instance CRD serves `core.devicechain.io/v1` and `v1beta1`, uses `v1` for new writes, and the operator watches `v1`. Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery.escrowPolicyRef`. Each reference has a `name` and a `version` that identify a policy revision. The fields record references only. Install the updated Instance CRD and use the `dcctl` from this release before setting them: `dcctl` preserves the block when it rewrites the declaration, but the `dcctl` of the previous release refuses declaration writes, including those made during bootstrap and upgrade, when the declaration contains `spec.recovery`.
+Starting in v2.0, Instance `v1beta1` is deprecated and remains served throughout v2.x. Use `core.devicechain.io/v1` in Instance manifests. Kubernetes returns a deprecation warning on `v1beta1` requests. The operator watches `v1`, the sole storage version.
+
+Both versions accept optional `spec.recovery.backupPolicyRef` and `spec.recovery.escrowPolicyRef`. Each reference has a `name` and a `version` that identify a policy revision. The fields record references only. Install the updated Instance CRD and use the `dcctl` from this release before setting them: `dcctl` preserves the block when it rewrites the declaration, but the `dcctl` of the previous release refuses declaration writes, including those made during bootstrap and upgrade, when the declaration contains `spec.recovery`.
 
 ### Provider inventory and adoption planning (Preview) {#provider-inventory}
 

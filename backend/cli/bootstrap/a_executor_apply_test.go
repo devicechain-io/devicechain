@@ -327,7 +327,7 @@ func TestExecutorEnrollmentRefusalsPrecedeEveryApply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dyn := executorTestDynamic()
 			if name == "missing escrow" {
-				u := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "core.devicechain.io/v1beta1", "kind": "Instance", "metadata": map[string]interface{}{"name": "prod"}}}
+				u := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "core.devicechain.io/v1", "kind": "Instance", "metadata": map[string]interface{}{"name": "prod"}}}
 				if err := dyn.Tracker().Create(instanceGVR, u, ""); err != nil {
 					t.Fatal(err)
 				}

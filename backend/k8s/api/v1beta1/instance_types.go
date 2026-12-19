@@ -785,6 +785,7 @@ const (
 )
 
 //+kubebuilder:object:root=true
+//+kubebuilder:deprecatedversion:warning="Instance v1beta1 is deprecated. Use core.devicechain.io/v1."
 //+kubebuilder:resource:scope=Cluster,shortName=dci
 //+kubebuilder:subresource:status
 //+kubebuilder:printcolumn:name="Provider",type=string,JSONPath=`.spec.provider`
