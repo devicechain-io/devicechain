@@ -40,17 +40,18 @@ ALTER TABLE ONLY automation.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 CREATE FUNCTION automation.invalidate_intent_draft_authors() RETURNS trigger
  LANGUAGE plpgsql
- AS $$
+ AS $_$
  DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
  BEGIN
  IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest AND
  (has_table_privilege(attribution, 'SELECT') OR
- (SELECT relacl IS NOT NULL FROM pg_class WHERE oid = attribution)) THEN
+ EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+ WHERE c.oid = attribution AND r.rolname = current_user)) THEN
  EXECUTE format('UPDATE %s SET draft_authors = NULL WHERE tenant_id = $1 AND intent_id = $2 AND version = 0', attribution)
  USING NEW.tenant_id, NEW.id;
  END IF;
  RETURN NEW;
- END; $$;
+ END; $_$;
 CREATE FUNCTION automation.mark_intent_epoch_due() RETURNS trigger
  LANGUAGE plpgsql
  AS $$

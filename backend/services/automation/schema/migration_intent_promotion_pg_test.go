@@ -63,8 +63,8 @@ func promotionDDLPresent(t *testing.T, db *gorm.DB) (columns, triggers int64) {
 func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 	db, old := promotionPG(t)
 	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, Migrations[:len(Migrations)-1]).Migrate())
-	require.NoError(t, db.Exec(`INSERT INTO intents (id, tenant_id, token, name, owner, lifecycle)
-		VALUES (1, 'acme', 'old', 'old', 'author', 'SHADOW')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intents (tenant_id, token, name, owner, lifecycle)
+		VALUES ('acme', 'old', 'old', 'author', 'SHADOW')`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO intent_versions
 		(tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build,
 		group_token, group_version, point_key, class, published_by)
@@ -88,14 +88,14 @@ func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 	})
 	require.NoError(t, db.Exec("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO "+reader).Error)
 	require.NoError(t, old.WithContext(t.Context()).Connection(func(conn *gorm.DB) error {
+		conn = conn.Session(&gorm.Session{}) // an expected error must not stick to the next statement
 		require.NoError(t, conn.Exec("SET ROLE "+role).Error)
 		defer func() { require.NoError(t, conn.Exec("RESET ROLE").Error) }()
-		warm := conn.Session(&gorm.Session{})
 		read := func() {
 			var intents []intentSnapshot
 			var versions []intentVersionSnapshot
-			require.NoError(t, warm.Where("tenant_id = ? AND token = ?", "acme", "old").Limit(1).Find(&intents).Error)
-			require.NoError(t, warm.Where("tenant_id = ? AND intent_id = ? AND version = ?", "acme", 1, 1).Limit(1).Find(&versions).Error)
+			require.NoError(t, conn.Where("tenant_id = ? AND token = ?", "acme", "old").Limit(1).Find(&intents).Error)
+			require.NoError(t, conn.Where("tenant_id = ? AND intent_id = ? AND version = ?", "acme", 1, 1).Limit(1).Find(&versions).Error)
 			require.Len(t, intents, 1)
 			require.Len(t, versions, 1)
 			require.Equal(t, "old-draft", versions[0].SpecDigest)
