@@ -46,6 +46,8 @@ ALTER TABLE ONLY "user-management".iam_control_activation_requests
  ADD CONSTRAINT ux_control_request_binding UNIQUE (tenant_id, incarnation, epoch, revision, request_id, target);
 ALTER TABLE ONLY "user-management".iam_control_activation_requests
  ADD CONSTRAINT ux_control_request_epoch UNIQUE (tenant_id, epoch);
+ALTER TABLE ONLY "user-management".iam_control_activation_returns
+ ADD CONSTRAINT iam_control_activation_returns_pkey PRIMARY KEY (tenant_id, incarnation, after_epoch);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
 ALTER TABLE ONLY "user-management".iam_identities
@@ -537,6 +539,24 @@ CREATE TABLE "user-management".iam_control_activation_requests (
  CONSTRAINT iam_control_activation_requests_target_check CHECK (((target)::text = ANY ((ARRAY['SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))),
  CONSTRAINT iam_control_activation_requests_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
  CONSTRAINT iam_control_activation_requests_updated_at_check CHECK (isfinite(updated_at))
+);
+CREATE TABLE "user-management".iam_control_activation_returns (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ after_epoch bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ request_hash bytea NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT iam_control_activation_returns_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
+ CONSTRAINT iam_control_activation_returns_after_epoch_check CHECK ((after_epoch > 0)),
+ CONSTRAINT iam_control_activation_returns_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_activation_returns_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_activation_returns_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT iam_control_activation_returns_request_hash_check CHECK ((octet_length(request_hash) = 32)),
+ CONSTRAINT iam_control_activation_returns_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_activation_returns_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
 CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  tenant_id character varying(128) NOT NULL,

@@ -655,9 +655,8 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
-		Path: "backend/services/user-management/iam/control_activation.go", Func: "Store.advanceActivation", Count: 1,
-		Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It serializes activation with instance " +
-			"default inserts, including the first revision, which has no existing row to lock. Policy reads bind tenant_id.",
+		Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "lockControlPolicies", Count: 1,
+		Why: "a fixed LOCK TABLE in SHARE ROW EXCLUSIVE mode reads and writes no rows. It serializes every reader of the revisions that goes on to append one, and waits out an append by an older pod, which takes no other lock.",
 	},
 	{
 		Path: "backend/services/user-management/iam/store.go", Func: "Store.DeleteRole", Count: 3,
