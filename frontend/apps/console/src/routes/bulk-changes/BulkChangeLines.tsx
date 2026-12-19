@@ -15,12 +15,21 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { Pagination } from '@/components/ui/pagination';
+import type { BulkChangeLinePosting } from '@/gql/device-management/graphql';
 import { listBulkChangeLines } from '@/lib/api/bulk-changes';
 import { formatNumber } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 
 const PAGE_SIZE = 20;
 const COLUMNS = ['ordinal', 'target', 'posting', 'settlement', 'lineDiagnostic'] as const;
+// Recording a retry leaves the line PLANNED; a terminal posting state ends the retry.
+const LINE_ERROR_LABEL: Partial<Record<BulkChangeLinePosting, 'lineCurrentError' | 'lineRecoveredError'>> = {
+  PLANNED: 'lineCurrentError',
+  POSTED: 'lineRecoveredError',
+  REFUSED: 'lineRecoveredError',
+  SKIPPED: 'lineRecoveredError',
+  CANCELLED: 'lineRecoveredError',
+};
 
 export function BulkChangeLines({ token, refresh }: { token: string; refresh: number }) {
   const { t } = useTranslation('bulkChanges');
@@ -65,7 +74,9 @@ export function BulkChangeLines({ token, refresh }: { token: string; refresh: nu
                 <DataTableCell className="whitespace-normal break-words">
                   {line.code && <div className="font-mono">{line.code}</div>}
                   {line.detail && <div>{line.detail}</div>}
-                  {line.lastErrorCode && <div>{t('lineLastError', { code: line.lastErrorCode })}</div>}
+                  {line.lastErrorCode && (
+                    <div>{t(LINE_ERROR_LABEL[line.posting] ?? 'lineLastError', { code: line.lastErrorCode })}</div>
+                  )}
                   {!line.code && !line.detail && !line.lastErrorCode && t('noDiagnostic')}
                 </DataTableCell>
               </DataTableRow>

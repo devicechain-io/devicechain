@@ -11122,6 +11122,8 @@ type BulkChangeEvidenceCapability {
 type BulkChangeProgress {
   """Lines not applied yet."""
   planned: Int!
+  """Planned lines that have a retry scheduled after an error."""
+  retrying: Int!
   """Lines applied."""
   posted: Int!
   """Lines refused."""
@@ -11178,6 +11180,8 @@ type BulkChange implements Model & TokenReference {
   lastProgressAt: String
   """The code of the last error the engine met."""
   lastErrorCode: String
+  """When the engine met the error named by lastErrorCode, even after the operation finishes."""
+  lastErrorAt: String
   """Counts every pause, resume and handover; a pause is final for lines applied before it."""
   executionEpoch: Int!
   """Digest of the request that created the operation."""

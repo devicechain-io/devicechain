@@ -309,11 +309,15 @@ ALTER TABLE ONLY "device-management".fleet_operation_counters
 ALTER TABLE ONLY "device-management".fleet_operation_events
  ADD CONSTRAINT fleet_operation_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operation_events ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operation_events_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".fleet_operation_formats
+ ADD CONSTRAINT fleet_operation_formats_pkey PRIMARY KEY (tenant_id, operation_id);
 ALTER TABLE ONLY "device-management".fleet_operation_lines
  ADD CONSTRAINT fleet_operation_lines_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operation_lines ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operation_lines_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".fleet_operation_runtime
  ADD CONSTRAINT fleet_operation_runtime_pkey PRIMARY KEY (operation_id);
+ALTER TABLE ONLY "device-management".fleet_operation_stripes
+ ADD CONSTRAINT fleet_operation_stripes_pkey PRIMARY KEY (tenant_id, operation_id, stripe, wave_no);
 ALTER TABLE ONLY "device-management".fleet_operation_waves
  ADD CONSTRAINT fleet_operation_waves_pkey PRIMARY KEY (tenant_id, operation_id, wave_no);
 ALTER TABLE ONLY "device-management".fleet_operations
@@ -597,12 +601,18 @@ CREATE FUNCTION "device-management".dc_count_fleet_execution_v2() RETURNS trigge
 DECLARE
  source text;
  d record;
+ last_tenant text;
+ last_operation bigint;
 BEGIN
  IF TG_TABLE_NAME = 'fleet_operations' THEN
  -- Older pods can retire a dropped snapshot header after all of its lines are gone.
  DELETE FROM "device-management".fleet_operation_counters
  WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.id;
+ DELETE FROM "device-management".fleet_operation_stripes
+ WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.id;
  DELETE FROM "device-management".fleet_operation_waves
+ WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.id;
+ DELETE FROM "device-management".fleet_operation_formats
  WHERE tenant_id = OLD.tenant_id AND operation_id = OLD.id;
  RETURN NULL;
  ELSIF TG_OP = 'INSERT' THEN
@@ -612,7 +622,10 @@ BEGIN
  ELSE
  source := 'SELECT old_lines.*, -1 AS direction FROM old_lines';
  END IF;
- FOR d IN EXECUTE $delta$SELECT l.tenant_id, l.operation_id, CASE WHEN per_wave THEN l.wave_no END AS wave_no,
+ FOR d IN EXECUTE $delta$SELECT l.tenant_id, l.operation_id, CASE WHEN f.operation_id IS NULL THEN 0 ELSE 1 END AS fmt, o.dispatch,
+ CASE WHEN f.operation_id IS NOT NULL THEN l.id % 16 ELSE 0 END AS stripe,
+ MAX(CASE WHEN l.wave_no BETWEEN 0 AND 19 THEN 0 ELSE 1 END) AS invalid_wave,
+ CASE WHEN per_wave THEN l.wave_no END AS wave_no,
  coalesce(sum(direction) FILTER (WHERE posting = 'PLANNED'), 0) AS planned,
  coalesce(sum(direction) FILTER (WHERE posting = 'POSTED'), 0) AS posted,
  coalesce(sum(direction) FILTER (WHERE posting = 'REFUSED'), 0) AS refused,
@@ -626,17 +639,54 @@ BEGIN
  coalesce(sum(direction) FILTER (WHERE posting = 'POSTED' AND settlement = 'AMBIGUOUS' AND code <> 'TARGET_ERASED'), 0) AS ambiguities
 FROM ($delta$ || source || $delta$) l
 JOIN "device-management".fleet_operations o ON o.id = l.operation_id AND o.tenant_id = l.tenant_id
+LEFT JOIN "device-management".fleet_operation_formats f ON f.tenant_id = l.tenant_id AND f.operation_id = l.operation_id
 CROSS JOIN (SELECT false AS per_wave UNION ALL SELECT true) scope
 WHERE o.driver_protocol = 2 AND (NOT per_wave OR l.wave_no IS NOT NULL)
-GROUP BY 1, 2, 3
-ORDER BY 1, 2, 3 NULLS FIRST$delta$
+GROUP BY 1, 2, 3, 4, 5, 7
+ORDER BY 1, 2, 5, 7 NULLS FIRST$delta$
  LOOP
  -- The tenant sweep deletes the counter rows itself. Its existing transaction marker
  -- also avoids taking counter locks while it deletes lines.
  IF TG_OP = 'DELETE' AND current_setting('devicechain.attr_purge_tenant', true) = d.tenant_id THEN
  CONTINUE;
  END IF;
- IF d.wave_no IS NULL THEN
+ IF d.fmt = 1 THEN
+ IF d.invalid_wave <> 0 THEN
+ RAISE EXCEPTION 'invalid striped fleet wave';
+ END IF;
+ -- The existing BEFORE UPDATE trigger advances an armed generation, even for
+ -- identity-only changes. Never touch this shared row on the posting path.
+ IF d.dispatch IN ('PLANNING', 'READY') AND
+ (last_tenant, last_operation) IS DISTINCT FROM (d.tenant_id, d.operation_id) THEN
+ UPDATE "device-management".fleet_operation_counters SET plan_generation = plan_generation
+ WHERE tenant_id = d.tenant_id AND operation_id = d.operation_id;
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'missing fleet generation row';
+ END IF;
+ last_tenant := d.tenant_id;
+ last_operation := d.operation_id;
+ END IF;
+ IF d.wave_no IS NOT NULL AND NOT EXISTS (
+ SELECT FROM "device-management".fleet_operation_waves w
+ WHERE w.tenant_id = d.tenant_id AND w.operation_id = d.operation_id AND w.wave_no = d.wave_no
+ ) THEN
+ RAISE EXCEPTION 'missing striped fleet wave';
+ END IF;
+ UPDATE "device-management".fleet_operation_stripes
+ SET planned = planned + d.planned, posted = posted + d.posted, refused = refused + d.refused,
+ skipped = skipped + d.skipped, cancelled = cancelled + d.cancelled, dispatching = dispatching + d.dispatching,
+ posting_unknown = posting_unknown + d.posting_unknown, post_time_refusals = post_time_refusals + d.post_time_refusals,
+ awaiting_evidence = awaiting_evidence + d.awaiting_evidence, failures = failures + d.failures,
+ ambiguities = ambiguities + d.ambiguities
+ WHERE tenant_id = d.tenant_id AND operation_id = d.operation_id
+ AND stripe = d.stripe AND wave_no = coalesce(d.wave_no, -1);
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'missing fleet accounting stripe for operation %, stripe %, wave %',
+ d.operation_id, d.stripe, coalesce(d.wave_no, -1);
+ END IF;
+ ELSIF d.fmt IS DISTINCT FROM 0 THEN
+ RAISE EXCEPTION 'unknown fleet accounting format';
+ ELSIF d.wave_no IS NULL THEN
  IF TG_OP <> 'DELETE' THEN
  INSERT INTO "device-management".fleet_operation_counters (tenant_id, operation_id)
  VALUES (d.tenant_id, d.operation_id) ON CONFLICT DO NOTHING;
@@ -676,6 +726,35 @@ CREATE FUNCTION "device-management".dc_entity_attr_try_lock(p_type text, p_id bi
  AS $$
  SELECT pg_try_advisory_xact_lock(hashtextextended('dc.attr|' || p_type || '|' || p_id::text, 0))
 $$;
+CREATE FUNCTION "device-management".dc_fleet_accounting_format_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'DELETE' AND (
+ current_setting('devicechain.attr_purge_tenant', true) = OLD.tenant_id OR
+ NOT EXISTS (SELECT FROM "device-management".fleet_operations
+ WHERE tenant_id = OLD.tenant_id AND id = OLD.operation_id)
+ ) THEN
+ RETURN OLD;
+ END IF;
+ IF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'fleet accounting format is immutable';
+ END IF;
+ -- The selector is inserted between the header and runtime, in one transaction.
+ IF NOT EXISTS (
+ SELECT FROM "device-management".fleet_operations o
+ WHERE o.tenant_id = NEW.tenant_id AND o.id = NEW.operation_id
+ AND o.driver_protocol = 2 AND o.kind = 'config.set' AND o.target_kind = 'SNAPSHOT'
+ AND o.contract_version = 2 AND o.snapshot_id > 0 AND o.planning_spec IS NOT NULL
+ AND o.dispatch = 'PLANNING'
+ AND NOT EXISTS (SELECT FROM "device-management".fleet_operation_runtime r
+ WHERE r.tenant_id = o.tenant_id AND r.operation_id = o.id)
+ ) THEN
+ RAISE EXCEPTION 'invalid striped fleet reservation';
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "device-management".dc_fleet_line_redaction_scrub() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -695,11 +774,18 @@ $$;
 CREATE FUNCTION "device-management".dc_fleet_source_changed() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
+DECLARE
+ op record;
 BEGIN
+ FOR op IN
+ SELECT o.tenant_id, o.id FROM "device-management".fleet_operations o
+ WHERE o.dispatch = 'PLANNING'
+ AND EXISTS (SELECT FROM old_members m WHERE m.tenant_id = o.tenant_id AND m.snapshot_id = o.snapshot_id)
+ ORDER BY o.tenant_id, o.id
+ LOOP
  UPDATE "device-management".fleet_operation_counters c SET plan_generation = c.plan_generation
- FROM "device-management".fleet_operations o
- WHERE o.id = c.operation_id AND o.tenant_id = c.tenant_id AND o.dispatch = 'PLANNING'
- AND EXISTS (SELECT FROM old_members m WHERE m.tenant_id = o.tenant_id AND m.snapshot_id = o.snapshot_id);
+ WHERE c.tenant_id = op.tenant_id AND c.operation_id = op.id;
+ END LOOP;
  RETURN NULL;
 END;
 $$;
@@ -2583,6 +2669,10 @@ CREATE TABLE "device-management".fleet_operation_events (
  note character varying(1000),
  note_redacted_at timestamp with time zone
 );
+CREATE TABLE "device-management".fleet_operation_formats (
+ tenant_id character varying(128) NOT NULL,
+ operation_id bigint NOT NULL
+);
 CREATE TABLE "device-management".fleet_operation_lines (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -2638,6 +2728,26 @@ CREATE TABLE "device-management".fleet_operation_runtime (
  verified_cursor integer,
  verified_digest text,
  cleanup_pending boolean DEFAULT false NOT NULL
+);
+CREATE TABLE "device-management".fleet_operation_stripes (
+ tenant_id character varying(128) NOT NULL,
+ operation_id bigint NOT NULL,
+ stripe smallint NOT NULL,
+ wave_no integer NOT NULL,
+ planned bigint DEFAULT 0 NOT NULL,
+ posted bigint DEFAULT 0 NOT NULL,
+ refused bigint DEFAULT 0 NOT NULL,
+ skipped bigint DEFAULT 0 NOT NULL,
+ cancelled bigint DEFAULT 0 NOT NULL,
+ dispatching bigint DEFAULT 0 NOT NULL,
+ posting_unknown bigint DEFAULT 0 NOT NULL,
+ post_time_refusals bigint DEFAULT 0 NOT NULL,
+ awaiting_evidence bigint DEFAULT 0 NOT NULL,
+ failures bigint DEFAULT 0 NOT NULL,
+ ambiguities bigint DEFAULT 0 NOT NULL,
+ CONSTRAINT chk_fleet_execution_counts CHECK (((planned >= 0) AND (posted >= 0) AND (refused >= 0) AND (skipped >= 0) AND (cancelled >= 0) AND (dispatching >= 0) AND (posting_unknown >= 0) AND (post_time_refusals >= 0) AND (awaiting_evidence >= 0) AND (failures >= 0) AND (ambiguities >= 0))),
+ CONSTRAINT chk_fleet_stripe_id CHECK (((stripe >= 0) AND (stripe <= 15))),
+ CONSTRAINT chk_fleet_stripe_wave CHECK (((wave_no >= '-1'::integer) AND (wave_no <= 19)))
 );
 CREATE TABLE "device-management".fleet_operation_waves (
  tenant_id character varying(128) NOT NULL,
@@ -3046,6 +3156,7 @@ CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-m
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
+CREATE TRIGGER dc_fleet_accounting_format_guard BEFORE INSERT OR DELETE OR UPDATE ON "device-management".fleet_operation_formats FOR EACH ROW EXECUTE FUNCTION "device-management".dc_fleet_accounting_format_guard();
 CREATE TRIGGER dc_fleet_counts_delete AFTER DELETE ON "device-management".fleet_operation_lines REFERENCING OLD TABLE AS old_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_drop_header AFTER DELETE ON "device-management".fleet_operations FOR EACH ROW WHEN ((old.driver_protocol = 2)) EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
 CREATE TRIGGER dc_fleet_counts_insert AFTER INSERT ON "device-management".fleet_operation_lines REFERENCING NEW TABLE AS new_lines FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_count_fleet_execution_v2();
