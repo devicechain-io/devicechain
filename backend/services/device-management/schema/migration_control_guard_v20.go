@@ -161,7 +161,10 @@ func CheckControlGuardV20(tx *gorm.DB) error {
 	if err := inspectDeviceCatalog(tx, true); err != nil {
 		return err
 	}
-	return CheckControlHoldIntents(tx)
+	if err := CheckControlHoldIntents(tx); err != nil {
+		return err
+	}
+	return CheckControlConfigurationGuard(tx)
 }
 
 func inspectDeviceCatalog(tx *gorm.DB, final bool) error {

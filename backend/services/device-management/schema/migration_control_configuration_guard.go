@@ -1,0 +1,110 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
+	"github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
+)
+
+var _ = MigrationChain.Register(NewControlConfigurationGuardSchema())
+
+// ControlConfigurationGuardTrigger refuses a configuration revision that no admission
+// covered. A sync or a repair can mint one without touching an attribute, so the attribute
+// guard alone would let an older pod release held values while a tenant is enforced.
+const ControlConfigurationGuardTrigger = "dc_enforce_configuration_control"
+
+// The tenant fence, the activation state and the marker are the attribute guard's. A
+// tenant that is not enforced needs no marker, so older pods keep minting there.
+const configurationGuardSource = `
+DECLARE
+  who text := NEW.tenant_id;
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'device configuration revisions need READ COMMITTED transactions, this one is %',
+      upper(current_setting('transaction_isolation'))
+      USING ERRCODE = 'DCC01', HINT = 'Reset default_transaction_isolation to read committed for this database and its logins, then restart the service.';
+  END IF;
+  IF NOT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || who, 0)) THEN
+    RAISE EXCEPTION 'control transition busy' USING ERRCODE = 'DCC01';
+  END IF;
+  IF EXISTS (SELECT FROM "device-management".control_activation_stages WHERE tenant_id = who)
+     OR NOT EXISTS (
+       SELECT FROM (SELECT who AS tenant_id) t
+       LEFT JOIN "device-management".control_admission_policies p USING (tenant_id)
+       LEFT JOIN "device-management".control_activation_identities i USING (tenant_id)
+       LEFT JOIN LATERAL (
+         SELECT * FROM "device-management".control_activation_releases
+         WHERE tenant_id = who ORDER BY incarnation DESC, epoch DESC LIMIT 1
+       ) r ON true
+       WHERE (i.tenant_id IS NULL AND r.tenant_id IS NULL AND (p.tenant_id IS NULL OR p.effective = 'SHADOW'))
+          OR (i.state = 'RELEASED' AND
+              (i.incarnation,i.placement_group,i.placement_epoch,i.erasure_epoch,i.epoch,i.revision,i.request_id,i.target,i.binding_hash,i.released_at) =
+              (r.incarnation,r.placement_group,r.placement_epoch,r.erasure_epoch,r.epoch,r.revision,r.request_id,r.target,r.binding_hash,r.released_at)
+              AND p.effective = i.target AND
+              ((p.effective = 'SHADOW' AND p.revision >= i.revision AND p.activation_epoch IS NULL)
+               OR (p.effective = 'ENFORCE' AND p.activation_epoch = i.epoch AND p.revision = i.revision
+                   AND current_setting('devicechain.control_write', true) = format('%s:%s:%s', i.epoch, i.revision, who))))
+     ) THEN
+    RAISE EXCEPTION 'device configuration revision fenced by control admission' USING ERRCODE = 'DCC01';
+  END IF;
+  RETURN NEW;
+END;
+`
+
+const installConfigurationGuard = `CREATE OR REPLACE FUNCTION "device-management".dc_require_configuration_control() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER AS $control$` + configurationGuardSource + `$control$`
+
+// NewControlConfigurationGuardSchema changes only function and trigger metadata. No row,
+// column or model changes during this roll.
+func NewControlConfigurationGuardSchema() *gormigrate.Migration {
+	return ownerMigration("20270405000130", func(tx *gorm.DB) error {
+		for _, q := range []string{
+			`LOCK TABLE "device-management".device_configuration_revisions IN SHARE ROW EXCLUSIVE MODE`,
+			installConfigurationGuard,
+			`CREATE OR REPLACE TRIGGER ` + ControlConfigurationGuardTrigger + `
+ BEFORE INSERT ON "device-management".device_configuration_revisions
+ FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_configuration_control()`,
+			`ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER ` + ControlConfigurationGuardTrigger,
+		} {
+			if err := tx.Exec(q).Error; err != nil {
+				return err
+			}
+		}
+		return CheckControlConfigurationGuard(tx)
+	})
+}
+
+// CheckControlConfigurationGuard requires exactly this trigger on the revisions table.
+// Event mask 7 is BEFORE INSERT FOR EACH ROW.
+func CheckControlConfigurationGuard(tx *gorm.DB) error {
+	var rows []struct {
+		Name, Enabled, Function, Source string
+		Mask                            int
+		Correct                         bool
+	}
+	if err := tx.Raw(`SELECT t.tgname AS name,t.tgenabled AS enabled,t.tgtype AS mask,p.proname AS function,p.prosrc AS source,
+ (t.tgqual IS NULL AND t.tgattr::text='' AND t.tgnargs=0 AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+ AND NOT p.prosecdef AND p.proconfig IS NULL AND l.lanname='plpgsql' AND p.pronamespace=c.relnamespace
+ AND p.pronargs=0 AND p.provolatile='v' AND c.relkind='r' AND c.relpersistence='p') AS correct
+ FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+ JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+ WHERE c.oid='"device-management".device_configuration_revisions'::regclass AND NOT t.tgisinternal`).Scan(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return errors.New("unexpected configuration revision trigger set")
+	}
+	got := rows[0]
+	if !got.Correct || got.Name != ControlConfigurationGuardTrigger || got.Enabled != "A" || got.Mask != 7 ||
+		got.Function != "dc_require_configuration_control" ||
+		sha256.Sum256([]byte(got.Source)) != sha256.Sum256([]byte(configurationGuardSource)) {
+		return fmt.Errorf("incorrect configuration guard %s", ControlConfigurationGuardTrigger)
+	}
+	return nil
+}
