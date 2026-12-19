@@ -28,7 +28,7 @@ it('authors and previews reordered scenes, then applies one optional show to the
   fireEvent.click(dialog.getByLabelText(t('broadcastEnable')));
   fireEvent.click(dialog.getByRole('button', { name: t('broadcastAdd') }));
   fireEvent.change(dialog.getByLabelText(t('broadcastTitle')), { target: { value: 'Pressure check' } });
-  fireEvent.change(dialog.getByLabelText(new RegExp(`^${t('broadcastDuration').replace(/[()]/g, '\\$&')}`)), { target: { value: '16' } });
+  fireEvent.change(dialog.getByLabelText((label) => label.startsWith(t('broadcastDuration'))), { target: { value: '16' } });
   fireEvent.click(dialog.getByLabelText('Discharge pressure'));
   fireEvent.click(dialog.getByRole('button', { name: t('broadcastEarlier') }));
   fireEvent.click(dialog.getByLabelText(t('broadcastCut')));
