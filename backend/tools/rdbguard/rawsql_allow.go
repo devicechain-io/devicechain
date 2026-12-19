@@ -248,10 +248,9 @@ var rawSQLAllowList = []siteEntry{
 			"equate tenant IDs and the worker reloads each command under its own tenant context",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 3,
-		Why: "ranks enforcing tenant IDs on one shard, claims a bounded page with PostgreSQL transaction " +
-			"advisory locks, and rechecks freshness for the claimed IDs in a new snapshot. The floor joins " +
-			"bind the tenant and the owner placement and erasure epochs. All three queries return only tenant IDs",
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
+		Why: "ranks the enforcing tenant IDs of one shard, then rechecks a claimed page in a new snapshot. " +
+			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,

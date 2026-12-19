@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -60,9 +61,9 @@ func (api *Api) syncEnforcingFloors(ctx context.Context, group int, scan *contro
 			owned := page
 			if tx.Dialector.Name() == "postgres" {
 				owned = nil
-				if err := tx.Raw(`SELECT tenant_id FROM control_admission_policies WHERE tenant_id IN ? AND effective = ?
-					AND pg_try_advisory_xact_lock(hashtextextended('dispatch-floor/' || tenant_id, 0))`,
-					page, control.ModeEnforce).Scan(&owned).Error; err != nil || len(owned) == 0 {
+				if err := tx.Model(&controljournal.Policy{}).Where("tenant_id IN ? AND effective = ?", page, control.ModeEnforce).
+					Where("pg_try_advisory_xact_lock(hashtextextended('dispatch-floor/' || tenant_id, 0))").
+					Pluck("tenant_id", &owned).Error; err != nil || len(owned) == 0 {
 					return err
 				}
 			}
