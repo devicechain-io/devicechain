@@ -278,6 +278,7 @@ export interface DashboardRendererProps {
     timeRange?: TimeRangeState;
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
+    broadcastMotion?: boolean;
 }
 ```
 

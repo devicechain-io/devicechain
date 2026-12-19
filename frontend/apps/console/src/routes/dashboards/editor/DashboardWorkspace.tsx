@@ -8,7 +8,7 @@
 // cell-snapped canvas + the widget config panel. Editing is gated on dashboard:write
 // (the server enforces it too — this just hides a button the caller can't use).
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -118,6 +118,8 @@ import { useEditHistory, type EditAction, type EditLabel } from './useEditHistor
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
+
+const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
 
 type SaveState = { kind: 'clean' } | { kind: 'saving' } | { kind: 'error'; message: string };
 
@@ -560,6 +562,7 @@ export function DashboardWorkspace({
   // can validate layout/scales/thresholds before any device reports. It's a view
   // concern only — it never touches the definition, so it can't affect dirty/save.
   const [preview, setPreview] = useState(false);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
   // Local display state: changing the preview never enters the definition or undo history.
   const [viewportWidth, setViewportWidth] = useState<number | undefined>();
   const viewportFindings = useMemo(
@@ -1095,6 +1098,7 @@ export function DashboardWorkspace({
         </Button>
       </div>
       <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} />
+      <Button variant="outline" size="sm" onClick={() => setBroadcastOpen(true)}>{t('broadcastEdit')}</Button>
       <Button variant="outline" size="sm" onClick={pasteFromToolbar} title={t('workspacePasteHint')} data-testid="paste">
         <ClipboardPaste size={14} /> {t('workspacePaste')}
       </Button>
@@ -1368,6 +1372,19 @@ export function DashboardWorkspace({
         </div>
       )}
     </PageShell>
+    {mode === 'edit' && broadcastOpen && (
+      <Suspense fallback={<p role="status">{t('broadcastLoading')}</p>}>
+        <BroadcastEditor
+          renderer={{ definition: working, bindings: editBindings, hub: synthetic, registry, seedHistory: false }}
+          close={() => setBroadcastOpen(false)}
+          apply={(broadcast) => {
+            const { broadcast: _previous, ...board } = working;
+            history.commit(broadcast ? { ...board, broadcast } : board, { action: 'broadcast' });
+            setBroadcastOpen(false);
+          }}
+        />
+      </Suspense>
+    )}
     {cloneOpen && (
       <DashboardImportDrawer
         open

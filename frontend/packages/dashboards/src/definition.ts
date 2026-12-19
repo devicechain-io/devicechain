@@ -73,6 +73,7 @@ import { isValidSpanSeconds } from './time-range';
 import { parseWidgetRef, unresolvedReason } from './widget-compat';
 import type { WidgetCatalog } from './widget-catalog';
 import { isRecord } from './is-record';
+import { parseBroadcastShow } from './broadcast';
 
 // The breakpoint every layout must define; a widget/viewport with no more specific placement
 // falls back to it.
@@ -166,6 +167,8 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   if (slots) def.slots = slots;
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
+  const broadcast = parseBroadcastShow(raw.broadcast);
+  if (broadcast) def.broadcast = broadcast;
   validatePlacements(def);
   // Only a conversion that changed something worth reviewing leaves a mark: a re-laid-out grid
   // (an empty board has no layout to review), or a chart that lost its sample-count window. A
