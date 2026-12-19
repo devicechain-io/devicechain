@@ -9,6 +9,10 @@ section: before-upgrade
   - `--ingress-controller nginx` is refused, with nothing changed, and the message names `--ingress-controller gateway`.
   - **Finish the move on v1.18 first.** An instance that still has Ingress objects is refused before anything is applied, with the steps to finish it, unless its Gateway is ready and you pass `--drop-legacy-ingress`. See [Moving an existing install to Traefik](./ingress-cutover.md).
   - A direct Helm install that still sets `ingress.controller=nginx` or one of the removed values fails schema validation.
+  - **Helm will not delete live routes.** While the release still owns Ingress objects, the chart refuses to render unless `ingress.removeLegacyRoutes=true`; `--drop-legacy-ingress` sets it after its checks. `helm template` and client dry runs are unaffected. dcctl decides from the Ingress objects the instance's own release owns, not from their class or namespace.
+  - `--drop-legacy-ingress` also refuses when the Gateway names an https Secret that is missing or incomplete, and warns, without refusing, when DNS still resolves to ingress-nginx or cannot be read.
+  - A recorded `nginx` front end that no Ingress backs is cleared by the next upgrade, and `--ingress-controller gateway|auto` repairs a recorded value this release does not know. Removed settings still held in the overlay or the Helm revision are dropped with a warning.
+  - On a local cluster that runs both controllers, a new instance is reached through a printed `kubectl port-forward` to Traefik, not through ports 80 and 443, which ingress-nginx still holds.
 - **Deprecated, and working exactly as before:** `dcctl upgrade --drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` and `dcctl install --aws-nlb nginx` (and `all`). An install that finished the move on v1.18 can still remove the old controller from v2.0. The three are removed no earlier than a later major release.
 
 ## es
@@ -18,6 +22,10 @@ section: before-upgrade
   - `--ingress-controller nginx` se rechaza, sin cambiar nada, y el mensaje nombra `--ingress-controller gateway`.
   - **Termina antes el cambio en v1.18.** Una instancia que aún tiene objetos Ingress se rechaza antes de aplicar nada, con los pasos para terminarlo, salvo que su Gateway esté listo y pases `--drop-legacy-ingress`. Consulta [Mover una instalación existente a Traefik](./ingress-cutover.md).
   - Una instalación directa con Helm que aún define `ingress.controller=nginx` o uno de los valores eliminados falla la validación del esquema.
+  - **Helm no eliminará rutas activas.** Mientras la release siga siendo propietaria de objetos Ingress, el chart se niega a generarse salvo que `ingress.removeLegacyRoutes=true`; `--drop-legacy-ingress` lo define tras sus comprobaciones. `helm template` y los dry-run del cliente no se ven afectados. dcctl decide por los objetos Ingress que posee la release de la propia instancia, no por su clase ni su namespace.
+  - `--drop-legacy-ingress` también se niega cuando el Gateway nombra un Secret https que falta o está incompleto, y avisa, sin negarse, cuando el DNS aún resuelve a ingress-nginx o no puede leerse.
+  - Un front end `nginx` registrado que ningún Ingress respalda se borra en la siguiente actualización, y `--ingress-controller gateway|auto` repara un valor registrado que esta versión no conoce. Los ajustes eliminados que sigan en la superposición o en la revisión de Helm se descartan con un aviso.
+  - En un clúster local con ambos controladores, una instancia nueva se alcanza con un `kubectl port-forward` a Traefik que se imprime, no por los puertos 80 y 443, que ingress-nginx aún conserva.
 - **Obsoletos, y funcionando exactamente igual:** `dcctl upgrade --drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` y `dcctl install --aws-nlb nginx` (y `all`). Una instalación que terminó el cambio en v1.18 aún puede eliminar el controlador antiguo desde v2.0. Los tres se eliminarán, como pronto, en una versión mayor posterior.
 
 ## zh-CN
@@ -27,4 +35,8 @@ section: before-upgrade
   - `--ingress-controller nginx` 会被拒绝且不做任何更改，提示信息指向 `--ingress-controller gateway`。
   - **请先在 v1.18 上完成迁移。** 仍有 Ingress 对象的实例会在应用任何内容之前被拒绝，并给出完成迁移的步骤；只有当其 Gateway 已就绪并且你传入 `--drop-legacy-ingress` 时才例外。参见[将现有安装迁移到 Traefik](./ingress-cutover.md)。
   - 直接用 Helm 安装且仍设置 `ingress.controller=nginx` 或任何已移除的值，将无法通过 schema 校验。
+  - **Helm 不会删除在用的路由。** 只要该 release 仍拥有 Ingress 对象，除非 `ingress.removeLegacyRoutes=true`，Chart 就拒绝渲染；`--drop-legacy-ingress` 会在检查通过后设置它。`helm template` 和客户端 dry-run 不受影响。dcctl 根据实例自己的 release 所拥有的 Ingress 对象来判断，而不是根据它们的类或命名空间。
+  - 当 Gateway 指定的 https Secret 缺失或不完整时，`--drop-legacy-ingress` 也会拒绝；当 DNS 仍解析到 ingress-nginx 或无法读取时，它会发出警告但不拒绝。
+  - 没有任何 Ingress 支撑的已记录 `nginx` 前端会在下一次升级时被清除，`--ingress-controller gateway|auto` 可以修复本版本不认识的已记录值。覆盖值或 Helm 修订中仍保留的已移除设置会被丢弃并给出警告。
+  - 在同时运行两种控制器的本地集群上，新实例通过打印出的、指向 Traefik 的 `kubectl port-forward` 访问，而不是通过仍被 ingress-nginx 占用的 80 和 443 端口。
 - **已弃用，行为与之前完全相同：** `dcctl upgrade --drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `dcctl install --aws-nlb nginx`（以及 `all`）。在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。这三项最早在之后的主版本中才会移除。

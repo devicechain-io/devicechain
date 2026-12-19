@@ -1433,6 +1433,10 @@ ingress:
   # (any conformant controller; the OpenTofu install registers Traefik's GatewayClass). It is
   # the only front end this chart has: the Ingress objects for ingress-nginx are gone.
   controller: gateway
+  # Allow this release to delete the Ingress objects an earlier release created. The render fails
+  # while any exists and this is false, because deleting one that still serves the host stops it
+  # answering. dcctl sets it for `--drop-legacy-ingress`, after checking the Gateway.
+  removeLegacyRoutes: false
   gateway:
     # Must match the GatewayClass the controller registered (OpenTofu `gateway_class`).
     className: traefik

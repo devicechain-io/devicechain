@@ -159,8 +159,8 @@ func TestAnACMESolverIngressIsNotTheInstancesOrTheClusters(t *testing.T) {
 	className := cls.Name
 	solver := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "cm-acme-http-solver-abcde",
 		Labels: map[string]string{acmeSolverLabel: "true"}}, Spec: networkingv1.IngressSpec{IngressClassName: &className}}
-	real := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "devicechain-web"},
-		Spec: networkingv1.IngressSpec{IngressClassName: &className}}
+	real := ownedByRelease(networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "devicechain-web"},
+		Spec: networkingv1.IngressSpec{IngressClassName: &className}}, "prod")
 	classes := []networkingv1.IngressClass{cls}
 
 	f := frontEndFactsFrom(classes, []networkingv1.Ingress{solver}, true, nil, "prod", true)
@@ -317,4 +317,119 @@ func TestTheGatewayCertificateReadSeesWhatTheClusterHolds(t *testing.T) {
 			}
 		}
 	})
+}
+
+func tlsSecret(ns, name string, keys ...string) *unstructured.Unstructured {
+	data := map[string]interface{}{}
+	for _, k := range keys {
+		data[k] = "eA==" // "x"
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]interface{}{"name": name, "namespace": ns},
+		"data":     data,
+	}}
+}
+
+// A Gateway whose https Secret the operator supplies has no certificate to wait for, but the
+// Secret still has to exist and be a certificate, or the Gateway serves nothing over https the
+// moment the Ingress objects go.
+func TestASuppliedHTTPSSecretIsValidatedBeforeTheDrop(t *testing.T) {
+	const secret = "mine"
+	read := func(objs ...*unstructured.Unstructured) gatewayCertVerdict {
+		t.Helper()
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod")
+		if err != nil || len(vs) != 1 {
+			t.Fatalf("read: %v %+v", err, vs)
+		}
+		return vs[0]
+	}
+	if v := read(gwObj("dci-prod", nil, secret)); v.Expected || !v.SuppliedMissing || !strings.Contains(v.SuppliedWhy, secret) {
+		t.Errorf("a Gateway naming a Secret that does not exist: %+v", v)
+	}
+	if v := read(gwObj("dci-prod", nil, secret), tlsSecret("dci-prod", secret, "tls.crt")); !v.SuppliedMissing {
+		t.Errorf("a Secret without tls.key passed: %+v", v)
+	}
+	if v := read(gwObj("dci-prod", nil, secret), tlsSecret("dci-prod", secret, "tls.crt", "tls.key")); v.SuppliedMissing {
+		t.Errorf("a complete Secret was refused: %+v", v)
+	}
+	if v := read(gwObj("dci-prod", nil, "")); v.SuppliedMissing {
+		t.Errorf("a Gateway with no https listener has no Secret to miss: %+v", v)
+	}
+
+	// The caller: --drop-legacy-ingress refuses it, and a good Secret is the control.
+	prev := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prev })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true},
+			InstanceHasIngress: true, InstanceHasGateway: true}, nil
+	}
+	ns := InstanceNamespace("prod")
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, SuppliedSecret: secret, SuppliedMissing: true,
+		SuppliedWhy: "Secret mine does not exist"}}, nil)
+	st := &State{Instance: "prod", DropLegacyIngress: true}
+	if err := settleFrontEnd(t.Context(), st); err == nil || !strings.Contains(err.Error(), "Secret mine does not exist") ||
+		!strings.Contains(err.Error(), "Nothing has been changed") {
+		t.Errorf("the drop went ahead over a missing HTTPS Secret: %v", err)
+	}
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, SuppliedSecret: secret}}, nil)
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err != nil {
+		t.Errorf("a present Secret was refused: %v", err)
+	}
+}
+
+func fixedLookup(m map[string][]string) func(context.Context, string) ([]string, error) {
+	return func(_ context.Context, h string) ([]string, error) {
+		if r, ok := m[h]; ok {
+			return r, nil
+		}
+		return nil, errors.New("no such host")
+	}
+}
+
+// The drop deletes the routes that serve the host. If DNS still points at the old controller, or
+// cannot be read, the operator is told before it happens; it is a warning, not a refusal.
+func TestTheDropWarnsWhenDNSStillReachesTheOldController(t *testing.T) {
+	f := frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}
+	for _, tc := range []struct {
+		name  string
+		dns   map[string][]string
+		facts frontEndFacts
+		warn  string
+	}{
+		{"DNS on Traefik is quiet", map[string][]string{"iot.example.com": {"10.0.0.2"}}, f, ""},
+		{"DNS still on ingress-nginx", map[string][]string{"iot.example.com": {"10.0.0.1"}}, f, "still resolves to"},
+		{"DNS on both", map[string][]string{"iot.example.com": {"10.0.0.1", "10.0.0.2"}}, f, "still resolves to"},
+		{"DNS on neither", map[string][]string{"iot.example.com": {"10.9.9.9"}}, f, "cannot confirm"},
+		{"DNS unreadable", map[string][]string{}, f, "cannot be checked"},
+		{"a hostname address is resolved", map[string][]string{"iot.example.com": {"10.0.0.2"}, "lb.example.net": {"10.0.0.2"}},
+			frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"lb.example.net"}}, ""},
+		{"no addresses to compare", map[string][]string{"iot.example.com": {"10.0.0.2"}}, frontEndFacts{}, "cannot confirm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := dnsHandoffWarning(t.Context(), "iot.example.com", tc.facts, fixedLookup(tc.dns))
+			if tc.warn == "" && got != "" || tc.warn != "" && !strings.Contains(got, tc.warn) {
+				t.Errorf("warning = %q, want it to contain %q", got, tc.warn)
+			}
+		})
+	}
+
+	// The caller: settleFrontEnd prints it before the drop goes on, and still goes on.
+	prevF, prevR := readFrontEndFacts, resolveHost
+	t.Cleanup(func() { readFrontEndFacts, resolveHost = prevF, prevR })
+	facts := f
+	facts.clusterFrontEnd = clusterFrontEnd{GatewayClass: true, NginxClass: true}
+	facts.InstanceHasIngress, facts.InstanceHasGateway = true, true
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) { return facts, nil }
+	resolveHost = fixedLookup(map[string][]string{"iot.example.com": {"10.0.0.1"}})
+	stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace("prod")), nil)
+	st := &State{Instance: "prod", DropLegacyIngress: true, Values: map[string]string{"ingressHost": "iot.example.com"}}
+	var err error
+	output := captureOutput(t, func() { err = settleFrontEnd(t.Context(), st) })
+	if err != nil {
+		t.Fatalf("a DNS warning must not refuse the drop: %v", err)
+	}
+	if !strings.Contains(output, "still resolves to") {
+		t.Errorf("the drop did not warn about DNS:\n%s", output)
+	}
 }

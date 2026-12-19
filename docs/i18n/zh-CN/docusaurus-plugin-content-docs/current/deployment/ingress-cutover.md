@@ -12,6 +12,7 @@ Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。
 
 - Gateway 已就绪的实例，在 `--drop-legacy-ingress` 移除其 Ingress 对象之后，可以升级到 v2.0。
 - `--drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `--aws-nlb nginx` 已弃用，但行为与之前完全相同，因此在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。
+- 直接用 Helm 升级同样受到保护：只要该 release 仍拥有在用的 Ingress 对象，Chart 就会拒绝渲染，因为应用它会删除这些对象。请先完成迁移。若要有意删除，设置 `ingress.removeLegacyRoutes=true`；`--drop-legacy-ingress` 会在自身检查通过后设置它。
 :::
 
 
@@ -93,6 +94,8 @@ Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。
    ```
 
    对集群上的每个实例都这样做。
+
+   当 Gateway 的证书尚未就绪时，该步骤会拒绝执行且不做任何更改；当 Gateway 指定的 https Secret 不存在，或缺少 `tls.crt` 和 `tls.key` 时（你自己提供、没有 cert-manager 签发者的 Secret）也会拒绝。随后，如果该主机的 DNS 仍解析到 ingress-nginx 的地址，或无法从你运行命令的位置读取，它会**发出警告**并继续：请在确认之前检查 DNS。
 
 7. **移除 `ingress-nginx`。**
 

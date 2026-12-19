@@ -770,6 +770,7 @@ generated from the schema; do not edit it by hand.
 | `mqttExposure.loadBalancer.sourceRanges` | array | `[]` | CIDRs allowed to reach the balancer. Empty allows any source. |
 | `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager. |
 | `ingress.enabled` | boolean | `false` | Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://&lt;host&gt;/api/&lt;area&gt;/graphql and the console at https://&lt;host&gt;/. |
+| `ingress.removeLegacyRoutes` | boolean | `false` | Allow this release to delete the Ingress objects an earlier release created. Without it the render fails while any of them still exists, so an upgrade cannot stop the host answering. `dcctl upgrade --drop-legacy-ingress` sets it after checking the Gateway; set it by hand only once the host answers through the Gateway. |
 | `ingress.controller` | string | `"gateway"` | The front end that serves the host: gateway renders a Gateway API Gateway and HTTPRoutes for any conformant controller. It is the only front end; the Ingress objects for ingress-nginx were removed in v2.0. |
 | `ingress.gateway` | object | - | The Gateway API front end. |
 | `ingress.gateway.className` | string | `"traefik"` | GatewayClass the controller registered (the OpenTofu gateway_class). |

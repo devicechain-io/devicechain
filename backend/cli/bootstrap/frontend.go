@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -99,21 +100,25 @@ func ValidateFrontEnd(v string) error {
 // given (auto clears), else the one the declaration records.
 func applyIngressControllerChoice(st *State, inst *dcv1beta1.Instance, opts UpgradeOptions) error {
 	recorded := inst.Annotations[AnnotationIngressController]
-	if recorded != "" && recorded != frontEndNginx && recorded != frontEndGateway {
+	if err := ValidateFrontEnd(opts.IngressController); err != nil {
+		return err
+	}
+	// An explicit valid choice replaces whatever is recorded, a value this release does not know
+	// included: that is the way out the refusal below names.
+	if recorded != "" && recorded != frontEndNginx && recorded != frontEndGateway && opts.IngressController == "" {
 		return fmt.Errorf("the front-end choice recorded on instance %q (annotation %s) is %q, which this release does "+
 			"not know. Replace it with --ingress-controller gateway|auto. Nothing has been changed",
 			st.Instance, AnnotationIngressController, recorded)
 	}
-	if err := ValidateFrontEnd(opts.IngressController); err != nil {
-		return err
-	}
-	if recorded == frontEndNginx && opts.IngressController == "" {
-		return &ErrCutoverUnfinished{Instance: st.Instance, Reason: "the instance records the ingress-nginx front end (annotation " +
-			AnnotationIngressController + ")"}
-	}
 	want := recorded
 	switch opts.IngressController {
 	case "":
+		// A recorded nginx is a fact about a front end this release cannot render, not a decision
+		// to keep: the live Ingress objects decide (chooseFrontEnd refuses while the instance
+		// still has any), and once none is left the stale record is cleared.
+		if recorded == frontEndNginx {
+			want = ""
+		}
 	case frontEndAuto:
 		want = ""
 	default:
@@ -121,7 +126,7 @@ func applyIngressControllerChoice(st *State, inst *dcv1beta1.Instance, opts Upgr
 	}
 	st.IngressControllerRecorded = recorded
 	st.IngressControllerOverride = want
-	st.IngressControllerChange = opts.IngressController != "" && want != recorded
+	st.IngressControllerChange = want != recorded
 	st.DropLegacyIngress = opts.DropLegacyIngress
 	return nil
 }
@@ -150,11 +155,19 @@ type frontEndFacts struct {
 	// InstanceGatewaySecret is the certificate Secret that Gateway's https listener names, empty
 	// when there is no Gateway or it names none. The Gateway keeps its own name for good.
 	InstanceGatewaySecret string
+	// InstanceIngressAddresses are the addresses the instance's own Ingress objects report in
+	// their status, and InstanceGatewayAddresses the ones its Gateway reports: where DNS has to
+	// point for the host to be served by each. Hostnames are kept as reported.
+	InstanceIngressAddresses []string
+	InstanceGatewayAddresses []string
 }
 
 // frontEndChoice is what an instance renders.
 type frontEndChoice struct {
 	Controller string
+	// NodePortOnly: the Gateway is answered on Traefik's NodePort only, because ingress-nginx still
+	// holds the host ports a local cluster publishes. No URL on those ports reaches it.
+	NodePortOnly bool
 	// Why is one sentence, printed.
 	Why string
 }
@@ -223,7 +236,7 @@ func chooseFrontEnd(f frontEndFacts, local bool, override string, drop bool, ins
 			Why: "the Ingress objects are dropped (--drop-legacy-ingress); the instance is served by the Gateway alone"}, nil
 	}
 	if f.NginxClass && local && !f.InstanceHasGateway {
-		return frontEndChoice{Controller: frontEndGateway,
+		return frontEndChoice{Controller: frontEndGateway, NodePortOnly: true,
 			Why: "a new instance; this cluster's node ports 80/443 are still ingress-nginx's, so the Gateway answers on Traefik's NodePort " +
 				"until `dcctl install --remove-legacy-ingress` hands them over"}, nil
 	}
@@ -267,7 +280,10 @@ func isClusterOwnedIngress(ing networkingv1.Ingress, monitoringManaged bool) boo
 const monitoringReleaseName = "kube-prometheus-stack"
 
 // instanceGatewayFact is what is read off an instance's Gateway.
-type instanceGatewayFact struct{ Secret string }
+type instanceGatewayFact struct {
+	Secret    string
+	Addresses []string
+}
 
 // acmeSolverLabel is the label cert-manager puts on the Ingress it creates for an HTTP-01 challenge.
 const acmeSolverLabel = "acme.cert-manager.io/http01-solver"
@@ -275,6 +291,20 @@ const acmeSolverLabel = "acme.cert-manager.io/http01-solver"
 // isACMESolverIngress is whether ing is a cert-manager HTTP-01 solver Ingress.
 func isACMESolverIngress(ing networkingv1.Ingress) bool {
 	return ing.Labels[acmeSolverLabel] == "true"
+}
+
+// ownedByInstanceRelease is whether ing was created by the Helm release of instance, in the
+// instance's namespace: the Ingress objects an upgrade to a chart that renders none would delete.
+// Helm stamps every object it creates with the release's name and namespace, so this reads
+// the object, not its class, its controller or its namespace alone.
+func ownedByInstanceRelease(ing networkingv1.Ingress, instance string) bool {
+	if instance == "" || ing.Namespace != InstanceNamespace(instance) {
+		return false
+	}
+	if ing.Annotations["meta.helm.sh/release-namespace"] != helmReleaseNamespace {
+		return false
+	}
+	return ing.Annotations["meta.helm.sh/release-name"] == helmReleaseNameFor(instance)
 }
 
 // frontEndFactsFrom is readFrontEndFacts' decision, with no cluster in it.
@@ -293,11 +323,24 @@ func frontEndFactsFrom(classes []networkingv1.IngressClass, ings []networkingv1.
 	f := frontEndFacts{InstanceHasGateway: gw != nil}
 	if gw != nil {
 		f.InstanceGatewaySecret = gw.Secret
+		f.InstanceGatewayAddresses = gw.Addresses
 	}
 	f.GatewayClass = gatewayClass
 	f.NginxClass = len(nginxClasses) > 0
-	own := InstanceNamespace(instance)
 	for _, ing := range ings {
+		// What the instance's upgrade will delete is what its own Helm release created, whatever
+		// class names it and whatever controller serves it: this is not the class-based question
+		// below, which is about the controller's removal.
+		if ownedByInstanceRelease(ing, instance) {
+			f.InstanceHasIngress = true
+			for _, lb := range ing.Status.LoadBalancer.Ingress {
+				for _, a := range []string{lb.IP, lb.Hostname} {
+					if a != "" && !slices.Contains(f.InstanceIngressAddresses, a) {
+						f.InstanceIngressAddresses = append(f.InstanceIngressAddresses, a)
+					}
+				}
+			}
+		}
 		if !ingressServedByNginx(ing, nginxClasses, nginxIsDefault) {
 			continue
 		}
@@ -311,9 +354,6 @@ func frontEndFactsFrom(classes []networkingv1.IngressClass, ings []networkingv1.
 			// the instance's: counting it would keep the instance looking unfinished after a drop and
 			// block the controller's removal until the challenge is cleaned up.
 			continue
-		}
-		if ing.Namespace == own {
-			f.InstanceHasIngress = true
 		}
 		if !isClusterOwnedIngress(ing, monitoringManaged) {
 			f.NginxIngresses = append(f.NginxIngresses, ing.Namespace+"/"+ing.Name)
@@ -349,7 +389,15 @@ var readFrontEndFacts = func(ctx context.Context, kubeContext, instance string) 
 			return frontEndFacts{}, fmt.Errorf("looking for this instance's Gateway: %w", err)
 		}
 		if obj != nil {
+			addrs, _, _ := unstructured.NestedSlice(obj.Object, "status", "addresses")
 			gw = &instanceGatewayFact{Secret: gatewayListenerSecret(obj.Object)}
+			for _, a := range addrs {
+				if am, ok := a.(map[string]interface{}); ok {
+					if v, ok := am["value"].(string); ok && v != "" {
+						gw.Addresses = append(gw.Addresses, v)
+					}
+				}
+			}
 		}
 	}
 	return frontEndFactsFrom(classes, ings, gcObj != nil, gw, instance, true), nil
@@ -432,8 +480,16 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 		if err := refuseDropWithoutGatewayCertificate(ctx, st); err != nil {
 			return err
 		}
+		// Only now may the chart delete the Ingress objects: its own guard refuses without this.
+		st.LegacyRoutesChecked = true
+		if !looksLocal(st.KubeContext) {
+			if w := dnsHandoffWarning(ctx, st.Values["ingressHost"], facts, resolveHost); w != "" {
+				out(ctx).println(color.YellowString("  warning: %s", w))
+			}
+		}
 	}
 	st.IngressController = choice.Controller
+	st.GatewayNodePortOnly = choice.NodePortOnly
 	st.GatewayTLSSecret = ""
 	if choice.Controller == frontEndGateway {
 		st.GatewayTLSSecret = gatewaySecretFor(facts)
@@ -444,6 +500,59 @@ func settleFrontEnd(ctx context.Context, st *State) error {
 	}
 	out(ctx).printf("  front end        %s (%s)\n", choice.Controller, why)
 	return checkNginxOnlyOverlay(out(ctx), st)
+}
+
+// resolveHost is the DNS read of the handoff warning. Indirected so a test needs no network.
+var resolveHost = func(ctx context.Context, host string) ([]string, error) {
+	return net.DefaultResolver.LookupHost(ctx, host)
+}
+
+// dnsHandoffWarning is what to say, before the Ingress objects are deleted, when DNS may still
+// send the host to the controller that serves them: "" when the host resolves to the Gateway's
+// address alone. It is a warning and never a refusal: DNS is read from here, which may not be
+// where the clients are, so the operator is told what was seen and decides.
+func dnsHandoffWarning(ctx context.Context, host string, f frontEndFacts, lookup func(context.Context, string) ([]string, error)) string {
+	if host == "" {
+		return ""
+	}
+	expand := func(addrs []string) map[string]bool {
+		set := map[string]bool{}
+		for _, a := range addrs {
+			if net.ParseIP(a) != nil {
+				set[a] = true
+				continue
+			}
+			if ips, err := lookup(ctx, a); err == nil {
+				for _, ip := range ips {
+					set[ip] = true
+				}
+			}
+		}
+		return set
+	}
+	now, err := lookup(ctx, host)
+	if err != nil || len(now) == 0 {
+		return fmt.Sprintf("DNS for %s cannot be checked from here (%v). Dropping the Ingress objects stops ingress-nginx serving "+
+			"it, so be sure DNS already points at Traefik.", host, err)
+	}
+	gw, ing := expand(f.InstanceGatewayAddresses), expand(f.InstanceIngressAddresses)
+	var toGateway, toIngress bool
+	for _, ip := range now {
+		toGateway = toGateway || gw[ip]
+		toIngress = toIngress || ing[ip]
+	}
+	switch {
+	case toIngress:
+		return fmt.Sprintf("%s still resolves to %s, an address of the ingress-nginx that serves it today. Dropping the Ingress objects "+
+			"stops it answering for clients that resolve it there; move DNS to Traefik first (the Gateway reports %s).",
+			host, strings.Join(now, ", "), strings.Join(f.InstanceGatewayAddresses, ", "))
+	case toGateway:
+		return ""
+	default:
+		return fmt.Sprintf("this run cannot confirm that DNS for %s points at Traefik: it resolves to %s, and the Gateway reports %s. "+
+			"Dropping the Ingress objects stops ingress-nginx serving it, so check before you continue.",
+			host, strings.Join(now, ", "), strings.Join(f.InstanceGatewayAddresses, ", "))
+	}
 }
 
 // refuseDropWithoutGatewayCertificate is the precondition of --drop-legacy-ingress: dropping the
@@ -461,6 +570,18 @@ func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
 			return nil
 		}
 		return err
+	}
+	var supplied []string
+	for _, v := range vs {
+		if v.Gateway && v.SuppliedMissing {
+			supplied = append(supplied, fmt.Sprintf("%s: %s", v.Namespace, v.SuppliedWhy))
+		}
+	}
+	if len(supplied) > 0 {
+		return fmt.Errorf("--drop-legacy-ingress stops rendering the Ingress objects that serve this instance's host, but its Gateway "+
+			"names an https Secret that cannot serve it, so the host would stop answering over https:\n  %s\n"+
+			"Create the Secret (type kubernetes.io/tls, with tls.crt and tls.key) or set ingress.gateway.tlsSecretName to one that exists, "+
+			"then run it again. Nothing has been changed", strings.Join(supplied, "\n  "))
 	}
 	return refuseUnlessGatewayCertificatesReady(vs, true,
 		"--drop-legacy-ingress stops rendering the Ingress objects that serve this instance's host, but its Gateway "+
@@ -515,14 +636,36 @@ var nginxOnlyOverlayKeys = [][]string{
 // 🔴 THEY ARE NOT MERELY INERT. The chart's schema rejects them, so an instance that carried
 // one from its nginx days would be unable to render at all.
 func effectiveOverlay(st *State) map[string]interface{} {
-	if len(st.ValuesOverlay) == 0 {
-		return st.ValuesOverlay
+	return withoutNginxOnlyKeys(st.ValuesOverlay)
+}
+
+// withoutNginxOnlyKeys is a copy of overlay less the Ingress-only keys.
+func withoutNginxOnlyKeys(overlay map[string]interface{}) map[string]interface{} {
+	if len(overlay) == 0 {
+		return overlay
 	}
-	overlay := deepCopyValues(st.ValuesOverlay)
+	overlay = deepCopyValues(overlay)
 	for _, path := range nginxOnlyOverlayKeys {
 		deletePath(overlay, path)
 	}
 	return overlay
+}
+
+// removedIngressValuesNotice names the settings of the removed Ingress front end that the release
+// being replaced still holds, so an operator who set them by hand in Helm hears they are not
+// carried. "" when there are none.
+func removedIngressValuesNotice(previous map[string]interface{}) string {
+	var found []string
+	for _, path := range append(slices.Clone(nginxOnlyOverlayKeys), []string{"ingress", "legacy"}) {
+		if _, ok := lookupPath(previous, path); ok {
+			found = append(found, strings.Join(path, "."))
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	return "The release being replaced sets " + strings.Join(found, ", ") + ", which belong to the Ingress objects this release " +
+		"no longer renders. They are not carried, so they have no effect after this upgrade."
 }
 
 // checkNginxOnlyOverlay says what the retirement does to this run's overlay, before anything
@@ -997,6 +1140,11 @@ type gatewayCertVerdict struct {
 	Expected bool
 	Ready    bool
 	Why      string
+	// SuppliedSecret is the https Secret the Gateway names when nothing issues it (no cert-manager
+	// annotation), and SuppliedMissing says it does not exist or is no certificate (SuppliedWhy).
+	SuppliedSecret  string
+	SuppliedMissing bool
+	SuppliedWhy     string
 }
 
 // readGatewayCertificates reads the Gateway certificate verdict of one instance, or of every
@@ -1041,6 +1189,25 @@ func gatewayCertificatesFrom(ctx context.Context, dyn dynamic.Interface, instanc
 		v := gatewayCertVerdict{Namespace: g.GetNamespace(), Gateway: true}
 		secret := gatewayCertificateSecret(g)
 		v.Expected = secret != ""
+		if !v.Expected {
+			if supplied := gatewayListenerSecret(g.Object); supplied != "" {
+				v.SuppliedSecret = supplied
+				sec, err := dyn.Resource(secretGVR).Namespace(v.Namespace).Get(ctx, supplied, metav1.GetOptions{})
+				switch {
+				case apierrors.IsNotFound(err):
+					v.SuppliedMissing, v.SuppliedWhy = true, fmt.Sprintf("Secret %s does not exist", supplied)
+				case err != nil:
+					return nil, fmt.Errorf("reading Secret %s/%s: %w", v.Namespace, supplied, err)
+				default:
+					for _, k := range []string{"tls.crt", "tls.key"} {
+						if d, _, _ := unstructured.NestedString(sec.Object, "data", k); d == "" {
+							v.SuppliedMissing, v.SuppliedWhy = true, fmt.Sprintf("Secret %s has no %s", supplied, k)
+							break
+						}
+					}
+				}
+			}
+		}
 		if v.Expected {
 			certs, err := dyn.Resource(certificateGVR).Namespace(v.Namespace).List(ctx, metav1.ListOptions{})
 			switch {
@@ -1098,4 +1265,31 @@ func ClusterChartControllers(classes []networkingv1.IngressClass, removeLegacy b
 		return false, false, err
 	}
 	return slices.Contains(plan.Vars, "enable_traefik=true"), slices.Contains(plan.Vars, "enable_ingress_nginx=true"), nil
+}
+
+// addressReportLines are the Console and GraphQL lines of the bootstrap report (plain text, the
+// caller colours them), or, while the Gateway is answered only on Traefik's NodePort, the one
+// way in that works: a port-forward to Traefik. The kind cluster does not publish that port and
+// ingress-nginx holds 80/443, so the usual addresses would reach the wrong controller.
+func addressReportLines(st *State) []string {
+	host := st.Values["ingressHost"]
+	if host == "" {
+		return nil
+	}
+	scheme := st.Values["scheme"]
+	if st.GatewayNodePortOnly {
+		port, target := "8443", "443"
+		if scheme != "https" {
+			port, target = "8080", "80"
+		}
+		return []string{
+			"Console:  not served on this cluster's ports yet: ingress-nginx still holds 80/443 (`dcctl install --remove-legacy-ingress` hands them to Traefik)",
+			fmt.Sprintf("Until then: kubectl --context %s -n %s port-forward svc/traefik %s:%s, then open %s://%s:%s/ with %s resolving to 127.0.0.1",
+				st.KubeContext, traefikNamespace, port, target, scheme, host, port, host),
+		}
+	}
+	return []string{
+		"Console:  " + ConsoleURL(st.KubeContext, scheme, host),
+		"GraphQL:  " + IngressBase(st.KubeContext, scheme, host) + "/api/<area>/graphql",
+	}
 }

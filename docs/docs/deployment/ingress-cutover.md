@@ -15,6 +15,7 @@ The chart no longer renders Ingress objects, and `--ingress-controller nginx` is
 
 - An instance whose Gateway is ready can take the v2.0 upgrade once `--drop-legacy-ingress` has removed its Ingress objects.
 - `--drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` and `--aws-nlb nginx` are deprecated. They still work exactly as before, so an install that finished the move on v1.18 can still remove the old controller from v2.0.
+- Upgrading with Helm directly is guarded too: while the release still owns live Ingress objects, the chart refuses to render, because applying it would delete them. Finish the move first. To delete them on purpose, set `ingress.removeLegacyRoutes=true`; `--drop-legacy-ingress` sets it after its own checks.
 :::
 
 What each command does to a cluster that still has `ingress-nginx`:
@@ -112,6 +113,8 @@ What each command does to a cluster that still has `ingress-nginx`:
    ```
 
    Do this for every instance on the cluster.
+
+   The drop refuses, with nothing changed, when the Gateway's certificate is not ready, and also when the Gateway names an https Secret that does not exist or holds no `tls.crt` and `tls.key` (one you supply yourself, with no cert-manager issuer). It then **warns**, and carries on, when DNS for the host still resolves to the ingress-nginx address or cannot be read from where you run it: check DNS before you confirm.
 
 7. **Remove `ingress-nginx`.**
 

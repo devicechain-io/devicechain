@@ -609,6 +609,9 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		if msg := removedBodyCredentialStripNotice(previous); msg != "" {
 			out(ctx).println(color.YellowString(msg))
 		}
+		if msg := removedIngressValuesNotice(previous); msg != "" {
+			out(ctx).println(color.YellowString(msg))
+		}
 	}
 	return vals, doc, nil
 }
@@ -1507,6 +1510,9 @@ func ingressValues(st *State) map[string]interface{} {
 		"controller": controller,
 		"host":       st.Values["ingressHost"],
 		"tls":        map[string]interface{}{"enabled": !st.NoTLS},
+	}
+	if st.LegacyRoutesChecked {
+		ing["removeLegacyRoutes"] = true
 	}
 	if controller == frontEndGateway && st.GatewayTLSSecret != "" {
 		ing["gateway"] = map[string]interface{}{"tlsSecretName": st.GatewayTLSSecret}

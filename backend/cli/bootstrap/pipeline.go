@@ -129,7 +129,12 @@ type State struct {
 	// An empty IngressController renders the Gateway too.
 	IngressControllerOverride string
 	DropLegacyIngress         bool
-	IngressController         string
+	// LegacyRoutesChecked is set once the checked drop has passed its preconditions: the one
+	// reason a render may carry ingress.removeLegacyRoutes.
+	LegacyRoutesChecked bool
+	// GatewayNodePortOnly: see frontEndChoice.NodePortOnly.
+	GatewayNodePortOnly bool
+	IngressController   string
 	// GatewayTLSSecret is the certificate Secret the Gateway names (ingress.gateway.tlsSecretName):
 	// empty for the chart's own. It is the existing Gateway's, kept for good, or the new name while
 	// an instance moves off its Ingress objects. See gatewaySecretFor.

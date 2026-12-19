@@ -36,6 +36,16 @@ import (
 // with Traefik installed beside it.
 func hydrateUpgrade(t *testing.T, opts UpgradeOptions, annotations map[string]string, facts frontEndFacts) *State {
 	t.Helper()
+	st, err := hydrateUpgradeErr(t, opts, annotations, facts)
+	if err != nil {
+		t.Fatalf("hydrating: %v", err)
+	}
+	return st
+}
+
+// hydrateUpgradeErr is hydrateUpgrade that hands back the refusal.
+func hydrateUpgradeErr(t *testing.T, opts UpgradeOptions, annotations map[string]string, facts frontEndFacts) (*State, error) {
+	t.Helper()
 	provider, err := Get("local")
 	if err != nil {
 		t.Fatal(err)
@@ -76,12 +86,8 @@ func hydrateUpgrade(t *testing.T, opts UpgradeOptions, annotations map[string]st
 		t.Fatal(err)
 	}
 	opts.Instance = "prod"
-	st, err := hydrateUpgradeState(context.Background(), c, provider,
+	return hydrateUpgradeState(context.Background(), c, provider,
 		ClusterBinding{KubeContext: "gke_p_z_c", Cluster: "devicechain"}, opts)
-	if err != nil {
-		t.Fatalf("hydrating: %v", err)
-	}
-	return st
 }
 
 var bothControllers = frontEndFacts{
@@ -114,13 +120,21 @@ func TestHydrationCarriesTheFrontEndFlagsOntoTheState(t *testing.T) {
 			t.Errorf("settled %s drop=%v", st.IngressController, st.DropLegacyIngress)
 		}
 	})
-	t.Run("a recorded nginx is refused by a plain upgrade, with the steps", func(t *testing.T) {
-		inst := atVersion(t, "ghcr.io/devicechain-io", "v1.18.0")
-		inst.Annotations = map[string]string{AnnotationIngressController: frontEndNginx}
-		err := applyIngressControllerChoice(&State{Instance: "prod"}, inst, UpgradeOptions{})
+	t.Run("a recorded nginx does not decide: the live Ingress objects do, and they refuse with the steps", func(t *testing.T) {
+		rec := map[string]string{AnnotationIngressController: frontEndNginx}
+		_, err := hydrateUpgradeErr(t, UpgradeOptions{}, rec, bothControllers)
 		var unfinished *ErrCutoverUnfinished
 		if !errors.As(err, &unfinished) || !strings.Contains(err.Error(), "v1.18 dcctl") {
 			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("a recorded nginx that no Ingress backs is stale: the upgrade goes ahead and clears it", func(t *testing.T) {
+		rec := map[string]string{AnnotationIngressController: frontEndNginx}
+		facts := bothControllers
+		facts.InstanceHasIngress, facts.InstanceHasGateway = false, true
+		st := hydrateUpgrade(t, UpgradeOptions{}, rec, facts)
+		if st.IngressController != frontEndGateway || !st.IngressControllerChange || st.IngressControllerOverride != "" {
+			t.Errorf("stale nginx: %s change=%v override=%q", st.IngressController, st.IngressControllerChange, st.IngressControllerOverride)
 		}
 	})
 	t.Run("--ingress-controller gateway replaces the record, and auto clears it", func(t *testing.T) {
@@ -136,14 +150,23 @@ func TestHydrationCarriesTheFrontEndFlagsOntoTheState(t *testing.T) {
 			t.Errorf("auto over a recorded nginx: %s change=%v override=%q", st.IngressController, st.IngressControllerChange, st.IngressControllerOverride)
 		}
 	})
-	t.Run("a record this release does not know is refused, naming the way out", func(t *testing.T) {
-		provider, _ := Get("local")
-		_ = provider
+	t.Run("a record this release does not know is refused without a flag, naming the way out", func(t *testing.T) {
 		inst := atVersion(t, "ghcr.io/devicechain-io", "v0.17.0")
 		inst.Annotations = map[string]string{AnnotationIngressController: "haproxy"}
 		err := applyIngressControllerChoice(&State{Instance: "prod"}, inst, UpgradeOptions{})
 		if err == nil || !strings.Contains(err.Error(), "--ingress-controller gateway|auto") {
 			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("a valid --ingress-controller repairs a record this release does not know", func(t *testing.T) {
+		rec := map[string]string{AnnotationIngressController: "haproxy"}
+		facts := bothControllers
+		facts.InstanceHasIngress, facts.InstanceHasGateway = false, true
+		for _, flag := range []string{frontEndGateway, frontEndAuto} {
+			st := hydrateUpgrade(t, UpgradeOptions{Options: Options{IngressController: flag}}, rec, facts)
+			if st.IngressController != frontEndGateway || !st.IngressControllerChange {
+				t.Errorf("--ingress-controller %s over haproxy: %s change=%v", flag, st.IngressController, st.IngressControllerChange)
+			}
 		}
 	})
 }
@@ -395,5 +418,24 @@ func TestADropOfTraefikIsRefusedBeforeTheApply(t *testing.T) {
 	f = &fakeClusterPlanner{state: stateWithTraefik(), plan: planDeleting("module.nats[0].x")}
 	if err := refuseAnApplyThatDropsTraefik(t.Context(), f, t.TempDir(), []string{"enable_ingress_nginx=false"}); err != nil {
 		t.Errorf("a plan that keeps Traefik was refused: %v", err)
+	}
+}
+
+// The chart refuses to delete the Ingress objects of an earlier release unless told it may, and
+// only the checked drop tells it: a plain run never carries the value.
+func TestOnlyTheCheckedDropAllowsTheChartToDeleteIngresses(t *testing.T) {
+	facts := bothControllers
+	facts.InstanceHasGateway = true
+	stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace("prod")), nil)
+	st := hydrateUpgrade(t, UpgradeOptions{Options: Options{DropLegacyIngress: true}}, nil, facts)
+	if v := ingressValues(st)["removeLegacyRoutes"]; v != true {
+		t.Errorf("the checked drop did not allow the chart to remove the routes: %v", ingressValues(st))
+	}
+	plain := &State{Instance: "prod", IngressController: frontEndGateway, DropLegacyIngress: true}
+	if _, has := ingressValues(plain)["removeLegacyRoutes"]; has {
+		t.Error("a run that did not pass the drop's checks carried removeLegacyRoutes")
+	}
+	if _, has := ingressValues(&State{Instance: "prod"})["removeLegacyRoutes"]; has {
+		t.Error("a plain run carried removeLegacyRoutes")
 	}
 }

@@ -760,3 +760,61 @@ func TestAnInstanceNamedIntegrationsIsRefused(t *testing.T) {
 		t.Errorf("dcctl refuses the neighbouring name: %v", err)
 	}
 }
+
+// publicAreasOf are the areas of a render that must be reachable at /api/<area>, read off the
+// Services the render holds and not off the Gateway's own rules, so a rule the chart loses is
+// a difference and not a silent shrink of the expectation. Every area that serves a GraphQL
+// schema renders a Service with a "graphql" port; the two ingest areas that serve none are
+// the ones the chart deliberately keeps off the public router.
+func publicAreasOf(gw renderedRouting) map[string]int {
+	areas := map[string]int{}
+	for key, port := range gw.servicePorts {
+		name, portName, _ := strings.Cut(key, "/")
+		if portName == "graphql" && name != "frontend" {
+			areas[name] = port
+		}
+	}
+	return areas
+}
+
+// TestEveryEnabledAreaIsRoutedByTheGateway derives the expected public routes from each profile's
+// enabled areas, and holds the Gateway to them: a deleted rule, or one that stops rewriting the
+// prefix away, turns it red.
+func TestEveryEnabledAreaIsRoutedByTheGateway(t *testing.T) {
+	t.Parallel()
+	for i, p := range renderProfiles {
+		t.Run(p.name, func(t *testing.T) {
+			t.Parallel()
+			gw, _ := renderRoutingVariant(t, p, profileInstance(i), "gateway", true, "")
+			areas := publicAreasOf(gw)
+			if len(areas) == 0 {
+				t.Fatalf("no area Services found in the render: servicePorts=%v", gw.servicePorts)
+			}
+			want := map[string]answer{}
+			// The two ingest areas serve no schema, and a route for them would expose their
+			// Prometheus endpoint: they are named here, not read from the chart, so dropping them
+			// from the chart's own list turns this red.
+			keepOff := map[string]bool{"sparkplug-ingest": true, "lwm2m-ingest": true}
+			for area, port := range areas {
+				if keepOff[area] {
+					want["/api/"+area+"/graphql"] = answer("frontend:80 /api/" + area + "/graphql")
+					want["/api/"+area] = answer("frontend:80 /api/" + area)
+					continue
+				}
+				want["/api/"+area+"/graphql"] = answer(fmt.Sprintf("%s:%d /graphql", area, port))
+				want["/api/"+area] = answer(fmt.Sprintf("%s:%d /", area, port))
+			}
+			// The OAuth metadata documents reach the services that own them, at the same path.
+			if port, ok := areas["mcp"]; ok {
+				want["/.well-known/oauth-protected-resource"] = answer(fmt.Sprintf("mcp:%d /.well-known/oauth-protected-resource", port))
+			}
+			diffs, err := gatewayDifferences(gw, want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(diffs) != 0 {
+				t.Fatalf("an enabled area is not served as it should be (%d areas):\n  %s", len(areas), strings.Join(diffs, "\n  "))
+			}
+		})
+	}
+}

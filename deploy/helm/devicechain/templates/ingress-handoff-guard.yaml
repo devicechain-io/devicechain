@@ -1,0 +1,28 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- /*
+This chart renders no Ingress objects. An earlier release rendered them, so applying this one
+makes Helm delete the ones that release still owns, and if DNS still points at the controller
+that serves them the host stops answering. Refuse that here, where every way of applying the
+chart passes, unless ingress.removeLegacyRoutes says the routes may go. `dcctl upgrade
+--drop-legacy-ingress` sets it after it has checked the Gateway's certificate.
+
+lookup returns nothing under `helm template` and a client-side dry run, so those still
+render. This template emits no resources.
+*/ -}}
+{{- $live := lookup "networking.k8s.io/v1" "Ingress" (include "devicechain.instanceNamespace" .) "" -}}
+{{- if and $live (not .Values.ingress.removeLegacyRoutes) -}}
+{{- $owned := list -}}
+{{- range ($live.items | default list) -}}
+{{- $a := (.metadata.annotations | default dict) -}}
+{{- if and (eq (get $a "meta.helm.sh/release-name") $.Release.Name) (eq (get $a "meta.helm.sh/release-namespace") $.Release.Namespace) -}}
+{{- $owned = append $owned .metadata.name -}}
+{{- end -}}
+{{- end -}}
+{{- if $owned -}}
+{{- fail (printf "Ingress objects %s in namespace %s still serve this host, and this chart no longer renders them: upgrading would delete them. Do not continue unless the host already answers through the Gateway. To finish the move: with a v1.18 dcctl run `dcctl install` and `dcctl upgrade --ingress-controller auto`, check the host through the Gateway, point DNS at Traefik, then run `dcctl upgrade --drop-legacy-ingress`. To delete the Ingress objects on purpose with Helm, set ingress.removeLegacyRoutes=true." (join ", " $owned) (include "devicechain.instanceNamespace" .)) -}}
+{{- end -}}
+{{- end -}}

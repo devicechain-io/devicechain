@@ -799,6 +799,11 @@
           "type": "boolean",
           "description": "Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://<host>/api/<area>/graphql and the console at https://<host>/."
         },
+        "removeLegacyRoutes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow this release to delete the Ingress objects an earlier release created. Without it the render fails while any of them still exists, so an upgrade cannot stop the host answering. `dcctl upgrade --drop-legacy-ingress` sets it after checking the Gateway; set it by hand only once the host answers through the Gateway."
+        },
         "controller": {
           "type": "string",
           "enum": ["gateway"],

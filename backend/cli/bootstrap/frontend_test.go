@@ -222,7 +222,7 @@ func TestFrontEndFactsFromTheObjects(t *testing.T) {
 		Annotations: map[string]string{legacyIngressClassAnnotation: nginxIngressClass}}}
 	byDefault := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: "defaulted", Name: "b"}}
 	other := classedIngress("elsewhere", "c", "traefik")
-	own := classedIngress(InstanceNamespace("alpha"), "devicechain-api", nginxIngressClass)
+	own := ownedByRelease(classedIngress(InstanceNamespace("alpha"), "devicechain-api", nginxIngressClass), "alpha")
 	grafana := classedIngress(monitoringNamespace, "grafana", nginxIngressClass)
 	grafana.Labels = map[string]string{"app.kubernetes.io/name": "grafana", "app.kubernetes.io/instance": monitoringReleaseName}
 
@@ -1088,5 +1088,137 @@ func TestSettleClusterFrontEndFailsWhenIngressListFails(t *testing.T) {
 	}
 	if st.ClusterFrontEndVars != nil {
 		t.Fatalf("failed list set cluster vars: %v", st.ClusterFrontEndVars)
+	}
+}
+
+// ownedByRelease is an Ingress as Helm leaves it: stamped with the release that created it.
+func ownedByRelease(ing networkingv1.Ingress, instance string) networkingv1.Ingress {
+	if ing.Annotations == nil {
+		ing.Annotations = map[string]string{}
+	}
+	ing.Annotations["meta.helm.sh/release-name"] = helmReleaseNameFor(instance)
+	ing.Annotations["meta.helm.sh/release-namespace"] = helmReleaseNamespace
+	return ing
+}
+
+// What Helm will prune on the upgrade is what the instance's own release created, not what a
+// class or a namespace suggests. The first case is the one the class test misses: a controller
+// started with a custom class string leaves no IngressClass this code takes for ingress-nginx.
+// The second is the one it over-counts: an unrelated Ingress that happens to be nginx's, in the
+// instance's namespace, would block a release that has nothing left to lose.
+func TestAnInstancesIngressesAreThoseItsReleaseOwns(t *testing.T) {
+	ns := InstanceNamespace("alpha")
+	customClass := ownedByRelease(classedIngress(ns, "devicechain-api", "custom-nginx"), "alpha")
+	stranger := classedIngress(ns, "somebody-elses", nginxIngressClass)
+	otherRelease := ownedByRelease(classedIngress(ns, "beta-api", nginxIngressClass), "beta")
+	elsewhere := ownedByRelease(classedIngress("another", "devicechain-api", nginxIngressClass), "alpha")
+	has := func(ings ...networkingv1.Ingress) frontEndFacts {
+		return frontEndFactsFrom([]networkingv1.IngressClass{nginxClass()}, ings, true, &instanceGatewayFact{}, "alpha", true)
+	}
+	if !has(customClass).InstanceHasIngress {
+		t.Error("an Ingress the release owns was missed because its class is not nginx's")
+	}
+	if has(stranger).InstanceHasIngress {
+		t.Error("an unrelated nginx Ingress in the namespace was taken for the instance's own")
+	}
+	if has(otherRelease).InstanceHasIngress {
+		t.Error("another instance's release was taken for this one's")
+	}
+	if has(elsewhere).InstanceHasIngress {
+		t.Error("an Ingress outside the instance namespace was taken for the instance's own")
+	}
+	// The controller's removal still reasons by class, and still counts the stranger.
+	if got := has(stranger).NginxIngresses; len(got) != 1 {
+		t.Errorf("class-based discovery lost the nginx Ingress: %v", got)
+	}
+}
+
+// An instance that finished its cutover may still carry an Ingress-only tuning from its nginx
+// days. The release note says it is dropped with a warning; it must not fail schema validation
+// before it gets there, and a fresh value for it is still refused.
+func TestACarriedIngressOnlyOverlayValueIsDroppedWithAWarning(t *testing.T) {
+	raw, err := encodeValuesOverlay(map[string]interface{}{"ingress": map[string]interface{}{"uploadMaxBodySize": "2g"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := atVersion(t, "ghcr.io/devicechain-io", "v1.18.0")
+	inst.Annotations = map[string]string{AnnotationValuesOverlay: raw}
+	st := &State{Instance: "prod", Values: map[string]string{}}
+	if err := applyUpgradeValuesOverlay(st, inst, UpgradeOptions{}); err != nil {
+		t.Fatalf("a carried Ingress-only value stopped the upgrade before the warning: %v", err)
+	}
+	var out string
+	var cerr error
+	out = captureOutput(t, func() { cerr = checkNginxOnlyOverlay(stdConsole, st) })
+	if cerr != nil || !strings.Contains(out, "ingress.uploadMaxBodySize") {
+		t.Errorf("no warning for the carried value (err=%v):\n%s", cerr, out)
+	}
+	if _, has := lookupPath(effectiveOverlay(st), []string{"ingress", "uploadMaxBodySize"}); has {
+		t.Error("the carried value still reaches the render")
+	}
+	// A fresh value for it is refused, not dropped.
+	fresh := map[string]interface{}{"ingress": map[string]interface{}{"uploadMaxBodySize": "2g"}}
+	typed := &State{Instance: "prod", Values: map[string]string{}}
+	if err := applyUpgradeValuesOverlay(typed, inst, UpgradeOptions{ValuesOverlay: fresh}); err != nil {
+		t.Fatal(err)
+	}
+	typed.ValuesOverlayRecorded = nil
+	if err := checkNginxOnlyOverlay(stdConsole, typed); err == nil {
+		t.Error("a freshly typed Ingress-only value was accepted")
+	}
+}
+
+// The same keys can sit only in the Helm revision, set by hand, where no overlay records them.
+// dcctl does not carry them either, and says so.
+func TestRemovedIngressValuesFoundOnlyInTheHelmRevisionAreNamed(t *testing.T) {
+	previous := map[string]interface{}{"ingress": map[string]interface{}{
+		"className": "nginx", "uploadMaxBodySize": "2g", "legacy": true, "host": "x"}}
+	got := removedIngressValuesNotice(previous)
+	for _, k := range []string{"ingress.className", "ingress.uploadMaxBodySize", "ingress.legacy"} {
+		if !strings.Contains(got, k) {
+			t.Errorf("notice does not name %s: %q", k, got)
+		}
+	}
+	if strings.Contains(got, "ingress.host") {
+		t.Errorf("notice names a value that still exists: %q", got)
+	}
+	if removedIngressValuesNotice(map[string]interface{}{"ingress": map[string]interface{}{"host": "x"}}) != "" {
+		t.Error("a release with none of them was warned")
+	}
+}
+
+// A new local instance beside both controllers is served by the Gateway on Traefik's NodePort,
+// which a kind cluster does not publish: ingress-nginx still holds the ports the printed URLs
+// name. The report must not hand out an address that answers from the wrong controller.
+func TestANewKindInstanceBesideBothControllersIsNotGivenAnUnusableURL(t *testing.T) {
+	prev := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prev })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}}, nil
+	}
+	st := &State{Instance: "dev", KubeContext: "kind-devicechain", Values: map[string]string{"ingressHost": "dev.local", "scheme": "https"}}
+	if err := settleFrontEnd(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.GatewayNodePortOnly {
+		t.Fatal("the run did not record that the Gateway is not on the published ports")
+	}
+	got := strings.Join(addressReportLines(st), "\n")
+	if strings.Contains(got, "https://dev.local/") || !strings.Contains(got, "port-forward") || !strings.Contains(got, "-n traefik") ||
+		!strings.Contains(got, "--context kind-devicechain") {
+		t.Errorf("report lines = %q", got)
+	}
+	// Control: once Traefik holds the ports the URLs are printed.
+	st.GatewayNodePortOnly = false
+	if got := strings.Join(addressReportLines(st), "\n"); !strings.Contains(got, "https://dev.local/") || strings.Contains(got, "port-forward") {
+		t.Errorf("report lines on a reachable instance = %q", got)
+	}
+	// And the case does not arise where nginx is absent.
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true}}, nil
+	}
+	st2 := &State{Instance: "dev", KubeContext: "kind-devicechain"}
+	if err := settleFrontEnd(t.Context(), st2); err != nil || st2.GatewayNodePortOnly {
+		t.Errorf("Traefik alone: err=%v nodePortOnly=%v", err, st2.GatewayNodePortOnly)
 	}
 }
