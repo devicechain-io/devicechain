@@ -89,7 +89,7 @@ Un objeto JSON por mensaje MQTT o petición HTTP. Un mensaje es un evento.
 | `eventType` | string | sí | `Measurement`, `Location`, `Alert` o `NewRelationship`, distinguiendo mayúsculas. Selecciona la forma del payload. | `"Measurement"` |
 | `payload` | object | sí | El contenido del evento. Su forma depende de `eventType`; consulta [Payloads](#payloads). | `{"entries":[…]}` |
 | `occurredTime` | string, RFC 3339 | no | Cuándo ocurrió el evento. Si se omite, el evento se fecha cuando la plataforma recibió el mensaje. | `"2026-08-09T12:00:00.125Z"` |
-| `altId` | string | no | Clave de idempotencia elegida por el dispositivo. Se omite una nueva entrega que coincida en tenant, dispositivo identificado, `altId` y `occurredTime` del sobre. Consulta [duplicados](#altid). | `"sensor-001-4417"` |
+| `altId` | string | no | Clave de idempotencia elegida por el dispositivo. Se omite una nueva entrega que coincida en tenant, dispositivo identificado, `altId` y `occurredTime` del sobre, con el tiempo comparado con precisión de microsegundos. Consulta [duplicados](#altid). | `"sensor-001-4417"` |
 | `relationship` | string | no | Se acepta, se transporta por la cadena de proceso y **no se usa**. La plataforma registra en el evento todas las relaciones con seguimiento del dispositivo, diga lo que diga este campo. No dependas de él. | — |
 | `credentialType` | string | HTTP: ver abajo. MQTT: nunca | `ACCESS_TOKEN` o `MQTT_BASIC`. Junto con `credentialId`, autentica el evento. | `"ACCESS_TOKEN"` |
 | `credentialId` | string | HTTP: ver abajo. MQTT: nunca | Para `ACCESS_TOKEN`, el propio token. Para `MQTT_BASIC`, el nombre de usuario, sin el prefijo `{tenant}:` que usa la conexión MQTT. | `"5f98…98b2"` |
@@ -107,7 +107,7 @@ Un objeto JSON por mensaje MQTT o petición HTTP. Un mensaje es un evento.
 
 La entrega al menos una vez (MQTT QoS 1, un reintento HTTP tras un `503`) puede entregar un evento dos veces. Sin `altId`, se almacenan las dos copias. Con él, la segunda se omite:
 
-- Deben coincidir el tenant, el dispositivo identificado, el `altId` y el `occurredTime` del sobre. Solo cuenta la hora del sobre.
+- Deben coincidir el tenant, el dispositivo identificado, el `altId` y el `occurredTime` del sobre, con el tiempo comparado con precisión de microsegundos. Solo cuenta la hora del sobre.
 - Envía un `occurredTime` en el sobre. Si lo omites, se asigna a cada copia la hora de llegada y pueden almacenarse ambas.
 - Se omite un evento con la misma clave aunque su contenido sea distinto. Dos dispositivos pueden reutilizar el mismo `altId` a la misma hora.
 

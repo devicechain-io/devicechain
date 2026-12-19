@@ -303,7 +303,7 @@ ChirpStack 或 The Things Stack 这样的网络服务器，或任何能 `POST` J
   可在 ChirpStack v4 或 The Things Stack v3 上将命令加入队列。要为通用集成排队发送命令，请启用
   `functionalAreas.outbound-connectors.config.lpwanDownlink.enabled`，并将集成关联到已发布的
   `lorawan_downlink` 连接器，将其 `networkServer` 设为 `"webhook"`。非确认下行会报告命令已入队。
-  确认下行会等待设备确认。适配器关闭时，发给最近一次通过集成
+  确认下行会等待设备确认。Webhook 下行要求设备具有 `lorawan.deveui` 别名；确认下行还要求连接器模板中包含 `{{correlationId}}`，并收到匹配的确认。适配器关闭时，发给最近一次通过集成
   上报的设备的命令会被接受，然后在下一次投递扫描时以 `COMMAND_TRANSPORT_UNSUPPORTED`
   失败，该失败是最终结果。适配器开启时，如果集成没有可用的网络服务器链路，适配器会
   以未发送拒绝该命令。从未上报过的设备没有记录的传输，因此它的命令会被下发并过期，

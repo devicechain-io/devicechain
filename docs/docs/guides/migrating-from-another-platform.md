@@ -216,7 +216,7 @@ current deployment relies on before you commit to a date.
   scoped memberships and test what a user sees.
 - **Over-the-air update limits.** Rollouts have no schedules. Managed updates require MQTT.
   For staged rollouts with canary devices and manual promotion, enable
-  `infrastructure.updateManagement.rolloutSafety` in the instance configuration. See
+  `infrastructure.updateManagement.rolloutSafety` in the instance configuration, and only after every update-management replica has upgraded. See
   [over-the-air updates](../concepts/over-the-air-updates.md).
 - **Industrial protocol drivers, SNMP and a native mobile app.** The same limits as in
   [Why DeviceChain](../why-devicechain.md#not-yet): use a gateway that speaks the protocol and

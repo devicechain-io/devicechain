@@ -388,7 +388,7 @@ never connects to DeviceChain.
   on ChirpStack v4 or The Things Stack v3. To queue commands for a generic integration, enable
   `functionalAreas.outbound-connectors.config.lpwanDownlink.enabled` and link the integration to
   a published `lorawan_downlink` connector with `networkServer: "webhook"`. An unconfirmed
-  downlink reports queue acceptance. A confirmed downlink waits for the device's acknowledgement.
+  downlink reports queue acceptance. A confirmed downlink waits for the device's acknowledgement. A webhook downlink needs the device to have a `lorawan.deveui` alias; a confirmed send also needs `{{correlationId}}` in the connector's templates and a matching acknowledgement.
   With the adapter disabled, a command issued to a device that last reported
   through an integration **is accepted, and then fails** at the next delivery sweep with
   `COMMAND_TRANSPORT_UNSUPPORTED`, instead of waiting until it expires. The failure is final.

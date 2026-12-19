@@ -132,7 +132,7 @@ Algunas cosas no se trasladan, y unas pocas no están previstas. Comprueba esta 
 - **Clientes anidados.** Los clientes no tienen padres. Los activos se anidan y las relaciones pueden expresar otra estructura. Si dependías de una jerarquía de clientes para la visibilidad, modélala con grupos y membresías con ámbito y comprueba lo que ve un usuario.
 - **Límites de las actualizaciones por aire.** Los despliegues no se pueden programar. Las actualizaciones gestionadas requieren MQTT.
   Para desplegar por etapas con dispositivos canario y promoción manual, habilita
-  `infrastructure.updateManagement.rolloutSafety` en la configuración de la instancia. Consulta
+  `infrastructure.updateManagement.rolloutSafety` en la configuración de la instancia, y solo cuando todas las réplicas de update-management se hayan actualizado. Consulta
   [actualizaciones por aire](../concepts/over-the-air-updates.md).
 - **Controladores de protocolos industriales, SNMP y una aplicación móvil nativa.** Los mismos límites que en [Por qué DeviceChain](../why-devicechain.md#not-yet): usa un gateway que hable el protocolo y reenvíe por MQTT o HTTP.
 - **Plataformas distintas de Kubernetes.** DeviceChain se ejecuta en Kubernetes. Si vienes de una instalación en un solo servidor, presupuesta ese cambio además del traslado de datos.

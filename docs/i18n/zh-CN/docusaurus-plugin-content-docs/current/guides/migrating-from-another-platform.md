@@ -122,7 +122,7 @@ title: 从其他物联网平台迁移到 DeviceChain
 - **嵌套客户。** 客户没有父级。资产可以嵌套，关系可以表达其他结构。如果你依赖客户层级来控制可见性，请用分组和带范围的成员资格来建模，并测试用户实际能看到什么。
 - **空中升级的限制。** 更新推出不能定时。托管更新需要 MQTT。
   要使用金丝雀设备分阶段推出并手动推进，请在实例配置中启用
-  `infrastructure.updateManagement.rolloutSafety`。参见[空中升级](../concepts/over-the-air-updates.md)。
+  `infrastructure.updateManagement.rolloutSafety`，并且只能在所有 update-management 副本都升级完成后启用。参见[空中升级](../concepts/over-the-air-updates.md)。
 - **工业协议驱动、SNMP 和原生移动应用。** 限制与[为什么选择 DeviceChain](../why-devicechain.md#not-yet)中相同：使用能讲该协议的网关，并通过 MQTT 或 HTTP 转发。
 - **Kubernetes 以外的平台。** DeviceChain 运行在 Kubernetes 上。如果你来自单服务器安装，除了数据迁移，也要为这一变化预留预算。
 

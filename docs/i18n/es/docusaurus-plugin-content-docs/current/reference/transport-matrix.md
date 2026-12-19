@@ -408,7 +408,7 @@ del inquilino. El dispositivo nunca se conecta a DeviceChain.
   integración genérica, habilita `functionalAreas.outbound-connectors.config.lpwanDownlink.enabled`
   y vincula la integración a un conector `lorawan_downlink` publicado con `networkServer: "webhook"`.
   Un envío no confirmado informa de la aceptación en la cola. Uno confirmado espera la confirmación
-  del dispositivo. Con el adaptador deshabilitado,
+  del dispositivo. Un envío por webhook requiere que el dispositivo tenga el alias `lorawan.deveui`; uno confirmado requiere además `{{correlationId}}` en las plantillas del conector y una confirmación coincidente. Con el adaptador deshabilitado,
   un comando a un dispositivo que informó por última vez mediante una integración se acepta
   y falla en el siguiente barrido con `COMMAND_TRANSPORT_UNSUPPORTED`; el fallo es definitivo.
   Con el adaptador habilitado, este rechaza como no enviado un comando para una integración sin
