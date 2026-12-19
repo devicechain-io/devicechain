@@ -131,10 +131,13 @@ type dashboardPlacement struct {
 // unused here now that every data widget goes through a slot — a "device" selector.
 // Measurements nil/empty means "all measurements" (table.tsx's latest-value view).
 type dashboardDatasource struct {
-	Kind         string   `json:"kind"`
-	Slot         string   `json:"slot,omitempty"`
-	DeviceToken  string   `json:"deviceToken,omitempty"`
-	Measurements []string `json:"measurements"`
+	Kind        string `json:"kind"`
+	Slot        string `json:"slot,omitempty"`
+	DeviceToken string `json:"deviceToken,omitempty"`
+	// Target is the group, device type or customer a "fleet" selector totals over; omitted for every
+	// other kind.
+	Target       *dashboardFleetTarget `json:"target,omitempty"`
+	Measurements []string              `json:"measurements"`
 	// Location names the location series the selector binds, and is OMITTED when
 	// unset — deliberately, and it is the opposite convention from Measurements
 	// above. An empty measurements array means "every measurement", so writing it
@@ -144,6 +147,12 @@ type dashboardDatasource struct {
 	// make a measurement widget serialize differently than it always has, and the
 	// fixture gate would report the churn as a change nobody made.
 	Location *dashboardLocationSelection `json:"location,omitempty"`
+}
+
+// dashboardFleetTarget mirrors FleetTarget: Kind is "group", "deviceType" or "customer".
+type dashboardFleetTarget struct {
+	Kind  string `json:"kind"`
+	Token string `json:"token"`
 }
 
 // dashboardLocationSelection mirrors the frontend's LocationSelection.

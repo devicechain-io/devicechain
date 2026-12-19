@@ -63,7 +63,7 @@ export function isNamespacedWidgetId(id: unknown): id is NamespacedWidgetId {
 
 // ---- Datasource -------------------------------------------------------------
 
-export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot';
+export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot' | 'fleet';
 
 // Whether a widget binds a datasource, and which selector kinds its author may pick.
 // `none`/`selection` widgets must be `{mode:'none'}`; a control widget's command target

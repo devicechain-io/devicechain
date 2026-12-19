@@ -154,6 +154,12 @@ export interface RequestOptions {
    * name does not say so.
    */
   identity?: boolean;
+  /**
+   * Aborts the request: the fetch (and its body read) is cancelled and the call rejects with a
+   * status-0 GraphQLRequestError. A caller that sets a deadline, or leaves the screen that asked,
+   * passes one so a hung server cannot hold the call open.
+   */
+  signal?: AbortSignal;
 }
 
 // A GraphQL document tagged with its result/variable types — what gql()/subscribe()
@@ -201,7 +207,7 @@ export async function gql<TResult, TVariables>(
       throw new Error('session changed');
     }
     try {
-      return await fetch(areaPath(area), init);
+      return await fetch(areaPath(area), options?.signal ? { ...init, signal: options.signal } : init);
     } catch (err) {
       throw new GraphQLRequestError(
         err instanceof Error ? err.message : 'Network request failed',

@@ -397,6 +397,7 @@ func TestShareLinkIssuingRefusesWhatThePublicFormCannotCarry(t *testing.T) {
 	for name, def := range map[string]string{
 		"alarm widget":         `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"alarm-table","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"device","deviceToken":"pump-1","measurements":[]}}]}`,
 		"anchor selector":      `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"anchor","anchorType":"customer","anchorToken":"acme","measurements":["temp"]}}]}`,
+		"fleet total":          `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"fleet-total","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"fleet","target":{"kind":"group","token":"tanks"},"measurements":["fuel"]},"options":{"stat":"sum"}}]}`,
 		"slot with no default": `{"title":"x","canvas":{"grid":{"columns":12}},"slots":{"s":{"type":"device"}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"slot","slot":"s","measurements":["temp"]}}]}`,
 		"location series":      `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["temp"],"location":{"series":"latest"}}}]}`,
 		"free placement":       `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[{"id":"a","type":"gauge","layout":{"base":{"mode":"relative","col":0,"row":0,"cols":1,"rows":1}},"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["temp"]}}]}`,
@@ -406,6 +407,33 @@ func TestShareLinkIssuingRefusesWhatThePublicFormCannotCarry(t *testing.T) {
 			e.publish(t, "tenant-a", "b-"+strings.ReplaceAll(name, " ", "-"), def, "acme")
 			_, _, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), "b-"+strings.ReplaceAll(name, " ", "-"), "acme", 1, nil)
 			require.ErrorContains(t, err, "cannot be published as a public link")
+		})
+	}
+}
+
+// A fleet total is the viewer's total over the devices the viewer may see; a public link has no
+// viewer, so a board holding one cannot become a link -- and the whole link is refused, with the
+// reason, rather than the card quietly left out or shown as someone's total. The fleet-total widget is
+// not one a public link carries, and says why in its own words; the same refusal must hold for a widget
+// that is carried (a gauge holding a fleet datasource, as a hand-edited board can), and the stat card,
+// which never takes a fleet, keeps the general one.
+func TestShareLinkIssuingRefusesAFleetTotalAndSaysWhy(t *testing.T) {
+	e := newShareEnv(t)
+	box := `"layout":{"base":{"mode":"grid","col":0,"row":0,"cols":1,"rows":1}}`
+	fleet := `"datasource":{"kind":"fleet","target":{"kind":"customer","token":"acme"},"measurements":["fuel"]}`
+	device := `{"id":"ok","type":"gauge",` + box + `,"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["temp"]}}`
+	for name, tc := range map[string]struct{ widget, reason string }{
+		"fleet total":   {`{"id":"total","type":"fleet-total",` + box + `,` + fleet + `,"options":{"stat":"sum"}}`, `widget "total" is a fleet total, which totals what a signed-in viewer may see`},
+		"stat card":     {`{"id":"total","type":"stat-card",` + box + `,"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["fuel"]},"options":{"stat":"sum"}}`, `widget "total" is a "stat-card", which a public link cannot show`},
+		"carried gauge": {`{"id":"total","type":"gauge",` + box + `,` + fleet + `}`, `widget "total" totals a group of devices, which a public link cannot show`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			def := `{"title":"x","canvas":{"grid":{"columns":12}},"widgets":[` + device + `,` + tc.widget + `]}`
+			token := "b-fleet-" + strings.ReplaceAll(name, " ", "-")
+			e.publish(t, "tenant-a", token, def, "acme")
+			_, _, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), token, "acme", 1, nil)
+			require.ErrorContains(t, err, "cannot be published as a public link")
+			require.ErrorContains(t, err, tc.reason)
 		})
 	}
 }

@@ -486,6 +486,7 @@ export function widgetSubjectLabel(widget: WidgetInstance): string | undefined {
   if (!ds) return undefined;
   if (ds.kind === 'device') return ds.deviceToken || undefined;
   if (ds.kind === 'anchor') return ds.anchor.targetToken;
+  if (ds.kind === 'fleet') return ds.target.token || undefined;
   return undefined;
 }
 
