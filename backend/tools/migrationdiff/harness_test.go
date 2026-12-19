@@ -306,7 +306,7 @@ witness_test() {
       done
       ;;
     *'ClaimsV20DM'*)
-      for suffix in V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMConfigurationRevisionGuard WriterAndCleanupOnPostgres; do
+      for suffix in V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done
