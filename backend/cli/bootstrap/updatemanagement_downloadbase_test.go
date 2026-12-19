@@ -101,7 +101,7 @@ func TestChartDerivesTheUpdateDownloadBaseFromTheIngressHost(t *testing.T) {
 		want       string
 	}{
 		{
-			name:    "TLS on derives https from the host, lowercased (Ingress front end)",
+			name:    "TLS on derives https from the host, lowercased",
 			ingress: map[string]interface{}{"enabled": true, "host": "IoT.Example.com", "tls": tlsOn},
 			want:    "https://iot.example.com/api/update-management",
 		},
@@ -232,7 +232,7 @@ func TestDerivedDownloadBaseIsRoutedToUpdateManagement(t *testing.T) {
 	if full.name == "" {
 		t.Fatal("no --profile full row in renderProfiles")
 	}
-	for _, ctl := range []string{"nginx", "gateway"} {
+	for _, ctl := range []string{"gateway"} {
 		for _, tlsOn := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/tls=%v", ctl, tlsOn), func(t *testing.T) {
 				t.Parallel()
@@ -246,12 +246,7 @@ func TestDerivedDownloadBaseIsRoutedToUpdateManagement(t *testing.T) {
 				if wantScheme := map[bool]string{true: "https", false: "http"}[tlsOn]; u.Scheme != wantScheme {
 					t.Fatalf("scheme of %q = %s, want %s", base, u.Scheme, wantScheme)
 				}
-				var a answer
-				if ctl == "nginx" {
-					a, err = routing.resolveIngress(u.Hostname(), u.Path, false)
-				} else {
-					a, err = routing.resolveGateway(u.Hostname(), u.Path)
-				}
+				a, err := routing.resolveGateway(u.Hostname(), u.Path)
 				if err != nil {
 					t.Fatal(err)
 				}

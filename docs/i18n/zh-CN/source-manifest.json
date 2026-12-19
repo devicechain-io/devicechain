@@ -147,8 +147,8 @@
       "translationSha256": "cbdbbe045131647b89515c1fc412b1211c7f0fd8f614ab3bde09c4975c5e8ea6"
     },
     "deployment/ingress-cutover.md": {
-      "sourceSha256": "3a8e38ea4c130b9dde95ddc0d192fc0b9a35c8c57e5ca2225a0d48c58f20e063",
-      "translationSha256": "c67d101ae9e3b54577579617024336803b4b9e114a826350d16fdef0c425f87e"
+      "sourceSha256": "07324a3a2e6871f2b89433fc4880f5f992d8f24f2ffeb293f81ced5b3a86ce4d",
+      "translationSha256": "bf50ab512e879ac5bde09ad291bc82124deed8207254a2a1ad06c59d3efe7778"
     },
     "deployment/install-terminal-ui.md": {
       "sourceSha256": "ebd7d19503366f642834a6d1e7aca018de5874a1b5603f4adcf719b476a406c3",

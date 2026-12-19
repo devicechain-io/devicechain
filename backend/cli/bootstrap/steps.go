@@ -1365,8 +1365,13 @@ func stepReport(ctx context.Context, st *State) error {
 	out(ctx).printf("  %s %s\n", color.WhiteString("Kube context:"), color.GreenString(st.KubeContext))
 	if host := st.Values["ingressHost"]; host != "" {
 		scheme := st.Values["scheme"]
-		out(ctx).printf("  %s %s\n", color.WhiteString("Console:"), color.GreenString("%s", ConsoleURL(st.KubeContext, scheme, host)))
-		out(ctx).printf("  %s %s\n", color.WhiteString("GraphQL:"), color.GreenString("%s/api/<area>/graphql", IngressBase(st.KubeContext, scheme, host)))
+		for _, line := range addressReportLines(st) {
+			if label, rest, ok := strings.Cut(line, ":  "); ok {
+				out(ctx).printf("  %s %s\n", color.WhiteString(label+":"), color.GreenString("%s", rest))
+			} else {
+				out(ctx).printf("  %s\n", color.YellowString("%s", line))
+			}
+		}
 		if line := mqttReportLine(st); line != "" {
 			out(ctx).printf("  %s %s\n", color.WhiteString("MQTT:"), color.GreenString("%s", line))
 		}
