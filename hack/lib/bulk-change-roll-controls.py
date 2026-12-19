@@ -204,6 +204,12 @@ def race_ok(race, directory, run):
     return len(commits) == 1 and set(race["Unit"]) == set(UNIT) and all(map(killed, race["Unit"].values()))
 
 
+def writer_image_matches(writer, release):
+    ref, separator, pin = writer["Image"].partition("@")
+    return (ref == release["Image"] and (not separator or re.fullmatch(r"sha256:[0-9a-fA-F]{64}", pin))
+            and writer["ImageDigest"] == release["ImageDigest"])
+
+
 def restart_ok(e, run, side, active):
     before, after = e["Before"], e["After"]
     older = {w["UID"]: w for w in before["Writers"]}
@@ -212,7 +218,7 @@ def restart_ok(e, run, side, active):
     release = run[side]
 
     def serves(w):
-        return (w["Image"] == release["Image"] and w["ImageDigest"] == release["ImageDigest"] and
+        return (writer_image_matches(w, release) and
                 w["Activated"] is active and w["Ready"] is True and w["Terminating"] is False and
                 w["HTTPStatus"] == 200 and w["GraphQLErrors"] == 0)
 
@@ -221,8 +227,7 @@ def restart_ok(e, run, side, active):
     status = e.get("Status", {})
     candidate = run["Candidate"]
     overlap = side != "Baseline" or any(
-        older[uid]["Image"] == newer[uid]["Image"] == candidate["Image"] and
-        older[uid]["ImageDigest"] == newer[uid]["ImageDigest"] == candidate["ImageDigest"] and
+        writer_image_matches(older[uid], candidate) and writer_image_matches(newer[uid], candidate) and
         older[uid]["Activated"] is False and newer[uid]["Activated"] is False
         for uid in older.keys() & newer.keys())
     return (before["Session"] == after["Session"] == run["Session"] and
@@ -296,12 +301,15 @@ def replay(evidence, run):
 
 
 def selftest():
-    run = {"Session": "recorded", "Baseline": {"Image": "old", "ImageDigest": "old-id"},
-           "Candidate": {"Image": "rc", "ImageDigest": "rc-id"}}
+    run = {"Session": "recorded",
+           "Baseline": {"Image": "reg/device-management:v1.18.0", "ImageDigest": "sha256:" + "a" * 64},
+           "Candidate": {"Image": "reg/device-management:v2.0.0-rc.1", "ImageDigest": "sha256:" + "b" * 64}}
+    pin = "@sha256:" + "c" * 64
     rec = {}
     for phase, (side, active) in RESTARTS.items():
         def row(uid):
-            return {"UID": uid, **run[side], "Ready": True, "Terminating": False, "Activated": active,
+            return {"UID": uid, **run[side], "Image": run[side]["Image"] + pin,
+                    "Ready": True, "Terminating": False, "Activated": active,
                     "HTTPStatus": 200, "GraphQLErrors": 0}
         rec[phase] = {"Removed": "a", "Replacement": "c", "Survivor": "b", "Pod": "a-pod",
                       "Status": {"dispatch": "RUNNING" if "POSTING" in phase else "DISPATCHED",
@@ -312,7 +320,13 @@ def selftest():
                                 "Writers": [row("c"), row("b")]}}
         if side == "Baseline":
             for barrier in ("Before", "After"):
-                rec[phase][barrier]["Writers"].append(row("candidate") | run["Candidate"])
+                rec[phase][barrier]["Writers"].append(
+                    row("candidate") | run["Candidate"] | {"Image": run["Candidate"]["Image"] + pin})
+        check(restart_ok(rec[phase], run, side, active), "valid index pin refused")
+        bad = copy.deepcopy(rec[phase])
+        other = "Candidate" if side == "Baseline" else "Baseline"
+        bad["After"]["Writers"][0]["Image"] = run[other]["Image"] + pin
+        check(not restart_ok(bad, run, side, active), "restart accepted the other tag with a digest")
     rec["MIXED_PROBES"] = [{"Side": side, "UID": side, "Refusal": "BULK_CHANGES_NOT_ACTIVATED",
                             "Start": "OPERATION_NEWER_THAN_SERVER", "Resume": "OPERATION_NEWER_THAN_SERVER",
                             "Canary": True, "Reservations": 0} for side in ("Baseline", "Candidate")]

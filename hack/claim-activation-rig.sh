@@ -289,6 +289,19 @@ return .resumedHandoffs=0
 CASES
 }
 
+selftest_candidate() (
+  local DC_CLAIMS_TARGET_REGISTRY=reg DC_CLAIMS_TARGET_TAG=rc ref=reg/device-management:rc digest
+  printf -v digest '%064d' 1
+  k() {
+    jq -n --arg ref "$ref@sha256:$digest" --arg id "containerd://sha256:$digest" '
+      {items:[{metadata:{name:"rc"},spec:{containers:[{name:"device-management",image:$ref}]},
+        status:{conditions:[{type:"Ready",status:"True"}],
+        containerStatuses:[{name:"device-management",ready:true,imageID:$id}]}}]}'
+  }
+  [[ "$(candidate device-management)" == rc ]] || die "pinned candidate refused"
+  if ref=reg/device-management:old candidate device-management; then die "pinned old claims writer admitted as candidate"; fi
+)
+
 selftest() {
   selftest_evidence
   selftest_overlap
@@ -589,6 +602,7 @@ selftest_stale() {
   selftest_undo
   selftest_pin_exit
   selftest_activation_exit
+  selftest_candidate
   echo "Stale controls passed: pinned, held through every read, and red when the blocker is absent"
 }
 
@@ -894,15 +908,24 @@ census() {
       jq --arg run "$run" '.metadata.labels["claim-rig"]=$run' | k create -f -
   done
   clone "$um" census
+  [[ "$(candidate "$um" "claim-copy=$name")" == "$pod" ]] || die "census pod has no candidate image evidence"
   forward "$pod"
   um_url="$url"
   admin_url="${url%/graphql}/admin/graphql"
 }
 
 candidate() {
-  k get pods -l "devicechain.io/functional-area=$1,!claim-rig" -o json |
-    jq -er '[.items[] | select(.metadata.deletionTimestamp==null and
-      any(.status.conditions[]; .type=="Ready" and .status=="True"))][0].metadata.name'
+  local selector="${2:-devicechain.io/functional-area=$1,!claim-rig}"
+  k get pods -l "$selector" -o json |
+    jq -er -L "$(dirname "${BASH_SOURCE[0]}")/lib" \
+      --arg ref "${DC_CLAIMS_TARGET_REGISTRY:?}/$1:${DC_CLAIMS_TARGET_TAG:?}" '
+      include "upgrade-image";
+      [.items[] | select(.metadata.deletionTimestamp==null and
+        any(.status.conditions[]; .type=="Ready" and .status=="True"))
+      | .spec.containers[0] as $app
+      | if ($app.image|release_image($ref)) and
+          any(.status.containerStatuses[]?; .name==$app.name and .ready and (.imageID|runtime_digest)!=null)
+        then .metadata.name else error("unexpected candidate image: " + $app.image) end] | first' | tr -d '\r'
 }
 
 clone() {
