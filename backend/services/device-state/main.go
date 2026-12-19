@@ -360,6 +360,9 @@ func afterRdb(ctx context.Context, m *service.Managers) error {
 	}
 	model.InitializeCaches(RdbManager)
 	Api = model.NewApi(RdbManager)
+	if dm := Microservice.InstanceConfiguration.Infrastructure.DeviceManagement; dm.Hostname != "" && dm.Port != 0 {
+		Api.FleetMembership = newFleetMembershipReader(dm.Endpoint().GraphQLURL())
+	}
 	// Build every Prometheus instrument this service exports, before the NATS
 	// manager that consumes them.
 	buildMetrics()

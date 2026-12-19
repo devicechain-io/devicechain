@@ -7328,12 +7328,41 @@ type DeviceTokenQuarantine {
     availableAt: String
 }
 
+"""One device group, device type or customer whose current visible devices are requested."""
+input FleetMeasurementMembersTargetInput {
+    """Token of a static device group or a device group with a published selector."""
+    groupToken: String
+    """Token of the device type."""
+    deviceTypeToken: String
+    """Token of the customer linked directly to the devices."""
+    customerToken: String
+}
+
+"""The current registry identity of one visible device."""
+type FleetMeasurementMember {
+    """Device token."""
+    token: String!
+    """Registry row ID distinguishing incarnations of a device token."""
+    id: String!
+}
+
 """
 The reads of the tenant data plane: devices, device types and profiles, the relationship graph,
 alarms, entity groups, geofences and the rest of device management. A field's description names the
 authority it needs.
 """
 type Query {
+    """
+    Resolves a complete current roster of visible devices in one snapshot. Requires device:read.
+    A scoped caller can name only a group or customer in its scope. For scoped callers, customer
+    membership follows tracked ownership edges. A roster above the requested cap is refused.
+    """
+    fleetMeasurementMembers(
+        """Exactly one target."""
+        target: FleetMeasurementMembersTargetInput!
+        """Maximum visible members, from 1 to 20000."""
+        cap: Int!
+    ): [FleetMeasurementMember!]!
     """
     (Preview: may change in a minor release.) Check the complete target set without submitting or
     acknowledging anything. Requires alarm:read and the staged alarm:propose-delegated-ack grant.

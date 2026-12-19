@@ -383,7 +383,63 @@ type DeviceStateSearchResults {
 }
 
 # Queries for accessing device state.
+"""The target for a latest measurement total. Supply exactly one token."""
+input FleetLatestMeasurementTargetInput {
+    """Token of a static device group or a device group with a published selector."""
+    groupToken: String
+    """Token of the device type."""
+    deviceTypeToken: String
+    """Token of the customer linked directly to the devices."""
+    customerToken: String
+}
+
+"""Counts across the caller's visible target members."""
+type FleetLatestMeasurementCoverage {
+    """Number of currently visible devices in the target."""
+    visibleMembers: Int!
+    """Number of visible devices with a qualifying numeric reading."""
+    contributing: Int!
+    """Number of visible devices whose numeric reading is older than the maximum age."""
+    stale: Int!
+    """Number of visible devices without a verifiable numeric reading for the current incarnation."""
+    missing: Int!
+}
+
+"""Statistics across the caller's visible target members, using one latest value per device."""
+type FleetLatestMeasurement {
+    """Sum of qualifying readings, null when none qualify."""
+    sum: Float
+    """Mean of qualifying readings, null when none qualify."""
+    average: Float
+    """Smallest qualifying reading, null when none qualify."""
+    min: Float
+    """Largest qualifying reading, null when none qualify."""
+    max: Float
+    """Number of qualifying readings."""
+    count: Int!
+    """Common stored unit of qualifying readings, null when none qualify."""
+    unit: String
+    """UTC time used to evaluate freshness, as an RFC 3339 timestamp."""
+    asOf: String!
+    """Counts for the current visible membership."""
+    coverage: FleetLatestMeasurementCoverage!
+}
+
 type Query {
+    """
+    Aggregates one latest numeric reading per current visible member of one device group,
+    device type or customer. Requires state:read and device:read. Refuses mixed or unknown
+    units. Refuses targets above 20000 visible devices with FLEET_LIMIT_20000. Membership is
+    verified on every request.
+    """
+    fleetLatestMeasurement(
+        """Exactly one target."""
+        target: FleetLatestMeasurementTargetInput!
+        """Exact measurement name."""
+        name: String!
+        """Maximum age of a contributing reading in seconds, greater than zero."""
+        maxAgeSeconds: Int!
+    ): FleetLatestMeasurement
     """
     Returns the states of the given devices, in no particular order. Devices with no state yet
     are omitted. Requires state:read. A member whose access is limited to some customers sees
