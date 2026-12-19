@@ -18,6 +18,8 @@ import { Input } from '@/components/ui/input';
 import { IntegerInput } from '@/components/ui/integer-input';
 import '@/i18n/lazy/dashboards';
 
+const CURRENT_STEP = { 'aria-current': 'step' } as const;
+
 function createPreviewFeed() {
   const slots = new Map<AlarmStreamSink, AlarmSubscription>();
   const publish = (sink: AlarmStreamSink, alarms: AlarmRow[]) => sink.next({ alarms, total: alarms.length });
@@ -107,9 +109,8 @@ export default function BroadcastEditor({ renderer, close, apply }: {
                 <ol className="max-h-48 space-y-1 overflow-auto">
                   {show.scenes.map((item, index) => (
                     <li key={index}>
-                      {/* eslint-disable-next-line i18next/no-literal-string */}
                       <Button variant={index === selected ? 'secondary' : 'outline'} size="sm" className="w-full justify-start"
-                        aria-current={index === selected ? 'step' : undefined} onClick={() => setSelected(index)}>
+                        {...(index === selected ? CURRENT_STEP : {})} onClick={() => setSelected(index)}>
                         {index + 1}. {item.title || t('broadcast_scene')}
                       </Button>
                     </li>
