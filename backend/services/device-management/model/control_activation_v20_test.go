@@ -26,7 +26,7 @@ import (
 // ownerFixture is the operation an owner has opened. ownerStep turns it into one request.
 func ownerFixture(ctx context.Context, epoch, revision int64, target control.Mode) controljournal.OwnerOperation {
 	tenant, _ := core.TenantFromContext(ctx)
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := fleetClock().UTC().Truncate(time.Microsecond)
 	b := controljournal.ActivationBinding{TenantId: tenant, Incarnation: 5, ErasureEpoch: new(int64), Epoch: epoch, Revision: revision, RequestID: fmt.Sprint("request-", epoch), Target: target}
 	return controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: b, ProofRound: 1, CensusHash: make([]byte, 32)},
 		Owner: controljournal.DeviceManagement, Subject: controljournal.StoreSubject, Deadline: now.Add(10 * time.Minute),

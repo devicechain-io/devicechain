@@ -260,15 +260,20 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 	}
 	refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.Endorsement = authorization }), f.keys(), f.now)
 
-	// A key that only endorses itself.
-	_, stranger, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	boot := f.op.Boot
-	statement, err := EndorseOwner(boot, stranger.Public().(ed25519.PublicKey), f.now, f.now.Add(OwnerLifetime))
-	require.NoError(t, err)
-	refused(t, f.op, authorization, forge(PurposeOwnerOperation, stranger, func(r *OwnerReceipt) {
-		r.Endorsement = signed(t, PurposeKeyEndorsement, stranger, statement)
-	}), f.keys(), f.now)
+	// A key that only endorses itself, even for a request that names it.
+	stranger := NewOwner(nil, DeviceManagement)
+	named := f.op
+	named.Boot = testOwnerBoot(stranger.hello.PublicKey, f.op.Boot.StartedAt)
+	authorization = f.authorize(t, named)
+	for signer, want := range map[*ed25519.PrivateKey]error{&f.issuer: nil, &stranger.key: ErrOwnerProof} {
+		statement, err := EndorseOwner(named.Boot, stranger.hello.PublicKey, f.now, f.now.Add(OwnerLifetime))
+		require.NoError(t, err)
+		sum := sha256.Sum256(authorization)
+		_, err = named.VerifyReceipt(authorization, forge(PurposeOwnerOperation, stranger.key, func(r *OwnerReceipt) {
+			r.Operation, r.Endorsement = sum[:], signed(t, PurposeKeyEndorsement, *signer, statement)
+		}), f.keys(), f.now)
+		require.ErrorIs(t, err, want)
+	}
 }
 
 func TestOwnerOperationShape(t *testing.T) {
