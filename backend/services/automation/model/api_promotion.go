@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -132,8 +133,9 @@ type PromotionStanding interface {
 
 type promotionVote struct {
 	PromotionSession
-	At       time.Time
-	StepUpAt time.Time
+	At                time.Time
+	StepUpAt          time.Time
+	StandingCheckedAt time.Time
 }
 
 type promotionRound struct {
@@ -146,6 +148,8 @@ type promotionRound struct {
 
 // IntentPromotion is a review receipt. Its evidence captures the journal at request time and
 // makes no claim about current retention. The digest stays the same across renewal rounds.
+// StandingCheckedAt records when user-management last confirmed all counted voters in the
+// current round. Any future activation must check every counted voter again.
 type IntentPromotion struct {
 	Digest                string
 	Evidence              PromotionEvidence
@@ -156,26 +160,56 @@ type IntentPromotion struct {
 	ExpiresAt             *time.Time
 	RevokedAt             *time.Time
 	Reviewers             []string
+	StandingCheckedAt     *time.Time
+	PriorApproval         *PriorIntentApproval
 }
 
-func promotionReceipt(row promotionRow, evidence PromotionEvidence, rounds []promotionRound, now time.Time) IntentPromotion {
+// PriorIntentApproval is the unexpired approval that a renewal is replacing.
+type PriorIntentApproval struct {
+	Round     int32
+	ExpiresAt time.Time
+	Reviewers []string
+}
+
+func promotionReceipt(row promotionRow, evidence PromotionEvidence, rounds []promotionRound, now time.Time, current bool) IntentPromotion {
 	round := rounds[len(rounds)-1]
 	state := approval.StateRequested
 	switch {
 	case row.RevokedAt != nil:
 		state = approval.StateRevoked
+	case !current:
+		state = approval.StateExpired
 	case round.ExpiresAt != nil && now.Before(*round.ExpiresAt):
 		state = approval.StateApproved
 	case round.ExpiresAt != nil || !now.Before(round.ReviewBy):
 		state = approval.StateExpired
 	}
+	out := IntentPromotion{Digest: row.Digest, Evidence: evidence, Round: int32(len(rounds)), State: string(state),
+		RequestedBy: round.RequestedBy, RequestedAt: round.RequestedAt, ReviewBy: round.ReviewBy,
+		ExpiresAt: round.ExpiresAt, RevokedAt: row.RevokedAt, Reviewers: promotionReviewers(round)}
+	if len(round.Votes) != 0 {
+		checked := round.Votes[len(round.Votes)-1].StandingCheckedAt
+		if !checked.IsZero() {
+			out.StandingCheckedAt = &checked
+		}
+	}
+	if state == approval.StateRequested && len(rounds) > 1 {
+		prior := rounds[len(rounds)-2]
+		if prior.ExpiresAt != nil && now.Before(*prior.ExpiresAt) {
+			out.PriorApproval = &PriorIntentApproval{
+				Round: int32(len(rounds) - 1), ExpiresAt: *prior.ExpiresAt, Reviewers: promotionReviewers(prior),
+			}
+		}
+	}
+	return out
+}
+
+func promotionReviewers(round promotionRound) []string {
 	reviewers := make([]string, 0, len(round.Votes))
 	for _, vote := range round.Votes {
 		reviewers = append(reviewers, vote.Principal)
 	}
-	return IntentPromotion{Digest: row.Digest, Evidence: evidence, Round: int32(len(rounds)), State: string(state),
-		RequestedBy: round.RequestedBy, RequestedAt: round.RequestedAt, ReviewBy: round.ReviewBy,
-		ExpiresAt: round.ExpiresAt, RevokedAt: row.RevokedAt, Reviewers: reviewers}
+	return reviewers
 }
 
 func loadPromotion(db *gorm.DB, tenant, token, digest string) (promotionRow, PromotionEvidence, []promotionRound, error) {
@@ -265,7 +299,7 @@ func (api *Api) RequestIntentActivation(ctx context.Context, token string, versi
 			}
 			latest := rounds[len(rounds)-1]
 			if !renew || latest.ExpiresAt == nil && now.Before(latest.ReviewBy) {
-				out = promotionReceipt(row, evidence, rounds, now)
+				out = promotionReceipt(row, evidence, rounds, now, true)
 				return nil
 			}
 			if latest.ExpiresAt != nil && now.Before(latest.ExpiresAt.Add(-reviewWindow)) {
@@ -279,7 +313,7 @@ func (api *Api) RequestIntentActivation(ctx context.Context, token string, versi
 		if err := savePromotionReviews(tx, &row, rounds, insert); err != nil {
 			return err
 		}
-		out = promotionReceipt(row, evidence, rounds, now)
+		out = promotionReceipt(row, evidence, rounds, now, true)
 		return nil
 	})
 	return out, err
@@ -292,19 +326,56 @@ func (api *Api) IntentApproval(ctx context.Context, token string, version int32,
 	if err != nil {
 		return IntentPromotion{}, err
 	}
-	db := api.RDB.DB(ctx)
-	row, evidence, rounds, err := loadPromotion(db, tenant, token, digest)
+	var out IntentPromotion
+	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{StatementTimeout: 2500 * time.Millisecond}, func(_ context.Context, tx *gorm.DB) error {
+		row, evidence, rounds, err := loadPromotion(tx, tenant, token, digest)
+		if err != nil {
+			return err
+		}
+		if evidence.Subject.Version != version {
+			return refuse(CodeVersionMismatch, "the review is for a different published version")
+		}
+		now, err := api.dbNow(tx)
+		if err != nil {
+			return err
+		}
+		current := false
+		if row.RevokedAt == nil {
+			current, err = api.promotionStillCurrent(tx, evidence.Subject)
+			if err != nil {
+				return err
+			}
+		}
+		out = promotionReceipt(row, evidence, rounds, now, current)
+		return nil
+	})
+	return out, err
+}
+
+// A receipt can outlive the journal and an individual observation's freshness window.
+// An intervening publication, lifecycle transition, plan or policy change ends its term.
+func (api *Api) promotionStillCurrent(db *gorm.DB, subject PromotionSubject) (bool, error) {
+	in, err := findIntent(db, subject.Tenant, subject.Token)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return IntentPromotion{}, err
+		return false, err
 	}
-	if evidence.Subject.Version != version {
-		return IntentPromotion{}, refuse(CodeVersionMismatch, "the review is for a different published version")
+	if in.ID != subject.IntentID || !in.PublishedVersion.Valid || in.PublishedVersion.Int32 != subject.Version ||
+		in.Epoch != subject.Epoch || in.Lifecycle != string(intent.LifecycleShadow) || subject.PlanID == 0 {
+		return false, nil
 	}
-	now, err := api.dbNow(db)
-	if err != nil {
-		return IntentPromotion{}, err
+	policy, err := api.currentActuationPolicy(db, subject.Tenant)
+	if err != nil || !policy.Enabled || policy.Generation != subject.PolicyGeneration {
+		return false, err
 	}
-	return promotionReceipt(row, evidence, rounds, now), nil
+	var rt IntentRuntime
+	err = db.Select("last_plan_id").Where("tenant_id = ? AND intent_id = ?", subject.Tenant, subject.IntentID).Take(&rt).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return rt.LastPlanId.Valid && rt.LastPlanId.Int64 == int64(subject.PlanID), err
 }
 
 // ApproveIntentActivation records a vote only while the observed subject, tenant opt-in
@@ -340,10 +411,14 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	if seen.RevokedAt != nil || round.ExpiresAt != nil {
 		return out, refuse(CodeReviewClosed, "this review round is closed")
 	}
-	if claims.Username == round.RequestedBy || claims.Username == rounds[0].RequestedBy ||
-		claims.Username == evidence.Subject.Owner || claims.Username == evidence.Subject.Publisher ||
+	if evidence.Subject.Authors == nil {
+		return out, refuse(CodeUnknownAuthors, "review requires a publication with a complete draft author history")
+	}
+	if claims.Username == evidence.Subject.Owner || claims.Username == evidence.Subject.Publisher ||
+		slices.Contains(evidence.Subject.Authors, claims.Username) ||
+		slices.ContainsFunc(rounds, func(r promotionRound) bool { return r.RequestedBy == claims.Username }) ||
 		slices.ContainsFunc(round.Votes, func(v promotionVote) bool { return v.Principal == claims.Username }) {
-		return out, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, owner, publisher, and other reviewers")
+		return out, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, owner, publisher, draft authors, and other reviewers")
 	}
 	reviewer := PromotionSession{Principal: claims.Username, Sid: string(claims.SessionID)}
 	sessions := []PromotionSession{reviewer}
@@ -353,6 +428,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	if api.PromotionStanding == nil || api.PromotionStanding.CheckIntentReviewers(ctx, sessions) != nil {
 		return out, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
 	}
+	standingCheckedAt := api.now().UTC()
 	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
 		subject, _, _, err := api.promotionSubject(tx, tenant, token, version, true)
 		if err != nil {
@@ -378,7 +454,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 		if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, now) {
 			return refuse(CodeInvalidStanding, "the second factor is no longer recent")
 		}
-		round.Votes = append(round.Votes, promotionVote{PromotionSession: reviewer, At: now.UTC(), StepUpAt: claims.MfaTime.Time.UTC()})
+		round.Votes = append(round.Votes, promotionVote{PromotionSession: reviewer, At: now.UTC(), StepUpAt: claims.MfaTime.Time.UTC(), StandingCheckedAt: standingCheckedAt})
 		if int32(len(round.Votes)) >= subject.RequiredApprovals {
 			expires := now.Add(promotionLife).UTC()
 			if expires.After(rounds[0].RequestedAt.Add(approval.MaxStandingLifetime)) {
@@ -389,7 +465,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 		if err := savePromotionReviews(tx, &current, rounds, false); err != nil {
 			return err
 		}
-		out = promotionReceipt(current, evidence, rounds, now)
+		out = promotionReceipt(current, evidence, rounds, now, true)
 		return nil
 	})
 	return out, err
@@ -418,7 +494,7 @@ func (api *Api) RevokeIntentApproval(ctx context.Context, token, digest, actor s
 				return err
 			}
 		}
-		out = promotionReceipt(row, evidence, rounds, now)
+		out = promotionReceipt(row, evidence, rounds, now, true)
 		return nil
 	})
 	return out, err

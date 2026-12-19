@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -138,13 +139,30 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		if err != nil {
 			return err
 		}
-		v, err := insertVersion(tx, cur, prep, actor, now)
+		authors := cur.draftAuthors()
+		if op == OpRollback {
+			source, err := versionOf(tx, tenant, int64(cur.ID), rollbackTo)
+			if err != nil {
+				return err
+			}
+			sourceAuthors := decodeAuthors(source.Authors)
+			if authors == nil || sourceAuthors == nil {
+				authors = nil
+			} else {
+				authors = slices.Compact(slices.Sorted(slices.Values(append(authors, sourceAuthors...))))
+			}
+		}
+		v, err := insertVersion(tx, cur, prep, encodeAuthors(authors), actor, now)
 		if err != nil {
 			return err
 		}
 		set := map[string]any{
 			"lifecycle": string(outcome.To), "epoch": cur.Epoch + 1, "published_version": v,
 			"shadow_since": now, "state_changed_by": actor, "state_changed_at": now, "updated_at": now,
+		}
+		if op == OpPublish {
+			// Start attribution for the next draft after freezing this one.
+			set["draft_authors"] = bindDraftAuthors(cur.DraftDigest.String, []string{})
 		}
 		if err := casUpdate(tx, cur, set); err != nil {
 			return err
@@ -259,7 +277,7 @@ func quotaEntries(db *gorm.DB, tenant string) ([]QuotaEntry, error) {
 }
 
 // insertVersion freezes prep as the intent's next version and returns its number.
-func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, actor string, now time.Time) (int32, error) {
+func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, authors sql.NullString, actor string, now time.Time) (int32, error) {
 	var latest sql.NullInt32
 	if err := tx.Model(&IntentVersion{}).Select("max(version)").
 		Where("tenant_id = ? AND intent_id = ?", in.TenantId, int64(in.ID)).Scan(&latest).Error; err != nil {
@@ -280,7 +298,7 @@ func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, actor string, now tim
 		Spec: string(canonical), SpecDigest: prep.SpecDigest, SpecSchema: intent.SpecSchema,
 		CompilerBuild: intent.CompilerBuild, GroupToken: prep.Spec.Target.GroupToken,
 		GroupVersion: int32(prep.Spec.Target.GroupVersion), PointKey: prep.Spec.Point.ConfigKey,
-		Class: string(prep.Spec.Class), PublishedBy: actor,
+		Class: string(prep.Spec.Class), PublishedBy: actor, Authors: authors,
 	}
 	if err := tx.Create(&v).Error; err != nil {
 		return 0, err

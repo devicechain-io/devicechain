@@ -155,6 +155,23 @@ func (r *IntentApprovalResolver) Reviewers() []string { return r.receipt.Reviewe
 func (r *IntentApprovalResolver) ExpiresAt() *string { return promotionTime(r.receipt.ExpiresAt) }
 func (r *IntentApprovalResolver) RevokedAt() *string { return promotionTime(r.receipt.RevokedAt) }
 
+func (r *IntentApprovalResolver) StandingCheckedAt() *string {
+	return promotionTime(r.receipt.StandingCheckedAt)
+}
+
+func (r *IntentApprovalResolver) PriorApproval() *IntentPriorApprovalResolver {
+	if r.receipt.PriorApproval == nil {
+		return nil
+	}
+	return &IntentPriorApprovalResolver{prior: *r.receipt.PriorApproval}
+}
+
+type IntentPriorApprovalResolver struct{ prior model.PriorIntentApproval }
+
+func (r *IntentPriorApprovalResolver) Round() int32        { return r.prior.Round }
+func (r *IntentPriorApprovalResolver) ExpiresAt() string   { return rfc3339(r.prior.ExpiresAt) }
+func (r *IntentPriorApprovalResolver) Reviewers() []string { return r.prior.Reviewers }
+
 func promotionTime(t *time.Time) *string {
 	if t == nil {
 		return nil

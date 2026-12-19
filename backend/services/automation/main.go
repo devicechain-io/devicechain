@@ -324,8 +324,10 @@ var deviceManagementQuery = svcclient.WithQueryTimeout(deviceManagementQueryTime
 // intentStore is the intent resource this area serves: the relational manager, and
 // device-management's observation seam over the client wirePeers built. It is the ONE place the
 // Api is built for serving, and TestTheServedIntentStoreAsksDeviceManagement drives it over HTTP.
-func intentStore(r *rdb.RdbManager, device *svcclient.Seam) *model.Api {
-	return model.NewApi(r, seamOf(device))
+func intentStore(r *rdb.RdbManager, w *wiring) *model.Api {
+	api := model.NewApi(r, seamOf(w.device))
+	api.PromotionStanding = w.promotion
+	return api
 }
 
 // seamOf is the publish seam over device-management's client, or none.
@@ -404,8 +406,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
-			store := intentStore(m.Rdb, w.device)
-			store.PromotionStanding = w.promotion
+			store := intentStore(m.Rdb, w)
 			store.PromotionInstallation = promotionInstallation
 			resolver = newResolver(w, Boundary, store)
 			// The SHADOW reconciler evaluates the same store the plane serves, behind the same

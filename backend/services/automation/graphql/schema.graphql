@@ -582,7 +582,7 @@ type IntentApproval {
   version: Int!
   """The round to include when voting, starting at one."""
   round: Int!
-  """REQUESTED, APPROVED, EXPIRED, or REVOKED."""
+  """REQUESTED, APPROVED, EXPIRED, or REVOKED. A change to the reviewed intent, plan, or policy ends the review."""
   state: String!
   """The person who requested the current review round."""
   requestedBy: String!
@@ -595,6 +595,20 @@ type IntentApproval {
   """When the approval was revoked, if applicable."""
   revokedAt: String
   """The distinct reviewers who voted in this round."""
+  reviewers: [String!]!
+  """When standing was last confirmed for all counted reviewers in this round. Any future activation must check each reviewer again."""
+  standingCheckedAt: String
+  """The unexpired approval while renewal is pending."""
+  priorApproval: IntentPriorApproval
+}
+
+"""An approval still in effect while its renewal is pending."""
+type IntentPriorApproval {
+  """The approved round."""
+  round: Int!
+  """When the approval expires."""
+  expiresAt: String!
+  """The distinct reviewers who voted in the approved round."""
   reviewers: [String!]!
 }
 

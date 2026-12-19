@@ -345,3 +345,205 @@ func TestPromotionRenewsOnlyTheSameSubject(t *testing.T) {
 	require.Len(t, rounds, 2)
 	require.Equal(t, approved.Reviewers[0], rounds[1].Votes[0].Principal)
 }
+
+func TestPromotionExcludesAllDraftWriters(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "draft-writers", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	const first = "first-writer@example.test"
+	const last = "last-writer@example.test"
+	draft, err := api.ReplaceDraft(ctx, token, string(doc(spec{value: "41"})), r.in.DraftDigest.String, first)
+	require.NoError(t, err)
+	draft, err = api.ReplaceDraft(ctx, token, string(doc(spec{value: "42"})), draft.DraftDigest.String, last)
+	require.NoError(t, err)
+	r.in, err = api.Publish(ctx, token, draft.DraftDigest.String, "publisher@example.test")
+	require.NoError(t, err)
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
+	_, err = api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	at := qualifyPromotion(t, r)
+	preview, err := api.PreviewIntentActivation(ctx, token, 2)
+	require.NoError(t, err)
+	request, err := api.RequestIntentActivation(ctx, token, 2, preview.Digest, "requester@example.test", false)
+	require.NoError(t, err)
+	for _, author := range []string{first, last} {
+		_, err = api.ApproveIntentActivation(reviewContext(tenantA, author, at), token, 2, request.Digest, 1)
+		wantCode(t, err, CodeIndependentReview)
+	}
+	saved, err := api.IntentApproval(ctx, token, 2, request.Digest)
+	require.NoError(t, err)
+	require.Empty(t, saved.Reviewers)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, "independent@example.test", at), token, 2, request.Digest, 1)
+	require.NoError(t, err)
+}
+
+func TestPromotionRefusesReturningPlan(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "returning-plan", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
+	_, err := api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	at := qualifyPromotion(t, r)
+	preview, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	request, err := api.RequestIntentActivation(ctx, token, 1, preview.Digest, person, false)
+	require.NoError(t, err)
+	original := r.runtime().LastPlanId
+	require.Equal(t, intent.OutcomeUnchanged, r.run().Outcome)
+	require.Equal(t, original, r.runtime().LastPlanId)
+	r.fleet.set(func(f *fleet) { f.lamps = lampsFrom(11, 5, "10") })
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	r.fleet.set(func(f *fleet) { f.lamps = mixedFleet().lamps })
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	require.NotEqual(t, original, r.runtime().LastPlanId)
+	current, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	require.Equal(t, preview.Evidence.Subject.ObservationDigest, current.Evidence.Subject.ObservationDigest)
+	require.Equal(t, preview.Evidence.Subject.PlanDigest, current.Evidence.Subject.PlanDigest)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, "reviewer@example.test", at), token, 1, request.Digest, 1)
+	wantCode(t, err, CodeStaleEvidence)
+	_, err = api.RequestIntentActivation(ctx, token, 1, request.Digest, person, true)
+	wantCode(t, err, CodeStaleEvidence)
+}
+
+func TestPromotionRecordsWhenStandingWasChecked(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "standing-time", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	at := qualifyPromotion(t, r).Add(time.Microsecond)
+	var afterCheck bool
+	var elapsed time.Duration
+	api.Now = func() time.Time {
+		now := at.Add(elapsed)
+		if afterCheck {
+			elapsed += time.Second
+		}
+		return now
+	}
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error {
+		afterCheck = true
+		return nil
+	})
+	_, err := api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	preview, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	request, err := api.RequestIntentActivation(ctx, token, 1, preview.Digest, person, false)
+	require.NoError(t, err)
+	_, err = api.ApproveIntentActivation(reviewContext(tenantA, "reviewer@example.test", at), token, 1, request.Digest, 1)
+	require.NoError(t, err)
+	row, _, rounds, err := loadPromotion(api.RDB.DB(ctx), tenantA, token, request.Digest)
+	require.NoError(t, err)
+	var history []struct {
+		Votes []struct{ StandingCheckedAt time.Time }
+	}
+	require.NoError(t, json.Unmarshal([]byte(row.Reviews), &history))
+	require.Len(t, history, 1)
+	require.Len(t, history[0].Votes, 1)
+	require.True(t, at.Equal(history[0].Votes[0].StandingCheckedAt))
+	require.True(t, rounds[0].Votes[0].At.After(history[0].Votes[0].StandingCheckedAt))
+}
+
+func TestPromotionKeepsApprovalVisibleDuringRenewal(t *testing.T) {
+	st := sqliteStorage(t)
+	r := newRig(t, st, mixedFleet(), "renewal-overlap", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	at := qualifyPromotion(t, r).Add(time.Microsecond)
+	api.Now = func() time.Time { return at }
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
+	_, err := api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	preview, err := api.PreviewIntentActivation(ctx, token, 1)
+	require.NoError(t, err)
+	request, err := api.RequestIntentActivation(ctx, token, 1, preview.Digest, person, false)
+	require.NoError(t, err)
+	approved, err := api.ApproveIntentActivation(reviewContext(tenantA, "reviewer@example.test", at), token, 1, request.Digest, 1)
+	require.NoError(t, err)
+	at = at.Add(6 * 24 * time.Hour)
+	require.NoError(t, st.raw("UPDATE intent_runtime SET observed_at = ? WHERE intent_id = ?", at, r.id))
+	pending, err := api.RequestIntentActivation(ctx, token, 1, request.Digest, person, true)
+	require.NoError(t, err)
+	assertPrior := func(receipt IntentPromotion, expected *time.Time) {
+		t.Helper()
+		data, err := json.Marshal(receipt)
+		require.NoError(t, err)
+		var actual struct {
+			PriorApproval *struct {
+				Round     int32
+				ExpiresAt time.Time
+				Reviewers []string
+			}
+		}
+		require.NoError(t, json.Unmarshal(data, &actual))
+		if expected == nil {
+			require.Nil(t, actual.PriorApproval)
+			return
+		}
+		require.NotNil(t, actual.PriorApproval)
+		require.EqualValues(t, 1, actual.PriorApproval.Round)
+		require.Equal(t, *expected, actual.PriorApproval.ExpiresAt)
+		require.Equal(t, approved.Reviewers, actual.PriorApproval.Reviewers)
+	}
+	require.Equal(t, "REQUESTED", pending.State)
+	require.EqualValues(t, 2, pending.Round)
+	assertPrior(pending, approved.ExpiresAt)
+	read, err := api.IntentApproval(ctx, token, 1, request.Digest)
+	require.NoError(t, err)
+	assertPrior(read, approved.ExpiresAt)
+
+	_, err = api.Suspend(ctx, token, nil, person)
+	require.NoError(t, err)
+	read, err = api.IntentApproval(ctx, token, 1, request.Digest)
+	require.NoError(t, err)
+	require.Equal(t, "EXPIRED", read.State)
+	assertPrior(read, nil)
+	revoked, err := api.RevokeIntentApproval(ctx, token, request.Digest, person)
+	require.NoError(t, err)
+	require.Equal(t, "REVOKED", revoked.State)
+	assertPrior(revoked, nil)
+}
+
+func TestPromotionRejectsLegacyDraftAuthorship(t *testing.T) {
+	promotionRejectsLegacyDraftAuthorship(t, sqliteStorage(t))
+}
+
+func promotionRejectsLegacyDraftAuthorship(t *testing.T, st storage) {
+	t.Helper()
+	r := newRig(t, st, mixedFleet(), "legacy-authorship", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	_, err := api.SetIntentActuationPolicy(ctx, true, person)
+	require.NoError(t, err)
+	draft, err := api.ReplaceDraft(ctx, token, string(doc(spec{value: "41"})), r.in.DraftDigest.String, person)
+	require.NoError(t, err)
+	// The old pod's SQL omits draft_authors. Returning to the original digest
+	// would fool a comparison of the two digest values at publication.
+	for _, next := range []struct{ spec, digest string }{
+		{r.in.DraftSpec.String, r.in.DraftDigest.String},
+		{draft.DraftSpec.String, draft.DraftDigest.String},
+	} {
+		require.NoError(t, st.raw("UPDATE intents SET draft_spec = ?, draft_digest = ? WHERE id = ?", next.spec, next.digest, r.id))
+	}
+	r.in, err = api.Publish(ctx, token, draft.DraftDigest.String, person)
+	require.NoError(t, err)
+	qualifyPromotion(t, r)
+	_, err = api.PreviewIntentActivation(ctx, token, 2)
+	wantCode(t, err, CodeUnknownAuthors)
+
+	// The publication closes that draft history. An attributable draft after
+	// that boundary can be reviewed after it is published and observed.
+	draft, err = api.ReplaceDraft(ctx, token, string(doc(spec{value: "42"})), r.in.DraftDigest.String, person)
+	require.NoError(t, err)
+	r.in, err = api.Publish(ctx, token, draft.DraftDigest.String, person)
+	require.NoError(t, err)
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	rt := r.runtime()
+	require.NoError(t, st.raw("UPDATE intents SET shadow_since = ? WHERE id = ?", rt.ObservedAt.Time.Add(-25*time.Hour), r.id))
+	_, err = api.PreviewIntentActivation(ctx, token, 3)
+	require.NoError(t, err)
+}

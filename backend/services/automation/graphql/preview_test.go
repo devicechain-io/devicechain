@@ -59,6 +59,7 @@ func previewPlane(t *testing.T) (*SchemaResolver, *countingSeam) {
 	t.Helper()
 	db := partialupdatetest.NewSQLiteDB(t)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentPromotionSchema().Migrate(db))
 	seam := &countingSeam{rejects: map[string]string{"gone": model.TargetGroupNotFound}}
 	return &SchemaResolver{Lifecycle: activeLifecycle(), BoundaryHeld: held,
 		IntentStore: model.NewApi(&rdb.RdbManager{Database: db}, seam)}, seam

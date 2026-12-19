@@ -134,6 +134,9 @@ func TestConcurrentPromotionWritesOnPostgres(t *testing.T) {
 
 			want := request
 			want.Reviewers = tc.wantReviewers
+			checked := round.Votes[len(round.Votes)-1].StandingCheckedAt
+			require.False(t, checked.IsZero())
+			want.StandingCheckedAt = &checked
 			if len(tc.wantReviewers) == 2 {
 				require.NotNil(t, round.ExpiresAt)
 				require.True(t, round.ExpiresAt.Equal(round.Votes[1].At.Add(promotionLife)))
@@ -236,4 +239,8 @@ func TestPromotionWaitsForCompleteEvaluationOnPostgres(t *testing.T) {
 	saved, err := writer.IntentApproval(ctx, token, 1, request.Digest)
 	require.NoError(t, err)
 	require.Empty(t, saved.Reviewers)
+}
+
+func TestPromotionRejectsLegacyDraftAuthorshipOnPostgres(t *testing.T) {
+	promotionRejectsLegacyDraftAuthorship(t, pgStorage(t))
 }

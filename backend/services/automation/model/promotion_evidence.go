@@ -23,6 +23,7 @@ const (
 	CodeStaleEvidence           = "STALE_SHADOW_EVIDENCE"
 	CodeVersionMismatch         = "INTENT_VERSION_MISMATCH"
 	CodeInvalidStanding         = "INVALID_STANDING"
+	CodeUnknownAuthors          = "INTENT_DRAFT_AUTHORS_UNKNOWN"
 	CodePromotionDigestMismatch = "APPROVAL_DIGEST_MISMATCH"
 )
 
@@ -36,8 +37,10 @@ type PromotionSubject struct {
 	IntentID                                                    uint
 	Token                                                       string
 	Owner, Publisher                                            string
+	Authors                                                     []string
 	Version                                                     int32
 	Epoch                                                       int64
+	PlanID                                                      uint
 	ShadowSince                                                 time.Time
 	PolicyGeneration                                            int64
 	SpecDigest, CompilerBuild                                   string
@@ -135,6 +138,10 @@ func (api *Api) promotionSubject(db *gorm.DB, tenant, token string, version int3
 	if err != nil {
 		return subject, from, to, err
 	}
+	authors := decodeAuthors(v.Authors)
+	if authors == nil {
+		return subject, from, to, refuse(CodeUnknownAuthors, "review requires a publication with a complete draft author history")
+	}
 	spec, err := api.parseStored.read([]byte(v.Spec))
 	if err != nil || spec.Value.Unset {
 		return subject, from, to, refuse(CodeInvalidSpec, "review requires one declared typed configuration value")
@@ -179,7 +186,7 @@ func (api *Api) promotionSubject(db *gorm.DB, tenant, token string, version int3
 		Scope: approval.Scope{Count: count, MaxDevices: count}})
 	subject = PromotionSubject{
 		Tenant: tenant, IntentID: in.ID, Token: token, Owner: in.Owner, Publisher: v.PublishedBy, Version: version, Epoch: in.Epoch,
-		ShadowSince: in.ShadowSince.Time.UTC(), PolicyGeneration: policy.Generation,
+		Authors: authors, PlanID: plan.ID, ShadowSince: in.ShadowSince.Time.UTC(), PolicyGeneration: policy.Generation,
 		SpecDigest: v.SpecDigest, CompilerBuild: v.CompilerBuild, InputsDigest: inputs, ObservationDigest: plan.ObservationDigest,
 		PlanDigest: plan.PlanDigest, ContractDigest: plan.ContractDigest, Members: rt.LastMemberIds, CohortSize: plan.TargetCount,
 		RequiredApprovals: int32(required), MaxDevicesPerWave: int32(min(50, count, spec.Reconcile.MaxLinesPerReconcile)),

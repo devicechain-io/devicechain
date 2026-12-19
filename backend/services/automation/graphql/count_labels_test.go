@@ -75,6 +75,7 @@ var numericLabelExemptions = map[string]string{
 	"IntentActivationPreview.maxOpenWaves":          "Reviewed concurrency ceiling.",
 	"IntentActivationPreview.maxWavesPerHour":       "Reviewed wave start rate ceiling.",
 	"IntentApproval.round":                          "Review round identifier.",
+	"IntentPriorApproval.round":                     "Approved review round identifier.",
 	"IntentApproval.version":                        "Published version identifier.",
 	"Mutation.approveIntentActivation(round:)":      "Expected review round identifier.",
 	"Mutation.approveIntentActivation(version:)":    "Expected published version identifier.",

@@ -66,8 +66,12 @@ func TestIntentAuthoritiesAreAcceptedOnTenantRoles(t *testing.T) {
 func TestIntentAuthoritiesCannotBeGrantedByAMemberWhoLacksThem(t *testing.T) {
 	e := newPlaneEnv(t)
 	e.member(t, "dave@acme.example", "acme", []string{iam.TenantAdminRoleToken})
-	_, err := e.s.CreateTenantRole(as("dave@acme.example", "acme", "role:write", "intent:read"), TenantRoleInput{
-		Token: "escalate", Authorities: []string{string(auth.IntentWrite)},
-	})
-	require.Error(t, err)
+	for _, authority := range []auth.Authority{auth.IntentWrite, auth.IntentActuationPolicy} {
+		t.Run(string(authority), func(t *testing.T) {
+			_, err := e.s.CreateTenantRole(as("dave@acme.example", "acme", "role:write", "intent:read"), TenantRoleInput{
+				Token: "escalate", Authorities: []string{string(authority)},
+			})
+			require.Error(t, err)
+		})
+	}
 }
