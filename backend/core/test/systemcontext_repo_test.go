@@ -193,9 +193,12 @@ var sanctionedSystemContexts = map[string][]string{
 		"Manager.rotateIfOlderThanLocked", "Manager.loadSigningKeysLocked", "Manager.rotateSigningKeyLocked",
 	},
 	"backend/services/user-management/identity/keys_follow.go": {"Manager.followSigningKeys"},
-	"backend/services/user-management/purge/coordinator.go":    {"Coordinator.observeLedger", "Coordinator.purgeTenant", "Coordinator.pass"},
-	"backend/services/user-management/purge/relational.go":     {"Relational.handle"},
-	"backend/services/user-management/settings/store.go":       {"Store.sys"},
+	"backend/services/user-management/identity/control_activation.go": {
+		"ActivationSigner.Check", "ActivationSigner.Mint", "ActivationSigner.Sign", "ActivationSigner.PublicKey", "ActivationSigner.writeKey",
+	},
+	"backend/services/user-management/purge/coordinator.go": {"Coordinator.observeLedger", "Coordinator.purgeTenant", "Coordinator.pass"},
+	"backend/services/user-management/purge/relational.go":  {"Relational.handle"},
+	"backend/services/user-management/settings/store.go":    {"Store.sys"},
 }
 
 // Every bypass of tenant isolation in the workspace is declared.
