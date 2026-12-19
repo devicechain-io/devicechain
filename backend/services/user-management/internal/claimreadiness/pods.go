@@ -83,26 +83,41 @@ type container struct {
 	}
 }
 
-func clusterClient() (*http.Client, string, string, string, error) {
+// clusterAccess is what the census mount says now. Read it for every use: Kubernetes
+// replaces the token while the pod runs.
+type clusterAccess struct {
+	base, namespace, token string
+	ca                     []byte
+}
+
+func readCluster(dir string) (clusterAccess, error) {
 	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 	if host == "" || port == "" {
-		return nil, "", "", "", errors.New("in-cluster claim writer inventory unavailable")
+		return clusterAccess{}, errors.New("in-cluster claim writer inventory unavailable")
 	}
-	namespace, nsErr := os.ReadFile(filepath.Join(censusMount, "namespace"))
-	token, tokenErr := os.ReadFile(filepath.Join(censusMount, "token"))
-	cert, caErr := os.ReadFile(filepath.Join(censusMount, "ca.crt"))
-	roots := x509.NewCertPool()
+	namespace, nsErr := os.ReadFile(filepath.Join(dir, "namespace"))
+	token, tokenErr := os.ReadFile(filepath.Join(dir, "token"))
+	ca, caErr := os.ReadFile(filepath.Join(dir, "ca.crt"))
 	if err := errors.Join(nsErr, tokenErr, caErr); err != nil {
-		return nil, "", "", "", err
+		return clusterAccess{}, err
 	}
-	if len(namespace) == 0 || len(token) == 0 || !roots.AppendCertsFromPEM(cert) {
-		return nil, "", "", "", errors.New("invalid in-cluster claim writer inventory credentials")
+	if len(namespace) == 0 || len(token) == 0 {
+		return clusterAccess{}, errClusterCredentials
+	}
+	return clusterAccess{"https://" + net.JoinHostPort(host, port), strings.TrimSpace(string(namespace)), strings.TrimSpace(string(token)), ca}, nil
+}
+
+var errClusterCredentials = errors.New("invalid in-cluster claim writer inventory credentials")
+
+func clusterClient(ca []byte) (*http.Client, error) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return nil, errClusterCredentials
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
-	}}
-	return client, "https://" + net.JoinHostPort(host, port), strings.TrimSpace(string(namespace)), strings.TrimSpace(string(token)), nil
+	}}, nil
 }
 
 // InClusterInventory lists the namespace with user-management's dedicated projected credential.
@@ -112,13 +127,17 @@ func InClusterInventory(instance string) Inventory {
 		if instance == "" || configSecret == "" {
 			return nil, errors.New("in-cluster claim writer inventory unavailable")
 		}
-		client, base, namespace, token, err := clusterClient()
+		access, err := readCluster(censusMount)
+		if err != nil {
+			return nil, err
+		}
+		client, err := clusterClient(access.ca)
 		if err != nil {
 			return nil, err
 		}
 		defer client.CloseIdleConnections()
-		endpoint := base + "/api/v1/namespaces/" + url.PathEscape(namespace) + "/pods"
-		pods, err := listPods(ctx, client, endpoint, token)
+		endpoint := access.base + "/api/v1/namespaces/" + url.PathEscape(access.namespace) + "/pods"
+		pods, err := listPods(ctx, client, endpoint, access.token)
 		if err != nil {
 			return nil, err
 		}

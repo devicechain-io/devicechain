@@ -55,8 +55,10 @@ var (
 	// ControlActivationSigner signs and checks the claims activation journal, and endorses
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
-	SettingsService         *settings.Service
-	BlobStore               blob.Store
+	// OwnerServer is the owner enrolment listener, nil unless the chart turned it on.
+	OwnerServer     *claimreadiness.OwnerServer
+	SettingsService *settings.Service
+	BlobStore       blob.Store
 
 	// PurgeCoordinator reclaims a deleted tenant's data and then releases its token
 	// (ADR-077). nil when disabled by a negative interval.
@@ -914,7 +916,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	// It answers 503 until an activation has created the first signing key, and creates none.
-	claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
+	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
 	}
@@ -982,6 +984,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		if err := InternalAuthServer.Shutdown(ctx); err != nil {
 			return err
 		}
+	}
+	if err := OwnerServer.Shutdown(ctx); err != nil {
+		return err
 	}
 	// Before the database it sweeps through and the broker: its pass holds an advisory lock
 	// on a pooled connection.

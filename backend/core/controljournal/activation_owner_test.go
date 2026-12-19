@@ -69,6 +69,10 @@ func TestOwnerEndorsement(t *testing.T) {
 	refused("unknown key", boot, evidence, registryOf(pub), now)
 	refused("wrong purpose", boot, signed(t, PurposeStoredReceipt, issuerKey, statement), keys, now)
 	refused("signed by the owner itself", boot, signed(t, PurposeKeyEndorsement, private, statement), keys, now)
+	long := OwnerEndorsement{Boot: boot, PublicKey: pub, IssuedAt: now, ValidUntil: now.Add(OwnerLifetime + time.Second)}
+	overlong, err := ownerBytes(long)
+	require.NoError(t, err)
+	refused("longer than the lifetime", boot, signed(t, PurposeKeyEndorsement, issuerKey, overlong), keys, now)
 	altered := bytes.Clone(evidence)
 	altered[len(altered)-2] ^= 1
 	refused("altered", boot, altered, keys, now)
@@ -167,6 +171,7 @@ func TestOwnerProcessExchange(t *testing.T) {
 	for name, b := range map[string]func(*OwnerBoot){
 		"instance": func(b *OwnerBoot) { b.Instance = "other" }, "area": func(b *OwnerBoot) { b.Area = CommandDelivery },
 		"pod": func(b *OwnerBoot) { b.PodUID = "other" }, "key": func(b *OwnerBoot) { b.KeyID = ActivationKeyID(issuer) },
+		"pod name": func(b *OwnerBoot) { b.PodName = "other" },
 	} {
 		other := boot
 		b(&other)
@@ -177,6 +182,11 @@ func TestOwnerProcessExchange(t *testing.T) {
 	require.ErrorIs(t, serve(boot, func(e []byte) (int, OwnerResult) {
 		return 200, OwnerResult{Issuer: process.hello.PublicKey, Endorsement: e}
 	}), ErrOwnerProof, "a key that did not sign it")
+	// A wrong container in an answer that never verifies must not become the one to compare with.
+	wrong := boot
+	wrong.ContainerID = "wrong"
+	require.ErrorIs(t, serve(wrong, func([]byte) (int, OwnerResult) { return 200, OwnerResult{Issuer: issuer} }), ErrOwnerProof)
+	require.ErrorIs(t, serve(wrong, func([]byte) (int, OwnerResult) { return 403, OwnerResult{} }), errRefused)
 	_, err = process.Endorsement(time.Now())
 	require.ErrorIs(t, err, ErrOwnerProof)
 
@@ -187,6 +197,15 @@ func TestOwnerProcessExchange(t *testing.T) {
 	require.NoError(t, err)
 	_, err = process.Endorsement(now.Add(time.Minute))
 	require.ErrorIs(t, err, ErrOwnerProof, "an endorsement ends without a renewal")
+
+	// An upgrade that keeps this image digest leaves the container running under a new release.
+	upgraded := boot
+	upgraded.Release = "v3"
+	require.NoError(t, serve(upgraded, issued))
+	evidence, err = process.Endorsement(time.Now())
+	require.NoError(t, err)
+	_, err = VerifyOwnerEndorsement(upgraded, evidence, registryOf(issuer), time.Now())
+	require.NoError(t, err)
 
 	boot.ContainerID = "second"
 	require.ErrorIs(t, serve(boot, issued), ErrOwnerProof, "one process key never moves to another container")

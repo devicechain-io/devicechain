@@ -8,14 +8,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -46,10 +43,17 @@ type pendingChallenge struct {
 // Challenges stay on the issuing replica. The owner reuses one TLS connection.
 // A disconnect, replica change or restart requires a fresh challenge.
 type enrolment struct {
-	issuer  OwnerIssuer
-	review  reviewOwner
-	mu      sync.Mutex
-	pending map[string]pendingChallenge
+	issuer   OwnerIssuer
+	review   reviewOwner
+	requests *sourceLimit
+	slots    chan struct{}
+	mu       sync.Mutex
+	pending  map[string]pendingChallenge
+}
+
+func newEnrolment(issuer OwnerIssuer, review reviewOwner) *enrolment {
+	return &enrolment{issuer: issuer, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
+		requests: &sourceLimit{total: ownerRequests, perSource: ownerRequestsPerSource, window: ownerRequestWindow}}
 }
 
 func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.OwnerChallenge, error) {
@@ -57,7 +61,8 @@ func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.
 	defer e.mu.Unlock()
 	now := time.Now()
 	for id, p := range e.pending {
-		if !now.Before(p.until) {
+		// A pod has one challenge at a time: the newest. It cannot fill the map for others.
+		if !now.Before(p.until) || p.hello.PodUID == q.PodUID {
 			delete(e.pending, id)
 		}
 	}
@@ -67,6 +72,18 @@ func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.
 	c := cj.OwnerChallenge{Nonce: rand.Text(), Boot: boot}
 	e.pending[c.Nonce] = pendingChallenge{q, c, sha256.Sum256([]byte(token)), now.Add(15 * time.Second)}
 	return c, nil
+}
+
+// challenge asks the registry first: without a key no token is reviewed and no pod is read.
+func (e *enrolment) challenge(ctx context.Context, q cj.OwnerHello, token string) (cj.OwnerChallenge, error) {
+	if err := e.issuer.Active(ctx); err != nil {
+		return cj.OwnerChallenge{}, err
+	}
+	boot, _, err := e.review(ctx, token, q)
+	if err != nil {
+		return cj.OwnerChallenge{}, err
+	}
+	return e.issue(q, token, boot)
 }
 
 func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) (cj.OwnerResult, error) {
@@ -106,47 +123,51 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !e.requests.take(sourceOf(r.RemoteAddr), time.Now()) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
 	if r.TLS == nil || r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	token, ok := auth.BearerToken(r.Header)
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cj.MaxOwnerBytes))
-	if !ok || len(r.Header.Values("Authorization")) != 1 || err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	// Ask the registry first: without a key no token is reviewed and no pod is read.
-	if err := e.issuer.Active(ctx); err != nil {
-		refuse(w, err)
-		return
-	}
-	var out any
-	switch r.URL.Path {
-	case "/challenge":
-		var q cj.OwnerHello
-		if cj.DecodeEnrolment(body, &q) != nil || len(q.PublicKey) != ed25519.PublicKeySize {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		var boot cj.OwnerBoot
-		boot, _, err = e.review(ctx, token, q)
-		if err == nil {
-			out, err = e.issue(q, token, boot)
-		}
-	case "/endorse":
-		var a cj.OwnerAnswer
-		if cj.DecodeEnrolment(body, &a) != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		out, err = e.finish(ctx, token, a)
-	default:
+	if r.URL.Path != "/challenge" && r.URL.Path != "/endorse" {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	token, ok := auth.BearerToken(r.Header)
+	if !ok || len(r.Header.Values("Authorization")) != 1 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	// Read and decode all of it before the registry or Kubernetes hears of the request.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cj.MaxOwnerBytes))
+	var work func(context.Context) (any, error)
+	if err == nil && r.URL.Path == "/challenge" {
+		var q cj.OwnerHello
+		if err = cj.DecodeEnrolment(body, &q); err == nil && len(q.PublicKey) != ed25519.PublicKeySize {
+			err = cj.ErrOwnerProof
+		}
+		work = func(ctx context.Context) (any, error) { return e.challenge(ctx, q, token) }
+	} else if err == nil {
+		var a cj.OwnerAnswer
+		err = cj.DecodeEnrolment(body, &a)
+		work = func(ctx context.Context) (any, error) { return e.finish(ctx, token, a) }
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), ownerRequestTimeout)
+	defer cancel()
+	select {
+	case e.slots <- struct{}{}:
+		defer func() { <-e.slots }()
+	case <-ctx.Done():
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	out, err := work(ctx)
 	if err != nil {
 		refuse(w, err)
 		return
@@ -172,25 +193,4 @@ func refuse(w http.ResponseWriter, err error) {
 		zlog.Warn().Err(err).Msg("Claims owner enrolment cannot use the activation key registry")
 		w.WriteHeader(http.StatusInternalServerError)
 	}
-}
-
-// StartOwnerEnrolment uses a separate TLS-only internal port. Reload projected
-// certificates on every handshake so a chart rotation needs no pod restart.
-func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssuer) {
-	if os.Getenv("DC_OWNER_DM_ACCOUNT") == "" && os.Getenv("DC_OWNER_CD_ACCOUNT") == "" {
-		return
-	}
-	handler := &enrolment{issuer: issuer, review: inClusterReview(instance), pending: make(map[string]pendingChallenge)}
-	server := &http.Server{Addr: ":" + cj.OwnerPort, Handler: handler, ReadTimeout: 6 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second,
-		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0),
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(cj.OwnerMount+"/tls.crt", cj.OwnerMount+"/tls.key")
-			return &cert, err
-		}}}
-	context.AfterFunc(ctx, func() { _ = server.Close() })
-	go func() {
-		if err := server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-			zlog.Warn().Msg("Claims owner TLS listener unavailable")
-		}
-	}()
 }

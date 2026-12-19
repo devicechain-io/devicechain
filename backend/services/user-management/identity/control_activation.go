@@ -157,8 +157,12 @@ func (s *ActivationSigner) Verify(db *gorm.DB, purpose controljournal.Activation
 // first activation the answer is claimreadiness.ErrNoKey.
 func (s *ActivationSigner) Active(ctx context.Context) error {
 	// System context: the registry is instance-wide and has no tenant to scope by.
-	_, err := activeActivationKey(s.db.DB(core.WithSystemContext(ctx)))
-	return err
+	db := s.db.DB(core.WithSystemContext(ctx))
+	// One snapshot: a first key committed between its two reads would look like a lost one.
+	return rdb.ReadSnapshotDB(db.Statement.Context, db, rdb.SnapshotOptions{LockTimeout: activationKeyLockWait}, func(tx *gorm.DB) error {
+		_, err := activeActivationKey(tx)
+		return err
+	})
 }
 
 // PublicKey resolves a committed key for internal distribution to owners.

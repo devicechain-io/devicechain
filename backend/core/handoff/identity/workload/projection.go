@@ -49,6 +49,7 @@ func (c Projection) Matches(namespace, account, accountUID, pod, podUID, audienc
 	k := c.Kubernetes
 	return namespace != "" && account != "" && accountUID != "" && pod != "" && podUID != "" &&
 		c.IssuedAt != nil && !c.IssuedAt.After(now) && c.ExpiresAt != nil && c.ExpiresAt.After(now) &&
+		(c.NotBefore == nil || !c.NotBefore.After(now)) &&
 		len(c.Audience) == 1 && c.Audience[0] == audience &&
 		c.Subject == "system:serviceaccount:"+namespace+":"+account &&
 		k.Namespace == namespace && k.Account == (objectRef{account, accountUID}) && k.Pod == (objectRef{pod, podUID})

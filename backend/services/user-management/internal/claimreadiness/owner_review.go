@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -36,17 +37,47 @@ type ownerReviewer struct {
 	catalogue                         *releasecatalogue.Catalogue
 }
 
-func inClusterReview(instance string) reviewOwner {
+// clusterReview keeps one Kubernetes client, so reviews share its connections, and the
+// catalogue, whose content the mounted ConfigMap's name fixes. A new CA makes a new client.
+type clusterReview struct {
+	mu        sync.Mutex
+	ca        []byte
+	client    *http.Client
+	catalogue *releasecatalogue.Catalogue
+}
+
+func (c *clusterReview) open(dir string, ca []byte) (*http.Client, *releasecatalogue.Catalogue, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client == nil || !bytes.Equal(ca, c.ca) {
+		client, err := clusterClient(ca)
+		if err != nil {
+			return nil, nil, err
+		}
+		if c.client != nil {
+			c.client.CloseIdleConnections()
+		}
+		c.client, c.ca = client, ca
+	}
+	if c.catalogue == nil {
+		c.catalogue = loadCatalogue(dir)
+	}
+	return c.client, c.catalogue, nil
+}
+
+func inClusterReview(instance, dir string) reviewOwner {
+	var shared clusterReview
+	accounts := map[string]string{cj.DeviceManagement: os.Getenv("DC_OWNER_DM_ACCOUNT"), cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT")}
 	return func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
-		client, base, namespace, bearer, err := clusterClient()
+		access, err := readCluster(dir)
 		if err != nil {
 			return cj.OwnerBoot{}, time.Time{}, errReview
 		}
-		defer client.CloseIdleConnections()
-		r := ownerReviewer{client, base, namespace, bearer, instance, map[string]string{
-			cj.DeviceManagement: os.Getenv("DC_OWNER_DM_ACCOUNT"), cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT"),
-		}, loadCatalogue(censusMount)}
-		return r.review(ctx, token, q)
+		client, catalogue, err := shared.open(dir, access.ca)
+		if err != nil {
+			return cj.OwnerBoot{}, time.Time{}, errReview
+		}
+		return ownerReviewer{client, access.base, access.namespace, access.token, instance, accounts, catalogue}.review(ctx, token, q)
 	}
 }
 
@@ -95,6 +126,14 @@ func (r ownerReviewer) review(ctx context.Context, token string, q cj.OwnerHello
 		q.PodUID == "" || !podName.MatchString(q.PodName) {
 		return zero, time.Time{}, errReview
 	}
+	// Nothing is authenticated yet. This only spares Kubernetes a token that could not pass.
+	// The TokenReview below vouches for these exact bytes. Its audiences are an intersection,
+	// so the full signed audience is checked here.
+	var claims workload.Projection
+	if _, _, err := jwt.NewParser().ParseUnverified(token, &claims); err != nil ||
+		!claims.Matches(r.namespace, account, claims.Kubernetes.Account.UID, q.PodName, q.PodUID, cj.OwnerAudience, time.Now()) {
+		return zero, time.Time{}, errReview
+	}
 	body, err := json.Marshal(map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": map[string]any{"token": token, "audiences": []string{cj.OwnerAudience}}})
 	var result reviewResponse
 	if err != nil || r.api(ctx, "/apis/authentication.k8s.io/v1/tokenreviews", body, &result) != nil {
@@ -104,18 +143,10 @@ func (r ownerReviewer) review(ctx context.Context, token string, q cj.OwnerHello
 	names := s.User.Extra["authentication.kubernetes.io/pod-name"]
 	uids := s.User.Extra["authentication.kubernetes.io/pod-uid"]
 	if !s.Authenticated || s.Error != "" || len(s.Audiences) != 1 || s.Audiences[0] != cj.OwnerAudience ||
-		s.User.Username != "system:serviceaccount:"+r.namespace+":"+account || s.User.UID == "" ||
+		s.User.Username != "system:serviceaccount:"+r.namespace+":"+account || s.User.UID != claims.Kubernetes.Account.UID ||
 		len(names) != 1 || names[0] != q.PodName || len(uids) != 1 || uids[0] != q.PodUID {
 		return zero, time.Time{}, errReview
 	}
-	// TokenReview authenticated these exact bytes. Its audiences are an
-	// intersection, so also check the full signed audience and expiry.
-	var claims workload.Projection
-	if _, _, err := jwt.NewParser().ParseUnverified(token, &claims); err != nil ||
-		!claims.Matches(r.namespace, account, s.User.UID, q.PodName, q.PodUID, cj.OwnerAudience, time.Now()) {
-		return zero, time.Time{}, errReview
-	}
-
 	var p pod
 	if r.api(ctx, "/api/v1/namespaces/"+url.PathEscape(r.namespace)+"/pods/"+url.PathEscape(q.PodName), nil, &p) != nil ||
 		p.Metadata.Namespace != r.namespace || p.Metadata.Name != q.PodName || p.Metadata.UID != q.PodUID ||

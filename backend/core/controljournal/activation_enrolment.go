@@ -100,12 +100,13 @@ func NewOwner(ms *core.Microservice, area string) *OwnerProcess {
 	p := &OwnerProcess{key: key, hello: OwnerHello{Area: area, PodUID: os.Getenv("DC_POD_UID"), PodName: os.Getenv("DC_OWNER_POD_NAME"), PublicKey: pub}}
 	if p.hello.PodName != "" {
 		p.instance = ms.InstanceId
-		p.task = core.NewPeriodicTask(area, "claims_owner_enrolment", 30*time.Second, p.renew, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("claims_owner_enrolment"), core.WithImmediateFirstPass())
+		p.task = core.NewPeriodicTask(area, "claims_owner_enrolment", 30*time.Second, p.renew, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("claims_owner_enrolment"))
 	}
 	return p
 }
 
-// Start begins background renewal and waits for none. A pass that fails is
+// Start begins background renewal and waits for none. The first pass comes one interval
+// later, because an owner is endorsed only once its pod is ready. A pass that fails is
 // logged and tried again: it gates no startup, readiness, traffic or SHADOW work.
 func (p *OwnerProcess) Start(ctx context.Context) error {
 	if p == nil || p.task == nil {
@@ -184,14 +185,10 @@ func (p *OwnerProcess) exchange(ctx context.Context, client *http.Client, base, 
 		return err
 	}
 	b := challenge.Boot
-	p.mu.Lock()
 	if challenge.Nonce == "" || !b.valid() || b.Instance != p.instance || b.Area != p.hello.Area || b.PodUID != p.hello.PodUID || b.PodName != p.hello.PodName ||
-		b.KeyID != ActivationKeyID(p.hello.PublicKey) || (p.boot != (OwnerBoot{}) && b != p.boot) {
-		p.mu.Unlock()
+		b.KeyID != ActivationKeyID(p.hello.PublicKey) || !p.sameContainer(b) {
 		return ErrOwnerProof
 	}
-	p.boot = b
-	p.mu.Unlock()
 	input, err := challenge.proofInput()
 	if err != nil {
 		return err
@@ -209,9 +206,19 @@ func (p *OwnerProcess) exchange(ctx context.Context, client *http.Client, base, 
 		return err
 	}
 	p.mu.Lock()
-	p.current, p.evidence = c, result.Endorsement
+	p.boot, p.current, p.evidence = b, c, result.Endorsement
 	p.mu.Unlock()
 	return nil
+}
+
+// sameContainer compares with the boot last endorsed. An unverified challenge never sets it,
+// so one wrong answer cannot lock renewal out. A new release may carry the same image digest
+// and leave this container running: only the release may change.
+func (p *OwnerProcess) sameContainer(b OwnerBoot) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	b.Release = p.boot.Release
+	return p.boot == (OwnerBoot{}) || b == p.boot
 }
 
 // Endorsement returns only public evidence. Availability does not authorize

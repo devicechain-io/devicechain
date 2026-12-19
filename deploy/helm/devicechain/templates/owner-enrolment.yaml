@@ -47,10 +47,22 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "devicechain.claimReadinessCensusName" . }}
     namespace: {{ $namespace }}
-{{- /* Only UM sees the leaf key. Projected updates rotate both ends on upgrade.
-The short-lived boot endorsement uses a separate registry signer. */}}
+{{- /* Only user-management sees the leaf key. The short-lived endorsement has a separate
+registry signer. An upgrade keeps the pair it finds: a new CA would refuse every owner until
+each node had refreshed both mounts. It makes another only when the pair is missing, incomplete
+or in its last year. An offline render (helm template) finds nothing and always makes one. The
+CA's own key is never stored. hack/check-egress-ranges.sh allows this one live read, and
+no NetworkPolicy in this file. */}}
+{{- $secretName := printf "dc-%s-owner-tls" .Values.instance.id }}
+{{- $live := lookup "v1" "Secret" $namespace $secretName -}}
+{{- $data := get $live "data" | default dict }}
+{{- $renewAfter := get $data "renew-after" | default "" | b64dec | int64 }}
+{{- if not (and (get $data "ca.crt") (get $data "tls.crt") (get $data "tls.key") (gt $renewAfter (now | unixEpoch | int64))) }}
 {{- $ca := genCA "owner-enrolment" 3650 }}
 {{- $leaf := genSignedCert "user-management" nil (list "user-management") 3650 $ca }}
+{{- $renewAfter = now | dateModify "+78840h" | unixEpoch }}
+{{- $data = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($leaf.Cert | b64enc) "tls.key" ($leaf.Key | b64enc) "renew-after" ($renewAfter | toString | b64enc) }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -58,15 +70,16 @@ metadata:
   name: dc-{{ .Values.instance.id }}-owner-ca
   namespace: {{ $namespace }}
 data:
-  ca.crt: {{ $ca.Cert | quote }}
+  ca.crt: {{ get $data "ca.crt" | b64dec | quote }}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: dc-{{ .Values.instance.id }}-owner-tls
+  name: {{ $secretName }}
   namespace: {{ $namespace }}
 type: kubernetes.io/tls
 data:
-  tls.crt: {{ $leaf.Cert | b64enc | quote }}
-  tls.key: {{ $leaf.Key | b64enc | quote }}
+  {{- range $key := list "ca.crt" "renew-after" "tls.crt" "tls.key" }}
+  {{ $key }}: {{ get $data $key | quote }}
+  {{- end }}
 {{- end }}

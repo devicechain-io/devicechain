@@ -10,8 +10,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,72 +43,95 @@ func (i testOwnerIssuer) PublicKey(context.Context, string) (ed25519.PublicKey, 
 	return i.key.Public().(ed25519.PublicKey), i.lookup
 }
 
+type ownerCase struct {
+	p      pod
+	review reviewResponse
+	claims jwt.MapClaims
+	hello  cj.OwnerHello
+	r      ownerReviewer
+	token  string // replaces the signed claims when set
+}
+
 func TestOwnerReview(t *testing.T) {
 	const area = cj.DeviceManagement
+	const podNameKey, podUIDKey = "authentication.kubernetes.io/pod-name", "authentication.kubernetes.io/pod-uid"
 	c := testCatalogue("v2.0.0")
 	cluster, err := auth.GenerateKeyPair()
 	require.NoError(t, err)
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Second)
-	hello := cj.OwnerHello{Area: area, PodName: "dm", PodUID: "dm-uid", PublicKey: pub}
-	for _, name := range []string{"eligible", "another pod", "review pod", "token pod", "other account", "account uid", "wrong audience", "extra audience", "unauthenticated", "namespace", "replacement", "service account", "workload", "image", "start missing", "terminating", "untrusted catalogue"} {
+	// beside adds a container that the catalogue attests, so only its presence can refuse it.
+	beside := func(declared *[]container, statuses *[]containerState) {
+		*declared = []container{{Name: "extra", Image: pinned(c, area)}}
+		*statuses = []containerState{running("extra", runtimeID(c, area, 0))}
+	}
+	type change = func(*ownerCase)
+	// reviewed cases reach Kubernetes. unasked ones must not.
+	reviewed := map[string]change{
+		"eligible":        func(*ownerCase) {},
+		"other account":   func(f *ownerCase) { f.review.Status.User.Username = "system:serviceaccount:ns:cd-sa" },
+		"account uid":     func(f *ownerCase) { f.review.Status.User.UID = "other" },
+		"wrong audience":  func(f *ownerCase) { f.review.Status.Audiences = []string{"kubernetes"} },
+		"two audiences":   func(f *ownerCase) { f.review.Status.Audiences = []string{cj.OwnerAudience, "second"} },
+		"unauthenticated": func(f *ownerCase) { f.review.Status.Authenticated = false },
+		"review error":    func(f *ownerCase) { f.review.Status.Error = "token review failed" },
+		"review pod":      func(f *ownerCase) { f.review.Status.User.Extra[podUIDKey] = []string{"wrong"} },
+		"two pod uids":    func(f *ownerCase) { f.review.Status.User.Extra[podUIDKey] = []string{"dm-uid", "second"} },
+		"review pod name": func(f *ownerCase) { f.review.Status.User.Extra[podNameKey] = []string{"wrong"} },
+		"live pod name":   func(f *ownerCase) { f.p.Metadata.Name = "other" },
+		"namespace":       func(f *ownerCase) { f.p.Metadata.Namespace = "other" },
+		"replacement":     func(f *ownerCase) { f.p.Metadata.UID = "new-uid" },
+		"service account": func(f *ownerCase) { f.p.Spec.ServiceAccountName = "other" },
+		"instance label":  func(f *ownerCase) { f.p.Metadata.Labels["devicechain.io/instance"] = "other" },
+		"area label":      func(f *ownerCase) { f.p.Metadata.Labels["devicechain.io/functional-area"] = cj.CommandDelivery },
+		"container name": func(f *ownerCase) {
+			f.p.Spec.Containers[0].Name, f.p.Status.ContainerStatuses[0].Name = "other", "other"
+		},
+		"init container":  func(f *ownerCase) { beside(&f.p.Spec.InitContainers, &f.p.Status.InitContainerStatuses) },
+		"debug container": func(f *ownerCase) { beside(&f.p.Spec.EphemeralContainers, &f.p.Status.EphemeralContainerStatuses) },
+		"running image":   func(f *ownerCase) { f.p.Status.ContainerStatuses[0].ImageID = runtimeID(c, cj.CommandDelivery, 0) },
+		"no container id": func(f *ownerCase) { f.p.Status.ContainerStatuses[0].ContainerID = "" },
+		"start missing":   func(f *ownerCase) { f.p.Status.ContainerStatuses[0].State.Running.StartedAt = time.Time{} },
+		"terminating":     func(f *ownerCase) { at := "now"; f.p.Metadata.DeletionTimestamp = &at },
+		"another area's image, declared and running": func(f *ownerCase) {
+			f.p.Spec.Containers[0].Image = pinned(c, cj.CommandDelivery)
+			f.p.Status.ContainerStatuses[0].ImageID = runtimeID(c, cj.CommandDelivery, 0)
+		},
+	}
+	kubernetes := func(f *ownerCase, object, field, value string) {
+		f.claims["kubernetes.io"].(map[string]any)[object].(map[string]string)[field] = value
+	}
+	unasked := map[string]change{
+		"not a token":         func(f *ownerCase) { f.token = "projection" },
+		"expired token":       func(f *ownerCase) { f.claims["exp"] = now.Add(-time.Second).Unix() },
+		"token not yet valid": func(f *ownerCase) { f.claims["nbf"] = now.Add(time.Minute).Unix() },
+		"token subject":       func(f *ownerCase) { f.claims["sub"] = "system:serviceaccount:ns:cd-sa" },
+		"token audience":      func(f *ownerCase) { f.claims["aud"] = []string{"kubernetes"} },
+		"extra audience":      func(f *ownerCase) { f.claims["aud"] = []string{cj.OwnerAudience, "second"} },
+		"token pod":           func(f *ownerCase) { kubernetes(f, "pod", "uid", "different-uid") },
+		"token account":       func(f *ownerCase) { kubernetes(f, "serviceaccount", "name", "cd-sa") },
+		"token without uid":   func(f *ownerCase) { kubernetes(f, "serviceaccount", "uid", "") },
+		"untrusted catalogue": func(f *ownerCase) { f.r.catalogue = nil },
+		"area off":            func(f *ownerCase) { f.hello.Area = cj.CommandDelivery },
+		"path in pod name":    func(f *ownerCase) { f.hello.PodName = "dm/../cd" },
+	}
+	run := func(name string, change change, wantCalls bool) {
 		t.Run(name, func(t *testing.T) {
-			p := releasePod(c, "dm", area)
-			p.Metadata.Namespace = "ns"
-			p.Spec.ServiceAccountName = "dm-sa"
-			status := &p.Status.ContainerStatuses[0]
-			status.ContainerID = "containerd://boot"
-			status.State.Running.StartedAt = now.Add(-time.Minute)
-			var review reviewResponse
-			s := &review.Status
-			s.Authenticated = true
-			s.Audiences = []string{cj.OwnerAudience}
-			s.User.Username = "system:serviceaccount:ns:dm-sa"
-			s.User.UID = "sa-uid"
-			uid := "dm-uid"
-			aud := []string{cj.OwnerAudience}
-			switch name {
-			case "another pod":
-				uid = "different-uid"
-			case "other account":
-				s.User.Username = "system:serviceaccount:ns:cd-sa"
-			case "account uid":
-				s.User.UID = "other"
-			case "wrong audience":
-				s.Audiences = []string{"kubernetes"}
-			case "extra audience":
-				aud = append(aud, "second")
-			case "unauthenticated":
-				s.Authenticated = false
-			case "namespace":
-				p.Metadata.Namespace = "other"
-			case "replacement":
-				p.Metadata.UID = "new-uid"
-			case "service account":
-				p.Spec.ServiceAccountName = "other"
-			case "workload":
-				p.Metadata.Labels["devicechain.io/functional-area"] = cj.CommandDelivery
-			case "image":
-				status.ImageID = runtimeID(c, cj.CommandDelivery, 0)
-			case "start missing":
-				status.State.Running.StartedAt = time.Time{}
-			case "terminating":
-				x := "now"
-				p.Metadata.DeletionTimestamp = &x
-			}
-			s.User.Extra = map[string][]string{"authentication.kubernetes.io/pod-name": {"dm"}, "authentication.kubernetes.io/pod-uid": {uid}}
-			if name == "review pod" {
-				s.User.Extra["authentication.kubernetes.io/pod-uid"] = []string{"wrong"}
-			}
-			if name == "token pod" {
-				uid = "different-uid"
-			}
-			claims := jwt.MapClaims{"iss": "cluster", "aud": aud, "iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "sub": "system:serviceaccount:ns:dm-sa",
-				"kubernetes.io": map[string]any{"namespace": "ns", "serviceaccount": map[string]string{"name": "dm-sa", "uid": "sa-uid"}, "pod": map[string]string{"name": "dm", "uid": uid}}}
-			token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, claims).SignedString(cluster)
-			require.NoError(t, err)
+			f := ownerCase{p: releasePod(c, "dm", area), hello: cj.OwnerHello{Area: area, PodName: "dm", PodUID: "dm-uid", PublicKey: pub}}
+			f.p.Metadata.Namespace = "ns"
+			f.p.Spec.ServiceAccountName = "dm-sa"
+			f.p.Status.ContainerStatuses[0].ContainerID = "containerd://boot"
+			f.p.Status.ContainerStatuses[0].State.Running.StartedAt = now.Add(-time.Minute)
+			s := &f.review.Status
+			s.Authenticated, s.Audiences = true, []string{cj.OwnerAudience}
+			s.User.Username, s.User.UID = "system:serviceaccount:ns:dm-sa", "sa-uid"
+			s.User.Extra = map[string][]string{podNameKey: {"dm"}, podUIDKey: {"dm-uid"}}
+			f.claims = jwt.MapClaims{"iss": "cluster", "aud": []string{cj.OwnerAudience}, "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(time.Minute).Unix(), "sub": "system:serviceaccount:ns:dm-sa",
+				"kubernetes.io": map[string]any{"namespace": "ns", "serviceaccount": map[string]string{"name": "dm-sa", "uid": "sa-uid"}, "pod": map[string]string{"name": "dm", "uid": "dm-uid"}}}
+			calls := 0
 			api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
 				if r.Header.Get("Authorization") != "Bearer reviewer" {
 					w.WriteHeader(403)
 					return
@@ -120,24 +145,27 @@ func TestOwnerReview(t *testing.T) {
 							Audiences []string
 						}
 					}
-					if json.NewDecoder(r.Body).Decode(&req) != nil || req.Kind != "TokenReview" || req.Spec.Token != token || len(req.Spec.Audiences) != 1 || req.Spec.Audiences[0] != cj.OwnerAudience {
+					if json.NewDecoder(r.Body).Decode(&req) != nil || req.Kind != "TokenReview" || req.Spec.Token != f.token || len(req.Spec.Audiences) != 1 || req.Spec.Audiences[0] != cj.OwnerAudience {
 						w.WriteHeader(400)
 						return
 					}
 					w.WriteHeader(201)
-					_ = json.NewEncoder(w).Encode(review)
+					_ = json.NewEncoder(w).Encode(f.review)
 				case "GET /api/v1/namespaces/ns/pods/dm":
-					_ = json.NewEncoder(w).Encode(p)
+					_ = json.NewEncoder(w).Encode(f.p)
 				default:
 					w.WriteHeader(404)
 				}
 			}))
 			defer api.Close()
-			reviewer := ownerReviewer{api.Client(), api.URL, "ns", "reviewer", "acme", map[string]string{area: "dm-sa"}, c}
-			if name == "untrusted catalogue" {
-				reviewer.catalogue = nil
+			f.r = ownerReviewer{api.Client(), api.URL, "ns", "reviewer", "acme", map[string]string{area: "dm-sa"}, c}
+			change(&f)
+			if f.token == "" {
+				f.token, err = jwt.NewWithClaims(jwt.SigningMethodRS256, f.claims).SignedString(cluster)
+				require.NoError(t, err)
 			}
-			boot, expires, err := reviewer.review(t.Context(), token, hello)
+			boot, expires, err := f.r.review(t.Context(), f.token, f.hello)
+			require.Equal(t, wantCalls, calls > 0, "asked Kubernetes")
 			if name != "eligible" {
 				require.ErrorIs(t, err, errReview)
 				return
@@ -145,9 +173,15 @@ func TestOwnerReview(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, now.Add(time.Minute), expires)
 			require.Equal(t, "acme", boot.Instance)
-			require.Equal(t, status.State.Running.StartedAt, boot.StartedAt)
+			require.Equal(t, now.Add(-time.Minute), boot.StartedAt)
 			require.Equal(t, cj.ActivationKeyID(pub), boot.KeyID)
 		})
+	}
+	for name, change := range reviewed {
+		run(name, change, true)
+	}
+	for name, change := range unasked {
+		run(name, change, false)
 	}
 }
 
@@ -174,11 +208,12 @@ func TestOwnerEnrolment(t *testing.T) {
 	for name, want := range map[string]struct{ challenge, endorse int }{
 		"eligible": {200, 200}, "old container start": {200, 403}, "workload gone": {200, 403}, "projection ended": {200, 403},
 		"missing proof": {200, 403}, "another key's proof": {200, 403}, "another purpose": {200, 403},
-		"different token": {200, 403}, "unknown nonce": {200, 403}, "expired challenge": {200, 403},
+		"different token": {200, 403}, "unknown nonce": {200, 403}, "expired challenge": {200, 403}, "expired during review": {200, 403},
 		"no key yet": {503, 0}, "registry fault": {500, 0}, "no key to sign": {200, 503}, "signing fault": {200, 500}, "lookup fault": {200, 500},
 	} {
 		t.Run(name, func(t *testing.T) {
 			live, until, reviews := boot, expiry, 0
+			during := func() {}
 			var gone error
 			registry := testOwnerIssuer{key: issuerKey}
 			switch name {
@@ -193,10 +228,11 @@ func TestOwnerEnrolment(t *testing.T) {
 			case "lookup fault":
 				registry.lookup = fault
 			}
-			e := &enrolment{issuer: registry, pending: map[string]pendingChallenge{}, review: func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+			e := newEnrolment(registry, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
 				reviews++
+				during()
 				return live, until, gone
-			}}
+			})
 			post := func(path, credential string, v any) *httptest.ResponseRecorder {
 				raw, err := json.Marshal(v)
 				require.NoError(t, err)
@@ -241,9 +277,20 @@ func TestOwnerEnrolment(t *testing.T) {
 				p := e.pending[answer.Nonce]
 				p.until = now
 				e.pending[answer.Nonce] = p
+			case "expired during review":
+				p := e.pending[answer.Nonce]
+				p.until = time.Now().Add(2 * time.Second)
+				e.pending[answer.Nonce] = p
+				during = func() { time.Sleep(time.Until(p.until)) }
 			}
 			w = post("/endorse", credential, answer)
 			require.Equal(t, want.endorse, w.Code)
+			switch name {
+			case "expired challenge", "missing proof", "another key's proof", "another purpose", "different token", "unknown nonce":
+				require.Equal(t, 1, reviews, "refused before a second review")
+			case "eligible", "expired during review", "workload gone":
+				require.Equal(t, 2, reviews)
+			}
 			if want.endorse != 200 {
 				require.Empty(t, w.Body.Bytes())
 				return
@@ -257,4 +304,118 @@ func TestOwnerEnrolment(t *testing.T) {
 			require.Equal(t, 403, post("/endorse", credential, answer).Code, "replayed challenge")
 		})
 	}
+}
+
+// untouched is a registry and a review that no refused request may reach.
+func untouched(t *testing.T) *enrolment {
+	return newEnrolment(untouchedIssuer{t}, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+		t.Error("asked Kubernetes")
+		return cj.OwnerBoot{}, time.Time{}, errReview
+	})
+}
+
+type untouchedIssuer struct{ t *testing.T }
+
+func (u untouchedIssuer) Active(context.Context) error {
+	u.t.Error("read the registry")
+	return nil
+}
+
+func (u untouchedIssuer) Sign(context.Context, cj.ActivationPurpose, []byte) ([]byte, error) {
+	return nil, u.Active(nil)
+}
+
+func (u untouchedIssuer) PublicKey(context.Context, string) (ed25519.PublicKey, error) {
+	return nil, u.Active(nil)
+}
+
+func enrolmentRequest(t *testing.T, path string, body any) *http.Request {
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodPost, "https://user-management"+path, bytes.NewReader(raw))
+	r.Header.Set("Authorization", "Bearer projection")
+	return r
+}
+
+func TestOwnerEnrolmentRefusesABadRequestBeforeAnyWork(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	hello := cj.OwnerHello{Area: cj.CommandDelivery, PodName: "cd", PodUID: "uid", PublicKey: pub}
+	shortKey, longName := hello, hello
+	shortKey.PublicKey = pub[:31]
+	longName.PodName = strings.Repeat("a", cj.MaxOwnerBytes)
+	for name, c := range map[string]struct {
+		path   string
+		body   any
+		change func(*http.Request)
+		want   int
+	}{
+		"plain text":     {"/challenge", hello, func(r *http.Request) { r.TLS = nil }, 400},
+		"method":         {"/challenge", hello, func(r *http.Request) { r.Method = http.MethodGet }, 400},
+		"path":           {"/other", hello, nil, 404},
+		"no credential":  {"/challenge", hello, func(r *http.Request) { r.Header.Del("Authorization") }, 400},
+		"two":            {"/challenge", hello, func(r *http.Request) { r.Header.Add("Authorization", "Bearer second") }, 400},
+		"another shape":  {"/challenge", cj.OwnerAnswer{Nonce: "n"}, nil, 400},
+		"key size":       {"/challenge", shortKey, nil, 400},
+		"too long":       {"/challenge", longName, nil, 400},
+		"answer's shape": {"/endorse", hello, nil, 400},
+		"unknown nonce":  {"/endorse", cj.OwnerAnswer{Nonce: "guessed"}, nil, 403},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := enrolmentRequest(t, c.path, c.body)
+			if c.change != nil {
+				c.change(r)
+			}
+			w := httptest.NewRecorder()
+			untouched(t).ServeHTTP(w, r)
+			require.Equal(t, c.want, w.Code)
+		})
+	}
+}
+
+func TestOwnerEnrolmentBoundsRequests(t *testing.T) {
+	e := untouched(t)
+	send := func(source string) int {
+		r := enrolmentRequest(t, "/other", nil)
+		r.RemoteAddr = source
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, r)
+		return w.Code
+	}
+	for i := range ownerRequestsPerSource {
+		require.Equal(t, 404, send(fmt.Sprintf("10.0.0.1:%d", 1000+i)))
+	}
+	require.Equal(t, 429, send("10.0.0.1:9999"), "another port is the same source")
+	require.Equal(t, 404, send("10.0.0.2:1"), "one source does not use up another's share")
+
+	// With every slot taken a request waits only as long as its context.
+	for range ownerConcurrent {
+		e.slots <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, enrolmentRequest(t, "/endorse", cj.OwnerAnswer{Nonce: "n"}).WithContext(ctx))
+	require.Equal(t, 429, w.Code)
+	<-e.slots
+	w = httptest.NewRecorder()
+	e.ServeHTTP(w, enrolmentRequest(t, "/endorse", cj.OwnerAnswer{Nonce: "n"}))
+	require.Equal(t, 403, w.Code)
+	require.Len(t, e.slots, ownerConcurrent-1, "a finished request gives its slot back")
+}
+
+func TestOwnerEnrolmentKeepsOneChallengePerPod(t *testing.T) {
+	e := untouched(t)
+	first, err := e.issue(cj.OwnerHello{PodUID: "a"}, "token", cj.OwnerBoot{})
+	require.NoError(t, err)
+	second, err := e.issue(cj.OwnerHello{PodUID: "a"}, "token", cj.OwnerBoot{})
+	require.NoError(t, err)
+	require.Len(t, e.pending, 1)
+	require.NotContains(t, e.pending, first.Nonce)
+	require.Contains(t, e.pending, second.Nonce)
+	for i := len(e.pending); i < 1024; i++ {
+		e.pending[fmt.Sprint(i)] = pendingChallenge{until: time.Now().Add(time.Hour), hello: cj.OwnerHello{PodUID: fmt.Sprint(i)}}
+	}
+	_, err = e.issue(cj.OwnerHello{PodUID: "b"}, "token", cj.OwnerBoot{})
+	require.ErrorIs(t, err, errReview)
 }
