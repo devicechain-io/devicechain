@@ -4,11 +4,16 @@
 package model
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
@@ -18,24 +23,47 @@ import (
 	"gorm.io/gorm"
 )
 
-func ownerFixture(ctx context.Context, epoch, revision int64, target control.Mode) verifyOwnerOperation {
+// ownerFixture is the operation an owner has opened. ownerStep turns it into one request.
+func ownerFixture(ctx context.Context, epoch, revision int64, target control.Mode) controljournal.OwnerOperation {
 	tenant, _ := core.TenantFromContext(ctx)
-	erasure := int64(0)
-	b := controljournal.ActivationBinding{TenantId: tenant, Incarnation: 5, ErasureEpoch: &erasure, Epoch: epoch, Revision: revision, RequestID: fmt.Sprint("request-", epoch), Target: target}
-	return func(_ context.Context, step controljournal.ReceiptKind, env []byte) (controljournal.ActivationProof, []byte, error) {
-		if string(env) != string(step) {
-			return controljournal.ActivationProof{}, nil, errControlDeferred
-		}
-		return controljournal.ActivationProof{ActivationBinding: b, ProofRound: 1, CensusHash: make([]byte, 32)}, []byte(b.RequestID), nil
-	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	b := controljournal.ActivationBinding{TenantId: tenant, Incarnation: 5, ErasureEpoch: new(int64), Epoch: epoch, Revision: revision, RequestID: fmt.Sprint("request-", epoch), Target: target}
+	return controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: b, ProofRound: 1, CensusHash: make([]byte, 32)},
+		Owner: controljournal.DeviceManagement, Subject: controljournal.StoreSubject, Deadline: now.Add(10 * time.Minute),
+		Boot: controljournal.OwnerBoot{Instance: "i", Namespace: "n", ServiceAccount: "s", AccountUID: "a", PodName: "p", PodUID: "u", Area: controljournal.DeviceManagement,
+			Release: "r", ImageDigest: "d", ContainerID: "c", StartedAt: now.Add(-time.Hour), KeyID: "k"}}
 }
+
+// ownerRelease is user-management's decision. The same call always gives the same bytes.
+func ownerRelease(proof controljournal.ActivationProof, by string) []byte {
+	proof.ErasureEpoch = nil
+	payload, _ := json.Marshal(controljournal.ActivationReceipt{ActivationProof: proof, Owner: controljournal.UserManagement, Kind: controljournal.ReceiptRelease,
+		Subject: controljournal.StoreSubject, ObservedAt: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)})
+	seed := sha256.Sum256([]byte(by))
+	evidence, _ := controljournal.SignActivationEvidence(controljournal.PurposeReleaseAuthorization, ed25519.NewKeyFromSeed(seed[:]), payload)
+	return evidence
+}
+
+func ownerStep(api *Api, ctx context.Context, step controljournal.ReceiptKind, op controljournal.OwnerOperation) error {
+	op.Action = step
+	switch step {
+	case ownerCommit:
+		op.Action = controljournal.ReceiptAck
+	case controljournal.ReceiptReleased:
+		if op.Release == nil {
+			op.Release = ownerRelease(op.ActivationProof, "issuer")
+		}
+	}
+	_, err := api.applyControlOwner(ctx, step, op)
+	return err
+}
+
 func activateFixture(t *testing.T, api *Api, ctx context.Context, epoch, revision int64, target control.Mode) {
 	t.Helper()
-	verify := ownerFixture(ctx, epoch, revision, target)
+	op := ownerFixture(ctx, epoch, revision, target)
 	for _, step := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, ownerCommit, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
 		for range 2 {
-			_, err := api.applyControlOwner(ctx, step, []byte(step), verify)
-			require.NoError(t, err, "%s", step)
+			require.NoError(t, ownerStep(api, ctx, step, op), "%s", step)
 		}
 	}
 }
@@ -93,25 +121,22 @@ func TestOwnerRequiresDurableRelease(t *testing.T) {
 
 func TestOwnerStageAndReturn(t *testing.T) {
 	e := claimsPost(t)
-	verify := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
-	run := func(step controljournal.ReceiptKind) error {
-		_, err := e.api.applyControlOwner(e.ctx, step, []byte(step), verify)
-		return err
-	}
+	op := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
+	run := func(step controljournal.ReceiptKind) error { return ownerStep(e.api, e.ctx, step, op) }
 	require.Error(t, run(ownerCommit))
 	require.NoError(t, run(controljournal.ReceiptStaged))
 	require.Error(t, run(controljournal.ReceiptReleased))
 	require.NoError(t, run(ownerCommit))
 	require.NoError(t, run(controljournal.ReceiptAck))
-	_, err := e.api.applyControlOwner(e.ctx, controljournal.ReceiptReleased, []byte("bad"), verify)
-	require.Error(t, err)
-	_, err = activationForTest(e)
+	_, err := activationForTest(e)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.NoError(t, run(controljournal.ReceiptReleased))
+	op.Release = ownerRelease(op.ActivationProof, "another issuer")
+	require.ErrorIs(t, run(controljournal.ReceiptReleased), errControlDeferred, "a replay with another authorization")
 	active, err := activationForTest(e)
 	require.NoError(t, err)
 	require.False(t, active.Verified)
-	verify = ownerFixture(e.ctx, 17, 5, control.ModeEnforce)
+	op = ownerFixture(e.ctx, 17, 5, control.ModeEnforce)
 	require.Error(t, run(controljournal.ReceiptStaged))
 	var n int64
 	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controlRelease{}).Count(&n).Error)
@@ -123,18 +148,77 @@ func TestOwnerStageAndReturn(t *testing.T) {
 // outer rollback would undo a proof already returned.
 func TestOwnerRefusesACallersTransaction(t *testing.T) {
 	e := claimsPost(t)
-	verify := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
-	staged := []byte(controljournal.ReceiptStaged)
+	op := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
 	err := e.api.RDB.ReadSnapshot(e.ctx, rdb.SnapshotOptions{}, func(ctx context.Context, _ *gorm.DB) error {
-		_, err := e.api.applyControlOwner(ctx, controljournal.ReceiptStaged, staged, verify)
-		return err
+		return ownerStep(e.api, ctx, controljournal.ReceiptStaged, op)
 	})
 	require.ErrorIs(t, err, errControlDeferred)
 	var stages int64
 	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controljournal.ActivationStage{}).Count(&stages).Error)
 	require.Zero(t, stages)
-	_, err = e.api.applyControlOwner(e.ctx, controljournal.ReceiptStaged, staged, verify)
+	require.NoError(t, ownerStep(e.api, e.ctx, controljournal.ReceiptStaged, op))
+}
+
+// The served form of the same steps, as OwnerProcess.Answer calls it.
+func TestApplyControlOperation(t *testing.T) {
+	e := claimsPost(t)
+	op := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
+	apply := func(kind controljournal.ReceiptKind, change func(*controljournal.OwnerOperation)) (time.Time, error) {
+		r := op
+		r.Action = kind
+		if kind == controljournal.ReceiptReleased {
+			r.Release = ownerRelease(r.ActivationProof, "issuer")
+		}
+		if change != nil {
+			change(&r)
+		}
+		return e.api.ApplyControlOperation(e.ctx, r)
+	}
+	_, err := apply(controljournal.ReceiptWritersIdle, nil)
+	require.ErrorIs(t, err, errControlDeferred, "nothing is staged")
+	for name, change := range map[string]func(*controljournal.OwnerOperation){
+		"past its deadline": func(r *controljournal.OwnerOperation) {
+			r.Deadline = time.Now().UTC().Add(-time.Millisecond).Truncate(time.Microsecond)
+		},
+		"another tenant": func(r *controljournal.OwnerOperation) { r.TenantId = "other" },
+		"another floor":  func(r *controljournal.OwnerOperation) { f := int64(1); r.ErasureEpoch = &f },
+		"another area": func(r *controljournal.OwnerOperation) {
+			r.Owner, r.Boot.Area = controljournal.CommandDelivery, controljournal.CommandDelivery
+		},
+		"malformed": func(r *controljournal.OwnerOperation) { r.Boot.PodUID = "" },
+	} {
+		_, err := apply(controljournal.ReceiptStaged, change)
+		require.ErrorIs(t, err, errControlDeferred, name)
+	}
+	attributeClaimsEnabled = false
+	_, err = apply(controljournal.ReceiptStaged, nil)
+	attributeClaimsEnabled = true
+	require.ErrorIs(t, err, errControlDeferred, "enforcement is off")
+	var stages int64
+	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controljournal.ActivationStage{}).Count(&stages).Error)
+	require.Zero(t, stages, "a refusal staged something")
+
+	started := time.Now().Truncate(time.Microsecond)
+	_, err = apply(controljournal.ReceiptAck, nil)
+	require.ErrorIs(t, err, errControlDeferred, "ACK before STAGED")
+	for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+		for range 2 {
+			at, err := apply(kind, nil)
+			require.NoError(t, err, "%s", kind)
+			require.False(t, at.Before(started) || at.After(time.Now()), "%s was observed at %s", kind, at)
+			require.Zero(t, at.Nanosecond()%1000)
+		}
+		// A later round of the same operation finds the same stage.
+		op.ProofRound++
+		op.CensusHash = bytes.Repeat([]byte{byte(op.ProofRound)}, 32)
+		if kind == controljournal.ReceiptAck {
+			_, err = activationForTest(e)
+			require.ErrorIs(t, err, errControlDeferred, "ACK opened the stage")
+		}
+	}
+	active, err := activationForTest(e)
 	require.NoError(t, err)
+	require.False(t, active.Verified)
 }
 
 // A cleanup carries its caller's placement and defers on a stale or unknown
