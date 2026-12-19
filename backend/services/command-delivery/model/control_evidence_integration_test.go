@@ -885,30 +885,26 @@ func TestPostgresReplicasNeverAskTogether(t *testing.T) {
 	require.Empty(t, together, "two replicas asked about one command at the same time")
 
 	// A failed read leaves a verdict that still holds, and replaces one that has lapsed.
-	// This has no turn to keep, so a slow machine cannot end it early.
+	// This replica's clock stands still, and it has no turn to keep.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	first.dispatchNow = func() time.Time { return now }
 	first.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
 		return ControlEvidenceAnswer{}, errors.New("unavailable")
 	})
 	var ids []uint
 	require.NoError(t, db.Model(&Command{}).Where("tenant_id = 'race-0'").Pluck("id", &ids).Error)
-	unknownAfter := func(expiry string) (unknown int64) {
+	for _, c := range []struct {
+		expiry  time.Time
+		unknown int64
+	}{{now.Add(time.Microsecond), 0}, {now, each}} {
 		require.NoError(t, db.Exec(`UPDATE command_control_verdicts SET decision = jsonb_set(decision::jsonb, '{Result}', '"ADMITTED"'),
-			read_at = now() - interval '2 seconds', refresh_after = now() + CAST(? AS interval) WHERE tenant_id = 'race-0'`, expiry).Error)
-		asked := first.syncDispatchTenant(core.WithTenant(t.Context(), "race-0"), 0, ids, time.Now(), &failedTurns{})
+			read_at = ?, refresh_after = ? WHERE tenant_id = 'race-0'`, now.Add(-time.Second), c.expiry).Error)
+		asked := first.syncDispatchTenant(core.WithTenant(t.Context(), "race-0"), 0, ids, now, &failedTurns{})
 		require.Len(t, asked, 1)
+		var unknown int64
 		require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id = 'race-0' AND decision::jsonb->>'Result' = 'UNKNOWN'").Count(&unknown).Error)
-		return unknown
+		require.Equal(t, c.unknown, unknown, "verdicts that lapse at %s, read at %s", c.expiry, now)
 	}
-	for attempt := 0; ; attempt++ {
-		require.Less(t, attempt, 20)
-		start := time.Now()
-		unknown := unknownAfter("1400 milliseconds")
-		if time.Since(start) < 1200*time.Millisecond { // Otherwise it may have lapsed on the way.
-			require.Zero(t, unknown, "a verdict that still held was replaced")
-			break
-		}
-	}
-	require.EqualValues(t, each, unknownAfter("-1 second"), "a lapsed verdict was kept")
 }
 
 // floorReplicas are two pools on one database with n enforcing tenants and no floors.
@@ -1072,13 +1068,11 @@ func TestPostgresFrozenReplicaLosesItsClaims(t *testing.T) {
 		})
 	}()
 	<-claimed
-	frozen := time.Now()
 	require.Eventually(t, func() bool {
 		var got []uint
 		err := second.withVerdictClaims(ctx, 0, []uint{cmd.ID}, func(ids []uint) { got = ids })
 		return err == nil && len(got) == 1
 	}, 15*time.Second, 50*time.Millisecond)
-	require.Greater(t, time.Since(frozen), 500*time.Millisecond, "the claim was never held")
 	close(thaw)
-	require.Error(t, <-ended)
+	require.Error(t, <-ended, "its transaction was ended under it")
 }

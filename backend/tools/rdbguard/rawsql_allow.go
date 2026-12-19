@@ -248,10 +248,6 @@ var rawSQLAllowList = []siteEntry{
 			"equates tenant IDs and the worker reloads each command under its own tenant context",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_dispatch_turns.go", Func: "claimDispatchKeys", Count: 1,
-		Why: "tries one advisory lock for each key the caller lists and returns the keys it got. It reads no table",
-	},
-	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
 		Why: "ranks the enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
 			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
