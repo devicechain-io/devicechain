@@ -58,6 +58,90 @@ func promotionDDLPresent(t *testing.T, db *gorm.DB) (columns, triggers int64) {
 	return columns, triggers
 }
 
+// v1.18 warms both SELECT * plans on one physical connection. Reuse the plans
+// and the old edit under its runtime grants while the other pool changes DDL and grants.
+func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
+	db, old := promotionPG(t)
+	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, Migrations[:len(Migrations)-1]).Migrate())
+	require.NoError(t, db.Exec(`INSERT INTO intents (id, tenant_id, token, name, owner, lifecycle)
+		VALUES (1, 'acme', 'old', 'old', 'author', 'SHADOW')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intent_versions
+		(tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build,
+		group_token, group_version, point_key, class, published_by)
+		VALUES ('acme', 1, 1, '{}', 'old-draft', 1, 'build', 'group', 1, 'key', 'SCHEDULE', 'old-pod')`).Error)
+	role := rdb.QuoteIdentifier(fmt.Sprintf("it_promo_runtime_%d", time.Now().UnixNano()))
+	require.NoError(t, db.Exec("CREATE ROLE "+role).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Exec("DROP OWNED BY "+role).Error)
+		require.NoError(t, db.Exec("DROP ROLE "+role).Error)
+	})
+	require.NoError(t, db.Exec("GRANT USAGE ON SCHEMA public TO "+role).Error)
+	require.NoError(t, db.Exec("GRANT SELECT, INSERT, UPDATE ON intents TO "+role).Error)
+	require.NoError(t, db.Exec("GRANT SELECT, INSERT ON intent_versions TO "+role).Error)
+	require.NoError(t, db.Exec("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO "+role).Error)
+	// An operator's own default privilege gives every new table a grant for somebody else.
+	reader := rdb.QuoteIdentifier(fmt.Sprintf("it_promo_reader_%d", time.Now().UnixNano()))
+	require.NoError(t, db.Exec("CREATE ROLE "+reader).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Exec("DROP OWNED BY "+reader).Error)
+		require.NoError(t, db.Exec("DROP ROLE "+reader).Error)
+	})
+	require.NoError(t, db.Exec("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO "+reader).Error)
+	require.NoError(t, old.WithContext(t.Context()).Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Exec("SET ROLE "+role).Error)
+		defer func() { require.NoError(t, conn.Exec("RESET ROLE").Error) }()
+		warm := conn.Session(&gorm.Session{})
+		read := func() {
+			var intents []intentSnapshot
+			var versions []intentVersionSnapshot
+			require.NoError(t, warm.Where("tenant_id = ? AND token = ?", "acme", "old").Limit(1).Find(&intents).Error)
+			require.NoError(t, warm.Where("tenant_id = ? AND intent_id = ? AND version = ?", "acme", 1, 1).Limit(1).Find(&versions).Error)
+			require.Len(t, intents, 1)
+			require.Len(t, versions, 1)
+			require.Equal(t, "old-draft", versions[0].SpecDigest)
+		}
+		edit := func(digest string) {
+			res := conn.Exec(`UPDATE intents SET draft_spec = '{}', draft_digest = ?, updated_at = now()
+				WHERE tenant_id = 'acme' AND id = 1`, digest)
+			require.NoError(t, res.Error)
+			require.EqualValues(t, 1, res.RowsAffected)
+		}
+		create := func(token string) {
+			require.NoError(t, conn.Exec(`INSERT INTO intents (tenant_id, token, name, owner, lifecycle, draft_spec, draft_digest)
+				VALUES ('acme', ?, 'old', 'author', 'DRAFT', '{}', 'first')`, token).Error)
+			require.NoError(t, conn.Exec(`INSERT INTO intent_versions
+				(tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build,
+				group_token, group_version, point_key, class, published_by)
+				SELECT tenant_id, id, 1, '{}', 'first', 1, 'build', 'group', 1, 'key', 'SCHEDULE', 'old-pod'
+				FROM intents WHERE token = ?`, token).Error)
+		}
+		read()
+		require.NoError(t, NewIntentPromotionSchema().Migrate(db))
+		read()
+		create("window")
+		edit("during-migration") // attribution exists but the runtime grants are still pending
+
+		require.NoError(t, db.Exec("GRANT SELECT, INSERT ON intent_authorship TO "+role).Error)
+		require.NoError(t, db.Exec("GRANT UPDATE (draft_authors) ON intent_authorship TO "+role).Error)
+		require.NoError(t, db.Exec("REVOKE EXECUTE ON FUNCTION invalidate_intent_draft_authors() FROM PUBLIC").Error)
+		require.NoError(t, db.Exec(`INSERT INTO intent_authorship (tenant_id, intent_id, version, draft_authors)
+			VALUES ('acme', 1, 0, 'during-migration binding')`).Error)
+		edit("after-grants")
+		edit("during-migration")
+		var draft intentAuthorshipSnapshot
+		require.NoError(t, db.Where("tenant_id = ? AND intent_id = ? AND version = 0", "acme", 1).Take(&draft).Error)
+		require.False(t, draft.DraftAuthors.Valid)
+		create("granted")
+		read()
+
+		// A grant that is only partly there must fail the edit. Skipping would keep a stale binding.
+		require.NoError(t, db.Exec("REVOKE SELECT ON intent_authorship FROM "+role).Error)
+		require.ErrorContains(t, conn.Exec(`UPDATE intents SET draft_digest = 'unseen' WHERE tenant_id = 'acme' AND id = 1`).Error,
+			"permission denied for table intent_authorship")
+		return nil
+	}))
+}
+
 // A table lock held by live traffic must end this migration's DDL in a bounded lock timeout
 // and a retry, never a queue behind which every reader and writer of the table waits. After
 // the lock is released a replay finishes, and a second replay changes nothing.
@@ -71,10 +155,10 @@ func TestPromotionMigrationBoundsItsLockWaitsAndReplaysOnPostgres(t *testing.T) 
 	t.Cleanup(func() { promotionLockTimeout, promotionDDLAttempts = oldLock, oldAttempts })
 	promotionLockTimeout, promotionDDLAttempts = "100ms", 2
 
-	// Hold a lock that conflicts with ALTER TABLE (a long reader's) in an open transaction.
+	// Hold a writer lock that conflicts with CREATE TRIGGER in an open transaction.
 	tx := holder.Begin()
 	require.NoError(t, tx.Error)
-	require.NoError(t, tx.Exec(`LOCK TABLE intents IN ACCESS SHARE MODE`).Error)
+	require.NoError(t, tx.Exec(`LOCK TABLE intents IN ROW EXCLUSIVE MODE`).Error)
 	released := false
 	var once sync.Once
 	release := func() { once.Do(func() { released = true; _ = tx.Rollback().Error }) }
@@ -105,12 +189,12 @@ func TestPromotionMigrationBoundsItsLockWaitsAndReplaysOnPostgres(t *testing.T) 
 	require.NoError(t, NewIntentPromotionSchema().Migrate(db))
 	require.True(t, released)
 	columns, triggers = promotionDDLPresent(t, db)
-	require.EqualValues(t, 2, columns)
+	require.EqualValues(t, 0, columns)
 	require.EqualValues(t, 1, triggers)
 
 	// Replay after an interruption at any step is a no-op.
 	require.NoError(t, NewIntentPromotionSchema().Migrate(db))
 	columns, triggers = promotionDDLPresent(t, db)
-	require.EqualValues(t, 2, columns)
+	require.EqualValues(t, 0, columns)
 	require.EqualValues(t, 1, triggers)
 }

@@ -11,6 +11,8 @@ ALTER TABLE ONLY automation.automation_migrations
  ADD CONSTRAINT automation_migrations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intent_actuation_policies
  ADD CONSTRAINT intent_actuation_policies_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY automation.intent_authorship
+ ADD CONSTRAINT intent_authorship_pkey PRIMARY KEY (tenant_id, intent_id, version);
 ALTER TABLE ONLY automation.intent_configuration_counts
  ADD CONSTRAINT intent_configuration_counts_pkey PRIMARY KEY (tenant_id, intent_id);
 ALTER TABLE ONLY automation.intent_evaluation_events
@@ -39,10 +41,13 @@ ALTER TABLE ONLY automation.purged_tenants
 CREATE FUNCTION automation.invalidate_intent_draft_authors() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
+ DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
  BEGIN
- IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest
- AND NEW.draft_authors IS NOT DISTINCT FROM OLD.draft_authors THEN
- NEW.draft_authors := NULL;
+ IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest AND
+ (has_table_privilege(attribution, 'SELECT') OR
+ (SELECT relacl IS NOT NULL FROM pg_class WHERE oid = attribution)) THEN
+ EXECUTE format('UPDATE %s SET draft_authors = NULL WHERE tenant_id = $1 AND intent_id = $2 AND version = 0', attribution)
+ USING NEW.tenant_id, NEW.id;
  END IF;
  RETURN NEW;
  END; $$;
@@ -137,6 +142,13 @@ CREATE TABLE automation.intent_actuation_policies (
  installation character varying(64) NOT NULL,
  changed_at timestamp with time zone NOT NULL,
  changed_by character varying(320) NOT NULL
+);
+CREATE TABLE automation.intent_authorship (
+ tenant_id character varying(128) NOT NULL,
+ intent_id bigint NOT NULL,
+ version integer NOT NULL,
+ draft_authors text,
+ authors text
 );
 CREATE TABLE automation.intent_configuration_counts (
  tenant_id character varying(128) NOT NULL,
@@ -261,8 +273,7 @@ CREATE TABLE automation.intent_versions (
  group_version integer NOT NULL,
  point_key character varying(256) NOT NULL,
  class character varying(16) NOT NULL,
- published_by character varying(320) NOT NULL,
- authors text
+ published_by character varying(320) NOT NULL
 );
 CREATE TABLE automation.intents (
  id bigint NOT NULL,
@@ -285,7 +296,6 @@ CREATE TABLE automation.intents (
  state_changed_by character varying(320),
  state_changed_at timestamp with time zone,
  epoch_due_at timestamp with time zone,
- draft_authors text,
  CONSTRAINT chk_intents_lifecycle CHECK (((lifecycle)::text = ANY ((ARRAY['DRAFT'::character varying, 'SHADOW'::character varying, 'ACTIVE'::character varying, 'SUSPENDED'::character varying, 'RETIRED'::character varying])::text[])))
 );
 CREATE TABLE automation.purged_tenants (
@@ -294,7 +304,7 @@ CREATE TABLE automation.purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
-CREATE TRIGGER intent_draft_authors BEFORE UPDATE OF draft_digest ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.invalidate_intent_draft_authors();
+CREATE TRIGGER intent_draft_authors AFTER UPDATE OF draft_digest ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.invalidate_intent_draft_authors();
 CREATE TRIGGER intent_epoch_due BEFORE INSERT OR UPDATE OF epoch, lifecycle, deleted_at ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.mark_intent_epoch_due();
 CREATE UNIQUE INDEX uix_intent_plans_claim ON automation.intent_plans USING btree (intent_id, claim_gen);
 CREATE UNIQUE INDEX uix_intent_versions_version ON automation.intent_versions USING btree (intent_id, version);
