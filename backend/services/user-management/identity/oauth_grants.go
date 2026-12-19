@@ -241,23 +241,47 @@ func (m *Manager) saveCode(code string, rec AuthorizationCode) error {
 	return err
 }
 
+// claimKV takes a single-use record out of the code bucket, so exactly one caller holds it;
+// ok is false when there is no such record or another caller took it first.
+//
+// It reads from the bucket's leader. The browser or client comes back within milliseconds of
+// the write, and a follower that has not applied it yet would answer that it does not exist.
+func claimKV(kv nats.KeyValue, key string) (data []byte, ok bool, err error) {
+	store, ok := kv.(leaderReader)
+	if !ok {
+		return nil, false, errNoLeaderRead
+	}
+	entry, err := store.LeaderGet(key)
+	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrInvalidKey) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if ok, err := consumeEntry(kv, entry); err != nil || !ok {
+		return nil, false, err
+	}
+	return entry.Value(), true, nil
+}
+
 // Both issuers consume before checking the bindings. Each accepts only its
 // own kind, even if a code from another grant reaches the same bucket.
 func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, codeVerifier string) (*AuthorizationCode, error) {
 	if m.codesKV == nil {
 		return nil, errServer("authorization-code store not configured")
 	}
-	entry, err := m.codesKV.Get(code)
+	// A revision-checked delete means only one redemption of a given code wins, so a code
+	// cannot be replayed or raced.
+	data, claimed, err := claimKV(m.codesKV, code)
 	if err != nil {
-		return nil, errInvalidGrant("authorization code is invalid or expired")
+		// No answer is not a verdict on the code, and the client may try it again.
+		return nil, errServer(errGrantUnavailable)
 	}
-	// Atomically claim the code: a revision-checked delete means only one redemption
-	// of a given code wins, so a code cannot be replayed or raced.
-	if err := m.codesKV.Delete(code, nats.LastRevision(entry.Revision())); err != nil {
+	if !claimed {
 		return nil, errInvalidGrant("authorization code is invalid or expired")
 	}
 	var rec AuthorizationCode
-	if err := json.Unmarshal(entry.Value(), &rec); err != nil {
+	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, errServer("corrupt authorization code")
 	}
 	if rec.Kind != kind {
@@ -287,7 +311,7 @@ func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, code
 // 6749 §4.1.3 + RFC 7636). It atomically claims the one-shot code, re-checks the
 // client + redirect_uri + PKCE verifier against what the code was issued for,
 // re-resolves the tenant grant, caps it to the granted scope, and mints an OAuth
-// access + refresh pair. Every failure is a generic invalid_grant (no oracle about
+// access + refresh pair. Every refusal is a generic invalid_grant (no oracle about
 // which check failed) — including a client mismatch, which stays invalid_grant so a
 // leaked code gives an attacker no distinguishable "that code is live" signal (the
 // inline comment below explains why it is not invalid_client).

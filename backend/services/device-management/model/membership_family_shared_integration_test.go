@@ -8,11 +8,13 @@ package model
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -88,13 +90,28 @@ func TestMembershipDifferentDeviceWritersShareFamilyPostgres(t *testing.T) {
 				}
 			}
 			require.NotEqual(t, pids[0], pids[1])
-			var shared int64
-			require.NoError(t, api.RDB.Database.WithContext(ctx).Raw(`SELECT count(*) FROM pg_locks a JOIN pg_locks b
+			// Name each lock. A count alone cannot tell the family lock from another one
+			// the writers share, so it could pass with the family lock missing.
+			tenant, ok := core.TenantFromContext(ctx)
+			require.True(t, ok)
+			h := fnv.New64a()
+			_, _ = h.Write([]byte(tenant + "\x00device"))
+			want := []int64{int64(h.Sum64())}
+			if !create {
+				// The device SHARED guard holds the tenant's control fence in shared mode
+				// too. Only an activation step takes it exclusively.
+				var fence int64
+				require.NoError(t, api.RDB.Database.WithContext(ctx).Raw(
+					"SELECT hashtextextended('dm:control:' || ?, 0)", tenant).Scan(&fence).Error)
+				want = append(want, fence)
+			}
+			var shared []int64
+			require.NoError(t, api.RDB.Database.WithContext(ctx).Raw(`SELECT (a.classid::bigint << 32) | a.objid::bigint FROM pg_locks a JOIN pg_locks b
 				ON a.locktype = b.locktype AND a.database = b.database
 				AND a.classid = b.classid AND a.objid = b.objid AND a.objsubid = b.objsubid
-				WHERE a.pid = ? AND b.pid = ? AND a.locktype = 'advisory'
+				WHERE a.pid = ? AND b.pid = ? AND a.locktype = 'advisory' AND a.objsubid = 1
 				AND a.mode = 'ShareLock' AND b.mode = 'ShareLock' AND a.granted AND b.granted`, pids[0], pids[1]).Scan(&shared).Error)
-			require.EqualValues(t, 1, shared, "both writers must hold the same granted shared family lock")
+			require.ElementsMatch(t, want, shared, "both writers must share the family lock, and only the control fence beside it")
 			registered := make(chan error, 1)
 			workers.Add(1)
 			go func() {

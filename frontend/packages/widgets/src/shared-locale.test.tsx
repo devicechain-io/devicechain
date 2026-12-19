@@ -104,8 +104,8 @@ describe.each([
 });
 
 it.each([
-  { locale: 'es', caption: 'alarmas', worst: 'la peor: Crítica', aria: '2 alarmas, mayor severidad: Crítica', image: 'No se ha indicado la URL de la imagen' },
-  { locale: 'zh-CN', caption: '条告警', worst: '最高严重程度：危急', aria: '2 条告警，最高严重程度：危急', image: '尚未设置图片 URL' },
+  { locale: 'es', caption: 'alarmas', worst: 'mayor severidad entre las alarmas cargadas: Crítica', aria: '2 alarmas, mayor severidad entre las alarmas cargadas: Crítica', image: 'No se ha indicado la URL de la imagen' },
+  { locale: 'zh-CN', caption: '条告警', worst: '已加载告警的最高严重程度：危急', aria: '2 条告警，已加载告警的最高严重程度：危急', image: '尚未设置图片 URL' },
 ])('translates static placeholders and the alarm count in $locale', (words) => {
   document.documentElement.lang = words.locale;
   render(<>

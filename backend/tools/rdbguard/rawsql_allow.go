@@ -73,12 +73,6 @@ var rawSQLAllowList = []siteEntry{
 			"The subsequent SENT count uses Model(&Command{}) with the tenant predicate",
 	},
 	{
-		Path: "backend/services/device-management/model/api_attribute_control.go", Func: "attributeActivation", Count: 1,
-		Why: "a LOCK TABLE on control_activation_stages IN SHARE MODE NOWAIT, PostgreSQL only and only while " +
-			"attribute claims are enforced: it fences a concurrent prepare or commit before the stage and policy " +
-			"are read, and reads no row. Those reads go through gorm on the tenant's own context",
-	},
-	{
 		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
 		Why: "dcctl disable-area's take-back: REVOKE <area login> FROM <instance login>, two identifiers " +
 			"quoted by pgx.Identifier.Sanitize and built only from the validated <instance>_<area> name. A " +
@@ -655,9 +649,8 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
-		Path: "backend/services/user-management/iam/control_activation.go", Func: "Store.advanceActivation", Count: 1,
-		Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It serializes activation with instance " +
-			"default inserts, including the first revision, which has no existing row to lock. Policy reads bind tenant_id.",
+		Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "lockControlPolicies", Count: 1,
+		Why: "a fixed LOCK TABLE in SHARE ROW EXCLUSIVE mode reads and writes no rows. It serializes every reader of the revisions that goes on to append one, and waits out an append by an older pod, which takes no other lock.",
 	},
 	{
 		Path: "backend/services/user-management/iam/store.go", Func: "Store.DeleteRole", Count: 3,

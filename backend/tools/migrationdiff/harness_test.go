@@ -109,6 +109,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"replay fails with a verdict", "replay", "verify workers failed: replay exit 1, witnesses exit 0"},
 		{"witness fails with named passes", "permit", "verify workers failed: replay exit 0, witnesses exit 1"},
 		{"missing claims witness", "claims", "missing PostgreSQL 16 pass for TestClaimsV20UMCrashReplayAndTenantErasure"},
+		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
 	} {
@@ -303,6 +304,13 @@ witness_test() {
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGBulkChange%d"}\n' "$n"
       done
+      ;;
+    *'ClaimsV20DM'*)
+      for suffix in V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted WriterAndCleanupOnPostgres; do
+        if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
+        echo "--- PASS: TestClaims$suffix (0.01s)"
+      done
+      echo "--- PASS: TestAttributeJournalHoldBracketsFleetPostingOnPostgres (0.01s)"
       ;;
     *'^TestClaimsV20'*)
       for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure; do

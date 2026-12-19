@@ -425,16 +425,16 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
+	"device-management.control_activation_identities": "DM activation identity is written only by the unserved signed coordinator. Ordinary configuration writes cannot stage a tenant.",
+	"device-management.control_activation_releases":   "DM release proofs require signed coordinator authorization. Ordinary configuration writes cannot release a tenant.",
 	"device-management.control_activation_stages": "a tenant's prepared activation stamp in device-management. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
 
-	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
-		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
-	"user-management.iam_control_activation_requests": "activation request identity and reconciliation leases. " +
-		"No served operation starts an activation. The purge drill seeds and erases these requests.",
-	"user-management.iam_control_activation_receipts": "owner proofs and release decisions for an activation. " +
-		"No served operation records proofs. The purge drill exercises a release for each tenant.",
+	"user-management.iam_control_activation_events":   "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
+	"user-management.iam_control_activation_requests": "operator-only activation and return requests. The purge drill covers both tenants.",
+	"user-management.iam_control_activation_returns":  "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
+	"user-management.iam_control_activation_receipts": "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

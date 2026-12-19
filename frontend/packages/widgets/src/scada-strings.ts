@@ -24,10 +24,25 @@ export interface ScadaStrings {
 
 const SWITCH = (stopped: string, running: string, fault: string, unknown: string): Record<ScadaState, string> => ({ stopped, running, fault, unknown });
 
+const ENERGY_EN = SWITCH('Stopped', 'Running', 'Fault', 'No data');
+const ENERGY_ES = SWITCH('Inactivo', 'En funcionamiento', 'Falla', 'Sin datos');
+const ENERGY_ZH_CN = SWITCH('已停止', '运行中', '故障', '暂无数据');
 export const SCADA_STRINGS: Record<'en' | 'es' | 'zh-CN', ScadaStrings> = {
   en: {
-    symbols: { pump: 'Pump', valve: 'Valve', tank: 'Tank', motor: 'Motor', fan: 'Fan', pipe: 'Pipe', sensor: 'Sensor', breaker: 'Breaker', light: 'Light' },
+    symbols: {
+      pump: 'Pump', valve: 'Valve', tank: 'Tank', motor: 'Motor', fan: 'Fan', pipe: 'Pipe', sensor: 'Sensor', breaker: 'Breaker', light: 'Light',
+      'solar-panel': 'Solar panel', 'wind-turbine': 'Wind turbine', generator: 'Generator', transformer: 'Transformer', inverter: 'Inverter', grid: 'Grid', meter: 'Meter', 'heat-pump': 'Heat pump', filter: 'Filter',
+    },
     states: {
+      'solar-panel': ENERGY_EN,
+      'wind-turbine': ENERGY_EN,
+      generator: ENERGY_EN,
+      transformer: ENERGY_EN,
+      inverter: ENERGY_EN,
+      grid: ENERGY_EN,
+      meter: ENERGY_EN,
+      'heat-pump': ENERGY_EN,
+      filter: ENERGY_EN,
       pump: SWITCH('Stopped', 'Running', 'Fault', 'No data'),
       valve: SWITCH('Closed', 'Open', 'Fault', 'No data'),
       tank: SWITCH('Level', 'Level', 'Alarm', 'No data'),
@@ -43,8 +58,20 @@ export const SCADA_STRINGS: Record<'en' | 'es' | 'zh-CN', ScadaStrings> = {
     label: (symbol, state) => `${symbol}: ${state}`,
   },
   es: {
-    symbols: { pump: 'Bomba', valve: 'Válvula', tank: 'Depósito', motor: 'Motor', fan: 'Ventilador', pipe: 'Tubería', sensor: 'Sensor', breaker: 'Interruptor', light: 'Luz' },
+    symbols: {
+      pump: 'Bomba', valve: 'Válvula', tank: 'Depósito', motor: 'Motor', fan: 'Ventilador', pipe: 'Tubería', sensor: 'Sensor', breaker: 'Interruptor', light: 'Luz',
+      'solar-panel': 'Panel solar', 'wind-turbine': 'Aerogenerador', generator: 'Generador', transformer: 'Transformador', inverter: 'Inversor', grid: 'Red eléctrica', meter: 'Medidor', 'heat-pump': 'Bomba de calor', filter: 'Filtro',
+    },
     states: {
+      'solar-panel': ENERGY_ES,
+      'wind-turbine': ENERGY_ES,
+      generator: ENERGY_ES,
+      transformer: ENERGY_ES,
+      inverter: ENERGY_ES,
+      grid: ENERGY_ES,
+      meter: ENERGY_ES,
+      'heat-pump': ENERGY_ES,
+      filter: ENERGY_ES,
       pump: SWITCH('Detenida', 'En marcha', 'Falla', 'Sin datos'),
       valve: SWITCH('Cerrada', 'Abierta', 'Falla', 'Sin datos'),
       tank: SWITCH('Nivel', 'Nivel', 'Alarma', 'Sin datos'),
@@ -60,8 +87,20 @@ export const SCADA_STRINGS: Record<'en' | 'es' | 'zh-CN', ScadaStrings> = {
     label: (symbol, state) => `${symbol}: ${state}`,
   },
   'zh-CN': {
-    symbols: { pump: '泵', valve: '阀门', tank: '储罐', motor: '电机', fan: '风机', pipe: '管道', sensor: '传感器', breaker: '断路器', light: '指示灯' },
+    symbols: {
+      pump: '泵', valve: '阀门', tank: '储罐', motor: '电机', fan: '风机', pipe: '管道', sensor: '传感器', breaker: '断路器', light: '指示灯',
+      'solar-panel': '太阳能板', 'wind-turbine': '风力发电机', generator: '发电机', transformer: '变压器', inverter: '逆变器', grid: '电网', meter: '电表', 'heat-pump': '热泵', filter: '过滤器',
+    },
     states: {
+      'solar-panel': ENERGY_ZH_CN,
+      'wind-turbine': ENERGY_ZH_CN,
+      generator: ENERGY_ZH_CN,
+      transformer: ENERGY_ZH_CN,
+      inverter: ENERGY_ZH_CN,
+      grid: ENERGY_ZH_CN,
+      meter: ENERGY_ZH_CN,
+      'heat-pump': ENERGY_ZH_CN,
+      filter: ENERGY_ZH_CN,
       pump: SWITCH('已停止', '运行中', '故障', '暂无数据'), valve: SWITCH('已关闭', '已打开', '故障', '暂无数据'),
       tank: SWITCH('液位', '液位', '告警', '暂无数据'), motor: SWITCH('已停止', '运行中', '故障', '暂无数据'),
       fan: SWITCH('已停止', '运行中', '故障', '暂无数据'), pipe: SWITCH('无流量', '流动中', '故障', '暂无数据'),

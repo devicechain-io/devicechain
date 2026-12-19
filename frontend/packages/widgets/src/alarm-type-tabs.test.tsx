@@ -322,6 +322,20 @@ async function mount(options: Record<string, unknown> = {}) {
 }
 
 describe('connected', () => {
+  it('keeps chips inside the authorized authored query and surfaces a failed type read', async () => {
+    const f = await mount({ severity: 'CRITICAL', state: 'ACTIVE', viewerFilters: true });
+    expect(f.rows().sub).toMatchObject({ severity: 'CRITICAL', state: 'ACTIVE' });
+    await f.emit(f.rows(), { alarms: [ALL_ACTIVE[0]], total: 1 });
+    await f.emit(f.summary(), countsOf([ALL_ACTIVE[0]]));
+    const opened = f.subs.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Cleared' }));
+    expect(screen.getByRole('status').textContent).toBe('0 alarms');
+    expect(screen.queryByText('key-t1')).toBeNull();
+    expect(f.subs.length).toBe(opened);
+    act(() => f.summary().sink.error?.(new Error('type query failed')));
+    expect(screen.getByRole('status').textContent).toContain('The alarms could not be read.');
+  });
+
   it('reads ONE count of the active alarms plus the selected tab’s rows, never a stream per tab', async () => {
     const f = await mount();
     expect(f.live()).toHaveLength(2);

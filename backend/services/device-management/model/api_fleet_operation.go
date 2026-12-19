@@ -205,10 +205,13 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		var active control.Activation
 		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
 			var err error
-			active, err = attributeActivation(tx)
+			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return err
 			}
+		}
+		if n.kind == FleetKindFacetsSet && active.Mode == control.ModeEnforce && !facetClaimsEnabled {
+			return fleetErr(FleetCodeNotActivated, "facets.set requires a newer claims protocol")
 		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,

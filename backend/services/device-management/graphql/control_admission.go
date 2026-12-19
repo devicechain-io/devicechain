@@ -15,15 +15,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 )
 
-// The served admission evidence (Preview): what control admission WOULD say about an effect.
-//
-// 🔴 EVIDENCE ONLY. Nothing in this file, and nothing that reads what it answers, refuses,
-// delays or cancels a write, a command or a bulk change in this release. ControlAdmission
-// .enforced answers control.Enforced, a build constant that is false.
-//
-// 🔴 A READ. The resolver hands the request to the store's evidence read and renders what it
-// answers. It takes no lock, writes nothing and repairs nothing.
-
 // ControlEffectInput is the effect a controlAdmission request asks about.
 type ControlEffectInput struct {
 	OriginClass string
@@ -40,7 +31,8 @@ type ControlAdmissionInput struct {
 
 // ControlAdmissionResolver serves one coherent observation.
 type ControlAdmissionResolver struct {
-	M *model.ControlAdmissionEvidence
+	enforced func() (bool, error)
+	M        *model.ControlAdmissionEvidence
 }
 
 // ClaimGeneration is served as a decimal string: the generation is a 64-bit counter and a
@@ -56,8 +48,7 @@ func (r *ControlAdmissionResolver) ClaimGeneration() *string {
 
 func (r *ControlAdmissionResolver) ObservedAt() string { return controlTime(r.M.At) }
 
-// Enforced is the build constant, never a stored or computed value.
-func (r *ControlAdmissionResolver) Enforced() bool { return control.Enforced }
+func (r *ControlAdmissionResolver) Enforced() (bool, error) { return r.enforced() }
 
 func (r *ControlAdmissionResolver) Entries() []*ControlAdmissionEntryResolver {
 	out := make([]*ControlAdmissionEntryResolver, 0, len(r.M.Entries))
@@ -116,7 +107,7 @@ func (r *SchemaResolver) controlAdmission(ctx context.Context, input ControlAdmi
 	if err != nil {
 		return nil, err
 	}
-	return &ControlAdmissionResolver{M: evidence}, nil
+	return &ControlAdmissionResolver{M: evidence, enforced: sync.OnceValues(func() (bool, error) { return r.GetApi(ctx).ControlEnforced(ctx) })}, nil
 }
 
 // controlScopeStates reads the scope state of a set of claims once, and only when a request

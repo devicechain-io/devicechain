@@ -22,6 +22,8 @@
 //
 // DOM text, so the readability gate sees it.
 
+import { DeviceDrill } from '../device-drill';
+
 import { useMemo } from 'react';
 
 import {
@@ -97,7 +99,7 @@ export function FleetCount({ widget, data }: WidgetProps) {
     if (fleet.truncated) notes.push(strings.truncated(fleet.members.length, fleet.total));
   }
 
-  return (
+  const frame = (
     <WidgetFrame title={title}>
       {({ size, scale }) => {
         const room = Math.round(CAPTION_ROOM_PX * scale) * (1 + notes.length);
@@ -142,4 +144,5 @@ export function FleetCount({ widget, data }: WidgetProps) {
       }}
     </WidgetFrame>
   );
+  return <DeviceDrill widget={widget}>{frame}</DeviceDrill>;
 }
