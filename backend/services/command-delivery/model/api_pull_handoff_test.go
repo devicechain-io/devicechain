@@ -209,10 +209,19 @@ func (f *pullHandoffFake) VerifyStatus(_ context.Context, reply handoff.Envelope
 	return nil
 }
 
+// dispositionFor is the disposition CD signs beside a state: every status carries one.
+func dispositionFor(s handoff.AttemptState) handoff.Disposition {
+	if s == handoff.HandedOff {
+		return handoff.Disposition{Kind: handoff.Confirmed}
+	}
+	return handoff.Disposition{Kind: handoff.NoHandoff}
+}
+
 func (f *pullHandoffFake) SettleDispatch(_ context.Context, receipt handoff.Envelope[handoff.Settlement]) (handoff.Envelope[handoff.Status], error) {
 	require.Contains(f.t, f.outbox, receipt)
 	f.settled = append(f.settled, receipt.Body)
-	status := handoff.Status{Attempt: receipt.Body.Attempt, State: handoff.AttemptState(receipt.Body.Outcome)}
+	state := handoff.AttemptState(receipt.Body.Outcome)
+	status := handoff.Status{Attempt: receipt.Body.Attempt, State: state, Disposition: dispositionFor(state)}
 	f.states[status.Attempt.Request.Binding.RequestID] = status.State
 	if f.tamperStatus != nil {
 		f.tamperStatus(&status)
@@ -227,7 +236,7 @@ func (f *pullHandoffFake) SignLookup(_ context.Context, binding handoff.Binding)
 func (f *pullHandoffFake) GetDispatchAttempt(_ context.Context, binding handoff.Envelope[handoff.Binding]) (handoff.Envelope[handoff.Status], error) {
 	f.lookupCount++
 	id := binding.Body.RequestID
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: f.attempts[id], State: f.states[id]}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: f.attempts[id], State: f.states[id], Disposition: dispositionFor(f.states[id])}}, nil
 }
 
 type pullHandoffWriter struct {
