@@ -289,6 +289,11 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 	switch req.URL.Path {
 	case "/api/v1":
 		body = `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"secrets","kind":"Secret","namespaced":true}]}`
+	case "/apis/networking.k8s.io/v1":
+		// The chart looks for live Ingress objects before it renders; this cluster has none.
+		body = `{"kind":"APIResourceList","groupVersion":"networking.k8s.io/v1","resources":[{"name":"ingresses","kind":"Ingress","namespaced":true}]}`
+	case "/apis/networking.k8s.io/v1/namespaces/dci-devicechain/ingresses":
+		body = `{"apiVersion":"networking.k8s.io/v1","kind":"IngressList","items":[]}`
 	case prefix:
 		body = `{"apiVersion":"v1","kind":"SecretList","items":[]}`
 	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config",

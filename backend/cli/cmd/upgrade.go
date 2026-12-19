@@ -61,12 +61,8 @@ var (
 )
 
 const (
-	ingressControllerUsage = "which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik), nginx (Ingress objects, served by ingress-nginx) or auto. nginx is DEPRECATED: ingress-nginx is retired upstream, and the choice is kept for one more minor so an instance can be moved off it in its own time. " +
-		"The choice is RECORDED on the instance and kept by every later upgrade, so 'nginx' stays a rollback until 'gateway' or 'auto' says otherwise; auto drops the record and decides from the cluster. " +
-		"With no choice recorded or given, where Traefik runs the instance is served by the Gateway, and while it still has Ingress objects and ingress-nginx remains they are rendered beside it, so the host keeps answering there until --drop-legacy-ingress. " +
-		"nginx needs ingress-nginx on the cluster, and gateway needs Traefik"
-	dropLegacyIngressUsage = "stop rendering the Ingress objects beside the Gateway: run it once DNS points at the new controller, " +
-		"and before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which it refuses to do while any Ingress object still names its class"
+	ingressControllerUsage = "which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement"
+	dropLegacyIngressUsage = "drop the instance's Ingress objects once DNS points at Traefik and the Gateway's certificate is Ready (the upgrade refuses until it is). Run it before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which refuses while any Ingress object still names its class"
 )
 
 const (
@@ -227,19 +223,13 @@ The fail-closed MQTT acknowledgement is the other: '--mqtt-fail-closed' (or
 choice. A plain upgrade with no flag keeps whatever was recorded, so an instance built
 with it stays on, and one told off stays off.
 
-ingress-nginx is DEPRECATED. A new instance is served by the Gateway; an instance already on
-ingress-nginx stays on it, with a warning, until the cluster has Traefik and you move it.
-
-Where the cluster runs Traefik (the Gateway API controller that replaces ingress-nginx) an
-upgrade moves the instance's routing to a Gateway and HTTPRoutes. While ingress-nginx is still
-on the cluster the instance's Ingress objects are rendered beside them under a certificate
-Secret of their own, so the host keeps answering where it did until DNS points at the new
-controller; '--drop-legacy-ingress' then stops rendering them, and 'dcctl install
---remove-legacy-ingress' removes ingress-nginx once no instance has one. '--ingress-controller'
-chooses the front end by hand, records the choice on the instance, and 'nginx' is the way back
-that later upgrades keep ('--ingress-controller auto' returns to deciding from the cluster). The
-Gateway names a new certificate Secret while the Ingress objects remain, so the host DNS still
-reaches never waits for a certificate; the upgrade waits for the Gateway's own to be Ready.
+The instance is served by a Gateway and HTTPRoutes (Traefik). This release's chart renders no
+Ingress objects for ingress-nginx, so an instance still served by them is refused before anything
+is applied, with the steps that finish its cutover on a v1.18 dcctl. '--ingress-controller nginx'
+was removed for the same reason; 'gateway' and 'auto' are what remain. '--drop-legacy-ingress'
+(DEPRECATED, kept for that cutover) drops the instance's Ingress objects once DNS points at
+Traefik, and 'dcctl install --remove-legacy-ingress' (also DEPRECATED) removes ingress-nginx once
+no instance has one. The upgrade waits for the Gateway's certificate to be Ready.
 
 LwM2M identities ('--lwm2m-identities <file>') are kept the same way. The pre-shared keys are not in the Helm
 release: dcctl writes them into a Secret of its own, dci-<instance>-lwm2m-identities, which the upgrade leaves
@@ -296,7 +286,7 @@ store), says so when it rises, and warns when the volume has less free space tha
   # Keep the event store's previous 1 GiB WAL allowance (a nearly full volume)
   dcctl upgrade local devicechain --event-store-max-wal-mib 1024
 
-  # Once DNS points at the new controller, stop serving the host from ingress-nginx too
+  # Finishing a cutover: once DNS points at Traefik, drop the instance's Ingress objects (DEPRECATED)
   dcctl upgrade local devicechain --drop-legacy-ingress
 
   # Connect a Sparkplug broker (the file is kept: later upgrades carry it)
@@ -320,9 +310,6 @@ store), says so when it rises, and warns when the volume has less free space tha
 		}
 		if err := bootstrap.ValidateFrontEnd(upgradeIngressController); err != nil {
 			return err
-		}
-		if upgradeIngressController == "nginx" && upgradeDropLegacyIngress {
-			return fmt.Errorf("--drop-legacy-ingress stops rendering the Ingress objects beside the Gateway, and --ingress-controller nginx makes them the only front end; give one")
 		}
 		alertRequest, err := upgradeAlerts.request()
 		if err != nil {
@@ -401,9 +388,24 @@ func init() {
 	upgradeCmd.Flags().StringSliceVar(&upgradeDevAllowEgress, "dev-allow-egress", nil, devAllowEgressUsage)
 	upgradeCmd.Flags().StringVar(&upgradeIngressController, "ingress-controller", "", ingressControllerUsage)
 	upgradeCmd.Flags().BoolVar(&upgradeDropLegacyIngress, "drop-legacy-ingress", false, dropLegacyIngressUsage)
+	markDeprecatedVisible(upgradeCmd, "drop-legacy-ingress", deprecatedCutoverFlag)
 	upgradeAlerts.register(upgradeCmd)
 	upgradeCmd.Flags().BoolVar(&upgradeResetValues, "reset-values", false, "remove the tuning overlay recorded on the instance: it returns to the values dcctl computes. Cannot be combined with --values")
 	upgradeCmd.Flags().StringVar(&upgradeEscrowPass, "escrow-passphrase-file", "", "read the escrow passphrase from this file (or $"+bootstrap.EscrowPassphraseEnv+"). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked")
 
 	rootCmd.AddCommand(upgradeCmd)
+}
+
+// deprecatedCutoverFlag is the deprecation notice of the two flags that finish a cutover off
+// ingress-nginx. They keep working exactly as before; a later major may remove them.
+const deprecatedCutoverFlag = "kept so a cutover off ingress-nginx can be finished; it may be removed in a later major"
+
+// markDeprecatedVisible records the flag as deprecated (pflag prints the notice when it is used
+// and the command tree carries it) and keeps it in the help: pflag hides a deprecated flag, and
+// an operator who must run it needs to find it.
+func markDeprecatedVisible(cmd *cobra.Command, name, message string) {
+	if err := cmd.Flags().MarkDeprecated(name, message); err != nil {
+		panic(err)
+	}
+	cmd.Flags().Lookup(name).Hidden = false
 }

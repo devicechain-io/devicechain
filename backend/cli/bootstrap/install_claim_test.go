@@ -218,8 +218,12 @@ func installClaimFixture(t *testing.T, dyn dynamic.Interface, typed kubernetes.I
 	fakeHome(t)
 	stubIdentifyCluster(t, "install-claim-test", nil)
 	useExecutorDynamic(t, dyn)
-	originalClients, originalApply := installClients, applyOperatorManifests
-	t.Cleanup(func() { installClients, applyOperatorManifests = originalClients, originalApply })
+	originalClients, originalApply, originalPrepare := installClients, applyOperatorManifests, prepareClusterPrereqs
+	t.Cleanup(func() {
+		installClients, applyOperatorManifests, prepareClusterPrereqs = originalClients, originalApply, originalPrepare
+	})
+	// These interlocks stop before invoking the cluster-root apply.
+	prepareClusterPrereqs = func(context.Context, *State, []string) (*tofuExec, error) { return nil, nil }
 	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
 	applyCalled := false
 	applyOperatorManifests = func(context.Context, dynamic.Interface, discovery.DiscoveryInterface, []byte, func(context.Context, *unstructured.Unstructured) error) error {
