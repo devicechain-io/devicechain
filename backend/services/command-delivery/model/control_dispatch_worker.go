@@ -4,6 +4,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -243,7 +244,8 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, scan *dispa
 // has a separate deadline within the half-tick, and a tenant or question that failed goes
 // behind the others on the next tick, so a stalled reader cannot hold up a healthy tenant.
 func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *dispatchScan, active []string) {
-	ctx, cancel := context.WithTimeout(ctx, dispatchPriorityBudget)
+	budget := cmp.Or(api.dispatchBudget, dispatchPriorityBudget)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, dispatchFloorCapacity, active, verdictKeep(api.dispatchClock()))
 	if err != nil {
@@ -267,21 +269,32 @@ func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *disp
 			ids = append(ids, d.ID)
 			return true
 		})
-		turn, stop := context.WithTimeout(core.WithTenant(ctx, tenant), dispatchPriorityBudget/4)
+		turn, stop := context.WithTimeout(core.WithTenant(ctx, tenant), budget/4)
 		// A failed claim leaves this batch for the next tick. Never fall back
 		// to an unclaimed refresh in the general scan.
-		asked := make(map[string]bool)
+		var asked map[string]bool
+		var stored []uint
 		_ = api.withVerdictClaims(turn, group, ids, func(claimed []uint) {
-			asked = api.syncDispatchTenant(turn, group, claimed, api.dispatchClock(), &scan.questions)
+			asked, stored = api.syncDispatchTenant(turn, group, claimed, api.dispatchClock(), &scan.questions)
 		})
-		failed := turn.Err() != nil
+		spent := turn.Err() != nil
 		stop()
 		if ctx.Err() != nil {
 			return // The pass ended this turn early. That says nothing about the tenant.
 		}
+		// A turn can also end because there is much to store. That is progress, not a
+		// failure, and what is left takes another turn after the other tenants.
+		failed := spent && len(stored) == 0
 		for question, ok := range asked {
 			scan.questions.record(question, !ok)
 			failed = failed || !ok
+		}
+		if spent && !failed {
+			for _, id := range ids {
+				if !slices.Contains(stored, id) {
+					due = append(due, controljournal.DispatchCommandLocator{TenantId: tenant, ID: id})
+				}
+			}
 		}
 		if failed || len(asked) != 0 {
 			scan.tenants.record(tenant, failed)
@@ -327,32 +340,33 @@ func (api *Api) withVerdictClaims(ctx context.Context, group int, ids []uint, ru
 
 // syncDispatchTenant refreshes one page of a tenant's commands. The general scan rotates the
 // tenant's questions (see scanRotation). The priority pass gives its memory of failed
-// questions instead, and gets back each question it asked and whether that went well.
-func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, failed *failedTurns) map[string]bool {
+// questions instead, and gets back each question it asked, whether that went well, and the
+// commands whose verdict was stored.
+func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, failed *failedTurns) (asked map[string]bool, stored []uint) {
 	general := failed == nil
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
-		return nil
+		return nil, nil
 	}
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	if placement.Group != group {
-		return nil
+		return nil, nil
 	}
 	db := api.ControlJournal.EvidenceDB(ctx, placement)
 	if db == nil {
-		return nil
+		return nil, nil
 	}
 	// Sample the tenant's incarnation before reading its commands. The write fence rechecks it.
 	incarnation, err := controljournal.EvidenceIncarnation(db, tenant, at)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	capture := dispatchScanCapture{at: at, placement: placement, incarnation: incarnation, general: general}
 	var commands []Command
 	if err := db.Select("id", "created_at", "tenant_id", "token", "device_token", "name", "status", "dispatch_nonce",
 		"origin_class", "control_kind", "control_writer", "batch_id").
 		Where("tenant_id = ? AND id IN ?", tenant, ids).Find(&commands).Error; err != nil {
-		return nil
+		return nil, nil
 	}
 	type question struct {
 		point  string
@@ -393,7 +407,7 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 		for _, q := range order {
 			api.syncDispatchGroup(ctx, tenant, q.point, q.effect, groups[q], capture)
 		}
-		return nil
+		return nil, nil
 	}
 	name := func(q question) string { return tenant + "\x1f" + questionName(q.point, q.effect) }
 	names := make([]string, len(order))
@@ -402,16 +416,18 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 	}
 	rank := failed.rank(names)
 	slices.SortStableFunc(order, func(a, b question) int { return rank(name(a), name(b)) })
-	asked := make(map[string]bool)
+	asked = make(map[string]bool)
 	for _, q := range order {
 		// A question that failed on an earlier page of this pass would fail again here, and
 		// keep the turn from the tenant's other questions.
 		if ctx.Err() != nil || failed.failedNow(name(q)) {
 			continue
 		}
-		asked[name(q)] = api.syncDispatchGroup(ctx, tenant, q.point, q.effect, groups[q], capture) && ctx.Err() == nil
+		ok, saved := api.syncDispatchGroup(ctx, tenant, q.point, q.effect, groups[q], capture)
+		asked[name(q)] = ok && (ctx.Err() == nil || len(saved) != 0)
+		stored = append(stored, saved...)
 	}
-	return asked
+	return asked, stored
 }
 
 type dispatchScanCapture struct {
@@ -453,13 +469,14 @@ func (api *Api) expireDispatchVerdicts(ctx context.Context, group int, now time.
 func verdictKeep(at time.Time) time.Time { return at.UTC().Add(dispatchVerdictRefreshLead) }
 
 // syncDispatchGroup reports false when device-management did not answer. A command that it
-// left alone, because a peer or a later tick will do it, is no failure.
-func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, effect ControlEffect, commands []Command, capture dispatchScanCapture) (ok bool) {
+// left alone, because a peer or a later tick will do it, is no failure. It also returns the
+// commands whose verdict it stored.
+func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, effect ControlEffect, commands []Command, capture dispatchScanCapture) (ok bool, stored []uint) {
 	ctx = core.WithTenant(ctx, tenant)
 	placement, incarnation, captured := capture.placement, capture.incarnation, capture.at
 	db := api.ControlJournal.EvidenceDB(ctx, placement)
 	if db == nil {
-		return true
+		return true, nil
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
 	var pending []Command
@@ -478,28 +495,28 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 		}
 	}
 	if len(pending) == 0 || api.ControlEvidence == nil {
-		return true
+		return true, nil
 	}
 	var floor commandControlFloor
 	if err := floorAt(db, key).Take(&floor).Error; err != nil || floor.SyncedAt == nil {
-		return true
+		return true, nil
 	}
 	// Recheck the projection after discovery. Only the priority pass may
 	// refresh ENFORCE verdicts, and it must never take over SHADOW work.
 	active, err := api.commandActivation(db)
 	if err != nil || active.Verified == capture.general {
-		return true
+		return true, nil
 	}
 	api.dispatchFloor.publishHead(key, floor)
 	// Fill this replica from a peer's idempotent CAS before spending a DM call.
-	var stored []commandControlVerdict
+	var kept []commandControlVerdict
 	// A stored verdict is kept only if it outlives the next visit and that visit's own refresh;
 	// one that would lapse first is read again now, while it still answers dispatches.
-	if err := floorAt(db, key).Where("command_id IN ? AND refresh_after > ?", ids, verdictKeep(captured)).Find(&stored).Error; err != nil {
-		return true
+	if err := floorAt(db, key).Where("command_id IN ? AND refresh_after > ?", ids, verdictKeep(captured)).Find(&kept).Error; err != nil {
+		return true, nil
 	}
-	byID := make(map[uint]commandControlVerdict, len(stored))
-	for _, v := range stored {
+	byID := make(map[uint]commandControlVerdict, len(kept))
+	for _, v := range kept {
 		byID[v.CommandId] = v
 	}
 	var devices []string
@@ -514,12 +531,12 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 		devices = append(devices, cmd.DeviceToken)
 	}
 	if len(due) == 0 {
-		return true
+		return true, nil
 	}
 	answer, readErr := api.readControlEvidenceChunk(ctx, dedupeBatchTokens(devices), point, effect, true)
 	current, err := controljournal.EvidenceIncarnation(db, tenant, captured)
 	if err != nil || current != incarnation || api.RDB.EvidencePlacementOf(ctx) != placement {
-		return true
+		return true, nil
 	}
 	for _, cmd := range due {
 		decision := answer.Decisions[cmd.DeviceToken]
@@ -550,10 +567,11 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 			v.ActivationEpoch, v.PolicyRevision = &active.Epoch, &active.Revision
 		}
 		if api.saveDispatchVerdict(ctx, key, cmd, floor, v) {
+			stored = append(stored, cmd.ID)
 			api.dispatchFloor.publishVerdict(dispatchFloorKey{key, cmd.ID}, v)
 		}
 	}
-	return readErr == nil
+	return readErr == nil, stored
 }
 
 func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch, cmd Command,

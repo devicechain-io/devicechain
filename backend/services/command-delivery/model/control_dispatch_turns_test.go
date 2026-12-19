@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,22 +79,62 @@ func TestEnforcingVerdictsShareATurnPerTenant(t *testing.T) {
 	scaleJournal(t, api)
 	var asked []askedFor
 	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked}
-	// Only the order is under test here. A slow machine must not end the pass early.
+	// Only the order is under test here, so one pass runs with no deadline that could end it.
+	// The tests of slow stores and stalled reads below cover what a deadline does.
+	api.dispatchBudget = time.Hour
 	var scan dispatchScan
-	for range 20 {
-		api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
-		if len(asked) >= 2*len(tenants) {
-			break
-		}
-	}
-	require.GreaterOrEqual(t, len(asked), 2*len(tenants))
-	first := asked[:len(tenants)]
-	for i, tenant := range tenants {
-		require.Equal(t, askedFor{tenant, "dim", dispatchFloorPage}, first[i], "each tenant's first turn takes a page")
-	}
+	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+	require.Equal(t, []askedFor{
+		{"acme", "dim", dispatchFloorPage}, {"bolt", "dim", dispatchFloorPage}, {"coil", "dim", dispatchFloorPage},
+		{"acme", "dim", 6}, {"bolt", "dim", 6}, {"coil", "dim", 6},
+	}, asked, "every tenant takes a page before any takes a second turn")
 	var stored int64
 	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Model(&commandControlVerdict{}).Count(&stored).Error)
 	require.EqualValues(t, each*len(tenants), stored)
+	require.Empty(t, scan.tenants.at, "a tenant with much to store has not failed")
+}
+
+// A turn that ends while it stores verdicts has made progress. The tenant keeps its rank, and
+// the rest of its page gets another turn. A tenant that can store nothing has failed.
+func TestASlowStoreIsNoFailedTurn(t *testing.T) {
+	for _, stuck := range []bool{false, true} {
+		t.Run(fmt.Sprint("stuck ", stuck), func(t *testing.T) {
+			api, _ := commandActivationFixture(t)
+			scaleCommands(t, api, "acme", dispatchFloorPage, CommandParked)
+			scaleJournal(t, api)
+			var asked []askedFor
+			api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked}
+			saves := 0
+			require.NoError(t, api.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:slow_store", func(tx *gorm.DB) {
+				if !strings.Contains(tx.Statement.SQL.String(), "INSERT INTO command_control_verdicts") {
+					return
+				}
+				// The second save of each turn outlasts it.
+				if saves++; stuck || saves%2 == 0 {
+					<-tx.Statement.Context.Done()
+					_ = tx.AddError(tx.Statement.Context.Err())
+				}
+			}))
+			var scan dispatchScan
+			turns := 0
+			for range 5 {
+				asked = nil
+				api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+				turns = max(turns, len(asked))
+				if stuck == (len(scan.tenants.at) != 0) && (stuck || turns > 1) {
+					break
+				}
+			}
+			if stuck {
+				require.Contains(t, scan.tenants.at, "acme")
+				require.Equal(t, 1, turns)
+				return
+			}
+			require.Empty(t, scan.tenants.at)
+			require.Empty(t, scan.questions.at)
+			require.Greater(t, turns, 1, "the rest of the page had no second turn")
+		})
+	}
 }
 
 func TestStalledTenantsCannotStarveAVerdict(t *testing.T) {
@@ -208,6 +249,25 @@ func TestFailedTurnsRank(t *testing.T) {
 		f.next()
 	}
 	require.Empty(t, f.at, "a tenant that went away is forgotten")
+}
+
+// A turn that ends before the question, waiting for the database, has failed too.
+func TestATurnThatNeverAsksHasFailed(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	scaleCommands(t, api, "acme", 1, CommandParked)
+	scaleJournal(t, api)
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:wait", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]Command); ok {
+			<-tx.Statement.Context.Done()
+			_ = tx.AddError(tx.Statement.Context.Err())
+		}
+	}))
+	var asked []askedFor
+	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked}
+	var scan dispatchScan
+	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+	require.Empty(t, asked)
+	require.Contains(t, scan.tenants.at, "acme")
 }
 
 func TestLocatorsReturnOnlyWhatNeedsARefresh(t *testing.T) {
