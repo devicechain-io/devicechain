@@ -44,7 +44,9 @@ Authorization: Bearer <bearer-token>
 
 - `<host>` is the address of your instance, the same one you open the console on. Substitute it; the instance id is not part of the URL.
 - `{tenant}` is the tenant's token and `{integration}` is the integration's token.
-- `{messageType}` is optional. Only The Things Stack uses it, because it posts each kind of message to a path of its own.
+- `{messageType}` is optional. The Things Stack uses it to send each message type to its own path.
+  When LoRaWAN downlink is enabled, a generic JSON integration uses `ack` or a segment starting with
+  `downlink` for acknowledgements.
 - Only `POST` is accepted. Any other method is answered `405`.
 - The token goes in the `Authorization` header and nowhere else. A token in the URL would be written to access logs.
 

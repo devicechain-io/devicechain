@@ -102,7 +102,7 @@ In gateway mode the broker sees the ingress controller's address as the source o
 
 The per-address limit on first-connect registration (`callout.jitSourceTrusted`, see the chart README) must stay **off** in gateway mode, because every device would share the controller's address and one noisy device would exhaust the allowance for all of them. In load balancer mode turn it on only behind a balancer that preserves client addresses.
 
-On a local `kind` cluster that reaches the broker through host-port mappings, 8883 needs its own mapping to the node, in the same way 1883 has one; the default local setup maps 1883 only.
+The default local `kind` setup maps host ports 1883, 1884 and 1885 for MQTT. To reach port 8883 through a host-port mapping, add a separate mapping to the node.
 
 ### Connection floods {#connection-floods}
 

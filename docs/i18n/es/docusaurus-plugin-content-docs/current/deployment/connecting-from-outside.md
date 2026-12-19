@@ -102,7 +102,7 @@ En modo gateway, el bróker ve la dirección del controlador de ingreso como ori
 
 El límite por dirección del registro en la primera conexión (`callout.jitSourceTrusted`, consulta el README del chart) debe seguir **desactivado** en modo gateway, porque todos los dispositivos compartirían la dirección del controlador y un dispositivo ruidoso agotaría la cuota de todos. En modo balanceador de carga actívalo solo detrás de un balanceador que conserve las direcciones de cliente.
 
-En un clúster `kind` local que llega al bróker mediante asignaciones de puertos del host, el 8883 necesita su propia asignación al nodo, igual que el 1883; la configuración local por defecto asigna solo el 1883.
+La configuración local predeterminada de `kind` asigna los puertos 1883, 1884 y 1885 del host para MQTT. Para acceder al puerto 8883 mediante una asignación de puertos del host, añade una asignación aparte al nodo.
 
 ### Inundaciones de conexiones {#connection-floods}
 
