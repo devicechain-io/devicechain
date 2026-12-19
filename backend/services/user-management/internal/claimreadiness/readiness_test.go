@@ -42,7 +42,7 @@ func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
 		 "status":{"phase":"Running","podIP":"127.0.0.1"}}
 	]`), &pods))
 	cd, dm := pods[0].Metadata.Name, pods[1].Metadata.Name
-	writers := classifyPods("acme", "", pods)[area]
+	writers := classifyPods("acme", "", "", nil, pods)[area]
 	for _, tc := range []struct {
 		name       string
 		timeouts   int
@@ -70,6 +70,9 @@ func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
 						if tc.probeError != nil {
 							return tc.probeError
 						}
+					}
+					if uid == "cd" {
+						t.Error("probed the other store's writer")
 					}
 					// Simulate an unexpected successful reply from the other area's pod.
 					// Its tenant and UID match, so those checks alone accept it.
@@ -125,22 +128,22 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 	endpoint := config.ServiceEndpoint{Hostname: "area", Port: 8080}
 	for _, plant := range []string{"", "old", "ambiguous credentials", "wrong UID", "full read fails", "full read wrong UID"} {
 		check := New(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) {
-			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql"}}
+			dm := []Writer{{Name: "dm-new", IP: "127.0.0.1", UID: "http://127.0.0.1:8080/graphql", ExpectedArea: true, Trusted: true}}
 			if plant == "full read fails" {
-				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql"}}, dm...)
+				dm = append([]Writer{{Name: "dm-slow", IP: "127.0.0.5", UID: "http://127.0.0.5:8080/graphql", ExpectedArea: true, Trusted: true}}, dm...)
 			}
 			if plant == "old" || plant == "ambiguous credentials" {
-				dm = append(dm, Writer{Name: "dm-old", IP: "127.0.0.2", UID: "old-pod", ExpectedArea: plant == "old"})
+				dm = append(dm, Writer{Name: "dm-old", IP: "127.0.0.2", UID: "old-pod", ExpectedArea: plant == "old", Trusted: plant == "old"})
 			}
 			if plant == "wrong UID" {
-				dm = append(dm, Writer{Name: "dm-replaced", IP: "127.0.0.4", UID: "prior-pod"})
+				dm = append(dm, Writer{Name: "dm-replaced", IP: "127.0.0.4", UID: "prior-pod", ExpectedArea: true, Trusted: true})
 			}
 			if plant == "full read wrong UID" {
-				dm = append([]Writer{{Name: "dm-reused-ip", IP: "127.0.0.6", UID: "http://127.0.0.6:8080/graphql"}}, dm...)
+				dm = append([]Writer{{Name: "dm-reused-ip", IP: "127.0.0.6", UID: "http://127.0.0.6:8080/graphql", ExpectedArea: true, Trusted: true}}, dm...)
 			}
 			return map[string][]Writer{
 				controljournal.DeviceManagement: dm,
-				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql"}},
+				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql", ExpectedArea: true, Trusted: true}},
 			}, nil
 		}, endpoint, endpoint)
 		want := []controljournal.ReadinessBlocker{}
@@ -164,13 +167,14 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 }
 
 func TestEveryWriterMustProveCapabilities(t *testing.T) {
-	candidate := Writer{Name: "candidate", IP: "127.0.0.1", UID: "a", ExpectedArea: true}
-	other := Writer{Name: "other", IP: "127.0.0.2", UID: "b", ExpectedArea: true}
+	candidate := Writer{Name: "candidate", IP: "127.0.0.1", UID: "a", ExpectedArea: true, Trusted: true}
+	other := Writer{Name: "other", IP: "127.0.0.2", UID: "b", ExpectedArea: true, Trusted: true}
 	for _, tc := range []struct {
 		plant, code string
 		fullOnly    bool
 	}{
 		{"v1.16", "LIVE_OLD_WRITER", false},
+		{"bridge", "LIVE_OLD_WRITER", false},
 		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED", false},
 		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE", false},
 		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED", false},
@@ -196,6 +200,8 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 					switch tc.plant {
 					case "v1.16":
 						return &svcclient.GraphQLError{Messages: []string{`Cannot query field "writerProtocol" on type "ControlAdmissionReadinessEvidence".`}}
+					case "bridge":
+						e.WriterProtocol, e.CanEnforce, e.Transports = 1, false, nil
 					case "unknown protocol":
 						e.WriterProtocol++
 					case "shadow only":
@@ -229,7 +235,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 			if !tc.fullOnly {
 				check("second", []Writer{other, candidate}, other.UID)
 			}
-			if tc.fullOnly || tc.plant == "v1.16" || tc.plant == "wrong tenant" {
+			if tc.fullOnly || tc.code == "LIVE_OLD_WRITER" || tc.plant == "wrong tenant" {
 				check("first", []Writer{candidate, other}, other.UID)
 				check("sole", []Writer{candidate}, "")
 			} else {
@@ -269,7 +275,7 @@ func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
 			old := current
 			old.Metadata.Name, old.Metadata.UID = "old", "old-uid"
 			require.NoError(t, json.Unmarshal([]byte(tc.status), &old.Status))
-			writers := classifyPods("acme", "", []pod{current, old})[area]
+			writers := classifyPods("acme", "", "", nil, []pod{current, old})[area]
 			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
 			require.NotNil(t, full)
 			require.Equal(t, current.Metadata.UID, full.WriterUID)
@@ -278,7 +284,7 @@ func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
 				require.Empty(t, blockers)
 			} else {
 				require.Len(t, writers, 2)
-				require.Equal(t, Writer{Name: "old", UID: "old-uid", ExpectedArea: true}, writers[1])
+				require.Equal(t, Writer{Name: "old", UID: "old-uid", ExpectedArea: true, Trusted: true}, writers[1])
 				require.Equal(t, []controljournal.ReadinessBlocker{{Area: area, Code: "WRITER_UNVERIFIED", Subject: "old"}}, blockers)
 			}
 		})
@@ -339,10 +345,10 @@ func TestReadinessInventoryIncludesOldReplicaSetsAndOtherCredentialHolders(t *te
 	t.Cleanup(server.Close)
 	pods, err := listPods(t.Context(), server.Client(), server.URL, "token")
 	require.NoError(t, err)
-	writers := classifyPods("acme", "custom-config", pods)
+	writers := classifyPods("acme", "custom-config", "", nil, pods)
 	require.Equal(t, []Writer{
-		{Name: "candidate", IP: "10.1.1.1", ExpectedArea: true}, {Name: "legacy", IP: "10.1.1.2", ExpectedArea: true},
-		{Name: "relabeled-instance-document", IP: "10.1.1.4", ExpectedArea: true}, {Name: "also-legacy"},
+		{Name: "candidate", IP: "10.1.1.1", ExpectedArea: true, Trusted: true}, {Name: "legacy", IP: "10.1.1.2", ExpectedArea: true, Trusted: true},
+		{Name: "relabeled-instance-document", IP: "10.1.1.4", ExpectedArea: true, Trusted: true}, {Name: "also-legacy"},
 		{Name: "unknown-departure"}, {Name: "historical-instance-document", IP: "10.1.1.5"},
 	}, writers[controljournal.DeviceManagement])
 	require.Equal(t, []Writer{

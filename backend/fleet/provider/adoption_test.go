@@ -27,6 +27,23 @@ func TestAcceptanceLocksInventoryIncarnation(t *testing.T) {
 	require.Contains(t, query.Statement.SQL.String(), `FOR UPDATE OF "provider_instances"`)
 }
 
+func TestAdoptionScopeBindsTheProjectKeyForTheTransaction(t *testing.T) {
+	db, err := gorm.Open(postgres.Open("host=127.0.0.1"), &gorm.Config{DryRun: true, DisableAutomaticPing: true})
+	require.NoError(t, err)
+	var stmt *gorm.Statement
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("capture-scope", func(tx *gorm.DB) {
+		stmt = tx.Statement
+	}))
+	store := NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": "key-a", "project-b": "key-b"})
+	for project, key := range map[string]string{"project-a": "key-a", "project-b": "key-b", "unconfigured": ""} {
+		stmt = nil
+		require.NoError(t, store.bindAdoptionProject(db, project))
+		require.NotNil(t, stmt)
+		require.Equal(t, "SELECT pg_catalog.set_config('devicechain.adoption_key', $1, true)", stmt.SQL.String())
+		require.Equal(t, []any{key}, stmt.Vars)
+	}
+}
+
 func TestAcceptanceRequiresIssuedReview(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	record := observedInstance(now)

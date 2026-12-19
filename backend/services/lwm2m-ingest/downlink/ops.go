@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/lwm2mpath"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 )
 
@@ -76,110 +77,118 @@ func NewOps() *Ops { return &Ops{} }
 // failure) yields an OpResult the dispatcher turns into exactly one command response. The op label
 // is always set for metrics.
 func (o *Ops) Execute(ctx context.Context, conn mux.Conn, name string, payload []byte) OpResult {
+	command, refusal := prepareCommand(name, payload)
+	if refusal.Err != nil {
+		return refusal
+	}
+	return command.execute(ctx, func(ctx context.Context, r coapRequest) (*pool.Message, error) {
+		switch r.method {
+		case codes.GET:
+			return conn.Get(ctx, r.path)
+		case codes.PUT:
+			return conn.Put(ctx, r.path, message.TextPlain, strings.NewReader(r.body))
+		default:
+			return conn.Post(ctx, r.path, message.TextPlain, strings.NewReader(r.body))
+		}
+	})
+}
+
+type coapRequest struct {
+	method codes.Code
+	path   string
+	body   string
+}
+
+type preparedCommand struct {
+	op       string
+	requests []coapRequest
+}
+
+// Prepare all paths and bodies before authorizing a guarded send. SHADOW uses
+// the same validation and response mapping through the legacy CoAP methods.
+func prepareCommand(name string, payload []byte) (preparedCommand, OpResult) {
+	var op string
 	switch name {
-	case CommandRead:
-		return o.read(ctx, conn, payload)
-	case CommandWrite:
-		return o.write(ctx, conn, payload)
-	case CommandExecute:
-		return o.execute(ctx, conn, payload)
 	case CommandReboot:
-		return o.reboot(ctx, conn)
+		// Any payload is ignored: the path is not the operator's to choose, which is what makes
+		// this a named operation rather than lwm2m.execute with a fixed argument.
+		return preparedCommand{labelReboot, []coapRequest{{method: codes.POST, path: rebootPath}}}, OpResult{}
 	case CommandReadDeviceInfo:
-		return o.readDeviceInfo(ctx, conn)
+		requests := make([]coapRequest, 0, len(deviceInfoResources))
+		for _, r := range deviceInfoResources {
+			requests = append(requests, coapRequest{method: codes.GET, path: r.Path})
+		}
+		return preparedCommand{labelDeviceInfo, requests}, OpResult{}
+	case CommandRead:
+		op = labelRead
+	case CommandWrite:
+		op = labelWrite
+	case CommandExecute:
+		op = labelExecute
+		// Defence in depth: the enqueue gate already refuses this, but this is the last stop before
+		// the wire and must not depend on every path having gone through that gate. Checked before
+		// path validation so every spelling gets the same, specific refusal.
+		if lwm2mpath.IsRefusedRawExecute(CommandExecute, payload) {
+			if lwm2mpath.HasAmbiguousPath(payload) {
+				return preparedCommand{}, refuse(op, "ambiguous path: the payload names its path more than once")
+			}
+			return preparedCommand{}, refuse(op, "Factory Reset cannot be sent as a raw execute")
+		}
 	default:
-		return refuse(labelOther, fmt.Sprintf("unknown LwM2M command %q (expected %s/%s/%s or the named %s/%s)",
+		return preparedCommand{}, refuse(labelOther, fmt.Sprintf("unknown LwM2M command %q (expected %s/%s/%s or the named %s/%s)",
 			name, CommandRead, CommandWrite, CommandExecute, CommandReboot, CommandReadDeviceInfo))
 	}
-}
 
-// reboot is the named Reboot operation: a bare Execute on Object 3's Reboot resource. It ignores
-// any payload — the path is not the operator's to choose, which is what makes it a named operation
-// rather than lwm2m.execute with a fixed argument.
-func (o *Ops) reboot(ctx context.Context, conn mux.Conn) OpResult {
-	resp, err := conn.Post(ctx, rebootPath, message.TextPlain, bytes.NewReader(nil))
-	if err != nil {
-		return transportFail(ctx, labelReboot, err)
-	}
-	if !isSuccess(resp.Code()) {
-		return deviceFail(labelReboot, resp.Code())
-	}
-	return OpResult{Op: labelReboot, Success: true}
-}
-
-// read issues a CoAP GET on the path and returns the device's response body (as text; base64 when
-// not valid UTF-8). It sends NO Accept option: forcing SenML-JSON would make a conformant LwM2M
-// 1.0-only client answer 4.06, and a Read must work for the presence-only 1.0 populations L1/L2
-// keep — so we accept whatever content format the device returns and hand it back verbatim.
-func (o *Ops) read(ctx context.Context, conn mux.Conn, payload []byte) OpResult {
 	p, err := parsePayload(payload)
 	if err != nil {
-		return refuse(labelRead, err.Error())
+		return preparedCommand{}, refuse(op, err.Error())
 	}
-	resp, err := conn.Get(ctx, p.Path)
+	// A Read sends NO Accept option: forcing SenML-JSON would make a conformant LwM2M 1.0-only client
+	// answer 4.06, and a Read must work for the presence-only 1.0 populations, so whatever content
+	// format the device returns is handed back verbatim.
+	req := coapRequest{method: codes.GET, path: p.Path}
+	switch name {
+	case CommandWrite:
+		// One scalar resource value as text/plain, the representation every LwM2M client takes for a
+		// string, number or boolean. Multi-resource and object-instance writes (SenML/TLV) are out
+		// of scope, and a non-scalar or oversized value is refused before the wire.
+		req.method = codes.PUT
+		req.body, err = scalarText(p.Value)
+		if err != nil {
+			return preparedCommand{}, refuse(op, err.Error())
+		}
+	case CommandExecute:
+		req.method = codes.POST
+		if len(p.Args) > maxWriteValueBytes {
+			return preparedCommand{}, refuse(op, fmt.Sprintf("execute args exceed %d bytes", maxWriteValueBytes))
+		}
+		req.body = p.Args // text/plain, the LwM2M execute-arguments format; empty is a bare Execute
+	}
+	return preparedCommand{op, []coapRequest{req}}, OpResult{}
+}
+
+func (c preparedCommand) execute(ctx context.Context, exchange func(context.Context, coapRequest) (*pool.Message, error)) OpResult {
+	if c.op == labelDeviceInfo {
+		info := readDeviceInfo(ctx, func(ctx context.Context, path string, _ ...message.Option) (*pool.Message, error) {
+			return exchange(ctx, coapRequest{method: codes.GET, path: path})
+		}, infoReadTimeout(ctx))
+		return deviceInfoResult(info)
+	}
+	resp, err := exchange(ctx, c.requests[0])
 	if err != nil {
-		return transportFail(ctx, labelRead, err)
+		return transportFail(ctx, c.op, err)
 	}
 	if !isSuccess(resp.Code()) {
-		return deviceFail(labelRead, resp.Code())
+		return deviceFail(c.op, resp.Code())
+	}
+	if c.op != labelRead {
+		return OpResult{Op: c.op, Success: true}
 	}
 	body, err := resp.ReadBody()
 	if err != nil {
-		return OpResult{Op: labelRead, Success: false, Err: strptr("read succeeded but its response body was unreadable")}
+		return OpResult{Op: labelRead, Err: strptr("read succeeded but its response body was unreadable")}
 	}
 	return OpResult{Op: labelRead, Success: true, Payload: strptr(encodeBody(body))}
-}
-
-// write issues a CoAP PUT (LwM2M Write, replace) of a single scalar resource value as text/plain —
-// the LwM2M-universal single-resource representation for string/number/boolean. Multi-resource /
-// object-instance writes (SenML/TLV) are out of L4a scope (a named boundary). A non-scalar value
-// (object/array/null) or an oversized one is refused before the wire.
-func (o *Ops) write(ctx context.Context, conn mux.Conn, payload []byte) OpResult {
-	p, err := parsePayload(payload)
-	if err != nil {
-		return refuse(labelWrite, err.Error())
-	}
-	val, err := scalarText(p.Value)
-	if err != nil {
-		return refuse(labelWrite, err.Error())
-	}
-	resp, err := conn.Put(ctx, p.Path, message.TextPlain, bytes.NewReader([]byte(val)))
-	if err != nil {
-		return transportFail(ctx, labelWrite, err)
-	}
-	if !isSuccess(resp.Code()) {
-		return deviceFail(labelWrite, resp.Code())
-	}
-	return OpResult{Op: labelWrite, Success: true}
-}
-
-// execute issues a CoAP POST (LwM2M Execute) on the path with the optional argument string as
-// text/plain (the LwM2M execute-arguments format). An empty Args is a bare Execute.
-func (o *Ops) execute(ctx context.Context, conn mux.Conn, payload []byte) OpResult {
-	// Defence in depth: the enqueue gate already refuses this, but this is the last stop before the
-	// wire and must not depend on every path having gone through that gate. Checked before path
-	// validation so every spelling gets the same, specific refusal.
-	if lwm2mpath.IsRefusedRawExecute(CommandExecute, payload) {
-		if lwm2mpath.HasAmbiguousPath(payload) {
-			return refuse(labelExecute, "ambiguous path: the payload names its path more than once")
-		}
-		return refuse(labelExecute, "Factory Reset cannot be sent as a raw execute")
-	}
-	p, err := parsePayload(payload)
-	if err != nil {
-		return refuse(labelExecute, err.Error())
-	}
-	if len(p.Args) > maxWriteValueBytes {
-		return refuse(labelExecute, fmt.Sprintf("execute args exceed %d bytes", maxWriteValueBytes))
-	}
-	resp, err := conn.Post(ctx, p.Path, message.TextPlain, bytes.NewReader([]byte(p.Args)))
-	if err != nil {
-		return transportFail(ctx, labelExecute, err)
-	}
-	if !isSuccess(resp.Code()) {
-		return deviceFail(labelExecute, resp.Code())
-	}
-	return OpResult{Op: labelExecute, Success: true}
 }
 
 // parsePayload decodes and validates the shared command payload. The path is validated for shape

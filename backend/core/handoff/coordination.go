@@ -184,6 +184,11 @@ const (
 // must not decrease and at least one must increase (see Advances). CANCELLED
 // binds the same intent and seal even if drainage never completed, and has no
 // token or coordinates.
+//
+// The body is immutable and there is one per intent. Once its stored envelope
+// has expired DM may sign the SAME canonical body again with a new window. CD
+// answers an identical body as a replay, with no second transition, and refuses
+// any other body for that intent. A seal and a Drained are never signed again.
 type Decision struct {
 	Intent        Intent
 	SealHash      Digest

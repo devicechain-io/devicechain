@@ -16,13 +16,21 @@ import (
 	"gorm.io/gorm"
 )
 
+// Exercise the predecessor CAS, pagination, and lock-failure fixtures in
+// isolation. No production writer can install this test participant.
+type predecessorClaim struct{}
+
+func (predecessorClaim) observe(*gorm.DB, Command) error                              { return nil }
+func (predecessorClaim) lock(*gorm.DB) error                                          { return nil }
+func (predecessorClaim) persist(*gorm.DB, Command, string, *controljournal.Row) error { return nil }
+
 func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	api := newCampaignTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
-		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}))
+		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}))
 	// ActivationBinding also supplies the composite release key. The
 	// identity has a stronger, tenant-only conflict key in PostgreSQL.
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)
@@ -63,7 +71,7 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 		}
 		return ControlEvidenceAnswer{Decisions: decisions}, nil
 	})
-	return api, ctx
+	return api, context.WithValue(ctx, dispatchClaimKey{}, predecessorClaim{})
 }
 
 func TestControlBeforeEnqueue(t *testing.T) {
@@ -188,6 +196,9 @@ func TestCoverageLockPrecedesPeerRead(t *testing.T) {
 	db.Dialector = admissionDialect{db.Dialector}
 	locked := false
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == sharedOwnerFence {
+			return
+		}
 		require.Equal(t, "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", tx.Statement.SQL.String())
 		require.Equal(t, []any{"acme", "pump"}, tx.Statement.Vars)
 		locked = true
@@ -221,6 +232,7 @@ func TestDispatchNonceIsTransactionLocal(t *testing.T) {
 	var connection gorm.ConnPool
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 		switch tx.Statement.SQL.String() {
+		case sharedOwnerFence:
 		case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
 			connection = tx.Statement.ConnPool
 		case "SELECT set_config('dc.dispatch_nonce', ?, true)":
@@ -566,7 +578,7 @@ func TestPullReservesResponseTime(t *testing.T) {
 }
 
 func TestPullAdmissionFailure(t *testing.T) {
-	for _, failure := range []string{"policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
+	for _, failure := range []string{"fence", "policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
 		t.Run(failure, func(t *testing.T) {
 			api, ctx, commands := admittedPullPair(t)
 			db := api.RDB.Database
@@ -598,6 +610,8 @@ func TestPullAdmissionFailure(t *testing.T) {
 			}))
 			require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 				switch tx.Statement.SQL.String() {
+				case sharedOwnerFence:
+					inject(tx, "fence")
 				case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
 					inject(tx, "lock")
 				case "SELECT set_config('dc.dispatch_nonce', ?, true)":

@@ -43,4 +43,15 @@ subjects:
   - kind: ServiceAccount
     name: {{ $name }}
     namespace: {{ $namespace }}
+{{- with include "devicechain.claimReadinessReleaseName" . }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ . }}
+  namespace: {{ $namespace }}
+immutable: true
+data:
+  release.json: {{ $census.release | quote }}
+{{- end }}
 {{- end }}

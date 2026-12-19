@@ -3,10 +3,11 @@
 
 import type { MeasurementSample, WidgetInstance } from '@devicechain/dashboards';
 import { WidgetTimeZoneProvider, type MeasurementStreamState } from '@devicechain/widget-sdk';
-import { cleanup, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Table } from './widgets/table';
+import { OpenBoardContext } from './board-navigation';
 
 let originalLang: string | null;
 beforeEach(() => {
@@ -39,6 +40,15 @@ const widget: WidgetInstance = {
   datasource: { kind: 'device', deviceToken: 'pump-3', measurements: [sample.name] },
   options: { precision: 2 },
 };
+
+it('opens the authored board from a measurement row', () => {
+  const openBoard = vi.fn();
+  render(<OpenBoardContext.Provider value={openBoard}>
+    <Table widget={{ ...widget, options: { openBoard: 'pump-detail', openBoardSlot: 'device' } }} data={data} />
+  </OpenBoardContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: sample.name }));
+  expect(openBoard).toHaveBeenCalledWith({ boardToken: 'pump-detail', slot: 'device', deviceToken: 'pump-3' });
+});
 
 describe('telemetry table headers', () => {
   it.each([

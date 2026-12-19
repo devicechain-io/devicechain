@@ -34,8 +34,8 @@ const DECLARES_IDS = ['builtin-descriptors.ts', 'builtin-option-docs.ts'];
 // The only id-keyed tables that may exist, and only as READ-ONLY views derived from the
 // descriptors. No other source may mention them: a renderer reaching for one is dispatch.
 // documented-descriptors.ts builds the PUBLISHED (documented) WIDGET_OPTIONS, a view like options.ts's.
-const DERIVED_VIEWS = /\b(WIDGET_CHANNEL|WIDGET_BINDS_DATASOURCE|WIDGET_OPTIONS|WIDGET_TYPES|WIDGET_CONSTRAINTS)\b/;
-const VIEW_HOLDERS = ['registry.ts', 'options.ts', 'index.ts', 'documented-descriptors.ts'];
+const DERIVED_VIEWS = /\b(WIDGET_OPTIONS|WIDGET_TYPES|WIDGET_CONSTRAINTS)\b/;
+const VIEW_HOLDERS = ['options.ts', 'index.ts', 'documented-descriptors.ts'];
 
 // The removed per-channel component tables must not come back in any form.
 const COMPONENT_TABLES = /\b(?:ALARM_|CONTROL_|SELECTION_|LOCATION_)?WIDGET_REGISTRY\b/;
@@ -75,7 +75,7 @@ function dispatchViolations(file: string, code: string): string[] {
   const found: string[] = [];
   if (COMPONENT_TABLES.test(code)) found.push('references a per-channel component table');
   if (!VIEW_HOLDERS.includes(base) && !DECLARES_IDS.includes(base) && DERIVED_VIEWS.test(code)) {
-    found.push('reads a derived by-id view (WIDGET_CHANNEL/OPTIONS/...) instead of the registry');
+    found.push('reads a derived by-id view (WIDGET_OPTIONS/...) instead of the registry');
   }
   // The chart helpers speak ECharts' vocabulary (a series of type 'gauge'), which is not a widget id.
   if (!DECLARES_IDS.includes(base) && !file.startsWith('widget-sdk/src/chart/')) {
@@ -95,7 +95,6 @@ describe('no central built-in-ID dispatch in widgets/src or widget-sdk/src', () 
       'widgets/src/connected-widget.tsx',
       'widgets/src/dashboard-renderer.tsx',
       'widgets/src/binding-policy.ts',
-      'widgets/src/registry.ts',
       'widgets/src/builtin-registry.ts',
       'widgets/src/widgets/gauge.tsx',
       'widgets/src/widgets/map.tsx',
@@ -113,7 +112,7 @@ describe('no central built-in-ID dispatch in widgets/src or widget-sdk/src', () 
       ['an id comparison', "if (widget.type === 'gauge') return 1;"],
       ['a switch case', "switch (w.type) { case 'alarm-count': break; }"],
       ['an id-keyed object', "const sizes = { 'alarm-count': 50 };"],
-      ['a derived view read', 'const c = WIDGET_CHANNEL[widget.type];'],
+      ['a derived view read', 'const c = WIDGET_OPTIONS[widget.type];'],
       ['a revived component table', 'const C = ALARM_WIDGET_REGISTRY[type];'],
     ])('flags %s', (_name, code) => {
       expect(dispatchViolations('widgets/src/connected-widget.tsx', code)).not.toEqual([]);
