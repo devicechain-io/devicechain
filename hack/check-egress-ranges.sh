@@ -285,7 +285,12 @@ assert_no_render_context_branches() {
       END { if (matches == 1 && line) print line }
     ' "$affinity_job")" || return 2
   fi
+  # ingress-handoff-guard.yaml reads live Ingress objects with lookup to refuse an upgrade that would
+  # delete them. It emits no resources, so no egress rule can sit behind it; offline renders see
+  # no objects and still render. TestTheChartRefusesToPruneLiveIngressesUnlessToldTo
+  # (deploy/charttest) renders it offline and against a live list.
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
+    grep -v '/ingress-handoff-guard\.yaml:' |
     grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name|\$mount := lookup "v1" "Secret" \$ns \$mountName|\$live := lookup "v1" "Secret" \$ns \$name) -\}\}$' || true)"
   if [ -n "$upgrade_line" ]; then
     hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
