@@ -118,5 +118,18 @@ func TestBootstrapCannotActivateStaticKeyTrust(t *testing.T) {
 	t.Setenv("DC_PROVIDER_TLS_KEY", "key")
 	t.Setenv("DC_PROVIDER_AUTH_PUBLIC_KEY", filepath.Join(t.TempDir(), "public.pem"))
 	require.NoError(t, os.WriteFile(os.Getenv("DC_PROVIDER_AUTH_PUBLIC_KEY"), []byte("pending-provider-identity"), 0600))
-	require.ErrorContains(t, serve(), "browser sign-in and key trust")
+	require.ErrorContains(t, serve(serverRuntime{}), "browser sign-in and key trust")
+}
+
+// A console setting without DC_PROVIDER_ORIGIN must not fall back to the
+// bearer-only provider: the operator meant to switch the console on.
+func TestPartialConsoleConfigurationIsRefused(t *testing.T) {
+	for _, name := range []string{"DC_PROVIDER_SESSION_KEY", "DC_PROVIDER_PREVIOUS_KEY", "DC_PROVIDER_STANDING", "DC_PROVIDER_OIDC_CLIENT_ID", "DC_PROVIDER_EXTERNAL_ISSUER", "DC_PROVIDER_EXTERNAL_CLIENT_ID"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "x")
+			t.Setenv("DC_PROVIDER_AUTH_PUBLIC_KEY", filepath.Join(t.TempDir(), "absent.pem"))
+			_, err := apiValidator()
+			require.ErrorContains(t, err, "partial console configuration")
+		})
+	}
 }

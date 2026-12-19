@@ -100,7 +100,7 @@ export function FleetCount({ widget, data }: WidgetProps) {
   }
 
   const frame = (
-    <WidgetFrame title={title}>
+    <WidgetFrame title={title} severity={counted?.worst}>
       {({ size, scale }) => {
         const room = Math.round(CAPTION_ROOM_PX * scale) * (Number(Boolean(caption)) + notes.length);
         const fit = { width: size.width, height: Math.max(Math.round(FIT_MIN_FONT_PX * scale), size.height - room) };

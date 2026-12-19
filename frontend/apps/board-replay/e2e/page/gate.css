@@ -18,3 +18,7 @@ body {
 #gate-root {
   height: auto;
 }
+
+[data-depth-fixture] #gate-root > :first-child {
+  min-height: 100vh;
+}

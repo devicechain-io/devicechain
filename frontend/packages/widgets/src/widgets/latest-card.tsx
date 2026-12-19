@@ -83,7 +83,7 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
   // Sticky: the longest length seen lately, so a value crossing 9.99 -> 10.01 holds its size.
   const chars = useStickyChars(display.length + (sample?.value != null && unit ? Math.ceil(unit.length / 2) + 1 : 0));
   const frame = (
-    <WidgetFrame title={title} sampleTime={sample?.occurredTime ?? null}>
+    <WidgetFrame title={title} severity={band?.level} sampleTime={sample?.occurredTime ?? null}>
       {({ size, scale }) => {
         // No reading: say why, rather than print a bare dash.
         if (sample?.value == null) {

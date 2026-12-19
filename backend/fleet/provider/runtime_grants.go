@@ -19,6 +19,7 @@ func RuntimeGrants() []rdb.Grant {
 		{Table: rdb.FenceTable, Privs: []rdb.Priv{s}},
 		{Table: "audit_events", Privs: []rdb.Priv{s, i}, Sequences: true},
 		{Table: "provider_project_grants", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
+		{Table: "provider_browser_states", Privs: []rdb.Priv{s, i, u, d}},
 		{Table: "provider_clusters", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
 		{Table: "provider_instances", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adopted"}}},
 		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},

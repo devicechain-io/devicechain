@@ -73,6 +73,7 @@ import { Board } from '../../src/Board';
 import { parseCanvas } from '../../src/embed';
 import { EmbedStage } from '../../src/EmbedStage';
 import { anchorsOf } from '../../src/load';
+import { CoolingSource, depthDefinition } from './depth-board';
 
 type Loader = () => Promise<string>;
 
@@ -194,6 +195,17 @@ async function prepare(boardParam: string | null, recordingParam: string | null)
   };
 }
 
+async function prepareDepth(params: URLSearchParams): Promise<Prepared> {
+  document.documentElement.dataset.depthFixture = '';
+  const registry = hostWidgetRegistry();
+  const look = params.get('depth');
+  const depth = look === 'glass' || look === 'solid' ? look : undefined;
+  const definition = parseDashboardDefinition(depthDefinition(depth, params.has('wall'), params.has('legacy')), { catalog: registry.catalog });
+  await preloadWidgets(registry, definition.widgets.map((widget) => widget.type));
+  if (!params.has('wall')) Date.now = () => SYNTHETIC_NOW;
+  return { definition, registry, source: new CoolingSource(SYNTHETIC_NOW), resolver: syntheticResolver, lister: syntheticLister };
+}
+
 interface EmbedCase {
   canvas: { width: number; height: number };
   reflow: boolean;
@@ -289,7 +301,7 @@ async function main() {
     // fallback face and then reflowed.
     await Promise.all(['400', '500', '600', '700'].map((w) => document.fonts.load(`${w} 16px "Inter Variable"`)));
     if (params.has('fleet')) return await drawFleetCard(params.get('fleet'));
-    let prepared = await prepare(params.get('board'), params.get('recording'));
+    let prepared = params.has('depth') ? await prepareDepth(params) : await prepare(params.get('board'), params.get('recording'));
     if (params.get('palette') === 'operator') {
       const { definition } = prepared;
       prepared = { ...prepared, definition: { ...definition, canvas: { ...definition.canvas, palette: 'operator' } } };

@@ -70,8 +70,9 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
   const wantsTrend = optBoolean(widget.options, 'sparkline');
   const polarity = optString(widget.options, 'deltaPolarity');
 
+  const band = reading.kind === 'value' ? bandAt(thresholds, reading.value) : undefined;
   const card = (
-    <WidgetFrame title={title} sampleTime={stat === 'last' ? (reading.kind === 'value' ? reading.time ?? null : null) : undefined}>
+    <WidgetFrame title={title} severity={band?.level} sampleTime={stat === 'last' ? (reading.kind === 'value' ? reading.time ?? null : null) : undefined}>
       {({ size, scale }) => {
         if (reading.kind === 'empty') {
           if (data.exactSeed?.status === 'loading') return <LevelEmpty message={strings.loading} />;
@@ -97,7 +98,6 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
         }
         // A count is a number of readings: it has no unit, and no decimals.
         const isCount = reading.stat === 'count';
-        const band = bandAt(thresholds, reading.value);
         const bandLabel = optBoolean(widget.options, 'showBandLabel') ? band?.label : undefined;
         const room = Math.round(scale * (CAPTION_ROOM_PX * (data.comparison ? 3 : 1) + (bandLabel ? BAND_LABEL_ROOM_PX : 0)));
         // The trend strip, when asked for and when it fits. It takes room from the figure only while
