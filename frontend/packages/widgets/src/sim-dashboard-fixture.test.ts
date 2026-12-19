@@ -55,6 +55,9 @@ const TOWERPULSE_ANNEX = 'tp-annex-dashboard';
 // by the generic per-board block and have no pathology of their own.
 const HARBORPULSE = 'hp-dashboard';
 const HARBORPULSE_LOFTS = 'hp-lofts-dashboard';
+// Officepulse's smart-office board. The generic per-board block covers it; the block at the end of
+// this file holds the options that make it that board.
+const OFFICEPULSE = 'op-dashboard';
 
 // Every fixture on disk. The per-board block below walks THIS list rather than a
 // hand-written one, so a board added by any scenario is covered by every generic
@@ -124,7 +127,7 @@ describe('the sim dashboard fixtures', () => {
   // side's manifest/disk equality and by the named tests below failing to read a file
   // that moved.
   it('are exactly the boards this file knows about', () => {
-    expect(fixtureTokens()).toEqual([BUILDINGPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
+    expect(fixtureTokens()).toEqual([BUILDINGPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
   });
 
   it('parse without throwing', () => {
@@ -408,5 +411,67 @@ describe('the towerpulse annex board', () => {
 
   it('is not the operator board re-opened', () => {
     expect(def().widgets.length).toBeLessThan(parsed(TOWERPULSE).widgets.length);
+  });
+});
+
+// The smart-office board is what a facilities manager opens: the options it leans on are the ones
+// that make it that board, so each is held here, and the option schema that gates it is shown to fail
+// on a planted defect (a gate that cannot fail is checking nothing).
+describe('the officepulse board', () => {
+  const def = () => parsed(OFFICEPULSE);
+  const widget = (id: string) => {
+    const found = def().widgets.find((w) => w.id === id);
+    if (!found) throw new Error(`the officepulse board has no widget ${id}`);
+    return found;
+  };
+
+  it('draws electricity and water as hourly sums beside the period before', () => {
+    for (const id of ['op-energy-by-hour', 'op-water-by-hour']) {
+      expect(widget(id).type).toBe('timeseries-chart');
+      expect(widget(id).options).toMatchObject({
+        seriesType: 'bar', bucketStatistic: 'sum', bucketResolution: '60', compareTo: 'previousPeriod',
+      });
+    }
+  });
+
+  it('says in words what each reading means, and lets a viewer narrow and open the alarms', () => {
+    for (const id of ['op-room-temp', 'op-room-air', 'op-room-humidity']) {
+      expect(widget(id).options?.showBandLabel, `${id} prints no band`).toBe(true);
+    }
+    expect(widget('op-alarms').options).toMatchObject({ viewerFilters: true, selectionTarget: 'room' });
+  });
+
+  it('opens a room from the floor: a table row picks the room slot, which hangs off the floor', () => {
+    expect(widget('op-rooms').options?.selectionTarget).toBe('room');
+    const room = def().slots?.room;
+    expect(room?.type).toBe('device');
+    expect(room?.scope).toEqual({ parent: 'floor', strategy: 'manual' });
+    expect(def().slots?.floor?.candidates).toEqual({ areaType: 'op-floor' });
+  });
+
+  it('puts a dot for every room on its floor plan, each reading that room', () => {
+    for (const id of ['op-plan-1', 'op-plan-2']) {
+      const spots = widget(id).options?.hotspots as Array<Record<string, unknown>>;
+      expect(spots.length).toBe(4);
+      for (const spot of spots) {
+        expect(spot.deviceToken).toMatch(/^op-room-\d{3}$/);
+        expect(spot.measurement).toBe('co2');
+      }
+    }
+  });
+
+  // The negative control: the same gate the generic block above uses, fed the board with one
+  // planted defect each, must name it.
+  it('fails the option gate on an option no widget reads, and on a wrong type', () => {
+    const issues = (mutate: (board: Record<string, unknown>) => void) => {
+      const board = JSON.parse(JSON.stringify(raw(OFFICEPULSE))) as { widgets: Array<{ id: string; options: Record<string, unknown> }> };
+      mutate(board);
+      return validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`);
+    };
+    expect(issues(() => {})).toEqual([]);
+    expect(issues((b) => { b.widgets.find((w) => w.id === 'op-energy-by-hour')!.options.compareTooo = 'previousPeriod'; }))
+      .toContain('op-energy-by-hour:compareTooo');
+    expect(issues((b) => { b.widgets.find((w) => w.id === 'op-room-air')!.options.showBandLabel = 'yes'; }))
+      .toContain('op-room-air:showBandLabel');
   });
 });

@@ -169,6 +169,22 @@
       "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"harness-overtemp\"},\"type\":\"raiseAlarm\"}],\"name\":\"Load-test harness over-temp\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"temp\",\"op\":\"gt\",\"threshold\":30}}"
     },
     {
+      "producer": "officepulse",
+      "ruleToken": "op-air-quality",
+      "profileToken": "op-room-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MINOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"op-air-quality\"},\"type\":\"raiseAlarm\"}],\"name\":\"Officepulse poor air quality\",\"severity\":\"minor\",\"type\":\"threshold\",\"when\":{\"metric\":\"co2\",\"op\":\"gt\",\"threshold\":1000}}"
+    },
+    {
+      "producer": "officepulse",
+      "ruleToken": "op-room-too-hot",
+      "profileToken": "op-room-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MAJOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"op-room-too-hot\"},\"type\":\"raiseAlarm\"}],\"name\":\"Officepulse room too hot\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"temperature\",\"op\":\"gt\",\"threshold\":27}}"
+    },
+    {
       "producer": "sitepulse",
       "ruleToken": "sp-dozer-rule-lowfuel",
       "profileToken": "sp-dozer-profile",

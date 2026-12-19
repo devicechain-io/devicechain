@@ -442,6 +442,7 @@ var Registry = map[string]func(int64, Load) Sim{
 	"fleetpulse":    NewFleetpulse,
 	"towerpulse":    NewTowerpulse,
 	"harborpulse":   NewHarborpulse,
+	"officepulse":   NewOfficepulse,
 }
 
 // ManifestIds returns the Registry's known manifest ids, sorted — a single
