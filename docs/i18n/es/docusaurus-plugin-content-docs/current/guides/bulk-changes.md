@@ -14,7 +14,7 @@ El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCa
 
 Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
 
-Con la vista previa de instantáneas habilitada, al activar los contadores particionados o desplegar device-management la API rechaza temporalmente la creación de cambios masivos con instantáneas y devuelve `BULK_CHANGES_NOT_ACTIVATED`. Una vez que todas las réplicas de device-management ejecuten la misma versión con la vista previa habilitada, espera unos 35 segundos y vuelve a intentarlo.
+Con la vista previa de instantáneas habilitada, al crear un cambio masivo con instantáneas después de un despliegue de device-management, incluido uno que activa los contadores particionados, puedes recibir `BULK_CHANGES_NOT_ACTIVATED`. Un pod puede indicar que `startActivated` es `true` mientras otro aún rechaza la solicitud. Una vez que todas las réplicas de device-management ejecuten la misma compilación con la vista previa habilitada, espera unos 35 segundos y vuelve a intentarlo.
 
 ## Acceso {#access}
 
