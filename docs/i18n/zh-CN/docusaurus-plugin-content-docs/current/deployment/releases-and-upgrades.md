@@ -5,8 +5,8 @@ title: 发布与升级
 
 # 发布与升级 {#releases--upgrades}
 
-DeviceChain 以预构建、带版本的容器镜像及 Helm chart 发布。
-运行时**不需要**构建任何内容：拉取已发布版本、安装 chart，即可通过滚动更新原地升级。
+按照[安装指南](./bootstrap.md)，使用 `dcctl install` 准备集群，再用 `dcctl bootstrap`
+创建实例。[终端安装器](./install-terminal-ui.md)会引导你完成相同的步骤。要将实例更新到新版本，请参阅[滚动升级](#rolling-upgrades)。
 
 :::warning 某些版本无法直接升级
 
@@ -84,53 +84,41 @@ GA 之前发布频繁，因此**次版本**表示里程碑，例如重要功能�
 
 ## 安装指定版本 {#installing-a-specific-version}
 
-将镜像标签固定为所需发布：
-
-下面的 `DC_ROOT_KEY` 是实例密钥存储的根密钥，每种 profile 都必需。
-用 `openssl rand -base64 32` 生成一次，在每次安装和升级中原样传入。
-原因参见[使用 Helm 部署](./kubernetes-operator.md#deploying-with-helm)。
-
-将 `<version>` 替换为真实发布标签，[发布页面](https://github.com/devicechain-io/devicechain/releases)提供清单。
-未发布值会在拉取时失败，而非安装时失败。
+在[发布页面](https://github.com/devicechain-io/devicechain/releases)下载所需版本的 `dcctl`。
+在两条命令中使用同一版本标签。以下示例创建本地实例。
 
 ```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
+dcctl install local --compact --version <version>
+dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 ```
 
-Helm chart 本身也以 OCI 制品发布，因此无需检出仓库即可安装。
-chart 版本是去掉前导 `v` 的发布版本：`--version 0.16.0` 安装 `v0.16.0`。
-无需查找另一套版本号；`helm show chart oci://ghcr.io/devicechain-io/charts/devicechain` 显示最新版本，
-`--version` 会拒绝从未发布的版本：
+`dcctl` 安装的 chart 也作为 OCI 制品发布。chart 标签省略发布和镜像标签开头的 `v`。
+[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain)列出了已发布的 chart 版本、默认取值和模板。
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <chart-version> \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
+## 升级现有的 Helm 安装 {#chart-only-upgrade}
 
-chart 也列在 [Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain)，
-展示每个发布版本、默认值和渲染后的模板。
+此流程仅适用于已直接使用 Helm 安装的实例。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
 
-### 升级仅用 chart 安装的实例 {#chart-only-upgrade}
+`dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
-通过 `helm install` 而非 `dcctl bootstrap` 安装的实例，使用 `helm upgrade` 升级，
-且仍有一个 `dcctl` 路径没有的陷阱。
-
-`dcctl upgrade` 不适用：它从集群读回实例声明和配置文档，而仅用 chart 的安装没有这两者。
+**实例仍在 v1.18 时，先把流量完全切换到 Gateway。** v2.0 chart 只接受
+`ingress.controller: gateway`，不再有 `ingress.legacy`、`ingress.className`、
+`ingress.annotations` 和 `ingress.uploadMaxBodySize`。设置了其中任何一项的值文件会被拒绝，
+仍拥有 Ingress 对象的 release 也会被拒绝。在 v1.18 上设置 `ingress.controller: gateway` 和
+`ingress.legacy.enabled: true`（如使用 TLS，请在 `ingress.gateway.tlsSecretName` 中为 Gateway
+指定独立的 TLS Secret），让两种入口同时提供该主机。确认主机能通过 Gateway 应答，再切换 DNS。
+之后才从你沿用的值中移除 `ingress.legacy`、`ingress.className`、`ingress.annotations` 和
+`ingress.uploadMaxBodySize`，并为升级设置 `ingress.removeLegacyRoutes: true`。步骤与检查见
+[迁移到 Traefik](./ingress-cutover.md)。
 
 运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
 每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。
 将这些连接加到所有可能同时运行的 Pod 的业务连接池容量中，包括滚动更新期间并行运行的新旧 Pod。
 开始升级前，请确认登录角色的连接上限和服务器的 `max_connections` 都能容纳这一峰值。
 
-下方 release 名为 `dc`，因为上面的 `helm install` 选择此名。
-通过 `dcctl bootstrap` 安装的实例，其 release 按实例命名：`devicechain` 安装为 `dc-devicechain`。
-针对这些实例执行任何 `helm` 命令时，应使用该名称。
+如果现有的 `full` release 没有足够的连接预算来启用 `automation`，请在沿用的取值中清空 `profile`，并提供一份不含 `automation` 的显式 `enabledFunctionalAreas` 列表。
+
+请使用目标版本的 chart。示例使用 `default` 命名空间中的 release `dc`。请替换为现有 Helm release 的名称和 release 所在的命名空间。
 
 ```bash
 helm get values dc -n default -o yaml > dc-values.yaml
@@ -140,7 +128,7 @@ helm upgrade dc deploy/helm/devicechain \
   -f dc-values.yaml \
   --set image.tag=<new-version>
 
-rm dc-values.yaml   # this file holds your instance's secrets
+rm dc-values.yaml   # 此文件包含实例机密
 ```
 
 :::warning 保留原值：只使用 `--set image.tag=…` 不会成功
@@ -160,7 +148,7 @@ Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config
 
 :::caution 实例配置来自你管理的 Secret 时
 通过 `instance.existingSecret` 挂载非 chart 写入的 Secret，即 External Secrets 和 sealed-secrets 常用形态，
-现在必须满足四项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
+现在必须满足五项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
 release 中不会发生任何变化；拒绝就是全部效果。
 
 - **Secret 必须命名为 `dci-<instance.id>-config`**，位于实例命名空间。
@@ -183,6 +171,10 @@ release 中不会发生任何变化；拒绝就是全部效果。
   代理位于实例命名空间时使用短 Service 名，位于其他位置时使用 `<service>.<namespace>`。
   它决定 PodMonitor 监视哪个命名空间；不一致的默认值会导致什么也不监视。
   也可设置 `metrics.natsPodMonitor=false`。
+- **必须设置 `instance.existingRootKeySecret`**：设为 `dci-<instance.id>-root-key`，即实例命名空间中的
+  Secret，其 `rootKey` 条目保存实例原始的 base64 256 位密钥。同一把原始密钥还须保留在
+  `dci-<instance.id>-config` Secret 的 `instance` 条目中；两者不一致或缺少任何一个，渲染都会被拒绝。
+  升级时切勿更换密钥。
 
 每个 `helm` 错误都会指出所需值和原因。
 chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，以及未部署 AI 功能区时移除

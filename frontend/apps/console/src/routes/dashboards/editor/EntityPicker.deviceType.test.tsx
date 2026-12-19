@@ -92,20 +92,28 @@ describe('EntityPicker kind="deviceType"', () => {
     expect(optionTokens()).toContain('retired');
   });
 
-  it('shows the whole "unknown type <token>" text: it wraps rather than truncating, and carries a title', async () => {
+  it('wraps unknown tokens and only shows a tooltip for a clipped name', async () => {
     const token = 'a-long-retired-device-type-token-that-would-not-fit-in-a-narrow-row';
     render(<EntityPicker kind="deviceType" value={token} onChange={vi.fn()} />);
     await waitFor(() => expect(trigger().textContent).toContain(`unknown type ${token}`));
     const label = trigger().querySelector('span')!;
     expect(label.className).not.toContain('truncate');
     expect(label.className).toContain('break-all');
-    expect(label.getAttribute('title')).toBe(`unknown type ${token}`);
+    fireEvent.focus(trigger());
+    expect(screen.queryByRole('tooltip')).toBeNull();
     // A name that resolves keeps the single-line form, with the full name on hover.
     cleanup();
     render(<EntityPicker kind="deviceType" value="thermostat" onChange={vi.fn()} />);
     await waitFor(() => expect(trigger().textContent).toContain('Thermostat'));
     expect(trigger().querySelector('span')!.className).toContain('truncate');
-    expect(trigger().querySelector('span')!.getAttribute('title')).toBe('Thermostat');
+    fireEvent.focus(trigger());
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    const selected = trigger().querySelector('span')!;
+    Object.defineProperty(selected, 'clientWidth', { value: 20 });
+    Object.defineProperty(selected, 'scrollWidth', { value: 70 });
+    fireEvent.blur(trigger());
+    fireEvent.focus(trigger());
+    expect(screen.getByRole('tooltip').textContent).toBe('Thermostat');
   });
 
   it('loads and offers a stored type on a later page', async () => {

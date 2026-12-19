@@ -140,7 +140,7 @@ function IngestFailuresView() {
           <ToggleButton
             key={r}
             pressed={reason === r}
-            title={t(`reasonHint_${r}`)}
+            tooltip={t(`reasonHint_${r}`)}
             onClick={() => setReason(reason === r ? '' : r)}
             className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
@@ -202,7 +202,7 @@ function IngestFailuresView() {
                   </DataTableCell>
                   <DataTableCell>
                     {row.suppressed > 0 ? (
-                      <Badge variant="outline" title={t('suppressedHint')}>
+                      <Badge variant="outline" tooltip={t('suppressedHint')}>
                         {t('suppressedBadge', { count: row.suppressed })}
                       </Badge>
                     ) : (

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { type ReactNode } from 'react';
 import { ChevronRight, LayoutDashboard } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -78,9 +79,9 @@ function Age({ value }: { value: string | null | undefined }) {
   const amount = Math.floor(minutes / (unit === 'minute' ? 1 : unit === 'hour' ? 60 : 1440));
   const relative = new Intl.RelativeTimeFormat(i18n.resolvedLanguage ?? 'en').format(-amount, unit);
   return (
-    <time dateTime={value} title={formatDateTime(value)}>
-      {minutes === 0 ? t('justNow') : relative}
-    </time>
+    <TextTooltip text={formatDateTime(value)} showOnTouch>
+      <time dateTime={value} tabIndex={0}>{minutes === 0 ? t('justNow') : relative}</time>
+    </TextTooltip>
   );
 }
 

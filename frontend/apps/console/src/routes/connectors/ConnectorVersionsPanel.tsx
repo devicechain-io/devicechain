@@ -138,7 +138,7 @@ export function ConnectorVersionsPanel({
             onClick={() => setPublishing(true)}
             data-shot="version-publish-button"
             disabled={dirty}
-            title={dirty ? t('publishDisabledTitle') : undefined}
+            disabledReason={dirty ? t('publishDisabledTitle') : null}
             className="shrink-0"
           >
             <Rocket size={16} /> {t('publish')}

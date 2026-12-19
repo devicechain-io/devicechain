@@ -88,14 +88,15 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	for _, tenant := range []string{"active", "peer"} {
 		ctx := core.WithTenant(t.Context(), tenant)
 		op := commandOperation{DMErasureEpoch: new(int64), Binding: controljournal.ActivationBinding{TenantId: tenant, Incarnation: 1, ErasureEpoch: new(int64),
-			Epoch: 17, Revision: 3, Target: control.ModeEnforce, RequestID: "activate"}, SignedBinding: []byte("binding")}
+			Epoch: 17, Revision: 3, Target: control.ModeEnforce, RequestID: "activate"}, SignedBinding: []byte("binding"), Deadline: time.Now().Add(time.Minute)}
 		for _, phase := range []controljournal.OwnerState{controljournal.OwnerPrepared, controljournal.OwnerCommitted, controljournal.OwnerReleased} {
 			op.Phase = phase
 			if phase == controljournal.OwnerReleased {
 				op.Authorization = []byte("authorized")
 			}
 			for range 2 {
-				require.NoError(t, api.applyCommandOperation(ctx, op, func(commandOperation) error { return nil }))
+				_, err := api.applyCommandOperation(ctx, op)
+				require.NoError(t, err)
 			}
 		}
 	}

@@ -6,10 +6,12 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -22,7 +24,7 @@ import (
 // device another key that a profile change has just declared. Each writer below is allowed
 // to write its own key. It is refused only when the new document changes what the device
 // gets for a held key.
-var heldKeyPaths = []string{"set", "delete", "import", "bulk", "restore"}
+var heldKeyPaths = []string{"set", "delete", "import", "bulk", "restore", "copy"}
 
 func heldKeyImportResult(rows []*FacetValueImportRowResult, err error) error {
 	if err != nil || rows[0].Code == nil {
@@ -55,17 +57,27 @@ func TestWriteDoesNotSendAnotherHeldKey(t *testing.T) {
 // A hold placed after a person's write must also cover a profile change
 // that would first deliver that value or remove it from the device.
 func TestHeldManualKeySideEffect(t *testing.T) {
-	for _, path := range []string{"set", "service", "bulk", "restore", "copy"} {
-		for _, change := range []string{"add", "drop"} {
-			t.Run(path+"/"+change, func(t *testing.T) {
+	for _, path := range append([]string{"service"}, heldKeyPaths...) {
+		for _, variant := range []string{"add", "drop", "add/another person's", "drop/another person's"} {
+			change, _, another := strings.Cut(variant, "/")
+			t.Run(path+"/"+variant, func(t *testing.T) {
 				armed(t)
 				api, ctx := configTestApi(t)
+				// The held value is the caller's own, or that of a person who has no part
+				// in this write or in the hold.
+				author := ctx
+				if another {
+					author = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: "zoe"})
+				}
 				db := api.RDB.DB(core.WithSystemContext(ctx))
-				require.NoError(t, db.AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
+				require.NoError(t, db.AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
 					&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
 					&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 				base := []ConfigurationKey{{Key: "k", ValueType: "STRING"}}
-				before, after := base, append(base, ConfigurationKey{Key: "held", ValueType: "STRING"})
+				if path == "import" {
+					base = append(base, ConfigurationKey{Key: "f1", ValueType: "STRING"})
+				}
+				before, after := base, append(slices.Clone(base), ConfigurationKey{Key: "held", ValueType: "STRING"})
 				if change == "drop" {
 					before, after = after, before
 				}
@@ -78,14 +90,20 @@ func TestHeldManualKeySideEffect(t *testing.T) {
 				}
 				// Seed a restore target. Copy uses the same values on a second device.
 				dev := seedConfiguredDevice(t, api, ctx, after)
-				setShared(t, api, ctx, "dev", "held", AttributeValueString, "manual")
+				setShared(t, api, author, "dev", "held", AttributeValueString, "manual")
+				if path == "import" {
+					_, err := api.SetFacetKey(ctx, &FacetKeySetRequest{MemberType: "device", Key: "f1", ValueType: "STRING"})
+					require.NoError(t, err)
+					setShared(t, api, ctx, "dev", "f1", AttributeValueString, "old")
+				}
 				setShared(t, api, ctx, "dev", "k", AttributeValueString, "target")
 				target := countRevisions(t, api, ctx)
 				if path == "copy" {
 					_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "src", DeviceTypeToken: "sensor"})
 					require.NoError(t, err)
-					setShared(t, api, ctx, "src", "held", AttributeValueString, "manual")
+					setShared(t, api, author, "src", "held", AttributeValueString, "manual")
 					setShared(t, api, ctx, "src", "k", AttributeValueString, "target")
+					target = desiredOf(t, api, ctx, "src").Revision
 				}
 				declare(before)
 				setShared(t, api, ctx, "dev", "k", AttributeValueString, "current")
@@ -101,6 +119,12 @@ func TestHeldManualKeySideEffect(t *testing.T) {
 				require.NoError(t, err)
 				declare(after)
 
+				recorded, known := headOf(t, api, ctx, dev.ID, "SHARED", "held").Origin()
+				require.True(t, known)
+				require.Equal(t, attributeStampFor(author), recorded)
+				require.Equal(t, control.ClassManual, recorded.Class)
+				require.Equal(t, another, recorded.Writer != attributeStampFor(ctx).Writer)
+
 				var observed []control.Effect
 				boundary := attributeBoundary
 				attributeBoundary = func(j *controljournal.Journal, row *controljournal.Row, active control.Activation, stamp control.PolicyStamp) control.Action {
@@ -113,7 +137,7 @@ func TestHeldManualKeySideEffect(t *testing.T) {
 				if path == "restore" || path == "copy" {
 					checkDocumentAdmissionOrder(t, db)
 				}
-				head := headOf(t, api, ctx, dev.ID, "SHARED", "k")
+				head := headOf(t, api, ctx, dev.ID, "SHARED", writer.key(1))
 				var refusal *ConfigurationRefusal
 				require.ErrorAs(t, writer.write(1), &refusal)
 				require.Equal(t, control.CodeControlHold, refusal.Code)
@@ -124,7 +148,7 @@ func TestHeldManualKeySideEffect(t *testing.T) {
 				}
 				require.Equal(t, []control.Effect{{Stamp: control.Stamp{Class: class}, Kind: control.KindBulk}}, observed)
 				require.Equal(t, latest, readConfig(t, api, ctx).Desired)
-				require.Equal(t, head, headOf(t, api, ctx, dev.ID, "SHARED", "k"))
+				require.Equal(t, head, headOf(t, api, ctx, dev.ID, "SHARED", writer.key(1)))
 				_, err = api.ReleaseControlHold(ctx, hold.Token)
 				require.NoError(t, err)
 				require.NoError(t, writer.write(1))
@@ -185,17 +209,24 @@ func exerciseHeldKeyMint(t *testing.T, api *Api, ctx context.Context, tenant, pa
 	}
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 	var restoreTo [4]int64
-	if path == "restore" {
-		// Revisions to go back to: 1 without the new key, 2 and 3 with it.
-		setConfigAttr(t, api, originService(ctx), AttributeScopeShared, "kept", AttributeValueString, "kept")
+	document := path == "restore" || path == "copy"
+	if document {
+		// Revisions to go back to, or to copy: 1 without the new key, 2 and 3 with it.
+		from := dev.Token
+		if path == "copy" {
+			from = "src"
+			_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: from, DeviceTypeToken: "sensor"})
+			require.NoError(t, err)
+		}
+		setShared(t, api, originService(ctx), from, "kept", AttributeValueString, "kept")
 		declare("k", "kept")
-		setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v1")
-		restoreTo[1] = countRevisions(t, api, ctx)
-		setConfigAttr(t, api, originService(ctx), AttributeScopeShared, "new", AttributeValueString, "new")
+		setShared(t, api, ctx, from, "k", AttributeValueString, "v1")
+		restoreTo[1] = desiredOf(t, api, ctx, from).Revision
+		setShared(t, api, originService(ctx), from, "new", AttributeValueString, "new")
 		declare("k", "kept", "new")
 		for _, n := range []int{2, 3} {
-			setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, fmt.Sprintf("v%d", n))
-			restoreTo[n] = countRevisions(t, api, ctx)
+			setShared(t, api, ctx, from, "k", AttributeValueString, fmt.Sprintf("v%d", n))
+			restoreTo[n] = desiredOf(t, api, ctx, from).Revision
 		}
 	}
 	base := []string{"k", "kept", "f1", "f2", "f3"}
@@ -204,7 +235,7 @@ func exerciseHeldKeyMint(t *testing.T, api *Api, ctx context.Context, tenant, pa
 		setConfigAttr(t, api, originService(ctx), AttributeScopeShared, key, AttributeValueString, key)
 	}
 	setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v0")
-	if path == "restore" {
+	if document {
 		declare("k", "kept")
 		base = []string{"k", "kept"}
 		setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v0b")
@@ -282,8 +313,8 @@ func heldKeyWriterFor(t *testing.T, api *Api, ctx context.Context, dev *Device, 
 	k := func(int) string { return "k" }
 	switch path {
 	case "copy":
-		return heldKeyWriter{k, func(int) error {
-			_, err := api.CopyDeviceConfiguration(ctx, "src", dev.Token, nil)
+		return heldKeyWriter{k, func(n int) error {
+			_, err := api.CopyDeviceConfiguration(ctx, "src", dev.Token, &restoreTo[n])
 			return err
 		}}
 	case "set", "service":
@@ -330,6 +361,17 @@ func heldKeyWriterFor(t *testing.T, api *Api, ctx context.Context, dev *Device, 
 			require.Equal(t, FleetPostRefused, posted.Outcome)
 			require.Equal(t, FleetPostingRefused, line.Posting)
 			return &ConfigurationRefusal{Code: line.Code, Message: line.Detail}
+		}}
+	// Sync and repair write no key. They send what the profile has declared since.
+	case "sync":
+		return heldKeyWriter{k, func(int) error {
+			_, err := api.SyncDeviceConfiguration(ctx, dev.Token, 0)
+			return err
+		}}
+	case "repair":
+		return heldKeyWriter{k, func(int) error {
+			require.NoError(t, api.RDB.DB(ctx).Create(&PendingAttributeRepair{EntityType: "device", EntityId: dev.ID, Scope: "SHARED", AttrKey: "k"}).Error)
+			return api.DrainAttributeRepairs(ctx)
 		}}
 	case "restore":
 		return heldKeyWriter{k, func(n int) error {
@@ -434,14 +476,14 @@ func TestHeldKeyCheckAllowsAnEmptyFirstDocument(t *testing.T) {
 // With enforcement off none of these writers asks the claims check anything: no control
 // table is read and no lock is taken for it, and the new key is sent as it always was.
 func TestDormantWritesSkipConfigurationAdmission(t *testing.T) {
-	for _, path := range heldKeyPaths {
+	for _, path := range append([]string{"sync", "repair"}, heldKeyPaths...) {
 		t.Run(path, func(t *testing.T) {
 			require.False(t, attributeClaimsEnabled)
 			armed(t)
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(core.WithSystemContext(ctx))
 			// The control tables do not exist here, so a read of one would also fail the write.
-			require.NoError(t, db.AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}))
+			require.NoError(t, db.AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{}, &PendingAttributeRepair{}))
 			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}, {Key: "new", ValueType: "STRING"}, {Key: "f1", ValueType: "STRING"}})
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "new", AttributeValueString, "new")
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v0")
@@ -449,6 +491,18 @@ func TestDormantWritesSkipConfigurationAdmission(t *testing.T) {
 			require.NoError(t, err)
 			target := countRevisions(t, api, ctx)
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v0b")
+			switch path {
+			case "copy":
+				_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "src", DeviceTypeToken: "sensor"})
+				require.NoError(t, err)
+				setShared(t, api, ctx, "src", "k", AttributeValueString, "copied")
+				target = desiredOf(t, api, ctx, "src").Revision
+			case "sync", "repair":
+				_, err := api.SetDeviceProfileConfigurationDeclaration(ctx, "prof", []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
+				require.NoError(t, err)
+				_, err = api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+				require.NoError(t, err)
+			}
 			writer := heldKeyWriterFor(t, api, ctx, dev, path, [4]int64{1: target})
 
 			var asked []string
