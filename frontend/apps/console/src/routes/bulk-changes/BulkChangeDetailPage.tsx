@@ -33,6 +33,11 @@ function BulkChangeDetail({ token }: { token: string }) {
   const { t } = useTranslation('bulkChanges');
   const [refresh, setRefresh] = useState(0);
   const { data: change, loading, error, refetch } = useQuery(() => getBulkChange(token), [refresh]);
+  const pacing = change?.holdCode === 'RATE_LIMIT';
+  const retrying = change?.progress.retrying;
+  const errorLabel = retrying != null && retrying > 0 ? 'currentErrorCode'
+    : retrying === 0 || change?.progress.planned === 0 ? 'recoveredErrorCode'
+    : 'lastErrorCode';
   const facts = change && [
     [t('kind'), t(`kind_${change.kind}`, { defaultValue: change.kind })],
     [t('createdAt'), formatDateTime(change.createdAt)],
@@ -76,22 +81,35 @@ function BulkChangeDetail({ token }: { token: string }) {
           </dl>
           <section className="space-y-2 rounded-md border p-4">
             <h2 className="text-base font-semibold">{t('executor')}</h2>
-            <Badge variant="outline">{t(`executor_${change.executor}`)}</Badge>
+            <div className="flex flex-wrap gap-2">
+              {(!pacing || change.executor !== 'HELD') && (
+                <Badge variant="outline">{t(`executor_${change.executor}`)}</Badge>
+              )}
+              {pacing && <Badge variant="outline" className="text-muted-foreground">{t('rateLimitPacing')}</Badge>}
+            </div>
             <dl className="space-y-2 text-sm">
               {change.pauseReason && (
                 <div><dt className="text-muted-foreground">{t('pauseReason')}</dt><dd>{change.pauseReason}</dd></div>
               )}
-              {change.holdCode && (
+              {change.holdCode && !pacing && (
                 <div><dt className="text-muted-foreground">{t('holdCode')}</dt><dd>{change.holdCode}</dd></div>
               )}
               {change.holdSince && (
-                <div><dt className="text-muted-foreground">{t('holdSince')}</dt><dd>{formatDateTime(change.holdSince)}</dd></div>
+                <div><dt className="text-muted-foreground">{t(pacing ? 'pacingSince' : 'holdSince')}</dt><dd>{formatDateTime(change.holdSince)}</dd></div>
               )}
               {change.lastProgressAt && (
                 <div><dt className="text-muted-foreground">{t('lastProgressAt')}</dt><dd>{formatDateTime(change.lastProgressAt)}</dd></div>
               )}
               {change.lastErrorCode && (
-                <div><dt className="text-muted-foreground">{t('lastErrorCode')}</dt><dd>{change.lastErrorCode}</dd></div>
+                <div>
+                  <dt className="text-muted-foreground">{t(errorLabel)}</dt>
+                  <dd>
+                    {change.lastErrorCode}
+                    {change.lastErrorAt && (
+                      <> · <time dateTime={change.lastErrorAt}>{formatDateTime(change.lastErrorAt)}</time></>
+                    )}
+                  </dd>
+                </div>
               )}
             </dl>
           </section>
