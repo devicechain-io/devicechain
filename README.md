@@ -29,9 +29,9 @@
 <b>Getting started.</b> <a href="https://youtu.be/fWnVhI7icOk">Install DeviceChain on a laptop and send your first device reading</a>. English audio, with English and Spanish captions.
 </td>
 <td width="50%" valign="top">
-<a href="https://youtu.be/VMoWwXf4IAI"><img src="https://i.ytimg.com/vi/VMoWwXf4IAI/hqdefault.jpg" alt="Video: a simulated quarry where one truck is low on fuel and another has a tyre alarm" width="100%"></a>
+<a href="https://youtu.be/O10OgjK8fLw"><img src="https://i.ytimg.com/vi/O10OgjK8fLw/hqdefault.jpg" alt="Video: a simulated quarry where one truck is low on fuel and another has a tyre alarm" width="100%"></a>
 <br>
-<b>A quarry at work.</b> <a href="https://youtu.be/VMoWwXf4IAI">When a truck needs attention</a>. DeviceChain sends Truck 6 for fuel on its own. When Truck 3 loses tyre pressure, the operator decides what to do.
+<b>A quarry at work.</b> <a href="https://youtu.be/O10OgjK8fLw">One truck fixed itself. The other waited for a yes.</a> DeviceChain sends Truck 6 for fuel on its own. When Truck 3 loses tyre pressure, the operator decides what to do.
 </td>
 </tr>
 <tr>

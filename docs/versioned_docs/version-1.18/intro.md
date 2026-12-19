@@ -16,7 +16,7 @@ DeviceChain is a ground-up rebuild of the SiteWhere platform. It keeps SiteWhere
 
 A truck's fuel drops below 15%, and DeviceChain sends it to refuel without anyone stepping in. Then another truck starts losing tyre pressure, and this time an operator decides where it goes.
 
-<YouTubeLite id="VMoWwXf4IAI" title="DeviceChain in a simulated quarry: a truck low on fuel and a tyre alarm" />
+<YouTubeLite id="O10OgjK8fLw" title="One truck fixed itself. The other waited for a yes." />
 
 ## Why DeviceChain
 

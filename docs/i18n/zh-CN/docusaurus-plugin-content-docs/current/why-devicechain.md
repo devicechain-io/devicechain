@@ -46,12 +46,12 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 - **工业现场总线驱动。** 没有 BACnet、Modbus 或 OPC-UA 驱动,项目发布的内容也都不支持这些协议。受支持的做法是使用本地网关与现场总线通信,再通过 MQTT 或 HTTP 转发;协议转换由你自己提供。参见[不可用](./reference/transport-matrix.md#not-available)。
 - **SNMP。** DeviceChain 不从 SNMP 代理采集数据,也不接收 SNMP trap。请使用能通过 MQTT 或 HTTP 转发的采集器。
 - **其他传输方式。** 不支持 WebSocket 设备接入;CoAP 只能通过 LwM2M 到达平台。只有平台自带的 MQTT broker 支持用客户端证书认证设备;HTTP 使用令牌或基本凭据,LwM2M 使用预共享密钥。参见[传输能力矩阵](./reference/transport-matrix.md#not-available)。
-- **向网络服务器背后的设备下发命令。** 可选的 [LoRaWAN 下行](./guides/inbound-integrations.md#lorawan-downlink)支持 ChirpStack v4 和 The Things Stack v3。禁用适配器时，向最后一次通过该集成上报的设备发送的命令会被接受，随后以 `COMMAND_TRANSPORT_UNSUPPORTED` 失败。启用适配器后，若集成没有可用的网络服务器连接，命令会被拒绝并标记为未发送。不支持面向通用发送方的下行。
+- **向网络服务器背后的设备下发命令。** 必须先启用 [LoRaWAN 下行](./guides/inbound-integrations.md#lorawan-downlink)，并为入站集成配置可用的下行连接器。通用发送方可以使用[可配置的 HTTP webhook](./guides/inbound-integrations.md#lorawan-downlink-webhook)作为连接器。如果未启用下行，平台会接受发给最近一次通过集成上报的设备的命令，但命令随后会失败，不会发出。
 - **移动应用。** DeviceChain 提供网页控制台和能适应手机屏幕的仪表板,也提供 [JavaScript](./reference/npm-packages.md) 客户端库,以及仓库 [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) 目录中的 .NET 和 Unity 库。它没有原生移动应用。
-- **空中升级的限制。** 批量发布没有分批、金丝雀推进、定时或维护窗口。只有通过 MQTT 连接的设备才能接收托管升级:只使用 HTTP 的设备不能,LwM2M 设备通过普通命令升级,Sparkplug 没有定义固件升级。参见[哪些设备可以升级](./concepts/over-the-air-updates.md#transports)。
+- **空中升级的限制。** 可以选择启用分批发布，并要求在一小组试点设备（金丝雀组）试用后，经人工批准才能进入下一批。发布没有内置的定时功能或维护窗口。托管升级要求设备以普通 MQTT 设备的方式连接。仅使用 HTTP 的设备无法接收托管升级，LwM2M 设备通过普通命令升级固件。Sparkplug 本身没有定义固件升级机制。参见[哪些设备可以升级](./concepts/over-the-air-updates.md#transports)。
 - **Kubernetes 以外的平台。** 平台运行在 Kubernetes 上。本地实例运行在 [kind](./quickstart/first-device.md) 集群中,正式实例运行在你自己的集群中。
 - **外部密钥管理器。** 密钥由实例根密钥加密保存。存储在设计上允许由密钥管理器接管,但目前没有随附任何一个。参见[密钥处理](./concepts/architecture.md#secret-handling)。
-- **v1.0.0 之前的兼容性承诺。** 语义化版本以及对设备通信协议、GraphQL API 和 npm 包的承诺从 v1.0.0 开始。此前的版本可能更改 API 和模式。参见[版本策略](./deployment/versioning-policy.md)。
+- **兼容性承诺的范围。** 自 v1.0.0 起，受承诺保护的接口（例如设备通信协议、稳定版 GraphQL API 和 npm 包的公开导出）在次版本和补丁版本中不会发生不兼容的变更。预览功能和 Helm chart 配置值等设置仍可能在次版本中变更。参见[版本策略](./deployment/versioning-policy.md)。
 
 ## 下一步 {#next}
 
