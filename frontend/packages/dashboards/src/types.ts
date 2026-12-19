@@ -150,7 +150,7 @@ export type DatasourceSelector =
 // The built-in widget types. Kept as a runtime array so parse/validation and the
 // widget registry share one source of truth (WidgetType is derived from it).
 //
-// Widgets fall into data CHANNELS (see WIDGET_CHANNEL in @devicechain/widgets): the
+// Widgets fall into data CHANNELS (see the built-in widget descriptors in @devicechain/widgets): the
 // measurement widgets stream telemetry samples; the alarm widgets consume the raised-
 // alarm surface (ADR-041) via the hub's alarm channel; the control widget (command-
 // button) issues commands and tracks their delivery lifecycle via the command channel;

@@ -49,6 +49,7 @@ export interface EChartProps {
     option: EChartOption;
     className?: string;
     style?: React.CSSProperties;
+    exportImage?: boolean;
 }
 ```
 

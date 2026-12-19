@@ -1089,6 +1089,7 @@ export type EntityListKind = 'device' | 'customer' | 'area' | 'asset';
 export interface EnumOptionSpec<V extends string = string> extends OptionSpecBase {
     kind: 'enum';
     values: readonly V[];
+    disabledOptions?: Readonly<Partial<Record<V, readonly string[]>>>;
     valueLabels?: Readonly<Record<string, string>>;
     valueLabelIds?: Readonly<Record<string, string>>;
     placeholder?: string;

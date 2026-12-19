@@ -121,6 +121,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_releases
  (tenant_id,incarnation,placement_group,placement_epoch,erasure_epoch,epoch,revision,request_id,target,binding_hash,release_hash,"authorization",released_at)
  VALUES (?,1,0,0,0,1,1,'drill','SHADOW',sha256('binding'),sha256('release'),'release',now())`, tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_returns
+		(tenant_id, incarnation, after_epoch, request_id, request_hash, actor, reason, created_at)
+		VALUES (?, ?, 1, 'return', sha256('return'), 'operator', 'purge drill', now())`, tenant, base)
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_requests
 		(tenant_id, incarnation, placement_group, placement_epoch, epoch, revision, request_id, target,
 		 expected_revision, expected_effective_revision, request_hash, actor, reason, phase, proof_round,
@@ -132,6 +135,14 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		 proof_round, owner, kind, subject, census_hash, evidence_hash, evidence, observed_at, created_at)
 		VALUES (?, ?, 0, 0, 1, 1, 'drill', 'SHADOW', 1, 'user-management', 'RELEASE', 'store',
 		        sha256('census'), sha256('decision'), 'decision', now(), now())`, tenant, base)
+
+	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_gates
+        VALUES (?, ?, 0, 0, 0, 0, 1, 1, 1, 'OPEN', '', 0, 0, 0, NULL)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_reservations
+        VALUES (?, ?, '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
+            'drill', 1, 1, 'device', '{}', '{}', 'NOT_SENT', now(), NULL)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".control_handoff_receipts
+        VALUES (?, ?, '00000000-0000-4000-8000-000000000001', 'RESERVED', 1, '{}', '{}', sha256('drill'))`, tenant, base)
 
 	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_identities
 		(tenant_id, incarnation, placement_group, placement_epoch, erasure_epoch, epoch, revision, request_id, target,

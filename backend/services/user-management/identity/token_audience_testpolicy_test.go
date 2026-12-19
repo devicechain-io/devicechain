@@ -31,7 +31,7 @@ func harnessTokenAudience() config.TokenAudienceConfiguration {
 // harnessResourcePolicy is the authorization server's resource rule over harnessTokenAudience,
 // for a test that drives ValidateAuthorizeRequest without a Manager.
 var harnessResourcePolicy = func() *resourcePolicy {
-	p, err := newResourcePolicy(harnessTokenAudience(), config.TokenAudienceObserve, nil)
+	p, err := newResourcePolicy(harnessTokenAudience(), nil)
 	if err != nil {
 		panic(err)
 	}
@@ -41,6 +41,6 @@ var harnessResourcePolicy = func() *resourcePolicy {
 // installHarnessTokenAudience registers harnessMcpResources on m under the release default.
 func installHarnessTokenAudience(t *testing.T, m *Manager) {
 	t.Helper()
-	require.NoError(t, m.SetTokenAudience(harnessTokenAudience(), config.TokenAudienceObserve, nil))
+	require.NoError(t, m.SetTokenAudience(harnessTokenAudience(), nil))
 	require.True(t, m.resourcePolicy().enforcing(), "the harness runs the release default, enforce")
 }

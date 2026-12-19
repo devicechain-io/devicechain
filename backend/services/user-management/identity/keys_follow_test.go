@@ -311,3 +311,33 @@ func TestFollowWithNoKeyStoreFailsInsteadOfPanicking(t *testing.T) {
 	require.NoError(t, jerr)
 	require.NotEmpty(t, jwks)
 }
+
+// A fleet restarts its cache age on every successful key read, so the provider never answers
+// with keys it could not confirm. An ordinary instance keeps serving the last known ones.
+func TestProviderKeysAreConfirmedOrRefused(t *testing.T) {
+	for _, provider := range []bool{false, true} {
+		_, m := followPair(t)
+		m.providerOnly = provider
+		now := time.Now()
+		m.now = func() time.Time { return now }
+		_, err := m.JWKS(t.Context())
+		require.NoError(t, err)
+		db := m.db
+		m.db = nil
+		_, err = m.JWKS(t.Context())
+		require.NoError(t, err, "keys confirmed within the read limit are fresh")
+		now = now.Add(signingKeyFollowMinInterval)
+		for range 2 { // the second is inside the read limit and must not hide the failure
+			_, err = m.JWKS(t.Context())
+			if provider {
+				require.ErrorIs(t, err, ErrSigningKeysUnconfirmed)
+			} else {
+				require.NoError(t, err)
+			}
+		}
+		m.db = db
+		now = now.Add(signingKeyFollowMinInterval)
+		_, err = m.JWKS(t.Context())
+		require.NoError(t, err)
+	}
+}

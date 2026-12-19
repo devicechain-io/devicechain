@@ -30,6 +30,9 @@ func tenantRowCounts() []seededLocation {
 	return []seededLocation{
 		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
 		{"command-delivery.control_activation_identities", `"command-delivery".control_activation_identities`, "tenant_id = ?", 1},
+		{"command-delivery.command_dispatch_gates", `"command-delivery".command_dispatch_gates`, "tenant_id = ?", 1},
+		{"command-delivery.command_dispatch_reservations", `"command-delivery".command_dispatch_reservations`, "tenant_id = ?", 1},
+		{"command-delivery.control_handoff_receipts", `"command-delivery".control_handoff_receipts`, "tenant_id = ?", 1},
 		{"command-delivery.control_activation_releases", `"command-delivery".control_activation_releases`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_command_stripes", `"command-delivery".tenant_usage_command_stripes`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_commands", `"command-delivery".tenant_usage_commands`, "tenant_id = ?", 1},
@@ -51,6 +54,7 @@ func tenantRowCounts() []seededLocation {
 		{"user-management.iam_agent_policies", `"user-management".iam_agent_policies`, "tenant_id = ?", 1},
 		{"device-management.control_activation_identities", `"device-management".control_activation_identities`, "tenant_id = ?", 1},
 		{"device-management.control_activation_releases", `"device-management".control_activation_releases`, "tenant_id = ?", 1},
+		{"user-management.iam_control_activation_returns", `"user-management".iam_control_activation_returns`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_requests", `"user-management".iam_control_activation_requests`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_receipts", `"user-management".iam_control_activation_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policy_versions", `"user-management".iam_agent_policy_versions`, "tenant_id = ?", 1},

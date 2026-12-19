@@ -1,0 +1,325 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"math"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type receipts map[cr.Requirement]cj.ActivationReceipt
+
+func storeProof(owner string, kind cj.ReceiptKind) cr.Requirement {
+	return cr.Requirement{Owner: owner, Kind: kind, Subject: cj.StoreSubject}
+}
+
+func (set receipts) has(owner string, kind cj.ReceiptKind) bool {
+	_, ok := set[storeProof(owner, kind)]
+	return ok
+}
+
+func matchesReceipt(r cj.ActivationReceipt, p cj.ActivationProof, want cr.Requirement) bool {
+	b := r.ActivationBinding
+	b.ErasureEpoch = nil
+	return r.ValidShape() && b == p.ActivationBinding && r.ProofRound == p.ProofRound && bytes.Equal(r.CensusHash, p.CensusHash) &&
+		r.Owner == want.Owner && r.Kind == want.Kind && r.Subject == want.Subject
+}
+
+// Check the signed columns again on read, including after a lease takeover.
+// One owner's purge floor may never change part way through the operation.
+func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte, error) {
+	var rows []journalReceipt
+	if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND proof_round = ?", row.TenantId, row.Incarnation, row.Epoch, row.ProofRound).Find(&rows).Error; err != nil {
+		return nil, nil, err
+	}
+	set := receipts{}
+	floors := map[string]int64{}
+	var hash []byte
+	for _, stored := range rows {
+		r := stored.ActivationReceipt
+		if hash == nil {
+			hash = r.CensusHash
+		}
+		key := cr.Requirement{Owner: r.Owner, Kind: r.Kind, Subject: r.Subject}
+		digest := sha256.Sum256(r.Evidence)
+		if !matchesReceipt(r, row.proof(hash), key) || !bytes.Equal(stored.EvidenceHash, digest[:]) || c.keys == nil ||
+			!c.keys.VerifyActivation(cr.Statement(r), r.Evidence) || r.Kind == cj.ReceiptAbort {
+			return nil, nil, errActivationFenced
+		}
+		if r.ErasureEpoch != nil {
+			if floor, ok := floors[r.Owner]; ok && floor != *r.ErasureEpoch {
+				return nil, nil, errActivationFenced
+			}
+			floors[r.Owner] = *r.ErasureEpoch
+		}
+		set[key] = r
+	}
+	return set, hash, nil
+}
+
+func required(phase string, census cr.Census) []cr.Requirement {
+	both := func(kind cj.ReceiptKind) []cr.Requirement {
+		return []cr.Requirement{storeProof(cj.DeviceManagement, kind), storeProof(cj.CommandDelivery, kind)}
+	}
+	switch phase {
+	case prepareActivation:
+		return append([]cr.Requirement{storeProof(cj.UserManagement, cj.ReceiptCensus)}, both(cj.ReceiptStaged)...)
+	case drainActivation:
+		needs := append(both(cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
+		for _, pod := range census.Writers[cj.CommandDelivery] {
+			needs = append(needs, cr.Requirement{Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: pod.UID})
+		}
+		return needs
+	case commitActivation:
+		return both(cj.ReceiptAck)
+	case ackActivation:
+		return []cr.Requirement{storeProof(cj.UserManagement, cj.ReceiptRelease)}
+	case releaseActivation:
+		return both(cj.ReceiptReleased)
+	}
+	return nil
+}
+
+func (set receipts) complete(phase string, census cr.Census) bool {
+	for _, need := range required(phase, census) {
+		if _, ok := set[need]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (set receipts) expired(now time.Time) bool {
+	for _, receipt := range set {
+		if receipt.ValidUntil != nil && !receipt.ValidUntil.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// Resume just one barrier per tenant. No RPC holds a transaction open.
+// Every replica can run this pass. A lost lease only delays the next pass.
+// No service runs it yet: it needs the owner endpoints, and refuses without them.
+func (c *Coordinator) Resume(ctx context.Context) error {
+	if !c.armed() {
+		return errActivationFenced
+	}
+	var tenants []string
+	db := c.store.sys(ctx)
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return err
+	}
+	if err := db.Model(&journalRequest{}).Where("finished_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)", now).Order("updated_at,tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
+		return err
+	}
+	_, err = core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		var row journalRequest
+		if err := db.WithContext(ctx).Where("tenant_id = ? AND finished_at IS NULL", tenant).Take(&row).Error; err != nil {
+			return err
+		}
+		return c.resume(ctx, row)
+	})
+	return err
+}
+
+func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	db := c.store.sys(ctx)
+	generation, err := claimJournalLease(db, row.key(), c.worker, 0, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if err := row.key().request(db).Where("lease_owner = ? AND lease_generation = ?", c.worker, generation).Take(&row).Error; err != nil {
+		return err
+	}
+	pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation
+	revision := row.Revision
+	if pre {
+		revision = row.ExpectedEffectiveRevision
+	}
+	census := c.census(ctx, row.TenantId, revision)
+	hash := census.Hash()
+	set, old, err := c.proofs(db, row)
+	if err != nil {
+		return err
+	}
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return err
+	}
+	changed := old != nil && !bytes.Equal(old, hash)
+	if pre && (changed || set.expired(now)) {
+		return c.advance(ctx, row, generation, census, true)
+	}
+	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers()) != 0) {
+		return errActivationFenced
+	}
+	// After COMMIT we must finish the committed round, never authorize
+	// another decision. New replicas inherit the store fence.
+	if !pre {
+		if old == nil || !set.complete(prepareActivation, census) {
+			return errActivationFenced
+		}
+		hash = old
+	}
+	proof := row.proof(hash)
+	for _, need := range required(row.Phase, census) {
+		if _, ok := set[need]; ok {
+			continue
+		}
+		var receipt cj.ActivationReceipt
+		if need.Owner == cj.UserManagement {
+			if need.Kind == cj.ReceiptRelease && !set.complete(commitActivation, census) {
+				return errActivationFenced
+			}
+			receipt = cj.ActivationReceipt{ActivationProof: proof, Owner: need.Owner, Kind: need.Kind, Subject: need.Subject, ObservedAt: now.UTC().Truncate(time.Microsecond)}
+		} else {
+			var release *cj.ActivationReceipt
+			if need.Kind == cj.ReceiptReleased {
+				decision, ok := set[storeProof(cj.UserManagement, cj.ReceiptRelease)]
+				if !ok {
+					return errActivationFenced
+				}
+				release = &decision
+			}
+			receipt, err = c.owners(ctx, census, proof, need, release)
+			if err != nil {
+				return err
+			}
+			if !matchesReceipt(receipt, proof, need) {
+				return errActivationFenced
+			}
+			observed, err := rdb.WallNow(db, time.Now)
+			if err != nil {
+				return err
+			}
+			if receipt.ObservedAt.After(observed) || receipt.ObservedAt.Before(row.CreatedAt.Truncate(time.Microsecond)) ||
+				(pre && receipt.ValidUntil == nil) || (!pre && receipt.ValidUntil != nil) {
+				return errActivationFenced
+			}
+		}
+		// Attest only the verified statement. Persist no service bearer or
+		// ephemeral pod key. Replays use the original immutable attestation.
+		receipt.Evidence, err = c.keys.SignActivation(cr.Statement(receipt))
+		if err != nil {
+			return err
+		}
+		if err := appendJournalReceipt(db, c.worker, generation, receipt); err != nil {
+			return err
+		}
+	}
+	return c.advance(ctx, row, generation, census, false)
+}
+
+func (c *Coordinator) advance(ctx context.Context, row journalRequest, generation int64, census cr.Census, restart bool) error {
+	key := row.key()
+	return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
+		var locked journalRequest
+		err := key.request(tx).Where("finished_at IS NULL AND phase = ? AND proof_round = ? AND lease_owner = ? AND lease_generation = ?", row.Phase, row.ProofRound, c.worker, generation).
+			Clauses(clause.Locking{Strength: "UPDATE"}).Take(&locked).Error
+		if err != nil {
+			return err
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		if locked.LeaseUntil == nil || !locked.LeaseUntil.After(now) || locked.Epoch != row.Epoch || locked.Target != row.Target || locked.Revision != row.Revision ||
+			!place.Known || int32(place.Group) != row.PlacementGroup || int64(place.Generation) != row.PlacementEpoch || !c.armed() {
+			return errActivationFenced
+		}
+		pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation
+		expected := row.ExpectedRevision
+		if !pre {
+			expected++
+		}
+		if pre && row.Target == control.ModeEnforce {
+			var tenant Tenant
+			if err := tx.First(&tenant, row.Incarnation).Error; err != nil {
+				return err
+			}
+			if !tenant.Enabled {
+				return errActivationFenced
+			}
+		}
+		if row.Revision != row.ExpectedEffectiveRevision+1 || p.Revision != expected || p.InstanceRevision != row.ExpectedEffectiveRevision-row.ExpectedRevision || (!pre && p.Requested != row.Target) {
+			return ErrControlAdmissionPolicyRevision
+		}
+		changes := map[string]any{"lease_owner": nil, "lease_until": nil, "updated_at": now}
+		set, hash, err := c.proofs(tx, row)
+		if err != nil {
+			return err
+		}
+		if pre && (restart || set.expired(now) || !bytes.Equal(hash, census.Hash())) {
+			if row.ProofRound == math.MaxInt64 {
+				return errActivationFenced
+			}
+			changes["proof_round"], changes["phase"] = row.ProofRound+1, prepareActivation
+		} else {
+			if !set.complete(row.Phase, census) || !set.complete(prepareActivation, census) {
+				return errActivationFenced
+			}
+			switch row.Phase {
+			case prepareActivation:
+				changes["phase"] = drainActivation
+			case drainActivation:
+				changes["phase"] = quiesceActivation
+				// A proof round can repeat QUIESCE, but the legacy audit key is
+				// per epoch. The supplementary receipts retain each round.
+				if err := row.event(tx.Clauses(clause.OnConflict{DoNothing: true}), quiesceActivation, now); err != nil {
+					return err
+				}
+			case quiesceActivation:
+				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.ActivationBlockers()) != 0) {
+					return errActivationFenced
+				}
+				if _, err := appendControlAdmissionPolicy(tx, p, row.Target, p.Revision, row.Actor, row.Reason); err != nil {
+					return err
+				}
+				if err := row.event(tx, commitActivation, now); err != nil {
+					return err
+				}
+				changes["phase"] = commitActivation
+			case commitActivation:
+				for _, owner := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+					if err := row.event(tx, owner, now); err != nil {
+						return err
+					}
+				}
+				changes["phase"] = ackActivation
+			case ackActivation, releaseActivation:
+				if !set.complete(commitActivation, census) || !set.complete(ackActivation, census) {
+					return errActivationFenced
+				}
+				changes["phase"] = releaseActivation
+				if row.Phase == releaseActivation {
+					changes["phase"], changes["finished_at"] = completeActivation, now
+				}
+			default:
+				return errActivationFenced
+			}
+		}
+		if err := key.request(tx).UpdateColumns(changes).Error; err != nil {
+			return err
+		}
+		if row.Target == control.ModeEnforce && changes["phase"] == completeActivation {
+			return row.startReturn(tx, now)
+		}
+		return nil
+	})
+}

@@ -51,7 +51,7 @@ func warnV2Readiness(ctx context.Context, typed kubernetes.Interface, crd *apiex
 	observed, complete := unscopedClientCredentials(ctx, typed, st.Instance)
 	if observed {
 		warn("user-management has observed client_credentials requests with a resource but no scope. " +
-			"v2.0 will reject these requests by default with invalid_scope. Update affected clients to request an explicit scope, " +
+			"v2.0 will reject these requests with invalid_scope. Update affected clients to request an explicit scope, " +
 			"or omit resource when an unbound token is required.")
 	}
 	if !complete {

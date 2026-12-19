@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,15 +69,18 @@ func renderPasswordConsent(w http.ResponseWriter, r *http.Request, svc Authorize
 		if subject.SessionID != "" {
 			op.discardSession(subject.Email, subject.SessionID)
 		}
-		renderAuthorizeError(w, http.StatusForbidden, "Sign-in refused", "Sign in with a second factor.")
+		if errors.Is(err, errSessionEnded) {
+			renderAuthorizeError(w, http.StatusForbidden, "Sign-in refused", "Sign in with a second factor.")
+			return
+		}
+		renderSignInUnavailable(w)
 		return
 	}
 	browser, err := randomKey()
-	if err != nil {
-		renderAuthorizeError(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Try again later.")
-		return
+	var handle string
+	if err == nil {
+		handle, err = randomKey()
 	}
-	handle, err := randomKey()
 	if err == nil {
 		var data []byte
 		data, err = json.Marshal(providerConsent{Params: p, Subject: subject})
@@ -85,7 +89,9 @@ func renderPasswordConsent(w http.ResponseWriter, r *http.Request, svc Authorize
 		}
 	}
 	if err != nil {
-		renderAuthorizeError(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Try again later.")
+		// Without a consent record nobody can use the session that was just opened.
+		op.discardSession(subject.Email, subject.SessionID)
+		renderSignInUnavailable(w)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -102,15 +108,24 @@ func renderPasswordConsent(w http.ResponseWriter, r *http.Request, svc Authorize
 	})
 }
 
+func renderSignInUnavailable(w http.ResponseWriter) {
+	renderAuthorizeError(w, http.StatusServiceUnavailable, "Sign-in unavailable", "Try again later.")
+}
+
+// consumeConsent returns ErrInvalidToken when the request names no usable record, and the
+// store's own error when it could not be asked.
 func (m *providerIssuer) consumeConsent(r *http.Request, p AuthorizeParams) (IdentitySubject, error) {
 	cookie, err := r.Cookie(consentCookie)
 	handle := r.PostForm.Get("continuation")
 	if err != nil || cookie.Value == "" || handle == "" {
 		return IdentitySubject{}, ErrInvalidToken
 	}
-	data, ok, err := consumeKV(m.codesKV, consentKey(cookie.Value, handle))
+	data, ok, err := claimKV(m.codesKV, consentKey(cookie.Value, handle))
+	if err != nil {
+		return IdentitySubject{}, err
+	}
 	var saved providerConsent
-	if err != nil || !ok || json.Unmarshal(data, &saved) != nil || saved.Params != p {
+	if !ok || json.Unmarshal(data, &saved) != nil || saved.Params != p {
 		return IdentitySubject{}, ErrInvalidToken
 	}
 	return saved.Subject, nil

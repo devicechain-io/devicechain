@@ -417,6 +417,9 @@ var tableSweepExemptions = map[string]string{
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 
 	"command-delivery.control_activation_identities": "command activation is not served. The owner migration and purge drill cover this private tenant fence.",
+	"command-delivery.command_dispatch_gates":        "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.command_dispatch_reservations": "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.control_handoff_receipts":      "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
 	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
 
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
@@ -428,12 +431,10 @@ var tableSweepExemptions = map[string]string{
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
 
-	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
-		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
-	"user-management.iam_control_activation_requests": "activation request identity and reconciliation leases. " +
-		"No served operation starts an activation. The purge drill seeds and erases these requests.",
-	"user-management.iam_control_activation_receipts": "owner proofs and release decisions for an activation. " +
-		"No served operation records proofs. The purge drill exercises a release for each tenant.",
+	"user-management.iam_control_activation_events":   "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
+	"user-management.iam_control_activation_requests": "operator-only activation and return requests. The purge drill covers both tenants.",
+	"user-management.iam_control_activation_returns":  "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
+	"user-management.iam_control_activation_receipts": "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

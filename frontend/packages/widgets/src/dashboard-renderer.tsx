@@ -70,7 +70,8 @@ import {
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 
 import { measurementSpan, takesHistorySeed } from './binding-policy';
-import { chartHistory, wantsExactSeed } from './reading-options';
+import { readsPeriodHistory } from './period-history';
+import { chartHistory, chartPresentation, wantsExactSeed } from './reading-options';
 import { BoardDevicePicker, OpenBoardContext } from './board-navigation';
 import { ConnectedWidget } from './connected-widget';
 import {
@@ -553,7 +554,7 @@ function seedKey(widget: WidgetInstance, registry: WidgetRegistry): string | und
     return undefined;
   }
   if ('bucketStatistic' in descriptor.options) {
-    if (chartHistory(widget).selected) return undefined;
+    if (chartHistory(widget).selected || (readsPeriodHistory(descriptor) && chartPresentation(widget).bucketed)) return undefined;
   } else if (wantsExactSeed(descriptor, widget)) {
     return undefined;
   }
