@@ -696,5 +696,17 @@
   "widgetTypeStateTimeline": "State timeline",
   "widgetLabelWorstFirst": "Worst first",
   "widgetHintWorstFirst": "Put the devices in the most severe band at the top-left of the grid. Off keeps the fleet’s own order.",
-  "widgetHintStateThresholds": "The states, lowest first. Each row starts a state at its value that lasts until the next row; give it a label (for example Stopped, Running, Fault) and a level that colours it. Below the first row the lane shows Normal. Each stretch is the state of the average of a time bucket."
+  "widgetHintStateThresholds": "The states, lowest first. Each row starts a state at its value that lasts until the next row; give it a label (for example Stopped, Running, Fault) and a level that colours it. Below the first row the lane shows Normal. Each stretch is the state of the average of a time bucket.",
+  "widgetKindFleet": "Fleet total",
+  "widgetLabelFleetTargetKind": "Total over",
+  "widgetFleetTargetGroup": "Device group",
+  "widgetFleetTargetDeviceType": "Device type",
+  "widgetLabelFleetMaxAge": "Maximum reading age (seconds)",
+  "widgetHintFleetMaxAge": "Fleet total only. A device whose latest reading is older than this counts as stale and is left out of the total. Default 3600 (one hour).",
+  "pickerSelectGroup": "Select device group…",
+  "pickerSearchGroups": "Search device groups…",
+  "pickerEmptyGroups": "No device groups found.",
+  "pickerFailedGroups": "Failed to load device groups.",
+  "widgetFleetOptionOff": "Not used by a fleet total.",
+  "widgetFleetNotice": "A fleet total shows the latest reading of every device in the target that the viewer may see, and says how many of them it covers. It has no trend, period comparison or link to one device, and it cannot be published as a public link."
 }

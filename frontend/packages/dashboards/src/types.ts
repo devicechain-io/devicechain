@@ -137,13 +137,38 @@ export interface UnboundSelector {
   location?: LocationSelection;
 }
 
+// fleet -- ONE measurement totalled across the devices of a device group, a device type or a
+// customer that the VIEWER may see (a sum, average, minimum, maximum or count of each device's
+// latest reading). It is read by the hub's fleetLatest, never streamed and never resolved to
+// devices in the browser, so it has no per-device samples, no history and no live feed.
+//
+// 🔴 A viewer that predates this kind stops at the hub's "selector kind is not supported" error and
+// shows it: an older build never reads the card as a single device's, so it can never show a wrong
+// number for it. That is why the fleet source is a selector kind of its own, not an option on a
+// device selector. A public share link refuses it when the link is created.
+export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
+
+export interface FleetTarget {
+  kind: FleetTargetKind;
+  token: string;
+}
+
+export interface FleetSelector {
+  kind: 'fleet';
+  target: FleetTarget;
+  // The one measurement totalled (the card's own `measurement` option, when set, names it instead).
+  measurements: string[];
+  location?: undefined;
+}
+
 export type DatasourceSelector =
   | DeviceSelector
   | AnchorSelector
   | DevicesSelector
   | RelatedTraversalSelector
   | SlotSelector
-  | UnboundSelector;
+  | UnboundSelector
+  | FleetSelector;
 
 // ---- Canvas + widgets -------------------------------------------------------
 

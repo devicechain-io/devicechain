@@ -35,6 +35,8 @@ import {
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
+import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
+import { FleetLatestReader, type FleetLatestOutcome, type FleetLatestRequest } from './fleet-latest';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -437,6 +439,12 @@ export interface WidgetDataSource {
     name: string,
     bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<{ values: number[]; truncated: boolean }>;
+  // One measurement totalled over the devices of a group, device type or customer the viewer may see
+  // (a fleet stat card). Never rejects: a refused or failed read is an outcome that says so and
+  // whether asking again can change it. A source asks the server once per question per refresh floor
+  // and one question at a time. Optional: a source with no fleet to read (the synthetic preview, a
+  // recorded run) omits it, and the card then says it cannot total a fleet instead of a number.
+  fleetLatest?(request: FleetLatestRequest): Promise<FleetLatestOutcome>;
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -719,6 +727,21 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // that ask the same question while a read is in flight share it: stat cards on one measurement
   // and span read on the same minute boundaries, so a board of them costs one read per question.
   private readonly bucketReads = new Map<string, Promise<MeasurementBucket[]>>();
+
+  // Every fleet total this hub asks goes through ONE reader: identical questions are answered once,
+  // different ones one after another, and a busy tenant is waited out (fleet-latest.ts).
+  private readonly fleetReader = new FleetLatestReader({
+    fetch: async (request) => {
+      const { kind, token } = request.target;
+      const target = kind === 'group' ? { groupToken: token } : kind === 'deviceType' ? { deviceTypeToken: token } : { customerToken: token };
+      const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds });
+      return data.fleetLatestMeasurement;
+    },
+  });
+
+  fleetLatest(request: FleetLatestRequest): Promise<FleetLatestOutcome> {
+    return this.fleetReader.read(request);
+  }
 
   latestMeasurements(
     deviceToken: string,

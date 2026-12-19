@@ -158,6 +158,17 @@ const STALE_AFTER_SECONDS = {
   helpId: 'widgetHintStaleAfter',
 } as const satisfies RuntimeOptionSpec;
 
+// The oldest a device's latest reading may be and still count toward a fleet total.
+const FLEET_MAX_AGE = {
+  kind: 'number',
+  integer: true,
+  min: 60,
+  max: 604800,
+  labelId: 'widgetLabelFleetMaxAge',
+  helpId: 'widgetHintFleetMaxAge',
+  fleet: 'only',
+} as const satisfies RuntimeOptionSpec;
+
 const UNIT = {
   kind: 'string',
   labelId: 'widgetLabelUnit',
@@ -296,6 +307,8 @@ const SELECTION_TARGET = {
 
 const VERSION = '1.0.0';
 const ALL_SELECTORS = ['device', 'anchor', 'slot'] as const;
+// A stat card also totals a fleet: a group, device type or customer, read as one total.
+const STAT_SELECTORS = ['device', 'slot', 'fleet'] as const;
 // A telemetry widget that shows readings keyed by measurement name shows ONE device: bound to a group,
 // two devices reporting the same name would overwrite each other in it. Only the fleet widgets (the
 // fleet table, a bar chart with one bar per device) take a group, and the runtime refuses a group
@@ -1320,7 +1333,7 @@ export const builtinWidgetDescriptors = {
     optionsVersion: 1,
     display: { title: 'Stat card', category: 'Telemetry', titleId: 'widgetTypeStatCard', categoryId: 'widgetCategoryTelemetry' },
     channel: 'aggregate',
-    datasource: { mode: 'required', selectors: ONE_DEVICE },
+    datasource: { mode: 'required', selectors: STAT_SELECTORS },
     binding: { windowSeconds: { option: 'windowSeconds' } },
     options: {
       title: TITLE_OR_MEASUREMENT,
@@ -1348,13 +1361,16 @@ export const builtinWidgetDescriptors = {
         kind: 'boolean',
         labelId: 'widgetLabelSparkline',
         helpId: 'widgetHintSparkline',
+        fleet: 'inactive',
       },
-      windowSeconds: WINDOW_SECONDS,
-      exactSeed: EXACT_SEED,
-      previousPeriodDelta: PREVIOUS_PERIOD,
-      bucketResolution: BUCKET_RESOLUTION,
-      ...BOARD_LINK_OPTIONS,
-      selectionTarget: SELECTION_TARGET,
+      windowSeconds: { ...WINDOW_SECONDS, fleet: 'inactive' },
+      exactSeed: { ...EXACT_SEED, fleet: 'inactive' },
+      previousPeriodDelta: { ...PREVIOUS_PERIOD, fleet: 'inactive' },
+      bucketResolution: { ...BUCKET_RESOLUTION, fleet: 'inactive' },
+      openBoard: { ...BOARD_LINK_OPTIONS.openBoard, fleet: 'inactive' },
+      openBoardSlot: { ...BOARD_LINK_OPTIONS.openBoardSlot, fleet: 'inactive' },
+      selectionTarget: { ...SELECTION_TARGET, fleet: 'inactive' },
+      fleetMaxAgeSeconds: FLEET_MAX_AGE,
     },
     defaults: { title: 'Stat card' },
     interactions: { selection: true },

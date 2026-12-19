@@ -73,6 +73,7 @@ import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
 import type { EventMarkersFeedProps } from './event-markers-feed';
 import type { FleetFeedProps } from './fleet-feed';
+import type { FleetStatFeedProps } from './fleet-stat-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
@@ -496,7 +497,14 @@ const EventMarkersFeed = lazyChunk<typeof import('./event-markers-feed')>(() => 
 // the widget's containment, which shows the failure, and its Reset fetches it again.
 const AggregateFeed = lazyChunk<typeof import('./aggregate-feed')>(() => import('./aggregate-feed')).component<never, AggregateFeedProps>('default');
 
+// The fleet stat feed (fleet-stat-feed.tsx): a board with no fleet card never downloads it.
+const FleetStatFeed = lazyChunk<typeof import('./fleet-stat-feed')>(() => import('./fleet-stat-feed')).component<never, FleetStatFeedProps>('default', undefined, ChunkLoadingFrame);
+
 function AggregateConnectedWidget(channel: ChannelProps) {
+  // A widget that declares a fleet datasource reads one total over a target's devices, not a stream.
+  if (channel.widget.datasource?.kind === 'fleet' && (channel.descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet')) {
+    return <FleetStatFeed hub={channel.hub} widget={channel.widget} descriptor={channel.descriptor} Component={channel.Component} actions={channel.actions} />;
+  }
   // An aggregate names one device's measurements, so a group is refused as above.
   const props = { ...channel, ErrorFrame: WidgetErrorFrame };
   return channel.widget.datasource?.kind === 'anchor' ? <FleetFeed {...props} refuse /> : <AggregateFeed {...props} />;

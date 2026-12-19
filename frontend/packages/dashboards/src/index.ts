@@ -54,6 +54,9 @@ export type {
   RelatedTraversalSelector,
   SlotSelector,
   UnboundSelector,
+  FleetSelector,
+  FleetTarget,
+  FleetTargetKind,
   SlotDefinition,
   SlotCandidates,
   SlotScope,
@@ -551,3 +554,21 @@ export {
   type SpanLimits,
 } from './layout-lint';
 export { type EventWindow, eventWindowBounds } from './event-window';
+
+// A fleet total (a stat card over a group, device type or customer) and how a read of one is shaped.
+export {
+  FLEET_REFRESH_FLOOR_MS,
+  FLEET_REFRESH_MS,
+  FleetLatestReader,
+  fleetRefusalCode,
+  fleetRequestKey,
+  fleetRetryOf,
+  readFleetLatest,
+  type FleetCoverage,
+  type FleetLatest,
+  type FleetLatestOutcome,
+  type FleetLatestRequest,
+  type FleetReaderOptions,
+  type FleetRefusalCode,
+  type FleetRetry,
+} from './fleet-latest';

@@ -82,6 +82,7 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   stat: 'Which figure to show. Default average.',
   sparkline: 'Draw the measurement’s trend over the span under the figure. Default off.',
   exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
+  fleetMaxAgeSeconds: 'Fleet total only: the oldest a device’s latest reading may be, in seconds, and still count toward the total. Older readings are counted as stale in the coverage line under the figure. 60 to 604800; default 3600.',
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',

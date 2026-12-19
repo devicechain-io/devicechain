@@ -696,5 +696,17 @@
   "widgetTypeStateTimeline": "Zustandszeitleiste",
   "widgetLabelWorstFirst": "Schlimmste zuerst",
   "widgetHintWorstFirst": "Die Geräte im schwerwiegendsten Band oben links im Raster platzieren. Aus behält die eigene Reihenfolge der Flotte.",
-  "widgetHintStateThresholds": "Die Zustände, niedrigster zuerst. Jede Zeile beginnt bei ihrem Wert einen Zustand, der bis zur nächsten Zeile dauert; geben Sie ihr eine Bezeichnung (zum Beispiel Gestoppt, Läuft, Störung) und eine Stufe, die ihn färbt. Unterhalb der ersten Zeile zeigt die Spur „Normal“. Jeder Abschnitt ist der Zustand des Durchschnitts eines Zeitintervalls."
+  "widgetHintStateThresholds": "Die Zustände, niedrigster zuerst. Jede Zeile beginnt bei ihrem Wert einen Zustand, der bis zur nächsten Zeile dauert; geben Sie ihr eine Bezeichnung (zum Beispiel Gestoppt, Läuft, Störung) und eine Stufe, die ihn färbt. Unterhalb der ersten Zeile zeigt die Spur „Normal“. Jeder Abschnitt ist der Zustand des Durchschnitts eines Zeitintervalls.",
+  "widgetKindFleet": "Flottensumme",
+  "widgetLabelFleetTargetKind": "Summe über",
+  "widgetFleetTargetGroup": "Gerätegruppe",
+  "widgetFleetTargetDeviceType": "Gerätetyp",
+  "widgetLabelFleetMaxAge": "Maximales Alter des Messwerts (Sekunden)",
+  "widgetHintFleetMaxAge": "Nur für die Flottensumme. Ein Gerät, dessen letzter Messwert älter ist, gilt als veraltet und fließt nicht in die Summe ein. Standard 3600 (eine Stunde).",
+  "pickerSelectGroup": "Gerätegruppe auswählen…",
+  "pickerSearchGroups": "Gerätegruppen suchen…",
+  "pickerEmptyGroups": "Keine Gerätegruppen gefunden.",
+  "pickerFailedGroups": "Gerätegruppen konnten nicht geladen werden.",
+  "widgetFleetOptionOff": "Wird von einer Flottensumme nicht verwendet.",
+  "widgetFleetNotice": "Eine Flottensumme zeigt den letzten Messwert aller Geräte des Ziels, die der Betrachter sehen darf, und gibt an, wie viele davon sie abdeckt. Sie hat keinen Verlauf, keinen Periodenvergleich und keinen Link zu einem einzelnen Gerät und lässt sich nicht als öffentlicher Link veröffentlichen."
 }

@@ -265,6 +265,11 @@ func shareSelector(w shareWidgetIn, slots map[string]shareSlotIn) (string, []str
 			return "", nil, shareRefusal("widget %q reads a slot with no fixed device", w.ID)
 		}
 		device = slot.DefaultBinding.DeviceToken
+	case "fleet":
+		// A fleet total is computed over the devices the VIEWER may see, which a public link has no
+		// viewer to ask about: it would total whatever the link's customer owns today, under no one's
+		// authority. It is refused here, with the reason, rather than left to the general refusal below.
+		return "", nil, shareRefusal("widget %q totals a group of devices, which a public link cannot show", w.ID)
 	default:
 		return "", nil, shareRefusal("widget %q reads %q, which has no fixed device", w.ID, ds.Kind)
 	}

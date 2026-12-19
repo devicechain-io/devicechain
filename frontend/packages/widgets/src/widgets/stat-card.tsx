@@ -42,6 +42,8 @@ import { parseStat, statReading, type StatReading } from '../aggregate-reading';
 import { aggregateStrings } from '../aggregate-strings';
 import { BAND_LABEL_ROOM_PX, BandLabel, LevelEmpty, LevelReadout } from '../level-readout';
 import { NoReading } from '../no-reading';
+import { FleetStatCard } from './fleet-stat-card';
+import type { FleetCardState } from '../fleet-stat-model';
 import { Sparkline, trendPoints } from '../sparkline';
 import { PeriodDelta, type Comparison } from '../period-delta';
 import { chartHistory } from '../reading-options';
@@ -58,7 +60,18 @@ const BESIDE_FIGURE_SHARE = 0.6;
 // no threshold of its own it is never called stale -- only its age is shown.
 const AGE_ONLY: WidgetFreshness = { at: undefined, staleAfterSeconds: undefined };
 
-export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { comparison?: Comparison; exactSeed?: ReadingLoad }>) {
+// What a stat card is handed: the aggregate stream of one device, or -- for a card whose datasource is a
+// fleet -- the state of its total (`fleet`, null while the card is not set up). Only one is ever read.
+type StatCardData = AggregateStreamState & { comparison?: Comparison; exactSeed?: ReadingLoad; fleet?: FleetCardState | null };
+
+export function StatCard(props: WidgetProps<StatCardData>) {
+  const { widget, data } = props;
+  // A fleet card is a different card with its own reads: none of the single-device features below
+  // (drill, trend strip, period comparison) exists for it.
+  return data.fleet !== undefined ? <FleetStatCard widget={widget} state={data.fleet} /> : <DeviceStatCard {...props} />;
+}
+
+function DeviceStatCard({ widget, data }: WidgetProps<StatCardData>) {
   const severity = useSeverityColors();
   const strings = aggregateStrings();
   const stat = parseStat(optString(widget.options, 'stat'));
