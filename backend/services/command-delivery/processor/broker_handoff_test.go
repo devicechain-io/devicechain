@@ -383,6 +383,14 @@ func (g *brokerTestGate) BeginSend(_ context.Context, req handoff.Envelope[hando
 	return g.grant, nil
 }
 
+// dispositionFor is the disposition CD signs beside a state: every status carries one.
+func dispositionFor(s handoff.AttemptState) handoff.Disposition {
+	if s == handoff.HandedOff {
+		return handoff.Disposition{Kind: handoff.Confirmed}
+	}
+	return handoff.Disposition{Kind: handoff.NoHandoff}
+}
+
 func (g *brokerTestGate) SettleDispatch(_ context.Context, receipt handoff.Envelope[handoff.Settlement]) (handoff.Envelope[handoff.Status], error) {
 	g.calls = append(g.calls, "settle")
 	require.NotNil(g.t, g.pending)
@@ -396,12 +404,12 @@ func (g *brokerTestGate) SettleDispatch(_ context.Context, receipt handoff.Envel
 	if g.resolved != "" {
 		g.state = g.resolved
 	}
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Nonce: g.nonce}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Disposition: dispositionFor(g.state), Nonce: g.nonce}}, nil
 }
 
 func (g *brokerTestGate) GetDispatchAttempt(_ context.Context, req handoff.Envelope[handoff.Binding]) (handoff.Envelope[handoff.Status], error) {
 	require.Equal(g.t, g.attempt.Request.Binding, req.Body)
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Nonce: g.nonce}}, nil
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: g.attempt, State: g.state, Disposition: dispositionFor(g.state), Nonce: g.nonce}}, nil
 }
 
 func (g *brokerTestGate) SignReserve(_ context.Context, body handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error) {

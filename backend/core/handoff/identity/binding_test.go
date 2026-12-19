@@ -160,5 +160,5 @@ func TestSignedAttemptChain(t *testing.T) {
 	_, err = Verify(ctx, resign(t, key, report), want, f.now, nil)
 	require.ErrorIs(t, err, ErrEnvelope)
 	gate.Operation = h.OpStatus
-	roundTrip(t, f.ctx, f, gate, gateKey, h.Status{Attempt: a, State: h.Unknown}, reply)
+	roundTrip(t, f.ctx, f, gate, gateKey, h.Status{Attempt: a, Disposition: h.Disposition{Kind: h.NoHandoff}, State: h.Unknown}, reply)
 }

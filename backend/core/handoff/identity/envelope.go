@@ -29,7 +29,8 @@ var (
 type message interface {
 	h.Intent | h.Drained | h.Decision | h.ReserveRequest | h.Reservation |
 		h.Send | h.Authorization | h.Settlement | h.Binding | h.Status |
-		h.AttemptQuery | h.Reconciliation
+		h.AttemptQuery | h.Reconciliation | h.ListUnresolvedRequest | h.ListUnresolvedReply |
+		h.BeginReview
 }
 
 // Expected comes from local trust, the addressed workload and locked owner
@@ -37,21 +38,26 @@ type message interface {
 // first request in an ordered batch. Attempts pins every begin or settlement.
 // Replies must name the local Holder. Parent hashes are of signed envelopes.
 // Send is the local signed begin being answered by an Authorization. Query is
-// the local read being answered by a Status. Without one no nonce is accepted.
+// the local read being answered by a Status or BeginReview. Without one no nonce is accepted.
+// List pins the exact outstanding discovery request. For an assumption,
+// SendHash is the locked begin digest and PriorDecision is the signed decision
+// digest already stored for this attempt (nil only on confirmed absence).
 type Expected struct {
-	Issuer      string
-	Key         *rsa.PublicKey
-	Producer    h.Producer
-	Audience    string
-	Binding     h.Binding
-	Holder      h.Producer
-	Attempts    []h.Attempt
-	Intent      h.Intent
-	SealHash    h.Digest
-	DrainedHash h.Digest
-	SendHash    h.Digest
-	Send        *h.Envelope[h.Send]
-	Query       *h.AttemptQuery
+	Issuer        string
+	Key           *rsa.PublicKey
+	Producer      h.Producer
+	Audience      string
+	Binding       h.Binding
+	Holder        h.Producer
+	Attempts      []h.Attempt
+	Intent        h.Intent
+	SealHash      h.Digest
+	DrainedHash   h.Digest
+	SendHash      h.Digest
+	Send          *h.Envelope[h.Send]
+	Query         *h.AttemptQuery
+	List          *h.ListUnresolvedRequest
+	PriorDecision *h.Digest
 }
 
 // The v2 canonical form is compact Go JSON of the frozen structs, in declared
@@ -80,6 +86,10 @@ func signingInput[T message](e h.Envelope[T]) ([]byte, error) {
 
 // Digest includes both signatures. Computing it alone establishes no trust.
 func Digest[T message](e h.Envelope[T]) (h.Digest, error) {
+	return signedDigest(e)
+}
+
+func signedDigest[T any](e T) (h.Digest, error) {
 	data, err := canonical(e)
 	if err != nil {
 		return h.Digest{}, err
@@ -89,7 +99,12 @@ func Digest[T message](e h.Envelope[T]) (h.Digest, error) {
 
 func validWindow[T message](e h.Envelope[T], now time.Time) bool {
 	c := e.Certificate
-	return !c.IssuedAt.IsZero() && !e.IssuedAt.Before(c.IssuedAt) &&
+	for _, t := range []time.Time{now, c.IssuedAt, c.ValidUntil, e.IssuedAt, e.ValidUntil} {
+		if t.IsZero() {
+			return false
+		}
+	}
+	return !e.IssuedAt.Before(c.IssuedAt) &&
 		!now.Before(e.IssuedAt) && now.Before(e.ValidUntil) && !e.ValidUntil.After(c.ValidUntil)
 }
 
@@ -141,16 +156,32 @@ func Verify[T message](ctx context.Context, e h.Envelope[T], want Expected, now 
 		return h.Digest{}, ErrBinding
 	}
 	// Every caller of CD but its own process and DM needs its own service token.
+	// Recovery has its own authority, so neither kind of token does both jobs.
 	if c.Audience == cd && c.Producer.Workload != cd && c.Producer.Workload != dm {
+		required := auth.CommandClaim
+		if c.Producer.Workload == h.WorkloadReconciler {
+			required = auth.CommandReconcile
+		}
 		claims, ok := auth.ClaimsFromContext(ctx)
 		if !ok || claims.TokenType != auth.TokenTypeService || claims.Subject != c.Producer.Workload ||
-			auth.IsAgentOrigin(claims) || auth.Authorize(ctx, auth.CommandClaim) != nil {
+			auth.IsAgentOrigin(claims) || auth.Authorize(ctx, required) != nil {
 			return h.Digest{}, auth.ErrForbidden
 		}
 	}
 	digest, err := Digest(e)
 	if err != nil {
 		return h.Digest{}, err
+	}
+	if r, ok := any(e.Body).(h.Reconciliation); ok {
+		err := verifyDecision(r, want, now, prior != nil)
+		// A recorded decision has no window left to keep, but a new wrapper
+		// around it is a fresh message and must be inside its own.
+		if errors.Is(err, ErrReplay) && (prior == nil || *prior != digest) && !validWindow(e, now) {
+			return h.Digest{}, ErrEnvelope
+		}
+		if err != nil {
+			return h.Digest{}, err
+		}
 	}
 	// An identical replay of a stored receipt only reads status, so it is
 	// answered even after its window. A durable outbox or a long drain must

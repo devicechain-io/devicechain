@@ -4,6 +4,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -12,14 +13,19 @@ import (
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 var testReconciler = h.Producer{Workload: h.WorkloadReconciler, BootID: "reconciler"}
 
 func reconciled(a h.Attempt, outcome h.Outcome) h.Envelope[h.Reconciliation] {
 	read := time.Now().UTC().Truncate(time.Microsecond)
+	disposition := h.Disposition{Kind: h.NoHandoff}
+	if outcome == h.ConfirmedHandoff {
+		disposition.Kind = h.Confirmed
+	}
 	return h.Envelope[h.Reconciliation]{Certificate: h.Certification{Producer: testReconciler}, ValidUntil: read.Add(time.Minute),
-		Body: h.Reconciliation{Attempt: a, Outcome: outcome, HolderStopped: h.Proof{Source: "pod", Record: "gone", ReadAt: read},
+		Body: h.Reconciliation{Attempt: a, Outcome: outcome, Disposition: disposition, HolderStopped: h.Proof{Source: "pod", Record: "gone", ReadAt: read},
 			Delivery: h.Proof{Source: "broker", Record: "log", ReadAt: read.Add(time.Microsecond)}}}
 }
 
@@ -232,7 +238,7 @@ func TestDispatchInspectAttempt(t *testing.T) {
 		Body: h.AttemptQuery{Binding: a.Request.Binding, Nonce: uuid.NewString()}}
 	status, err := f.InspectAttempt(f.ctx, q)
 	require.NoError(t, err)
-	require.Equal(t, h.Status{Attempt: a, State: h.Reserved, Nonce: q.Body.Nonce}, status.Body)
+	require.Equal(t, h.Status{Attempt: a, State: h.Reserved, Nonce: q.Body.Nonce, Disposition: h.Disposition{Kind: h.NoHandoff}}, status.Body)
 	to, _ := f.signedTo.Load(h.OpStatus)
 	require.Equal(t, testReconciler, to)
 	// A holder's own lookup carries no nonce.
@@ -289,7 +295,7 @@ func TestDispatchReconcileAttempt(t *testing.T) {
 	for range 2 {
 		status, err := f.ReconcileAttempt(f.ctx, found)
 		require.NoError(t, err)
-		require.Equal(t, h.Status{Attempt: a, State: h.NotSent}, status.Body)
+		require.Equal(t, h.Status{Attempt: a, State: h.NotSent, Disposition: h.Disposition{Kind: h.NoHandoff}}, status.Body)
 		to, _ := f.signedTo.Load(h.OpStatus)
 		require.Equal(t, testReconciler, to)
 	}
@@ -307,6 +313,250 @@ func TestDispatchReconcileAttempt(t *testing.T) {
 	require.NoError(t, err)
 	f.settle(t, send, h.ConfirmedHandoff, testDigest(send))
 	refused(reconciled(send.Body.Attempts[0], h.DefinitiveNoSend), "already handed off")
+}
+
+// The review is the stored begin: the digest every later proof names, and each
+// command of a pull response in the order the holder signed.
+func TestDispatchReviewBegin(t *testing.T) {
+	f := newDispatchFixture(t)
+	other := enqueueFor(t, f.API, f.ctx, "second", "pump")
+	f.at(h.HTTPPull, h.SiteHTTPPull)
+	send := f.reserve(t)
+	first := send.Body.Attempts[0]
+	f.request.Body.CommandToken, f.request.Body.Binding.RequestID = other.Token, uuid.NewString()
+	second := f.reserve(t).Body.Attempts[0]
+	send.Body.Attempts = []h.Attempt{second, first}
+	query := func(a h.Attempt) h.Envelope[h.AttemptQuery] {
+		return h.Envelope[h.AttemptQuery]{Certificate: h.Certification{Producer: testReconciler},
+			Body: h.AttemptQuery{Binding: a.Request.Binding, Nonce: uuid.NewString()}}
+	}
+	refused := func(q h.Envelope[h.AttemptQuery], why string) {
+		t.Helper()
+		_, err := f.ReviewBegin(f.ctx, q)
+		require.ErrorIs(t, err, errControlDeferred, why)
+	}
+	refused(query(first), "an attempt that never began")
+	_, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	for _, a := range []h.Attempt{first, second} {
+		q := query(a)
+		review, err := f.ReviewBegin(f.ctx, q)
+		require.NoError(t, err)
+		require.Equal(t, h.BeginReview{Query: q.Body, SendHash: testDigest(send), WireHash: send.Body.WireHash, Attempts: send.Body.Attempts}, review.Body)
+	}
+	to, _ := f.signedTo.Load(h.OpStatus)
+	require.Equal(t, testReconciler, to)
+	for name, spoil := range map[string]func(*h.Envelope[h.AttemptQuery]){
+		"holder":   func(q *h.Envelope[h.AttemptQuery]) { q.Certificate = send.Certificate },
+		"no nonce": func(q *h.Envelope[h.AttemptQuery]) { q.Body.Nonce = "" },
+		"absent":   func(q *h.Envelope[h.AttemptQuery]) { q.Body.Binding.RequestID = uuid.NewString() },
+		"tenant":   func(q *h.Envelope[h.AttemptQuery]) { q.Body.Binding.Activation.Tenant = "other" },
+	} {
+		bad := query(first)
+		spoil(&bad)
+		refused(bad, name)
+	}
+	f.deny = true
+	refused(query(first), "unauthenticated")
+	f.deny = false
+
+	// A receipt that is not this row's begin is no evidence.
+	row := f.db.Model(&dispatchReservation{}).Where("request_id = ?", first.Request.Binding.RequestID)
+	require.NoError(t, row.Session(&gorm.Session{}).Update("send_hash", make([]byte, 32)).Error)
+	refused(query(first), "another digest")
+	hash := testDigest(send)
+	require.NoError(t, row.Session(&gorm.Session{}).Update("send_hash", hash[:]).Error)
+	_, err = f.ReviewBegin(f.ctx, query(first))
+	require.NoError(t, err)
+	altered := first
+	altered.WinningNonce = "another"
+	for _, members := range [][]h.Attempt{{second}, {second, altered}} {
+		wrong := send
+		wrong.Body.Attempts = members
+		data, err := json.Marshal(wrong)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Model(&handoffReceipt{}).Where("request_id = ? AND phase = ?", first.Request.Binding.RequestID, h.OpBegin).Update("envelope", string(data)).Error)
+		refused(query(first), "a begin that does not cover it")
+	}
+	_, err = f.ReviewBegin(f.ctx, query(second))
+	require.NoError(t, err)
+}
+
+// An assumed handoff has no stored disposition yet. Accepting one would report
+// it as confirmed, so even a well-formed, approved one changes nothing.
+func TestDispatchRefusesAnOperatorDecision(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	a := send.Body.Attempts[0]
+	a.Holder.PodUID = "pod"
+	require.NoError(t, f.db.Model(&dispatchReservation{}).Where("command_id = ?", a.CommandID).Select("attempt").Updates(dispatchReservation{Attempt: a}).Error)
+	send.Body.Attempts[0], send.Certificate.Producer = a, a.Holder
+	_, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	found := reconciled(a, h.AssumedHandoff)
+	found.Body.HolderStopped, found.Body.Delivery = h.Proof{}, h.Proof{}
+	found.Body.Disposition = h.Disposition{Kind: h.OperatorAssumed, DecisionID: "decision", Quiescence: h.NodeOffOrIsolated, DecisionHash: h.Digest{1}}
+	found.Body.Decision = &h.SignedOperatorDecision{Signature: "signed", Body: h.OperatorDecision{DecisionID: "decision", Attempt: a,
+		SendHash: testDigest(send), Quiescence: h.NodeOffOrIsolated, Actor: "person", Reason: "isolated", Incident: "INC-9", EvidenceChecked: "none"}}
+	require.True(t, found.Body.Valid(testReconciler))
+	_, err = f.ReconcileAttempt(f.ctx, found)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.ErrorContains(t, err, "operator decision")
+	var r dispatchReservation
+	require.NoError(t, f.db.Take(&r).Error)
+	require.Equal(t, h.InFlight, r.State)
+}
+
+// unresolvedRows stores copies of a real attempt in each state, at two gate
+// sequences, and returns the ones a reconciler must see, oldest gate first.
+func (f *dispatchFixture) unresolvedRows(t *testing.T) []h.Binding {
+	t.Helper()
+	f.reserve(t)
+	var row dispatchReservation
+	require.NoError(t, f.db.Take(&row).Error)
+	add := func(n int, sequence int64, state h.AttemptState) h.Binding {
+		r := row
+		r.RequestID = fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
+		r.ReservationID, r.WinningNonce = uuid.NewString(), uuid.NewString()
+		r.CommandID, r.Sequence, r.State = row.CommandID+uint(n), sequence, state
+		r.Attempt.Request.Binding.RequestID, r.Attempt.Request.Binding.GateSequence = r.RequestID, sequence
+		require.NoError(t, f.db.Create(&r).Error)
+		return r.Attempt.Request.Binding
+	}
+	newer := add(1, 2, h.InFlight)
+	second := add(3, 1, h.InFlight)
+	first := add(2, 1, h.Unknown)
+	add(4, 1, h.NotSent)
+	add(5, 1, h.HandedOff)
+	return []h.Binding{first, second, newer}
+}
+
+// listAll reads every page at the limit, with a fresh request ID for each.
+func (f *dispatchFixture) listAll(t *testing.T, limit int) []h.Binding {
+	t.Helper()
+	var found []h.Binding
+	q := h.Envelope[h.ListUnresolvedRequest]{Certificate: h.Certification{Producer: testReconciler}, Body: h.ListUnresolvedRequest{Limit: limit}}
+	for range 10 {
+		q.Body.Binding = f.gate.binding(uuid.NewString())
+		page, err := f.ListUnresolvedAttempts(f.ctx, q)
+		require.NoError(t, err)
+		require.True(t, page.Body.Answers(q.Body))
+		found = append(found, page.Body.References...)
+		if q.Body.Cursor = page.Body.NextCursor; q.Body.Cursor == "" {
+			return found
+		}
+	}
+	t.Fatal("the pages never ended")
+	return nil
+}
+
+func TestDispatchListUnresolvedAttempts(t *testing.T) {
+	f := newDispatchFixture(t)
+	want := f.unresolvedRows(t)
+	for _, limit := range []int{1, 2, 3, h.MaxUnresolvedAttempts} {
+		require.Equal(t, want, f.listAll(t, limit), "limit %d", limit)
+	}
+	to, _ := f.signedTo.Load(h.OpStatus)
+	require.Equal(t, testReconciler, to)
+
+	q := h.Envelope[h.ListUnresolvedRequest]{Certificate: h.Certification{Producer: testReconciler},
+		Body: h.ListUnresolvedRequest{Binding: f.gate.binding(uuid.NewString()), Limit: 1}}
+	cursor := func(c unresolvedCursor) string {
+		s, err := c.encode()
+		require.NoError(t, err)
+		return s
+	}
+	at := unresolvedCursor{Tenant: "acme", Incarnation: 1, Sequence: 1, RequestID: want[0].RequestID}
+	q.Body.Cursor = cursor(at)
+	page, err := f.ListUnresolvedAttempts(f.ctx, q)
+	require.NoError(t, err)
+	require.Equal(t, want[1:2], page.Body.References)
+	tenant, incarnation, noID, nilID, urn, upper := at, at, at, at, at, at
+	tenant.Tenant, incarnation.Incarnation, noID.RequestID = "other", 2, "x"
+	nilID.RequestID, urn.RequestID, upper.RequestID = uuid.Nil.String(), "urn:uuid:"+at.RequestID, "ABCDEF00-0000-4000-8000-000000000001"
+	for name, spoil := range map[string]func(*h.Envelope[h.ListUnresolvedRequest]){
+		"holder":             func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Certificate = f.request.Certificate },
+		"no limit":           func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Limit = 0 },
+		"tenant":             func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Binding.Activation.Tenant = "other" },
+		"cursor tenant":      func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = cursor(tenant) },
+		"cursor incarnation": func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = cursor(incarnation) },
+		"cursor request":     func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = cursor(noID) },
+		"cursor nil":         func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = cursor(nilID) },
+		"cursor urn":         func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = cursor(urn) },
+		"cursor upper":       func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = cursor(upper) },
+		"cursor noise":       func(q *h.Envelope[h.ListUnresolvedRequest]) { q.Body.Cursor = "not a cursor" },
+	} {
+		bad := q
+		spoil(&bad)
+		_, err := f.ListUnresolvedAttempts(f.ctx, bad)
+		require.ErrorIs(t, err, errControlDeferred, name)
+	}
+	f.deny = true
+	_, err = f.ListUnresolvedAttempts(f.ctx, q)
+	require.ErrorIs(t, err, errControlDeferred)
+	f.deny = false
+	require.NoError(t, f.db.Exec("ALTER TABLE command_dispatch_reservations RENAME COLUMN request_id TO moved").Error)
+	_, err = f.ListUnresolvedAttempts(f.ctx, q)
+	require.ErrorIs(t, err, errControlDeferred, "a storage error carries the refusal")
+}
+
+// Request IDs are random, so on an OPEN gate an attempt can begin behind the
+// cursor and the pass misses it. The next pass, from an empty cursor, finds it.
+// A SEALED gate lets nothing begin, so there one pass is complete.
+func TestDispatchListIsCompleteOnlyOnASealedGate(t *testing.T) {
+	f := newDispatchFixture(t)
+	later := enqueueFor(t, f.API, f.ctx, "later", "pump")
+	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+	f.request.Body.Binding.RequestID = id(1)
+	first := f.reserve(t)
+	f.request.Body.Binding.RequestID, f.request.Body.CommandToken = id(2), later.Token
+	second := f.reserve(t)
+	var row dispatchReservation
+	require.NoError(t, f.db.Take(&row).Error)
+	for n := 5; n <= 6; n++ {
+		r := row
+		r.RequestID, r.ReservationID, r.WinningNonce = id(n), uuid.NewString(), uuid.NewString()
+		r.CommandID, r.State, r.Attempt.Request.Binding.RequestID = row.CommandID+uint(n), h.InFlight, id(n)
+		require.NoError(t, f.db.Create(&r).Error)
+	}
+	ids := func(list []h.Binding) (out []string) {
+		for _, b := range list {
+			out = append(out, b.RequestID)
+		}
+		return out
+	}
+	page := func(cursor string) h.ListUnresolvedReply {
+		out, err := f.ListUnresolvedAttempts(f.ctx, h.Envelope[h.ListUnresolvedRequest]{Certificate: h.Certification{Producer: testReconciler},
+			Body: h.ListUnresolvedRequest{Binding: f.gate.binding(uuid.NewString()), Cursor: cursor, Limit: 1}})
+		require.NoError(t, err)
+		return out.Body
+	}
+	open := page("")
+	require.Equal(t, []string{id(5)}, ids(open.References))
+	_, err := f.BeginSend(f.ctx, first)
+	require.NoError(t, err)
+	end := page(open.NextCursor)
+	require.Equal(t, []string{id(6)}, ids(end.References))
+	require.Empty(t, end.NextCursor, "this pass ended without the attempt that began behind it")
+	require.Equal(t, []string{id(1), id(5), id(6)}, ids(f.listAll(t, 1)), "the next pass starts again and finds it")
+
+	// Sealed between two pages: the remaining reservation can no longer begin.
+	_, err = f.Seal(f.ctx, f.seal)
+	require.ErrorIs(t, err, ErrDrainPending)
+	sealed := page("")
+	require.Equal(t, []string{id(1)}, ids(sealed.References))
+	_, err = f.BeginSend(f.ctx, second)
+	require.ErrorIs(t, err, errControlDeferred)
+	f.request.Body.Binding.RequestID = id(3)
+	_, err = f.ReserveDispatch(f.ctx, f.request)
+	require.ErrorIs(t, err, errControlDeferred)
+	var rest []string
+	for sealed.NextCursor != "" {
+		sealed = page(sealed.NextCursor)
+		rest = append(rest, ids(sealed.References)...)
+	}
+	require.Equal(t, []string{id(5), id(6)}, rest)
+	require.Equal(t, []string{id(1), id(5), id(6)}, ids(f.listAll(t, 2)))
 }
 
 // The authority compares a message with CD's own rows. An expectation copied

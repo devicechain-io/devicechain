@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -90,6 +91,13 @@ func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer,
 	case *h.Envelope[h.Authorization]:
 		v.Certificate = cert
 	case *h.Envelope[h.Status]:
+		if !v.Body.Valid() {
+			return h.Digest{}, errors.New("a status without its disposition")
+		}
+		v.Certificate = cert
+	case *h.Envelope[h.BeginReview]:
+		v.Certificate = cert
+	case *h.Envelope[h.ListUnresolvedReply]:
 		v.Certificate = cert
 	default:
 		return h.Digest{}, errControlDeferred

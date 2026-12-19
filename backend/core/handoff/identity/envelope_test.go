@@ -140,6 +140,25 @@ func TestSealDrainDecision(t *testing.T) {
 	require.ErrorIs(t, err, ErrEnvelope)
 }
 
+// Go's zero time is a real instant in year 1, so a year-0 window can contain it.
+// A zero time means nobody set it, and is refused wherever it appears.
+func TestWindowRefusesZeroTimes(t *testing.T) {
+	before, zero, after := time.Date(0, 12, 31, 23, 55, 0, 0, time.UTC), time.Time{}, time.Date(1, 1, 1, 0, 5, 0, 0, time.UTC)
+	window := func(issued, until time.Time) h.Envelope[h.Intent] {
+		return h.Envelope[h.Intent]{Certificate: h.Certification{IssuedAt: before, ValidUntil: after}, IssuedAt: issued, ValidUntil: until}
+	}
+	require.True(t, validWindow(window(before, after), before.Add(time.Minute)), "the window itself is good")
+	require.False(t, validWindow(window(before, after), zero), "now")
+	require.False(t, validWindow(window(zero, after), zero.Add(time.Minute)), "issued")
+	require.False(t, validWindow(window(before, zero), before.Add(time.Minute)), "until")
+	e := window(before, before.Add(2*time.Minute))
+	e.Certificate.ValidUntil = zero
+	require.False(t, validWindow(e, before.Add(time.Minute)), "certificate until")
+	e = window(zero.Add(time.Minute), after)
+	e.Certificate.IssuedAt = zero
+	require.False(t, validWindow(e, zero.Add(2*time.Minute)), "certificate issued")
+}
+
 func TestSignaturesWindowAndConflict(t *testing.T) {
 	f := setup(t)
 	g, key := f.grant(t, dm, cd, h.OpSeal)

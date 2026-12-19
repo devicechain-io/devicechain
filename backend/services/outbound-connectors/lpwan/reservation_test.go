@@ -203,7 +203,15 @@ func (f *reservationFixture) GetDispatchAttempt(_ context.Context, env handoff.E
 }
 
 func (f *reservationFixture) status() handoff.Envelope[handoff.Status] {
-	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: f.attempt, State: f.state, Nonce: f.statusNonce}}
+	return handoff.Envelope[handoff.Status]{Body: handoff.Status{Attempt: f.attempt, State: f.state, Disposition: dispositionFor(f.state), Nonce: f.statusNonce}}
+}
+
+// dispositionFor is the disposition CD signs beside a state: every status carries one.
+func dispositionFor(s handoff.AttemptState) handoff.Disposition {
+	if s == handoff.HandedOff {
+		return handoff.Disposition{Kind: handoff.Confirmed}
+	}
+	return handoff.Disposition{Kind: handoff.NoHandoff}
 }
 
 func TestReservedEnqueueSettlesBeforeWaitingForDeviceAck(t *testing.T) {

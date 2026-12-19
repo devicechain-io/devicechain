@@ -90,6 +90,14 @@ func siteMatches(workload string, r h.ReserveRequest) bool {
 	return false
 }
 
+func validAttempt(a h.Attempt, holder h.Producer) bool {
+	return validBinding(a.Request.Binding) && a.Holder == holder && validProducer(holder) && siteMatches(holder.Workload, a.Request) &&
+		validID(a.ReservationID) && a.ReservationID != a.Request.Binding.RequestID && a.Number > 0 &&
+		a.Request.CommandToken != "" && a.WinningNonce != "" && a.CommandID > 0 && a.DeviceID > 0 &&
+		a.DeviceToken != "" && a.Point != "" && a.PayloadHash != (h.Digest{}) &&
+		!a.CreatedAt.IsZero() && !a.StartBefore.IsZero()
+}
+
 // Bind the operation to the concrete body even when the same issuer,
 // producer, key and audience participate in several different operations.
 func matchesOperation(c h.Certification, body any) bool {
@@ -97,15 +105,34 @@ func matchesOperation(c h.Certification, body any) bool {
 		return b.Activation.Tenant == c.Tenant && b.Incarnation == c.Incarnation && validBinding(b)
 	}
 	attempt := func(a h.Attempt, holder h.Producer) bool {
-		return bound(a.Request.Binding) && a.Holder == holder && validProducer(holder) && siteMatches(holder.Workload, a.Request) &&
-			validID(a.ReservationID) && a.ReservationID != a.Request.Binding.RequestID && a.Number > 0 &&
-			a.Request.CommandToken != "" && a.WinningNonce != "" && a.CommandID > 0 && a.DeviceID > 0 &&
-			a.DeviceToken != "" && a.Point != "" && a.PayloadHash != (h.Digest{}) &&
-			!a.CreatedAt.IsZero() && !a.StartBefore.IsZero()
+		return bound(a.Request.Binding) && validAttempt(a, holder)
 	}
 	intent := func(i h.Intent) bool {
 		return bound(i.Binding) && i.OperationSequence > 0 &&
 			i.RequestHash != (h.Digest{}) && i.ActorHash != (h.Digest{}) && i.ScopeHash != (h.Digest{})
+	}
+	// One begin covers one attempt or one ordered HTTP response: a single
+	// holder, gate and device, with no member twice.
+	members := func(list []h.Attempt, holder h.Producer) bool {
+		first := list[0]
+		if len(list) > 1 && holder.Workload != pull {
+			return false
+		}
+		for n, a := range list {
+			gate := a.Request.Binding
+			gate.RequestID = first.Request.Binding.RequestID
+			if !attempt(a, holder) || gate != first.Request.Binding ||
+				a.DeviceID != first.DeviceID || a.DeviceToken != first.DeviceToken {
+				return false
+			}
+			for _, prev := range list[:n] {
+				if a.ReservationID == prev.ReservationID || a.Request.Binding.RequestID == prev.Request.Binding.RequestID ||
+					a.CommandID == prev.CommandID || a.WinningNonce == prev.WinningNonce {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	op := c.Operation
 	switch b := body.(type) {
@@ -127,30 +154,30 @@ func matchesOperation(c h.Certification, body any) bool {
 			attempt(b.Attempt, b.Attempt.Holder)
 	case h.Send:
 		if op != h.OpBegin || b.WireHash == (h.Digest{}) || len(b.Attempts) == 0 ||
-			len(b.Attempts) > h.MaxPullBatch || (len(b.Attempts) > 1 && c.Producer.Workload != pull) {
+			len(b.Attempts) > h.MaxPullBatch {
 			return false
 		}
-		first := b.Attempts[0]
-		for n, a := range b.Attempts {
-			gate := a.Request.Binding
-			gate.RequestID = first.Request.Binding.RequestID
-			if !attempt(a, c.Producer) || gate != first.Request.Binding ||
-				a.DeviceID != first.DeviceID || a.DeviceToken != first.DeviceToken {
-				return false
-			}
-			for _, prev := range b.Attempts[:n] {
-				if a.ReservationID == prev.ReservationID || a.Request.Binding.RequestID == prev.Request.Binding.RequestID ||
-					a.CommandID == prev.CommandID || a.WinningNonce == prev.WinningNonce {
-					return false
-				}
-			}
-		}
-		return true
+		return members(b.Attempts, c.Producer)
+	case h.BeginReview:
+		return op == h.OpStatus && c.Audience == h.WorkloadReconciler && validID(b.Query.Nonce) &&
+			b.Answers(b.Query) && members(b.Attempts, b.Attempts[0].Holder)
 	case h.Authorization:
 		return op == h.OpAuthorize && validProducer(b.Holder) && b.Holder.Workload == c.Audience &&
 			b.Remaining > 0 && b.SendHash != (h.Digest{})
 	case h.Settlement:
 		return op == h.OpSettle && attempt(b.Attempt, c.Producer) && b.Valid()
+	case h.ListUnresolvedRequest:
+		return op == h.OpInspect && bound(b.Binding) && b.Valid()
+	case h.ListUnresolvedReply:
+		if op != h.OpStatus || c.Audience != h.WorkloadReconciler || !bound(b.Request.Binding) || !b.Answers(b.Request) {
+			return false
+		}
+		for _, ref := range b.References {
+			if !bound(ref) {
+				return false
+			}
+		}
+		return true
 	case h.AttemptQuery:
 		return op == h.OpInspect && bound(b.Binding) && b.Valid() && validID(b.Nonce)
 	case h.Reconciliation:
@@ -165,7 +192,7 @@ func matchesOperation(c h.Certification, body any) bool {
 			addressed = b.Nonce == "" || validID(b.Nonce) && b.Nonce != b.Attempt.Request.Binding.RequestID
 		}
 		return op == h.OpStatus && addressed && attempt(b.Attempt, b.Attempt.Holder) &&
-			(b.State == h.Reserved || b.State == h.InFlight || b.State == h.Unknown || b.State == h.NotSent || b.State == h.HandedOff)
+			b.Valid()
 	}
 	return false
 }
@@ -199,8 +226,14 @@ func (w Expected) matches(body any) bool {
 			b.Attempt == w.Attempts[0] && b.SendHash == w.SendHash
 	case h.Binding:
 		return b == w.Binding
+	case h.ListUnresolvedRequest:
+		return b.Binding == w.Binding
+	case h.ListUnresolvedReply:
+		return w.List != nil && w.List.Binding == w.Binding && b.Answers(*w.List)
 	case h.AttemptQuery:
 		return b.Binding == w.Binding
+	case h.BeginReview:
+		return w.Query != nil && w.Query.Binding == w.Binding && b.Answers(*w.Query)
 	case h.Reconciliation:
 		return b.Attempt.Request.Binding == w.Binding && len(w.Attempts) == 1 && b.Attempt == w.Attempts[0]
 	case h.Status:
