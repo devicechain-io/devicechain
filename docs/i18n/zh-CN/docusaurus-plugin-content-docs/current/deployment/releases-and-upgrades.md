@@ -101,6 +101,16 @@ dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 
 `dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
+**实例仍在 v1.18 时，先把流量完全切换到 Gateway。** v2.0 chart 只接受
+`ingress.controller: gateway`，不再有 `ingress.legacy`、`ingress.className`、
+`ingress.annotations` 和 `ingress.uploadMaxBodySize`。设置了其中任何一项的值文件会被拒绝，
+仍拥有 Ingress 对象的 release 也会被拒绝。在 v1.18 上设置 `ingress.controller: gateway` 和
+`ingress.legacy.enabled: true`（如使用 TLS，请在 `ingress.gateway.tlsSecretName` 中为 Gateway
+指定独立的 TLS Secret），让两种入口同时提供该主机。确认主机能通过 Gateway 应答，再切换 DNS。
+之后才从你沿用的值中移除 `ingress.legacy`、`ingress.className`、`ingress.annotations` 和
+`ingress.uploadMaxBodySize`，并为升级设置 `ingress.removeLegacyRoutes: true`。步骤与检查见
+[迁移到 Traefik](./ingress-cutover.md)。
+
 运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
 每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。
 将这些连接加到所有可能同时运行的 Pod 的业务连接池容量中，包括滚动更新期间并行运行的新旧 Pod。
@@ -138,7 +148,7 @@ Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config
 
 :::caution 实例配置来自你管理的 Secret 时
 通过 `instance.existingSecret` 挂载非 chart 写入的 Secret，即 External Secrets 和 sealed-secrets 常用形态，
-现在必须满足四项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
+现在必须满足五项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
 release 中不会发生任何变化；拒绝就是全部效果。
 
 - **Secret 必须命名为 `dci-<instance.id>-config`**，位于实例命名空间。
@@ -161,6 +171,10 @@ release 中不会发生任何变化；拒绝就是全部效果。
   代理位于实例命名空间时使用短 Service 名，位于其他位置时使用 `<service>.<namespace>`。
   它决定 PodMonitor 监视哪个命名空间；不一致的默认值会导致什么也不监视。
   也可设置 `metrics.natsPodMonitor=false`。
+- **必须设置 `instance.existingRootKeySecret`**：设为 `dci-<instance.id>-root-key`，即实例命名空间中的
+  Secret，其 `rootKey` 条目保存实例原始的 base64 256 位密钥。同一把原始密钥还须保留在
+  `dci-<instance.id>-config` Secret 的 `instance` 条目中；两者不一致或缺少任何一个，渲染都会被拒绝。
+  升级时切勿更换密钥。
 
 每个 `helm` 错误都会指出所需值和原因。
 chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，以及未部署 AI 功能区时移除

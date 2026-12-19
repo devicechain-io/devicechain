@@ -76,7 +76,7 @@ tokens de inicio de sesión. Las áreas que almacenan credenciales de integraci�
 las suyas con ella. Sin la clave, el chart falla el renderizado en lugar de dejar que
 `user-management` entre en crash-loop.
 
-`dcctl bootstrap` genera la clave y guarda una copia en custodia. `dcctl upgrade`
+En una instalación nueva, `dcctl bootstrap` genera la clave y, de forma predeterminada, guarda una copia en custodia (`--no-escrow` lo desactiva). `dcctl upgrade`
 reutiliza la misma clave. Cambiarla impide leer los secretos almacenados e iniciar sesión.
 
 El chart guarda la clave en `dci-<id>-root-key`. Solo montan ese Secret las áreas habilitadas

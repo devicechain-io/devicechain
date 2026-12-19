@@ -71,7 +71,7 @@ profile runs, seals the key that signs sign-in tokens under it. The areas that s
 integration credentials seal those under it too. Without it, the chart fails the render rather
 than letting `user-management` crash-loop.
 
-`dcctl bootstrap` generates and escrows the key, and `dcctl upgrade` reuses it.
+On a fresh install, `dcctl bootstrap` generates the key and escrows it by default (`--no-escrow` turns that off), and `dcctl upgrade` reuses it.
 Changing the key makes stored secrets unreadable and prevents sign-in.
 
 The chart stores the key in `dci-<id>-root-key`. Only enabled areas that open the secret

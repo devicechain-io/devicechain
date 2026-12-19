@@ -53,7 +53,7 @@ dcctl bootstrap local devicechain --host localhost --no-tls
 
 每种配置档都需要实例的**机密存储根密钥**。所有配置档都运行的 `user-management` 会用它封装登录令牌签名密钥。存储集成凭据的功能域也用它封装凭据。缺少时，Chart 会使渲染失败，而不是让 `user-management` 陷入崩溃重启循环。
 
-`dcctl bootstrap` 生成并托管根密钥，`dcctl upgrade` 沿用该密钥。更换密钥会导致无法读取已存储的机密，也无法登录。
+全新安装时，`dcctl bootstrap` 生成根密钥并默认托管（`--no-escrow` 可关闭），`dcctl upgrade` 沿用该密钥。更换密钥会导致无法读取已存储的机密，也无法登录。
 
 chart 将根密钥保存在 `dci-<id>-root-key` 中。只有启用且需要打开机密存储或派生凭据密钥的区域才会挂载该 Secret。
 chart 可以根据 `instance.config.infrastructure.secrets.rootKey` 生成该 Secret。使用外部密钥时，

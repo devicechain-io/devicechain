@@ -89,7 +89,7 @@ mirrors `backend/k8s/functionalarea`, the Go source of truth.)
 
 Every profile requires a base64-encoded 256-bit root key. User management uses it to
 seal the token-signing key, and other areas use it to seal stored credentials.
-`dcctl bootstrap` generates and escrows the key, and `dcctl upgrade` reuses it.
+On a fresh install, `dcctl bootstrap` generates the key and escrows it by default (`--no-escrow` turns that off), and `dcctl upgrade` reuses it.
 Changing the key makes existing sealed secrets unreadable.
 
 The dedicated Secret `dci-<id>-root-key` stores the key under `rootKey`. The chart

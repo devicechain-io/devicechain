@@ -132,6 +132,18 @@ Para instancias nuevas, sigue la [guía de instalación con dcctl](./bootstrap.m
 `dcctl upgrade` requiere una declaración de instancia y una configuración escritas por
 `dcctl`. Para una instalación existente de Helm, conserva su release y sus valores.
 
+**Termina de trasladar el tráfico al Gateway mientras la instancia sigue en v1.18.** El chart de
+v2.0 solo acepta `ingress.controller: gateway` y ya no tiene `ingress.legacy`, `ingress.className`,
+`ingress.annotations` ni `ingress.uploadMaxBodySize`. Un archivo de valores que establezca
+cualquiera de ellos se rechaza, igual que un release que aún posee objetos Ingress. En v1.18,
+configura `ingress.controller: gateway` y `ingress.legacy.enabled: true` (y, si usas TLS, un
+Secret TLS distinto para el Gateway en `ingress.gateway.tlsSecretName`), de modo que ambos
+puntos de entrada sirvan el host. Comprueba que el host responde a través del Gateway y luego
+cambia el DNS. Solo entonces elimina `ingress.legacy`, `ingress.className`, `ingress.annotations`
+y `ingress.uploadMaxBodySize` de los valores que conservas y configura
+`ingress.removeLegacyRoutes: true` para la actualización. Los pasos y las comprobaciones están en
+[Pasar a Traefik](./ingress-cutover.md).
+
 Antes de ejecutar `helm upgrade`, comprueba el presupuesto de conexiones de PostgreSQL
 para el despliegue. A partir de v1.16, reserva una conexión adicional por pod de inferencia
 de IA o de conectores de salida y por grupo de particiones de PostgreSQL para los comprobantes
@@ -180,7 +192,7 @@ valores y pasarlos con `-f`, donde puede verlos.
 :::caution Si la configuración de instancia procede de un Secret que usted gestiona
 Una instalación que monta su configuración de instancia desde un Secret que el chart no
 escribe —fijado con `instance.existingSecret`, el patrón que producen External Secrets y
-sealed-secrets— tiene ahora que cumplir cuatro condiciones, y `helm upgrade` **hace fallar el
+sealed-secrets— tiene ahora que cumplir cinco condiciones, y `helm upgrade` **hace fallar el
 renderizado** en lugar de continuar cuando alguna no se cumple. Cuando eso ocurre, nada cambia
 en la release; el rechazo es todo el efecto.
 
@@ -212,6 +224,11 @@ en la release; el rechazo es todo el efecto.
   para un broker en el namespace de esta instancia, `<service>.<namespace>` para uno en otro
   lugar). Decide qué namespace vigila el PodMonitor; un valor predeterminado que no coincida no
   monitoriza nada. O bien fije `metrics.natsPodMonitor=false`.
+- **`instance.existingRootKeySecret` es obligatorio**: configúralo como `dci-<instance.id>-root-key`,
+  un Secret en el namespace de la instancia cuya entrada `rootKey` contiene la clave original de
+  la instancia (256 bits en base64). Conserva esa misma clave original también en la entrada
+  `instance` del Secret `dci-<instance.id>-config`; el renderizado se rechaza si difieren o si
+  falta alguna. No cambies nunca la clave en una actualización.
 
 Cada error de `helm` nombra el valor que necesita y por qué. Las dos transformaciones que el
 chart aplica normalmente al escribir el documento —el bloque `infrastructure.shutdown` y la

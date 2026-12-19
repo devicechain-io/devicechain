@@ -126,6 +126,17 @@ instances, follow the [dcctl installation guide](./bootstrap.md).
 `dcctl upgrade` requires an instance declaration and configuration written by
 `dcctl`. For an existing Helm installation, keep its Helm release and values.
 
+**Finish moving traffic to the Gateway while the instance is still on v1.18.** The v2.0 chart
+accepts only `ingress.controller: gateway` and no longer has `ingress.legacy`, `ingress.className`,
+`ingress.annotations` or `ingress.uploadMaxBodySize`. A values file that sets any of them is
+refused, and so is a release that still owns Ingress objects. On v1.18, set
+`ingress.controller: gateway` and `ingress.legacy.enabled: true` (and, if you use TLS, a separate
+TLS Secret for the Gateway in `ingress.gateway.tlsSecretName`), so both front ends serve the host.
+Check that the host answers through the Gateway, then move DNS. Only then remove `ingress.legacy`,
+`ingress.className`, `ingress.annotations` and `ingress.uploadMaxBodySize` from the values you
+carry forward and set `ingress.removeLegacyRoutes: true` for the upgrade. The steps and checks are
+in [Moving to Traefik](./ingress-cutover.md).
+
 Before running `helm upgrade`, check the PostgreSQL connection budget for the rollout.
 Starting with v1.16, budget one additional connection per AI inference or outbound connector
 pod per PostgreSQL shard group for usage receipts. Add these connections to the live pool
@@ -173,7 +184,7 @@ where you can see them.
 :::caution If the instance config comes from a Secret you manage
 An install that mounts its instance config from a Secret the chart does not write — set with
 `instance.existingSecret`, the pattern External Secrets and sealed-secrets produce — now has
-to satisfy four conditions, and `helm upgrade` **fails the render** rather than proceeding
+to satisfy five conditions, and `helm upgrade` **fails the render** rather than proceeding
 when one is not met. Nothing in the release changes when that happens; the refusal is the
 whole effect.
 
@@ -203,6 +214,11 @@ whole effect.
   instance's namespace, `<service>.<namespace>` for one elsewhere). It decides which
   namespace the PodMonitor watches; a default that does not match monitors nothing. Or set
   `metrics.natsPodMonitor=false`.
+- **`instance.existingRootKeySecret` is required**: set it to `dci-<instance.id>-root-key`, a
+  Secret in the instance's namespace whose `rootKey` entry holds the instance's original
+  base64 256-bit key. Keep that same original key in the `instance` entry of the
+  `dci-<instance.id>-config` Secret as well; the render is refused when the two differ or
+  either is missing. Never replace the key on an upgrade.
 
 Each `helm` error names the value it wants and why. The two transforms the chart normally
 applies while writing the document — the `infrastructure.shutdown` block, and the removal of

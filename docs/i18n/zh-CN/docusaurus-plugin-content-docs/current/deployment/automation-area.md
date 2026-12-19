@@ -27,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-`full` 实例在升级时会获得该区域，并因此在共享关系存储上多占用一个连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。对于现有的 Helm 安装，请参阅 [Helm 升级流程](./releases-and-upgrades.md#chart-only-upgrade)。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
+v1.18 的 `full` 实例已经运行该区域，因此升级到 v2.0 不会再添加它；为滚动升级规划连接预算时，请计入它在共享关系存储上的连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。对于现有的 Helm 安装，请参阅 [Helm 升级流程](./releases-and-upgrades.md#chart-only-upgrade)。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
 
 启用该区域只是部署它，并不会授予任何人访问权限。读取意图需要 `intent:read`，更改意图需要 `intent:write`，默认没有任何角色授予这两项权限。请先把它们授予租户中的某个角色，再期望 `dcctl intent` 可用。
 
