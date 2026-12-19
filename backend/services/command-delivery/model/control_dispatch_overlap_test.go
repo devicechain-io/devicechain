@@ -62,8 +62,9 @@ func (r shadowReader) ReadDispatchEvidence(ctx context.Context, devices []string
 
 // A v1.18 writer wins QUEUED -> SENT while the reader is away. Its nonce
 // must survive, the stale result must lose the CAS, and the next pass must
-// refresh exactly that command. Compare the shipped worker with the same
-// SHADOW policy when the priority scheduler is running in a fixture.
+// refresh exactly that command. This pins the SHADOW behaviour only: with a SHADOW
+// policy, an enforcing build leaves the same rows and asks the same questions as the
+// shipped worker. Its priority passes find no tenant here. Other tests run them.
 func TestShadowSchedulerMatchesV118Overlap(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	run := func(priority bool) shadowTrace {
@@ -103,7 +104,7 @@ func TestShadowSchedulerMatchesV118Overlap(t *testing.T) {
 		var scan controlFloorScan
 		populated, complete, ok := api.syncControlFloors(t.Context(), 0, &scan)
 		require.True(t, populated && complete && ok)
-		var cursor uint
+		var cursor dispatchScan
 		api.syncDispatchEvidence(t.Context(), 0, &cursor)
 		var count int64
 		require.NoError(t, db.Model(&commandControlVerdict{}).Where("command_id = ?", commands[0].ID).Count(&count).Error)

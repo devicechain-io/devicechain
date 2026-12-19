@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -31,41 +30,44 @@ const (
 
 // syncEnforcingFloors ranks overdue floors before dividing them into replica
 // claims. The read deadline is shared by every page and leaves time to persist
-// healthy observations. Retrying last tick's failures after other overdue
+// healthy observations. Retrying earlier failures after other overdue
 // tenants prevents one failing primary from monopolizing the next pass.
+//
+// Each page keeps its claims, and so its transaction, while it reads. That is what stops a
+// peer from repeating the reads. It costs no one else: the connection serves this worker
+// alone, and the claims are only ever tried. The row and purge locks that others do wait for
+// are taken in writeFloorBatch, after the last read.
 func (api *Api) syncEnforcingFloors(ctx context.Context, group int, scan *controlFloorScan) error {
 	ctx, cancel := context.WithTimeout(ctx, dispatchPriorityBudget)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	readCtx, stopReads := context.WithDeadline(ctx, deadline.Add(-dispatchFloorWriteTime))
 	defer stopReads()
-	cutoff := api.dispatchClock().Add(-dispatchPriorityBudget)
+	cutoff := api.dispatchClock().UTC().Add(-dispatchPriorityBudget)
 	var due []string
 	if err := api.ControlJournal.WithFloorRefresh(readCtx, group, func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT p.tenant_id `+enforcingFloorKeys+`
 			WHERE p.effective = ? AND (f.synced_at IS NULL OR (`+enforcingFloorAge+`) <= ?)
-			ORDER BY CASE WHEN p.tenant_id IN ? THEN 1 ELSE 0 END,
-				(`+enforcingFloorAge+`) NULLS FIRST, p.tenant_id LIMIT ?`,
-			control.ModeEnforce, cutoff, scan.failed, dispatchFloorCapacity).Scan(&due).Error
+			ORDER BY (`+enforcingFloorAge+`) NULLS FIRST, p.tenant_id LIMIT ?`,
+			control.ModeEnforce, cutoff, dispatchFloorCapacity).Scan(&due).Error
 	}); err != nil {
 		return err
 	}
-	scan.failed = nil
+	scan.failed.next()
+	slices.SortStableFunc(due, scan.failed.rank(due))
 	var passErr error
 	for page := range slices.Chunk(due, dispatchFloorPage) {
 		if err := readCtx.Err(); err != nil {
 			return errors.Join(passErr, err)
 		}
-		var failed []string
+		// Tenants that were tried, and whether that went well. One that the pass had no time
+		// for, or that a peer owns, keeps its rank.
+		tried := make(map[string]bool)
+		var refused []string
 		err := api.ControlJournal.WithFloorRefresh(ctx, group, func(tx *gorm.DB) error {
-			owned := page
-			if tx.Dialector.Name() == "postgres" {
-				owned = nil
-				if err := tx.Model(&controljournal.Policy{}).Where("tenant_id IN ? AND effective = ?", page, control.ModeEnforce).
-					Where("pg_try_advisory_xact_lock(hashtextextended('dispatch-floor/' || tenant_id, 0))").
-					Pluck("tenant_id", &owned).Error; err != nil || len(owned) == 0 {
-					return err
-				}
+			owned, err := claimDispatchKeys(tx, "dispatch-floor/", page)
+			if err != nil || len(owned) == 0 {
+				return err
 			}
 			// A new snapshot after the claims sees a peer's refresh even when
 			// it committed while we were acquiring the advisory locks.
@@ -77,29 +79,39 @@ func (api *Api) syncEnforcingFloors(ctx context.Context, group int, scan *contro
 			}
 			// Keep the original ranking, including the penalty for failures.
 			tenants := slices.DeleteFunc(slices.Clone(page), func(tenant string) bool { return !slices.Contains(stale, tenant) })
-			facts := api.readFloorBatch(readCtx, group, tenants)
-			for i, fact := range facts {
-				if !fact.Valid() || fact.Tenant != tenants[i] {
-					failed = append(failed, tenants[i])
+			facts, attempts := api.readFloorBatch(readCtx, group, tenants)
+			for i, attempt := range attempts {
+				if attempt != floorNotTried {
+					tried[tenants[i]] = attempt == floorRead
 				}
 			}
-			_, err := api.writeFloorBatch(ctx, tx, group, tenants, facts)
+			refused, err = api.writeFloorBatch(ctx, tx, group, tenants, facts)
 			return err
 		})
-		if err != nil {
-			// A failed page has no committed refreshes. Let later pages use
-			// the remaining budget and put the failed page behind them next tick.
-			passErr = errors.Join(passErr, err)
-			failed = page
+		for tenant, ok := range tried {
+			// Without a commit nothing was stored, which is no tenant's fault.
+			if !ok || err == nil {
+				scan.failed.record(tenant, !ok || slices.Contains(refused, tenant))
+			}
 		}
-		scan.failed = append(scan.failed, failed...)
+		// Let later pages use the remaining budget.
+		passErr = errors.Join(passErr, err)
 	}
 	return passErr
 }
 
-// DM reads are tenant-scoped. Never hold a purge or floor lock across one.
-func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string) []control.ClaimFloor {
+type floorAttempt int
+
+const (
+	floorNotTried floorAttempt = iota
+	floorRead
+	floorFailed
+)
+
+// readFloorBatch reads each tenant's floor from device-management until ctx ends.
+func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string) ([]control.ClaimFloor, []floorAttempt) {
 	facts := make([]control.ClaimFloor, len(tenants))
+	attempts := make([]floorAttempt, len(tenants))
 	// The existing device-management evidence pool admits two reads at once.
 	const concurrency = 2
 	var workers sync.WaitGroup
@@ -113,27 +125,32 @@ func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string)
 				call, cancel := context.WithTimeout(tctx, dispatchFloorReadTime)
 				fact, err := api.readControlFloor(call)
 				cancel()
-				if err == nil {
-					facts[i] = fact
+				switch {
+				case err == nil && fact.Valid() && fact.Tenant == tenants[i]:
+					facts[i], attempts[i] = fact, floorRead
+				case ctx.Err() == nil: // Otherwise the pass ended, not this tenant's own time.
+					attempts[i] = floorFailed
 				}
 			}
 		})
 	}
 	workers.Wait()
-	return facts
+	return facts, attempts
 }
 
-func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, tenants []string, facts []control.ClaimFloor) (int, error) {
+// writeFloorBatch stores the facts in one statement. If that fails it stores them one by
+// one, and returns the tenants whose own row was refused.
+func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, tenants []string, facts []control.ClaimFloor) (refused []string, err error) {
 	// Take the same fence as WithCapture, once for the batch. Resolve the
 	// incarnation under it and reject observations predating a completed purge.
 	if tx.Dialector.Name() == "postgres" {
 		if err := tx.Exec("LOCK TABLE purged_tenants IN SHARE MODE NOWAIT").Error; err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	var purges []rdb.PurgedTenant
 	if err := tx.Where("token IN ?", tenants).Order("(completed_at IS NULL), epoch").Find(&purges).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
 	latest := make(map[string]rdb.PurgedTenant)
 	for _, purge := range purges {
@@ -144,14 +161,14 @@ func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, ten
 		// Lock only existing, available keys. Keep first inserts eligible.
 		// Bound the residual race with a concurrent first broker insert.
 		if err := tx.Exec("SET LOCAL lock_timeout = '20ms'").Error; err != nil {
-			return 0, err
+			return nil, err
 		}
 		if err := tx.Raw(`WITH available AS (
 			SELECT tenant_id, placement_epoch, incarnation FROM command_control_floors
 			WHERE tenant_id IN ? FOR NO KEY UPDATE SKIP LOCKED)
 			SELECT tenant_id FROM command_control_floors WHERE tenant_id IN ?
 			AND (tenant_id, placement_epoch, incarnation) NOT IN (SELECT * FROM available)`, tenants, tenants).Scan(&busy).Error; err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	rows := make([]commandControlFloor, 0, len(facts))
@@ -172,8 +189,22 @@ func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, ten
 		rows = append(rows, observedFloor(fact, epoch, true))
 	}
 	if len(rows) == 0 {
-		return 0, nil
+		return nil, nil
 	}
-	result := tx.Clauses(floorConflict(true)).Create(&rows)
-	return int(result.RowsAffected), result.Error
+	store := func(rows []commandControlFloor) error {
+		// A savepoint, so that a refusal costs no more than its own rows.
+		return tx.Transaction(func(tx *gorm.DB) error { return tx.Clauses(floorConflict(true)).Create(&rows).Error })
+	}
+	if store(rows) == nil {
+		return nil, nil
+	}
+	for _, row := range rows {
+		if err := store([]commandControlFloor{row}); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			refused = append(refused, row.TenantId)
+		}
+	}
+	return refused, nil
 }

@@ -116,7 +116,7 @@ func TestShadowBacklogCannotSpendEnforcingVerdictTick(t *testing.T) {
 		asked = append(asked, tenant)
 		return reader.ReadControlEvidence(ctx, devices, "dim", dispatchControlEffect(cmd))
 	})
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.Equal(t, []string{"acme", "shadow"}, asked, "the general scan still gets its turn")
 	var verdict commandControlVerdict
@@ -128,6 +128,10 @@ func TestVerdictPriorityWithinTenantTurns(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES ('peer', 'ENFORCE', 3, 17)").Error)
+	var floor commandControlFloor
+	require.NoError(t, db.Take(&floor).Error)
+	floor.TenantId = "peer"
+	require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), "peer")).Create(&floor).Error)
 	big := scaleCommands(t, api, "acme", dispatchFloorPage+1, CommandHeld)
 	peer := scaleCommands(t, api, "peer", 1, CommandSent)[0]
 	now := time.Now().UTC()
@@ -135,15 +139,17 @@ func TestVerdictPriorityWithinTenantTurns(t *testing.T) {
 	for i, cmd := range big {
 		require.NoError(t, api.RDB.DB(ctx).Create(&commandControlVerdict{
 			TenantId: "acme", CommandId: cmd.ID, Token: cmd.Token, ActivationEpoch: &epoch, PolicyRevision: &rev,
+			Status: cmd.Status, Generation: 7, CoverageEpoch: 4,
 			RefreshAfter: now.Add(-time.Duration(i) * time.Second),
 		}).Error)
 	}
 	// The peer has a later expiry than any member of the campaign.
 	require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), "peer")).Create(&commandControlVerdict{
-		TenantId: "peer", CommandId: peer.ID, Token: peer.Token, ActivationEpoch: &epoch, PolicyRevision: &rev, RefreshAfter: now.Add(time.Second),
+		TenantId: "peer", CommandId: peer.ID, Token: peer.Token, ActivationEpoch: &epoch, PolicyRevision: &rev,
+		Status: peer.Status, Generation: 7, CoverageEpoch: 4, RefreshAfter: now.Add(time.Second),
 	}).Error)
 	scaleJournal(t, api)
-	page, err := api.ControlJournal.EnforcingDispatchLocators(context.Background(), 0, 3, []string{CommandHeld.String(), CommandSent.String()})
+	page, err := api.ControlJournal.EnforcingDispatchLocators(context.Background(), 0, 3, []string{CommandHeld.String(), CommandSent.String()}, verdictKeep(now))
 	require.NoError(t, err)
 	require.Equal(t, []controljournal.DispatchCommandLocator{
 		{TenantId: "acme", ID: big[len(big)-1].ID},
@@ -174,7 +180,7 @@ func TestEnforcingBuildStillRefreshesShadowVerdicts(t *testing.T) {
 		asked = append(asked, tenant)
 		return reader.ReadControlEvidence(ctx, devices, "dim", dispatchControlEffect(enforced))
 	})
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.NotEmpty(t, asked)
 	require.Equal(t, "acme", asked[0], "the ENFORCE tenant goes first")
@@ -218,7 +224,7 @@ func TestEnforcingFloorPassHasOneBudget(t *testing.T) {
 	var floor commandControlFloor
 	require.NoError(t, db.Where("tenant_id = ?", "A-shadow").Take(&floor).Error)
 	require.True(t, readinessFloorCurrent(floor, time.Now()))
-	require.NotEmpty(t, scan.failed, "the next priority pass can put blocked tenants behind healthy peers")
+	require.NotEmpty(t, scan.failed.at, "the next priority pass can put blocked tenants behind healthy peers")
 }
 
 type floorScaleReader struct {
@@ -257,12 +263,12 @@ func TestEnforcingFloorsRankAcrossPages(t *testing.T) {
 			pages = append(pages, page)
 		}
 	}))
-	scan := controlFloorScan{failed: []string{"A-00"}}
+	scan := controlFloorScan{failed: failedTurns{tick: 1, at: map[string]int{"A-00": 1}}}
 	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
 	require.Len(t, pages, 2)
 	require.Contains(t, pages[0], "acme")
 	require.Equal(t, []string{"A-00"}, pages[1])
-	require.Empty(t, scan.failed)
+	require.Empty(t, scan.failed.at)
 }
 
 func TestEnforcingVerdictTurnIsBoundedAndNotRepeated(t *testing.T) {
@@ -276,7 +282,7 @@ func TestEnforcingVerdictTurnIsBoundedAndNotRepeated(t *testing.T) {
 		<-ctx.Done()
 		return ControlEvidenceAnswer{}, ctx.Err()
 	})
-	var cursor uint
+	var cursor dispatchScan
 	halfTick := time.Now().Add(dispatchFloorInterval / 2)
 	api.syncDispatchEvidence(t.Context(), 0, &cursor)
 	require.Len(t, deadlines, 1, "the general scan cannot retry a stalled priority read")
@@ -300,8 +306,10 @@ func TestVerdictClaimsKeepOnlyOwnedIDsInExpiryOrder(t *testing.T) {
 	db, mock := commandUsageDB(t)
 	api := NewApi(&rdb.RdbManager{Database: db})
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT .* FROM .*commands.*tenant_id = .*id IN .*pg_try_advisory_xact_lock.*dispatch-verdict/.*deleted_at").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(3))
+	mock.ExpectExec("SET LOCAL idle_in_transaction_session_timeout").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT key FROM json_array_elements_text.*WHERE pg_try_advisory_xact_lock").
+		WithArgs(`["3","2","1"]`, "dispatch-verdict/").
+		WillReturnRows(sqlmock.NewRows([]string{"key"}).AddRow("1").AddRow("3"))
 	mock.ExpectCommit()
 	var owned []uint
 	require.NoError(t, api.withVerdictClaims(tenantCtx(), 0, []uint{3, 2, 1}, func(ids []uint) {

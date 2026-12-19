@@ -107,7 +107,7 @@ func requireHeldTicks(t *testing.T, api *Api, commands []*Command, keys []dispat
 	t.Helper()
 	start := *clock
 	var floorCursor controlFloorScan
-	var cursor uint
+	var cursor dispatchScan
 	observe := func(tick int, at time.Time) {
 		t.Helper()
 		for i, cmd := range commands {
@@ -147,7 +147,7 @@ func TestADeviceCoverageBumpDoesNotLapseAStandingHold(t *testing.T) {
 	api.ControlEvidence = reader
 	start := *clock
 	var floorCursor controlFloorScan
-	var cursor uint
+	var cursor dispatchScan
 	*latency = 100 * time.Millisecond
 	tick := func(n int) {
 		*clock = start.Add(time.Duration(n) * dispatchFloorInterval)
@@ -186,10 +186,10 @@ func TestAScanThatOverrunsHalfATickResumesOnTheNext(t *testing.T) {
 	var floorCursor controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 	require.True(t, ok)
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.Equal(t, 1, *reads, "one page is read before the tick's paging budget is spent")
-	require.Equal(t, commands[dispatchFloorPage-1].ID, cursor, "the next tick resumes after the first page")
+	require.Equal(t, commands[dispatchFloorPage-1].ID, cursor.after, "the next tick resumes after the first page")
 }
 
 // pointStallReader answers like heldClockReader, except that a question about the stalled
@@ -227,7 +227,7 @@ func TestAStalledQuestionCannotStarveTheTenantsOtherQuestions(t *testing.T) {
 	var floorCursor controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 	require.True(t, ok)
-	var cursor uint
+	var cursor dispatchScan
 	for range 2 {
 		api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	}

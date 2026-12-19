@@ -626,7 +626,7 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	var after controlFloorScan
 	populated, complete, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, populated && complete && ok, "correction discovers a hold whose fact was dropped")
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.Len(t, reader.asked(), 1, "the floor learns about the hold before the first dispatch")
 	nonce, won, err := api.MarkSent(ctx, cmd.ID)
@@ -878,7 +878,7 @@ func TestLateDispatchVerdictLeavesTheClaimReceiptAndRecordsTheConfirmation(t *te
 	var after controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, ok)
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	second, won, err := api.ConfirmDispatch(ctx, cmd.Token, first)
 	require.NoError(t, err)
@@ -1303,7 +1303,7 @@ func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
 	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{},
 		&commandControlFloor{}, &commandControlVerdict{}))
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.NoError(t, api.ControlJournal.Close(context.Background()))
 	var row controljournal.Row
@@ -1343,7 +1343,7 @@ func TestDispatchPageLoadsDetailsUnderEachOwningTenant(t *testing.T) {
 	defer func() { require.NoError(t, callbacks.Remove(hook)) }()
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	defer func() { require.NoError(t, api.ControlJournal.Close(ctx)) }()
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(ctx, 0, &cursor)
 	require.ElementsMatch(t, []string{"A", "B"}, loaded)
 }
@@ -1385,7 +1385,7 @@ func TestDispatchExpiryDeletesOnlyTheSelectedTenantsVerdicts(t *testing.T) {
 	defer func() { require.NoError(t, callbacks.Remove(hook)) }()
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	defer func() { require.NoError(t, api.ControlJournal.Close(ctx)) }()
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(ctx, 0, &cursor)
 	require.Equal(t, []string{"A"}, deleteTenants)
 	var count int64
@@ -1448,7 +1448,7 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 			clock.Store(completedAt.Add(time.Second).UnixNano())
 		}
 	}))
-	var cursor uint
+	var cursor dispatchScan
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.True(t, erased, "erase the tenant after the scan reads the old command")
 
@@ -1457,7 +1457,7 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 	api.ControlJournal = nil
 	create("fresh-token", "fresh-device", "fresh-point")
 	api.ControlJournal = journal
-	cursor = 0
+	cursor.after = 0
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.NoError(t, journal.Close(context.Background()))
 	require.NoError(t, callbacks.Remove(hook))
