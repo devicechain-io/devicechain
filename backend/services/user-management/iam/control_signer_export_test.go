@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"testing"
+	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -31,6 +32,17 @@ func ActivationStoreForTest(t *testing.T) (*Store, *rdb.RdbManager, ControlReque
 func ArmedCoordinatorForTest(s *Store, keys cr.Keys) *Coordinator {
 	c := testCoordinator(s)
 	c.keys = keys
+	// The coordinator refuses a receipt from the database's future, and a container's clock
+	// can run behind the host's.
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		r, err := ownerFixture(ctx, v, p, w, d)
+		if err != nil {
+			return r, err
+		}
+		now, err := rdb.WallNow(s.sys(ctx), time.Now)
+		r.ObservedAt = now.UTC().Truncate(time.Microsecond)
+		return r, err
+	}
 	return c
 }
 
