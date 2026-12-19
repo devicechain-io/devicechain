@@ -87,6 +87,18 @@ export function LevelReadout({ text, unit, color, position, size, scale, strings
 
 export const BAND_LABEL_ROOM_PX = 20;
 
+// The height a band label needs when it wraps: its text set at the label's own font (the `sm`
+// token, 12 px, 1.2 line height) across `width`. An estimate by glyph class, not a measurement,
+// so the card can decide its layout from props alone and the same label always decides the same
+// way. At least one line's budget; at most three lines (a longer label is cut by the card).
+const LABEL_FONT_PX = 12;
+const LABEL_MAX_LINES = 3;
+export function bandLabelRoom(label: string, width: number, scale: number): number {
+  const ink = Array.from(label).reduce((total, ch) => total + ((ch.codePointAt(0) ?? 0) < 0x250 ? 0.55 : 1), 0) * LABEL_FONT_PX * scale;
+  const lines = Math.min(LABEL_MAX_LINES, Math.max(1, Math.ceil(ink / Math.max(1, width))));
+  return Math.max(BAND_LABEL_ROOM_PX * scale, Math.ceil(lines * LABEL_FONT_PX * 1.2 * scale));
+}
+
 // `inline` is for a card with no height to spare under its figure: the label then sits beside the
 // number on one line, cut with an ellipsis rather than wrapped (the number's own title still names the band).
 export function BandLabel({ label, inline }: { label: string; inline?: boolean }) {

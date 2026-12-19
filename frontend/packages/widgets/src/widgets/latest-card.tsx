@@ -38,12 +38,14 @@ import {
 
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading } from './no-reading-lazy';
-import { BAND_LABEL_ROOM_PX, BandLabel } from '../level-readout';
+import { bandLabelRoom, BandLabel } from '../level-readout';
 import { PeriodDelta, type Comparison } from '../period-delta';
 
 // The room a timestamp line needs under the value. The frame's content column (what the
 // widget scale reports) is already net of the frame's padding.
 const TIMESTAMP_ROOM_PX = 18;
+// The least width a label beside the number may be left with before it stacks under it instead.
+const INLINE_LABEL_MIN_PX = 64;
 
 export function LatestCard({ widget, data: base }: WidgetProps) {
   // The period comparison rides on the feed's data beside the fields every widget gets; the exported
@@ -66,7 +68,14 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
   // none, or in a `normal` band) it keeps the foreground: colour only for the abnormal.
   const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
   const band = bandAt(thresholds, sample?.value);
-  const bandLabel = optBoolean(widget.options, 'showBandLabel') ? band?.label : undefined;
+  const wantsLabel = optBoolean(widget.options, 'showBandLabel');
+  const bandLabel = wantsLabel ? band?.label : undefined;
+  // The longest label any band can show: what a comparison card sets aside so crossing a limit
+  // never moves its number.
+  const widestLabel = useMemo(
+    () => thresholds.reduce((widest, t) => (Array.from(t.label ?? '').length > Array.from(widest).length ? (t.label ?? '') : widest), ''),
+    [thresholds],
+  );
   const valueColor = levelColor(severity, band?.level) ?? css('foreground');
 
   // Opt-in directional flash: tint the number green/red on a rise/fall, then fade back. The
@@ -96,17 +105,27 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
         const measured = size.width > 0 && size.height > 0;
         // The number is the size it would be with no band label: the label never takes room from
         // it (the reading in trouble must not be the smallest on the board). A period comparison
-        // still reserves its lines, and the label's line with them.
-        const labelRoom = BAND_LABEL_ROOM_PX * scale;
-        const reserved = comparison ? 2 * TIMESTAMP_ROOM_PX * scale + (bandLabel ? labelRoom : 0) : 0;
+        // reserves its two lines, and, while there is room for it, the label's line too -- decided
+        // from the option and the widest label, never from the band the reading is in, so the
+        // number is the same size on either side of a limit.
+        const comparisonRoom = comparison ? 2 * TIMESTAMP_ROOM_PX * scale : 0;
+        const widestRoom = bandLabelRoom(widestLabel, size.width, scale);
+        const stackReserve =
+          comparison && wantsLabel && size.height - comparisonRoom - widestRoom >= 2 * floor ? widestRoom : 0;
+        const reserved = comparisonRoom + stackReserve;
         const figure = reserved ? { ...size, height: Math.max(0, size.height - reserved) } : size;
         const valuePx = measured ? fitValueFont(figure, chars, { floor }) : undefined;
         const valueFont = valuePx ?? fitValueFontCss(chars, { floor });
-        // What is left under the number. The label takes it first, then the timestamp; a card with
-        // no room for the label puts it beside the number. Unmeasured (first frame, jsdom) there is
-        // room for both.
+        // What is left under the number. The label takes it first, then the timestamp. A card with
+        // no room for the label's line puts it beside the number if the number leaves it a
+        // readable width; otherwise it stacks anyway and the card scrolls, because a label
+        // that cannot be seen is worse than one that must be scrolled to. Unmeasured (first frame,
+        // jsdom) there is room for everything.
+        const labelRoom = bandLabel ? bandLabelRoom(bandLabel, size.width, scale) : 0;
         const spare = valuePx === undefined ? Infinity : size.height - reserved - Math.ceil(valuePx * 1.1);
-        const labelBelow = !!bandLabel && (!!comparison || spare >= labelRoom);
+        const besideWidth = valuePx === undefined ? Infinity : size.width - Math.ceil(chars * 0.65 * valuePx) - 8 * scale;
+        const fitsBelow = comparison ? stackReserve > 0 : spare >= labelRoom;
+        const labelBelow = !!bandLabel && (fitsBelow || besideWidth < INLINE_LABEL_MIN_PX * scale);
         const labelBeside = !!bandLabel && !labelBelow;
         const showTimestamp = !comparison && spare - (labelBelow ? labelRoom : 0) >= TIMESTAMP_ROOM_PX * scale;
         const valueNode = (

@@ -148,6 +148,30 @@ describe('buildLineOption units, precision and thresholds', () => {
       expect(o.series[0].markLine.data[0].label.position).toBe('insideEndTop');
     });
 
+    it('shares one label between limits too close to draw apart, most severe first', () => {
+      const o = opt(buildLineOption(line([18, 18.5, 19, 18.2, 19.5, 20]), theme, {
+        thresholds: [
+          { value: 25, level: 'warning', label: 'High' },
+          { value: 25.01, level: 'critical', label: 'Above limit' },
+          { value: 40, level: 'critical', label: 'Trip' },
+        ],
+      }));
+      const [low, near, far] = o.series[0].markLine.data;
+      expect([low.label.show, near.label.show, far.label.show]).toEqual([false, true, true]);
+      expect(near.label.formatter()).toBe('Above limit · High');
+      expect(low.label.formatter()).toBe('Above limit · High');
+      expect(far.label.formatter()).toBe('Trip');
+      // The lines and their colours stay, one per limit.
+      expect(o.series[0].markLine.data).toHaveLength(3);
+    });
+
+    it('keeps one label per limit while they are far enough apart', () => {
+      const o = opt(buildLineOption(line([18, 20]), theme, {
+        thresholds: [{ value: 25, level: 'warning', label: 'High' }, { value: 30, level: 'critical', label: 'Above limit' }],
+      }));
+      expect(o.series[0].markLine.data.map((m: { label: { show: boolean } }) => m.label.show)).toEqual([true, true]);
+    });
+
     it('orders the readings by time before looking at their ends', () => {
       const shuffled = line([18, 18.5, 19, 18.2, 19.5, 22, 24, 26, 27, 28, 28.7]).reverse();
       const o = opt(buildLineOption(shuffled, theme, { thresholds: [{ value: 25, level: 'critical' }] }));

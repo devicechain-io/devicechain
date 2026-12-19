@@ -11,7 +11,7 @@ import { FIT_MIN_FONT_PX, fitValueFont } from '../fit-text';
 import { formatValue } from '../format';
 import type { ElementSize } from '../hooks';
 import { strictCspEnabled } from '../strict-csp';
-import { isAlarmLevel, levelColor, type AlarmLevel } from '../severity';
+import { ALARM_LEVELS, isAlarmLevel, levelColor, type AlarmLevel } from '../severity';
 import { bandAt, parseThresholds, thresholdBands, type Threshold } from '../thresholds';
 
 import type { ChartTheme } from './chart-theme';
@@ -117,28 +117,49 @@ function thresholdMarks(
   precision: number | undefined,
   fontSize: number,
   line: readonly number[],
+  pxPerUnit: number,
 ) {
   const suffix = unit ? ` ${unit}` : '';
   // A `normal` threshold is still drawn: it is where the value RETURNS to normal, which an
   // operator wants to see. It is drawn in the muted text colour, the same ink as the axis
   // labels, which reads in light and dark and says "boundary" without saying "alarm".
   const ink = (t: Threshold) => levelColor(theme.severity, t.level) ?? theme.mutedForeground;
+  const textOf = (t: Threshold) => t.label ?? `${formatValue(t.value, precision)}${suffix}`;
+  // Limits closer together than a line of label text would draw their labels over one another.
+  // Such a run shares ONE label, the labels joined most severe first, at the most severe limit's
+  // place; the other limits keep their dashed line and colour and draw no text of their own.
+  const labelHeight = fontSize * 1.5;
+  const rank = (t: Threshold) => (isAlarmLevel(t.level) ? ALARM_LEVELS.indexOf(t.level) + 1 : 0);
+  const speaker = new Map<Threshold, { owner: Threshold; text: string }>();
+  for (let start = 0; start < thresholds.length; ) {
+    let end = start + 1;
+    while (end < thresholds.length && (thresholds[end].value - thresholds[end - 1].value) * pxPerUnit < labelHeight) end++;
+    const run = thresholds.slice(start, end);
+    const bySeverity = [...run].sort((a, b) => rank(b) - rank(a) || b.value - a.value);
+    const text = [...new Set(bySeverity.map(textOf))].join(' · ');
+    for (const t of run) speaker.set(t, { owner: bySeverity[0], text });
+    start = end;
+  }
   const markLine = {
     silent: true,
     symbol: 'none',
     animation: false,
-    data: thresholds.map((t) => ({
-      yAxis: t.value,
-      name: t.label ?? String(t.value),
-      lineStyle: { color: ink(t), type: 'dashed' as const, width: 1.5 },
-      label: {
-        show: true,
-        position: labelPosition(line, t.value),
-        color: ink(t),
-        fontSize,
-        formatter: () => t.label ?? `${formatValue(t.value, precision)}${suffix}`,
-      },
-    })),
+    data: thresholds.map((t) => {
+      const { owner, text } = speaker.get(t)!;
+      const spoken = owner === t;
+      return {
+        yAxis: t.value,
+        name: t.label ?? String(t.value),
+        lineStyle: { color: ink(t), type: 'dashed' as const, width: 1.5 },
+        label: {
+          show: spoken,
+          position: labelPosition(line, t.value),
+          color: ink(t),
+          fontSize,
+          formatter: () => text,
+        },
+      };
+    }),
   };
   const markArea = {
     silent: true,
@@ -247,7 +268,13 @@ export function buildLineOption(
   const thresholds = parseThresholds(options.thresholds ?? []);
   const lowest = thresholds.length > 0 ? thresholds[0].value : 0;
   const highest = thresholds.length > 0 ? thresholds[thresholds.length - 1].value : 0;
-  const marks = thresholds.length > 0 ? thresholdMarks(theme, thresholds, options.unit, options.precision, axisFont, primaryLine(samples, names)) : undefined;
+  const line = primaryLine(samples, names);
+  // Pixels per value unit on the y-axis, estimated from the readings, the limits, an author's own
+  // ends and the card's height, to tell whether two limits are drawn close enough to share a label.
+  const extent = [...line, ...thresholds.map((t) => t.value), ...[options.min, options.max].filter((v): v is number => typeof v === 'number' && Number.isFinite(v))];
+  const span = extent.length > 0 ? Math.max(...extent) - Math.min(...extent) : 0;
+  const pxPerUnit = span > 0 ? ((size?.height ?? 200) * 0.6) / span : Infinity;
+  const marks = thresholds.length > 0 ? thresholdMarks(theme, thresholds, options.unit, options.precision, axisFont, line, pxPerUnit) : undefined;
   const suffix = options.unit ? ` ${options.unit}` : '';
   const precision = options.precision;
   const gaps = (options.gaps ?? []).map(Date.parse).filter((g) => !Number.isNaN(g));
