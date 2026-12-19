@@ -116,13 +116,13 @@ export default function PresenceFeed({ hub, widget, descriptor, Component, actio
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hub, dsKey, supported]);
 
-  const live = useMemo<{ fleet: FleetState; readAt: number | null }>(() => {
-    if (!supported) return { fleet: { status: 'unsupported', members: [], total: 0, truncated: false }, readAt: null };
+  const live = useMemo(() => {
     const current = store.key === dsKey ? store : emptyStore(dsKey);
-    return { fleet: buildPresenceFleet(current), readAt: current.readAt };
+    const fleet: FleetState = supported ? buildPresenceFleet(current) : { status: 'unsupported', members: [], total: 0, truncated: false };
+    return { fleet, readAt: current.readAt, error: current.error };
   }, [store, dsKey, supported]);
   // Held together, so a paused board's frame ages from the snapshot it is showing.
-  const held = useHeld(live, range?.paused === true, (s) => s.fleet.status !== 'loading');
+  const held = useHeld(live, range?.paused === true, (s) => s.fleet.status !== 'loading' || s.error != null);
   const members = held.fleet;
 
   const freshness = useMemo(
@@ -132,7 +132,7 @@ export default function PresenceFeed({ hub, widget, descriptor, Component, actio
         : undefined,
     [descriptor, widget.options, held.readAt],
   );
-  const data: MeasurementStreamState = { latest: {}, samples: [], error: null, members };
+  const data: MeasurementStreamState = { latest: {}, samples: [], error: held.error, members };
   return (
     <WidgetFreshnessProvider freshness={freshness}>
       <Component widget={widget} data={data} actions={actions} />

@@ -112,6 +112,9 @@ const LEGACY_LABEL: Record<string, string> = {
   oldestFirst: 'widgetLabelOldestFirst',
   // Appended with the process symbol.
   symbol: 'widgetLabelScadaSymbol',
+  energySymbol: 'widgetLabelEnergySymbol',
+  showBandLabel: 'widgetLabelShowBandLabel',
+  viewerFilters: 'widgetLabelViewerFilters',
   // Appended with the status grid.
   worstFirst: 'widgetLabelWorstFirst',
   openBoard: 'widgetLabelOpenBoard',
@@ -181,6 +184,8 @@ const LEGACY_HINT: Record<string, string | null> = {
   maxSeries: 'widgetHintMaxSeries',
   oldestFirst: null,
   symbol: 'widgetHintScadaSymbol',
+  energySymbol: 'widgetHintEnergySymbol',
+  viewerFilters: 'widgetHintViewerFilters',
   worstFirst: 'widgetHintWorstFirst',
 };
 
@@ -239,6 +244,15 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
   'symbol:sensor': 'widgetScadaSensor',
   'symbol:breaker': 'widgetScadaBreaker',
   'symbol:light': 'widgetScadaLight',
+  'energySymbol:solar-panel': 'widgetScadaSolarPanel',
+  'energySymbol:wind-turbine': 'widgetScadaWindTurbine',
+  'energySymbol:generator': 'widgetScadaGenerator',
+  'energySymbol:transformer': 'widgetScadaTransformer',
+  'energySymbol:inverter': 'widgetScadaInverter',
+  'energySymbol:grid': 'widgetScadaGrid',
+  'energySymbol:meter': 'widgetScadaMeter',
+  'energySymbol:heat-pump': 'widgetScadaHeatPump',
+  'energySymbol:filter': 'widgetScadaFilter',
   'readout:value': 'widgetReadoutValue',
   'readout:percent': 'widgetReadoutPercent',
   'stat:avg': 'widgetStatAvg',
@@ -272,6 +286,7 @@ const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
   style: 'widgetPlaceholderDefault',
   orientation: 'widgetPlaceholderDefault',
   symbol: 'widgetPlaceholderDefault',
+  energySymbol: 'widgetPlaceholderDefault',
   readout: 'widgetPlaceholderDefault',
   stat: 'widgetPlaceholderDefault',
   sort: 'widgetPlaceholderDefault',

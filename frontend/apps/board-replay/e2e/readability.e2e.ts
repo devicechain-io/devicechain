@@ -270,6 +270,43 @@ for (const width of WIDTHS) {
   });
 }
 
+for (const width of WIDTHS) {
+  test('optional widget controls and labels are readable at ' + width + ' px', async ({ page }) => {
+    for (const theme of THEMES) {
+      const { findings } = await measure(page, 'fixture/widget-options', width, theme, '[data-stat]');
+      await expect(page.getByText('Check cooling', { exact: true })).toHaveCount(3);
+      await expect(page.locator('[data-widget^="opts-"] [data-scada-state="fault"]')).toHaveCount(9);
+      await expect(page.locator('[data-widget^="opts-"] svg animate')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Select energy-source' })).toBeVisible();
+      await expect(page.getByRole('group', { name: 'Severity' })).toBeVisible();
+      expect(findings.map(describeFinding), theme).toEqual([]);
+    }
+  });
+}
+
+test('click and Enter select the same device and alarm chips reset on reload', async ({ page }) => {
+  const board = '/e2e/page/gate.html?board=fixture/widget-options';
+  for (const method of ['click', 'enter'] as const) {
+    await page.goto(board);
+    await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+    const latest = page.locator('[data-widget="opts-latest"]');
+    await expect(latest.getByText('detail-initial', { exact: true })).toBeVisible();
+    const select = page.getByRole('button', { name: 'Select energy-source' });
+    if (method === 'click') await select.click();
+    else await select.press('Enter');
+    await expect(latest.getByText('energy-source', { exact: true })).toBeVisible();
+  }
+  const chip = page.getByRole('group', { name: 'Status' }).getByRole('button', { name: 'Cleared' });
+  const count = page.locator('[data-widget="opts-alarms"]').getByRole('status');
+  const unfiltered = await count.textContent();
+  await chip.press('Enter');
+  await expect(chip).toHaveAttribute('aria-pressed', 'true');
+  await expect(count).not.toHaveText(unfiltered ?? '');
+  await page.reload();
+  await expect(chip).toHaveAttribute('aria-pressed', 'false');
+  await expect(count).toHaveText(unfiltered ?? '');
+});
+
 // ---- The negative control --------------------------------------------------------
 //
 // A gate is worth nothing until it has been seen to fail. This board is broken on purpose and

@@ -79,13 +79,20 @@ describe('the built-in registry', () => {
     // drills from alarms, command-button sends, entity-selector picks from candidates).
     it('declares exactly the interactions its component uses', () => {
       const expected: Partial<Record<WidgetType, object>> = {
+        'latest-card': { selection: true },
         'alarm-table': { alarmActions: true, selection: true },
+        'alarm-count': { selection: true },
+        'alarm-severity': { selection: true },
         'command-button': { commandSend: true },
         'command-slider': { commandSend: true },
         'command-toggle': { commandSend: true },
         'entity-selector': { selection: true, candidates: true },
         // The device column drills like the alarm table's originator.
         'fleet-table': { selection: true },
+        'fleet-count': { selection: true },
+        'online-doughnut': { selection: true },
+        'stat-card': { selection: true },
+        'scada-symbol': { selection: true },
         map: { selection: true },
       };
       expect(descriptor.interactions).toEqual(expected[type] ?? {});
