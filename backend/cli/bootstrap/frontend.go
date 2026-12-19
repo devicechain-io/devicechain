@@ -474,6 +474,42 @@ func upgradeBaseRelease(cfg *action.Configuration, name string) (*release.Releas
 	return cur, nil
 }
 
+// deployedChartRouteNames are the HTTPRoute names the instance's deployed Helm release (the revision Helm
+// upgrades from) names in its manifest: the routes that are the chart's, as opposed to an operator's own.
+// Indirected like the cluster reads.
+var deployedChartRouteNames = func(ctx context.Context, kubeContext, instance string) ([]string, error) {
+	cfg, err := helmActionConfig(kubeContext)
+	if err != nil {
+		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
+	}
+	rel, err := upgradeBaseRelease(cfg, helmReleaseNameFor(instance))
+	if err != nil {
+		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
+	}
+	if rel == nil {
+		return nil, nil
+	}
+	return namesInManifest(rel.Manifest, "HTTPRoute"), nil
+}
+
+// namesInManifest lists the objects of one kind a rendered manifest names, sorted.
+func namesInManifest(manifest, kind string) []string {
+	var names []string
+	for _, doc := range strings.Split(manifest, "\n---") {
+		var o struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		}
+		if yaml.Unmarshal([]byte(doc), &o) == nil && o.Kind == kind && o.Metadata.Name != "" {
+			names = append(names, o.Metadata.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // ingressNamesInManifest lists the Ingress objects a rendered manifest names, as "namespace/name"
 // (defaultNamespace for one that names none), sorted.
 func ingressNamesInManifest(manifest, defaultNamespace string) []string {
@@ -677,6 +713,10 @@ func dnsHandoffWarning(ctx context.Context, host string, f frontEndFacts, lookup
 		return fmt.Sprintf("this run cannot confirm that DNS for %s points at Traefik: it resolves to %s, and the Gateway reports %s. "+
 			"Dropping the Ingress objects stops ingress-nginx serving it, so check before you continue.",
 			host, strings.Join(now, ", "), strings.Join(f.InstanceGatewayAddresses, ", "))
+	case len(f.InstanceIngressAddresses) == 0:
+		return fmt.Sprintf("the instance's Ingress objects report no address, so this run cannot tell which controller DNS for %s points at "+
+			"(it resolves to %s). Dropping the Ingress objects stops ingress-nginx serving it, so check before you continue.",
+			host, strings.Join(now, ", "))
 	}
 	return ""
 }
@@ -749,7 +789,14 @@ func refuseDropWithoutGatewayCertificate(ctx context.Context, st *State) error {
 		}
 		return err
 	}
-	if err := refuseAChangeOfServingGateway(st, vs); err != nil {
+	chartRoutes, err := deployedChartRouteNames(ctx, st.KubeContext, st.Instance)
+	if err != nil {
+		if !st.DryRun {
+			return err
+		}
+		out(ctx).println(color.YellowString("  warning: could not read the deployed release's routes (%v); this rehearsal cannot compare them.", err))
+	}
+	if err := refuseAChangeOfServingGateway(st, vs, chartRoutes); err != nil {
 		return err
 	}
 	var notServing []string
@@ -806,7 +853,7 @@ func targetGatewayHost(st *State) string {
 // the Ingress objects hand over to. The readiness this check reads is the LIVE Gateway's, so it is
 // evidence about the configuration being replaced; the host would go dark on the new one if it did not
 // come up. Two steps: apply the change while the Ingress objects still serve, then drop them.
-func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict) error {
+func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict, chartRoutes []string) error {
 	class, host := targetGatewayClass(st), targetGatewayHost(st)
 	listeners := map[string]string{"http": host}
 	if !st.NoTLS {
@@ -837,8 +884,14 @@ func refuseAChangeOfServingGateway(st *State, vs []gatewayCertVerdict) error {
 				}
 			}
 		}
-		for name, hosts := range v.HTTPRouteHosts {
-			if !slices.Equal(hosts, []string{host}) {
+		// Only the chart's own routes are compared, by name, live against what the deployed release names:
+		// a route of the operator's is neither judged nor allowed to stand in for a chart route that is gone.
+		for _, name := range chartRoutes {
+			hosts, live := v.HTTPRouteHosts[name]
+			switch {
+			case !live:
+				changes = append(changes, fmt.Sprintf("HTTPRoute %s, which the deployed release names, is missing on the cluster", name))
+			case !slices.Equal(hosts, []string{host}):
 				changes = append(changes, fmt.Sprintf("HTTPRoute %s hosts become %q (were %q)", name, []string{host}, hosts))
 			}
 		}

@@ -97,9 +97,11 @@ var prepareClusterPrereqs = func(ctx context.Context, st *State, vars []string) 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkEffectiveIngressNginxState(ctx, tf, st, vars); err != nil {
+	tf.nginxFence = &ingressNginxFence{}
+	if err := tf.nginxFence.check(ctx, tf, st, vars); err != nil {
 		return nil, err
 	}
+	tf.beforeApply = func(ctx context.Context) error { return tf.nginxFence.check(ctx, tf, st, vars) }
 	return tf, nil
 }
 
@@ -113,7 +115,11 @@ func applyClusterPrereqs(ctx context.Context, st *State, tf *tofuExec, vars []st
 			err = herr
 		}
 	}()
-	if err := checkEffectiveIngressNginxState(ctx, tf, st, vars); err != nil {
+	if tf.nginxFence == nil {
+		tf.nginxFence = &ingressNginxFence{}
+	}
+	tf.beforeApply = func(ctx context.Context) error { return tf.nginxFence.check(ctx, tf, st, vars) }
+	if err := tf.nginxFence.check(ctx, tf, st, vars); err != nil {
 		return InstallOutputs{}, err
 	}
 
@@ -150,18 +156,12 @@ func applyClusterPrereqs(ctx context.Context, st *State, tf *tofuExec, vars []st
 	if err := stillHoldsTheCluster(ctx, st, "applying the cluster prerequisites"); err != nil {
 		return InstallOutputs{}, err
 	}
-	if err := checkEffectiveIngressNginxState(ctx, tf, st, vars); err != nil {
-		return InstallOutputs{}, err
-	}
 	if err := applyWithCNPGAdmissionRetry(ctx, healed, opts, "tofu apply (cluster prerequisites)", func(ctx context.Context) error {
 		if err := waitForCNPGAdmission(ctx, st.KubeContext, cnpgAdmissionTimeout); err != nil {
 			return err
 		}
 		// 🔴 THE RETRY IS A SECOND APPLY AFTER A WAIT; ask the lock again before it.
-		if err := stillHoldsTheCluster(ctx, st, "retrying the cluster prerequisites"); err != nil {
-			return err
-		}
-		return checkEffectiveIngressNginxState(ctx, tf, st, vars)
+		return stillHoldsTheCluster(ctx, st, "retrying the cluster prerequisites")
 	}); err != nil {
 		return InstallOutputs{}, err
 	}

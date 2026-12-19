@@ -3417,8 +3417,11 @@ jobs:
             local -a alternatives
             IFS='|' read -r -a alternatives <<< "$2"
             while IFS= read -r line; do
+              # Anchored: the diagnostic STARTS the line (after optional indentation). A line that merely
+              # quotes it, inside another message, is not the refusal.
+              line="${line#"${line%%[![:space:]]*}"}"
               for alt in "${alternatives[@]}"; do
-                case "$line" in *"$alt"*) return 0 ;; esac
+                case "$line" in "$alt"*) return 0 ;; esac
               done
             done <<< "$1"
             return 1
@@ -3603,7 +3606,9 @@ jobs:
           nginx_diagnostic="- ingress.controller: ingress.controller must be one of the following: \"gateway\"|- at '/ingress/controller': value must be 'gateway'"
           for wrong in \
             '- unrelated.controller: unrelated.controller must be one of the following: "gateway"' \
-            "- at '/unrelated/controller': value must be 'gateway'"; do
+            "- at '/unrelated/controller': value must be 'gateway'" \
+            "unrelated failure quoting \"- at '/ingress/controller': value must be 'gateway'\"" \
+            "note: - ingress.controller: ingress.controller must be one of the following: \"gateway\""; do
             if refusal_matches "$wrong" "$nginx_diagnostic"; then
               echo "::error::the schema refusal matcher accepted a diagnostic for the wrong field"; exit 1
             fi

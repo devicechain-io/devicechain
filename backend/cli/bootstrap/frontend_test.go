@@ -1334,7 +1334,7 @@ func TestEnableIngressNginxFollowsDcctlsOwnReleaseNotAForeignController(t *testi
 			return true, nil, errors.New("forbidden")
 		})
 		_, err := installClusterVars(t.Context(), st, c)
-		if err == nil || !strings.Contains(err.Error(), "cannot be read") || !strings.Contains(err.Error(), "Nothing has been changed") {
+		if err == nil || !strings.Contains(err.Error(), "cannot be read") || !strings.Contains(err.Error(), "Nothing has been applied") {
 			t.Errorf("an unanswerable probe was guessed past: %v", err)
 		}
 	})

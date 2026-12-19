@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/hashicorp/terraform-exec/tfexec"
+
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dcctl/dcdir"
 	"helm.sh/helm/v3/pkg/release"
@@ -49,7 +51,7 @@ func readNginxStateRecord(uid string) (nginxStateRecord, error) {
 	}
 	if err != nil {
 		return nginxStateRecord{}, fmt.Errorf("cannot tell whether DeviceChain installed the ingress-nginx on this cluster "+
-			"(reading the cluster root's state %s: %w). Nothing has been changed", path, err)
+			"(reading the cluster root's state %s: %w). Nothing has been applied to ingress or the cluster prerequisites (a cluster claim or the operator namespace may already exist)", path, err)
 	}
 	var st struct {
 		Resources []struct {
@@ -67,7 +69,7 @@ func readNginxStateRecord(uid string) (nginxStateRecord, error) {
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return nginxStateRecord{}, fmt.Errorf("cannot tell whether DeviceChain installed the ingress-nginx on this cluster "+
-			"(the cluster root's state %s is not readable: %w). Nothing has been changed", path, err)
+			"(the cluster root's state %s is not readable: %w). Nothing has been applied to ingress or the cluster prerequisites (a cluster claim or the operator namespace may already exist)", path, err)
 	}
 	for _, r := range st.Resources {
 		if r.Module != ingressNginxStateModule || r.Type != ingressNginxStateType || r.Name != ingressNginxStateName || r.Mode != "managed" {
@@ -109,12 +111,12 @@ func ownsIngressNginx(ctx context.Context, typed kubernetes.Interface, uid strin
 	latest, err := store.Last(rec.Release)
 	if errors.Is(err, driver.ErrReleaseNotFound) {
 		return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx as release %s in namespace %s, but no Helm release "+
-			"record of it exists there (Helm keeps releases in another storage, or it was removed outside OpenTofu). Nothing has been changed; "+
+			"record of it exists there (Helm keeps releases in another storage, or it was removed outside OpenTofu). Nothing has been applied to ingress or the cluster prerequisites (a cluster claim or the operator namespace may already exist); "+
 			"restore the release, or remove it from the cluster root's state, and run it again", rec.Release, rec.Namespace)
 	}
 	if err != nil {
 		return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx, but its Helm release record cannot be "+
-			"read (reading Helm history in namespace %s: %w). Nothing has been changed; fix the access and run it again", rec.Namespace, err)
+			"read (reading Helm history in namespace %s: %w). Nothing has been applied to ingress or the cluster prerequisites (a cluster claim or the operator namespace may already exist); fix the access and run it again", rec.Namespace, err)
 	}
 	status := release.StatusUnknown
 	if latest.Info != nil {
@@ -124,13 +126,35 @@ func ownsIngressNginx(ctx context.Context, typed kubernetes.Interface, uid strin
 		return true, nil
 	}
 	return false, fmt.Errorf("the cluster root's state says DeviceChain installed ingress-nginx as release %s in namespace %s, but its newest Helm "+
-		"revision %d is not deployed (record status: %s). Nothing has been changed; finish or roll back that release, then run it again",
+		"revision %d is not deployed (record status: %s). Nothing has been applied to ingress or the cluster prerequisites (a cluster claim or the operator namespace may already exist); finish or roll back that release, then run it again",
 		rec.Release, rec.Namespace, latest.Version, status)
 }
 
-// checkEffectiveIngressNginxState fences the variables against the state the runner will apply.
-// The default state file read during planning cannot see another workspace or a later restore.
-func checkEffectiveIngressNginxState(ctx context.Context, tf stateLister, st *State, vars []string) error {
+// ingressNginxFence fences the variables an install applies against the state the runner will apply
+// them to. The default state file read during planning cannot see another workspace or a later
+// restore, so it is asked of OpenTofu itself, at every apply attempt.
+//
+// It remembers what it saw. When this run took the CHECKED removal (the root tracked ingress-nginx and
+// the variables remove it), an attempt that removed it and then failed (a chart download, the CNPG
+// webhook) leaves the root without it: that is the removal done, in the same workspace, and the retry
+// goes on. The same absence in another workspace is not that.
+type ingressNginxFence struct {
+	sawTracked bool
+	workspace  string
+}
+
+type workspaceShower interface {
+	WorkspaceShow(ctx context.Context, opts ...tfexec.WorkspaceShowOption) (string, error)
+}
+
+func (f *ingressNginxFence) check(ctx context.Context, tf stateLister, st *State, vars []string) error {
+	ws := ""
+	if w, ok := tf.(workspaceShower); ok {
+		var err error
+		if ws, err = w.WorkspaceShow(ctx); err != nil {
+			return fmt.Errorf("reading the active OpenTofu workspace: %w", err)
+		}
+	}
 	tracked, err := stateHasAddress(ctx, tf, ingressNginxAddress)
 	if err != nil {
 		return fmt.Errorf("checking ingress-nginx in the active OpenTofu workspace: %w", err)
@@ -141,9 +165,23 @@ func checkEffectiveIngressNginxState(ctx context.Context, tf stateLister, st *St
 	case tracked && !keep && !checkedRemoval:
 		return errors.New("the active OpenTofu workspace tracks ingress-nginx, but this install did not check its removal. " +
 			"Select the workspace for this install or restore its expected state, then rerun dcctl install")
-	case !tracked && (keep || checkedRemoval):
+	case tracked:
+		if !f.sawTracked {
+			f.sawTracked, f.workspace = true, ws
+		} else if ws != f.workspace {
+			return errors.New("the active OpenTofu workspace changed during this install. Select the workspace for this install, then rerun dcctl install")
+		}
+	case keep:
+		return errors.New("the active OpenTofu workspace does not track the ingress-nginx release planned by this install. " +
+			"Select the workspace for this install, then rerun dcctl install")
+	case checkedRemoval && !(f.sawTracked && ws == f.workspace):
 		return errors.New("the active OpenTofu workspace does not track the ingress-nginx release planned by this install. " +
 			"Select the workspace for this install, then rerun dcctl install")
 	}
 	return nil
+}
+
+// checkEffectiveIngressNginxState is one check with no memory: a runner with no history.
+func checkEffectiveIngressNginxState(ctx context.Context, tf stateLister, st *State, vars []string) error {
+	return (&ingressNginxFence{}).check(ctx, tf, st, vars)
 }

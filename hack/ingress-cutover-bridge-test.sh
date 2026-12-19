@@ -26,6 +26,10 @@ patch=$(jq -n --arg host "$host" '{spec:{host:$host}}')
 "${kube[@]}" patch "instances.core.devicechain.io/$instance" --type merge -p "$patch"
 "${upgrade[@]}" --ingress-controller auto
 [[ -n "$("${kube[@]}" -n "$namespace" get ingress -o name)" ]]
+# The retained Ingresses carry the NEW host too: the first upgrade changed it everywhere, so the drop
+# below hands a host that already answers on the Gateway to the Gateway alone.
+"${kube[@]}" -n "$namespace" get ingress -o json | jq -e --arg host "$host" \
+  '(.items | length > 0) and all(.items[]; (.spec.rules | length > 0) and all(.spec.rules[]; .host == $host))' >/dev/null
 
 "${kube[@]}" -n "$namespace" wait --timeout=120s --for=condition=Programmed gateway/devicechain
 [[ "$("${kube[@]}" -n "$namespace" get gateway devicechain -o jsonpath='{.spec.listeners[?(@.name=="http")].hostname}')" == "$host" ]]

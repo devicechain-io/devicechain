@@ -137,14 +137,18 @@ func TestTheDropRefusesToChangeTheServingGatewayInTheSameUpgrade(t *testing.T) {
 	}
 	run := func(v gatewayCertVerdict, overlay map[string]interface{}) error {
 		stubGatewayCertificates(t, []gatewayCertVerdict{v}, nil)
+		deployedChartRouteNames = func(context.Context, string, string) ([]string, error) {
+			return []string{"devicechain-api", "devicechain-console"}, nil
+		}
 		return settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true, ValuesOverlay: overlay,
 			Values: map[string]string{"ingressHost": "iot.example.com"}, MQTTExposure: MQTTExposureGateway, MQTTHost: "mqtt.example.com"})
 	}
-	prevFacts := readFrontEndFacts
-	t.Cleanup(func() { readFrontEndFacts = prevFacts })
+	prevFacts, prevRoutes := readFrontEndFacts, deployedChartRouteNames
+	t.Cleanup(func() { readFrontEndFacts, deployedChartRouteNames = prevFacts, prevRoutes })
 	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
 		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true}, InstanceHasGateway: true, InstanceHasIngress: true}, nil
 	}
+	// The chart's own routes are those the deployed release names; anything else in the namespace is not its.
 	prevResolve := resolveHost
 	t.Cleanup(func() { resolveHost = prevResolve })
 	dnsReads := 0
@@ -158,6 +162,18 @@ func TestTheDropRefusesToChangeTheServingGatewayInTheSameUpgrade(t *testing.T) {
 	}
 	if dnsReads == 0 {
 		t.Error("no DNS lookup for empty front-end address lists")
+	}
+	// A custom HTTPRoute of the operator's (here with no hostnames at all) is not the chart's: it never blocks.
+	custom := live("traefik", "iot.example.com", "mqtt.example.com")
+	custom.HTTPRouteHosts["team-dashboard"] = nil
+	if err := run(custom, nil); err != nil {
+		t.Errorf("a custom HTTPRoute blocked the drop: %v", err)
+	}
+	// A chart route that is not on the cluster blocks, even though another route is accepted.
+	missing := live("traefik", "iot.example.com", "mqtt.example.com")
+	delete(missing.HTTPRouteHosts, "devicechain-console")
+	if err := run(missing, nil); err == nil || !strings.Contains(err.Error(), "devicechain-console") || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("a missing chart route did not block: %v", err)
 	}
 	other := map[string]interface{}{"ingress": map[string]interface{}{"gateway": map[string]interface{}{"className": "istio"}}}
 	badRoute := live("traefik", "iot.example.com", "mqtt.example.com")

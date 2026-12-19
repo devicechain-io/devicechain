@@ -33,9 +33,12 @@ func readyGatewayCert(ns string) []gatewayCertVerdict {
 // stubGatewayCertificates swaps the cluster read for a fixed answer and records who was asked about.
 func stubGatewayCertificates(t *testing.T, vs []gatewayCertVerdict, err error) *[]string {
 	t.Helper()
-	prev, prevClass := readGatewayCertificates, readGatewayClass
-	t.Cleanup(func() { readGatewayCertificates, readGatewayClass = prev, prevClass })
+	prev, prevClass, prevRoutes := readGatewayCertificates, readGatewayClass, deployedChartRouteNames
+	t.Cleanup(func() {
+		readGatewayCertificates, readGatewayClass, deployedChartRouteNames = prev, prevClass, prevRoutes
+	})
 	readGatewayClass = func(context.Context, string, string) (string, error) { return "", nil }
+	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) { return nil, nil }
 	var asked []string
 	readGatewayCertificates = func(_ context.Context, _, instance string) ([]gatewayCertVerdict, error) {
 		asked = append(asked, instance)
@@ -406,6 +409,10 @@ func TestTheDropWarnsWhenDNSStillReachesTheOldController(t *testing.T) {
 		{"a hostname address is resolved", map[string][]string{"iot.example.com": {"10.0.0.2"}, "lb.example.net": {"10.0.0.2"}},
 			frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"lb.example.net"}}, ""},
 		{"no addresses to compare", map[string][]string{"iot.example.com": {"10.0.0.2"}}, frontEndFacts{}, "cannot confirm"},
+		// DNS already at the Gateway proves nothing about the old controller when its Ingress objects
+		// report no address: the warning says that, in its own words.
+		{"the Ingress objects report no address", map[string][]string{"iot.example.com": {"10.0.0.2"}},
+			frontEndFacts{InstanceGatewayAddresses: []string{"10.0.0.2"}}, "Ingress objects report no address"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := dnsHandoffWarning(t.Context(), "iot.example.com", tc.facts, fixedLookup(tc.dns))

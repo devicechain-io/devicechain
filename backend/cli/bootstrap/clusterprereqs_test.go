@@ -37,6 +37,7 @@ func TestALockLostWhilePlanningClusterPrerequisitesStopsApply(t *testing.T) {
 case "$1" in
   version) echo '{"terraform_version":"1.8.0","platform":"linux_amd64","provider_selections":{}}' ;;
   init|import) ;;
+  workspace) echo default ;;
   show) echo '{"format_version":"1.0","values":{"root_module":{"resources":[{"address":"module.traefik[0].helm_release.traefik"}]}}}' ;;
   plan)
     for arg in "$@"; do
@@ -574,6 +575,7 @@ case "$1" in
     mkdir -p .terraform
     echo alternate > .terraform/environment
     ;;
+  workspace) cat .terraform/environment ;;
   show)
     case "$*" in *traefik-check.tfplan*) echo '{"format_version":"1.2","terraform_version":"1.8.0"}'; exit ;; esac
     [ "$(cat .terraform/environment)" = alternate ] || exit 1

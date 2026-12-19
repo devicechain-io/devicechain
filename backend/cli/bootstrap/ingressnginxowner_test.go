@@ -120,7 +120,7 @@ func TestIngressNginxIsDcctlsOnlyWhenTheClusterRootsStateTracksIt(t *testing.T) 
 			"uninstalling":                          {[]runtime.Object{helmRecord(t, "ingress-nginx", "ingress-nginx", "uninstalling")}, "uninstalling"},
 		} {
 			got, err := own(t, tracked, c.objs...)
-			if err == nil || got || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "Nothing has been changed") {
+			if err == nil || got || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "Nothing has been applied") {
 				t.Errorf("%s: got=%v err=%v", name, got, err)
 			}
 		}
