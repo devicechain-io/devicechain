@@ -182,7 +182,7 @@ func TestInstallStateCarriesRemoveLegacyIngressToTheClusterVariables(t *testing.
 			if st.RemoveLegacyIngress != remove {
 				t.Fatalf("installState dropped RemoveLegacyIngress: %v", st.RemoveLegacyIngress)
 			}
-			vars, err := installClusterVars(t.Context(), st, fakeTypedWith(&cls))
+			vars, err := installClusterVars(t.Context(), st, fakeTypedWith(&cls, ownNginxRelease()))
 			if err != nil {
 				t.Fatal(err)
 			}

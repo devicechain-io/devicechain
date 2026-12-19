@@ -17,6 +17,7 @@ Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。
 - `dcctl` 还会统计已部署的 Helm release 在其清单中列出的每个 Ingress 对象，因此被编辑或缺失的归属注解无法对它隐藏路由。
 - 该步骤需要的不止是就绪的证书：Gateway 必须处于 Programmed，实例的每个 HTTPRoute 都被 Accepted，并且本次升级将应用的 GatewayClass（你的覆盖值中的 `ingress.gateway.className`，否则为 `traefik`）必须存在且被接受。它的 DNS 检查在一个简短的统一期限内运行，对任何无法解析或匹配的内容发出警告；本地集群的判断依据是其 API 服务器位于回环地址，而不是上下文名称。
 - 在没有 ingress-nginx release 的集群上，`enable_ingress_nginx=true` 会被拒绝：该控制器只为已经在运行它的安装保留。
+- `dcctl install` 仅在存在其自身的 ingress-nginx release 时才传入 `enable_ingress_nginx=true`。你自己安装的 ingress-nginx 会保持原样：实例通过 Gateway 提供服务，Traefik 通过其 NodePort 访问（本地集群的主机端口 80/443 在你移走之前仍归你的控制器所有；安装报告会打印期间可用的 port-forward）。如果 dcctl 无法判断该控制器是否由它安装，它会停止并指出需要修复的访问权限。
 :::
 
 

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	corev1 "k8s.io/api/core/v1"
+	clienttesting "k8s.io/client-go/testing"
 	"slices"
 	"strings"
 	"testing"
@@ -546,7 +548,7 @@ func TestInstallClusterVarsCarryTheFrontEndPlan(t *testing.T) {
 	st := &State{KubeContext: "gke_p_z_c", RemoveLegacyIngress: true}
 	// A cluster with an nginx Ingress on it, as a fake API server.
 	cls, blocker := nginxClass(), classedIngress("dci-b", "devicechain-api", nginxIngressClass)
-	typed := fakeTypedWith(&cls, &blocker)
+	typed := fakeTypedWith(&cls, &blocker, ownNginxRelease())
 	if _, err := installClusterVars(t.Context(), st, typed); err == nil {
 		t.Fatal("--remove-legacy-ingress over a cluster serving an nginx Ingress was not refused")
 	}
@@ -1058,7 +1060,7 @@ func TestSettleClusterFrontEndRefusesSnippetsBeforeSettingVars(t *testing.T) {
 	class := nginxClass()
 	ing := classedIngress("ns", "name", nginxIngressClass)
 	ing.Annotations = map[string]string{"nginx.ingress.kubernetes.io/server-snippet": "#"}
-	typed := fake.NewSimpleClientset(&class, &ing)
+	typed := fake.NewSimpleClientset(&class, &ing, ownNginxRelease())
 	st := &State{}
 	err := settleClusterFrontEnd(t.Context(), st, typed)
 	var snippets *ErrIngressSnippetsInUse
@@ -1252,4 +1254,68 @@ func TestAnIngressNamedInTheDeployedManifestCountsWithoutItsAnnotations(t *testi
 	if g.InstanceHasIngress {
 		t.Error("an Ingress the manifest does not name was counted")
 	}
+}
+
+// ownNginxRelease is the Helm release record of the ingress-nginx dcctl itself installed.
+func ownNginxRelease() *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ingressNginxNamespace, Name: "sh.helm.release.v1.ingress-nginx.v1",
+		Labels: map[string]string{"owner": "helm", "name": "ingress-nginx"}}}
+}
+
+// An ingress-nginx DeviceChain did not install is a valid cluster: the instance simply gets the
+// Gateway, and the foreign controller is left exactly as it is. enable_ingress_nginx is true only
+// where dcctl's own release exists, never because a class or a controller does.
+func TestEnableIngressNginxFollowsDcctlsOwnReleaseNotAForeignController(t *testing.T) {
+	cls := nginxClass()
+	settle := func(t *testing.T, remove bool, local bool, objs ...runtime.Object) ([]string, error) {
+		t.Helper()
+		ctxName := "gke_p_z_c"
+		if local {
+			ctxName = "kind-dev"
+		}
+		st := installState(ClusterBinding{KubeContext: ctxName}, "local", InstallOptions{RemoveLegacyIngress: remove})
+		return installClusterVars(t.Context(), st, fakeTypedWith(append([]runtime.Object{&cls}, objs...)...))
+	}
+	foreignSnippet := classedIngress("apps", "theirs", nginxIngressClass)
+	foreignSnippet.Annotations = map[string]string{"nginx.ingress.kubernetes.io/configuration-snippet": "x"}
+
+	t.Run("a) foreign class and controller: false, not refused, left alone", func(t *testing.T) {
+		for _, remove := range []bool{false, true} {
+			vars, err := settle(t, remove, false, &foreignSnippet)
+			if err != nil {
+				t.Fatalf("remove=%v: a foreign controller refused the install: %v", remove, err)
+			}
+			if !slices.Contains(vars, "enable_ingress_nginx=false") || slices.Contains(vars, "enable_ingress_nginx=true") ||
+				slices.Contains(vars, "allow_ingress_nginx_removal=true") {
+				t.Errorf("remove=%v: the foreign controller was planned for: %v", remove, vars)
+			}
+		}
+		// On a local cluster the foreign controller keeps the host ports; Traefik must not ask for them.
+		vars, err := settle(t, false, true)
+		if err != nil || slices.Contains(vars, "traefik_use_host_port=true") || slices.Contains(vars, "ingress_use_host_port=true") {
+			t.Errorf("a foreign controller's host ports were contested (err=%v): %v", err, vars)
+		}
+	})
+	t.Run("b) dcctl's own release: still true, and removal works as before", func(t *testing.T) {
+		vars, err := settle(t, false, false, ownNginxRelease())
+		if err != nil || !slices.Contains(vars, "enable_ingress_nginx=true") {
+			t.Fatalf("own release not kept (err=%v): %v", err, vars)
+		}
+		stubGatewayCertificates(t, nil, nil)
+		vars, err = settle(t, true, false, ownNginxRelease())
+		if err != nil || !slices.Contains(vars, "allow_ingress_nginx_removal=true") || !slices.Contains(vars, "enable_ingress_nginx=false") {
+			t.Errorf("removal of the own release changed (err=%v): %v", err, vars)
+		}
+	})
+	t.Run("c) a probe that cannot answer refuses and does not guess", func(t *testing.T) {
+		st := installState(ClusterBinding{KubeContext: "gke_p_z_c"}, "local", InstallOptions{})
+		c := fake.NewSimpleClientset(&cls)
+		c.PrependReactor("list", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("forbidden")
+		})
+		_, err := installClusterVars(t.Context(), st, c)
+		if err == nil || !strings.Contains(err.Error(), "cannot tell whether") {
+			t.Errorf("an unanswerable probe was guessed past: %v", err)
+		}
+	})
 }

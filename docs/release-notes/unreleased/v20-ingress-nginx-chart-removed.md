@@ -17,6 +17,7 @@ section: before-upgrade
   - `dcctl` also counts every Ingress object the deployed Helm release names in its manifest, so an edited or missing ownership annotation cannot hide a route from it.
   - The drop needs more than a Ready certificate: the Gateway must be Programmed, every HTTPRoute of the instance Accepted, and the GatewayClass the upgrade will apply (`ingress.gateway.className` from your overlay, else `traefik`) must exist and be accepted. Its DNS check runs under one short deadline and warns on anything it cannot resolve or match; a local cluster is recognised by its API server being on the loopback, not by its context name.
   - `enable_ingress_nginx=true` is refused on a cluster that has no ingress-nginx release: the controller is only kept for an install that already runs it.
+  - `dcctl install` passes `enable_ingress_nginx=true` only where its own ingress-nginx release exists. An ingress-nginx you installed yourself is left exactly as it is: the instance is served through the Gateway, and Traefik is reached on its NodePort (a local cluster's host ports 80/443 stay with your controller until you move them; the install report prints the port-forward that works meanwhile). If dcctl cannot tell whether it installed the controller, it stops and names the access to fix.
 - **Deprecated, and working exactly as before:** `dcctl upgrade --drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` and `dcctl install --aws-nlb nginx` (and `all`). An install that finished the move on v1.18 can still remove the old controller from v2.0. The three are removed no earlier than a later major release.
 
 ## es
@@ -34,6 +35,7 @@ section: before-upgrade
   - `dcctl` también cuenta todo objeto Ingress que la release de Helm desplegada nombra en su manifiesto, de modo que una anotación de propiedad editada o ausente no oculta una ruta.
   - El paso necesita algo más que un certificado listo: el Gateway debe estar Programmed, todo HTTPRoute de la instancia Accepted, y la GatewayClass que aplicará la actualización (`ingress.gateway.className` de tu superposición, si no `traefik`) debe existir y estar aceptada. Su comprobación de DNS corre bajo un plazo corto único y avisa de todo lo que no puede resolver o hacer coincidir; un clúster local se reconoce porque su servidor de API está en loopback, no por el nombre de su contexto.
   - `enable_ingress_nginx=true` se rechaza en un clúster que no tiene release de ingress-nginx: el controlador solo se conserva para una instalación que ya lo ejecuta.
+  - `dcctl install` pasa `enable_ingress_nginx=true` solo cuando existe su propio release de ingress-nginx. Un ingress-nginx que instalaste tú se deja exactamente como está: la instancia se sirve a través del Gateway y Traefik se alcanza por su NodePort (en un clúster local los puertos 80/443 del host siguen con tu controlador hasta que los muevas; el informe de la instalación imprime el port-forward que funciona mientras tanto). Si dcctl no puede saber si instaló el controlador, se detiene y nombra el acceso que hay que corregir.
 - **Obsoletos, y funcionando exactamente igual:** `dcctl upgrade --drop-legacy-ingress`, `dcctl install --remove-legacy-ingress` y `dcctl install --aws-nlb nginx` (y `all`). Una instalación que terminó el cambio en v1.18 aún puede eliminar el controlador antiguo desde v2.0. Los tres se eliminarán, como pronto, en una versión mayor posterior.
 
 ## zh-CN
@@ -51,4 +53,5 @@ section: before-upgrade
   - `dcctl` 还会统计已部署的 Helm release 在其清单中列出的每个 Ingress 对象，因此被编辑或缺失的归属注解无法对它隐藏路由。
   - 该步骤需要的不止是就绪的证书：Gateway 必须处于 Programmed，实例的每个 HTTPRoute 都被 Accepted，并且本次升级将应用的 GatewayClass（你的覆盖值中的 `ingress.gateway.className`，否则为 `traefik`）必须存在且被接受。它的 DNS 检查在一个简短的统一期限内运行，对任何无法解析或匹配的内容发出警告；本地集群的判断依据是其 API 服务器位于回环地址，而不是上下文名称。
   - 在没有 ingress-nginx release 的集群上，`enable_ingress_nginx=true` 会被拒绝：该控制器只为已经在运行它的安装保留。
+  - `dcctl install` 仅在存在其自身的 ingress-nginx release 时才传入 `enable_ingress_nginx=true`。你自己安装的 ingress-nginx 会保持原样：实例通过 Gateway 提供服务，Traefik 通过其 NodePort 访问（本地集群的主机端口 80/443 在你移走之前仍归你的控制器所有；安装报告会打印期间可用的 port-forward）。如果 dcctl 无法判断该控制器是否由它安装，它会停止并指出需要修复的访问权限。
 - **已弃用，行为与之前完全相同：** `dcctl upgrade --drop-legacy-ingress`、`dcctl install --remove-legacy-ingress` 和 `dcctl install --aws-nlb nginx`（以及 `all`）。在 v1.18 上已完成迁移的安装，仍可在 v2.0 上移除旧控制器。这三项最早在之后的主版本中才会移除。

@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/devicechain-io/dcctl/internal/installtui"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -120,11 +121,13 @@ func TestTheIngressChartsFollowTheClustersFrontEnd(t *testing.T) {
 		classes      []*networkingv1.IngressClass
 		listErr      error
 		removeLegacy bool
+		own          bool
 		nginx        installflow.CheckVerdict // "" when the row must be absent
 	}{
 		{name: "a cluster without ingress-nginx"},
-		{name: "a cluster that runs ingress-nginx", classes: []*networkingv1.IngressClass{nginx}, nginx: installflow.CheckPass},
-		{name: "--remove-legacy-ingress", classes: []*networkingv1.IngressClass{nginx}, removeLegacy: true},
+		{name: "a cluster that runs DeviceChain's own ingress-nginx", classes: []*networkingv1.IngressClass{nginx}, own: true, nginx: installflow.CheckPass},
+		{name: "a cluster that runs an ingress-nginx DeviceChain did not install (left alone, its chart is not asked for)", classes: []*networkingv1.IngressClass{nginx}},
+		{name: "--remove-legacy-ingress", classes: []*networkingv1.IngressClass{nginx}, own: true, removeLegacy: true},
 		{name: "the classes cannot be read", listErr: apierrors.NewForbidden(schema.GroupResource{Group: "networking.k8s.io", Resource: "ingressclasses"}, "", errors.New("no")),
 			nginx: installflow.CheckNotChecked},
 	} {
@@ -132,6 +135,12 @@ func TestTheIngressChartsFollowTheClustersFrontEnd(t *testing.T) {
 			f := newCloudFakes(t)
 			for _, c := range tc.classes {
 				if _, err := f.kube.NetworkingV1().IngressClasses().Create(context.Background(), c, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.own {
+				if _, err := f.kube.CoreV1().Secrets("ingress-nginx").Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+					Name: "sh.helm.release.v1.ingress-nginx.v1", Labels: map[string]string{"owner": "helm", "name": "ingress-nginx"}}}, metav1.CreateOptions{}); err != nil {
 					t.Fatal(err)
 				}
 			}

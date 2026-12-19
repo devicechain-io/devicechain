@@ -142,6 +142,11 @@ type clusterFrontEnd struct {
 	GatewayClass bool
 	// NginxClass is whether an IngressClass served by ingress-nginx exists.
 	NginxClass bool
+	// ForeignNginx: an ingress-nginx is on the cluster and dcctl did not install it (no Helm release
+	// of its own in ingress-nginx's namespace). It is the operator's: left exactly as it is, never
+	// planned for, never removed. The zero value is dcctl's own, as every cluster that ran this
+	// install before this field existed.
+	ForeignNginx bool
 	// NginxIngresses are the Ingress objects ingress-nginx serves ("namespace/name"),
 	// without the one object this root owns, Grafana's, which moves with the controller.
 	NginxIngresses []string
@@ -242,8 +247,8 @@ func chooseFrontEnd(f frontEndFacts, local bool, override string, drop bool, ins
 	}
 	if f.NginxClass && local && !f.InstanceHasGateway {
 		return frontEndChoice{Controller: frontEndGateway, NodePortOnly: true,
-			Why: "a new instance; this cluster's node ports 80/443 are still ingress-nginx's, so the Gateway answers on Traefik's NodePort " +
-				"until `dcctl install --remove-legacy-ingress` hands them over"}, nil
+			Why: "a new instance; this cluster's node ports 80/443 are still held by an ingress-nginx, so the Gateway answers on Traefik's NodePort " +
+				"until they are free (for DeviceChain's own, `dcctl install --remove-legacy-ingress` hands them over; one you installed is yours to move)"}, nil
 	}
 	return frontEndChoice{Controller: frontEndGateway, Why: "the cluster's controller is Traefik"}, nil
 }
@@ -923,6 +928,18 @@ func planClusterFrontEnd(f clusterFrontEnd, local, removeLegacy bool) (clusterFr
 	var p clusterFrontEndPlan
 	p.Vars = append(p.Vars, "enable_gateway_api_crds=true", "enable_traefik=true")
 	switch {
+	case f.NginxClass && f.ForeignNginx:
+		// Not dcctl's: enable_ingress_nginx=false is "this root does not manage it", and with no
+		// release of this root's own the removal guard has nothing to guard, so nothing here
+		// can remove, reconfigure or refuse over it. On a local cluster it keeps the node's
+		// host ports, so Traefik is not asked for them and is reached on its NodePort.
+		p.Vars = append(p.Vars, "enable_ingress_nginx=false")
+		p.Notes = append(p.Notes, "this cluster has an ingress-nginx that DeviceChain did not install; it is left as it is, and "+
+			"instances are served through Traefik and the Gateway API. "+
+			"On a local cluster that controller keeps node ports 80/443, so Traefik is reached on its NodePort until you move them")
+		if removeLegacy {
+			p.Notes = append(p.Notes, "--remove-legacy-ingress: that ingress-nginx is yours, not DeviceChain's, so there is nothing to remove")
+		}
 	case !f.NginxClass:
 		p.Vars = append(p.Vars, "enable_ingress_nginx=false")
 		if local {
@@ -1065,6 +1082,13 @@ func settleClusterFrontEnd(ctx context.Context, st *State, typed kubernetes.Inte
 		return err
 	}
 	f := frontEndFactsFrom(classes, ings, false, nil, "", !st.NoMonitoring)
+	if f.NginxClass {
+		own, err := OwnIngressNginxRelease(ctx, typed)
+		if err != nil {
+			return err
+		}
+		f.ForeignNginx = !own
+	}
 	plan, err := planClusterFrontEnd(f.clusterFrontEnd, looksLocal(st.KubeContext), st.RemoveLegacyIngress)
 	if err != nil {
 		return err
@@ -1491,14 +1515,31 @@ func refuseUnlessGatewayCertificatesReady(vs []gatewayCertVerdict, missingIsRefu
 	return fmt.Errorf("%s:\n  %s\n%s Nothing has been changed", what, strings.Join(bad, "\n  "), remedy)
 }
 
+// OwnIngressNginxRelease is whether the ingress-nginx on this cluster is dcctl's own: its Helm
+// release record is in ingress-nginx's namespace, the probe the cluster root's removal guard uses.
+// An answer it cannot give is an error, never a guess: a wrong "own" would plan for a controller that
+// is somebody else's, and a wrong "foreign" would leave dcctl's to be removed by the next apply.
+func OwnIngressNginxRelease(ctx context.Context, typed kubernetes.Interface) (bool, error) {
+	list, err := typed.CoreV1().Secrets(ingressNginxNamespace).List(ctx, metav1.ListOptions{LabelSelector: "owner=helm,name=ingress-nginx"})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot tell whether DeviceChain installed the ingress-nginx on this cluster (listing Helm release "+
+			"records in namespace %s: %w). Nothing has been changed; fix the access and run it again", ingressNginxNamespace, err)
+	}
+	return len(list.Items) > 0, nil
+}
+
 // ClusterChartControllers is which ingress controllers the cluster root installs (and so
 // whose charts an install downloads) on a cluster with these IngressClasses, read from the
 // plan an install makes there (planClusterFrontEnd): Traefik always, and ingress-nginx
 // while the cluster runs it, unless removeLegacy (--remove-legacy-ingress) removes it.
 // It is for advice: the install itself also weighs the cluster's Ingress objects, which
 // can refuse a plan but never change which controllers it keeps.
-func ClusterChartControllers(classes []networkingv1.IngressClass, removeLegacy bool) (traefik, nginx bool, err error) {
+func ClusterChartControllers(classes []networkingv1.IngressClass, ownNginx, removeLegacy bool) (traefik, nginx bool, err error) {
 	f := frontEndFactsFrom(classes, nil, false, nil, "", false)
+	f.ForeignNginx = f.NginxClass && !ownNginx
 	plan, err := planClusterFrontEnd(f.clusterFrontEnd, false, removeLegacy)
 	if err != nil {
 		return false, false, err
@@ -1522,7 +1563,7 @@ func addressReportLines(st *State) []string {
 			port, target = "8080", "80"
 		}
 		return []string{
-			"Console:  not served on this cluster's ports yet: ingress-nginx still holds 80/443 (`dcctl install --remove-legacy-ingress` hands them to Traefik)",
+			"Console:  not served on this cluster's ports yet: an ingress-nginx still holds 80/443 (DeviceChain's own is handed to Traefik by `dcctl install --remove-legacy-ingress`; one you installed is yours to move)",
 			fmt.Sprintf("Until then: kubectl --context %s -n %s port-forward svc/traefik %s:%s, then open %s://%s:%s/ with %s resolving to 127.0.0.1",
 				st.KubeContext, traefikNamespace, port, target, scheme, host, port, host),
 		}

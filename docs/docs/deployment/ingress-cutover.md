@@ -20,6 +20,7 @@ The chart no longer renders Ingress objects, and `--ingress-controller nginx` is
 - `dcctl` also counts every Ingress object the deployed Helm release names in its manifest, so an edited or missing ownership annotation cannot hide a route from it.
 - The drop needs more than a Ready certificate: the Gateway must be Programmed, every HTTPRoute of the instance Accepted, and the GatewayClass the upgrade will apply (`ingress.gateway.className` from your overlay, else `traefik`) must exist and be accepted. Its DNS check runs under one short deadline and warns on anything it cannot resolve or match; a local cluster is recognised by its API server being on the loopback, not by its context name.
 - `enable_ingress_nginx=true` is refused on a cluster that has no ingress-nginx release: the controller is only kept for an install that already runs it.
+- `dcctl install` passes `enable_ingress_nginx=true` only where its own ingress-nginx release exists. An ingress-nginx you installed yourself is left exactly as it is: the instance is served through the Gateway, and Traefik is reached on its NodePort (a local cluster's host ports 80/443 stay with your controller until you move them; the install report prints the port-forward that works meanwhile). If dcctl cannot tell whether it installed the controller, it stops and names the access to fix.
 :::
 
 What each command does to a cluster that still has `ingress-nginx`:

@@ -20,6 +20,7 @@ El chart ya no genera objetos Ingress y `--ingress-controller nginx` se rechaza.
 - `dcctl` también cuenta todo objeto Ingress que la release de Helm desplegada nombra en su manifiesto, de modo que una anotación de propiedad editada o ausente no oculta una ruta.
 - El paso necesita algo más que un certificado listo: el Gateway debe estar Programmed, todo HTTPRoute de la instancia Accepted, y la GatewayClass que aplicará la actualización (`ingress.gateway.className` de tu superposición, si no `traefik`) debe existir y estar aceptada. Su comprobación de DNS corre bajo un plazo corto único y avisa de todo lo que no puede resolver o hacer coincidir; un clúster local se reconoce porque su servidor de API está en loopback, no por el nombre de su contexto.
 - `enable_ingress_nginx=true` se rechaza en un clúster que no tiene release de ingress-nginx: el controlador solo se conserva para una instalación que ya lo ejecuta.
+- `dcctl install` pasa `enable_ingress_nginx=true` solo cuando existe su propio release de ingress-nginx. Un ingress-nginx que instalaste tú se deja exactamente como está: la instancia se sirve a través del Gateway y Traefik se alcanza por su NodePort (en un clúster local los puertos 80/443 del host siguen con tu controlador hasta que los muevas; el informe de la instalación imprime el port-forward que funciona mientras tanto). Si dcctl no puede saber si instaló el controlador, se detiene y nombra el acceso que hay que corregir.
 :::
 
 Qué hace cada comando en un clúster que todavía tiene `ingress-nginx`:

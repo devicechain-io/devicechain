@@ -512,7 +512,17 @@ func frontEndOf(ctx context.Context, kube kubernetes.Interface, t cloudTarget) f
 	if err != nil || list == nil {
 		return frontEnd{}
 	}
-	traefik, nginx, err := bootstrap.ClusterChartControllers(list.Items, t.RemoveLegacyIngress)
+	// Only a cluster that runs an ingress-nginx has anything to ask about it.
+	own := false
+	for _, c := range list.Items {
+		if c.Spec.Controller == "k8s.io/ingress-nginx" {
+			if own, err = bootstrap.OwnIngressNginxRelease(ctx, kube); err != nil {
+				return frontEnd{}
+			}
+			break
+		}
+	}
+	traefik, nginx, err := bootstrap.ClusterChartControllers(list.Items, own, t.RemoveLegacyIngress)
 	if err != nil {
 		return frontEnd{}
 	}
