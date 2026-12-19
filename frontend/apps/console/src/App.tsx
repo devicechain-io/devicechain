@@ -1,9 +1,10 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { bulkAccess } from '@/routes/bulk-changes/access';
 import { lazy } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
-import { hasAuthority, isScoped } from '@devicechain/client';
+import { isScoped } from '@devicechain/client';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -116,7 +117,7 @@ function ProtectedRoute() {
 
 function BulkChangesGate() {
   const { claims } = useAuth();
-  return hasAuthority(claims, 'device:read') ? <Outlet /> : <Navigate to="/" replace />;
+  return bulkAccess(claims).read ? <Outlet /> : <Navigate to="/" replace />;
 }
 
 export default function App() {

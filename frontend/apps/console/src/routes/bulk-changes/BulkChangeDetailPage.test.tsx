@@ -12,6 +12,9 @@ import type { BulkChangeLinesQuery } from '@/gql/device-management/graphql';
 const { header, readContract, lines, gql } = vi.hoisted(() => ({
   header: vi.fn(), readContract: vi.fn(), lines: vi.fn(), gql: vi.fn(),
 }));
+vi.mock('@/auth/AuthProvider', () => ({
+  useAuth: () => ({ claims: { typ: 'access', authorities: ['device:read'] } }),
+}));
 vi.mock('@devicechain/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@devicechain/client')>(),
   gql,
@@ -36,6 +39,8 @@ const change: BulkChange = {
   lastProgressAt: null,
   lastErrorCode: null,
   lastErrorAt: null,
+  reversalOf: null,
+  safety: { effectivePostsPerSecond: 10, effectiveFailureThreshold: null, effectiveAmbiguityThreshold: null },
   contractVersion: 3,
   contractDigest: 'sha256:sealed',
   progress: {

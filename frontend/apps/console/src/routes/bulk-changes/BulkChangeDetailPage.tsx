@@ -1,7 +1,13 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react';
+import { useAuth } from '@/auth/AuthProvider';
+import { bulkAccess } from './access';
+import { ChangeControls, StartReady } from './ChangeControls';
+import { ContractSummary } from './ContractSummary';
+import { Disclosure } from '@/components/ui/disclosure';
+import { useChangeAction } from './ChangeAction';
+import { useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +38,15 @@ export default function BulkChangeDetailPage() {
 function BulkChangeDetail({ token }: { token: string }) {
   const { t } = useTranslation('bulkChanges');
   const [refresh, setRefresh] = useState(0);
-  const { data: change, loading, error, refetch } = useQuery(() => getBulkChange(token), [refresh]);
+  const { claims } = useAuth();
+  const access = bulkAccess(claims);
+  const action = useChangeAction();
+  const reload = () => { action.clear(); setRefresh(value => value + 1); };
+  const { data: change, current, loading, error, refetch } = useQuery(() => getBulkChange(token), [refresh]);
+  const supported = current?.kind === 'config.set' && current.targetKind === 'DEVICE_LIST';
+  const ready = supported && access.operate && current.dispatch === 'READY';
+  const contract = change && <BulkChangeContract change={change} refresh={refresh}
+    start={ready && <StartReady key={current.contractDigest} change={current} refresh={reload} action={action} />} />;
   const pacing = change?.holdCode === 'RATE_LIMIT';
   const retrying = change?.progress.retrying;
   const errorLabel = retrying != null && retrying > 0 ? 'currentErrorCode'
@@ -51,8 +65,8 @@ function BulkChangeDetail({ token }: { token: string }) {
       title={change?.name || token}
       titleAdornment={(
         <>
-          <Badge variant="secondary">{t('preview')}</Badge>
-          {change && <CopyToken value={change.token} />}
+          <Badge variant="secondary" className="hidden md:inline-flex">{t('preview')}</Badge>
+          {change && <CopyToken className="hidden lg:inline-flex" value={change.token} />}
         </>
       )}
       description={change && (
@@ -62,8 +76,8 @@ function BulkChangeDetail({ token }: { token: string }) {
         </div>
       )}
       action={change && (
-        <Button variant="outline" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>
-          <RefreshCw />{t('refresh')}
+        <Button variant="outline" disabled={loading || action.busy} onClick={reload}>
+          <RefreshCw /><span className="max-sm:sr-only">{t('refresh')}</span>
         </Button>
       )}
     >
@@ -72,13 +86,21 @@ function BulkChangeDetail({ token }: { token: string }) {
       ) : change && facts ? (
         <div className="space-y-4">
           <dl className="flex flex-wrap gap-x-6 gap-y-2 rounded-md border p-4 text-sm">
+            <div className="w-full min-w-0 lg:hidden">
+              <dt className="break-words font-medium">{change.name}</dt>
+              <dd className="mt-1"><CopyToken value={change.token} className="max-w-full" /></dd>
+            </div>
             {facts.map(([label, value]) => (
-              <div key={label}>
+              <div className="min-w-0 break-words" key={label}>
                 <dt className="text-muted-foreground">{label}</dt>
                 <dd>{value}</dd>
               </div>
             ))}
           </dl>
+          {ready && contract}
+          {action.feedback}
+          {supported && access.stop && <ChangeControls key={String(access.operate)}
+            change={current} refresh={reload} action={action} operate={access.operate} />}
           <section className="space-y-2 rounded-md border p-4">
             <h2 className="text-base font-semibold">{t('executor')}</h2>
             <div className="flex flex-wrap gap-2">
@@ -129,7 +151,7 @@ function BulkChangeDetail({ token }: { token: string }) {
               </div>
             ))}
           </section>
-          <BulkChangeContract change={change} refresh={refresh} />
+          {!ready && contract}
           <BulkChangeLines token={token} refresh={refresh} />
         </div>
       ) : loading ? (
@@ -141,7 +163,7 @@ function BulkChangeDetail({ token }: { token: string }) {
   );
 }
 
-function BulkChangeContract({ change, refresh }: { change: BulkChange; refresh: number }) {
+function BulkChangeContract({ change, refresh, start }: { change: BulkChange; refresh: number; start: ReactNode }) {
   const { t } = useTranslation('bulkChanges');
   const { token, contractDigest: digest, contractVersion } = change;
   // A still-planning or abandoned snapshot may have no sealed contract row.
@@ -171,15 +193,18 @@ function BulkChangeContract({ change, refresh }: { change: BulkChange; refresh: 
         ) : digest && loading ? (
           <LoadingState description={t('loadingContract')} />
         ) : body ? (
-          <details>
-            <summary className="cursor-pointer text-sm font-medium">{t('contractJson')}</summary>
-            <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted p-3 text-xs" tabIndex={0}>
-              {Object.keys(contract).length ? JSON.stringify(contract, null, 2) : body}
-            </pre>
-          </details>
+          <>
+            <ContractSummary contract={contract} devices={change.targetCount} />
+            <Disclosure summary={t('contractJson')}>
+              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs" tabIndex={0}>
+                {Object.keys(contract).length ? JSON.stringify(contract, null, 2) : body}
+              </pre>
+            </Disclosure>
+          </>
         ) : (
           <p className="text-sm text-muted-foreground">{t('contractUnavailable')}</p>
         )}
+        {digest && body && start}
       </section>
       <WavePlan waveSizes={contract.waveSizes} loading={Boolean(digest && loading)} />
     </>
