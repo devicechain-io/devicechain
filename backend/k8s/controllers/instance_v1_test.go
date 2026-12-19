@@ -4,6 +4,7 @@
 package controllers_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	dcv1 "github.com/devicechain-io/dc-k8s/api/v1"
@@ -252,7 +254,7 @@ func TestTheV1StatusFixtureSetsEveryField(t *testing.T) {
 // every fixture, and require the spec to survive byte for byte. Then write status
 // through /status in each version and read it through the other.
 func TestAnInstanceRoundTripsBetweenV1AndV1beta1(t *testing.T) {
-	c := withAPIServer(t)
+	cfg, c := startInstanceAPIServer(t)
 	ctx := context.Background()
 
 	for _, dir := range []struct{ write, read string }{
@@ -339,10 +341,21 @@ func TestAnInstanceRoundTripsBetweenV1AndV1beta1(t *testing.T) {
 		}
 	})
 
-	t.Run("a typed v1 client reads what v1beta1 wrote", func(t *testing.T) {
-		fixture := instanceFixtures()["filesystem-ha"]
-		if err := c.Create(ctx, &dcv1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "typed-v1"}, Spec: fixture}); err != nil {
+	t.Run("a v1beta1 create warns and a typed v1 client reads it back", func(t *testing.T) {
+		var warnings bytes.Buffer
+		warningConfig := rest.CopyConfig(cfg)
+		warningConfig.WarningHandler = rest.NewWarningWriter(&warnings, rest.WarningWriterOptions{})
+		warningClient, err := client.New(warningConfig, client.Options{Scheme: c.Scheme()})
+		if err != nil {
 			t.Fatal(err)
+		}
+		fixture := instanceFixtures()["filesystem-ha"]
+		if err := warningClient.Create(ctx, &dcv1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "typed-v1"}, Spec: fixture}); err != nil {
+			t.Fatal(err)
+		}
+		const wantWarning = "Instance v1beta1 is deprecated. Use core.devicechain.io/v1."
+		if !strings.Contains(warnings.String(), wantWarning) {
+			t.Errorf("v1beta1 create warnings = %q, want %q", warnings.String(), wantWarning)
 		}
 		v1 := &dcv1.Instance{}
 		if err := c.Get(ctx, client.ObjectKey{Name: "typed-v1"}, v1); err != nil {

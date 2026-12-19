@@ -22,9 +22,14 @@ import (
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 )
 
-// instanceGVR addresses the cluster-scoped Instance resource.
+// instanceGVR addresses the cluster-scoped Instance resource through v1.
+//
+// Instance v1beta1 is deprecated (still served): every dcctl read and write goes through
+// v1, so no run provokes the API server's deprecation warning. A v2 dcctl only ever acts
+// on a cluster the v1.18 bridge has taken through install, whose Instance CRD the preflight
+// has proved to serve v1 and v1beta1 with v1 storage, so there is no v1beta1 fallback to keep.
 var instanceGVR = schema.GroupVersionResource{
-	Group: "core.devicechain.io", Version: "v1beta1", Resource: "instances",
+	Group: "core.devicechain.io", Version: "v1", Resource: "instances",
 }
 
 // InstanceSpecFrom builds the declaration this run would write.
@@ -355,7 +360,7 @@ func isNamedObjectNotFound(err error, group, id string) bool {
 // what keeps the closed list closed: a field that is not on InstanceSpec cannot
 // reach the cluster by being spelled correctly in a map literal.
 func instanceToUnstructured(inst *dcv1beta1.Instance) (*unstructured.Unstructured, error) {
-	inst.APIVersion = dcv1beta1.GroupVersion.String()
+	inst.APIVersion = instanceGVR.GroupVersion().String()
 	inst.Kind = "Instance"
 	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(inst)
 	if err != nil {
