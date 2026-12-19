@@ -195,3 +195,59 @@ describe('broadcast presentation', () => {
     expect(feed.disposals).toBe(1);
   });
 });
+
+describe('a whole-board scene on a wall display', () => {
+  const sizes = vi.fn<(element: HTMLElement) => { height?: number }>();
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const native = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = native(element, pseudo);
+      return element.classList.contains('broadcast-frame')
+        ? new Proxy(style, { get: (target, key) => key === 'paddingTop' || key === 'paddingBottom' ? '30px' : Reflect.get(target, key) })
+        : style;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return sizes(this).height ?? 0; });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return sizes(this).height ?? 0; });
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  function fitted(width: number, stage: number, boardHeight: number, board = parseWhole()) {
+    vi.stubGlobal('innerWidth', width);
+    sizes.mockImplementation((element) => element.classList.contains('broadcast-frame') ? { height: stage }
+      : element.classList.contains('broadcast-board') ? { height: boardHeight } : {});
+    const { container } = render(<BroadcastPlayer show={board.broadcast!} label={(key) => key}
+      renderer={{ definition: board, hub: new TestFeed() }} locale="en" />);
+    const frame = container.querySelector<HTMLElement>('.broadcast-frame:not([data-focus])')!;
+    return frame.querySelector<HTMLElement>('.broadcast-board')!;
+  }
+  const parseWhole = () => parseDashboardDefinition({
+    schemaVersion: 3, title: 'Plant',
+    widgets: [{ id: 'a', type: 'latest-card', layout: { base: { mode: 'grid', col: 0, row: 0, cols: 2, rows: 2 } }, options: {} }],
+    broadcast: { scenes: [{ title: 'Everything', durationSeconds: 10, transition: 'push' }] },
+  });
+  const scaleOf = (el: HTMLElement) => Number(/scale\(([\d.]+)\)/.exec(el.style.transform)?.[1] ?? 1);
+
+  it.each([
+    [1440, 900, 640, 1000],
+    [1920, 1080, 800, 1000],
+  ])('ends a taller board inside the stage at %i x %i', (width, _height, stage, boardHeight) => {
+    const element = fitted(width, stage, boardHeight);
+    const scale = scaleOf(element);
+    expect(scale).toBeLessThan(1);
+    expect(scale).toBeGreaterThanOrEqual(0.5);
+    const offset = Number(/translateY\(([\d.]+)px\)/.exec(element.style.transform)?.[1] ?? 0);
+    expect(offset + boardHeight * scale).toBeLessThanOrEqual(stage - 60 + 0.5);
+  });
+
+  it('leaves a board that already fits, a phone, and an enormous board to the plain layout', () => {
+    expect(fitted(1440, 900, 400).style.transform).toBe('');
+    cleanup();
+    expect(fitted(390, 400, 1000).style.transform).toBe('');
+    cleanup();
+    expect(scaleOf(fitted(1440, 640, 4000))).toBe(0.5);
+  });
+});

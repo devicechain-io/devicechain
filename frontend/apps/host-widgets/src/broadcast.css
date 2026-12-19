@@ -120,6 +120,7 @@
   visibility: hidden;
 }
 .broadcast-frame[data-on-air] { visibility: visible; }
+.broadcast-frame[data-fitted] { overflow: hidden; scrollbar-gutter: auto; }
 .broadcast-board { width: 100%; margin-block: auto; }
 .broadcast-frame[data-focus="1"] > div { max-width: min(100%, 1280px); }
 .broadcast-frame[data-focus] [data-widget] {

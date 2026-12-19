@@ -6,7 +6,7 @@ import {
   type AlarmRow, type BroadcastAlarm, type BroadcastShow,
 } from '@devicechain/dashboards';
 import { useHubConnectionState } from '@devicechain/widget-sdk';
-import { memo, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { DashboardRenderer, type DashboardRendererProps } from '@devicechain/widgets';
 
 export type BroadcastLabel =
@@ -327,6 +327,66 @@ export default function BroadcastPlayer({
   );
 }
 
+/** Below this scale a whole-board scene stops shrinking and scrolls instead. */
+export const MIN_FIT_SCALE = 0.5;
+const FIT_MIN_WIDTH = 1024;
+
+/**
+ * Fit a whole-board scene to its stage on a wide screen. Nobody scrolls a wall display, so a board
+ * taller than the stage is scaled down, centred, until it ends inside it; below MIN_FIT_SCALE it
+ * scrolls again. The board keeps its layout width and is drawn with a transform: a grid's height
+ * follows its width, so narrowing the layout would change the breakpoint and the cell size, and
+ * only a transform keeps the board exactly as authored. Phones and narrow windows keep the plain
+ * scrolling layout, and scenes of chosen widgets are left alone.
+ */
+function useFitToStage(frame: RefObject<HTMLDivElement | null>, board: HTMLDivElement | null, enabled: boolean) {
+  useLayoutEffect(() => {
+    const stage = frame.current;
+    if (!stage || !board) return undefined;
+    const reset = () => {
+      board.style.removeProperty('transform');
+      board.style.removeProperty('transform-origin');
+      stage.removeAttribute('data-fitted');
+    };
+    if (!enabled) { reset(); return undefined; }
+    let scale = 1;
+    let frameRequest = 0;
+    const fit = () => {
+      if (window.innerWidth < FIT_MIN_WIDTH) { scale = 1; reset(); return; }
+      const style = getComputedStyle(stage);
+      const availH = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      if (!(availH > 0)) return;
+      // offsetHeight is the layout height: a transform does not change it.
+      const natural = board.offsetHeight;
+      if (!(natural > 0)) return;
+      const next = Math.min(1, Math.max(MIN_FIT_SCALE, availH / natural));
+      if (Math.abs(next - scale) < 0.004 && board.style.transform !== '') return;
+      scale = next;
+      if (scale >= 1) { reset(); return; }
+      const offset = Math.max(0, (availH - natural * scale) / 2);
+      board.style.transformOrigin = 'top center';
+      board.style.transform = `translateY(${offset}px) scale(${scale})`;
+      // Fitted: nothing is left to scroll to. At the floor the board still scrolls.
+      stage.toggleAttribute('data-fitted', scale > MIN_FIT_SCALE);
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frameRequest);
+      frameRequest = requestAnimationFrame(fit);
+    };
+    fit();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule);
+    observer?.observe(stage);
+    observer?.observe(board);
+    window.addEventListener('resize', schedule);
+    return () => {
+      cancelAnimationFrame(frameRequest);
+      observer?.disconnect();
+      window.removeEventListener('resize', schedule);
+      reset();
+    };
+  }, [frame, board, enabled]);
+}
+
 const SceneFrame = memo(function SceneFrame({
   renderer, definition, active, effect, motion, focus, missing,
 }: {
@@ -340,6 +400,7 @@ const SceneFrame = memo(function SceneFrame({
 }) {
   const area = useRef<HTMLDivElement>(null);
   const [themeRoot, setThemeRoot] = useState<HTMLDivElement | null>(null);
+  useFitToStage(area, themeRoot, focus === undefined);
   useEffect(() => {
     const element = area.current;
     if (!element || !active || !motion || typeof element.animate !== 'function') return;
