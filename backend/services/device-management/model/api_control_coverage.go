@@ -172,12 +172,51 @@ func (api *Api) ControlCoverageOf(ctx context.Context, deviceIDs []uint) (*Contr
 	return out, err
 }
 
+// Project mode in the existing snapshot statement. SHADOW must not
+// issue a second query or depend on the hold table.
+func holdMode(tx *gorm.DB) any {
+	if !attributeClaimsEnabled {
+		// A literal: PostgreSQL types a bare parameter in a select list as text.
+		return gorm.Expr("FALSE")
+	}
+	return gorm.Expr("EXISTS (?)", tx.Model(&controlProjection{}).Select("1").Where("effective = ?", control.ModeEnforce))
+}
+
+func checkCoverageHold(tx *gorm.DB, enforcing bool) error {
+	if enforcing {
+		row, err := outstandingHold(tx)
+		if err != nil || row.Phase == holdPending {
+			return errControlDeferred
+		}
+	}
+	return nil
+}
+
 func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) {
 	// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
 	// are judged at the instant the claims are read.
 	now, err := controlClaimNow(tx)
 	if err != nil {
 		return nil, err
+	}
+	if attributeClaimsEnabled {
+		var row struct {
+			Enforcing                 bool
+			Generation, CoverageEpoch int64
+			RequiredProtocol          *int32
+		}
+		head := tx.Model(&ControlClaimHead{}).Select("generation", "required_protocol", "coverage_epoch")
+		if err := tx.Raw("SELECT s.enforcing, h.* FROM (SELECT ? AS enforcing) s LEFT JOIN (?) h ON TRUE", holdMode(tx), head).Scan(&row).Error; err != nil {
+			return nil, err
+		}
+		if err := checkCoverageHold(tx, row.Enforcing); err != nil {
+			return nil, err
+		}
+		var h *ControlClaimHead
+		if row.RequiredProtocol != nil {
+			h = &ControlClaimHead{Generation: row.Generation, RequiredProtocol: *row.RequiredProtocol, CoverageEpoch: row.CoverageEpoch}
+		}
+		return controlCoverageForHead(tx, deviceIDs, now, h)
 	}
 	var heads []ControlClaimHead
 	if err := tx.Limit(1).Find(&heads).Error; err != nil {
@@ -211,6 +250,7 @@ func (api *Api) commandControlCoverage(ctx context.Context, tokens []string, ver
 			clock = gorm.Expr("statement_timestamp()")
 		}
 		var rows []struct {
+			Enforcing        bool
 			DeviceID         *uint
 			DeviceToken      string
 			Generation       int64
@@ -218,16 +258,19 @@ func (api *Api) commandControlCoverage(ctx context.Context, tokens []string, ver
 			RequiredProtocol *int32
 			ObservedAt       *time.Time
 		}
-		if err := tx.Raw(`SELECT devices.id AS device_id, devices.token AS device_token,
+		if err := tx.Raw(`SELECT ? AS enforcing, devices.id AS device_id, devices.token AS device_token,
 			head.generation, head.required_protocol, head.coverage_epoch, snapshot.observed_at
 			FROM (SELECT ? AS observed_at) AS snapshot
-			LEFT JOIN (?) AS head ON TRUE LEFT JOIN (?) AS devices ON TRUE`, clock, head, devices).Scan(&rows).Error; err != nil {
+			LEFT JOIN (?) AS head ON TRUE LEFT JOIN (?) AS devices ON TRUE`, holdMode(tx), clock, head, devices).Scan(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) == 0 {
 			return errors.New("command control coverage returned no snapshot")
 		}
 		first := rows[0]
+		if err := checkCoverageHold(tx, first.Enforcing); err != nil {
+			return err
+		}
 		now := fleetClock().UTC()
 		if first.ObservedAt != nil {
 			now = first.ObservedAt.UTC()

@@ -31,6 +31,18 @@ func TestClaimsV20DMWarmPolicyAndLegacyWriter(t *testing.T) {
 	api, ctx, tenant := controlPGOn(t, postgresRdbManagerWithMigrations(t, "dcclaimsbridge", schema.Migrations))
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)
+	require.NoError(t, schema.NewControlHoldIntentSchema().Migrate(db))
+	require.NoError(t, schema.NewControlHoldIntentSchema().Migrate(db))
+	require.NoError(t, schema.CheckControlGuardV20(db))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`DROP INDEX "device-management".control_hold_outstanding`).Error; err != nil {
+			return err
+		}
+		require.Error(t, schema.CheckControlGuardV20(tx))
+		return tx.Exec(`CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents (tenant_id) WHERE NOT reopened`).Error
+	}))
+	row := holdIntent{TenantId: tenant, RequestID: "00000000-0000-4000-8000-000000000001", StartedAt: time.Now(), Phase: holdPending, Request: []byte("request"), Seal: []byte("seal")}
+	require.NoError(t, api.RDB.DB(ctx).Create(&row).Error)
 	// controlPG seeded pre-existing SHARED rows using the previous release's protocol.
 	// The hold commits between that write and the writes by both generations of worker.
 	_, err := api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
@@ -98,10 +110,19 @@ WHERE tenant_id = ? AND entity_type = 'device' AND scope = 'SHARED' AND attr_key
 	require.False(t, control.Enforced)
 	plan, err := tenantpurge.Classify(sys, db)
 	require.NoError(t, err)
+	var direct bool
+	for _, entry := range plan.OfClass(tenantpurge.ClassDirect) {
+		if entry.Table.Schema == "device-management" && entry.Table.Name == "control_hold_intents" && entry.Column == "tenant_id" {
+			direct = true
+		}
+	}
+	require.True(t, direct)
 	attrprotocol.RegisterPurge(plan)
 	_, err = tenantpurge.Sweep(sys, db, plan, tenant, time.Now().UTC(), nil)
 	require.NoError(t, err)
 	var left int64
+	require.NoError(t, db.Model(&holdIntent{}).Where("tenant_id = ?", tenant).Count(&left).Error)
+	require.Zero(t, left)
 	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".entity_attributes WHERE tenant_id = ?`, tenant).Scan(&left).Error)
 	require.Zero(t, left)
 	assertDeviceControlGuardCatalog(t, db)

@@ -357,6 +357,11 @@ func (api *Api) reconcileEnrollmentGroup(ctx context.Context, ref EntityGroupFac
 			if len(ids) == 0 {
 				return nil
 			}
+			if frozen.MemberType == "device" {
+				if err := api.guardHeldJoin(tx, controlGroupScopeRef(ref.GroupToken, ref.SelectorVersion)); err != nil {
+					return err
+				}
+			}
 			rows := make([]EntityGroupMembership, 0, len(ids))
 			for _, id := range ids {
 				rows = append(rows, EntityGroupMembership{EntityType: frozen.MemberType, EntityId: id, GroupId: ref.GroupId, SelectorVersion: ref.SelectorVersion, GroupToken: ref.GroupToken})
