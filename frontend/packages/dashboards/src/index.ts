@@ -8,6 +8,9 @@
 // dashboard-management stores opaquely. Widget packages and the standalone
 // dashboard app build on top of these.
 
+export * from './broadcast';
+export * from './broadcast-director';
+
 export type {
   DashboardDefinition,
   BoardTimeRange,
