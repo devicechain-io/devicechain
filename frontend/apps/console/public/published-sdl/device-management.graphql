@@ -7090,6 +7090,8 @@ Preview. A control hold to place. The holder is the caller. The hold records and
 in this release: no write, command or bulk change is stopped, delayed or cancelled because of it.
 """
 input ControlHoldPlaceRequest {
+    """Preview. Optional request UUID for resuming the same placement during enforcement."""
+    requestId: String
     """Preview. The device or published group version to hold."""
     scope: ControlScopeInput!
     """Preview. The points the hold covers: ALL alone, or between one and sixty-four distinct keys."""
@@ -7098,6 +7100,18 @@ input ControlHoldPlaceRequest {
     reason: String!
     """Preview. When the hold lapses unless renewed, as an RFC 3339 timestamp in the future and at most seven days from now."""
     expiresAt: String!
+}
+
+"""Preview. A hold awaiting dispatch drainage. Outside your scope only the blocker count is visible."""
+type PendingControlHold {
+    """Preview. Request UUID, visible within the hold scope."""
+    reference: String
+    """Preview. Seconds since the pending request was stored."""
+    ageSeconds: Float
+    """Preview. Last reported outstanding attempts, or null if unavailable."""
+    blockerCount: Int
+    """Preview. How to resume or end this request."""
+    nextAction: String
 }
 
 """Preview. Criteria for listing control claims. Results are newest acquisition first."""
@@ -7395,6 +7409,8 @@ type Query {
         """Preview. Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
+    """Preview. The tenant's outstanding control hold, with details limited to your scope."""
+    pendingControlHold: PendingControlHold
     """Service-only command admission evidence with freshness and bounded read failure codes."""
     commandControlEvidence(
         """The devices, command point, and origin of the command to evaluate."""
@@ -9032,6 +9048,11 @@ type Mutation {
         """Preview. The hold to place."""
         request: ControlHoldPlaceRequest!
     ): ControlClaim!
+    """Preview. Cancel a pending hold in your scope. Requires a direct sign-in and control:hold."""
+    cancelPendingControlHold(
+        """Preview. The pending request UUID."""
+        reference: String!
+    ): Boolean!
     """
     Preview. Move the expiry of a live control hold, earlier or later, never past seven days from
     its placement. A hold that was released or has lapsed is refused INVALID_VALUE: place a new one. The

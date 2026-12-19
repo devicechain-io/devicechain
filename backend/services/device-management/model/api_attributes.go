@@ -82,6 +82,10 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 			}
 			return err
 		}); err != nil {
+		if errors.Is(err, errMembershipReplayed) {
+			err = api.RDB.DB(controlFactContext(ctx)).Where("entity_type = ? AND entity_id = ? AND scope = ? AND attr_key = ?", request.EntityType, entityId, request.Scope, request.AttrKey).Take(created).Error
+			return created, err
+		}
 		return nil, err
 	}
 	api.observeControlAttributeEffect(ctx, ControlPathSet, request.EntityType, request.Scope, entityId, []string{request.AttrKey}, stamp, audit)
@@ -302,6 +306,10 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	// runs in a transaction, because it takes the per-device attribute lock first.
 	err = api.runAttributeEntityTx(ctx, entityType, "unset", func(tx *gorm.DB) error {
 		rowsAffected, recomputed, minted = 0, membershipChange{}, nil
+		tx, err := api.scopedAttributeWrite(tx, entityType, scope, entityId)
+		if err != nil {
+			return err
+		}
 		receipt, err := api.applyAttributePatchTx(ctx, tx, entityType, entityId, AttributePatch{{Scope: scope, Key: attrKey, Unset: true}}, stamp,
 			attributeControlAttempt{kind: control.KindDirect, read: read})
 		if err != nil {
@@ -324,6 +332,9 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 		}
 		return queueAccessChangeOnTx(tx, entityType, entityId, recomputed)
 	})
+	if errors.Is(err, errMembershipReplayed) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}
