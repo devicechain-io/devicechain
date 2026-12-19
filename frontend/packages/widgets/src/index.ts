@@ -76,6 +76,7 @@ export { TenantBasemapProvider, useTenantBasemap } from './basemap-context';
 // The alternative to a host-supplied worker URL is MapLibre's own runtime derivation,
 // which no bundler can follow, and which fails as a map that renders nothing at all.
 export { MapRuntimeProvider, useMapRuntime, type MapRuntime } from './map-runtime-context';
+export { Sparkline, type TrendPoint } from './sparkline';
 
 // The typed schema for each widget's options bag: what the renderer reads, at what type,
 // with what legal values. WidgetOptions<T> types code that BUILDS options;

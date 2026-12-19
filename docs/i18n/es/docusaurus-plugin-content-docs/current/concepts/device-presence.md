@@ -47,7 +47,7 @@ Lo que hay que equipar es la instancia, no el dispositivo. La parte de `event-so
 - una credencial de cuenta de sistema de NATS
 - una fuente de eventos que apunte al propio broker de esta instancia
 
-Hasta que la instancia tenga ambas, la toma permanece apagada y los dispositivos MQTT siguen siendo inferidos. `dcctl bootstrap` acuña esa credencial y configura esa fuente, así que una instancia levantada de ese modo afirma la presencia MQTT sin trabajo adicional. Un `helm install` a secas deja la credencial vacía y no lo hace. [Confirmar que la toma del broker está en marcha](#confirming-the-tap) te dice cuál de los dos casos tienes.
+Hasta que la instancia tenga ambas, la toma permanece apagada y los dispositivos MQTT siguen siendo inferidos. `dcctl bootstrap` acuña esa credencial y configura esa fuente, así que una instancia levantada de ese modo afirma la presencia MQTT sin trabajo adicional. Una instalación existente de Helm puede carecer de esa credencial. [Confirmar que la toma del broker está en marcha](#confirming-the-tap) te dice cuál de los dos casos tienes.
 
 Una instancia que *sí tuvo* toma y luego pierde esa credencial es un caso distinto de una que nunca la tuvo. Los dispositivos que ya había afirmado se quedarían congelados en lo último que reportaron, así que la instancia los devuelve a presencia inferida. Consulta [devolver un dispositivo a presencia inferida](../deployment/edge-services.md#demoting-a-device).
 

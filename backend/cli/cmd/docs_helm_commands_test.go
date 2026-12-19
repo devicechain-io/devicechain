@@ -275,8 +275,19 @@ func TestDocsHelmLiteralInstalls(t *testing.T) {
 			}
 		})
 	}
-	// Every published locale must actually render the operator examples.
+
+	for _, file := range []string{"docs/docs/deployment/releases-and-upgrades.md", "docs/i18n/es/docusaurus-plugin-content-docs/current/deployment/releases-and-upgrades.md", "docs/i18n/zh-CN/docusaurus-plugin-content-docs/current/deployment/releases-and-upgrades.md"} {
+		s := newDocsScan()
+		scanDocsText(rootCmd, file, "```bash\nhelm install dc deploy/helm/devicechain --set instance.id=devicechain\n```", func(string) bool { return true }, s)
+		if len(s.findings) != 0 || len(s.helmSkipped) != 1 || !strings.Contains(s.helmSkipped[0], "excluded") {
+			t.Errorf("excluded page %s: findings %s, skips %v", file, findingTexts(s), s.helmSkipped)
+		}
+	}
+}
+
+func TestDocumentedDeviceChainInstallUsesDcctl(t *testing.T) {
 	for _, page := range []string{
+		"deploy/helm/devicechain/README.md",
 		"docs/docs/deployment/kubernetes-operator.md",
 		"docs/i18n/es/docusaurus-plugin-content-docs/current/deployment/kubernetes-operator.md",
 		"docs/i18n/zh-CN/docusaurus-plugin-content-docs/current/deployment/kubernetes-operator.md",
@@ -285,20 +296,22 @@ func TestDocsHelmLiteralInstalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		body := strings.ReplaceAll(string(b), "\r\n", "\n")
 		s := newDocsScan()
-		scanDocsText(rootCmd, page, string(b), func(string) bool { return true }, s)
-		if len(s.findings) != 0 || len(s.helmSkipped) != 0 || s.helmChecked < 3 {
-			t.Fatalf("%s: findings %s; checked %d; skips %v", page, findingTexts(s), s.helmChecked, s.helmSkipped)
+		scanDocsText(rootCmd, page, body, func(string) bool { return true }, s)
+		if len(s.findings) != 0 || s.helmChecked != 0 || len(s.helmSkipped) != 0 || s.uncovered["helm"] != 0 {
+			t.Errorf("%s: findings %s; Helm installs checked %d, skipped %v, uncovered %d", page, findingTexts(s), s.helmChecked, s.helmSkipped, s.uncovered["helm"])
 		}
-		if got := strings.Join(s.helmStandIns, "\n"); strings.Count(got, "checked (env stand-in):") != s.helmChecked || !strings.Contains(got, "checked (image tag stand-in):") {
-			t.Errorf("%s: missing stand-in report: %s", page, got)
+		for _, command := range []string{
+			"dcctl install local --compact",
+			"dcctl bootstrap local devicechain --host localhost --no-tls",
+		} {
+			if !strings.Contains(body, "\n"+command+"\n") {
+				t.Errorf("%s: missing example %q", page, command)
+			}
 		}
-	}
-	for _, file := range []string{"docs/docs/deployment/releases-and-upgrades.md", "docs/i18n/es/docusaurus-plugin-content-docs/current/deployment/releases-and-upgrades.md", "docs/i18n/zh-CN/docusaurus-plugin-content-docs/current/deployment/releases-and-upgrades.md"} {
-		s := newDocsScan()
-		scanDocsText(rootCmd, file, "```bash\nhelm install dc deploy/helm/devicechain --set instance.id=devicechain\n```", func(string) bool { return true }, s)
-		if len(s.findings) != 0 || len(s.helmSkipped) != 1 || !strings.Contains(s.helmSkipped[0], "excluded") {
-			t.Errorf("excluded page %s: findings %s, skips %v", file, findingTexts(s), s.helmSkipped)
+		if s.dcctlChecked < 2 || len(s.dcctlSkipped) != 0 {
+			t.Errorf("%s: dcctl commands checked %d, skipped %v", page, s.dcctlChecked, s.dcctlSkipped)
 		}
 	}
 }
