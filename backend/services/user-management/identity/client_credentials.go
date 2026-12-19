@@ -175,6 +175,9 @@ func ValidateResource(resource string) error {
 // against the kind's dummy — so an unknown client, a disabled account, an expired secret
 // and a wrong secret cannot be told apart by answer or by cost.
 func (m *Manager) ClientCredentials(ctx context.Context, req ClientCredentialsRequest) (*OAuthTokens, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	source := sourcelimit.SourceKey(req.Source)
 	if !m.saAttempts.Allow(source) {
 		return nil, errSlowDown(serviceAccountAttemptLimits.Every)

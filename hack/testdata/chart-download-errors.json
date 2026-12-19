@@ -1,0 +1,117 @@
+[
+ {
+  "name": "the nats chart download reset by the peer",
+  "text": "exit status 1\n\nError: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": read tcp 10.1.0.241:52210->140.82.114.3:443: read: connection reset by peer\n\n  with module.nats.helm_release.nats,\n  on ../modules/nats/main.tf line 1576, in resource \"helm_release\" \"nats\":\n1576: resource \"helm_release\" \"nats\" {\n",
+  "retry": true,
+  "hosts": [
+   "github.com"
+  ]
+ },
+ {
+  "name": "a chart download refused",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": dial tcp 140.82.114.3:443: connect: connection refused",
+  "retry": true,
+  "hosts": [
+   "github.com"
+  ]
+ },
+ {
+  "name": "a chart repository index that timed out",
+  "text": "Error: Get \"https://charts.jetstack.io/index.yaml\": dial tcp 34.1.2.3:443: i/o timeout",
+  "retry": true,
+  "hosts": [
+   "charts.jetstack.io"
+  ]
+ },
+ {
+  "name": "a repository that cannot be reached",
+  "text": "Error: looks like \"https://kubernetes.github.io/ingress-nginx\" is not a valid chart repository or cannot be reached: Get \"https://kubernetes.github.io/ingress-nginx/index.yaml\": net/http: TLS handshake timeout",
+  "retry": true,
+  "hosts": [
+   "kubernetes.github.io"
+  ]
+ },
+ {
+  "name": "two chart hosts down together",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": unexpected EOF\n\nError: Get \"https://charts.jetstack.io/index.yaml\": dial tcp: lookup charts.jetstack.io: no such host",
+  "retry": true,
+  "hosts": [
+   "github.com",
+   "charts.jetstack.io"
+  ]
+ },
+ {
+  "name": "the observer's -json diagnostics appended to the exit status",
+  "text": "exit status 1\nError: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)\n\nError: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": context deadline exceeded",
+  "retry": true,
+  "hosts": [
+   "github.com"
+  ]
+ },
+ {
+  "name": "a chart failure beside a template error",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": connection reset by peer\n\nError: Unsupported argument\n\n  on main.tf line 3",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a template error before a chart failure",
+  "text": "Error: Unsupported argument\n\nError: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": connection reset by peer",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a certificate that does not verify",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": tls: failed to verify certificate: x509: certificate signed by unknown authority",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a chart that is not there",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": 404 Not Found",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a checksum or digest problem",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": connection reset by peer\n\nError: chart digest mismatch",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a checksum named in the cause",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": checksum mismatch after connection reset",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a request to the cluster API that timed out",
+  "text": "Error: Get \"https://10.96.0.1:443/api/v1/namespaces/dci/secrets\": dial tcp 10.96.0.1:443: i/o timeout",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a network error with no OpenTofu error line",
+  "text": "Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": connection reset by peer",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "diagnostics omitted beyond the observer's cap",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz\": connection reset by peer\n\n3 more diagnostics omitted",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a permission error",
+  "text": "Error: pods is forbidden: User \"x\" cannot list resource \"pods\"",
+  "retry": false,
+  "hosts": null
+ },
+ {
+  "name": "a chart URL that is not a chart",
+  "text": "Error: Get \"https://github.com/nats-io/k8s/releases/download/nats-2.15.1/readme.html\": connection reset by peer",
+  "retry": false,
+  "hosts": null
+ }
+]
