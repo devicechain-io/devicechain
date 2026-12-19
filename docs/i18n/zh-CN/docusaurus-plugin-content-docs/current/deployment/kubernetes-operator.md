@@ -23,7 +23,14 @@ NAME   PROVIDER   CLUSTER           PROFILE   REQUESTED   OPERATION   READY   RU
 prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1.0.3    12d
 ```
 
-## 使用 Helm 部署 {#deploying-with-helm}
+## 使用 dcctl 安装 {#deploying-with-helm}
+
+按照[安装指南](./bootstrap.md)准备集群并创建实例。[终端安装器](./install-terminal-ui.md)会引导你运行相同的命令。
+
+```bash
+dcctl install local --compact
+dcctl bootstrap local devicechain --host localhost --no-tls
+```
 
 `deploy/helm/devicechain` 中的 Chart 渲染：
 
@@ -46,44 +53,24 @@ prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1
 
 每种配置档都需要实例的**机密存储根密钥**。所有配置档都运行的 `user-management` 会用它封装登录令牌签名密钥。存储集成凭据的功能域也用它封装凭据。缺少时，Chart 会使渲染失败，而不是让 `user-management` 陷入崩溃重启循环。
 
-生成一个值（`openssl rand -base64 32`），妥善保存，并在每次安装和升级时传入**同一个**值。新密钥会使旧密钥保护的已有机密不可读，并阻止所有人登录。`dcctl bootstrap` 会代你生成并托管保管此密钥；只有直接操作 Chart 时才需自行提供。
+`dcctl bootstrap` 生成并托管根密钥，`dcctl upgrade` 沿用该密钥。更换密钥会导致无法读取已存储的机密，也无法登录。
 
-Chart 将根密钥存入 `dci-<id>-root-key`。只有已启用且会打开机密存储或派生凭据密钥的功能域才会挂载该 Secret。提供内联配置时，Chart 会使用下方示例中的值创建该 Secret。若自行管理根密钥 Secret，请在 `dci-<id>` 命名空间中创建它，设置 `immutable: true`，在 `rootKey` 条目中填入同一个经 base64 编码的 32 字节密钥，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。
+chart 将根密钥保存在 `dci-<id>-root-key` 中。只有启用且需要打开机密存储或派生凭据密钥的区域才会挂载该 Secret。
+chart 可以根据 `instance.config.infrastructure.secrets.rootKey` 生成该 Secret。使用外部密钥时，
+`instance.existingRootKeySecret=dci-<id>-root-key` 指向实例命名空间中设有 `immutable: true` 的 Secret，
+其 `rootKey` 条目保存原始的 Base64 编码 32 字节密钥。
 
 Chart 需要连接到集群才能将提供的密钥与已部署的副本进行比较。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes API 也会拒绝修改其中的密钥。旧版配置存放在另一个 Secret 中，仍可能被修改。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 重启所需的旧版副本。如果配置仍由 Helm 管理，请保留原来的内联值。
 
 若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。在 v1.12 中，请让两个条目都保持最新：使用根密钥的区域会永久挂载 `instance`，删除它会导致这些区域的下一个 Pod 无法启动，而不更新它则会让它们沿用过期的配置。后续版本会说明何时可以移除 `instance`。
 
-由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 dcctl 或 Helm 管理的配置，建议使用 `dcctl upgrade` 或 `helm upgrade` 重新生成这两个条目并滚动更新 Pod。
+由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 `dcctl` 管理的配置，请使用 `dcctl upgrade` 重新生成这两个条目并滚动更新 Pod。
 
-```bash
-DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it
+### 已发布版本 {#released-version}
 
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
+按照[安装指定版本的步骤](./releases-and-upgrades.md#installing-a-specific-version)选择版本。
 
-# Run a smaller set of services. Every profile needs the root key, the smallest
-# ones included.
-helm install dc deploy/helm/devicechain --set profile=telemetry \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
-```
-
-### 安装已发布版本 {#released-version}
-
-要安装正式发布的版本，将镜像标签固定为版本号。发布镜像在 `ghcr.io/devicechain-io` 公开提供，因此无需本地构建。用实际发布的标签替换 `<version>`；[发布页面](https://github.com/devicechain-io/devicechain/releases)列出了它们。
-
-```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
-
-[发布与升级](./releases-and-upgrades.md)介绍版本模型和升级流程。升级方法取决于实例的创建方式：
-
-- **通过引导创建的实例**需要两条命令。`dcctl install` 升级属于集群的 Operator；`dcctl upgrade` 升级属于实例的消息代理、事件存储、配置文档及发布版本。Operator 不包含在 Chart 中，因此必须由 Chart 外的工具升级。
-- **只由 Chart 管理的实例**使用 `helm upgrade`，并[手动沿用配置值](./releases-and-upgrades.md#chart-only-upgrade)。
+如需升级，请参阅[滚动升级](./releases-and-upgrades.md#rolling-upgrades)。如果实例最初是直接使用 Helm 安装的，请参阅[升级现有的 Helm 安装](./releases-and-upgrades.md#chart-only-upgrade)。
 
 ### 服务选择规则 {#selection-rules}
 

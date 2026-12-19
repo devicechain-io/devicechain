@@ -5,9 +5,10 @@ title: Versiones y actualizaciones
 
 # Versiones y actualizaciones
 
-DeviceChain se distribuye como un conjunto de imágenes de contenedor precompiladas y versionadas,
-más un chart de Helm. **No** necesita compilar nada para ejecutarlo: descargue una versión publicada,
-instale el chart y actualice in situ con una actualización progresiva.
+Sigue la [guía de instalación](./bootstrap.md) para preparar el clúster con `dcctl install`
+y crear una instancia con `dcctl bootstrap`. El [instalador de terminal](./install-terminal-ui.md)
+te guía por los mismos pasos. Consulta [Actualizaciones progresivas](#rolling-upgrades)
+para actualizar una instancia a una nueva versión.
 
 :::warning Hay versiones a las que no se puede actualizar
 
@@ -105,52 +106,31 @@ privilegios de root, por lo que se ejecutan como un usuario sin privilegios, sin
 
 Debido a que el registro es público, no se requieren credenciales para descargar las imágenes publicadas.
 
-## Instalación de una versión específica
+<a id="instalación-de-una-versión-específica"></a>
 
-Fije la etiqueta de imagen a la versión que desea:
+## Instalación de una versión específica {#installing-a-specific-version}
 
-`DC_ROOT_KEY`, más abajo, es la clave raíz del almacén de secretos de la instancia:
-la requieren todos los perfiles, se genera una sola vez con `openssl rand -base64 32` y se
-pasa sin cambios en cada instalación y actualización. Consulte
-[Desplegando con Helm](./kubernetes-operator.md#desplegando-con-helm) para saber por qué.
-
-Sustituya `<version>` por una etiqueta realmente publicada —la
-[página de versiones](https://github.com/devicechain-io/devicechain/releases) las lista, y un
-valor no publicado falla al descargar la imagen, no en el momento de la instalación—.
+Descarga el binario de `dcctl` de la versión que quieras en la
+[página de versiones](https://github.com/devicechain-io/devicechain/releases). Usa la misma
+etiqueta en ambos comandos. Este ejemplo crea una instancia local.
 
 ```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
+dcctl install local --compact --version <version>
+dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 ```
 
-El chart de Helm en sí también se publica como un artefacto OCI, por lo que puede instalarlo sin una
-copia local del repositorio. La versión del chart es la versión publicada sin la `v` inicial
-—`--version 0.16.0` instala la versión `v0.16.0`—, así que no hay un número aparte que buscar;
-`helm show chart oci://ghcr.io/devicechain-io/charts/devicechain` imprime la última, y
-`--version` rechaza cualquier valor que nunca se haya publicado:
+El chart que instala `dcctl` también se publica como artefacto OCI. La etiqueta del chart
+omite la `v` inicial de la versión y de la etiqueta de la imagen.
+[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain) muestra las
+versiones publicadas del chart, los valores predeterminados y las plantillas.
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <chart-version> \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
+## Actualizar una instalación existente de Helm {#chart-only-upgrade}
 
-El chart también está publicado en
-[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain), que muestra
-cada versión publicada junto con sus valores predeterminados y sus plantillas renderizadas.
+Usa este procedimiento solo para una instancia que ya se instaló directamente con Helm.
+Para instancias nuevas, sigue la [guía de instalación con dcctl](./bootstrap.md).
 
-### Actualizar una instalación hecha solo con el chart {#chart-only-upgrade}
-
-Una instancia instalada con `helm install` en lugar de `dcctl bootstrap` se actualiza con
-`helm upgrade`, y conserva una trampa que la ruta de `dcctl` no tiene.
-
-`dcctl upgrade` no se aplica a ella. Ese comando vuelve a leer del clúster la declaración de
-una instancia y su documento de configuración, y una instalación hecha solo con el chart no
-tiene ninguno de los dos.
+`dcctl upgrade` requiere una declaración de instancia y una configuración escritas por
+`dcctl`. Para una instalación existente de Helm, conserva su release y sus valores.
 
 Antes de ejecutar `helm upgrade`, comprueba el presupuesto de conexiones de PostgreSQL
 para el despliegue. A partir de v1.16, reserva una conexión adicional por pod de inferencia
@@ -160,10 +140,12 @@ los pods que puedan ejecutarse a la vez, incluidos los antiguos y los nuevos dur
 despliegue. Antes de iniciar la actualización, comprueba que tanto los límites de conexión
 de los roles de inicio de sesión como `max_connections` del servidor admitan ese pico.
 
-El release de abajo se llama `dc` porque ese es el nombre que eligió el `helm install` de más
-arriba. Una instancia instalada con `dcctl bootstrap` lleva un release con el nombre de la
-instancia —`devicechain` se instala como `dc-devicechain`—, así que cualquier comando `helm`
-dirigido a una de esas necesita ese nombre en su lugar.
+Si un release `full` existente carece de conexiones suficientes para `automation`,
+vacía `profile` e incluye en los valores que conservas una lista explícita de
+`enabledFunctionalAreas` que omita `automation`.
+
+Usa el chart de la versión de destino. El ejemplo usa el release `dc` en el espacio de nombres `default`. Sustituye ambos por
+el nombre y el espacio de nombres de tu release de Helm existente.
 
 ```bash
 helm get values dc -n default -o yaml > dc-values.yaml

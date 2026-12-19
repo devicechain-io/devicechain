@@ -109,21 +109,19 @@ func TestAnUnreadableStateStopsTheRunRatherThanPassingTheFence(t *testing.T) {
 // so it passes the fence and reaches the takeover with a chart-written Secret.
 //
 // 🔑 THE RELEASE NAME AND NAMESPACE ARE LITERALS HERE, NOT helmReleaseName. They
-// are what the PUBLISHED DOCUMENTATION tells an operator to run — `helm install dc
-// deploy/helm/devicechain` with no -n, which is release "dc" in namespace
-// "default". Reading them from the constant would make this test agree with dcctl
-// by construction while the population it claims to serve quietly stopped matching.
+// are the historical release name and namespace used by a direct chart installation.
+// Reading them from dcctl's constant would stop the test from representing a release
+// installed directly with Helm.
 func TestTheChartWrittenTakeoverIsStillReachablePastTheFence(t *testing.T) {
-	// 1. The population: an instance installed the way the docs describe has no
-	//    infrastructure state, so the fence does not fire on it.
+	// 1. An existing direct Helm installation has no infrastructure state, so the
+	//    fence does not fire on it.
 	plainHelm := &fakeState{}
 	if err := checkNoRetiredInfrastructure(context.Background(), plainHelm, "dctest"); err != nil {
 		t.Fatalf("the fence refused an instance installed with plain Helm, which has no "+
 			"infrastructure state at all: %v", err)
 	}
 
-	// 2. ...and its Secret is one the takeover claims, stamped as the documented
-	//    install produces it.
+	// 2. Its Secret carries Helm ownership metadata that the takeover recognizes.
 	c := fake.NewSimpleClientset(helmWrittenConfigSecret("dc", "default"))
 	if err := adoptChartWrittenInstanceConfig(context.Background(), c, "dctest", testUID, "dc", "default"); err != nil {
 		t.Fatalf("taking over a plain-Helm instance's Secret: %v", err)
@@ -148,48 +146,28 @@ func TestTheChartWrittenTakeoverIsStillReachablePastTheFence(t *testing.T) {
 	}
 }
 
-// The standing instruction attached to the test above: when plain Helm is withdrawn,
-// the population reached by the takeover goes with it, and the takeover should be
-// deleted in that change rather than left as code nothing can run.
-//
-// This is deliberately a test rather than a comment. A comment saying "delete this
-// later" is read by whoever is already looking at the file; this fails, by name, in
-// front of whoever removes the documented install path — which is the person who
-// needs to know.
-func TestTheTakeoverGoesWhenPlainHelmDoes(t *testing.T) {
-	if !plainHelmInstallIsDocumented() {
-		t.Fatal("plain `helm install` is no longer a documented install path, so the " +
-			"population adoptChartWrittenInstanceConfig serves no longer exists. Delete the " +
-			"takeover, its tests, and this one — it is now code nothing can reach")
+// The existing Helm upgrade procedure documents the population covered by
+// TestTheChartWrittenTakeoverIsStillReachablePastTheFence.
+func TestExistingHelmUpgradeProcedureIsDocumented(t *testing.T) {
+	p := filepath.Join("..", "..", "..", "docs", "docs", "deployment", "releases-and-upgrades.md")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// plainHelmInstallIsDocumented reports whether the published deployment docs still
-// tell an operator to install the chart with plain Helm.
-//
-// 🔴 A FILE IT CANNOT READ IS "CANNOT TELL", NOT "WITHDRAWN". The action this
-// answer drives is deleting the takeover, so reading an absent or unreadable docs
-// tree as "plain Helm is gone" would delete working code on the strength of a
-// missing file — a stripped checkout, a moved path, a test run from somewhere
-// unexpected. Cannot-tell therefore skips rather than fails, which is the same rule
-// the rest of this package applies to every read whose destructive answer is the
-// cheap one.
-func plainHelmInstallIsDocumented() bool {
-	// Outside this module on purpose: the claim is about what the DOCS say, and
-	// nothing inside dcctl can stand in for that. CI passes -count=1, which is what
-	// makes reading a file the test cache does not track safe here.
-	pages, err := filepath.Glob(filepath.Join("..", "..", "..", "docs", "docs", "deployment", "*.md"))
-	if err != nil || len(pages) == 0 {
-		return true // cannot tell — see above
+	_, section, found := strings.Cut(string(b), "## Upgrading an existing Helm installation {#chart-only-upgrade}")
+	if !found {
+		t.Fatal("missing the upgrade section for existing Helm installations")
 	}
-	for _, p := range pages {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		if strings.Contains(string(b), "helm install dc ") {
-			return true
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, want := range []string{
+		"helm get values dc -n default -o yaml",
+		"helm upgrade dc deploy/helm/devicechain",
+		"-f dc-values.yaml",
+		"instance.existingSecretChecksum",
+		"instance.configMountSecret",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("existing Helm upgrade procedure is missing %q", want)
 		}
 	}
-	return false
 }

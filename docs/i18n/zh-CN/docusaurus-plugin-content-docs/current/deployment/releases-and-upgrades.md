@@ -5,8 +5,8 @@ title: 发布与升级
 
 # 发布与升级 {#releases--upgrades}
 
-DeviceChain 以预构建、带版本的容器镜像及 Helm chart 发布。
-运行时**不需要**构建任何内容：拉取已发布版本、安装 chart，即可通过滚动更新原地升级。
+按照[安装指南](./bootstrap.md)，使用 `dcctl install` 准备集群，再用 `dcctl bootstrap`
+创建实例。[终端安装器](./install-terminal-ui.md)会引导你完成相同的步骤。要将实例更新到新版本，请参阅[滚动升级](#rolling-upgrades)。
 
 :::warning 某些版本无法直接升级
 
@@ -84,53 +84,31 @@ GA 之前发布频繁，因此**次版本**表示里程碑，例如重要功能�
 
 ## 安装指定版本 {#installing-a-specific-version}
 
-将镜像标签固定为所需发布：
-
-下面的 `DC_ROOT_KEY` 是实例密钥存储的根密钥，每种 profile 都必需。
-用 `openssl rand -base64 32` 生成一次，在每次安装和升级中原样传入。
-原因参见[使用 Helm 部署](./kubernetes-operator.md#deploying-with-helm)。
-
-将 `<version>` 替换为真实发布标签，[发布页面](https://github.com/devicechain-io/devicechain/releases)提供清单。
-未发布值会在拉取时失败，而非安装时失败。
+在[发布页面](https://github.com/devicechain-io/devicechain/releases)下载所需版本的 `dcctl`。
+在两条命令中使用同一版本标签。以下示例创建本地实例。
 
 ```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
+dcctl install local --compact --version <version>
+dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 ```
 
-Helm chart 本身也以 OCI 制品发布，因此无需检出仓库即可安装。
-chart 版本是去掉前导 `v` 的发布版本：`--version 0.16.0` 安装 `v0.16.0`。
-无需查找另一套版本号；`helm show chart oci://ghcr.io/devicechain-io/charts/devicechain` 显示最新版本，
-`--version` 会拒绝从未发布的版本：
+`dcctl` 安装的 chart 也作为 OCI 制品发布。chart 标签省略发布和镜像标签开头的 `v`。
+[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain)列出了已发布的 chart 版本、默认取值和模板。
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <chart-version> \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
+## 升级现有的 Helm 安装 {#chart-only-upgrade}
 
-chart 也列在 [Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain)，
-展示每个发布版本、默认值和渲染后的模板。
+此流程仅适用于已直接使用 Helm 安装的实例。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
 
-### 升级仅用 chart 安装的实例 {#chart-only-upgrade}
-
-通过 `helm install` 而非 `dcctl bootstrap` 安装的实例，使用 `helm upgrade` 升级，
-且仍有一个 `dcctl` 路径没有的陷阱。
-
-`dcctl upgrade` 不适用：它从集群读回实例声明和配置文档，而仅用 chart 的安装没有这两者。
+`dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
 运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
 每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。
 将这些连接加到所有可能同时运行的 Pod 的业务连接池容量中，包括滚动更新期间并行运行的新旧 Pod。
 开始升级前，请确认登录角色的连接上限和服务器的 `max_connections` 都能容纳这一峰值。
 
-下方 release 名为 `dc`，因为上面的 `helm install` 选择此名。
-通过 `dcctl bootstrap` 安装的实例，其 release 按实例命名：`devicechain` 安装为 `dc-devicechain`。
-针对这些实例执行任何 `helm` 命令时，应使用该名称。
+如果现有的 `full` release 没有足够的连接预算来启用 `automation`，请在沿用的取值中清空 `profile`，并提供一份不含 `automation` 的显式 `enabledFunctionalAreas` 列表。
+
+请使用目标版本的 chart。示例使用 `default` 命名空间中的 release `dc`。请替换为现有 Helm release 的名称和 release 所在的命名空间。
 
 ```bash
 helm get values dc -n default -o yaml > dc-values.yaml
@@ -140,7 +118,7 @@ helm upgrade dc deploy/helm/devicechain \
   -f dc-values.yaml \
   --set image.tag=<new-version>
 
-rm dc-values.yaml   # this file holds your instance's secrets
+rm dc-values.yaml   # 此文件包含实例机密
 ```
 
 :::warning 保留原值：只使用 `--set image.tag=…` 不会成功
