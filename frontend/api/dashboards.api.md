@@ -122,6 +122,7 @@ export interface AlarmRow {
     originatorName?: string | null;
     alarmName?: string | null;
     unit?: string | null;
+    lastValueMetricKey?: string | null;
     deviceType?: AlarmDeviceType | null;
 }
 ```
