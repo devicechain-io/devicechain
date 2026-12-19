@@ -801,7 +801,10 @@ func validateUnscopedClientCredentials() error {
 		return nil
 	}
 	switch mode := mscfg.TokenAudienceMode(value); mode {
-	case mscfg.TokenAudienceObserve, mscfg.TokenAudienceEnforce:
+	case mscfg.TokenAudienceObserve:
+		log.Warn().Msg("DC_UNSCOPED_CLIENT_CREDENTIALS=observe has no effect in v2.0: client_credentials requests that name a resource without a scope are refused with invalid_scope")
+		return nil
+	case mscfg.TokenAudienceEnforce:
 		return nil
 	default:
 		return fmt.Errorf("%s=%q must be observe or enforce", envUnscopedClientCredentials, value)
