@@ -20,7 +20,7 @@ func TestStartChecksTheActivationSignerAndNeverMints(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	require.NoError(t, err)
 	const signer = "ControlActivationSigner"
-	var built, checked, wired int
+	var built, checked, wired, enrols int
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.IfStmt:
@@ -45,8 +45,37 @@ func TestStartChecksTheActivationSignerAndNeverMints(t *testing.T) {
 				require.Equal(t, signer, types.ExprString(n.Args[2]))
 				wired++
 			}
+			if name == "claimreadiness.StartOwnerEnrolment" {
+				require.Equal(t, signer, types.ExprString(n.Args[2]))
+				enrols++
+			}
 		}
 		return true
 	})
-	require.Equal(t, []int{1, 1, 1}, []int{built, checked, wired}, "built, checked and wired once each")
+	require.Equal(t, []int{1, 1, 1, 1}, []int{built, checked, wired, enrols}, "built, checked, wired and enrolled with once each")
+}
+
+// The enrolment listener reads the key registry, so it opens after the database starts and
+// is drained before the database stops.
+func TestOwnerEnrolmentRunsInsideTheDatabasesLife(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	require.NoError(t, err)
+	calls := func(function string) (names []string) {
+		for _, d := range file.Decls {
+			if f, ok := d.(*ast.FuncDecl); ok && f.Name.Name == function {
+				ast.Inspect(f.Body, func(n ast.Node) bool {
+					if c, ok := n.(*ast.CallExpr); ok {
+						switch name := types.ExprString(c.Fun); name {
+						case "RdbManager.Start", "RdbManager.Stop", "claimreadiness.StartOwnerEnrolment", "OwnerServer.Shutdown":
+							names = append(names, name)
+						}
+					}
+					return true
+				})
+			}
+		}
+		return names
+	}
+	require.Equal(t, []string{"RdbManager.Start", "claimreadiness.StartOwnerEnrolment"}, calls("afterMicroserviceStarted"))
+	require.Equal(t, []string{"OwnerServer.Shutdown", "RdbManager.Stop"}, calls("beforeMicroserviceStopped"))
 }

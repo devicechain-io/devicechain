@@ -194,7 +194,7 @@ var sanctionedSystemContexts = map[string][]string{
 	},
 	"backend/services/user-management/identity/keys_follow.go": {"Manager.followSigningKeys"},
 	"backend/services/user-management/identity/control_activation.go": {
-		"ActivationSigner.Check", "ActivationSigner.Mint", "ActivationSigner.Sign", "ActivationSigner.PublicKey", "ActivationSigner.writeKey",
+		"ActivationSigner.Check", "ActivationSigner.Active", "ActivationSigner.Mint", "ActivationSigner.Sign", "ActivationSigner.PublicKey", "ActivationSigner.writeKey",
 	},
 	// Dedicated provider accounts, enrollment and session revocations have no tenant.
 	"backend/services/user-management/identity/provider_operator.go":   {"ProviderOperator.transaction"},

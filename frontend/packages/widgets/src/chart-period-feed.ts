@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isForbiddenError } from '@devicechain/client';
-import { historyWindowFor, type DatasourceSelector, type MeasurementSample, type WidgetDataSource } from '@devicechain/dashboards';
+import type { DatasourceSelector, MeasurementSample, WidgetDataSource } from '@devicechain/dashboards';
 import { useEffect, useRef, useState } from 'react';
 
 import { useBoardRead, useReadingRefresh, type ReadingLoad } from './reading-feeds';
@@ -34,17 +34,25 @@ function withDeadline(read: Promise<ChartPeriod>, period: Omit<ChartPeriod, 'rea
 }
 
 function period(span: number, end: number, shift: number): Omit<ChartPeriod, 'read'> {
-  return { from: Date.parse(historyWindowFor(span, end).startTime), to: end, shift };
+  // Either pod version can expand a partial minute to the entire rollup bucket.
+  // Floor both edges so adjacent windows agree on where that minute belongs.
+  return {
+    from: Math.floor((end - span * 1000) / MINUTE_MS) * MINUTE_MS,
+    to: Math.floor(end / MINUTE_MS) * MINUTE_MS,
+    shift,
+  };
 }
 
 async function readPeriod(
-  hub: WidgetDataSource, ds: DeviceSelector, span: number, end: number, shift: number, interval: number, stat: BucketStat,
+  hub: WidgetDataSource, ds: DeviceSelector, period: Omit<ChartPeriod, 'read'>, interval: number, stat: BucketStat,
 ): Promise<ChartPeriod> {
-  const window = historyWindowFor(span, end);
-  const from = Date.parse(window.startTime);
-  // The query's end is inclusive. Keep the two adjacent periods disjoint.
-  window.endTime = new Date(end - 1).toISOString().replace(/Z$/, '999999Z');
-  window.intervalSeconds = interval;
+  const { from, to } = period;
+  const window = {
+    startTime: new Date(from).toISOString(),
+    // The query's end is inclusive. PostgreSQL stores timestamps to the microsecond.
+    endTime: new Date(to - 1).toISOString().replace(/Z$/, '999Z'),
+    intervalSeconds: interval,
+  };
   let read: ReadingLoad = UNAVAILABLE;
   try {
     if (hub.bucketMeasurements) {
@@ -53,7 +61,7 @@ async function readPeriod(
       const samples = rows.map((row): MeasurementSample => {
         const start = Date.parse(row.bucketStart);
         const id = JSON.stringify([row.name, start]);
-        if (!Number.isFinite(start) || start >= end || start + interval * 1000 <= from || seen.has(id)) {
+        if (!Number.isFinite(start) || start >= to || start + interval * 1000 <= from || seen.has(id)) {
           throw new Error('Invalid measurement bucket');
         }
         seen.add(id);
@@ -68,7 +76,7 @@ async function readPeriod(
   } catch (error) {
     read = { status: 'failed', error };
   }
-  return { from, to: end, shift, read };
+  return { ...period, read };
 }
 
 // Read both windows from the same clock snapshot, and publish the pair together. An old
@@ -92,10 +100,9 @@ export function useChartPeriods(
       state.again = false;
       const now = hub.now?.() ?? Date.now();
       const end = pausedAt ?? Math.floor(now / MINUTE_MS) * MINUTE_MS;
-      const reads = [withDeadline(readPeriod(hub, ds, span, end, 0, interval, stat), period(span, end, 0))];
-      if (shift !== undefined) {
-        reads.push(withDeadline(readPeriod(hub, ds, span, end - shift, shift, interval, stat), period(span, end - shift, shift)));
-      }
+      const windows = [period(span, end, 0)];
+      if (shift !== undefined) windows.push(period(span, end - shift, shift));
+      const reads = windows.map((window) => withDeadline(readPeriod(hub, ds, window, interval, stat), window));
       void Promise.all(reads).then((periods) => {
         state.running = false;
         if (!cancelled) {

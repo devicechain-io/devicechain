@@ -32,6 +32,8 @@ export interface DecodedClaims {
    * absent value means the same as an empty one.
    */
   scopeAnchors?: string[];
+  /** Restrict interactive actions for delegated tokens. The server checks the original claims. */
+  agentOrigin?: boolean;
 }
 
 /** One anchor of a scope, split into its kind and token. */
@@ -63,6 +65,10 @@ export function decodeToken(token: string): DecodedClaims | null {
       username: payload.username ?? '',
       roles: payload.roles ?? [],
       authorities: payload.authorities ?? [],
+      ...(payload.client_id || payload.scope || payload.aud?.length ||
+        (Array.isArray(payload.authorities) && payload.authorities.some(
+          (a: unknown) => typeof a === 'string' && a.endsWith(':propose'),
+        )) ? { agentOrigin: true } : {}),
       typ: payload.typ ?? '',
       exp: payload.exp,
       iat: payload.iat,

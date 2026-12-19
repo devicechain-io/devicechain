@@ -70,7 +70,7 @@ func runtimeID(c *releasecatalogue.Catalogue, name string, child int) string {
 
 func running(name, imageID string) containerState {
 	s := containerState{Name: name, ImageID: imageID}
-	s.State.Running = &struct{}{}
+	s.State.Running = &runningState{}
 	return s
 }
 

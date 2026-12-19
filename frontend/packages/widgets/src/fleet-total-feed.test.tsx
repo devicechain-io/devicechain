@@ -5,7 +5,7 @@
 // stops asking. The hub's own shaping (one question once, one at a time, FLEET_BUSY waited out) is
 // covered in dashboards/fleet-latest.test.ts; here the hub is a stand-in that answers as told.
 
-import { FLEET_REFRESH_MS, type DashboardHub, type FleetLatest, type FleetLatestOutcome, type WidgetInstance } from '@devicechain/dashboards';
+import { FLEET_REFRESH_MS, fleetRetryOf, type DashboardHub, type FleetLatest, type FleetLatestOutcome, type WidgetInstance } from '@devicechain/dashboards';
 import { WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -126,14 +126,25 @@ describe('the feed of a fleet total', () => {
   }, 40_000);
 
   it('takes the total down, and stops asking, on a refusal that cannot change', async () => {
-    const f = hub([ok(480), no('FLEET_MIXED_UNITS', 'never')]);
+    const f = hub([ok(480), no('FLEET_LIMIT_20000', 'never')]);
     await mount(widget(), f.hub);
     await vi.waitFor(() => expect(readout()).toBe('480L'));
     await act(async () => void (await vi.advanceTimersByTimeAsync(FLEET_REFRESH_MS + 1)));
     expect(readout()).toBeUndefined();
-    expect(document.body.textContent).toContain(strings.refusal.FLEET_MIXED_UNITS);
+    expect(document.body.textContent).toContain(strings.refusal.FLEET_LIMIT_20000);
     await act(async () => void (await vi.advanceTimersByTimeAsync(10 * FLEET_REFRESH_MS)));
     expect(f.fleetLatest).toHaveBeenCalledTimes(2);
+  }, 40_000);
+
+  it.each(['UNSUPPORTED_SERVER', 'FLEET_MIXED_UNITS'] as const)('displays %s and recovers at the normal cadence', async (code) => {
+    const f = hub([ok(480), no(code, fleetRetryOf(code)), ok(510)]);
+    await mount(widget(), f.hub);
+    await vi.waitFor(() => expect(readout()).toBe('480L'));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(FLEET_REFRESH_MS + 1)));
+    expect(readout()).toBeUndefined();
+    expect(document.body.textContent).toContain(strings.refusal[code]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(FLEET_REFRESH_MS)));
+    expect(readout()).toBe('510L');
   }, 40_000);
 
   it('shows no figure when the first read is refused, and keeps asking only if it may pass', async () => {
@@ -190,9 +201,9 @@ describe('the feed of a fleet total', () => {
   }, 40_000);
 
   it('does not ask a refusal that cannot change again when the tab is shown again', async () => {
-    const f = hub([no('FLEET_MIXED_UNITS', 'never')]);
+    const f = hub([no('FLEET_LIMIT_20000', 'never')]);
     await mount(widget(), f.hub);
-    await vi.waitFor(() => expect(document.body.textContent).toContain(strings.refusal.FLEET_MIXED_UNITS));
+    await vi.waitFor(() => expect(document.body.textContent).toContain(strings.refusal.FLEET_LIMIT_20000));
     await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
     await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
     expect(f.fleetLatest).toHaveBeenCalledTimes(1);

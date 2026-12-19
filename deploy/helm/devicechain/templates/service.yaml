@@ -25,6 +25,12 @@ spec:
       targetPort: ops
     {{- if eq $area "user-management" }}
     {{- /* The internal listener: service-token mint + JWKS. ClusterIP only, never routed. */}}
+    {{- if include "devicechain.claimReadinessReleaseName" $root }}
+    - name: owner-tls
+      protocol: TCP
+      port: 8444
+      targetPort: owner-tls
+    {{- end }}
     - name: internal-auth
       protocol: TCP
       port: {{ include "devicechain.authInternalPort" $root }}
