@@ -853,6 +853,12 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     readMemberSeeds(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     private memberBuckets;
     private readonly bucketReads;
+    readonly fleetSession: {
+        getSnapshot: () => number;
+        subscribe: (listener: () => void) => () => void;
+    };
+    private readonly fleetReader;
+    fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
@@ -933,13 +939,13 @@ export type DatasourcePolicyFor<C extends WidgetChannel> = C extends 'none' | 's
 ## `.:DatasourceSelector`
 
 ```ts
-export type DatasourceSelector = DeviceSelector | AnchorSelector | DevicesSelector | RelatedTraversalSelector | SlotSelector | UnboundSelector;
+export type DatasourceSelector = DeviceSelector | AnchorSelector | DevicesSelector | RelatedTraversalSelector | SlotSelector | UnboundSelector | FleetSelector;
 ```
 
 ## `.:DatasourceSelectorKind`
 
 ```ts
-export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot';
+export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot' | 'fleet';
 ```
 
 ## `.:DefaultsOf`
@@ -1139,6 +1145,24 @@ export type ExtensionWidgetType = `${string}/${string}`;
 export declare const FALLBACK_DEFAULT_SPAN: Readonly<WidgetSpan>;
 ```
 
+## `.:FLEET_DEADLINE_MS`
+
+```ts
+export declare const FLEET_DEADLINE_MS = 8000;
+```
+
+## `.:FLEET_REFRESH_FLOOR_MS`
+
+```ts
+export declare const FLEET_REFRESH_FLOOR_MS = 30000;
+```
+
+## `.:FLEET_REFRESH_MS`
+
+```ts
+export declare const FLEET_REFRESH_MS = 60000;
+```
+
 ## `.:FRAME_BORDER_WIDTHS`
 
 ```ts
@@ -1181,6 +1205,89 @@ export declare const FRAME_VARIANTS: readonly [
 ];
 ```
 
+## `.:FleetCoverage`
+
+```ts
+export interface FleetCoverage {
+    visibleMembers: number;
+    contributing: number;
+    stale: number;
+    missing: number;
+}
+```
+
+## `.:FleetLatest`
+
+```ts
+export interface FleetLatest {
+    sum: number | null;
+    average: number | null;
+    min: number | null;
+    max: number | null;
+    count: number;
+    unit: string | null;
+    asOf: string;
+    coverage: FleetCoverage;
+}
+```
+
+## `.:FleetLatestOutcome`
+
+```ts
+export type FleetLatestOutcome = {
+    ok: true;
+    value: FleetLatest;
+} | {
+    ok: false;
+    code: FleetRefusalCode;
+    retry: FleetRetry;
+};
+```
+
+## `.:FleetLatestReader`
+
+```ts
+export declare class FleetLatestReader {
+    private readonly config;
+    private readonly now;
+    private readonly random;
+    private readonly floorMs;
+    private readonly deadlineMs;
+    private readonly busyRetries;
+    private readonly busyBaseMs;
+    private readonly busyCapMs;
+    private readonly jobs;
+    private queue;
+    private running;
+    private wake;
+    private settled;
+    private viewerKey;
+    private generation;
+    constructor(config: FleetReaderOptions);
+    private currentGeneration;
+    private reset;
+    private abandon;
+    read(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    private drop;
+    backoffMs(n: number): number;
+    private pump;
+    private dispatch;
+    private owns;
+    private wanted;
+    private attempt;
+}
+```
+
+## `.:FleetLatestRequest`
+
+```ts
+export interface FleetLatestRequest {
+    target: FleetTarget;
+    name: string;
+    maxAgeSeconds: number;
+}
+```
+
 ## `.:FleetMember`
 
 ```ts
@@ -1196,6 +1303,55 @@ export interface FleetMember {
 }
 ```
 
+## `.:FleetReadOptions`
+
+```ts
+export interface FleetReadOptions {
+    signal?: AbortSignal;
+    wanted?: () => boolean;
+}
+```
+
+## `.:FleetReaderOptions`
+
+```ts
+export interface FleetReaderOptions {
+    fetch: (request: FleetLatestRequest, signal: AbortSignal, wanted: () => boolean) => Promise<unknown>;
+    generation?: () => number;
+    viewer?: () => Promise<string | null>;
+    now?: () => number;
+    random?: () => number;
+    floorMs?: number;
+    deadlineMs?: number;
+    busyRetries?: number;
+    busyBaseMs?: number;
+    busyCapMs?: number;
+}
+```
+
+## `.:FleetRefusalCode`
+
+```ts
+export type FleetRefusalCode = 'INVALID_REQUEST' | 'FLEET_LIMIT_20000' | 'FLEET_MEMBERSHIP_UNVERIFIED' | 'FLEET_UNKNOWN_UNIT' | 'FLEET_MIXED_UNITS' | 'FLEET_INVALID_VALUE' | 'FLEET_BUSY' | 'FLEET_READ_UNAVAILABLE' | 'FORBIDDEN' | 'UNSUPPORTED_SERVER' | 'UNAVAILABLE' | 'CANCELLED';
+```
+
+## `.:FleetRetry`
+
+```ts
+export type FleetRetry = 'later' | 'never';
+```
+
+## `.:FleetSelector`
+
+```ts
+export interface FleetSelector {
+    kind: 'fleet';
+    target: FleetTarget;
+    measurements: string[];
+    location?: undefined;
+}
+```
+
 ## `.:FleetState`
 
 ```ts
@@ -1205,6 +1361,21 @@ export interface FleetState {
     total: number;
     truncated: boolean;
 }
+```
+
+## `.:FleetTarget`
+
+```ts
+export interface FleetTarget {
+    kind: FleetTargetKind;
+    token: string;
+}
+```
+
+## `.:FleetTargetKind`
+
+```ts
+export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
 ```
 
 ## `.:FrameBorder`
@@ -2788,6 +2959,7 @@ export declare const WIDGET_TYPES: readonly [
     'command-slider',
     'command-toggle',
     'stat-card',
+    'fleet-total',
     'bar-chart',
     'pie-chart',
     'fleet-table',
@@ -2871,6 +3043,11 @@ export interface WidgetDataSource {
         values: number[];
         truncated: boolean;
     }>;
+    fleetLatest?(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+    fleetSession?: {
+        getSnapshot: () => number;
+        subscribe: (listener: () => void) => () => void;
+    };
     subscribeMembers?(datasource: DatasourceSelector, sink: MemberSink): () => void;
     readMemberSeeds?(deviceTokens: readonly string[], plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null, failure?: SeedFailure) => void, cancelled?: () => boolean): Promise<void>;
     declaredMetrics?(deviceType: string): Promise<readonly string[] | null>;
@@ -3363,6 +3540,24 @@ export declare function firstFreeSlot(occupied: readonly GridPlacement[], cols: 
 export declare function fitToLimits(def: DashboardDefinition, spanLimitsOf: (widget: WidgetInstance) => SpanLimits | undefined): DashboardDefinition;
 ```
 
+## `.:fleetRefusalCode`
+
+```ts
+export declare function fleetRefusalCode(err: unknown): FleetRefusalCode;
+```
+
+## `.:fleetRequestKey`
+
+```ts
+export declare const fleetRequestKey: (r: FleetLatestRequest) => string;
+```
+
+## `.:fleetRetryOf`
+
+```ts
+export declare const fleetRetryOf: (code: FleetRefusalCode) => FleetRetry;
+```
+
 ## `.:formatSpan`
 
 ```ts
@@ -3717,6 +3912,12 @@ export declare function rangeEnd(state: TimeRangeState, now: number): number;
 
 ```ts
 export declare function rangeWindow(state: TimeRangeState, now: number): RangeWindow;
+```
+
+## `.:readFleetLatest`
+
+```ts
+export declare function readFleetLatest(raw: unknown): FleetLatest | null;
 ```
 
 ## `.:rebaseHistory`

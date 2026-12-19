@@ -25,6 +25,7 @@ import {
   decodeToken,
   gql,
   setAuthTokenGetter,
+  invalidateAuthSession,
   setUnauthorizedHandler,
   type TokenPair,
 } from '@devicechain/client';
@@ -150,6 +151,7 @@ export default function App() {
         onEnd: (err) => {
           console.warn('/dash: the session ended and could not be refreshed', err);
           pairRef.current = null;
+          invalidateAuthSession();
           setToken(null);
           setLoaded(null);
           setSessionEnded(true);
@@ -167,6 +169,7 @@ export default function App() {
       onEnd: (_err, token, identity) => {
         if (identity || pairRef.current?.accessToken !== token) return;
         pairRef.current = null;
+        invalidateAuthSession();
         session.reset();
         setToken(null);
         setLoaded(null);
@@ -189,6 +192,7 @@ export default function App() {
   const signOut = () => {
     const refreshToken = pairRef.current?.refreshToken ?? null;
     pairRef.current = null;
+    invalidateAuthSession();
     session.reset();
     forgetSsoSession();
     // Local state clears at once so the viewer is out whatever the network does; the
@@ -208,6 +212,7 @@ export default function App() {
       setParams(parseDashParams(search));
     }
     pairRef.current = { accessToken, refreshToken };
+    invalidateAuthSession();
     deepLinkUsed.current = false;
     setSignOutFailed(false);
     setSessionEnded(false);

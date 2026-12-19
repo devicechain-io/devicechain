@@ -459,7 +459,11 @@ func TestEachRunnerSiteIsHandedTheCallersKubeContext(t *testing.T) {
 		st := &State{Instance: "acme", KubeContext: "shared", Values: map[string]string{}}
 		// It fails after the apply, reading the object store off a cluster that is not there;
 		// what it told tofu is what is asserted.
-		_, _ = applyClusterPrereqs(ctx, st, "uid-1", nil, "dc-system")
+		tf, err := openClusterPrereqs(ctx, st, "uid-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = applyClusterPrereqs(ctx, st, tf, nil, "dc-system")
 		check(t, "apply")
 		check(t, "import")
 	})

@@ -2596,6 +2596,94 @@ export declare const WIDGET_OPTIONS: {
             readonly control: 'slot-target';
         };
     }>;
+    readonly 'fleet-total': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly stat: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count"
+            ];
+            readonly labelId: "widgetLabelStat";
+            readonly helpId: "widgetHintFleetStat";
+            readonly valueLabelIds: {
+                readonly sum: "widgetStatSum";
+                readonly avg: "widgetStatAvg";
+                readonly min: "widgetStatMin";
+                readonly max: "widgetStatMax";
+                readonly count: "widgetStatCount";
+            };
+            readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly precision: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 0;
+            readonly max: 100;
+            readonly labelId: 'widgetLabelPrecision';
+            readonly helpId: 'widgetHintPrecision';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
+        readonly fleetMaxAgeSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 60;
+            readonly max: 604800;
+            readonly labelId: 'widgetLabelFleetMaxAge';
+            readonly helpId: 'widgetHintFleetMaxAge';
+        };
+    }>;
     readonly 'bar-chart': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
             readonly kind: 'string';
@@ -5458,6 +5546,94 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly control: 'slot-target';
         };
     }>>,
+    import("@devicechain/widget-sdk").WidgetDefinition<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly stat: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count"
+            ];
+            readonly labelId: "widgetLabelStat";
+            readonly helpId: "widgetHintFleetStat";
+            readonly valueLabelIds: {
+                readonly sum: "widgetStatSum";
+                readonly avg: "widgetStatAvg";
+                readonly min: "widgetStatMin";
+                readonly max: "widgetStatMax";
+                readonly count: "widgetStatCount";
+            };
+            readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly precision: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 0;
+            readonly max: 100;
+            readonly labelId: 'widgetLabelPrecision';
+            readonly helpId: 'widgetHintPrecision';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
+        readonly fleetMaxAgeSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 60;
+            readonly max: 604800;
+            readonly labelId: 'widgetLabelFleetMaxAge';
+            readonly helpId: 'widgetHintFleetMaxAge';
+        };
+    }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
             readonly kind: 'string';
@@ -8273,6 +8449,94 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly control: 'slot-target';
         };
     }>>,
+    import("@devicechain/widget-sdk").WidgetDefinition<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly stat: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count"
+            ];
+            readonly labelId: "widgetLabelStat";
+            readonly helpId: "widgetHintFleetStat";
+            readonly valueLabelIds: {
+                readonly sum: "widgetStatSum";
+                readonly avg: "widgetStatAvg";
+                readonly min: "widgetStatMin";
+                readonly max: "widgetStatMax";
+                readonly count: "widgetStatCount";
+            };
+            readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly precision: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 0;
+            readonly max: 100;
+            readonly labelId: 'widgetLabelPrecision';
+            readonly helpId: 'widgetHintPrecision';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
+        readonly fleetMaxAgeSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 60;
+            readonly max: 604800;
+            readonly labelId: 'widgetLabelFleetMaxAge';
+            readonly helpId: 'widgetHintFleetMaxAge';
+        };
+    }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
             readonly kind: 'string';
@@ -11085,6 +11349,94 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelTargetSlot';
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
+        };
+    }>>;
+    readonly 'fleet-total': WidgetDescriptor<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly stat: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count"
+            ];
+            readonly labelId: "widgetLabelStat";
+            readonly helpId: "widgetHintFleetStat";
+            readonly valueLabelIds: {
+                readonly sum: "widgetStatSum";
+                readonly avg: "widgetStatAvg";
+                readonly min: "widgetStatMin";
+                readonly max: "widgetStatMax";
+                readonly count: "widgetStatCount";
+            };
+            readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly precision: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 0;
+            readonly max: 100;
+            readonly labelId: 'widgetLabelPrecision';
+            readonly helpId: 'widgetHintPrecision';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
+        readonly fleetMaxAgeSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 60;
+            readonly max: 604800;
+            readonly labelId: 'widgetLabelFleetMaxAge';
+            readonly helpId: 'widgetHintFleetMaxAge';
         };
     }>>;
     readonly 'bar-chart': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -14286,6 +14638,94 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelTargetSlot';
             readonly helpId: 'widgetTargetSlotHint';
             readonly control: 'slot-target';
+        };
+    }>>;
+    readonly 'fleet-total': WidgetDescriptor<"aggregate", DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly measurement: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelMeasurement';
+            readonly helpId: 'widgetHintMeasurement';
+        };
+        readonly stat: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count"
+            ];
+            readonly labelId: "widgetLabelStat";
+            readonly helpId: "widgetHintFleetStat";
+            readonly valueLabelIds: {
+                readonly sum: "widgetStatSum";
+                readonly avg: "widgetStatAvg";
+                readonly min: "widgetStatMin";
+                readonly max: "widgetStatMax";
+                readonly count: "widgetStatCount";
+            };
+            readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly precision: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 0;
+            readonly max: 100;
+            readonly labelId: 'widgetLabelPrecision';
+            readonly helpId: 'widgetHintPrecision';
+        };
+        readonly thresholds: {
+            readonly kind: 'list';
+            readonly maxItems: 12;
+            readonly labelId: 'widgetLabelThresholds';
+            readonly helpId: 'widgetHintThresholds';
+            readonly item: {
+                readonly value: {
+                    readonly kind: 'number';
+                    readonly required: true;
+                    readonly labelId: 'widgetLabelThresholdValue';
+                };
+                readonly level: {
+                    readonly kind: 'enum';
+                    readonly required: true;
+                    readonly values: readonly [
+                        "normal",
+                        "warning",
+                        "minor",
+                        "major",
+                        "critical"
+                    ];
+                    readonly labelId: 'widgetLabelThresholdLevel';
+                    readonly valueLabelIds: {
+                        readonly normal: 'widgetSeverityNormal';
+                        readonly warning: 'widgetSeverityWarning';
+                        readonly minor: 'widgetSeverityMinor';
+                        readonly major: 'widgetSeverityMajor';
+                        readonly critical: 'widgetSeverityCritical';
+                    };
+                    readonly placeholderId: 'widgetPlaceholderThresholdLevel';
+                };
+                readonly label: {
+                    readonly kind: 'string';
+                    readonly labelId: 'widgetLabelThresholdLabel';
+                };
+            };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
+        readonly fleetMaxAgeSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 60;
+            readonly max: 604800;
+            readonly labelId: 'widgetLabelFleetMaxAge';
+            readonly helpId: 'widgetHintFleetMaxAge';
         };
     }>>;
     readonly 'bar-chart': WidgetDescriptor<"measurement", DocumentedSpecs<{

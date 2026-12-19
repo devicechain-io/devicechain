@@ -59,8 +59,11 @@ describe('the built-in registry', () => {
         // (a group would mix its devices' readings); the alarm and location widgets and the fleet
         // widgets (which read member by member) may be bound to a group.
         selectors:
-          // (the online doughnut reads a group's connectivity, the status card one device's)
-          channel === 'control' ||
+          // (the online doughnut reads a group's connectivity, the status card one device's; the fleet
+          // total totals a group, device type or customer and nothing else)
+          type === 'fleet-total'
+            ? ['fleet']
+            : channel === 'control' ||
           channel === 'aggregate' ||
           (channel === 'measurement' && !('members' in descriptor.binding) && type !== 'online-doughnut')
             ? ['device', 'slot']

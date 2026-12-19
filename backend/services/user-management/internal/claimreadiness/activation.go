@@ -4,18 +4,76 @@
 package claimreadiness
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"slices"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"gorm.io/gorm"
 )
 
+// Keys is the durable activation signer. Evidence carries its signed payload, the key ID
+// and a purpose. Verify reads the key registry through the caller's own transaction.
 type Keys interface {
-	SignActivation([]byte) ([]byte, error)
-	VerifyActivation([]byte, []byte) bool
+	// Check reads the key and changes nothing. It passes before the first key exists.
+	Check(context.Context) error
+	// Mint makes sure a key exists. It creates the first one only on the census's proof
+	// that no older user-management pod runs (IssuerBlockers).
+	Mint(context.Context, Census) error
+	Sign(context.Context, cj.ActivationPurpose, []byte) ([]byte, error)
+	Verify(*gorm.DB, cj.ActivationPurpose, []byte) ([]byte, error)
+}
+
+var (
+	ErrKeyMissing    = errors.New("the sealed activation signing key is missing")
+	ErrKeyUnreadable = errors.New("the sealed activation signing key cannot be used")
+	ErrOldIssuer     = errors.New("the first activation signing key needs proof that every user-management pod runs this release")
+)
+
+// Only user-management's release decision is an authorization. Every other stored
+// receipt, its own census included, records what was observed.
+func receiptPurpose(r cj.ActivationReceipt) cj.ActivationPurpose {
+	if r.Owner == cj.UserManagement && r.Kind == cj.ReceiptRelease {
+		return cj.PurposeReleaseAuthorization
+	}
+	return cj.PurposeStoredReceipt
+}
+
+// Attest signs the receipt's columns. The result is stored unchanged as its evidence.
+func Attest(ctx context.Context, keys Keys, r cj.ActivationReceipt) ([]byte, error) {
+	return keys.Sign(ctx, receiptPurpose(r), Statement(r))
+}
+
+// Authenticate verifies the stored evidence bytes and that they state exactly the stored
+// columns. A signed field this build does not know is refused, not ignored.
+func Authenticate(db *gorm.DB, keys Keys, r cj.ActivationReceipt) error {
+	payload, err := keys.Verify(db, receiptPurpose(r), r.Evidence)
+	if err != nil {
+		return err
+	}
+	var signed cj.ActivationReceipt
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&signed); err != nil {
+		return fmt.Errorf("decode signed activation receipt: %w", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("signed activation receipt has trailing data")
+	}
+	// Statement drops the evidence, so a nested one would go unnoticed below.
+	if signed.Evidence != nil {
+		return errors.New("signed activation receipt carries evidence")
+	}
+	if !bytes.Equal(Statement(signed), Statement(r)) {
+		return errors.New("signed activation receipt differs from the stored columns")
+	}
+	return nil
 }
 
 type Requirement struct {
@@ -44,6 +102,23 @@ func (c Census) ActivationBlockers() []cj.ReadinessBlocker {
 		}
 	}
 	return nil
+}
+
+// IssuerBlockers proves that every user-management pod runs this release. The first
+// activation signing key waits for this. The release catalogue attests no older pod, and
+// without a catalogue nothing is attested.
+func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
+	const code = "USER_MANAGEMENT_RELEASE_UNPROVEN"
+	if len(c.Writers[cj.UserManagement]) == 0 {
+		return []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: code}}
+	}
+	var blockers []cj.ReadinessBlocker
+	for _, w := range c.Writers[cj.UserManagement] {
+		if !w.Trusted {
+			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: code, Subject: w.Name})
+		}
+	}
+	return blockers
 }
 
 // Include every replica, even when only one returned full store evidence.

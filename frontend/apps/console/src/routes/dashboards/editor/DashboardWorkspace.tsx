@@ -64,6 +64,7 @@ import {
   type CanvasPalette,
   type CanvasSizing,
   type ConcreteSelector,
+  type FleetSelector,
   type DashboardDefinition,
   type DeviceResolver,
   type SlotBinding,
@@ -357,6 +358,16 @@ function applyDatasource(
   // into the slot selector with the measurement names: slotting moves the ENTITY onto a
   // slot, and must not change WHAT the widget reads from it.
   return pruneSlots(bindWidgetSlot(def, widgetId, binding, ds.measurements, ds.location));
+}
+
+// applyFleet stores a fleet source as the widget's own datasource. A fleet names no device and is no
+// slot binding, so it leaves no slot behind: the widget's slot (if it had one) is released and pruned.
+function applyFleet(def: DashboardDefinition, widgetId: string, ds: FleetSelector): DashboardDefinition {
+  const cleared = clearWidgetDatasource(def, widgetId);
+  const widgets = cleared.widgets.map((w) =>
+    w.id === widgetId && w.type !== UNKNOWN_WIDGET_TYPE ? { ...w, datasource: ds } : w,
+  );
+  return pruneSlots({ ...cleared, widgets });
 }
 
 // The custom-window strings for the shared time-range bar.
@@ -1239,6 +1250,13 @@ export function DashboardWorkspace({
               onDatasource={(ds) =>
                 history.commit(
                   applyDatasource(working, selected.id, ds),
+                  { action: 'datasource', name: widgetName(selected) },
+                  `datasource:${selected.id}`,
+                )
+              }
+              onFleet={(ds) =>
+                history.commit(
+                  applyFleet(working, selected.id, ds),
                   { action: 'datasource', name: widgetName(selected) },
                   `datasource:${selected.id}`,
                 )

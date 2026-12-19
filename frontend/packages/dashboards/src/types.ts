@@ -137,13 +137,38 @@ export interface UnboundSelector {
   location?: LocationSelection;
 }
 
+// fleet -- ONE measurement totalled across the devices of a device group, a device type or a
+// customer that the VIEWER may see (a sum, average, minimum, maximum or count of each device's
+// latest reading). It is read by the hub's fleetLatest, never streamed and never resolved to
+// devices in the browser, so it has no per-device samples, no history and no live feed.
+//
+// Only the fleet-total widget takes it. 🔴 That is a widget TYPE of its own, not a mode of the stat
+// card: a viewer that predates it has no such type in its catalog and shows the unsupported-widget
+// placeholder, live and in the synthetic preview, so it can never draw a single device's reading
+// (or a made-up one) for a fleet. A public share link refuses it when the link is created.
+export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
+
+export interface FleetTarget {
+  kind: FleetTargetKind;
+  token: string;
+}
+
+export interface FleetSelector {
+  kind: 'fleet';
+  target: FleetTarget;
+  // The one measurement totalled (the widget's own `measurement` option, when set, names it instead).
+  measurements: string[];
+  location?: undefined;
+}
+
 export type DatasourceSelector =
   | DeviceSelector
   | AnchorSelector
   | DevicesSelector
   | RelatedTraversalSelector
   | SlotSelector
-  | UnboundSelector;
+  | UnboundSelector
+  | FleetSelector;
 
 // ---- Canvas + widgets -------------------------------------------------------
 
@@ -179,6 +204,7 @@ export const WIDGET_TYPES = [
   'command-slider',
   'command-toggle',
   'stat-card',
+  'fleet-total',
   'bar-chart',
   'pie-chart',
   'fleet-table',

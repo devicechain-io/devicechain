@@ -147,8 +147,8 @@
       "translationSha256": "0d81f58527854ecdddf9ef8f5366223dd111a7134b507f0fb7a3266ca3f7cb4b"
     },
     "deployment/ingress-cutover.md": {
-      "sourceSha256": "3a8e38ea4c130b9dde95ddc0d192fc0b9a35c8c57e5ca2225a0d48c58f20e063",
-      "translationSha256": "f6820681c86d5a41ab342180019f511969a3088c0e7543fe8a9cda496f3e1775"
+      "sourceSha256": "07324a3a2e6871f2b89433fc4880f5f992d8f24f2ffeb293f81ced5b3a86ce4d",
+      "translationSha256": "85c277a61ac07c6c612dc1c82ebfe9fd96c1d02aae36aea92ea6578a70b0a3db"
     },
     "deployment/install-terminal-ui.md": {
       "sourceSha256": "ebd7d19503366f642834a6d1e7aca018de5874a1b5603f4adcf719b476a406c3",
@@ -435,8 +435,8 @@
       "translationSha256": "e1b02d1117e696367a3fd6827eed5b65c6dbc6456efba1210aa383738ada0c41"
     },
     "user-guide/dashboards.md": {
-      "sourceSha256": "8b02c2b6df9a8bd7559b5fbf63eb190d32554027819ea9ddcccfdded57a49ca9",
-      "translationSha256": "a0e8ce67795b0135e6fee06b8ae7f536a1fe44522066dc77fc0c9781dcc49635"
+      "sourceSha256": "be5d874281f72f82b42f6e4b220ad99bd939ac5e4119451d9119bfb7bda0e767",
+      "translationSha256": "d50d4aeddbbaa72ba263b4709fd71358c3e1e4ae456dfccfaad4bee70c7d2ec0"
     },
     "user-guide/detection-rules.md": {
       "sourceSha256": "77fe04de9dadf132e40d984d2e95e138ae6a6a86e4af25e7744dd0b023e27db9",

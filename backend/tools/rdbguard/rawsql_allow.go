@@ -649,6 +649,10 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
+		Path: "backend/services/user-management/identity/control_activation.go", Func: "ActivationSigner.writeKeyOnce", Count: 1,
+		Why: "LOCK TABLE on the instance's activation key registry. It reads and writes no rows, and the table's tenant_id is always NULL.",
+	},
+	{
 		Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "lockControlPolicies", Count: 1,
 		Why: "a fixed LOCK TABLE in SHARE ROW EXCLUSIVE mode reads and writes no rows. It serializes every reader of the revisions that goes on to append one, and waits out an append by an older pod, which takes no other lock.",
 	},

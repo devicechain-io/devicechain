@@ -275,8 +275,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   identityRef.current = identity;
 
   const applyTokens = useCallback((next: StoredTokens | null) => {
-    if (!next) invalidateTenantSession();
     tokensRef.current = next;
+    if (!next) invalidateTenantSession();
     setTokens(next);
     writeStored(next);
   }, []);
@@ -302,7 +302,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const stored = readStored();
     const mine = tokensRef.current;
     if (stored && mine && stored.refreshToken !== mine.refreshToken) {
-      invalidateTenantSession();
       const storedClaims = decodeToken(stored.accessToken);
       const mineClaims = decodeToken(mine.accessToken);
       if (
@@ -311,11 +310,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         storedClaims.username === mineClaims.username
       ) {
         tokensRef.current = stored;
+        invalidateTenantSession();
         setTokens(stored);
         return;
       }
       flagSessionExpired(reason);
       tokensRef.current = null;
+      invalidateTenantSession();
       setTokens(null);
       return;
     }
@@ -523,8 +524,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ) {
         throw new Error('session changed');
       }
-      invalidateTenantSession();
       applyTokens({ accessToken: pair.accessToken, refreshToken: pair.refreshToken });
+      invalidateTenantSession();
     },
     [applyTokens],
   );
