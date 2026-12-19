@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -234,13 +235,25 @@ func TestBeginReview(t *testing.T) {
 	review, _ := roundTrip(t, f.ctx, f, gate, key, h.BeginReview{Query: query, SendHash: h.Digest{1}, WireHash: h.Digest{2},
 		Attempts: []h.Attempt{second, first}}, want)
 	require.Equal(t, []h.Attempt{second, first}, review.Body.Attempts, "the signed order")
+	// A well-formed pull response of n commands, the queried one first.
+	response := func(n int) []h.Attempt {
+		list := []h.Attempt{first}
+		for i := 1; i < n; i++ {
+			a := first
+			a.Request.Binding.RequestID, a.ReservationID = uuid.NewString(), uuid.NewString()
+			a.CommandID, a.WinningNonce = first.CommandID+uint(i), uuid.NewString()
+			list = append(list, a)
+		}
+		return list
+	}
+	roundTrip(t, f.ctx, f, gate, key, h.BeginReview{Query: query, SendHash: h.Digest{1}, WireHash: h.Digest{2}, Attempts: response(h.MaxPullBatch)}, want)
 	for name, spoil := range map[string]func(*h.BeginReview){
 		"no begin":         func(r *h.BeginReview) { r.SendHash = h.Digest{} },
 		"no bytes":         func(r *h.BeginReview) { r.WireHash = h.Digest{} },
 		"no attempts":      func(r *h.BeginReview) { r.Attempts = nil },
 		"another attempt":  func(r *h.BeginReview) { r.Attempts = r.Attempts[:1] },
 		"a member twice":   func(r *h.BeginReview) { r.Attempts = []h.Attempt{first, first} },
-		"too many":         func(r *h.BeginReview) { r.Attempts = make([]h.Attempt, h.MaxPullBatch+1) },
+		"too many":         func(r *h.BeginReview) { r.Attempts = response(h.MaxPullBatch + 1) },
 		"two holders":      func(r *h.BeginReview) { r.Attempts[0].Holder.BootID = "other" },
 		"two devices":      func(r *h.BeginReview) { r.Attempts[0].DeviceID++ },
 		"two tenants":      func(r *h.BeginReview) { r.Attempts[0].Request.Binding.Activation.Tenant = "other" },

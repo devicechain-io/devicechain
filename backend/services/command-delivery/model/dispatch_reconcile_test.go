@@ -368,12 +368,16 @@ func TestDispatchReviewBegin(t *testing.T) {
 	require.NoError(t, row.Session(&gorm.Session{}).Update("send_hash", hash[:]).Error)
 	_, err = f.ReviewBegin(f.ctx, query(first))
 	require.NoError(t, err)
-	alone := send
-	alone.Body.Attempts = []h.Attempt{second}
-	data, err := json.Marshal(alone)
-	require.NoError(t, err)
-	require.NoError(t, f.db.Model(&handoffReceipt{}).Where("request_id = ? AND phase = ?", first.Request.Binding.RequestID, h.OpBegin).Update("envelope", string(data)).Error)
-	refused(query(first), "a begin that does not cover it")
+	altered := first
+	altered.WinningNonce = "another"
+	for _, members := range [][]h.Attempt{{second}, {second, altered}} {
+		wrong := send
+		wrong.Body.Attempts = members
+		data, err := json.Marshal(wrong)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Model(&handoffReceipt{}).Where("request_id = ? AND phase = ?", first.Request.Binding.RequestID, h.OpBegin).Update("envelope", string(data)).Error)
+		refused(query(first), "a begin that does not cover it")
+	}
 	_, err = f.ReviewBegin(f.ctx, query(second))
 	require.NoError(t, err)
 }
