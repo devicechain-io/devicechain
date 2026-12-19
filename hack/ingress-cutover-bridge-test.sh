@@ -17,7 +17,8 @@ namespace=dci-$instance
 kube=(kubectl --context "$context")
 upgrade=("$dcctl" upgrade local "$instance" --kube-context "$context")
 
-"$dcctl" version | grep -Eq '(^|[[:space:]])v?1\.18\.0([[:space:]]|$)'
+version=$("$dcctl" version)
+grep -Eq '(^|[[:space:]])v?1\.18\.0([[:space:]]|$)' <<<"$version"
 old_host=$("${kube[@]}" get "instances.core.devicechain.io/$instance" -o jsonpath='{.spec.host}')
 [[ -n "$old_host" && "$old_host" != "$host" ]]
 [[ -n "$("${kube[@]}" -n "$namespace" get ingress -o name)" ]]
