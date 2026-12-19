@@ -34,7 +34,7 @@ const { authorities, scope, area, access } = vi.hoisted(() => ({
 vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: access }));
 
 vi.mock('@/auth/AuthProvider', () => ({
-  useAuth: () => ({ claims: { authorities: authorities.value, scopeAnchors: scope.value } }),
+  useAuth: () => ({ claims: { typ: 'access', authorities: authorities.value, scopeAnchors: scope.value } }),
 }));
 vi.mock('@/auth/TenantProvider', () => ({
   useCurrentTenant: () => ({ token: 'acme', branding: null }),
