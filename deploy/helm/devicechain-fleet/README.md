@@ -47,6 +47,37 @@ For a source checkout of the same release, use `deploy/helm/devicechain-fleet` a
 Only one fleet manager can be installed on a cluster: every object has a fixed name,
 so a second release collides with the first and Helm refuses it.
 
+### Optional provider identity runtime
+
+Set `providerIdentity.enabled` to `true` independently of the API. Supply
+`issuer` (a dedicated HTTPS origin), `imageDigest` for `user-management` and
+`brokerImageDigest` for `dc-nats-server` under `providerIdentity`. Both use the
+release registry and tag. The runtime starts without managed instances, tenants
+or accounts. Only the fleet provider can reach its HTTPS Service on port 9443
+under the supplied NetworkPolicy. This Preview exposes `GET /oauth/jwks` only.
+It answers `503` when the signing keys cannot be confirmed against the database.
+Browser login, account bootstrap and fleet grants are separate work.
+
+Prepare an empty PostgreSQL database with its own owner and a token-safe name
+such as `identity`. The owner runs the user-management migrations. Set a database
+comment matching the issuer exactly, for example
+`COMMENT ON DATABASE identity IS 'devicechain-provider-identity:v1:https://login.example.org'`.
+Never mark an instance or fleet database. Use a cluster with NetworkPolicy
+enforcement and a default storage class for the single 2 GiB broker volume.
+A broker outage interrupts authentication.
+
+Create five independent Secrets in the release namespace. Pass only their
+names in Helm values. Keep the root key in separate escrow alongside backups
+of the identity database, which holds the sealed signing key.
+
+| Setting under `providerIdentity` | Secret keys |
+| --- | --- |
+| `databaseSecretName` | `host`, `port`, `database`, `username`, `password`, `ca.crt` for TLS server verification |
+| `rootSecretName` | `root-key` containing the base64 text of 32 fresh random bytes |
+| `tlsSecretName` | `tls.crt` and `tls.key` for `devicechain-fleet-identity` |
+| `brokerSecretName` | Independent random `app-password` and `identity-password`, plus the broker CA in `ca.crt` |
+| `brokerTlsSecretName` | `tls.crt` and `tls.key` for the DNS name `devicechain-fleet-identity-nats` |
+
 ### Install the provider API
 
 Starting with the v2.0 Preview, use Helm with `provider.enabled: true` to add the
