@@ -408,7 +408,7 @@ function CanvasEditorInner({
   const graphWarnings = (result?.diagnostics ?? []).filter((d) => !d.nodeId && d.severity === 'warning');
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" data-console-shortcuts="editor">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       <FidelityNotice fidelity={fidelity} onRetry={onRetry} />
 
