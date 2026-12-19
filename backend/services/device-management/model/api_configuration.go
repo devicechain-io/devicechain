@@ -181,7 +181,7 @@ func configurationScopeEligible(entityType, scope string) bool {
 // transaction commits (publishMintedConfiguration): publishing from inside would announce a
 // revision that a rollback then erases.
 func (api *Api) reconcileDeviceConfigurationOnTx(ctx context.Context, tx *gorm.DB, entityType string,
-	deviceId uint, scope, attrKey string, written bool) (*DeviceConfigurationRevision, error) {
+	deviceId uint, scope, attrKey string, written bool, admissions ...configurationAdmission) (*DeviceConfigurationRevision, error) {
 	if !configurationScopeEligible(entityType, scope) {
 		return nil, nil
 	}
@@ -192,10 +192,10 @@ func (api *Api) reconcileDeviceConfigurationOnTx(ctx context.Context, tx *gorm.D
 	if !slices.ContainsFunc(declared, func(k ConfigurationKey) bool { return k.Key == attrKey }) {
 		return nil, nil
 	}
-	return reconcileDeclaredConfiguration(ctx, tx, deviceId, nil, []string{attrKey}, written)
+	return reconcileDeclaredConfiguration(ctx, tx, deviceId, nil, []string{attrKey}, written, admissions...)
 }
 
-func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId uint, declared *configurationDeclaration, keys []string, written bool) (*DeviceConfigurationRevision, error) {
+func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId uint, declared *configurationDeclaration, keys []string, written bool, admissions ...configurationAdmission) (*DeviceConfigurationRevision, error) {
 	if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 		return nil, err
 	}
@@ -230,6 +230,18 @@ func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId u
 	if len(doc.Canonical) > MaxConfigurationDocumentBytes {
 		// A delete can shrink a document still over the cap after a profile change.
 		return nil, nil
+	}
+	if len(admissions) > 0 && admissions[0] != nil {
+		latest, err := latestConfigurationRevision(tx, deviceId)
+		if err != nil {
+			return nil, err
+		}
+		if (latest == nil && string(doc.Canonical) == "{}") || (latest != nil && latest.Digest == doc.Digest) {
+			return nil, nil
+		}
+		if err := admissions[0](tx, doc, latest); err != nil {
+			return nil, err
+		}
 	}
 	rev, minted, err := mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))
 	if err != nil || !minted {

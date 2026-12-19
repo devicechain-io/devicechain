@@ -76,6 +76,20 @@ func pgVisibleCommandCount(db *sql.DB, token string) (int, error) {
 	return n, err
 }
 
+func TestPostgresProposalControlAdmission(t *testing.T) {
+	api := newPostgresApiOn(t, "dcproposalcontrol")
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(t.Context())).Exec(`TRUNCATE agent_proposals, commands,
+ command_control_floors, control_activation_identities, control_activation_releases, control_activation_stages,
+ control_admission_policies, purged_tenants CASCADE`).Error)
+	api.CommandProposalsEnabled = true
+	api.AgentDecider = &fixedCommandDecider{}
+	api.ProposalTargets = fixedCommandTargets{}
+	api.KillFeed = NewKillFeed(0, nil)
+	api.KillFeed.Beat(time.Now())
+	ctx := core.WithTenant(context.Background(), "acme")
+	exerciseProposalControlAdmission(t, &commandRig{api: api, ctx: ctx})
+}
+
 // Lease a separate connection for each racing caller before releasing its
 // start barrier; a fast first transaction cannot turn this into a serial test.
 func pgCommandConnection(api *Api, ready chan<- struct{}, start <-chan struct{}, run func(*Api) error) error {

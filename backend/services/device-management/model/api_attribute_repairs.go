@@ -37,15 +37,35 @@ func (api *Api) DrainAttributeRepairs(ctx context.Context) error {
 	var failures []error
 	for _, tenant := range tenants {
 		tenantCtx := core.WithTenant(ctx, tenant)
-		var rows []PendingAttributeRepair
-		if err := api.RDB.DB(tenantCtx).Order("id").Limit(rdb.MaxLookupKeys).Find(&rows).Error; err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		for _, row := range rows {
-			if err := api.repairAttribute(tenantCtx, row); err != nil {
+		queue := api.RDB.DB(tenantCtx)
+		if attributeClaimsEnabled {
+			// A refusal leaves the row at the front. Walk the existing queue once
+			// by primary key so deferred rows cannot starve the rest of the tenant.
+			var last []PendingAttributeRepair
+			if err := queue.Select("id").Order("id DESC").Limit(1).Find(&last).Error; err != nil {
 				failures = append(failures, err)
+				continue
 			}
+			if len(last) == 0 {
+				continue
+			}
+			queue = queue.Where("id <= ?", last[0].ID)
+		} else {
+			queue = queue.Limit(rdb.MaxLookupKeys)
+		}
+		var rows []PendingAttributeRepair
+		reported := false
+		err := queue.FindInBatches(&rows, rdb.MaxLookupKeys, func(*gorm.DB, int) error {
+			for _, row := range rows {
+				if err := api.repairAttribute(tenantCtx, row); err != nil && (!attributeClaimsEnabled || !reported) {
+					failures = append(failures, err)
+					reported = true
+				}
+			}
+			return nil
+		}).Error
+		if err != nil {
+			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
@@ -56,8 +76,9 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 	var minted *DeviceConfigurationRevision
 	var attr EntityAttribute
 	var device *Device
+	var refusal *ConfigurationRefusal
 	err := api.runAttributeEntityTx(ctx, row.EntityType, "repair", func(tx *gorm.DB) error {
-		change, minted, attr, device = membershipChange{}, nil, EntityAttribute{}, nil
+		change, minted, attr, device, refusal = membershipChange{}, nil, EntityAttribute{}, nil, nil
 		// The device's attribute lock and row come BEFORE the queue row. Tenant purge
 		// deletes devices before the repair queue, so a repair that held its queue row
 		// while waiting on a purged device would close a cycle with the purge.
@@ -85,7 +106,8 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 			return tx.Delete(&pending).Error
 		}
 		device, _ = owner.(*Device)
-		// Match the owner: advisory, device row, NOWAIT attribute, family, configuration.
+		// Match the owner order: device advisory and row, NOWAIT attribute,
+		// then any policy, family and claim locks before configuration.
 		read := tx
 		if row.EntityType == "device" && tx.Dialector.Name() == "postgres" {
 			read = read.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"})
@@ -98,18 +120,28 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return attributeRowError(err)
 		}
+		var admit configurationAdmission
+		if configurationScopeEligible(row.EntityType, row.Scope) {
+			admit = api.prepareConfigurationAdmission(tx, row.EntityId)
+		}
 		if membershipScopeEligible(row.EntityType, row.Scope) {
 			change, err = api.recomputeMembershipForAttr(ctx, tx, row.EntityType, row.EntityId, row.AttrKey)
 			if err != nil {
 				return err
 			}
 		}
-		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, row.EntityType, row.EntityId, row.Scope, row.AttrKey, false)
-		if err != nil {
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, row.EntityType, row.EntityId, row.Scope, row.AttrKey, false, admit)
+		if err != nil && !errors.As(err, &refusal) {
 			return err
 		}
 		if err := queueAccessChangeOnTx(tx, row.EntityType, row.EntityId, change); err != nil {
 			return err
+		}
+		if refusal != nil {
+			// A claim refuses only the new configuration. Keep the membership just
+			// recomputed, so a hold on a group still covers the devices in it, and
+			// leave the row queued for the next periodic drain.
+			return nil
 		}
 		return tx.Delete(&pending).Error
 	})
@@ -118,6 +150,9 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 	}
 	api.publishMintedConfiguration(ctx, row.EntityId, minted)
 	api.afterMembershipRecompute(ctx, row.EntityType, row.EntityId, change)
+	if refusal != nil {
+		return nil
+	}
 	if device != nil && attr.ID != 0 {
 		var value *string
 		if attr.Value.Valid {
