@@ -598,6 +598,7 @@ type FleetOperationProgress struct {
 	Confirmed, Failed, Superseded, Ambiguous, Resolved int32
 	ServerApplied                                      int32
 	AwaitingEvidence                                   int32
+	Retrying                                           int32
 }
 
 // FleetOperationProgressOf counts the lines of an operation by state with one grouped query.
@@ -606,8 +607,10 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		Posting    string
 		Settlement sql.NullString
 		N          int64
+		Retries    int64
 	}
-	if err := api.RDB.DB(ctx).Model(&FleetOperationLine{}).Select("posting, settlement, count(*) AS n").
+	if err := api.RDB.DB(ctx).Model(&FleetOperationLine{}).
+		Select("posting, settlement, count(*) AS n, count(next_attempt_at) AS retries").
 		Where("operation_id = ?", op.ID).Group("posting, settlement").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -617,6 +620,7 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		switch ledger.Posting(r.Posting) {
 		case ledger.PostingPlanned:
 			p.Planned += n
+			p.Retrying += int32(r.Retries)
 		case ledger.PostingRefused:
 			p.Refused += n
 		case ledger.PostingSkipped:
