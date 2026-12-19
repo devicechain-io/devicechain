@@ -12,6 +12,7 @@ v118_build() {
 }
 
 selftest_v118() {
+  selftest_v118_sources
   (cd "$repo_root/backend/cli" && go test -count=1 -timeout=5m ./internal/v118rig)
 }
 
@@ -30,8 +31,9 @@ v118_context() {
   need_all
   load_cluster_target
   [[ -s "$receipt" && -s "$target_file" ]] || fail "run up and upgrade before v118"
+  target_registry="$(sed -n '1p' "$target_file")"
   target_tag="$(sed -n '2p' "$target_file")"
-  [[ "$baseline_tag" == v1.17.0 && "$target_tag" =~ ^v1\.18\.0-rc\.[0-9]+$ ]] ||
+  [[ "$baseline_tag" == v1.17.0 && "$target_registry" == "$published_registry" && "$target_tag" =~ ^v1\.18\.0-rc\.[0-9]+$ ]] ||
     fail "v118 requires v1.17.0 → a published v1.18.0 RC"
   build_apiprobe
   v118_build
@@ -42,19 +44,32 @@ v118_deployment() {
     jq -er '.items | select(length==1) | .[0].metadata.name'
 }
 
+v118_ref() {
+  case "$2" in
+    old) printf '%s/%s:%s' "$published_registry" "$1" "$baseline_tag" ;;
+    new) printf '%s/%s:%s' "$target_registry" "$1" "$target_tag" ;;
+    *) return 2 ;;
+  esac
+}
+
 v118_pod() {
-  au_k get pods -l "$1" -o json | jq -ec '
+  local expected
+  expected="$(v118_ref "$2" "$3")" || return
+  au_k get pods -l "$1" -o json | jq -ec -L "$repo_root/hack/lib" --arg ref "$expected" '
+    include "upgrade-image";
     [.items[] | select(.metadata.deletionTimestamp == null and
-      any(.status.conditions[]?; .type == "Ready" and .status == "True"))]
-    | sort_by(.metadata.name) | first
-    | .spec.containers[0].name as $app | (.status.containerStatuses[]|select(.name==$app).imageID) as $id
-    | select(($id // "") != "")
-    | {name:.metadata.name,ip:.status.podIP,pod:{uid:.metadata.uid,imageID:$id},
-       ports:(.spec.containers[0].ports | map({key:.name,value:.containerPort}) | from_entries)}'
+      any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+    | .spec.containers[0] as $app
+    | ([.status.containerStatuses[]? | select(.name==$app.name and .ready) | .imageID | runtime_digest][0]) as $id
+    | if ($app.image|release_image($ref)) and $id!=null then
+        {name:.metadata.name,ip:.status.podIP,pod:{uid:.metadata.uid,imageID:$id},
+         ports:($app.ports // [] | map({key:.name,value:.containerPort}) | from_entries)}
+      else error("unexpected pod image or runtime ID: " + $app.image) end]
+    | sort_by(.name) | first'
 }
 
 v118_live() {
-  v118_pod "devicechain.io/functional-area=$1,!$oldpod_label"
+  v118_pod "devicechain.io/functional-area=$1,!$oldpod_label" "$1" new
 }
 
 v118_copy() {
@@ -66,7 +81,7 @@ v118_copy() {
   oldpod_manifest "$json" "$name" "$image" | jq "$@" "$filter" | au_k apply -f - >/dev/null ||
     fail "could not create copy $name"
   oldpod_wait "$name" 300 || fail "copy $name failed startup"
-  v118_pod "$oldpod_label=$name"
+  v118_pod "$oldpod_label=$name" "$area" "$version"
 }
 
 v118_clean() {
@@ -82,6 +97,7 @@ v118_clean() {
   if [[ -n "${v118_restore_deploy:-}" ]]; then
     au_k scale deployment "$v118_restore_deploy" --replicas="$v118_restore_count" >/dev/null || true
   fi
+  k delete namespace dci-v118oauth --ignore-not-found --wait=false >/dev/null 2>&1 || true
   if [[ -n "${v118_private:-}" ]]; then rm -rf "$v118_private"; fi
 }
 
@@ -163,34 +179,83 @@ v118_oauth_case() {
   v118_green oauth "$v118_dir/$name.json"
 }
 
+# Fill the caller's chart array for helm template.
+v118_chart_args() {
+  local tag tree
+  case "$1" in
+    old) tag="$baseline_tag"; tree="$baseline_src" ;;
+    new) tag="$target_tag"; tree="$repo_root" ;;
+    *) return 2 ;;
+  esac
+  if [[ "$release_target_cli" == 1 ]]; then
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || return 2
+    chart=("oci://$published_registry/charts/devicechain" --version "${tag#v}")
+  else
+    chart=("$tree/deploy/helm/devicechain")
+  fi
+}
+
 v118_oauth_render_guards() {
-  local chart="$repo_root/deploy/helm/devicechain" root_key shape values diagnostic
+  local root_key shape values diagnostic
+  local -a chart
+  v118_chart_args new || fail "cannot select the candidate OAuth chart"
   root_key="$(openssl rand -base64 32)"
   for shape in wrong-area null duplicate; do
     case "$shape" in
       wrong-area) values='functionalAreas: {device-management: {unscopedClientCredentials: enforce}}'
                   diagnostic='functionalAreas.device-management.unscopedClientCredentials' ;;
       null) values='functionalAreas: {user-management: {unscopedClientCredentials: null}}'
-            diagnostic='functionalAreas.user-management.unscopedClientCredentials' ;;
+            # The published chart refuses null in its values schema, which names the setting by path.
+            diagnostic="at '/functionalAreas/user-management/unscopedClientCredentials': got null" ;;
       duplicate) values='functionalAreas: {user-management: {extraEnv: [{name: DC_UNSCOPED_CLIENT_CREDENTIALS, value: enforce}]}}'
                  diagnostic=DC_UNSCOPED_CLIENT_CREDENTIALS ;;
     esac
     printf '%s\n' "$values" >"$v118_private/invalid.yaml"
-    if helm template v118-oauth "$chart" -f "$v118_private/invalid.yaml" \
+    if helm template v118-oauth "${chart[@]}" -f "$v118_private/invalid.yaml" \
       --set "instance.config.infrastructure.secrets.rootKey=$root_key" >"$v118_private/invalid-render.yaml" 2>"$v118_dir/$shape.log"; then
       fail "candidate chart accepted invalid OAuth placement: $shape"
     fi
     grep -F "$diagnostic" "$v118_dir/$shape.log" >/dev/null || fail "unrelated OAuth chart error: $shape"
   done
 
-  local -a server_render=(helm template v118-oauth "$chart" --kube-context "$kube_context" --dry-run=server --set "instance.id=$instance")
-  "${server_render[@]}" --set instance.existingSecret=v118-oauth-shared >"$v118_private/observe-external.yaml" ||
-    fail "candidate chart refused the legacy observe field on a live external Secret"
-  if "${server_render[@]}" --set instance.existingSecret=v118-oauth-bad >"$v118_private/bad-external.yaml" 2>"$v118_dir/external-refusal.log"; then
+  # An external Secret must carry the name the chart derives from the instance id, and a server-side render reads it
+  # live. So the guards run against a disposable instance id in a throwaway namespace, never the live instance's
+  # objects: its own root-key Secret, and its own config Secret copied from the live one.
+  local gns=dci-v118oauth gcfg=dci-v118oauth-config gsum variant
+  local -a ext_render
+  k delete namespace "$gns" --ignore-not-found --wait=true >/dev/null
+  k create namespace "$gns" >/dev/null
+  au_k get secret "dci-$instance-root-key" -o json |
+    jq '{apiVersion:"v1",kind:"Secret",type:"Opaque",metadata:{name:"dci-v118oauth-root-key"},data:.data}' |
+    k -n "$gns" create -f - >/dev/null
+  for variant in ok bad; do
+    au_k get secret "dci-$instance-config" -o json |
+      jq --arg n "$gcfg" --arg v "$variant" '{apiVersion:"v1",kind:"Secret",type:"Opaque",metadata:{name:$n},
+        data:(.data | with_entries(select(.key|test("^instance(-runtime)?$"))) | with_entries(.value |= (@base64d | fromjson |
+          (if $v=="bad" then (.infrastructure.tokenAudience |= (del(.unscopedClientCredentials) + {UnscopedClientCredentials:"enforce"})) else . end)
+          | tojson | @base64)))}' |
+      k -n "$gns" apply -f - >/dev/null
+    if [[ "$variant" == ok ]]; then
+      gsum="$(k -n "$gns" get secret "$gcfg" -o json | jq -er '.data["instance-runtime"]' | base64 -d | sha256sum | cut -d' ' -f1)"
+      ext_render=(helm template v118-oauth "${chart[@]}" --kube-context "$kube_context" --dry-run=server
+        --set instance.id=v118oauth --set "instance.existingSecretChecksum=$gsum"
+        --set instance.existingRootKeySecret=dci-v118oauth-root-key --set metrics.natsBrokerHost=dc-nats)
+      "${ext_render[@]}" --set "instance.existingSecret=$gcfg" >"$v118_private/observe-external.yaml" 2>"$v118_dir/external-observe.log" ||
+        fail "candidate chart refused the legacy observe field on a live external Secret"
+    fi
+  done
+  if "${ext_render[@]}" --set "instance.existingSecret=$gcfg" >"$v118_private/bad-external.yaml" 2>"$v118_dir/external-refusal.log"; then
     fail "candidate chart accepted mixed-case enforce on an external Secret"
   fi
-  grep -F 'UnscopedClientCredentials' "$v118_dir/external-refusal.log" >/dev/null ||
-    fail "unrelated chart error while checking the external Secret"
+  grep -F "Secret $gns/$gcfg entry instance sets infrastructure.tokenAudience.UnscopedClientCredentials to \"enforce\"" \
+    "$v118_dir/external-refusal.log" >/dev/null || fail "unrelated chart error while checking the external Secret"
+  # Control: the name the rig used before is refused for its name, not for the field.
+  if "${ext_render[@]}" --set instance.existingSecret=v118-oauth-shared >/dev/null 2>"$v118_dir/external-naming.log"; then
+    fail "candidate chart accepted an external Secret under the wrong name"
+  fi
+  grep -F 'instance.existingSecret must be named "dci-v118oauth-config" and is "v118-oauth-shared"' "$v118_dir/external-naming.log" >/dev/null ||
+    fail "the wrong external Secret name was refused for another reason"
+  k delete namespace "$gns" --wait=false >/dev/null
 }
 
 v118_oauth() (
@@ -198,6 +263,8 @@ v118_oauth() (
   local v118_copies=(v118-oauth-old v118-oauth-observe v118-oauth-enforce v118-oauth-bad)
   local v118_secrets=(v118-oauth-shared v118-oauth-bad)
   local live old candidate observed plant root source resource creds placement ready_log name
+  local -a chart
+  v118_chart_args new || fail "cannot select the candidate OAuth chart"
   mkdir -p "$v118_dir"
   v118_private="$(mktemp -d "$work/v118/private.XXXXXX")"
   trap v118_clean EXIT
@@ -215,7 +282,7 @@ v118_oauth() (
   v118_secret_copy "$source" v118-oauth-shared '.infrastructure.tokenAudience.unscopedClientCredentials="observe"'
   old="$(v118_copy user-management v118-oauth-old old "$v118_mount_filter" --arg secret v118-oauth-shared)"
   observed="$(v118_copy user-management v118-oauth-observe new "$v118_mount_filter" --arg secret v118-oauth-shared)"
-  helm template v118-oauth "$repo_root/deploy/helm/devicechain" --set instance.config.infrastructure.secrets.rootKey="$(openssl rand -base64 32)" \
+  helm template v118-oauth "${chart[@]}" --set instance.config.infrastructure.secrets.rootKey="$(openssl rand -base64 32)" \
     --set functionalAreas.user-management.unscopedClientCredentials=enforce >"$v118_private/enforce.yaml"
   placement="$(
     awk '
@@ -253,7 +320,7 @@ v118_oauth() (
 
   au_k set env deployment/v118-oauth-enforce DC_UNSCOPED_CLIENT_CREDENTIALS=observe >/dev/null
   oldpod_wait v118-oauth-enforce 300
-  candidate="$(v118_pod "$oldpod_label=v118-oauth-enforce")"
+  candidate="$(v118_pod "$oldpod_label=v118-oauth-enforce" user-management new)"
   v118_oauth_case restored observe 19513 "$candidate" "$old" "$candidate"
   jq '.mode="enforce"' "$v118_dir/restored.json" >"$v118_dir/disabled-enforcement.json"
   v118_red oauth "$v118_dir/disabled-enforcement.json" OAUTH_ENFORCE
@@ -284,7 +351,7 @@ v118_state_sample() {
       'pending',(SELECT count(*) FROM \"device-state\".pending_ownerships WHERE tenant_id='$tenant' AND device_token='$device'),
       'incarnation',coalesce((SELECT incarnation FROM s WHERE deleted_at IS NULL),0),
       'owners',coalesce((SELECT array_to_json(scope_anchors) FROM s WHERE deleted_at IS NULL),'[]'::json),
-      'reading',coalesce((SELECT value::text FROM \"device-state\".latest_measurements
+      'reading',coalesce((SELECT trim_scale(value)::text FROM \"device-state\".latest_measurements
         WHERE tenant_id='$tenant' AND device_token='$device' AND name='v118-reading' AND deleted_at IS NULL),'')
     )"
 }
@@ -302,6 +369,7 @@ v118_scoped_reader() {
 v118_visibility() {
   v118_gql "$1" 'query($t:String!){latestMeasurements(deviceToken:$t){name value}}' \
     "$(jq -n --arg t "$device" '{t:$t}')" "$2" |
+    tee "${v118_dir:?}/last-visibility-body.txt" |
     jq -er 'select((.errors // [])==[] and (.data.latestMeasurements|type=="array")) |
       any(.data.latestMeasurements[]; .name=="v118-reading" and .value==731.25) | tostring'
 }
@@ -317,12 +385,14 @@ v118_state_evidence() {
 v118_owner_order() {
   local order="$1" fact_copy="$2" report_copy="$3" fact report device inc before first final vars at deadline
   local old_visible new_visible isolated candidate state_url=http://127.0.0.1:19540/graphql state_pf
+  local fact_version=old report_version=new
+  if [[ "$order" == rc-first ]]; then fact_version=new; report_version=old; fi
   device="$(jq -er '(.devices[0] | if type=="string" then . else .token end) | select(test("^[a-zA-Z0-9_-]+$"))' "$v118_dir/$order-fixture.json")"
   inc="$(bc_sql "SELECT id FROM \"device-management\".devices WHERE tenant_id='$tenant' AND token='$device' AND deleted_at IS NULL")"
   [[ "$inc" =~ ^[1-9][0-9]*$ ]] || fail "cannot identify $device"
   v118_scale "$report_copy" "$oldpod_label=$report_copy" 0
   v118_scale "$fact_copy" "$oldpod_label=$fact_copy" 1
-  fact="$(v118_pod "$oldpod_label=$fact_copy")"
+  fact="$(v118_pod "$oldpod_label=$fact_copy" device-state "$fact_version")"
   vars="$(jq -n --arg d "$device" --arg c "$former" --arg t "$relationship" \
     '{r:{token:($d+"-former"),sourceType:"device",source:$d,targetType:"customer",target:$c,relationshipType:$t}}')"
   v118_mutate "$dm" createEntityRelationship EntityRelationshipCreateRequest "$vars" >/dev/null
@@ -358,7 +428,7 @@ v118_owner_order() {
            ('$tenant-sentinel','$device',$inc,ARRAY['customer:foreign'],clock_timestamp()+interval '1 day');" >/dev/null
   v118_scale "$fact_copy" "$oldpod_label=$fact_copy" 0
   v118_scale "$report_copy" "$oldpod_label=$report_copy" 1
-  report="$(v118_pod "$oldpod_label=$report_copy")"
+  report="$(v118_pod "$oldpod_label=$report_copy" device-state "$report_version")"
   # The historical report is held until the other version is the sole
   # consumer. Its event timestamp and old anchor are retained on replay.
   V118_NATS_USER="$bc_nats_user" V118_NATS_PASSWORD="$bc_nats_pass" \
@@ -392,7 +462,10 @@ v118_owner_order() {
     (( SECONDS < deadline )) || fail "ownership still unsettled after one sweep interval: $final"
     sleep 3
   done
-  candidate="$(v118_pod "$oldpod_label=v118-state-rc")"
+  # The settle wait can run a sweep interval, so the readers' access tokens (15 min) may be spent: mint them again.
+  v118_scoped_reader "$former" "$v118_private/former.hdr"
+  v118_scoped_reader "$customer" "$v118_private/current.hdr"
+  candidate="$(v118_pod "$oldpod_label=v118-state-rc" device-state new)"
   bc_forward "pod/$(jq -er .name <<<"$candidate")" 19540 8080 "$v118_dir/$order-view.log"
   state_pf="${bc_pids[-1]}"
   old_visible="$(v118_visibility "$state_url" "$v118_private/former.hdr")"
@@ -436,13 +509,14 @@ v118_ownership() (
   local v118_dir="$work/v118/ownership" bc_dir="$work/v118/ownership" v118_private au_dir bc_pids=()
   local v118_copies=(v118-state-old v118-state-rc) v118_secrets=(v118-state-debug)
   local v118_restore_deploy v118_restore_count v118_ca="" v118_server="" dm prefix tenant customer former relationship customer_type oauth_url identity
-  local bc_pg rdb_db bc_instance_id bc_nats_user bc_nats_pass bc_nats_tls=() order
+  local bc_pg rdb_db bc_tenant bc_instance_id bc_nats_user bc_nats_pass bc_nats_tls=() order
   mkdir -p "$v118_dir"
   v118_private="$(mktemp -d "$work/v118/private.XXXXXX")"
   trap v118_clean EXIT
   v118_login
   dm="$api_scheme://$api_server/api/device-management/graphql"
   tenant="$(jq -er '.tenant | select(test("^[A-Za-z0-9_-]+$"))' "$receipt")"
+  bc_tenant="$tenant" # bc_nats_setup names it in its note; unset under set -u
   customer="$(jq -er '.entities[] | select(.name=="customer") | .token | select(test("^[A-Za-z0-9_-]+$"))' "$receipt")"
   former="v118-former-$(openssl rand -hex 4)"
   relationship="v118-owner-$(openssl rand -hex 4)"
@@ -490,13 +564,13 @@ v118_kept_secret() {
 # release installs the exact Secret manifests rendered by the v1.17 chart;
 # its next revision has the entries removed, as the v1.18 chart requires.
 v118_keep_case() (
-  local mode="$1" ns="v118-keep-$1" d="$work/v118/keep" private runtime migrate base chart before after s
+  local mode="$1" ns="v118-keep-$1" d="$work/v118/keep" private runtime migrate before after s
+  local -a chart
   local khelm=(helm --kube-context "$kube_context" -n "$ns")
   mkdir -p "$d"
   private="$(mktemp -d "$d/chart.XXXXXX")"
   trap 'k delete namespace "$ns" --ignore-not-found --wait=false >/dev/null; rm -rf "$private"' EXIT
-  base="$baseline_src/deploy/helm/devicechain"
-  chart="$repo_root/deploy/helm/devicechain"
+  v118_chart_args new || fail "cannot select the candidate keep chart"
   runtime=dci-v118-keep-config-automation
   migrate="$runtime-migrate"
   cat >"$private/values.yaml" <<YAML
@@ -518,13 +592,14 @@ extraSecrets:
     stringData:
       instance: migrate-fixture
 YAML
-  if helm template probe "$chart" -f "$private/values.yaml" >"$private/candidate.yaml" 2>"$d/$mode-refusal.log"; then
+  if helm template probe "${chart[@]}" -f "$private/values.yaml" >"$private/candidate.yaml" 2>"$d/$mode-refusal.log"; then
     fail "v1.18 chart accepted reserved automation names in extraSecrets"
   fi
   grep -F 'extraSecrets cannot write the reserved Secret' "$d/$mode-refusal.log" | grep -F "$runtime" >/dev/null ||
     fail "v1.18 chart refused the fixture for an unrelated reason"
   mkdir -p "$private/mini/templates"
-  helm template probe "$base" -f "$private/values.yaml" --show-only templates/extra-secrets.yaml |
+  v118_chart_args old || fail "cannot select the baseline keep chart"
+  helm template probe "${chart[@]}" -f "$private/values.yaml" --show-only templates/extra-secrets.yaml |
     sed "s/namespace: dci-v118-keep$/namespace: $ns/" >"$private/mini/templates/secrets.yaml"
   printf 'apiVersion: v2\nname: v118-keep\nversion: 0.1.0\n' >"$private/mini/Chart.yaml"
   "${khelm[@]}" install handoff "$private/mini" --create-namespace >/dev/null
@@ -727,18 +802,43 @@ v118_fleet_status() {
 v118_fleet_wait() {
   local url="$1" t="$2" field="$3" deadline=$((SECONDS+360)) got
   while :; do
-    got="$(v118_fleet_status "$url" "$t")"
-    jq -e "$field" <<<"$got" >/dev/null && { printf '%s\n' "$got"; return 0; }
+    # A status read can fail for a moment while a writer restarts: keep reading until the deadline.
+    got="$(v118_fleet_status "$url" "$t")" || got=""
+    jq -e "$field" <<<"$got" >/dev/null 2>&1 && { printf '%s\n' "$got"; return 0; }
     (( SECONDS < deadline )) || fail "$t did not reach $field: $got"
     sleep 2
   done
 }
 
+# v118_fleet_call <out> <url> <doc> <vars>: one guarded bulk-change mutation made after a rollout or an env change.
+# It retries ONLY the exact transient refusals of that window (no data, one error: BULK_CHANGES_NOT_ACTIVATED with
+# "snapshot writers have not converged", or OPERATION_NEWER_THAN_SERVER), at most 180 s, keeps every raw answer in
+# <out>-attempts.jsonl, the final one in <out>, and the wait in <out>.wait-seconds. Any other answer fails at once.
+# The deliberate refusal checks (mixed resume, early create) must not use it.
+v118_fleet_call() {
+  local out="$1" url="$2" doc="$3" vars="$4" start=$SECONDS resp
+  while :; do
+    resp="$(v118_gql "$url" "$doc" "$vars")" || resp=""
+    printf '%s\n' "$resp" >>"${out%.json}-attempts.jsonl"
+    printf '%s\n' "$resp" >"$out"
+    if jq -e '(.errors // [])==[] and .data != null' <<<"$resp" >/dev/null 2>&1; then
+      printf '%s\n' "$((SECONDS - start))" >"$out.wait-seconds"
+      return 0
+    fi
+    jq -e '.data==null and (.errors|length)==1 and
+      ((.errors[0].extensions.code=="BULK_CHANGES_NOT_ACTIVATED" and .errors[0].message=="snapshot writers have not converged")
+       or .errors[0].extensions.code=="OPERATION_NEWER_THAN_SERVER")' <<<"$resp" >/dev/null 2>&1 ||
+      fail "guarded call refused (raw answer in $out): $(head -c 400 <<<"$resp")"
+    (( SECONDS - start < 180 )) || fail "guarded call still refused after 180 s (raw answers in ${out%.json}-attempts.jsonl)"
+    sleep 2
+  done
+}
+
 v118_fleet_transition() {
-  local url="$1" verb="$2" token="$3" digest="$4"
-  v118_gql "$url" "mutation(\$t:String!,\$d:String!){change:$verb(token:\$t,contractDigest:\$d){token dispatch}}" \
-    "$(jq -n --arg t "$token" --arg d "$digest" '{t:$t,d:$d}')" |
-    jq -ec --arg t "$token" 'select((.errors // [])==[]) | .data.change | select(.token==$t)'
+  local url="$1" verb="$2" token="$3" digest="$4" raw="$v118_dir/$2-${3##*-}-raw.json"
+  v118_fleet_call "$raw" "$url" "mutation(\$t:String!,\$d:String!){change:$verb(token:\$t,contractDigest:\$d){token dispatch}}" \
+    "$(jq -n --arg t "$token" --arg d "$digest" '{t:$t,d:$d}')"
+  jq -ec --arg t "$token" 'select((.errors // [])==[]) | .data.change | select(.token==$t)' "$raw"
 }
 
 # The independent projection comes from the journal's line states. Compare
@@ -851,14 +951,15 @@ v118_fleet() (
   local run snapshot key token digest candidate old mode t status active code reserved deploy file live uid survivors
   local mixed=http://127.0.0.1:19531/graphql ingress="$api_scheme://$api_server/api/device-management/graphql"
   [[ -s "$v118_dir/run.json" ]] || fail "v118 fleet needs v118-fleet-seed before upgrade"
-  trap 'if [[ -n "$fleet_deploy" ]]; then au_k set env "deployment/$fleet_deploy" DC_FLEET_STRIPED_ACCOUNTING- >/dev/null || true; fi; v118_clean' EXIT
+  # On a failure the retained old writer stays, so a stop can be resumed without rebuilding the instance.
+  trap 'rc=$?; if [[ -n "$fleet_deploy" ]]; then au_k set env "deployment/$fleet_deploy" DC_FLEET_STRIPED_ACCOUNTING- >/dev/null || true; fi; if ((rc != 0)); then v118_copies=(); fi; v118_clean' EXIT
   v118_fleet_setup
   run="$(cat "$v118_dir/run.json")"
   snapshot="$(jq -er '.snapshot|select(test("^[a-zA-Z0-9_-]+$"))' <<<"$run")"
   key="$(jq -er .key <<<"$run")"
   token="$(jq -er '.token|select(test("^[a-zA-Z0-9_-]+$"))' <<<"$run")"
   digest="$(jq -er .digest <<<"$run")"
-  old="$(v118_pod "$oldpod_label=v118-fleet-old")"
+  old="$(v118_pod "$oldpod_label=v118-fleet-old" device-management old)"
   [[ "$(jq -c .pod "$v118_dir/old-pod.json")" == "$(jq -c .pod <<<"$old")" ]] || fail "retained baseline writer changed identity"
   candidate="$(v118_live device-management)"
   printf '%s\n' "$candidate" >"$v118_dir/candidate-overlap.json"
@@ -873,8 +974,14 @@ v118_fleet() (
   cmp "$v118_dir/mixed.json" "$v118_dir/old-mixed.json" || fail "old and RC counters disagree over the old snapshot"
   v118_gql "$mixed" 'mutation($t:String!,$d:String!){resumeBulkChange(token:$t,contractDigest:$d){token}}' \
     "$(jq -n --arg t "$token" --arg d "$digest" '{t:$t,d:$d}')" |
-    jq -e '.errors | any(.extensions.code=="BULK_CHANGES_NOT_ACTIVATED")' >/dev/null ||
-    fail "resume during mixed census did not refuse as inactive"
+    tee "$v118_dir/mixed-resume-response.json" |
+    jq -e '.data == null and (.errors | length) == 1 and .errors[0].extensions.code == "OPERATION_NEWER_THAN_SERVER"' >/dev/null ||
+    fail "resume during mixed census did not refuse with OPERATION_NEWER_THAN_SERVER and no data"
+  # Ruling: a snapshot operation whose activation is closed is refused by the server's newer-than-server guard, a
+  # retryable code, before the activation check can answer. v1.17.0 has the same guard. It must stay paused, unchanged.
+  v118_fleet_status "$mixed" "$token" |
+    jq -e --arg d "$digest" '.dispatch=="PAUSED" and .contractDigest==$d' >/dev/null ||
+    fail "the refused resume left the operation not PAUSED or with another digest"
   sleep 30
   v118_fleet_lines "$token" >"$v118_dir/drained-lines.json"
   cmp "$v118_dir/mixed-lines.json" "$v118_dir/drained-lines.json" || fail "a paused snapshot moved during mixed census"
@@ -936,17 +1043,22 @@ v118_fleet() (
   oldpod_wait "$deploy" 300
   v118_fleet_activation "$ingress" true
   t="$bc_tenant-striped"
-  v118_mutate "$ingress" createBulkChange BulkChangeCreateRequest "$(v118_fleet_request "$t" 20)" 'token dispatch' \
-    >"$v118_dir/striped-created.json"
+  # Right after a rollout the create can be refused for up to ~35 s while the writers converge: see v118_fleet_call.
+  v118_fleet_call "$v118_dir/striped-create-raw.json" "$ingress" \
+    'mutation($r:BulkChangeCreateRequest!){result:createBulkChange(request:$r){token dispatch}}' "$(v118_fleet_request "$t" 20)"
+  jq -ec '.data.result | select(.token != null)' "$v118_dir/striped-create-raw.json" >"$v118_dir/striped-created.json"
   status="$(v118_fleet_wait "$ingress" "$t" '.dispatch=="READY"')"
   v118_fleet_transition "$ingress" startBulkChange "$t" "$(jq -er .contractDigest <<<"$status")" >"$v118_dir/striped-start.json"
   v118_fleet_wait "$ingress" "$t" '.dispatch=="DISPATCHED"' >"$v118_dir/striped-dispatched.json"
   bc_answer striped
   v118_fleet_wait "$ingress" "$t" '.evidence=="CLOSED"' >"$v118_dir/striped-closed.json"
   for mode in legacy striped; do
-    [[ "$mode" != legacy ]] || t="$token"
+    if [[ "$mode" == legacy ]]; then t="$token"; else t="$bc_tenant-striped"; fi
     file="$v118_dir/$mode-accounting"
     v118_fleet_accounting "$t" "$mode" >"$file.json"
+    # The pass must have read THIS mode's operation: its digest is the one that operation closed with.
+    jq -e --arg d "$(jq -er .contractDigest "$v118_dir/$mode-closed.json")" '.digest==$d' "$file.json" >/dev/null ||
+      fail "the $mode accounting pass read another operation than $t"
     v118_green "$mode" "$file.json"
     v118_fleet_accounting "$t" "$mode" plant >"$file-plant.json"
     if [[ "$mode" == legacy ]]; then
@@ -990,6 +1102,43 @@ cmd_v118() {
   printf '%s %s\n' "$session" "$target_tag" >"$work/v118/$phase.passed"
   say "v1.18 $phase passed with its planted controls"
 }
+
+selftest_v118_sources() (
+  local published_registry=reg target_registry=reg baseline_tag=v1.17.0 target_tag=v1.18.0-rc.1
+  local release_target_cli=1 ref=reg/device-state:v1.18.0-rc.1 digest id
+  local -a chart
+  printf -v digest '%064d' 1
+  id="containerd://reg/device-state@sha256:$digest"
+  au_k() {
+    jq -nc --arg ref "$ref@sha256:$digest" --arg id "$id" '
+      {items:[{metadata:{uid:"rc",name:"rc"},spec:{containers:[{name:"app",image:$ref}]},
+        status:{conditions:[{type:"Ready",status:"True"}],
+        containerStatuses:[{name:"sidecar",ready:true,imageID:"other"},{name:"app",ready:true,imageID:$id}]}}]}'
+  }
+  v118_pod copy device-state new | jq -e --arg id "sha256:$digest" '.pod.imageID==$id' >/dev/null ||
+    fail "v1.18 pinned pod was refused"
+  if ref=reg/device-state:v1.17.0 v118_pod copy device-state new; then fail "old pin passed as candidate"; fi
+  if id=missing v118_pod copy device-state new; then fail "missing application digest accepted"; fi
+  v118_chart_args new && [[ "${chart[*]}" == "oci://reg/charts/devicechain --version 1.18.0-rc.1" ]] ||
+    fail "wrong candidate chart"
+  v118_chart_args old && [[ "${chart[*]}" == "oci://reg/charts/devicechain --version 1.17.0" ]] ||
+    fail "wrong baseline chart"
+  if target_tag=latest v118_chart_args new; then fail "accepted an unversioned candidate chart"; fi
+
+  local work target_file DC_V118_REQUIRE=1 DC_V118_SNAPSHOT=0 phase
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  target_file="$work/target"
+  mkdir "$work/v118"
+  claims_binding() { printf session; }
+  printf '%s\n%s\n' "$target_registry" "$target_tag" >"$target_file"
+  for phase in ownership oauth command keep; do
+    printf 'session %s\n' "$target_tag" >"$work/v118/$phase.passed"
+  done
+  v118_ranwhat
+  printf 'stale %s\n' "$target_tag" >"$work/v118/keep.passed"
+  if (v118_ranwhat) 2>/dev/null; then fail "v1.18 accepted a stale phase verdict"; fi
+)
 
 v118_ranwhat() {
   case "${DC_V118_REQUIRE:-0}" in

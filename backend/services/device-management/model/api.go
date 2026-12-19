@@ -111,6 +111,8 @@ type Api struct {
 	stripeNewPlans bool
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
+	// refusedRepairs paces the attribute repairs a control claim refused.
+	refusedRepairs refusedRepairs
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.
 	controlClaimSweepCursor fleetExpiryCursor
 	// controlObs counts what control admission would have said about committed effects
