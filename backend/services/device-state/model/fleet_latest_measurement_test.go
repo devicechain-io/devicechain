@@ -177,3 +177,19 @@ func TestFleetLatestRequiresAnAuthenticatedViewer(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+// A reading stamped slightly ahead of the database clock (inside the ingest skew allowance)
+// counts as fresh, exactly as it does for a single device's latest reading, and the cutoff
+// itself is inclusive.
+func TestFleetLatestCountsAReadingStampedSlightlyAhead(t *testing.T) {
+	api, ctx, target := fleetLatestFixture(t)
+	unit := "kW"
+	seedFleetLatest(t, api, "acme", "ahead", 1, 7, &unit, -time.Minute)
+	seedFleetLatest(t, api, "acme", "old", 2, 100, &unit, 2*time.Hour)
+	api.FleetMembership = fleetRosterFunc(func() map[string]uint64 { return map[string]uint64{"ahead": 1, "old": 2} })
+	got, err := api.FleetLatestMeasurement(ctx, target, "power", 60)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), got.Contributing)
+	require.Equal(t, int32(1), got.Stale)
+	require.Equal(t, 7.0, *got.Sum)
+}

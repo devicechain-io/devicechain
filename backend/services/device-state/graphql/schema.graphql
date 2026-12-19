@@ -418,7 +418,19 @@ type Query {
     Aggregates one latest numeric reading per current visible member of one device group,
     device type or customer. Requires state:read and device:read. Refuses mixed or unknown
     units. Refuses targets above 20000 visible devices with FLEET_LIMIT_20000. Membership is
-    verified on every request.
+    verified on every request. Readings stamped slightly ahead of the database clock, within the
+    ingest clock-skew allowance, count as fresh, as they do for a single device's latest reading.
+    A device that leaves and rejoins the target between the two membership checks is accepted.
+
+    Errors carry a stable extensions.code:
+    INVALID_REQUEST (not exactly one target, an empty token or name, or a non-positive age);
+    FLEET_LIMIT_20000 (more than 20000 visible devices);
+    FLEET_MEMBERSHIP_UNVERIFIED (the roster could not be read, or changed during the read);
+    FLEET_UNKNOWN_UNIT (a contributing reading has no stored unit);
+    FLEET_MIXED_UNITS (contributing readings have different stored units);
+    FLEET_INVALID_VALUE (a statistic is outside the finite numeric range);
+    FLEET_BUSY (another fleet total is running for the tenant);
+    FLEET_READ_UNAVAILABLE (the read did not complete within its budget).
     """
     fleetLatestMeasurement(
         """Exactly one target."""

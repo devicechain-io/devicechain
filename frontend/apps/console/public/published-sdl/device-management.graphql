@@ -7356,6 +7356,12 @@ type Query {
     Resolves a complete current roster of visible devices in one snapshot. Requires device:read.
     A scoped caller can name only a group or customer in its scope. For scoped callers, customer
     membership follows tracked ownership edges. A roster above the requested cap is refused.
+
+    Errors carry a stable extensions.code: INVALID_REQUEST (not exactly one target, an empty
+    token, or a cap outside 1 to 20000); FLEET_LIMIT_<cap> (more visible devices than the cap,
+    for example FLEET_LIMIT_20000); the not-published code for a dynamic group with no
+    published selector. A target that is absent or outside the caller's scope is refused as
+    forbidden.
     """
     fleetMeasurementMembers(
         """Exactly one target."""

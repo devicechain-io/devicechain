@@ -149,7 +149,9 @@ func (api *Api) readFleetLatestMeasurement(ctx context.Context, target FleetLate
 	}
 
 	// Check again after the projection read, before returning even a unit
-	// refusal. A move or token reuse during the read invalidates the answer.
+	// refusal. A move or token reuse during the read invalidates the answer. A device
+	// that leaves and rejoins between the two reads with the same incarnation leaves
+	// the rosters equal and is accepted; the contract states this.
 	current, err := api.FleetMembership.Members(ctx, target)
 	if err != nil {
 		return nil, err
