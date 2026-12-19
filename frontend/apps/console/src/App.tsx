@@ -9,7 +9,6 @@ import { useAuth } from '@/auth/AuthProvider';
 import { LoadingState } from '@/components/ui/loading-state';
 import LoginPage from '@/routes/Login';
 import AppLayout from '@/routes/AppLayout';
-import Home from '@/routes/Home';
 import { AreaGate } from '@/components/AreaUnavailable';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { AREA } from '@/lib/capabilities';
@@ -21,6 +20,7 @@ import { scopedRouteAllowed } from '@/lib/scope';
 // on first visit, so the first download carries only what those three need.
 const LoginSsoCompletePage = lazy(() => import('@/routes/LoginSsoComplete'));
 const SecurityPage = lazy(() => import('@/routes/SecurityPage'));
+const Home = lazy(() => import('@/routes/Home'));
 const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
