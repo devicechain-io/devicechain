@@ -142,7 +142,7 @@ func TestClientCredentialsMintsTheAccountsToken(t *testing.T) {
 	e := newCCEnv(t)
 	id, secret := e.account(t, "acme", "ci", nil, "device:read", "command:write")
 
-	rec := e.grant(t, id, secret, "resource", "https://mcp.example.com", "tenant", "globex")
+	rec := e.grant(t, id, secret, "tenant", "globex")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	b := decode(t, rec)
@@ -159,7 +159,7 @@ func TestClientCredentialsMintsTheAccountsToken(t *testing.T) {
 	require.Equal(t, id, c.ClientId)
 	require.ElementsMatch(t, []string{"device:read", "command:write"}, c.Authorities,
 		"the token must carry exactly the account's roles — no viewer baseline")
-	require.Equal(t, []string{"https://mcp.example.com"}, []string(c.Audience))
+	require.Empty(t, c.Audience)
 	require.Nil(t, c.ScopeAnchors)
 
 	// The mint is journaled with the account as the actor.
@@ -338,7 +338,7 @@ func TestClientCredentialsScopeAndResource(t *testing.T) {
 		rec := e.grant(t, id, secret, extra...)
 		require.Equalf(t, http.StatusBadRequest, rec.Code, "%s: %s", name, rec.Body.String())
 	}
-	require.Equal(t, http.StatusOK, e.grant(t, id, secret, "resource", "http://127.0.0.1:8080/mcp").Code, "the loopback carve-out")
+	require.Equal(t, http.StatusOK, e.grant(t, id, secret, "resource", "http://127.0.0.1:8080/mcp", "scope", auth.ScopeReadOnly).Code, "the loopback carve-out")
 }
 
 func TestClientCredentialsRefusesADeletedOrDisabledTenant(t *testing.T) {

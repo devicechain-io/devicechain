@@ -5,6 +5,10 @@ package auth
 
 import "sort"
 
+// DispatchReconcilerCaller is the service-token subject of the workload that resolves dispatch
+// attempts whose holder is gone. It equals handoff.WorkloadReconciler.
+const DispatchReconcilerCaller = "dispatch-reconciler"
+
 // The BOUND SERVICE callers: callers that obtain service tokens only through the bound mint
 // (AreaServiceTokenPath), under the same three rules as an area-bound area (the subject is the
 // caller whose mounted credential matched, the ceiling is enforced, the shared secret is not read),
@@ -21,10 +25,16 @@ import "sort"
 // presenting any credential is answered as from nobody. Only the deployment that runs the caller
 // mounts its credential, into the caller and its own user-management.
 //
+// The dispatch reconciler is the exception to come. It belongs to an instance and calls
+// command-delivery for a tenant, so its deployment, its credential mount and a client for that call
+// are still to be built. Until then nothing can mint as it, which is the point of listing it: the
+// shared secret must never be the way.
+//
 // A bound service caller has no tenant plane: it calls an identity-plane operation of its own
 // user-management, so svcclient hands it a token (Client.Token) and refuses it a tenant query.
 var boundServiceCallers = map[string]struct{}{
-	FleetManagerCaller: {},
+	FleetManagerCaller:       {},
+	DispatchReconcilerCaller: {},
 }
 
 // BoundServiceCallerNames returns the bound service callers, sorted.

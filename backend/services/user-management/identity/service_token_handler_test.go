@@ -220,10 +220,11 @@ func TestServiceTokenHandlerRefusesAreaBoundSubjects(t *testing.T) {
 	}
 }
 
-// The shared secret never mints the fleet manager's token: not under its name in any letter case,
+// The shared secret never mints a bound service caller's token: not under its name in any letter case,
 // whatever it asks for, and not its authority under any subject, in either ceiling mode. A peer
-// service holding the secret could otherwise ask the admin plane about provider sign-ins.
-func TestServiceTokenHandlerRefusesTheFleetManager(t *testing.T) {
+// service holding the secret could otherwise ask the admin plane about provider sign-ins, or end
+// another process's dispatch attempt.
+func TestServiceTokenHandlerRefusesBoundServiceCallers(t *testing.T) {
 	const secret = "shared-service-secret"
 	for _, mode := range []ServiceTokenCeilingMode{ServiceTokenCeilingObserve, ServiceTokenCeilingEnforce} {
 		issued := 0
@@ -251,6 +252,10 @@ func TestServiceTokenHandlerRefusesTheFleetManager(t *testing.T) {
 			{"Fleet-Manager", []string{string(auth.DeviceRead)}},
 			{auth.FleetManagerCaller, []string{string(auth.AuthorityAll)}},
 			{"command-delivery", []string{standing}},
+			{auth.DispatchReconcilerCaller, []string{string(auth.CommandReconcile)}},
+			{"Dispatch-Reconciler", []string{string(auth.CommandClaim)}},
+			{"lwm2m-ingest", []string{string(auth.CommandReconcile)}},
+			{"lwm2m-ingest", []string{string(auth.CommandClaim), "Command:Reconcile"}},
 			{"command-delivery", []string{string(auth.DeviceRead), strings.ToUpper(standing)}},
 		} {
 			if code := do(tc.subject, tc.authorities...); code != http.StatusForbidden {
@@ -258,7 +263,7 @@ func TestServiceTokenHandlerRefusesTheFleetManager(t *testing.T) {
 			}
 		}
 		if issued != 0 {
-			t.Fatalf("mode %v: %d fleet-manager tokens were issued", mode, issued)
+			t.Fatalf("mode %v: %d bound service tokens were issued", mode, issued)
 		}
 		if code := do("command-delivery", string(auth.DeviceRead)); code != http.StatusOK || issued != 1 {
 			t.Fatalf("mode %v: the control failed: code %d (issued %d)", mode, code, issued)

@@ -43,6 +43,7 @@ How to choose:
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
+| send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
 | stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
@@ -57,6 +58,14 @@ How to choose:
 - **Example:** backend/cli/bootstrap/declarationcas.go updateInstanceMetadata(...) wrapping retryInstanceCAS(ctx, instanceCAS{...})
 - **Not for:** writes to anything other than the Instance
 - **Tags:** dcctl, instance, compare and set, resourceVersion, retry on conflict
+
+### send and recover a reserved command handoff
+
+- **Use:** `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` (`backend/core/cmddownlink`)
+- **Replaces:** a transport-specific begin, send and settlement retry sequence
+- **Example:** backend/services/command-delivery/processor/broker_handoff.go Reserve then Send with the prepared broker message
+- **Not for:** legacy SHADOW claims or independent reconciliation of an uncertain send
+- **Tags:** commands, dispatch, reservation, settlement, retry
 
 ### run a pass over every tenant, one tenant's failure not stopping the rest
 

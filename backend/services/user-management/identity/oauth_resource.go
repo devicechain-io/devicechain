@@ -5,7 +5,6 @@ package identity
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -60,7 +59,7 @@ func NewOAuthResourceMetrics(reg prometheus.Registerer, subsystem string) *OAuth
 		unscoped: f.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "devicechain", Subsystem: subsystem, Name: "oauth_unscoped_client_credentials_total",
 			Help: "Authenticated client_credentials requests that named a resource without a scope " +
-				"(would_reject in observe mode, rejected in enforce mode).",
+				"(verdict rejected).",
 		}, []string{"verdict"}),
 	}
 }
@@ -106,29 +105,22 @@ type ResourceCheck struct {
 // Refused reports whether the request must be refused: an enforce-mode verdict.
 func (c ResourceCheck) Refused() bool { return c.Verdict == auth.VerdictRejected }
 
-// resourcePolicy holds the resource allowlist and the independent client_credentials scope rule.
+// resourcePolicy holds the resource allowlist and OAuth resource metrics.
 type resourcePolicy struct {
-	allow           *auth.ResourceAllowlist
-	enforceUnscoped bool
-	metrics         *OAuthResourceMetrics
-	lim             *auth.WarnLimiter
+	allow   *auth.ResourceAllowlist
+	metrics *OAuthResourceMetrics
+	lim     *auth.WarnLimiter
 }
 
-func newResourcePolicy(cfg config.TokenAudienceConfiguration, unscoped config.TokenAudienceMode, metrics *OAuthResourceMetrics) (*resourcePolicy, error) {
-	switch unscoped {
-	case config.TokenAudienceObserve, config.TokenAudienceEnforce:
-	default:
-		return nil, fmt.Errorf("the unscoped client_credentials mode is %q; it must be observe or enforce", unscoped)
-	}
+func newResourcePolicy(cfg config.TokenAudienceConfiguration, metrics *OAuthResourceMetrics) (*resourcePolicy, error) {
 	allow, err := auth.NewResourceAllowlist(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &resourcePolicy{
-		allow:           allow,
-		enforceUnscoped: unscoped == config.TokenAudienceEnforce,
-		metrics:         metrics,
-		lim:             auth.NewWarnLimiter(nil),
+		allow:   allow,
+		metrics: metrics,
+		lim:     auth.NewWarnLimiter(nil),
 	}, nil
 }
 
@@ -137,7 +129,7 @@ func newResourcePolicy(cfg config.TokenAudienceConfiguration, unscoped config.To
 // Manager built as a struct literal runs this, which counts nothing and FAILS CLOSED: it serves
 // a request that names no resource and refuses every one that names one (invalid_target).
 var defaultResourcePolicy = func() *resourcePolicy {
-	p, err := newResourcePolicy(config.TokenAudienceConfiguration{}, config.TokenAudienceObserve, nil)
+	p, err := newResourcePolicy(config.TokenAudienceConfiguration{}, nil)
 	if err != nil {
 		panic(err) // an empty block always validates
 	}
@@ -146,12 +138,9 @@ var defaultResourcePolicy = func() *resourcePolicy {
 
 // SetTokenAudience installs the instance's token-audience block as the authorization server's
 // resource allowlist, with the counters decisions are recorded on (nil counts nothing). It
-// fails on a block the loader would have refused. unscoped is whether a client_credentials
-// request that names a resource without a scope is served and counted (observe) or refused
-// (enforce). It comes from this service's own environment and never from the document, which
-// v1.17 pods also read and would not start on.
-func (m *Manager) SetTokenAudience(cfg config.TokenAudienceConfiguration, unscoped config.TokenAudienceMode, metrics *OAuthResourceMetrics) error {
-	p, err := newResourcePolicy(cfg, unscoped, metrics)
+// fails on a block the loader would have refused.
+func (m *Manager) SetTokenAudience(cfg config.TokenAudienceConfiguration, metrics *OAuthResourceMetrics) error {
+	p, err := newResourcePolicy(cfg, metrics)
 	if err != nil {
 		return err
 	}
@@ -162,14 +151,6 @@ func (m *Manager) SetTokenAudience(cfg config.TokenAudienceConfiguration, unscop
 // ResourceEnforcement is the mode the authorization server's resource rule runs in.
 func (m *Manager) ResourceEnforcement() config.TokenAudienceMode {
 	return m.resourcePolicy().allow.Mode()
-}
-
-// UnscopedClientCredentials is the mode the client_credentials scope rule runs in.
-func (m *Manager) UnscopedClientCredentials() config.TokenAudienceMode {
-	if m.resourcePolicy().enforceUnscoped {
-		return config.TokenAudienceEnforce
-	}
-	return config.TokenAudienceObserve
 }
 
 func (m *Manager) resourcePolicy() *resourcePolicy {
@@ -309,20 +290,6 @@ func (p *resourcePolicy) recordAs(g OAuthGrant, clientID, tenant string, authent
 		Str("resource", auth.QuoteLogValue(rc.Resource)).
 		Int("suppressed", suppressed).
 		Msg("OAuth resource is not one this instance serves")
-}
-
-// recordUnscoped counts a successful observe-mode mint and warns at most once per client per minute.
-func (p *resourcePolicy) recordUnscoped(clientID, tenant string) {
-	p.metrics.countUnscoped(auth.VerdictWouldReject)
-	suppressed, ok := p.lim.Allow("unscoped\x00" + clientID)
-	if !ok {
-		return
-	}
-	log.Warn().
-		Str("client_id", clientID).
-		Str("tenant", tenant).
-		Int("suppressed", suppressed).
-		Msg("A client_credentials request named a resource without a scope; this is deprecated and the next major release refuses it")
 }
 
 // nonEmptyCount counts the values that are not the empty string.

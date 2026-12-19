@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / "backend/fleet/tofurun/image/Dockerfile"
 
 
+APPLY = "apply"
+CHART_RESET = ('Error: Get "https://github.com/nats-io/k8s/releases/download/nats-2.15.1/nats-2.15.1.tgz": '
+               'read tcp 10.1.0.241:52210->140.82.114.3:443: read: connection reset by peer')
+
+
 class Downloads(unittest.TestCase):
     def test_fleet_ci_tofu_cache(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -90,7 +95,7 @@ exit 42''',
                 path = directory / name
                 path.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
                 path.chmod(0o755)
-            for command, diagnostic, success, want_status, want_calls in [
+            for command, diagnostic, success, want_status, want_calls, *rest in [
                 ("init", "504 Gateway Timeout", 2, 0, 2),
                 ("init", "503 Service Unavailable", 5, 42, 4),
                 ("init", "504 Gateway Timeout\nchecksum mismatch", 2, 42, 1),
@@ -98,22 +103,149 @@ exit 42''',
                 ("init", "invalid provider configuration", 2, 42, 1),
                 ("test", "504 Gateway Timeout", 2, 42, 1),
                 ("apply", "504 Gateway Timeout", 2, 42, 1),
+                # apply retries ONE failure class: the chart download, and only when it is the sole error.
+                (APPLY, CHART_RESET, 2, 0, 2),
+                (APPLY, CHART_RESET, 5, 42, 4),
+                (APPLY, CHART_RESET + "\nError: Unsupported argument", 2, 42, 1),
+                (APPLY, "Error: Unsupported argument\n" + CHART_RESET, 2, 42, 1),
+                (APPLY, CHART_RESET + "\nchecksum mismatch", 2, 42, 1),
+                (APPLY, 'Error: Get "https://example.test/readme.html": connection reset by peer', 2, 42, 1),
+                (APPLY, 'Error: cannot re-use a name that is still in use', 2, 42, 1),
+                # A saved plan is never repeated, whatever failed: the repeat reports "Saved plan is stale" and hides the cause.
+                (APPLY, CHART_RESET, 2, 42, 1, ["upgrade-1.tfplan"]),
+                (APPLY, CHART_RESET, 2, 42, 1, ["-no-color", "-auto-approve", "tfplan"]),
+                # Options that carry a value, or end in one, are not plans.
+                (APPLY, CHART_RESET, 2, 0, 2, ["-var", "kubeconfig_context=kind-x"]),
+                (APPLY, CHART_RESET, 2, 0, 2, ["-auto-approve"]),
             ]:
+                args = rest[0] if rest else ["-no-color"]
                 with self.subTest(command=command, diagnostic=diagnostic):
                     (directory / "calls").write_text("")
                     (directory / "delays").write_text("")
                     env = dict(os.environ, GITHUB_WORKSPACE=ROOT.as_posix(),
                                DC_CI_TOFU="./tofu", PATH=work + os.pathsep + os.environ["PATH"],
                                CI_RETRY_ATTEMPTS="4", DIAGNOSTIC=diagnostic, SUCCESS_ON=str(success))
-                    result = subprocess.run([BASH, ROOT / "hack/ci-tofu.sh", command, "-no-color"],
+                    result = subprocess.run([BASH, ROOT / "hack/ci-tofu.sh", command, *args],
                                             cwd=work, env=env, capture_output=True, text=True, timeout=12)
                     self.assertEqual(result.returncode, want_status, result.stderr)
                     self.assertEqual((directory / "calls").read_text().splitlines(),
-                                     [command + " -no-color"] * want_calls)
+                                     [" ".join([command, *args])] * want_calls)
                     self.assertEqual((directory / "delays").read_text().splitlines(),
                                      ["5", "15", "45"][:want_calls - 1])
                     if want_status == 0:
                         self.assertEqual(result.stdout, "ready\n")
+
+    def test_shim_agrees_with_dcctl_on_the_shared_chart_cases(self):
+        # hack/testdata/chart-download-errors.json also pins dcctl's own rule (chartdownload_test.go).
+        import json
+        cases = json.loads((ROOT / "hack/testdata/chart-download-errors.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 10)
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            for name, body in {"sleep": ":", "tofu": '''echo "$*" >> calls
+if [ "$(wc -l < calls)" -eq 2 ]; then echo ready; exit 0; fi
+printf '%s\\n' "$DIAGNOSTIC" >&2
+exit 42'''}.items():
+                path = directory / name
+                path.write_bytes(("#!/usr/bin/env bash\n" + body + "\n").encode())
+                path.chmod(0o755)
+            for case in cases:
+                with self.subTest(case["name"]):
+                    (directory / "calls").write_text("")
+                    env = dict(os.environ, GITHUB_WORKSPACE=ROOT.as_posix(), DC_CI_TOFU="./tofu",
+                               PATH=work + os.pathsep + os.environ["PATH"], DIAGNOSTIC=case["text"])
+                    result = subprocess.run([BASH, ROOT / "hack/ci-tofu.sh", "apply", "-no-color"], cwd=work, env=env,
+                                            capture_output=True, text=True, timeout=12)
+                    calls = len((directory / "calls").read_text().splitlines())
+                    self.assertEqual((result.returncode, calls), (0, 2) if case["retry"] else (42, 1), result.stderr)
+
+    def setup_tofu(self, *args, **extra):
+        env = dict(os.environ, NO_PROXY="127.0.0.1", TOFU_OS_ARCH="Linux-X64", **extra)
+        return subprocess.run([BASH, ROOT / "hack/ci-setup-tofu.sh", *args], capture_output=True, text=True,
+                              env=env, timeout=40)
+
+    def test_setup_tofu_pin(self):
+        version = DOCKERFILE.read_text().split("ARG TOFU_VERSION=", 1)[1].split()[0]
+        ok = self.setup_tofu("pin", version)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertRegex(ok.stdout, r"^version=%s\nsha256=[0-9a-f]{64}\n$" % version.replace(".", r"\."))
+        # A version that is not the pin is refused rather than installed without its checksum.
+        self.assertNotEqual(self.setup_tofu("pin", "1.0.0").returncode, 0)
+        with tempfile.TemporaryDirectory() as work:
+            broken = Path(work, "Dockerfile")
+            broken.write_text("ARG TOFU_VERSION=1.10.10\nARG TOFU_SHA256_AMD64=nothex\n")
+            self.assertNotEqual(self.setup_tofu("pin", "1.10.10", TOFU_DOCKERFILE=str(broken)).returncode, 0)
+
+    def test_setup_tofu_install(self):
+        import io
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("tofu", "#!/bin/sh\n")
+        good = buffer.getvalue()
+        if not shutil.which("unzip"):
+            self.skipTest("unzip is not installed")
+        for name, cached, replies, sha, want_ok, want_calls in [
+            ("download", None, [(200, good)], hashlib.sha256(good).hexdigest(), True, 1),
+            ("cache hit needs no network", good, [(500, b"")], hashlib.sha256(good).hexdigest(), True, 0),
+            ("wrong checksum after download", None, [(200, b"tampered")], hashlib.sha256(good).hexdigest(), False, 1),
+            ("wrong checksum in cache", b"tampered", [(200, b"tampered")], hashlib.sha256(good).hexdigest(), False, 0),
+        ]:
+            calls = []
+
+            class Release(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    status, body = replies[min(len(calls), len(replies) - 1)]
+                    calls.append(self.path)
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            with self.subTest(name), HTTPServer(("127.0.0.1", 0), Release) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with tempfile.TemporaryDirectory() as work:
+                        archive = Path(work, "tofu.zip")
+                        if cached is not None:
+                            archive.write_bytes(cached)
+                        path_file = Path(work, "path")
+                        result = self.setup_tofu(
+                            "install", TOFU_VERSION="9.9.9", TOFU_SHA256=sha, TOFU_ARCHIVE=archive.as_posix(),
+                            TOFU_BIN_DIR=Path(work, "bin").as_posix(), GITHUB_PATH=path_file.as_posix(),
+                            TOFU_BASE_URL=f"http://127.0.0.1:{server.server_port}")
+                        self.assertEqual(result.returncode == 0, want_ok, result.stderr)
+                        self.assertEqual(Path(work, "bin/tofu").exists(), want_ok)
+                        self.assertEqual(path_file.exists(), want_ok)
+                        # A mismatching archive is not left behind to be cached by the next run.
+                        self.assertEqual(archive.exists(), want_ok)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(len(calls), want_calls)
+
+    def test_setup_tofu_unreachable_fails_within_the_bound(self):
+        import socket
+        # Accepts the connection (the backlog does) and never answers: the read timeout is what ends it.
+        with socket.socket() as silent, tempfile.TemporaryDirectory() as work:
+            silent.bind(("127.0.0.1", 0))
+            silent.listen(1)
+            started = time.monotonic()
+            result = self.setup_tofu(
+                "install", TOFU_VERSION="9.9.9", TOFU_SHA256="0" * 64, TOFU_ARCHIVE=Path(work, "t.zip").as_posix(),
+                TOFU_BIN_DIR=Path(work, "bin").as_posix(), TOFU_BASE_URL=f"http://127.0.0.1:{silent.getsockname()[1]}",
+                TOFU_CURL_RETRY="1", TOFU_CURL_MAX_TIME="2")
+            elapsed = time.monotonic() - started
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(elapsed, 20)
+        # The shipped defaults are bounded below the step's own `timeout 290`.
+        text = (ROOT / "hack/ci-setup-tofu.sh").read_text()
+        self.assertIn('TOFU_CURL_RETRY:-3', text)
+        self.assertIn('TOFU_CURL_MAX_TIME:-60', text)
+        self.assertIn("run: timeout 290 bash", (ROOT / ".github/actions/setup-tofu/action.yml").read_text())
 
     def retry_run(self, diagnostic, success_on, attempts="4"):
         with tempfile.TemporaryDirectory() as work:

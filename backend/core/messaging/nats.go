@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -191,6 +192,8 @@ type NatsManager struct {
 
 	nc *nats.Conn
 	js nats.JetStreamContext
+	// Set before initialize. Guarded command sends cannot queue for reconnect.
+	noReconnectBuffer bool
 	// connectWait overrides connectWaitTimeout when positive. Only tests set it, so
 	// that a broker that never answers can be shown to fail initialization without
 	// waiting out the production minute.
@@ -465,11 +468,12 @@ func (nmgr *NatsManager) ackWait() time.Duration {
 func NewNatsManager(ms *core.Microservice, callbacks core.LifecycleCallbacks,
 	oncreate func(*NatsManager) error) *NatsManager {
 	nmgr := &NatsManager{
-		Microservice: ms,
-		oncreate:     oncreate,
-		readers:      make([]*natsReader, 0),
-		writers:      make([]*natsWriter, 0),
-		metrics:      newStreamMetrics(ms),
+		Microservice:      ms,
+		oncreate:          oncreate,
+		readers:           make([]*natsReader, 0),
+		writers:           make([]*natsWriter, 0),
+		metrics:           newStreamMetrics(ms),
+		noReconnectBuffer: control.Enforced && ms.FunctionalArea == "command-delivery",
 	}
 	nmgr.metrics.engaged.bind(nmgr)
 	name := fmt.Sprintf("%s-%s", ms.FunctionalArea, "nats")
@@ -3469,6 +3473,9 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 		// The area's own reply-inbox prefix: the broker lets this login subscribe to
 		// "_INBOX_<area>.>" and no other inbox (see InboxPrefix).
 		nats.CustomInboxPrefix(InboxPrefix(nmgr.Microservice.FunctionalArea)),
+	}
+	if nmgr.noReconnectBuffer {
+		opts = append(opts, nats.ReconnectBufSize(-1))
 	}
 	// Before the handlers: these bound how long a connection that died without being
 	// closed stays in use, which is what makes the disconnect handler fire for one at all.

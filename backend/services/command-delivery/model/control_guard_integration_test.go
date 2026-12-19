@@ -22,8 +22,19 @@ import (
 	"gorm.io/gorm"
 )
 
+func bridgeMigrations(t testing.TB) int {
+	t.Helper()
+	for n, migration := range Migrations {
+		if migration.ID == NewCommandOwnerV20().ID {
+			return n
+		}
+	}
+	t.Fatal("missing command owner migration")
+	return 0
+}
+
 func TestPostgresDispatchGuardShadowRollAndReplay(t *testing.T) {
-	api := newPostgresApiOn(t, "dcdispatchguardroll")
+	api := postgresApiThrough(t, "dcdispatchguardroll", bridgeMigrations(t))
 	ctx := context.Background()
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)
@@ -77,7 +88,7 @@ VALUES ('held', 1, 1, 'PRESENT', 2, 1, 1, now(), now()) ON CONFLICT DO NOTHING`)
 	}))
 	require.NoError(t, db.Exec(`DELETE FROM "command-delivery".command_delivery_migrations WHERE id IN ?`,
 		[]string{NewDispatchCoverageSchema().ID, NewDispatchWriterSchema().ID}).Error)
-	require.NoError(t, gormigrate.New(db, rdb.MigrationOptions("command-delivery"), Migrations).Migrate())
+	require.NoError(t, gormigrate.New(db, rdb.MigrationOptions("command-delivery"), Migrations[:bridgeMigrations(t)]).Migrate())
 	require.NoError(t, db.Callback().Raw().Remove(probeHook))
 	require.True(t, probed)
 	legacyProbe()
@@ -183,7 +194,7 @@ ON CONFLICT (tenant_id, placement_epoch, incarnation, command_id) DO UPDATE SET 
 }
 
 func TestPostgresDispatchGuardEnforcingFixture(t *testing.T) {
-	api := newPostgresApiOn(t, "dcdispatchguardenforce")
+	api := postgresApiThrough(t, "dcdispatchguardenforce", bridgeMigrations(t))
 	ctx := context.Background()
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	active := core.WithTenant(ctx, "active")
@@ -350,8 +361,7 @@ func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
 	}
 	guards := []string{"commands", "command_control_verdicts"}
 	names := []string{"dc_enforce_dispatch_control_v2", "dc_lock_dispatch_coverage"}
-	// The migrations armed both writer triggers already.
-	assertDispatchGuardCatalog(t, db)
+	require.NoError(t, inspectHandoffGuard(db))
 	legacy := db.Begin()
 	require.NoError(t, legacy.Error)
 	defer legacy.Rollback()
@@ -360,6 +370,9 @@ func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
 	require.EqualValues(t, 1, out.RowsAffected)
 	require.NoError(t, api.RDB.DB(tenant).Create(stage).Error)
 	defer api.RDB.DB(tenant).Delete(stage)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_activation_identities
+		VALUES ('drain',1,0,0,0,17,3,'request','ENFORCE',sha256('binding'),'PREPARED',now(),NULL,NULL)`).Error)
+	defer db.Exec(`DELETE FROM "command-delivery".control_activation_identities WHERE tenant_id = 'drain'`)
 
 	type result struct {
 		clear bool
@@ -405,7 +418,7 @@ WHERE relation = '"command-delivery".commands'::regclass AND mode = 'ShareLock'
 }
 
 func TestPostgresDispatchArmRejectsDriftAndForcedClaims(t *testing.T) {
-	api := newPostgresApiOn(t, "dcdispatcharm")
+	api := postgresApiThrough(t, "dcdispatcharm", bridgeMigrations(t))
 	ctx := context.Background()
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	assertDispatchGuardCatalog(t, db)

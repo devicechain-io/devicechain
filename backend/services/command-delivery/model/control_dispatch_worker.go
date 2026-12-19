@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DispatchFloorMetrics are the corrective claim floor sync gauges. They register on the
@@ -317,10 +318,13 @@ func (api *Api) expireDispatchVerdicts(ctx context.Context, group int, now time.
 		if db == nil {
 			continue
 		}
+		// Skip what another writer holds. A gate reopening deletes the same
+		// rows in no particular order, and waiting here could deadlock it.
 		stale := db.Session(&gorm.Session{NewDB: true}).Model(&commandControlVerdict{}).
 			Select("placement_epoch", "incarnation", "command_id").
 			Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
-			Order("refresh_after").Limit(limit)
+			Order("refresh_after").Limit(limit).
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		_ = db.Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
 			Where("(placement_epoch, incarnation, command_id) IN (?)", stale).
 			Delete(&commandControlVerdict{}).Error

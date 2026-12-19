@@ -73,4 +73,14 @@ describe('a chart inside a frame', () => {
     render(<EChart option={{ series: [] }} />);
     expect(screen.queryByRole('button', { name: 'Export data' })).toBeNull();
   });
+
+  it('omits the PNG action when exportImage is false, while keeping CSV', async () => {
+    render(<WidgetFrame title="Temperature" exportRows={() => ({ name: 'temperatures', columns: ['Reading'], rows: [[0]] })}>
+      <EChart option={{ series: [] }} exportImage={false} />
+    </WidgetFrame>);
+    await waitFor(() => expect(document.querySelector('[_echarts_instance_]')).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Export data' }));
+    expect(await screen.findByRole('menuitem', { name: /CSV/ })).toBeDefined();
+    expect(screen.queryByRole('menuitem', { name: /PNG/ })).toBeNull();
+  });
 });

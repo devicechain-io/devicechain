@@ -13,6 +13,8 @@
 // Nothing here is derived from averages: a maximum is the largest reading, not the largest bucket
 // average. When the figure cannot be computed the card says why (aggregate-reading.ts).
 
+import { DeviceDrill } from '../device-drill';
+
 import { useMemo } from 'react';
 
 import { bucketSecondsFor, spanLabel, type AggregateStreamState } from '@devicechain/dashboards';
@@ -38,7 +40,7 @@ import {
 
 import { parseStat, statReading, type StatReading } from '../aggregate-reading';
 import { aggregateStrings } from '../aggregate-strings';
-import { LevelEmpty, LevelReadout } from '../level-readout';
+import { BAND_LABEL_ROOM_PX, BandLabel, LevelEmpty, LevelReadout } from '../level-readout';
 import { NoReading } from '../no-reading';
 import { Sparkline, trendPoints } from '../sparkline';
 import { PeriodDelta, type Comparison } from '../period-delta';
@@ -95,7 +97,8 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
         // A count is a number of readings: it has no unit, and no decimals.
         const isCount = reading.stat === 'count';
         const band = bandAt(thresholds, reading.value);
-        const room = Math.round(CAPTION_ROOM_PX * scale * (data.comparison ? 3 : 1));
+        const bandLabel = optBoolean(widget.options, 'showBandLabel') ? band?.label : undefined;
+        const room = Math.round(scale * (CAPTION_ROOM_PX * (data.comparison ? 3 : 1) + (bandLabel ? BAND_LABEL_ROOM_PX : 0)));
         // The trend strip, when asked for and when it fits. It takes room from the figure only while
         // that leaves the figure two lines of the smallest readable size; otherwise it is left out
         // and the card is exactly the card without it.
@@ -106,7 +109,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
         // The caption goes UNDER the figure while that leaves the figure two lines of the smallest
         // readable size; below that (the 2-row minimum with a subject line and a freshness footer,
         // at the smallest cell) it goes BESIDE it, so the declared minimum holds the whole card.
-        const beside = !data.comparison && size.height > 0 && size.height - room < 2 * Math.round(FIT_MIN_FONT_PX * scale);
+        const beside = !bandLabel && !data.comparison && size.height > 0 && size.height - room < 2 * Math.round(FIT_MIN_FONT_PX * scale);
         const figure = beside
           ? { width: Math.round(size.width * BESIDE_FIGURE_SHARE), height: size.height }
           : { width: size.width, height: Math.max(0, size.height - room - (showTrend ? sparkHeight : 0)) };
@@ -125,14 +128,14 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
               justifyContent: 'safe center',
               gap: beside ? spaceVar(2) : undefined,
               height: '100%',
-              overflow: data.comparison ? 'auto' : 'hidden',
+              overflow: data.comparison || bandLabel ? 'auto' : 'hidden',
             }}
           >
             <div
               style={
                 beside
                   ? { flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center' }
-                  : { flex: '1 1 0', minHeight: data.comparison ? floor2 : 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }
+                  : { flex: '1 1 0', minHeight: data.comparison || bandLabel ? floor2 : 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }
               }
             >
               <LevelReadout
@@ -143,6 +146,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
                 scale={scale}
               />
             </div>
+            {bandLabel ? <BandLabel label={bandLabel} /> : null}
             {showTrend && data.aggregates.status === 'ready' ? (
               <Sparkline
                 points={points}
@@ -174,7 +178,8 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
       }}
     </WidgetFrame>
   );
-  return stat === 'last' ? <WidgetFreshnessProvider freshness={AGE_ONLY}>{card}</WidgetFreshnessProvider> : card;
+  const drilled = <DeviceDrill widget={widget}>{card}</DeviceDrill>;
+  return stat === 'last' ? <WidgetFreshnessProvider freshness={AGE_ONLY}>{drilled}</WidgetFreshnessProvider> : drilled;
 }
 
 // "Maximum · 1h": the statistic and the span it covers. The latest reading covers no span.

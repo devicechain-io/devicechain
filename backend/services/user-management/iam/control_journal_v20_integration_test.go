@@ -1,0 +1,317 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package iam
+
+import (
+	"bytes"
+	"database/sql"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/go-gormigrate/gormigrate/v2"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func claimsStore(t *testing.T, predecessor bool) (*Store, *gorm.DB, journalKey) {
+	t.Helper()
+	end := len(schema.Migrations)
+	if predecessor {
+		end = slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270405000101" })
+		require.Positive(t, end)
+	}
+	s := newPlacementPostgresThrough(t, end)
+	db := s.sys(t.Context())
+	var major int
+	require.NoError(t, db.Raw("SELECT current_setting('server_version_num')::int / 10000").Scan(&major).Error)
+	require.Contains(t, []int{16, 17}, major)
+	if want := os.Getenv("DC_IT_PGMAJOR"); want != "" {
+		require.Equal(t, want, strconv.Itoa(major))
+	}
+	tier := seedTier(t, s, "claims-tier")
+	key := journalKey{tenant: "acme", id: "first"}
+	for _, token := range []string{key.tenant, "peer"} {
+		tenant := Tenant{Token: token, Enabled: true, TierID: tier.ID}
+		require.NoError(t, s.CreateTenant(t.Context(), &tenant))
+		if token == key.tenant {
+			key.incarnation = tenant.ID
+		}
+		_, err := appendControlAdmissionPolicy(db, ControlAdmissionPolicyRevision{TenantId: token}, control.ModeShadow, 0, "operator", "default")
+		require.NoError(t, err)
+	}
+	require.Positive(t, key.incarnation)
+	return s, db, key
+}
+
+func TestClaimsV20RequestReplayAndConflict(t *testing.T) {
+	_, db, key := claimsStore(t, false)
+	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
+	checkJournalReplay(t, db, key)
+	require.NoError(t, db.Exec(`UPDATE iam_control_activation_requests SET phase='COMPLETE', finished_at=clock_timestamp()`).Error)
+	require.True(t, rdb.IsUniqueViolation(db.Exec(insertRequestV20, key.tenant, key.incarnation, 2, key.id, fixtureHash).Error))
+	require.True(t, rdb.IsUniqueViolation(db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, "other", fixtureHash).Error))
+	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 2, "other", fixtureHash).Error)
+	checkJournalReplay(t, db, key)
+	require.Equal(t, "23514", rdb.SQLState(db.Exec(`UPDATE iam_control_activation_requests
+		SET expected_effective_revision=?`, int64(math.MaxInt64)).Error))
+	require.Equal(t, "22003", rdb.SQLState(db.Exec(`UPDATE iam_control_activation_requests
+		SET revision=?::bigint + 1`, int64(math.MaxInt64)).Error))
+	// A hash mismatch returns the same error even if replay wrongly ran in
+	// a savepoint. Plant the fence on another connection after the rollback.
+	// The outer transaction must read it instead of reusing a clear memo.
+	ctx := db.Statement.Context
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		epoch, err := replayJournalRequest(tx, key, bytes.Repeat([]byte{2}, 32))
+		require.ErrorIs(t, err, errActivationFenced)
+		require.Zero(t, epoch)
+		now := time.Now().UTC()
+		_, err = tenantpurge.PlantFence(ctx, db, plan, key.tenant, now, now, nil)
+		require.NoError(t, err)
+		require.ErrorIs(t, rdb.ReadFenceIfEnforced(ctx, tx, key.tenant), rdb.ErrTenantPurged)
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted}))
+	checkPurgeReplay(t, db, key)
+}
+
+func TestClaimsV20OneOpenOperationAndLeaseTakeover(t *testing.T) {
+	_, db, key := claimsStore(t, false)
+	// Hold the first insert uncommitted while the second session starts.
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
+	require.NoError(t, db.Connection(func(other *gorm.DB) error {
+		defer tx.Rollback() // Unblock the competing connection before Close on failure.
+		var pid int
+		require.NoError(t, other.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+		result := make(chan error, 1)
+		go func() {
+			result <- other.Exec(insertRequestV20, key.tenant, key.incarnation, 2, "second", fixtureHash).Error
+		}()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			return tx.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Scan(&waiting).Error == nil && waiting
+		}, 10*time.Second, 10*time.Millisecond)
+		require.NoError(t, tx.Commit().Error)
+		require.True(t, rdb.IsUniqueViolation(<-result))
+		return nil
+	}))
+	checkLeaseTakeover(t, db, key)
+}
+
+const insertReceiptV20 = `INSERT INTO iam_control_activation_receipts
+	(tenant_id,incarnation,placement_group,placement_epoch,epoch,revision,request_id,target,
+	proof_round,owner,subject,kind,erasure_epoch,census_hash,evidence_hash,evidence,observed_at,created_at)
+	VALUES (?,?,0,0,?,2,?,'SHADOW',?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`
+
+func checkFirstReceiptRace(t *testing.T) {
+	_, db, key := claimsStore(t, false)
+	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
+	generation, err := claimJournalLease(db, key, "worker", 0, time.Minute)
+	require.NoError(t, err)
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	census := censusReceipt(key, now)
+	stage := census
+	stage.Owner, stage.Kind, stage.ErasureEpoch = controljournal.DeviceManagement, controljournal.ReceiptStaged, new(int64)
+	stage.CensusHash = bytes.Repeat([]byte{2}, 32)
+	stage.Evidence = []byte("stage")
+
+	// Queue both writers behind the tenant lock before letting either
+	// proceed. Distinct receipt keys rule out a primary-key collision.
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	_, err = lockControlTenant(holder, key.tenant)
+	require.NoError(t, err)
+	proofs := []controljournal.ActivationReceipt{census, stage}
+	results := make([]chan error, len(proofs))
+	for i, proof := range proofs {
+		results[i] = make(chan error, 1)
+		go func() {
+			results[i] <- appendJournalReceipt(db, "worker", generation, proof)
+		}()
+	}
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := holder.Raw(`SELECT count(DISTINCT pid) FROM pg_locks
+			WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			AND relation = 'iam_tenants'::regclass AND mode = 'RowShareLock' AND granted
+			AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&waiting).Error
+		return err == nil && waiting == len(proofs)
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, holder.Commit().Error)
+	errs := []error{<-results[0], <-results[1]}
+	winner := 0
+	if errs[0] != nil {
+		winner = 1
+	}
+	require.NoError(t, errs[winner])
+	require.ErrorIs(t, errs[1-winner], errActivationFenced)
+	var stored []journalReceipt
+	require.NoError(t, db.Find(&stored).Error)
+	require.Len(t, stored, 1)
+	require.Equal(t, proofs[winner].CensusHash, stored[0].CensusHash)
+	other := proofs[1-winner]
+	other.CensusHash = proofs[winner].CensusHash
+	require.NoError(t, appendJournalReceipt(db, "worker", generation, other))
+}
+
+func TestClaimsV20ReceiptBindingAndDecisionUniqueness(t *testing.T) {
+	t.Run("conflicting first receipts", checkFirstReceiptRace)
+	_, db, key := claimsStore(t, false)
+	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
+	add := func(epoch int, id string, round int, owner, subject, kind string, erased any) error {
+		return db.Exec(insertReceiptV20, key.tenant, key.incarnation, epoch, id, round, owner, subject, kind, erased,
+			fixtureHash, fixtureHash, []byte("proof")).Error
+	}
+	require.Equal(t, "23503", rdb.SQLState(add(2, key.id, 1, "user-management", "store", "CENSUS", nil)))
+	require.Equal(t, "23503", rdb.SQLState(add(1, "other", 1, "user-management", "store", "CENSUS", nil)))
+	require.Equal(t, "23514", rdb.SQLState(add(1, key.id, 1, "device-management", "store", "RELEASE", 0)))
+	require.Equal(t, "23514", rdb.SQLState(add(1, key.id, 1, "command-delivery", "pod", "ACK", 0)))
+	require.Equal(t, "23514", rdb.SQLState(add(1, key.id, 1, "update-management", "pod", "ISSUER_IDLE", nil)))
+	require.NoError(t, add(1, key.id, 1, "update-management", "pod", "ISSUER_IDLE", 0))
+	require.NoError(t, db.Exec("UPDATE iam_control_activation_requests SET proof_round=2").Error)
+	var count int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM iam_control_activation_receipts
+		JOIN iam_control_activation_requests USING (tenant_id,incarnation,epoch,proof_round)`).Scan(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, add(1, key.id, 2, "update-management", "pod", "ISSUER_IDLE", 0))
+	require.NoError(t, add(1, key.id, 2, "user-management", "store", "RELEASE", nil))
+	require.True(t, rdb.IsUniqueViolation(add(1, key.id, 3, "user-management", "store", "ABORT", nil)))
+	require.True(t, rdb.IsUniqueViolation(add(1, key.id, 3, "user-management", "store", "RELEASE", nil)))
+}
+
+func TestClaimsV20PolicyRevisionConstraintsAndOldWriter(t *testing.T) {
+	s, db, key := claimsStore(t, true)
+	ctx := t.Context()
+	require.NoError(t, db.Connection(func(old *gorm.DB) error {
+		for _, table := range []string{"iam_control_activation_events", "iam_control_admission_policy_revisions"} {
+			require.NoError(t, pinnedJournalExec(old, "PREPARE read_"+table+" AS SELECT * FROM "+table))
+			require.NoError(t, pinnedJournalExec(old, "EXECUTE read_"+table))
+		}
+		require.NoError(t, pinnedJournalExec(old, `PREPARE write_policy AS INSERT INTO iam_control_admission_policy_revisions
+			VALUES ($1,$2,$3,'operator','legacy',clock_timestamp())`))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('',1,'SHADOW')"))
+		require.NoError(t, gormigrate.New(db, rdb.MigrationOptions("user-management"), schema.Migrations).Migrate())
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('',2,'SHADOW')"))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('acme',2,'INHERIT')"))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('peer',2,'SHADOW')"))
+		for _, step := range []string{"PREPARE", "QUIESCE", "COMMIT", "command-delivery", "device-management", "DRAIN"} {
+			err := pinnedJournalExec(old, `INSERT INTO iam_control_activation_events VALUES ('acme',1,?,?,4,'a','r',clock_timestamp())`, step, key.incarnation)
+			if step == "DRAIN" {
+				require.Equal(t, "23514", rdb.SQLState(err))
+			} else {
+				require.NoError(t, err)
+			}
+		}
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE read_iam_control_activation_events"))
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE read_iam_control_admission_policy_revisions"))
+		for _, mode := range []string{"ENFORCE", "INHERIT"} {
+			require.Equal(t, "23514", rdb.SQLState(pinnedJournalExec(old, "EXECUTE write_policy('',3,'"+mode+"')")))
+		}
+		_, err := s.SetControlAdmissionPolicy(ctx, key.tenant, control.ModeEnforce, 2, "a", "r")
+		require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
+		require.NoError(t, pinnedJournalExec(old, "EXECUTE write_policy('acme',3,'ENFORCE')"))
+		return nil
+	}))
+	acme, err := s.ControlAdmissionPolicy(ctx, key.tenant)
+	require.NoError(t, err)
+	require.Equal(t, control.ModeEnforce, acme.Requested)
+	_, err = control.ResolveV112Mode(acme.Requested, acme.InstanceRequested)
+	require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
+	peer, err := s.ControlAdmissionPolicy(ctx, "peer")
+	require.NoError(t, err)
+	require.Equal(t, control.ModeShadow, peer.Requested)
+}
+
+func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
+	s, db, key := claimsStore(t, true)
+	ctx := t.Context()
+	for n, prefix := range []string{"CREATE TABLE iam_control_activation_requests", "CREATE TABLE iam_control_activation_receipts", "ALTER TABLE iam_control_admission_policy_revisions", "CREATE TABLE iam_control_activation_returns"} {
+		id := fmt.Sprintf("2027040500010%d", []int{1, 2, 3, 9}[n])
+		i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
+		require.Positive(t, i)
+		m := schema.Migrations[i]
+		killed := false
+		require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:crash", func(tx *gorm.DB) {
+			if !killed && tx.Error == nil && strings.HasPrefix(tx.Statement.SQL.String(), prefix) {
+				killed = true
+				tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("SELECT pg_terminate_backend(pg_backend_pid())").Error)
+			}
+		}))
+		err := m.Migrate(db)
+		require.NoError(t, db.Callback().Raw().Remove("test:crash"))
+		require.True(t, killed)
+		require.Error(t, err)
+		if n != 2 {
+			require.False(t, db.Migrator().HasTable(strings.TrimPrefix(prefix, "CREATE TABLE ")))
+		} else {
+			require.Equal(t, "23514", rdb.SQLState(db.Exec(`INSERT INTO iam_control_admission_policy_revisions
+				VALUES ('acme',2,'ENFORCE','a','r',clock_timestamp())`).Error))
+		}
+		require.Error(t, db.Connection(func(conn *gorm.DB) error {
+			require.NoError(t, m.Migrate(conn))
+			return conn.Exec("SELECT pg_terminate_backend(pg_backend_pid())").Error
+		}))
+		replay := func() {
+			require.NoError(t, gormigrate.New(db, rdb.MigrationOptions("user-management"), schema.Migrations[:i+1]).Migrate())
+		}
+		replay()
+		deleted := db.Exec("DELETE FROM user_management_migrations WHERE id=?", id)
+		require.NoError(t, deleted.Error)
+		require.EqualValues(t, 1, deleted.RowsAffected)
+		replay()
+		require.Error(t, m.Rollback(db))
+		// A lost marker never authorizes repair of drift. Roll back the
+		// planted defect itself after checking the migration refused it.
+		drift := []string{"DROP INDEX ux_control_request_open", "DROP INDEX ux_control_epoch_decision",
+			"ALTER TABLE iam_control_admission_policy_revisions DROP CONSTRAINT iam_control_admission_policy_revisions_revision_check", "ALTER TABLE iam_control_activation_returns ALTER COLUMN reason DROP NOT NULL"}
+		bad := db.Begin()
+		require.NoError(t, bad.Exec(drift[n]).Error)
+		require.ErrorContains(t, m.Migrate(bad), "unexpected")
+		require.NoError(t, bad.Rollback().Error)
+	}
+	for _, token := range []string{key.tenant, "peer"} {
+		row, err := s.TenantByToken(ctx, token)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&pendingReturn{TenantId: token, Incarnation: row.ID, AfterEpoch: 1, RequestID: "return", RequestHash: fixtureHash, Actor: "operator", Reason: "purge"}).Error)
+		require.NoError(t, db.Exec(insertRequestV20, token, row.ID, 1, key.id, fixtureHash).Error)
+		require.NoError(t, db.Exec(insertReceiptV20, token, row.ID, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("decision")).Error)
+	}
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, key.tenant, time.Now().UTC(), nil)
+	require.NoError(t, err)
+	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns"} {
+		var survivors []string
+		require.NoError(t, db.Table(table).Pluck("tenant_id", &survivors).Error)
+		require.Equal(t, []string{"peer"}, survivors)
+	}
+	tenant, err := s.TenantByToken(ctx, key.tenant)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("DELETE FROM iam_tenants WHERE id=?", key.incarnation).Error)
+	fresh := Tenant{Token: key.tenant, Enabled: true, TierID: tenant.TierID}
+	require.NoError(t, s.CreateTenant(ctx, &fresh))
+	require.NotEqual(t, key.incarnation, fresh.ID)
+	require.NoError(t, db.Exec(insertRequestV20, key.tenant, fresh.ID, 1, key.id, fixtureHash).Error)
+	_, err = replayJournalRequest(db, key, fixtureHash)
+	require.ErrorIs(t, err, errActivationFenced)
+	require.Equal(t, "23503", rdb.SQLState(db.Exec(insertReceiptV20, key.tenant, key.incarnation, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("stale")).Error))
+}

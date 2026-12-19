@@ -7,15 +7,15 @@
 //
 // 🔑 THE SOURCE OF TRUTH. A built-in's channel, option schema, defaults and binding policy are
 // declared here, once, as data. Nothing else in this package keeps an id-keyed table of them:
-// the by-id views the console still reads (WIDGET_CHANNEL, WIDGET_OPTIONS, ...) are derived,
-// read-only projections of these descriptors (registry.ts, options.ts).
+// the by-id option view (WIDGET_OPTIONS) is a read-only projection of these descriptors.
 //
 // Every built-in carries version 1.0.0: a per-widget release number, NOT the platform
 // version. It is bumped only on a rendering change worth surfacing to an author, so a
 // platform release does not make every board look "authored with an older widget".
 
 import { SEVERITY_LEVELS } from '@devicechain/widget-sdk';
-import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS } from './reading-options';
+import { BUCKET_RESOLUTIONS, BUCKET_RESOLUTION_LABELS, BUCKET_STATS, TIME_SERIES_COMPARISONS, TIME_SERIES_TYPES } from './reading-options';
+import { ENERGY_SYMBOLS } from './scada-model';
 import {
   createWidgetCatalog,
   defineWidgetDescriptor,
@@ -263,6 +263,11 @@ const ALARM_ACKNOWLEDGED = {
   placeholderId: 'widgetPlaceholderAny',
 } as const satisfies RuntimeOptionSpec;
 
+const SHOW_BAND_LABEL = {
+  kind: 'boolean',
+  labelId: 'widgetLabelShowBandLabel',
+} as const satisfies RuntimeOptionSpec;
+
 const BOARD_LINK_OPTIONS = {
   openBoard: { kind: 'string', labelId: 'widgetLabelOpenBoard' },
   openBoardSlot: { kind: 'string', labelId: 'widgetLabelOpenBoardSlot' },
@@ -478,6 +483,8 @@ const FLEET_THRESHOLDS = {
   },
 } as const satisfies RuntimeOptionSpec;
 
+const BUCKET_CHART_DISABLED_OPTIONS = ['markAlarms', 'markAlarmsScope', 'markCommands', 'timeBrush', 'exactSeed'] as const;
+
 export const builtinWidgetDescriptors = {
   'timeseries-chart': defineRuntimeDescriptor({
     id: 'timeseries-chart',
@@ -515,6 +522,26 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       bucketStatistic: BUCKET_STATISTIC,
       bucketResolution: BUCKET_RESOLUTION,
+      seriesType: {
+        kind: 'enum',
+        values: TIME_SERIES_TYPES,
+        disabledOptions: { bar: BUCKET_CHART_DISABLED_OPTIONS, area: BUCKET_CHART_DISABLED_OPTIONS },
+        labelId: 'widgetLabelTimeSeriesType',
+        helpId: 'widgetHintTimeSeriesType',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabelIds: { line: 'widgetTimeSeriesLine', bar: 'widgetTimeSeriesBar', area: 'widgetTimeSeriesArea' },
+      },
+      compareTo: {
+        kind: 'enum',
+        values: TIME_SERIES_COMPARISONS,
+        disabledOptions: {
+          previousPeriod: BUCKET_CHART_DISABLED_OPTIONS, dayAgo: BUCKET_CHART_DISABLED_OPTIONS, weekAgo: BUCKET_CHART_DISABLED_OPTIONS,
+        },
+        labelId: 'widgetLabelCompareTo',
+        helpId: 'widgetHintCompareTo',
+        placeholderId: 'widgetPlaceholderNone',
+        valueLabelIds: { previousPeriod: 'widgetComparePreviousPeriod', dayAgo: 'widgetCompareDayAgo', weekAgo: 'widgetCompareWeekAgo' },
+      },
       timeBrush: { kind: 'boolean', labelId: 'widgetLabelTimeBrush', helpId: 'widgetHintTimeBrush' },
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
@@ -544,14 +571,16 @@ export const builtinWidgetDescriptors = {
       unit: UNIT,
       precision: PRECISION,
       thresholds: THRESHOLDS,
+      showBandLabel: SHOW_BAND_LABEL,
       flashOnChange: FLASH_ON_CHANGE,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       window: WINDOW,
       exactSeed: EXACT_SEED,
       previousPeriodDelta: PREVIOUS_PERIOD,
+      selectionTarget: SELECTION_TARGET,
     },
     defaults: { title: 'Latest card' },
-    interactions: {},
+    interactions: { selection: true },
     freshness: true,
     layout: { defaultSpan: { cols: 3, rows: 2 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
   }),
@@ -583,6 +612,7 @@ export const builtinWidgetDescriptors = {
       unit: UNIT,
       precision: PRECISION,
       thresholds: THRESHOLDS,
+      showBandLabel: SHOW_BAND_LABEL,
       flashOnChange: FLASH_ON_CHANGE,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       window: WINDOW,
@@ -728,6 +758,11 @@ export const builtinWidgetDescriptors = {
       state: ALARM_STATE,
       severity: ALARM_SEVERITY,
       acknowledged: ALARM_ACKNOWLEDGED,
+      viewerFilters: {
+        kind: 'boolean',
+        labelId: 'widgetLabelViewerFilters',
+        helpId: 'widgetHintViewerFilters',
+      },
       groupBy: {
         kind: 'enum',
         values: ['none', 'deviceType'],
@@ -781,9 +816,11 @@ export const builtinWidgetDescriptors = {
       state: ALARM_STATE,
       severity: ALARM_SEVERITY,
       acknowledged: ALARM_ACKNOWLEDGED,
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
     },
     defaults: { title: 'Alarm count', state: 'ACTIVE' },
-    interactions: {},
+    interactions: { selection: true },
     layout: { defaultSpan: { cols: 3, rows: 2 }, minSpan: { cols: 2, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
   }),
 
@@ -820,9 +857,11 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetLabelAlarmSeverityType',
         helpId: 'widgetHintAlarmSeverityType',
       },
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
     },
     defaults: { title: 'Alarm severity', state: 'ACTIVE' },
-    interactions: {},
+    interactions: { selection: true },
     layout: { defaultSpan: { cols: 4, rows: 2 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 12, rows: 4 } },
   }),
 
@@ -1304,6 +1343,7 @@ export const builtinWidgetDescriptors = {
       unit: UNIT,
       precision: PRECISION,
       thresholds: THRESHOLDS,
+      showBandLabel: SHOW_BAND_LABEL,
       sparkline: {
         kind: 'boolean',
         labelId: 'widgetLabelSparkline',
@@ -1313,9 +1353,11 @@ export const builtinWidgetDescriptors = {
       exactSeed: EXACT_SEED,
       previousPeriodDelta: PREVIOUS_PERIOD,
       bucketResolution: BUCKET_RESOLUTION,
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
     },
     defaults: { title: 'Stat card' },
-    interactions: {},
+    interactions: { selection: true },
     layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
   }),
 
@@ -1441,10 +1483,12 @@ export const builtinWidgetDescriptors = {
       thresholds: THRESHOLDS,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       windowSeconds: WINDOW_SECONDS,
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
     },
     defaults: { title: 'Fleet count' },
     freshness: true,
-    interactions: {},
+    interactions: { selection: true },
     layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 3 }, maxSpan: { cols: 6, rows: 4 } },
   }),
 
@@ -1478,11 +1522,16 @@ export const builtinWidgetDescriptors = {
     channel: 'measurement',
     datasource: { mode: 'required', selectors: ALL_SELECTORS },
     binding: { presence: { const: true } },
-    options: { title: TITLE, staleAfterSeconds: STALE_AFTER_SECONDS },
+    options: {
+      title: TITLE,
+      staleAfterSeconds: STALE_AFTER_SECONDS,
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
+    },
     defaults: { title: 'Online doughnut' },
     // The frame's age is the status's: when device-state was last read for the group.
     freshness: true,
-    interactions: {},
+    interactions: { selection: true },
     layout: { defaultSpan: { cols: 4, rows: 4 }, minSpan: { cols: 3, rows: 3 }, maxSpan: { cols: 8, rows: 8 } },
   }),
 
@@ -1552,6 +1601,24 @@ export const builtinWidgetDescriptors = {
         },
         placeholderId: 'widgetPlaceholderDefault',
       },
+      energySymbol: {
+        kind: 'enum',
+        values: ENERGY_SYMBOLS,
+        labelId: 'widgetLabelEnergySymbol',
+        helpId: 'widgetHintEnergySymbol',
+        placeholderId: 'widgetPlaceholderDefault',
+        valueLabelIds: {
+          'solar-panel': 'widgetScadaSolarPanel',
+          'wind-turbine': 'widgetScadaWindTurbine',
+          generator: 'widgetScadaGenerator',
+          transformer: 'widgetScadaTransformer',
+          inverter: 'widgetScadaInverter',
+          grid: 'widgetScadaGrid',
+          meter: 'widgetScadaMeter',
+          'heat-pump': 'widgetScadaHeatPump',
+          filter: 'widgetScadaFilter',
+        },
+      },
       onAt: { kind: 'number', labelId: 'widgetLabelOnAt', helpId: 'widgetHintScadaOnAt' },
       orientation: {
         kind: 'enum',
@@ -1567,10 +1634,12 @@ export const builtinWidgetDescriptors = {
       thresholds: THRESHOLDS,
       staleAfterSeconds: STALE_AFTER_SECONDS,
       window: WINDOW,
+      ...BOARD_LINK_OPTIONS,
+      selectionTarget: SELECTION_TARGET,
     },
     constraints: [{ kind: 'greater-than', key: 'max', than: 'min' }],
     defaults: { title: 'Scada symbol' },
-    interactions: {},
+    interactions: { selection: true },
     freshness: true,
     layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 2, rows: 2 }, maxSpan: { cols: 8, rows: 8 } },
   }),

@@ -1017,13 +1017,13 @@ chart 覆盖链条各环节：
 | --- | --- | --- |
 | `devicechain_<area>_token_audience_checks_total` | `plane`、`audience`、`verdict` | 每个到达某个服务的已认证请求计一次（`graphql_ws` 则在连接完成认证时按连接计一次）。`audience` 是令牌的绑定对象，从该服务的角度看：`none`、`own_area`、`mcp`、`other_area`、`external` 或 `unlisted`。`verdict` 是 `accepted`、`would_reject`（observe (v1.2/v1.3)：统计并照常处理）或 `rejected`（enforce：以 `401` 拒绝，WebSocket 则以关闭码 `4401` 关闭连接）。`plane` 是接收请求的入口：`graphql`、`graphql_ws`、`admin`、`settings`、`upload`、`branding` 或 `userinfo`；每个服务只报告它具备的入口。 |
 | `devicechain_usermanagement_oauth_resource_checks_total` | `grant`、`resource`、`verdict` | 授权服务器每做出一次资源判定计一次。`grant` 是 `authorization_code`、`refresh_token` 或 `client_credentials`。`resource` 是所申请内容的类别：`none`、`area`、`mcp`、`external`、`unlisted`、`malformed` 或 `multiple`。`resource` 与其授权码或刷新令牌所绑定的资源不同的请求也会计入这里。 |
-| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | 指定了资源却未指定 scope 的 `client_credentials` 请求，这种请求已被弃用。判定取决于 `functionalAreas.user-management.unscopedClientCredentials`：`observe`（默认）下为 `would_reject`，请求照常处理；`enforce`（自 `v1.18` 起可用）下为 `rejected`，请求以 `invalid_scope` 被拒绝。 |
+| `devicechain_usermanagement_oauth_unscoped_client_credentials_total` | `verdict` | 指定资源却未提供作用域、因而收到 `invalid_scope` 的已认证 `client_credentials` 请求。v2.0 记录 `rejected`。升级期间，处于观察模式的 v1.x Pod 仍可能报告 `would_reject`。 |
 | `devicechain_mcp_token_audience_registered` | 无 | MCP 的 resourceUrl 位于 `infrastructure.tokenAudience.mcpResources` 中时为 1，否则为 0。缺少时 MCP 拒绝启动。 |
 
-前两行的 `rejected` 表示客户端被拒绝；其中的 `would_reject` 来自运行 observe 的历史 `v1.2`/`v1.3` 实例。第三行仍有效：未指定 scope 的客户端凭据请求在 `observe` 下计为 `would_reject` 并被处理，在 `enforce` 下计为 `rejected` 并被拒绝。
+前两行的 `rejected` 表示客户端被拒绝；其中的 `would_reject` 来自运行 observe 的历史 `v1.2`/`v1.3` 实例。
 
 - **它们统计的是请求，不是客户端。** 一个持续发送同一令牌的客户端，每次调用都会让某个序列增加，而且入口是在 GraphQL 授权运行之前计数的。序列不为零回答的是“有没有客户端这样做”，日志回答的是“是哪一个”。伪造或过期的令牌永远不会让入口计数器增加，因为检查是在验证签名之后进行的。授权服务器的计数器在客户端通过认证之后才增加，只有一个例外：授权端点在任何人登录之前就对请求计数，所用的值都是公开的，所以任何能访问该页面的人都可以让它的序列增加。
-- 受众和资源检查在 `v1.4` 中产生 `accepted` 或 `rejected`；`would_reject` 为旧实例保留。独立的无 scope 客户端凭据计数器在 `observe` 下产生 `would_reject`，在 `enforce` 下产生 `rejected`。
+- 受众和资源检查在 `v1.4` 中产生 `accepted` 或 `rejected`；`would_reject` 为旧实例保留。
 
 升级到 `v1.4` 前，修正旧实例的 `would_reject` 计数器识别出的客户端，并从值、已存储的 overlay、上一个 release 的值以及自己编写的 Secret 文档中删除 `enforcement: observe`。未设置即为 enforce。
 

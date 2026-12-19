@@ -404,7 +404,7 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 		return nil, errControlDeferred
 	}
 	if shared && attributeClaimsEnabled {
-		active, err := attributeActivation(tx)
+		active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 		if err != nil {
 			return nil, err
 		}
@@ -412,6 +412,9 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			return nil, errControlDeferred
 		}
 		if active.Mode == control.ModeEnforce {
+			if len(attempts) > 0 && attempts[0].facet && !facetClaimsEnabled {
+				return nil, errControlDeferred
+			}
 			receipt.activation = active
 			// The first change of a repeated key must differ from the
 			// original image. One decision covers all its writes.

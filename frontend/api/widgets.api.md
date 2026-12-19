@@ -121,12 +121,6 @@ export declare function AlarmCount(props: WidgetProps<AlarmStreamState>): import
 export declare function AlarmSeverity(props: WidgetProps<AlarmStreamState>): import("react").JSX.Element;
 ```
 
-## `.:AlarmStreamState`
-
-```ts
-re-export of AlarmStreamState from @devicechain/dashboards
-```
-
 ## `.:AlarmTable`
 
 ```ts
@@ -219,28 +213,10 @@ export interface OptionIssue {
 }
 ```
 
-## `.:CandidatesState`
-
-```ts
-re-export of CandidatesState from @devicechain/widget-sdk
-```
-
-## `.:ChartTheme`
-
-```ts
-re-export of ChartTheme from @devicechain/widget-sdk
-```
-
 ## `.:CommandButton`
 
 ```ts
 export declare function CommandButton(props: WidgetProps<CommandStreamState>): import("react").JSX.Element;
-```
-
-## `.:CommandStreamState`
-
-```ts
-re-export of CommandStreamState from @devicechain/dashboards
 ```
 
 ## `.:ConnectedWidget`
@@ -305,12 +281,6 @@ export interface DashboardRendererProps {
 }
 ```
 
-## `.:DatasourceAvailability`
-
-```ts
-re-export of DatasourceAvailability from @devicechain/widget-sdk
-```
-
 ## `.:DefinitionOptionIssue`
 
 ```ts
@@ -349,18 +319,6 @@ export interface DeviceEventRow {
 }
 ```
 
-## `.:EChart`
-
-```ts
-re-export of EChart from @devicechain/widget-sdk
-```
-
-## `.:EChartOption`
-
-```ts
-re-export of EChartOption from @devicechain/widget-sdk
-```
-
 ## `.:EntitySelector`
 
 ```ts
@@ -382,18 +340,6 @@ export type EventPageReader = (request: RangeWindow & {
 }, ownsRequest: () => boolean) => Promise<DeviceEventPage>;
 ```
 
-## `.:FlashDirection`
-
-```ts
-re-export of FlashDirection from @devicechain/widget-sdk
-```
-
-## `.:FlashValue`
-
-```ts
-re-export of FlashValue from @devicechain/widget-sdk
-```
-
 ## `.:Gauge`
 
 ```ts
@@ -401,24 +347,6 @@ export declare function Gauge(props: WidgetProps): import("react").JSX.Element;
 export declare namespace Gauge {
     export { loadChartEngine as preload };
 }
-```
-
-## `.:GaugeChartOptions`
-
-```ts
-re-export of GaugeChartOptions from @devicechain/widget-sdk
-```
-
-## `.:HubConnectionBadge`
-
-```ts
-re-export of HubConnectionBadge from @devicechain/widget-sdk
-```
-
-## `.:HubConnectionBadgeProps`
-
-```ts
-re-export of HubConnectionBadgeProps from @devicechain/widget-sdk
 ```
 
 ## `.:Image`
@@ -458,12 +386,6 @@ export declare function Label(props: WidgetProps<null>): import("react").JSX.Ele
 export declare function LatestCard(props: WidgetProps): import("react").JSX.Element;
 ```
 
-## `.:LineChartOptions`
-
-```ts
-re-export of LineChartOptions from @devicechain/widget-sdk
-```
-
 ## `.:LinkProblems`
 
 ```ts
@@ -484,12 +406,6 @@ re-export of ListItemFieldSpec from @devicechain/dashboards
 
 ```ts
 re-export of ListOptionSpec from @devicechain/dashboards
-```
-
-## `.:LocationStreamState`
-
-```ts
-re-export of LocationStreamState from @devicechain/dashboards
 ```
 
 ## `.:MapRuntime`
@@ -516,27 +432,10 @@ export declare function MapRuntimeProvider(props: {
 export declare function MapWidget(props: WidgetProps<LocationStreamState>): import("react").JSX.Element;
 ```
 
-## `.:MeasurementStreamState`
-
-```ts
-re-export of MeasurementStreamState from @devicechain/dashboards
-```
-
 ## `.:NumberOptionSpec`
 
 ```ts
 re-export of NumberOptionSpec from @devicechain/dashboards
-```
-
-## `.:OptionIssue`
-
-```ts
-export interface OptionIssue {
-    widgetType: WidgetType;
-    key: string;
-    code: OptionIssueCode;
-    message: string;
-}
 ```
 
 ## `.:OptionIssueCode`
@@ -599,12 +498,6 @@ export declare function TenantBasemapProvider(props: {
 }): import("react").JSX.Element;
 ```
 
-## `.:ThemeVar`
-
-```ts
-re-export of ThemeVar from @devicechain/widget-sdk
-```
-
 ## `.:TimeRangeBar`
 
 ```ts
@@ -648,22 +541,6 @@ export declare function TimeSeriesChart(props: TimeSeriesProps): import("react")
 export declare namespace TimeSeriesChart {
     export { loadChartEngine as preload };
 }
-```
-
-## `.:WIDGET_BINDS_DATASOURCE`
-
-```ts
-export declare const WIDGET_BINDS_DATASOURCE: {
-    readonly [K in BuiltinWidgetId]: boolean;
-};
-```
-
-## `.:WIDGET_CHANNEL`
-
-```ts
-export declare const WIDGET_CHANNEL: {
-    readonly [K in BuiltinWidgetId]: Descriptors[K]['channel'];
-};
 ```
 
 ## `.:WIDGET_OPTIONS`
@@ -855,6 +732,77 @@ export declare const WIDGET_OPTIONS: {
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -928,6 +876,10 @@ export declare const WIDGET_OPTIONS: {
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly flashOnChange: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetFlashOnChange';
@@ -956,6 +908,12 @@ export declare const WIDGET_OPTIONS: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>;
     readonly gauge: import("./builtin-descriptors").DocumentedSpecs<{
@@ -1024,6 +982,10 @@ export declare const WIDGET_OPTIONS: {
                     readonly labelId: 'widgetLabelThresholdLabel';
                 };
             };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
         };
         readonly flashOnChange: {
             readonly kind: 'boolean';
@@ -1274,6 +1236,11 @@ export declare const WIDGET_OPTIONS: {
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly viewerFilters: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelViewerFilters";
+            readonly helpId: "widgetHintViewerFilters";
+        };
         readonly groupBy: {
             readonly kind: "enum";
             readonly values: readonly [
@@ -1330,6 +1297,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'alarm-count': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -1382,8 +1357,22 @@ export declare const WIDGET_OPTIONS: {
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>;
     readonly 'alarm-severity': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -1421,6 +1410,12 @@ export declare const WIDGET_OPTIONS: {
             readonly control: "device-type";
             readonly labelId: "widgetLabelAlarmSeverityType";
             readonly helpId: "widgetHintAlarmSeverityType";
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>;
     readonly 'command-button': import("./builtin-descriptors").DocumentedSpecs<{
@@ -2329,6 +2324,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'stat-card': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -2409,6 +2412,10 @@ export declare const WIDGET_OPTIONS: {
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly sparkline: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelSparkline";
@@ -2462,6 +2469,12 @@ export declare const WIDGET_OPTIONS: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>;
     readonly 'bar-chart': import("./builtin-descriptors").DocumentedSpecs<{
@@ -2717,6 +2730,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'fleet-count': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -2792,6 +2813,12 @@ export declare const WIDGET_OPTIONS: {
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>;
     readonly 'device-status': import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -2807,6 +2834,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'online-doughnut': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -2817,6 +2852,12 @@ export declare const WIDGET_OPTIONS: {
             readonly min: 1;
             readonly labelId: 'widgetLabelStaleAfter';
             readonly helpId: 'widgetHintStaleAfter';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>;
     readonly 'history-table': import("./builtin-descriptors").DocumentedSpecs<{
@@ -2889,6 +2930,14 @@ export declare const WIDGET_OPTIONS: {
         };
     }>;
     readonly 'scada-symbol': import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -2925,6 +2974,34 @@ export declare const WIDGET_OPTIONS: {
                 readonly light: "widgetScadaLight";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly energySymbol: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "solar-panel",
+                "wind-turbine",
+                "generator",
+                "transformer",
+                "inverter",
+                "grid",
+                "meter",
+                "heat-pump",
+                "filter"
+            ];
+            readonly labelId: "widgetLabelEnergySymbol";
+            readonly helpId: "widgetHintEnergySymbol";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly 'solar-panel': "widgetScadaSolarPanel";
+                readonly 'wind-turbine': "widgetScadaWindTurbine";
+                readonly generator: "widgetScadaGenerator";
+                readonly transformer: "widgetScadaTransformer";
+                readonly inverter: "widgetScadaInverter";
+                readonly grid: "widgetScadaGrid";
+                readonly meter: "widgetScadaMeter";
+                readonly 'heat-pump': "widgetScadaHeatPump";
+                readonly filter: "widgetScadaFilter";
+            };
         };
         readonly onAt: {
             readonly kind: "number";
@@ -3014,6 +3091,12 @@ export declare const WIDGET_OPTIONS: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>;
     readonly 'status-grid': import("./builtin-descriptors").DocumentedSpecs<{
@@ -3158,40 +3241,10 @@ export declare const WIDGET_OPTIONS: {
 };
 ```
 
-## `.:WidgetCandidates`
-
-```ts
-re-export of WidgetCandidates from @devicechain/widget-sdk
-```
-
-## `.:WidgetCandidatesProvider`
-
-```ts
-re-export of WidgetCandidatesProvider from @devicechain/widget-sdk
-```
-
 ## `.:WidgetChannel`
 
 ```ts
 re-export of WidgetChannel from @devicechain/dashboards
-```
-
-## `.:WidgetComponent`
-
-```ts
-re-export of WidgetComponent from @devicechain/widget-sdk
-```
-
-## `.:WidgetFrame`
-
-```ts
-re-export of WidgetFrame from @devicechain/widget-sdk
-```
-
-## `.:WidgetFrameProps`
-
-```ts
-re-export of WidgetFrameProps from @devicechain/widget-sdk
 ```
 
 ## `.:WidgetOptionSpecs`
@@ -3204,42 +3257,6 @@ re-export of WidgetOptionSpecs from @devicechain/dashboards
 
 ```ts
 export type WidgetOptions<T extends WidgetType> = T extends WidgetType ? OptionsOf<(typeof WIDGET_OPTIONS)[T]> : never;
-```
-
-## `.:WidgetProps`
-
-```ts
-re-export of WidgetProps from @devicechain/widget-sdk
-```
-
-## `.:WidgetSelect`
-
-```ts
-re-export of WidgetSelect from @devicechain/widget-sdk
-```
-
-## `.:WidgetSelectProvider`
-
-```ts
-re-export of WidgetSelectProvider from @devicechain/widget-sdk
-```
-
-## `.:WidgetSubjectProvider`
-
-```ts
-re-export of WidgetSubjectProvider from @devicechain/widget-sdk
-```
-
-## `.:WidgetThemeRootProvider`
-
-```ts
-re-export of WidgetThemeRootProvider from @devicechain/widget-sdk
-```
-
-## `.:WidgetTimeZoneProvider`
-
-```ts
-re-export of WidgetTimeZoneProvider from @devicechain/widget-sdk
 ```
 
 ## `.:absoluteLinkFor`
@@ -3258,18 +3275,6 @@ export declare const alarmTimelineWidget: import("@devicechain/widget-sdk").Widg
         readonly doc: 'Optional title shown above the history.';
     };
 }>;
-```
-
-## `.:buildGaugeOption`
-
-```ts
-re-export of buildGaugeOption from @devicechain/widget-sdk
-```
-
-## `.:buildLineOption`
-
-```ts
-re-export of buildLineOption from @devicechain/widget-sdk
 ```
 
 ## `.:buildPayload`
@@ -3473,6 +3478,77 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -3546,6 +3622,10 @@ export declare const builtinWidgetDefinitions: readonly [
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly flashOnChange: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetFlashOnChange';
@@ -3574,6 +3654,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -3642,6 +3728,10 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly labelId: 'widgetLabelThresholdLabel';
                 };
             };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
         };
         readonly flashOnChange: {
             readonly kind: 'boolean';
@@ -3892,6 +3982,11 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly viewerFilters: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelViewerFilters";
+            readonly helpId: "widgetHintViewerFilters";
+        };
         readonly groupBy: {
             readonly kind: "enum";
             readonly values: readonly [
@@ -3948,6 +4043,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -4000,8 +4103,22 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -4039,6 +4156,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly control: "device-type";
             readonly labelId: "widgetLabelAlarmSeverityType";
             readonly helpId: "widgetHintAlarmSeverityType";
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"control", import("./builtin-descriptors").DocumentedSpecs<{
@@ -4947,6 +5070,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -5027,6 +5158,10 @@ export declare const builtinWidgetDefinitions: readonly [
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly sparkline: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelSparkline";
@@ -5080,6 +5215,12 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -5335,6 +5476,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -5410,6 +5559,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -5425,6 +5580,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -5435,6 +5598,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelStaleAfter';
             readonly helpId: 'widgetHintStaleAfter';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -5507,6 +5676,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -5543,6 +5720,34 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly light: "widgetScadaLight";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly energySymbol: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "solar-panel",
+                "wind-turbine",
+                "generator",
+                "transformer",
+                "inverter",
+                "grid",
+                "meter",
+                "heat-pump",
+                "filter"
+            ];
+            readonly labelId: "widgetLabelEnergySymbol";
+            readonly helpId: "widgetHintEnergySymbol";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly 'solar-panel': "widgetScadaSolarPanel";
+                readonly 'wind-turbine': "widgetScadaWindTurbine";
+                readonly generator: "widgetScadaGenerator";
+                readonly transformer: "widgetScadaTransformer";
+                readonly inverter: "widgetScadaInverter";
+                readonly grid: "widgetScadaGrid";
+                readonly meter: "widgetScadaMeter";
+                readonly 'heat-pump': "widgetScadaHeatPump";
+                readonly filter: "widgetScadaFilter";
+            };
         };
         readonly onAt: {
             readonly kind: "number";
@@ -5632,6 +5837,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -5966,6 +6177,77 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -6039,6 +6321,10 @@ export declare const builtinWidgetDefinitions: readonly [
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly flashOnChange: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetFlashOnChange';
@@ -6067,6 +6353,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -6135,6 +6427,10 @@ export declare const builtinWidgetDefinitions: readonly [
                     readonly labelId: 'widgetLabelThresholdLabel';
                 };
             };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
         };
         readonly flashOnChange: {
             readonly kind: 'boolean';
@@ -6385,6 +6681,11 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly viewerFilters: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelViewerFilters";
+            readonly helpId: "widgetHintViewerFilters";
+        };
         readonly groupBy: {
             readonly kind: "enum";
             readonly values: readonly [
@@ -6441,6 +6742,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -6493,8 +6802,22 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -6532,6 +6855,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly control: "device-type";
             readonly labelId: "widgetLabelAlarmSeverityType";
             readonly helpId: "widgetHintAlarmSeverityType";
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"control", import("./builtin-descriptors").DocumentedSpecs<{
@@ -7440,6 +7769,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -7520,6 +7857,10 @@ export declare const builtinWidgetDefinitions: readonly [
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly sparkline: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelSparkline";
@@ -7573,6 +7914,12 @@ export declare const builtinWidgetDefinitions: readonly [
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -7828,6 +8175,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -7903,6 +8258,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -7918,6 +8279,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -7928,6 +8297,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelStaleAfter';
             readonly helpId: 'widgetHintStaleAfter';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -8000,6 +8375,14 @@ export declare const builtinWidgetDefinitions: readonly [
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -8036,6 +8419,34 @@ export declare const builtinWidgetDefinitions: readonly [
                 readonly light: "widgetScadaLight";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly energySymbol: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "solar-panel",
+                "wind-turbine",
+                "generator",
+                "transformer",
+                "inverter",
+                "grid",
+                "meter",
+                "heat-pump",
+                "filter"
+            ];
+            readonly labelId: "widgetLabelEnergySymbol";
+            readonly helpId: "widgetHintEnergySymbol";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly 'solar-panel': "widgetScadaSolarPanel";
+                readonly 'wind-turbine': "widgetScadaWindTurbine";
+                readonly generator: "widgetScadaGenerator";
+                readonly transformer: "widgetScadaTransformer";
+                readonly inverter: "widgetScadaInverter";
+                readonly grid: "widgetScadaGrid";
+                readonly meter: "widgetScadaMeter";
+                readonly 'heat-pump': "widgetScadaHeatPump";
+                readonly filter: "widgetScadaFilter";
+            };
         };
         readonly onAt: {
             readonly kind: "number";
@@ -8125,6 +8536,12 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -8458,6 +8875,77 @@ export declare const builtinWidgetDescriptors: {
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -8531,6 +9019,10 @@ export declare const builtinWidgetDescriptors: {
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly flashOnChange: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetFlashOnChange';
@@ -8559,6 +9051,12 @@ export declare const builtinWidgetDescriptors: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly gauge: WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -8627,6 +9125,10 @@ export declare const builtinWidgetDescriptors: {
                     readonly labelId: 'widgetLabelThresholdLabel';
                 };
             };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
         };
         readonly flashOnChange: {
             readonly kind: 'boolean';
@@ -8877,6 +9379,11 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly viewerFilters: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelViewerFilters";
+            readonly helpId: "widgetHintViewerFilters";
+        };
         readonly groupBy: {
             readonly kind: "enum";
             readonly values: readonly [
@@ -8933,6 +9440,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'alarm-count': WidgetDescriptor<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -8985,8 +9500,22 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>;
     readonly 'alarm-severity': WidgetDescriptor<"alarm", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -9024,6 +9553,12 @@ export declare const builtinWidgetDescriptors: {
             readonly control: "device-type";
             readonly labelId: "widgetLabelAlarmSeverityType";
             readonly helpId: "widgetHintAlarmSeverityType";
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'command-button': WidgetDescriptor<"control", import("./builtin-descriptors").DocumentedSpecs<{
@@ -9932,6 +10467,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'stat-card': WidgetDescriptor<"aggregate", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -10012,6 +10555,10 @@ export declare const builtinWidgetDescriptors: {
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly sparkline: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelSparkline";
@@ -10065,6 +10612,12 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'bar-chart': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -10320,6 +10873,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'fleet-count': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -10395,6 +10956,12 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>;
     readonly 'device-status': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -10410,6 +10977,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'online-doughnut': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -10420,6 +10995,12 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelStaleAfter';
             readonly helpId: 'widgetHintStaleAfter';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'history-table': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -10492,6 +11073,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'scada-symbol': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -10528,6 +11117,34 @@ export declare const builtinWidgetDescriptors: {
                 readonly light: "widgetScadaLight";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly energySymbol: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "solar-panel",
+                "wind-turbine",
+                "generator",
+                "transformer",
+                "inverter",
+                "grid",
+                "meter",
+                "heat-pump",
+                "filter"
+            ];
+            readonly labelId: "widgetLabelEnergySymbol";
+            readonly helpId: "widgetHintEnergySymbol";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly 'solar-panel': "widgetScadaSolarPanel";
+                readonly 'wind-turbine': "widgetScadaWindTurbine";
+                readonly generator: "widgetScadaGenerator";
+                readonly transformer: "widgetScadaTransformer";
+                readonly inverter: "widgetScadaInverter";
+                readonly grid: "widgetScadaGrid";
+                readonly meter: "widgetScadaMeter";
+                readonly 'heat-pump': "widgetScadaHeatPump";
+                readonly filter: "widgetScadaFilter";
+            };
         };
         readonly onAt: {
             readonly kind: "number";
@@ -10617,6 +11234,12 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'status-grid': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -10785,12 +11408,6 @@ export declare function commandStatusLabel(status: string): string;
 export declare function createBuiltinWidgetRegistry(): WidgetRegistry;
 ```
 
-## `.:css`
-
-```ts
-re-export of css from @devicechain/widget-sdk
-```
-
 ## `.:defaultValues`
 
 ```ts
@@ -10873,24 +11490,6 @@ export declare const eventLogWidget: import("@devicechain/widget-sdk").WidgetDef
 }>;
 ```
 
-## `.:fitValueFont`
-
-```ts
-re-export of fitValueFont from @devicechain/widget-sdk
-```
-
-## `.:flashBackgroundStyle`
-
-```ts
-re-export of flashBackgroundStyle from @devicechain/widget-sdk
-```
-
-## `.:flashTextStyle`
-
-```ts
-re-export of flashTextStyle from @devicechain/widget-sdk
-```
-
 ## `.:formatAbsoluteRange`
 
 ```ts
@@ -10913,12 +11512,6 @@ export declare function highestSeverity(severities: string[]): string | undefine
 
 ```ts
 export declare function isScalar(param: CommandParameter): boolean;
-```
-
-## `.:isTerminalStatus`
-
-```ts
-export declare function isTerminalStatus(status: string): boolean;
 ```
 
 ## `.:landStyleFrom`
@@ -10962,22 +11555,10 @@ export declare const markdownWidget: import("@devicechain/widget-sdk").WidgetDef
 export declare function numberOptionSpec(type: WidgetType, key: string): NumberOptionSpec | undefined;
 ```
 
-## `.:optBoolean`
-
-```ts
-re-export of optBoolean from @devicechain/widget-sdk
-```
-
 ## `.:parseParameterSchema`
 
 ```ts
 export declare function parseParameterSchema(schema: string | null | undefined): CommandParameter[];
-```
-
-## `.:pickSample`
-
-```ts
-re-export of pickSample from @devicechain/widget-sdk
 ```
 
 ## `.:placeable`
@@ -11029,12 +11610,6 @@ export declare const readDeviceEventPage: EventPageReader;
 export declare function rejectedLinkNote(rejected: AbsoluteLinkRejection, labels?: TimeRangeLabels): string;
 ```
 
-## `.:resolveChartTheme`
-
-```ts
-re-export of resolveChartTheme from @devicechain/widget-sdk
-```
-
 ## `.:resolveWidgets`
 
 ```ts
@@ -11065,12 +11640,6 @@ export declare function severityRank(severity: string): number;
 export declare function stripUnknownOptions<T extends WidgetCarrier>(definition: T, options?: DefinitionValidationOptions): T;
 ```
 
-## `.:useAlarmStream`
-
-```ts
-re-export of useAlarmStream from @devicechain/widget-sdk
-```
-
 ## `.:useBoardTimeRange`
 
 ```ts
@@ -11095,112 +11664,16 @@ export declare function useBoundDevices(props: {
 }): BoundDevices;
 ```
 
-## `.:useCandidates`
-
-```ts
-re-export of useCandidates from @devicechain/widget-sdk
-```
-
-## `.:useChartTheme`
-
-```ts
-re-export of useChartTheme from @devicechain/widget-sdk
-```
-
-## `.:useCommandStream`
-
-```ts
-re-export of useCommandStream from @devicechain/widget-sdk
-```
-
-## `.:useDashboardHub`
-
-```ts
-re-export of useDashboardHub from @devicechain/widget-sdk
-```
-
-## `.:useDatasourceAvailability`
-
-```ts
-re-export of useDatasourceAvailability from @devicechain/widget-sdk
-```
-
-## `.:useFlashOnChange`
-
-```ts
-re-export of useFlashOnChange from @devicechain/widget-sdk
-```
-
-## `.:useHubConnectionState`
-
-```ts
-re-export of useHubConnectionState from @devicechain/widget-sdk
-```
-
-## `.:useLocationStream`
-
-```ts
-re-export of useLocationStream from @devicechain/widget-sdk
-```
-
 ## `.:useMapRuntime`
 
 ```ts
 export declare function useMapRuntime(): MapRuntime | null;
 ```
 
-## `.:useMeasurementStream`
-
-```ts
-re-export of useMeasurementStream from @devicechain/widget-sdk
-```
-
-## `.:useResolvedBindings`
-
-```ts
-re-export of useResolvedBindings from @devicechain/widget-sdk
-```
-
-## `.:useSlotCandidates`
-
-```ts
-re-export of useSlotCandidates from @devicechain/widget-sdk
-```
-
 ## `.:useTenantBasemap`
 
 ```ts
 export declare function useTenantBasemap(): Basemap | null;
-```
-
-## `.:useViewerBindings`
-
-```ts
-re-export of useViewerBindings from @devicechain/widget-sdk
-```
-
-## `.:useWidgetCandidates`
-
-```ts
-re-export of useWidgetCandidates from @devicechain/widget-sdk
-```
-
-## `.:useWidgetSelect`
-
-```ts
-re-export of useWidgetSelect from @devicechain/widget-sdk
-```
-
-## `.:useWidgetThemeRoot`
-
-```ts
-re-export of useWidgetThemeRoot from @devicechain/widget-sdk
-```
-
-## `.:useWidgetTimeZone`
-
-```ts
-re-export of useWidgetTimeZone from @devicechain/widget-sdk
 ```
 
 ## `.:validateDefinitionOptions`
@@ -11487,6 +11960,77 @@ export declare const builtinWidgetDescriptors: {
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
         };
+        readonly seriesType: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "line",
+                "bar",
+                "area"
+            ];
+            readonly disabledOptions: {
+                bar: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                area: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelTimeSeriesType";
+            readonly helpId: "widgetHintTimeSeriesType";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly line: "widgetTimeSeriesLine";
+                readonly bar: "widgetTimeSeriesBar";
+                readonly area: "widgetTimeSeriesArea";
+            };
+        };
+        readonly compareTo: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "previousPeriod",
+                "dayAgo",
+                "weekAgo"
+            ];
+            readonly disabledOptions: {
+                previousPeriod: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                dayAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+                weekAgo: readonly [
+                    "markAlarms",
+                    "markAlarmsScope",
+                    "markCommands",
+                    "timeBrush",
+                    "exactSeed"
+                ];
+            };
+            readonly labelId: "widgetLabelCompareTo";
+            readonly helpId: "widgetHintCompareTo";
+            readonly placeholderId: "widgetPlaceholderNone";
+            readonly valueLabelIds: {
+                readonly previousPeriod: "widgetComparePreviousPeriod";
+                readonly dayAgo: "widgetCompareDayAgo";
+                readonly weekAgo: "widgetCompareWeekAgo";
+            };
+        };
         readonly timeBrush: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelTimeBrush";
@@ -11560,6 +12104,10 @@ export declare const builtinWidgetDescriptors: {
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly flashOnChange: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetFlashOnChange';
@@ -11588,6 +12136,12 @@ export declare const builtinWidgetDescriptors: {
             readonly kind: 'boolean';
             readonly labelId: 'widgetLabelPreviousPeriod';
             readonly helpId: 'widgetHintPreviousPeriod';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly gauge: WidgetDescriptor<"measurement", DocumentedSpecs<{
@@ -11656,6 +12210,10 @@ export declare const builtinWidgetDescriptors: {
                     readonly labelId: 'widgetLabelThresholdLabel';
                 };
             };
+        };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
         };
         readonly flashOnChange: {
             readonly kind: 'boolean';
@@ -11906,6 +12464,11 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly viewerFilters: {
+            readonly kind: "boolean";
+            readonly labelId: "widgetLabelViewerFilters";
+            readonly helpId: "widgetHintViewerFilters";
+        };
         readonly groupBy: {
             readonly kind: "enum";
             readonly values: readonly [
@@ -11962,6 +12525,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'alarm-count': WidgetDescriptor<"alarm", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -12014,8 +12585,22 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetPlaceholderAny';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>;
     readonly 'alarm-severity': WidgetDescriptor<"alarm", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -12053,6 +12638,12 @@ export declare const builtinWidgetDescriptors: {
             readonly control: "device-type";
             readonly labelId: "widgetLabelAlarmSeverityType";
             readonly helpId: "widgetHintAlarmSeverityType";
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'command-button': WidgetDescriptor<"control", DocumentedSpecs<{
@@ -12961,6 +13552,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'stat-card': WidgetDescriptor<"aggregate", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -13041,6 +13640,10 @@ export declare const builtinWidgetDescriptors: {
                 };
             };
         };
+        readonly showBandLabel: {
+            readonly kind: 'boolean';
+            readonly labelId: 'widgetLabelShowBandLabel';
+        };
         readonly sparkline: {
             readonly kind: "boolean";
             readonly labelId: "widgetLabelSparkline";
@@ -13094,6 +13697,12 @@ export declare const builtinWidgetDescriptors: {
             };
             readonly placeholderId: 'widgetBucketAuto';
             readonly placeholder: 'Automatic';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'bar-chart': WidgetDescriptor<"measurement", DocumentedSpecs<{
@@ -13349,6 +13958,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'fleet-count': WidgetDescriptor<"measurement", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -13424,6 +14041,12 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
+        };
     }>>;
     readonly 'device-status': WidgetDescriptor<"measurement", DocumentedSpecs<{
         readonly title: {
@@ -13439,6 +14062,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'online-doughnut': WidgetDescriptor<"measurement", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -13449,6 +14080,12 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelStaleAfter';
             readonly helpId: 'widgetHintStaleAfter';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'history-table': WidgetDescriptor<"measurement", DocumentedSpecs<{
@@ -13521,6 +14158,14 @@ export declare const builtinWidgetDescriptors: {
         };
     }>>;
     readonly 'scada-symbol': WidgetDescriptor<"measurement", DocumentedSpecs<{
+        readonly openBoard: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoard';
+        };
+        readonly openBoardSlot: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelOpenBoardSlot';
+        };
         readonly title: {
             readonly kind: 'string';
             readonly labelId: 'widgetLabelTitle';
@@ -13557,6 +14202,34 @@ export declare const builtinWidgetDescriptors: {
                 readonly light: "widgetScadaLight";
             };
             readonly placeholderId: "widgetPlaceholderDefault";
+        };
+        readonly energySymbol: {
+            readonly kind: "enum";
+            readonly values: readonly [
+                "solar-panel",
+                "wind-turbine",
+                "generator",
+                "transformer",
+                "inverter",
+                "grid",
+                "meter",
+                "heat-pump",
+                "filter"
+            ];
+            readonly labelId: "widgetLabelEnergySymbol";
+            readonly helpId: "widgetHintEnergySymbol";
+            readonly placeholderId: "widgetPlaceholderDefault";
+            readonly valueLabelIds: {
+                readonly 'solar-panel': "widgetScadaSolarPanel";
+                readonly 'wind-turbine': "widgetScadaWindTurbine";
+                readonly generator: "widgetScadaGenerator";
+                readonly transformer: "widgetScadaTransformer";
+                readonly inverter: "widgetScadaInverter";
+                readonly grid: "widgetScadaGrid";
+                readonly meter: "widgetScadaMeter";
+                readonly 'heat-pump': "widgetScadaHeatPump";
+                readonly filter: "widgetScadaFilter";
+            };
         };
         readonly onAt: {
             readonly kind: "number";
@@ -13646,6 +14319,12 @@ export declare const builtinWidgetDescriptors: {
             readonly min: 1;
             readonly labelId: 'widgetLabelWindow';
             readonly helpId: 'widgetHintWindow';
+        };
+        readonly selectionTarget: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTargetSlot';
+            readonly helpId: 'widgetTargetSlotHint';
+            readonly control: 'slot-target';
         };
     }>>;
     readonly 'status-grid': WidgetDescriptor<"measurement", DocumentedSpecs<{
@@ -13826,12 +14505,6 @@ type OptionsById = {
 
 ```ts
 export declare const WIDGET_OPTIONS: OptionsById;
-```
-
-## `~registry:Descriptors`
-
-```ts
-type Descriptors = typeof builtinWidgetDescriptors;
 ```
 
 ## `~widgets/time-series-chart:TimeSeriesProps`

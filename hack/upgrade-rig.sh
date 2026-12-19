@@ -1159,6 +1159,16 @@ tofu_default_any() {
   return 0
 }
 
+# baseline_knows_unscoped_setting says whether the baseline chart (the directory given) renders
+# DC_UNSCOPED_CLIENT_CREDENTIALS, that is, knows functionalAreas.user-management.unscopedClientCredentials.
+# v1.17 does not. v2.0 refuses a resource-bound client_credentials request without a scope whatever
+# the setting says, and dcctl refuses to enter v2.0 while a v1.18 user-management pod is not
+# enforcing, so such a baseline is installed with it set to enforce.
+baseline_knows_unscoped_setting() {
+  local chart="${1:?}"
+  grep -qs 'DC_UNSCOPED_CLIENT_CREDENTIALS' "$chart/templates/deployment.yaml"
+}
+
 pin_baseline_charts() {
   local var pin baseline_default pinned=() head_vars=() baseline_vars=()
   for var in nats_chart_version ingress_nginx_chart_version cert_manager_chart_version; do
@@ -1617,6 +1627,13 @@ cmd_up() {
       fail "DC_V118_SNAPSHOT=1 requires a separate v1.17.0 run with the explicit-list phase off"
     printf 'fleetSnapshotScalePreview:\n  enabled: true\nfunctionalAreas:\n  device-management:\n    replicas: 2\n' >"$work/v118-snapshot-values.yaml"
     area_args+=(--values "$work/v118-snapshot-values.yaml")
+  fi
+  if baseline_knows_unscoped_setting "$baseline_src/deploy/helm/devicechain"; then
+    printf 'functionalAreas:\n  user-management:\n    unscopedClientCredentials: enforce\n' >"$work/unscoped-enforce-values.yaml"
+    area_args+=(--values "$work/unscoped-enforce-values.yaml")
+    note "$baseline_tag knows unscopedClientCredentials: installing it enforcing, so the v2.0 entry check admits the rollout"
+  else
+    note "$baseline_tag predates unscopedClientCredentials; nothing to enforce"
   fi
   if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
     [[ "$baseline_tag" == v1.18.0 && "$bulkroll" == 0 && "$mode" != --tokceil &&
@@ -9550,6 +9567,22 @@ selftest_images() (
   done
 )
 
+selftest_unscoped() (
+  local work
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work/new/templates" "$work/old/templates"
+  printf '            - name: DC_UNSCOPED_CLIENT_CREDENTIALS\n' >"$work/new/templates/deployment.yaml"
+  printf '            - name: DC_SERVICE_TOKEN_CEILING_MODE\n' >"$work/old/templates/deployment.yaml"
+  baseline_knows_unscoped_setting "$work/new" ||
+    fail "SELF-TEST FAILED: a chart that renders the setting was read as not knowing it"
+  baseline_knows_unscoped_setting "$work/old" &&
+    fail "SELF-TEST FAILED: a chart without the setting was read as knowing it"
+  baseline_knows_unscoped_setting "$work/missing" &&
+    fail "SELF-TEST FAILED: a missing chart was read as knowing the setting"
+  note "the enforce overlay is applied to a baseline that knows the setting and to no other ✓"
+)
+
 selftest_claims() (
   local work ran_file out
   work="$(mktemp -d)"
@@ -10157,6 +10190,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_v19
   selftest_bulkchange
   selftest_claims
+  selftest_unscoped
   selftest_automation
   selftest_reviewroll
   selftest_bulkroll
@@ -10686,6 +10720,7 @@ selftest)
   clis) selftest_drill_clis ;;
   prebuild) selftest_prebuild ;;
   claims) selftest_claims ;;
+  unscoped) selftest_unscoped ;;
   automation)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"
