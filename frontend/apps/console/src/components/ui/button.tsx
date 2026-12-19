@@ -13,7 +13,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/75",
+        default: "bg-primary-fill text-primary-foreground hover:bg-primary-fill-hover active:bg-primary-fill-hover",
         destructive:
           // A filled surface carrying white text, so it takes the FILL token rather than
           // the ink one — see the token block in index.css.
@@ -34,7 +34,7 @@ const buttonVariants = cva(
       },
       size: {
         default: "h-10 px-4 py-2",
-        sm: "h-9 rounded-md px-3",
+        sm: "h-10 rounded-md px-3 sm:h-9",
         lg: "h-11 rounded-md px-8",
         icon: "h-10 w-10",
         // For a button that sits IN a line of text rather than beside it: no height

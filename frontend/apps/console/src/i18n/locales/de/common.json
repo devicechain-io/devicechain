@@ -89,6 +89,7 @@
   "searchFailed": "Die Suche ist fehlgeschlagen. Bitte erneut versuchen.",
   "searching": "Suche läuft…",
   "select": "Auswählen…",
+  "scrollableTable": "Scrollbare Tabelle",
   "sidebar": "Seitenleiste",
   "sidebarMobileDescription": "Zeigt die mobile Seitenleiste an.",
   "tenantFallback": "Mandant",
