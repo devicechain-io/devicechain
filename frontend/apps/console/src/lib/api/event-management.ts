@@ -372,3 +372,28 @@ export async function getHourlyCounts(name: string, startTime: Date): Promise<Ho
   });
   return data.bucketedMeasurements;
 }
+
+const DEVICE_READING_TRENDS = graphql(`
+  query DeviceReadingTrends($criteria: MeasurementAggregationCriteria!) {
+    bucketedMeasurements(criteria: $criteria) {
+      name
+      bucketStart
+      avg
+    }
+  }
+`);
+
+export const DEVICE_TREND_HOURS = 6;
+export const DEVICE_TREND_BUCKET_SECONDS = 900;
+
+export async function getDeviceReadingTrends(deviceToken: string, now: number) {
+  const data = await gql('event-management', DEVICE_READING_TRENDS, {
+    criteria: {
+      deviceToken,
+      startTime: new Date(now - DEVICE_TREND_HOURS * 3600000).toISOString(),
+      endTime: new Date(now).toISOString(),
+      intervalSeconds: DEVICE_TREND_BUCKET_SECONDS,
+    },
+  });
+  return data.bucketedMeasurements;
+}

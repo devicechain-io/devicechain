@@ -2512,7 +2512,7 @@ export type AlarmsNamedQueryVariables = Exact<{
 }>;
 
 
-export type AlarmsNamedQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, alarmName: string | null, originatorName: string | null, severity: string, raisedTime: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type AlarmsNamedQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, alarmName: string | null, originatorName: string | null, metricKey: string, state: string, acknowledged: boolean, acknowledgedTime: string | null, clearedTime: string | null, severity: string, raisedTime: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type AcknowledgeAlarmMutationVariables = Exact<{
   token: string;
@@ -3085,6 +3085,13 @@ export type DeviceConfigurationQueryVariables = Exact<{
 
 export type DeviceConfigurationQuery = { deviceConfiguration: { pending: boolean, stale: boolean, undeclared: Array<string>, invalid: Array<string>, desired: { revision: number, digest: string, document: string, createdAt: string | null, actor: string } | null, reported: { revision: number | null, digest: string | null, status: string | null, errors: Array<string>, reportedAt: string | null, lastSyncAt: string | null } | null } | null };
 
+export type DeviceConfigurationSummaryQueryVariables = Exact<{
+  deviceToken: string;
+}>;
+
+
+export type DeviceConfigurationSummaryQuery = { deviceConfiguration: { pending: boolean, desired: { revision: number, createdAt: string | null } | null, reported: { status: string | null, reportedAt: string | null } | null } | null };
+
 export type DeviceConfigurationRevisionsQueryVariables = Exact<{
   deviceToken: string;
   pagination: PaginationInput;
@@ -3145,6 +3152,13 @@ export type DeviceByTokenQueryVariables = Exact<{
 
 
 export type DeviceByTokenQuery = { devicesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, aliases: Array<{ scheme: string, value: string }> | null, gateway: { token: string, name: string | null } | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }> };
+
+export type DeviceInstalledPositionQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DeviceInstalledPositionQuery = { devicesByToken: Array<{ installedPosition: { latitude: number, longitude: number } | null }> };
 
 export type DeviceTokenQuarantineQueryVariables = Exact<{
   token: string;
@@ -4168,6 +4182,11 @@ export const AlarmsNamedDocument = new TypedDocumentString(`
       alarmKey
       alarmName
       originatorName
+      metricKey
+      state
+      acknowledged
+      acknowledgedTime
+      clearedTime
       severity
       raisedTime
     }
@@ -5634,6 +5653,21 @@ export const DeviceConfigurationDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceConfigurationQuery, DeviceConfigurationQueryVariables>;
+export const DeviceConfigurationSummaryDocument = new TypedDocumentString(`
+    query DeviceConfigurationSummary($deviceToken: String!) {
+  deviceConfiguration(deviceToken: $deviceToken) {
+    pending
+    desired {
+      revision
+      createdAt
+    }
+    reported {
+      status
+      reportedAt
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceConfigurationSummaryQuery, DeviceConfigurationSummaryQueryVariables>;
 export const DeviceConfigurationRevisionsDocument = new TypedDocumentString(`
     query DeviceConfigurationRevisions($deviceToken: String!, $pagination: PaginationInput!) {
   deviceConfigurationRevisions(deviceToken: $deviceToken, pagination: $pagination) {
@@ -5782,6 +5816,16 @@ export const DeviceByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceByTokenQuery, DeviceByTokenQueryVariables>;
+export const DeviceInstalledPositionDocument = new TypedDocumentString(`
+    query DeviceInstalledPosition($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    installedPosition {
+      latitude
+      longitude
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceInstalledPositionQuery, DeviceInstalledPositionQueryVariables>;
 export const DeviceTokenQuarantineDocument = new TypedDocumentString(`
     query DeviceTokenQuarantine($token: String!) {
   deviceTokenQuarantine(token: $token) {
