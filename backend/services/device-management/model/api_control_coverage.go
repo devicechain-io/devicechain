@@ -176,7 +176,8 @@ func (api *Api) ControlCoverageOf(ctx context.Context, deviceIDs []uint) (*Contr
 // issue a second query or depend on the hold table.
 func holdMode(tx *gorm.DB) any {
 	if !attributeClaimsEnabled {
-		return false
+		// A literal: PostgreSQL types a bare parameter in a select list as text.
+		return gorm.Expr("FALSE")
 	}
 	return gorm.Expr("EXISTS (?)", tx.Model(&controlProjection{}).Select("1").Where("effective = ?", control.ModeEnforce))
 }
