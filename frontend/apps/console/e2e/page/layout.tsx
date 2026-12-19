@@ -14,6 +14,9 @@
 //   layout.html?surface=decoder            the device-profile Decoder tab, over a decoder with a field row,
 //                                          a JSON-less raw row and a map row, a vector and a draft that
 //                                          differs from the active version
+//   layout.html?surface=header             a standard page header whose action slot holds four filters
+//                                          (one with no width of its own) and a button, beside a 16rem
+//                                          sidebar, as the Alarms page lays it out
 //   &labels=none                           (versions) a history in which no version has a label
 //   &lang=es                               the locale (default en)
 //   &theme=light                           light; anything else is dark, the console default
@@ -36,7 +39,10 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
+import { Button } from '@/components/ui/button';
+import { Combobox } from '@/components/ui/combobox';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { PageShell } from '@/components/ui/page-shell';
 import { ToastProvider } from '@/components/ui/toast';
 import { WidgetConfigPanel } from '@/routes/dashboards/editor/WidgetConfigPanel';
 import { DashboardCanvas } from '@/routes/dashboards/editor/DashboardCanvas';
@@ -235,8 +241,29 @@ async function main() {
         <DecoderPanelView profileToken="thermostat" activeVersion={3} canWrite={params.get('readonly') !== '1'} />
       </div>
     );
+  } else if (surface === 'header') {
+    const options = [{ value: 'a', label: 'Option A' }, { value: 'b', label: 'Option B' }];
+    page = (
+      <div style={{ marginLeft: 256, height: '100vh' }}>
+        <PageShell
+          title="Alarms"
+          description="Active and historical alarms across the tenant's devices"
+          action={
+            <div className="flex items-center gap-2">
+              <Combobox className="h-9 w-36" placeholder="All states" value="" onChange={() => {}} options={options} />
+              <Combobox className="h-9 w-40" placeholder="All severities" value="" onChange={() => {}} options={options} />
+              <Combobox className="h-9 w-44" placeholder="Any acknowledgement" value="" onChange={() => {}} options={options} />
+              <Combobox ariaLabel="History" placeholder="Any maintenance history" value="" onChange={() => {}} options={options} />
+              <Button variant="outline" size="sm">Export</Button>
+            </div>
+          }
+        >
+          <p>Body</p>
+        </PageShell>
+      </div>
+    );
   } else {
-    throw new Error(`surface must be versions, canvas, settings or decoder, got '${surface}'`);
+    throw new Error(`surface must be versions, canvas, settings, decoder or header, got '${surface}'`);
   }
   createRoot(document.getElementById('root')!).render(
     <ToastProvider>
