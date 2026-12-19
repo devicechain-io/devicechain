@@ -92,10 +92,13 @@ func init() {
 
 type attributeTxContextKey struct{}
 type attributeTxState struct {
-	path   string
-	owner  uint
-	locked bool
-	pool   gorm.ConnPool
+	caller     context.Context
+	activation *control.Activation
+	barrier    membershipBarrier
+	path       string
+	owner      uint
+	locked     bool
+	pool       gorm.ConnPool
 }
 
 func attributeRowError(err error) error {
@@ -104,17 +107,52 @@ func attributeRowError(err error) error {
 	}
 	return err
 }
+
+// A scoped device writer can see the owner, but cannot read arbitrary
+// attribute or membership tables. Recheck that device under the caller's
+// scope after locking it, on every pass. Use the tenant fact context only
+// for that device's internal work, retaining the caller for hold admission.
+func (api *Api) scopedAttributeWrite(tx *gorm.DB, kind, scope string, id uint) (*gorm.DB, error) {
+	ctx := tx.Statement.Context
+	if _, limited := auth.ScopeFromContext(ctx); !limited || !attributeClaimsEnabled || !attributeOriginStamped(kind, scope) {
+		return tx, nil
+	}
+	if _, err := auth.AuthorizeScoped(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	fact := tx.WithContext(controlFactContext(ctx))
+	if err := lockAttributeOwnerTx(ctx, fact, kind, id); err != nil {
+		return nil, err
+	}
+	if err := tx.Select("id").First(&Device{}, id).Error; err != nil {
+		return nil, err
+	}
+	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if active.Mode != control.ModeEnforce || !active.Verified {
+		return nil, auth.ErrScopeUnsupported
+	}
+	state := ctx.Value(attributeTxContextKey{}).(*attributeTxState)
+	state.caller, state.activation = ctx, &active
+	return fact, nil
+}
+
 func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(tx *gorm.DB) error) error {
-	deadlocks := 0
-	for attempt := 0; attempt < attributeWriteAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	// The next attempt of a write makes its own request, so a cancelled one is retryable too.
+	return holdRetry(retryAttributeTx(ctx, path, func() error {
 		state := &attributeTxState{path: path}
 		attemptCtx := context.WithValue(ctx, attributeTxContextKey{}, state)
 		err := api.RDB.DB(attemptCtx).Transaction(func(tx *gorm.DB) error {
 			if err := fn(tx); err != nil {
 				return err
+			}
+			if len(state.barrier.joins) > 0 {
+				return errPrepareMembership
+			}
+			if state.barrier.pending != nil {
+				return errHoldChanged
 			}
 			if attributeBeforeCommitHook != nil {
 				return attributeBeforeCommitHook(tx)
@@ -124,7 +162,34 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 		if err == nil {
 			return nil
 		}
+		if row := state.barrier.delivery; row != nil {
+			if deliveryErr := api.deliverHold(ctx, *row); deliveryErr != nil {
+				return deliveryErr
+			}
+			return err
+		}
+		if errors.Is(err, errPrepareMembership) {
+			return api.commitMembership(ctx, state, fn)
+		}
+		if state.barrier.pending != nil && !retryHoldWrite(err) {
+			return api.cancelRefusedHold(ctx, *state.barrier.pending, err)
+		}
+		return err
+	}), errHoldChanged, errHoldCancelled)
+}
+
+func retryAttributeTx(ctx context.Context, path string, run func() error) error {
+	deadlocks := 0
+	for attempt := 0; attempt < attributeWriteAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := run()
 		switch {
+		case err == nil:
+			return nil
+		case attributeClaimsEnabled && rdb.IsLockNotAvailable(err):
+			return fmt.Errorf("%w: %v", ErrControlClaimsBusy, err)
 		case errors.Is(err, errAttributeRowBusy):
 			if attempt == attributeWriteAttempts-1 {
 				deviceAttributeWriteYields.WithLabelValues(path, "busy").Inc()
@@ -404,9 +469,18 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 		return nil, errControlDeferred
 	}
 	if shared && attributeClaimsEnabled {
-		active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
-		if err != nil {
-			return nil, err
+		state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+		var active control.Activation
+		if state != nil && state.caller != nil {
+			active = *state.activation
+		} else {
+			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+			if err != nil {
+				return nil, err
+			}
+			if state != nil {
+				state.activation = &active
+			}
 		}
 		if required && active.Mode != control.ModeEnforce {
 			return nil, errControlDeferred
@@ -424,11 +498,18 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 					keys = append(keys, op.Key)
 				}
 			}
-			if len(keys) != 0 {
+			if len(ops) > 0 {
+				if state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState); state != nil {
+					if err := state.barrier.bind(api, tx, entityId, stamp.Writer, ops); err != nil {
+						return nil, err
+					}
+				}
 				capture, err = api.lockedAttributeControl(tx, entityId, active)
 				if err != nil {
 					return nil, err
 				}
+			}
+			if len(keys) != 0 {
 				keys = slices.Compact(keys)
 				admitted = make(map[string]controljournal.Row, len(keys))
 				for _, key := range keys {

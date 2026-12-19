@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -119,6 +120,21 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 			row.EntityType, row.EntityId, row.Scope, row.AttrKey).First(&attr).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return attributeRowError(err)
+		}
+		if attributeClaimsEnabled && row.EntityType == "device" && membershipScopeEligible(row.EntityType, row.Scope) {
+			active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+			if err != nil {
+				return err
+			}
+			state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+			state.activation = &active
+			if active.Mode == control.ModeEnforce {
+				state.barrier.request = holdRequest{Operation: "REPAIR", Actor: "attribute-repair", Path: state.path, Line: row.ID,
+					ScopeRef: controlDeviceScopeRef(row.EntityId), Points: []byte(row.AttrKey)}
+				if _, err := api.lockedAttributeControl(tx, row.EntityId, active); err != nil {
+					return err
+				}
+			}
 		}
 		var admit configurationAdmission
 		if configurationScopeEligible(row.EntityType, row.Scope) {
