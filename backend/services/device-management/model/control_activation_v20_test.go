@@ -198,10 +198,6 @@ func TestApplyControlOperation(t *testing.T) {
 	var stages int64
 	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controljournal.ActivationStage{}).Count(&stages).Error)
 	require.Zero(t, stages, "a refusal staged something")
-	staged := op
-	staged.Action = controljournal.ReceiptStaged
-	_, err = e.api.applyControlOwner(e.ctx, ownerCommit, staged)
-	require.ErrorIs(t, err, errControlDeferred, "a step the request does not name")
 
 	started := time.Now().Truncate(time.Microsecond)
 	_, err = apply(controljournal.ReceiptAck, nil)
@@ -212,6 +208,12 @@ func TestApplyControlOperation(t *testing.T) {
 			require.NoError(t, err, "%s", kind)
 			require.False(t, at.Before(started) || at.After(time.Now()), "%s was observed at %s", kind, at)
 			require.Zero(t, at.Nanosecond()%1000)
+		}
+		if kind == controljournal.ReceiptStaged {
+			staged := op
+			staged.Action = kind
+			_, err = e.api.applyControlOwner(e.ctx, ownerCommit, staged)
+			require.ErrorIs(t, err, errControlDeferred, "a step the request does not name")
 		}
 		// A later round of the same operation finds the same stage.
 		op.ProofRound++
