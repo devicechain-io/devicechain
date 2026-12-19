@@ -17,7 +17,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 scripts="$here/../Assets/Towerpulse/Scripts"
 # every file a mutant touches is backed up whole and restored on exit
-files=(Model/BuildingModel.cs Plane/CommandEngine.cs Plane/Readings.cs Plane/Vocabulary.cs Story/CommandCard.cs Story/TintRamp.cs Story/MotionLook.cs Story/ShotFile.cs Story/FrameStats.cs)
+files=(Model/BuildingModel.cs Plane/CommandEngine.cs Plane/Readings.cs Plane/Vocabulary.cs Story/CommandCard.cs Story/TintRamp.cs Story/MotionLook.cs Story/ShotFile.cs Story/FrameStats.cs Story/StoryBinding.cs)
 backups="$(mktemp -d)"
 for f in "${files[@]}"; do mkdir -p "$backups/$(dirname "$f")"; cp "$scripts/$f" "$backups/$f"; done
 restore() { for f in "${files[@]}"; do cp "$backups/$f" "$scripts/$f"; done; }
@@ -58,6 +58,14 @@ mutants=(
   "Story/MotionLook.cs|take: a jump goes unlabelled|modelSecondsPerShowSecond <= 1.05) return null;|modelSecondsPerShowSecond <= 1e9) return null;"
   "Story/MotionLook.cs|take: dusk starts too late|if (h < 17.5) return \"afternoon\";|if (h < 18.5) return \"afternoon\";"
   "Story/FrameStats.cs|bench: the 99th percentile is the mean|P99Ms = Percentile(sorted, 99)|P99Ms = sum / sorted.Count"
+  "Story/ShotFile.cs|story: a platform caption with no fact is accepted|if (shot.CaptionTone == StoryTone.Platform && shot.CaptionFact == null)|if (false)"
+  "Story/ShotFile.cs|story: a fifth chain row is accepted|if (rows.Count > MaxRows)|if (false)"
+  "Story/ShotFile.cs|story: a beat too short to read is accepted|if (!double.IsNaN(shot.DurationS) && shot.DurationS < MinStoryShotS)|if (false)"
+  "Story/ShotFile.cs|story: a story field in a classic file is accepted|foreach (var k in StoryShotKeys)|foreach (var k in new string[0])"
+  "Story/StoryBinding.cs|story: active ignores the clear|return latest != null && (latest.Active || latest.ClearedAtS > simS + 1e-6);|return latest != null;"
+  "Story/StoryBinding.cs|story: a preview alarm counts as the record|a.Source != FactSource.Platform|false"
+  "Story/StoryBinding.cs|story: a fact holds before its model time|a.RaisedAtS > simS + 1e-6) continue;|false) continue;"
+  "Story/StoryBinding.cs|story: the HUD never goes out|bool gone = !double.IsNaN(shot.HudExitS) && t >= shot.HudExitS - 1e-9;|bool gone = false;"
 )
 for m in "${mutants[@]}"; do
   IFS='|' read -r file label from to <<<"$m"

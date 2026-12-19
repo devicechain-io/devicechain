@@ -5,14 +5,18 @@
 # render-take.sh -- turns the RECORDED runs (A, B and, optionally, the rule-disabled control) into the Towerpulse cut and the website loop, from Git Bash on Windows.
 #
 #   render-take.sh plan   --run-a DIR --run-b DIR [--control DIR]   writes tools/take/take-plan.json from what the recordings say happened
-#   render-take.sh render --run-a DIR --run-b DIR [--control DIR]   replays each run through the player's frame renderer and encodes every shot to an mp4
+#   render-take.sh plan   --loop --run-a DIR [--weaker]          writes tools/take/take-loop.json, the website loop's story plan, from run A alone
+#   render-take.sh render --run-a DIR [--run-b DIR] [--control DIR]  replays each run the plan has shots for through the player's frame renderer and encodes
+#                                                            every shot to an mp4 (a run the plan has no shot for is not rendered, and is refused if passed)
 #   render-take.sh owner  --stills DIR                       the annex owner's part (10 s) from console_stills.py's PNGs: the annex board with data, then devices, then alarms
 #   render-take.sh cut    [--owner-clip FILE]                joins the shots (and the console's part, if there is one) into the 90-second cut
-#   render-take.sh loop                                      the 25-second website loop, from the same footage, as mp4 and webp
+#   render-take.sh loop                                      the 25-second website loop, as mp4 and webp: a story plan ("look": "story", take-loop.json)
+#                                                            is the loop itself, its shots joined in order; a classic plan is cut into the old five pieces
 #   render-take.sh sheet                                     a contact sheet of sampled frames, one row per shot
 #
 # Everything is written under Build/take/ (ignored by git): frames/ (deleted after each shot is encoded, only the sampled frames stay in samples/),
-# shots/<id>.mp4, towerpulse-cut.mp4, towerpulse-loop.mp4, towerpulse-loop.webp, contact-sheet.jpg.
+# shots/<id>.mp4, towerpulse-cut.mp4, towerpulse-loop.mp4, towerpulse-loop.webp, contact-sheet.jpg. A story render also keeps samples/<id>/hud.ndjson,
+# what the HUD drew on every frame, which frame_check.py reads.
 #
 # --control DIR is the rule-disabled run's recording (acceptance.sh rule-disabled): the plan gains a `control` shot (the room overheats, no alarm, no
 # command) and `render` films it like the other runs. A plan that has a control shot cannot be rendered without --control, and the reverse is refused too.
@@ -41,24 +45,35 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required on PATH"; }
 cmd="${1:-}"
 [ -n "$cmd" ] || { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2; }
 shift
-RUN_A="" RUN_B="" RUN_C="" OWNER_CLIP="" STILLS=""
+RUN_A="" RUN_B="" RUN_C="" OWNER_CLIP="" STILLS="" LOOP_PLAN="" WEAKER="" PLAN_SET=""
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--loop) LOOP_PLAN=1 ;;
+	--weaker) WEAKER=1 ;;
 	--run-a) RUN_A="${2:?--run-a needs a recording directory}"; shift ;;
 	--run-b) RUN_B="${2:?--run-b needs a recording directory}"; shift ;;
 	--control) RUN_C="${2:?--control needs a recording directory}"; shift ;;
 	--owner-clip) OWNER_CLIP="${2:?--owner-clip needs a file}"; shift ;;
 	--stills) STILLS="${2:?--stills needs a directory}"; shift ;;
 	--out) OUT="${2:?--out needs a directory}"; shift ;;
-	--plan) PLAN="${2:?--plan needs a file}"; shift ;;
+	--plan) PLAN="${2:?--plan needs a file}"; PLAN_SET=1; shift ;;
 	*) die "unknown argument $1" ;;
 	esac
 	shift
 done
 
 PY="$(command -v python3 || command -v python)" || die "python is required"
+# plan --loop writes the loop's own plan unless --plan names another file
+if [ -n "$LOOP_PLAN" ] && [ -z "$PLAN_SET" ]; then PLAN="$HERE/take-loop.json"; fi
 
 cmd_plan() {
+	if [ -n "$LOOP_PLAN" ]; then
+		[ -d "$RUN_A" ] || die "--run-a must be a recording directory"
+		[ -z "$RUN_B$RUN_C" ] || die "the loop is cut from run A alone: --run-b and --control belong to the 90-second cut"
+		"$PY" -I "$HERE/take_plan.py" --loop --run-a "$RUN_A" --out "$PLAN" ${WEAKER:+--weaker}
+		return
+	fi
+	[ -z "$WEAKER" ] || die "--weaker belongs to plan --loop"
 	[ -d "$RUN_A" ] && [ -d "$RUN_B" ] || die "--run-a and --run-b must be recording directories"
 	if [ -n "$RUN_C" ]; then
 		[ -d "$RUN_C" ] || die "--control must be a recording directory"
@@ -69,7 +84,15 @@ cmd_plan() {
 }
 
 plan_shots() { # plan_shots <run>: the shot ids of a run in show order
-	"$PY" -I -c 'import json,sys; [print(s["id"]) for s in json.load(open(sys.argv[1]))["shots"] if s["run"]==sys.argv[2]]' "$PLAN" "$1" | tr -d '\015'
+	"$PY" -I -c 'import json,sys; [print(s["id"]) for s in json.load(open(sys.argv[1], encoding="utf-8"))["shots"] if s["run"]==sys.argv[2]]' "$PLAN" "$1" | tr -d '\015'
+}
+
+plan_look() { # the plan's look: story or classic
+	"$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("look", "classic"))' "$PLAN" | tr -d '\015'
+}
+
+all_shots() { # every shot id in show order
+	"$PY" -I -c 'import json,sys; [print(s["id"]) for s in json.load(open(sys.argv[1], encoding="utf-8"))["shots"]]' "$PLAN" | tr -d '\015'
 }
 
 encode_shot() { # encode_shot <frames dir> <out mp4>
@@ -90,8 +113,11 @@ render_run() { # render_run <A|B|control> <recording dir>
 		[ -f "$frames/$id/frame_000001.jpg" ] || die "shot $id has no frames"
 		n="$(find "$frames/$id" -maxdepth 1 -name 'frame_*.jpg' | wc -l)"
 		log "shot $id: $n frames"
-		# keep one frame a second (and the last) for the frame check and the contact sheet, then encode, then drop the frames
+		# keep one frame a second (and the last) for the frame check and the contact sheet, then encode, then drop the frames; an earlier render's samples
+		# of the same shot go first, or the check would read them too
+		rm -rf "${OUT:?}/samples/${id:?}"
 		mkdir -p "$OUT/samples/$id"
+		[ ! -f "$frames/$id/hud.ndjson" ] || cp "$frames/$id/hud.ndjson" "$OUT/samples/$id/"
 		local i=1
 		while [ "$i" -le "$n" ]; do
 			cp "$frames/$id/$(printf 'frame_%06d.jpg' "$i")" "$OUT/samples/$id/"
@@ -107,14 +133,22 @@ cmd_render() {
 	[ -f "$PLAYER" ] || die "no player at $PLAYER: build it first"
 	[ -f "$PLAN" ] || die "no plan at $PLAN: run '$0 plan' first"
 	need ffmpeg
-	# the plan and the arguments must agree about the control run: a control shot with no recording, or a recording the plan has no shot for, is a mistake
-	local has_control
-	has_control="$(plan_shots control | wc -l)"
-	if [ "$has_control" -gt 0 ] && [ -z "$RUN_C" ]; then die "the plan has a control shot: pass --control DIR (the rule-disabled run's recording)"; fi
-	if [ "$has_control" -eq 0 ] && [ -n "$RUN_C" ]; then die "--control was given but the plan has no control shot: re-run '$0 plan ... --control DIR'"; fi
-	render_run A "$RUN_A"
-	render_run B "$RUN_B"
-	[ -z "$RUN_C" ] || render_run control "$RUN_C"
+	# the plan and the arguments must agree about every run: a run's shots with no recording, or a recording the plan has no shot for, is a mistake.
+	# Only the runs the plan uses are rendered (the loop is run A alone; the player refuses a run it has no shot for).
+	local run rec n rendered=0
+	for run in A B control; do
+		case "$run" in A) rec="$RUN_A" ;; B) rec="$RUN_B" ;; control) rec="$RUN_C" ;; esac
+		n="$(plan_shots "$run" | wc -l)"
+		if [ "$n" -gt 0 ] && [ -z "$rec" ]; then die "the plan has shots from run $run: pass its recording (--run-a, --run-b or --control)"; fi
+		if [ "$n" -eq 0 ] && [ -n "$rec" ]; then die "a recording was given for run $run but the plan has no shot from it: re-run '$0 plan' with the runs it should use"; fi
+	done
+	for run in A B control; do
+		case "$run" in A) rec="$RUN_A" ;; B) rec="$RUN_B" ;; control) rec="$RUN_C" ;; esac
+		[ -n "$rec" ] || continue
+		render_run "$run" "$rec"
+		rendered=$((rendered + 1))
+	done
+	[ "$rendered" -gt 0 ] || die "the plan has no shot from any run"
 	log "done: $(find "$OUT/shots" -name "*.mp4" | wc -l) shot clips in $OUT/shots"
 }
 
@@ -157,9 +191,19 @@ LOOP_PIECES=("establish 0 4" "hot-room-alarm 1 6" "hot-room-cools 12 6" "chiller
 
 cmd_loop() {
 	need ffmpeg
-	local parts=() p id ss len i=0 f
-	for p in "${LOOP_PIECES[@]}"; do
+	local parts=() pieces=() p id ss len i=0 f
+	# a story plan IS the loop: its shots, whole, in order. A classic plan is cut into the old pieces.
+	if [ "$(plan_look)" = story ]; then
+		while IFS= read -r id; do pieces+=("$id 0 $("$PY" -I -c 'import json,sys; print([s["durationS"] for s in json.load(open(sys.argv[1], encoding="utf-8"))["shots"] if s["id"]==sys.argv[2]][0])' "$PLAN" "$id" | tr -d '\015')"); done < <(all_shots)
+	else
+		pieces=("${LOOP_PIECES[@]}")
+	fi
+	[ "${#pieces[@]}" -gt 0 ] || die "the plan has no shot to loop"
+	# a failed earlier run leaves its list behind: start this one empty, or its lines are joined in again
+	: >"$OUT/loop.txt.new"
+	for p in "${pieces[@]}"; do
 		read -r id ss len <<<"$p"
+		[ -f "$OUT/shots/$id.mp4" ] || die "no clip for shot $id: render first"
 		f="$OUT/loop-part-$i.mp4"
 		ffmpeg -nostdin -loglevel error -y -ss "$ss" -t "$len" -i "$OUT/shots/$id.mp4" -c:v libx264 -pix_fmt yuv420p -crf 17 -r "$FPS" "$f"
 		printf "file '%s'\n" "$(win "$f")" >>"$OUT/loop.txt.new"
