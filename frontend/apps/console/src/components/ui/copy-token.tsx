@@ -6,6 +6,7 @@
 // `titleAdornment` slot): a token is the id everything else references, so it belongs
 // beside the human name and must be trivially copyable.
 
+import { isClipped, TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Check } from 'lucide-react';
@@ -25,6 +26,7 @@ export function CopyToken({
   const { t } = useTranslation('common');
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
+  const labelRef = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   // Clear the pending "copied" reset if the component unmounts mid-flash.
@@ -44,24 +46,25 @@ export function CopyToken({
   };
 
   return (
-    <button
-      type="button"
-      onClick={copy}
-      title={t('copyTitle', { value })}
-      aria-label={t('copyAria', { value })}
-      className={cn(
-        'inline-flex min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5',
-        'font-mono text-xs text-muted-foreground transition-colors hover:text-foreground',
-        'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-        className,
-      )}
-    >
-      <span className="min-w-0 truncate">{display ?? value}</span>
-      {copied ? (
-        <Check size={12} className="shrink-0 text-emerald-500" aria-hidden />
-      ) : (
-        <Copy size={12} className="shrink-0" aria-hidden />
-      )}
-    </button>
+    <TextTooltip text={value} canOpen={() => (display != null && display !== value) || isClipped(labelRef.current)}>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={t('copyAria', { value })}
+        className={cn(
+          'inline-flex min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5',
+          'font-mono text-xs text-muted-foreground transition-colors hover:text-foreground',
+          'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          className,
+        )}
+      >
+        <span ref={labelRef} className="min-w-0 truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere">{display ?? value}</span>
+        {copied ? (
+          <Check size={12} className="shrink-0 text-emerald-500" aria-hidden />
+        ) : (
+          <Copy size={12} className="shrink-0" aria-hidden />
+        )}
+      </button>
+    </TextTooltip>
   );
 }

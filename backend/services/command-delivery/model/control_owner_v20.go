@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -100,33 +102,86 @@ func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjecti
 	return api.currentBinding(tx, i.ActivationBinding, time.Now())
 }
 
-// The coordinator supplies an authenticated operation, not just a well-shaped
-// receipt. It must verify the signature, live UM incarnation, lifecycle and
-// phase authorization (including the complete ACK set for RELEASE). No served
-// writer or device-management permit authority is added here.
+// errHandoffsUnproven refuses HANDOFFS_CLEAR for every tenant. Reservations account for the
+// sends of an enforced tenant only, so nothing here can prove that a send made in SHADOW has
+// left this pod.
+var errHandoffsUnproven = fmt.Errorf("%w: handoffs made before activation are not accounted for", errControlDeferred)
+
+// ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
+// the database time of the state it left or read. UM's signature covers the tenant's
+// lifecycle and incarnation and the authority for the phase, with both ACKs for RELEASED.
+// No endpoint calls this yet, and it refuses while enforcement is compiled off.
+func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
+	if !api.checksControl() || !op.Valid() || op.Owner != controljournal.CommandDelivery {
+		return time.Time{}, errControlDeferred
+	}
+	binding, err := op.ActivationBinding.Canonical()
+	if err != nil {
+		return time.Time{}, err
+	}
+	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared, SignedBinding: binding,
+		Authorization: op.Release, DMErasureEpoch: op.DeviceErasureEpoch, Deadline: op.Deadline}
+	switch op.Action {
+	case controljournal.ReceiptStaged:
+	case controljournal.ReceiptWritersIdle:
+		command.ReadBack = true
+	case controljournal.ReceiptGrantsClear:
+		// Once clear behind the stage it stays clear, so the read-back below dates it.
+		clear, err := api.CommandGrantsClear(ctx, control.PolicyStamp{Tenant: op.TenantId, Epoch: op.Epoch, Revision: op.Revision})
+		if err != nil || !clear {
+			return time.Time{}, errors.Join(errControlDeferred, err)
+		}
+		command.ReadBack = true
+	case controljournal.ReceiptHandoffsClear:
+		return time.Time{}, errHandoffsUnproven
+	case controljournal.ReceiptAck:
+		command.Phase = controljournal.OwnerCommitted
+		if _, err := api.applyCommandOperation(ctx, command); err != nil {
+			return time.Time{}, err
+		}
+	case controljournal.ReceiptReleased:
+		command.Phase = controljournal.OwnerReleased
+	default:
+		return time.Time{}, errControlDeferred
+	}
+	return api.applyCommandOperation(ctx, command)
+}
+
 type commandOperation struct {
 	Binding                      controljournal.ActivationBinding
 	Phase                        controljournal.OwnerState
 	SignedBinding, Authorization []byte
-	// Authenticated DM coordinate supplied with the owner operation.
+	// DMErasureEpoch is device-management's purge floor, which the dispatch gate stores.
 	DMErasureEpoch *int64
+	Deadline       time.Time
+	// ReadBack refuses to create a stage that is not already there.
+	ReadBack bool
 }
 
-func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, verify func(commandOperation) error) error {
+// applyCommandOperation takes one phase of an authenticated operation. A separate
+// transaction must commit before anything signs what it observed, so it refuses a caller's.
+func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) (time.Time, error) {
+	var observed time.Time
 	b := op.Binding
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || tenant != b.TenantId || core.IsSystemContext(ctx) || verify == nil ||
+	if !ok || tenant == "" || tenant != b.TenantId || core.IsSystemContext(ctx) ||
 		!op.Phase.ValidFor(controljournal.CommandDelivery) || b.Incarnation == 0 || b.Epoch <= 0 || b.Revision <= 0 ||
 		b.PlacementGroup < 0 || b.PlacementEpoch < 0 || b.ErasureEpoch == nil || *b.ErasureEpoch < 0 ||
 		(b.Target != control.ModeEnforce && b.Target != control.ModeShadow) || b.RequestID == "" ||
 		len(op.SignedBinding) == 0 || (op.Phase == controljournal.OwnerReleased && (len(op.Authorization) == 0 || len(op.Authorization) > 65536)) {
-		return errControlDeferred
-	}
-	if err := verify(op); err != nil {
-		return err
+		return observed, errControlDeferred
 	}
 	hash := sha256.Sum256(op.SignedBinding)
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return observed, errControlDeferred
+	}
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		// A snapshot from before the lock wait would miss the transition it waited for.
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))", tenant).Error; err != nil {
 				return err
@@ -144,6 +199,10 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, 
 		if err != nil {
 			return err
 		}
+		observed = now.UTC().Truncate(time.Microsecond)
+		if !now.Before(op.Deadline) {
+			return errControlDeferred
+		}
 		if err := api.currentBinding(tx, b, now); err != nil {
 			return err
 		}
@@ -157,7 +216,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, 
 			if same && staged && i.State == op.Phase {
 				return nil
 			}
-			if s.TenantId != "" || b.Epoch <= i.Epoch || b.Revision <= p.Revision ||
+			if op.ReadBack || s.TenantId != "" || b.Epoch <= i.Epoch || b.Revision <= p.Revision ||
 				(i.TenantId != "" && i.Incarnation != b.Incarnation) {
 				return errControlDeferred
 			}
@@ -258,5 +317,9 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation, 
 			return errors.Join(errControlDeferred, result.Error)
 		}
 		return nil
-	})
+	}, opts)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return observed, nil
 }

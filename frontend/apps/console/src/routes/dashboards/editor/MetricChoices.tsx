@@ -54,7 +54,7 @@ export function MetricChoices({
             >
               <span className="font-mono">{m.metricKey}</span>
               {m.calculated && (
-                <Badge variant="secondary" title={t('widgetMetricCalculatedTitle')}>
+                <Badge variant="secondary" tooltip={t('widgetMetricCalculatedTitle')}>
                   {t('widgetMetricCalculated')}
                 </Badge>
               )}

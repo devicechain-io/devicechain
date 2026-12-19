@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -403,13 +404,14 @@ export function DeviceCommandsPanel({
                 that were REFUSED have no row here or on any other device page. Only
                 the batch knows they were targeted at all. */}
             {command.batchToken && (
-              <Link
-                to={`/command-batches/${encodeURIComponent(command.batchToken)}`}
-                title={t('commandFromBatchHint')}
-                className="mt-0.5 flex w-fit items-center gap-1 text-xs font-normal text-primary hover:underline"
-              >
-                {t('commandFromBatch')} <ArrowRight size={12} />
-              </Link>
+              <TextTooltip text={t('commandFromBatchHint')} showOnTouch>
+                <Link
+                  to={`/command-batches/${encodeURIComponent(command.batchToken)}`}
+                  className="mt-0.5 flex w-fit items-center gap-1 text-xs font-normal text-primary hover:underline"
+                >
+                  {t('commandFromBatch')} <ArrowRight size={12} />
+                </Link>
+              </TextTooltip>
             )}
           </DataTableCell>
           <DataTableCell>
