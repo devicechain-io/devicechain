@@ -84,28 +84,31 @@ This list is here so that you find these things out before you adopt DeviceChain
   through LwM2M. Only the platform's MQTT broker authenticates a device by client certificate; HTTP
   uses a token or basic credential and LwM2M uses pre-shared keys. See the
   [transport capability matrix](./reference/transport-matrix.md#not-available).
-- **Commands to devices behind a network server.** Optional
-  [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) supports ChirpStack v4
-  and The Things Stack v3. When the adapter is disabled,
-  a command for a device that last reported through that integration is accepted and then
-  fails with `COMMAND_TRANSPORT_UNSUPPORTED`. With the adapter enabled, an integration without
-  a usable network-server link is refused as not sent. Generic-sender downlink is unsupported.
+- **Commands to devices behind a network server.**
+  [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) must be enabled, and the
+  inbound integration needs a working downlink connector. A generic sender can use a
+  [configurable HTTP webhook](./guides/inbound-integrations.md#lorawan-downlink-webhook) as that
+  connector. With downlink disabled, a command to a device that last reported through an
+  integration is accepted and then fails without being sent.
 - **A mobile app.** DeviceChain has a web console and dashboards that adapt to a phone screen, and
   client libraries for [JavaScript](./reference/npm-packages.md) and, in the repository's
   [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) directory, .NET and Unity.
   It has no native mobile application.
-- **Over-the-air update limits.** Rollouts have no waves, canary promotion, schedules or maintenance
-  windows. Only a device connected over MQTT can receive a managed update: a device that speaks only
-  HTTP cannot, LwM2M devices are updated with ordinary commands, and Sparkplug defines no firmware
-  update. See [Which devices can be updated](./concepts/over-the-air-updates.md#transports).
+- **Over-the-air update limits.** You can opt in to rolling out updates in stages and require
+  manual approval before moving beyond a small test group (a canary). Rollouts have no built-in
+  scheduling or maintenance windows. Managed updates require a regular MQTT device connection.
+  HTTP-only devices cannot use them, and LwM2M firmware updates use ordinary commands. Sparkplug
+  has no firmware update of its own. See
+  [Which devices can be updated](./concepts/over-the-air-updates.md#transports).
 - **Platforms other than Kubernetes.** The platform runs on Kubernetes. A local instance runs in a
   [kind](./quickstart/first-device.md) cluster, and a real one in your own cluster.
 - **An external key manager.** Secrets are sealed under an instance root key. The store is built so a
   key manager can take over, but none ships today. See
   [Secret handling](./concepts/architecture.md#secret-handling).
-- **Compatibility promises before v1.0.0.** Semantic versioning, with a promise on the device wire,
-  the GraphQL API and the npm packages, starts at v1.0.0. Releases before it may change APIs and
-  schemas. See the [versioning policy](./deployment/versioning-policy.md).
+- **Limits of the compatibility promise.** Since v1.0.0, covered interfaces such as the device
+  protocol, the stable GraphQL API and public npm exports have been protected from breaking changes
+  in minor and patch releases. Preview features and settings such as Helm chart values can still
+  change in a minor release. See the [versioning policy](./deployment/versioning-policy.md).
 
 ## Where to go next {#next}
 

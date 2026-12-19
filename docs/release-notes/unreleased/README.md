@@ -16,6 +16,7 @@ Name the file `<slug>.md`, using lowercase letters, digits and hyphens, for exam
 ```markdown
 ---
 section: before-upgrade
+order: 10
 ---
 
 ## en
@@ -34,6 +35,9 @@ section: before-upgrade
 - `section:` is `before-upgrade` (what an operator must do or know before or during the upgrade)
   or `whats-new` (everything else). It selects the "Before you upgrade to vX.Y.0" or
   "What is new in vX.Y.0" heading of the version in development.
+- `order:` is optional. Use an unquoted non-negative whole number, such as `10`. Within each
+  section's list or group of subsections, numbered fragments come first, in ascending order.
+  Fragments with the same number and fragments without a number use file-name order.
 - `## en`, `## es` and `## zh-CN` each appear exactly once. Each body is inserted as written.
 - A bullet (or paragraph) goes at the end of the heading's list. A body may instead start its own
   subsection with a `####` heading carrying an explicit anchor, such as

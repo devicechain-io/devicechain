@@ -10,8 +10,8 @@
 //     (dashboards/fleet-latest.ts). This feed only decides WHEN to ask: now, then every
 //     FLEET_REFRESH_MS;
 //   - the last good total stays on screen, dated by the server's own instant, while a refresh fails
-//     in a way that may pass. A refusal that cannot change (too many devices, mixed units, no
-//     access) takes the total down and is not asked again until the card's settings change;
+//     transiently. Mixed units and older pods take the total down until a subsequent read succeeds.
+//     A refusal marked never (such as no access) stops polling until the card's settings change;
 //   - a paused board holds what it shows and reads nothing; resuming reads at once;
 //   - a hidden tab does not read, and a question still waiting in line when the tab is hidden, or the
 //     card leaves, is not asked; it reads once when the tab is shown again;
@@ -86,8 +86,10 @@ export function useFleetTotal(hub: WidgetDataSource, request: FleetLatestRequest
       setHeld((prev) => {
         const same = prev?.owner === owner && prev.key === asked ? prev.state : undefined;
         if (outcome.ok) return { owner, key: asked, state: { status: 'ready', value: outcome.value, readAt: Date.now() } };
-        // The last total stays only while the failure may pass; one that cannot change takes it down.
-        if (outcome.retry === 'later' && same?.status === 'ready') {
+        // Keep a stale figure through a temporary read failure. A mixed-unit total is invalid,
+        // and a pod without the field must show that the feature is unavailable there.
+        if (outcome.retry === 'later' && outcome.code !== 'FLEET_MIXED_UNITS' &&
+            outcome.code !== 'UNSUPPORTED_SERVER' && same?.status === 'ready') {
           return { owner, key: asked, state: { ...same, refreshFailed: { code: outcome.code, retry: outcome.retry } } };
         }
         return { owner, key: asked, state: { status: 'failed', code: outcome.code, retry: outcome.retry } };

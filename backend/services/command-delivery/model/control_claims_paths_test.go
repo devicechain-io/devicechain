@@ -69,13 +69,13 @@ var claimsPaths = []claimsPath{
 	// Sync and repair can apply a changed profile declaration to stored SHARED values. Both admit
 	// the changed keys: sync before it mints, repair inside reconcileDeclaredConfiguration.
 	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admit", nil},
-	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "reconcileDeviceConfigurationOnTx", "applyAttributePatchTx", nil},
+	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
 	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "reconcileAttributePatchOnTx", "applyAttributePatchTx", nil},
 	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "reconcileAttributeWriteOnTx", "applyAttributePatchTx", nil},
 	{claimsDM + "model/api_group_scoping.go", "Api.writeAttrThenRecompute", "reconcileAttributeWriteOnTx", "write", nil},
 	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributeWriteOnTx", "reconcileAttributePatchOnTx", "", nil},
-	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeviceConfigurationOnTx", "", nil},
-	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeclaredConfiguration", "", nil},
+	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
+	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeclaredConfiguration", "prepareConfigurationAdmission", nil},
 	{claimsDM + "model/api_configuration.go", "Api.reconcileDeviceConfigurationOnTx", "reconcileDeclaredConfiguration", "", nil},
 	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "PublishDesiredConfiguration", "", nil},
@@ -178,11 +178,11 @@ var claimsPaths = []claimsPath{
 		&claimsException{1, "OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."}},
 }
 
-// claimsPassed names the argument that must carry a caller's admission check into the
-// shared configuration mint, which can only run the check it is given.
-var claimsPassed = map[string]string{
-	"Api.repairAttribute":                  "admit",
-	"Api.reconcileDeviceConfigurationOnTx": "admissions",
+// claimsPassed names the calls that must be given the caller's admission check, as admit.
+// The shared configuration mint can only run the check it is given.
+var claimsPassed = map[string]bool{
+	"reconcileDeviceConfigurationOnTx": true,
+	"reconcileDeclaredConfiguration":   true,
 }
 
 // This is a source guard over the production Go effect APIs and their current
@@ -286,8 +286,8 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 				if len(seen[key]) > 1 && path.exception == nil {
 					t.Errorf("%s: additional actuation call %s in %s needs its own review", position, effect, caller)
 				}
-				if arg := claimsPassed[caller]; arg != "" && !slices.ContainsFunc(call.Args, func(e ast.Expr) bool { return claimsName(e) == arg }) {
-					t.Errorf("%s: %s reaches %s without passing %s", position, caller, effect, arg)
+				if claimsPassed[effect] && !slices.ContainsFunc(call.Args, func(e ast.Expr) bool { return claimsName(e) == "admit" }) {
+					t.Errorf("%s: %s reaches %s without passing admit", position, caller, effect)
 				}
 				gate := path.before
 				switch path.effect {

@@ -2391,6 +2391,24 @@ type Alarm implements Model & TokenReference & MetadataEntity {
     """Key of the measurement the raising rule watches, kept for display."""
     metricKey: String!
     """
+    The authored name of the rule that most recently raised a contribution, from its published
+    profile version. Null if unknown. Requires tenant-wide device:read.
+    """
+    alarmName: String
+    """
+    Key of the metric behind lastValue, if known. Requires tenant-wide device:read.
+    """
+    lastValueMetricKey: String
+    """
+    Unit of lastValue from the metric's published profile version, when the reading uses that
+    unit. Null if unknown. Requires tenant-wide device:read.
+    """
+    unit: String
+    """
+    The originating device's current name, if known. Requires tenant-wide device:read.
+    """
+    originatorName: String
+    """
     Lifecycle state: ACTIVE while a condition holds, CLEARED once every contributing condition has
     resolved or an operator cleared it. A cleared alarm that is raised again returns to ACTIVE on
     the same row.

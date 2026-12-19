@@ -5,7 +5,7 @@ import { gql, type TypedDocument } from '@devicechain/client';
 
 import type { RangeWindow } from '../time-range';
 import type { AlarmRow } from '../types';
-import { ALARMS_QUERY } from './alarm-doc';
+import { readAlarmPage } from './alarm-read';
 
 export interface IncidentPage<Row> {
   rows: Row[];
@@ -46,8 +46,8 @@ function checkScope(deviceToken: string, { startTime, endTime }: RangeWindow): v
 
 export async function readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
   checkScope(deviceToken, window);
-  const { alarms: { results, pagination } } = await gql('device-management', ALARMS_QUERY, {
-    criteria: { startTime: window.startTime, endTime: window.endTime, originatorType: 'device', originatorToken: deviceToken, pageNumber: 1, pageSize: PAGE_SIZE },
+  const { alarms: { results, pagination } } = await readAlarmPage({
+    startTime: window.startTime, endTime: window.endTime, originatorType: 'device', originatorToken: deviceToken, pageNumber: 1, pageSize: PAGE_SIZE,
   });
   if (!Number.isInteger(pagination.totalRecords) || pagination.totalRecords < results.length) {
     throw new Error('Alarm page has invalid pagination');

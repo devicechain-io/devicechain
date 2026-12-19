@@ -50,6 +50,12 @@ func assertEveryAreaSelected(mode string, filtered bool, selected []area) error 
 // what this assertion is about.
 var coreOwnedTables = []string{"audit_events", "purged_tenants"}
 
+// browserStateTable is the one fleet-owned table that carries a tenant_id column, and only a
+// null-only one: purge catalogs of earlier releases classify a table by that column, so the
+// column exists for them while a CHECK keeps it unusable. The table is exempt from the column
+// search only if that constraint is present; assertNoTenantColumns proves it.
+const browserStateTable = "provider_browser_states"
+
 // assertNoTenantColumns fails when any FLEET-OWNED table of the given schemas carries a tenant_id
 // column (core-owned tables, see coreOwnedTables, are excluded).
 // Fleet is a different instance type and none of its tables is tenant-scoped; a fleet table that
@@ -73,8 +79,24 @@ func assertNoTenantColumns(ctx context.Context, host string, port int, user, pas
 	}
 	var hits []string
 	if err := conn.WithContext(ctx).Raw(`SELECT table_schema || '.' || table_name FROM information_schema.columns
-		WHERE table_schema IN ? AND column_name IN ('tenant_id', 'tenant') AND table_name NOT IN ?`, schemas, coreOwnedTables).Scan(&hits).Error; err != nil {
+		WHERE table_schema IN ? AND column_name IN ('tenant_id', 'tenant') AND table_name NOT IN ?`, schemas, append([]string{browserStateTable}, coreOwnedTables...)).Scan(&hits).Error; err != nil {
 		return fmt.Errorf("looking for tenant columns: %w", err)
+	}
+	var unusable []string
+	if err := conn.WithContext(ctx).Raw(`SELECT c.table_schema || '.' || c.table_name FROM information_schema.columns c
+		WHERE c.table_schema IN ? AND c.table_name = ? AND c.column_name = 'tenant_id'
+		AND c.data_type = 'character varying'
+		AND EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = (quote_ident(c.table_schema) || '.' || quote_ident(c.table_name))::regclass
+			AND k.contype = 'c' AND pg_get_constraintdef(k.oid) = 'CHECK ((tenant_id IS NULL))')`, schemas, browserStateTable).Scan(&unusable).Error; err != nil {
+		return fmt.Errorf("looking for the browser state constraint: %w", err)
+	}
+	var carried []string
+	if err := conn.WithContext(ctx).Raw(`SELECT table_schema || '.' || table_name FROM information_schema.columns
+		WHERE table_schema IN ? AND table_name = ? AND column_name = 'tenant_id'`, schemas, browserStateTable).Scan(&carried).Error; err != nil {
+		return fmt.Errorf("looking for the browser state column: %w", err)
+	}
+	if len(carried) != len(unusable) {
+		hits = append(hits, carried...)
 	}
 	if len(hits) > 0 {
 		return fmt.Errorf("fleet table(s) carry a tenant column: %s\n"+

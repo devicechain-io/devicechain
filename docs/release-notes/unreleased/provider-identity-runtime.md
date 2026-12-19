@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **Provider identity runtime (Preview).** The fleet chart can run a separate user-management service and private single-node JetStream with `providerIdentity.enabled`. It starts with no tenants or accounts and serves public verification keys. Browser sign-in is not included yet. The default observer and existing instances are unchanged.
+- **Fleet provider identity (Preview).** Browser sign-in is switched off. The separate identity service is off by default. Fleet operators can deploy it with the fleet Helm chart and retrieve its public verification keys at `/oauth/jwks`. It uses its own database and broker and starts with no accounts. The chart supplies only the issuer, so it does not serve the OpenID Connect sign-in endpoints, which require a configured, previously registered client. The fleet API still uses its configured public key to verify identity tokens.
 
 ## es
 
-- **Servicio de identidad del proveedor (versión preliminar).** Con `providerIdentity.enabled`, el chart de flota puede ejecutar un servicio de gestión de usuarios independiente y un JetStream privado de un solo nodo. Arranca sin inquilinos ni cuentas y publica las claves de verificación. El inicio de sesión en el navegador aún no está disponible. El observador predeterminado y las instancias existentes siguen igual.
+- **Identidad del proveedor de flota (versión preliminar).** El inicio de sesión en el navegador está desactivado. El servicio de identidad independiente también está desactivado de forma predeterminada. Los operadores de flota pueden desplegarlo con el chart de Helm de flota y consultar sus claves públicas de verificación en `/oauth/jwks`. Usa su propia base de datos y su propio servicio de mensajería, y arranca sin cuentas. El chart solo configura el emisor, por lo que no expone los endpoints de inicio de sesión de OpenID Connect. Esos endpoints requieren un cliente registrado de antemano y configurado en el servicio. La API de flota sigue verificando los tokens de identidad con la clave pública que tiene configurada.
 
 ## zh-CN
 
-- **提供商身份服务（预览版）。** 在集群管理 Helm Chart 中启用 `providerIdentity.enabled` 后，可部署独立的用户管理服务和私有单节点 JetStream。服务启动时没有租户或账号，仅提供用于验证签名的公钥。浏览器登录功能尚未开放。默认观察器和现有实例保持不变。
+- **设备群提供商的身份服务（预览版）。** 浏览器登录尚未开放，独立身份服务默认关闭。设备群运维人员可通过设备群 Helm Chart 部署这项服务，并从 `/oauth/jwks` 获取验签公钥。服务使用独立的数据库和消息代理，启动时没有任何账号。Chart 只配置签发方，因此不会提供 OpenID Connect 登录端点。这些端点要求事先注册客户端，并在服务中配置该客户端。设备群 API 仍使用已配置的公钥验证身份令牌。

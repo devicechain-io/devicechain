@@ -1,25 +1,26 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, ChevronRight, Globe, LockKeyhole, Moon, Network, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  Link, Outlet, useNavigate, useNavigation, useParams, type RouteObject,
+  Link, Outlet, useLocation, useNavigate, useNavigation, useParams, type RouteObject,
 } from 'react-router-dom';
 import { locales, setLocale } from './i18n/config';
-import { type ProviderSession, segment } from './provider';
+import { browserSession, type ProviderSession, segment } from './provider';
 import { inventoryRoutes } from './inventory';
 import { Button } from './ui';
 
 export function routes(session: ProviderSession): RouteObject[] {
+  const signedIn = Boolean(session.identityToken() || session.binding);
   return [{
-    element: <Shell />,
-    children: session.identityToken() ? [
+    element: <Shell session={session} />,
+    children: signedIn ? [
       { index: true, element: <ProjectPicker /> },
       ...inventoryRoutes(session),
       { path: '*', element: <ProjectPicker /> },
-    ] : [{ path: '*', element: <SignedOut /> }],
+    ] : [{ path: '*', element: <SignedOut external={session.external} error={session.error} issuerError={session.issuerError} /> }],
   }];
 }
 
@@ -48,10 +49,42 @@ function Preferences() {
   );
 }
 
-function Shell() {
+const noSubscription = () => () => {};
+
+function Shell({ session }: { session: ProviderSession }) {
   const { t } = useTranslation();
   const { project, id } = useParams();
   const navigation = useNavigation();
+  const expiryError: ProviderSession['error'] = 'unauthorized';
+  const error = useSyncExternalStore(session.subscribe ?? noSubscription, () => session.error);
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!session.expires) return;
+    const timer = window.setTimeout(() => {
+      session.refuse?.('unauthorized');
+      setExpired(true);
+    }, Math.max(0, session.expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [session]);
+  // Recheck open reviews without issuing a new plan or accepting anything.
+  useEffect(() => {
+    if (!session.binding || error || expired) return;
+    let active = true;
+    const refresh = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const current = await browserSession(null);
+      if (!active) return;
+      if (current.error === 'unavailable') session.refuse?.('unavailable');
+      else if (current.binding !== session.binding) session.refuse?.('unauthorized');
+    };
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [session, error, expired]);
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="border-b">
@@ -62,11 +95,19 @@ function Shell() {
             <span className="hidden border-l pl-4 text-sm font-medium text-muted-foreground sm:inline">{t('title')}</span>
           </Link>
           <Preferences />
+          {session.subject && !expired && (
+            <span className="max-w-48 truncate text-sm" title={session.subject}>{session.subject}</span>
+          )}
+          {session.binding && !expired && (
+            <form method="post" action="/auth/logout">
+              <Button variant="outline">{t('signOut')}</Button>
+            </form>
+          )}
         </div>
       </header>
       <main className="app-gradient flex-1">
         <div className="mx-auto max-w-6xl space-y-6 px-5 py-8">
-          {project && (
+          {project && !expired && !error && (session.binding || session.identityToken()) && (
             <nav className="flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
               <Link className="link" to="/">{t('projects')}</Link>
               <ChevronRight size={14} />
@@ -76,14 +117,22 @@ function Shell() {
               {id && <><ChevronRight size={14} />{id}</>}
             </nav>
           )}
-          {navigation.state === 'loading' ? <p role="status">{t('loading')}</p> : <Outlet />}
+          {expired || error === 'unauthorized' ? <SignedOut external={session.external} error={expiryError} /> :
+            error === 'unavailable' ? (
+              <section className="panel space-y-4 p-6">
+                <p role="alert">{t('error.unavailable')}</p>
+                <Button onClick={() => window.location.reload()}>{t('retry')}</Button>
+              </section>
+            ) :
+            navigation.state === 'loading' ? <p role="status">{t('loading')}</p> : <Outlet />}
         </div>
       </main>
     </div>
   );
 }
 
-function SignedOut() {
+function SignedOut({ error, external, issuerError }: Pick<ProviderSession, 'error' | 'external' | 'issuerError'>) {
+  const { pathname } = useLocation();
   const { t } = useTranslation();
   return (
     <section className="panel mx-auto mt-[12vh] grid max-w-3xl overflow-hidden sm:grid-cols-[3fr_2fr]">
@@ -92,7 +141,18 @@ function SignedOut() {
           <LockKeyhole size={16} />{t('title')}
         </div>
         <h1>{t('signedOut')}</h1>
+        {error && <p role="alert" className="text-destructive">{issuerError ? t('error.issuer', { code: issuerError }) : t('error.' + error)}</p>}
         <p className="leading-relaxed text-muted-foreground">{t('access')}</p>
+        <form method="post" action="/auth/login/builtin">
+          <input type="hidden" name="returnTo" value={pathname} />
+          <Button type="submit">{t('signIn')}<ArrowRight size={16} /></Button>
+        </form>
+        {external && (
+          <form method="post" action="/auth/login/external">
+            <input type="hidden" name="returnTo" value={pathname} />
+            <Button type="submit" variant="outline">{t('signInExternal')}<ArrowRight size={16} /></Button>
+          </form>
+        )}
       </div>
       <div className="relative hidden items-center justify-center bg-primary/5 sm:flex" aria-hidden>
         <div className="grid-art absolute inset-0" />

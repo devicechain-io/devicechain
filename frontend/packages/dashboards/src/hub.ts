@@ -11,7 +11,7 @@
 // lifecycle; widgets just hand it a datasource selector and a sink.
 
 import { windowCriteria, type EventWindow } from './event-window';
-import { decodeToken, getAuthSessionGeneration, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, subscribeAuthSession, type Area, type SubscriptionSink } from '@devicechain/client';
+import { getAuthSessionGeneration, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, subscribeAuthSession, type Area, type SubscriptionSink } from '@devicechain/client';
 
 import { ConnectionTracker, type HubConnectionState } from './connection';
 import { BoardRefresh } from './board-refresh';
@@ -22,12 +22,12 @@ import {
   ALARM_DEVICE_TYPES,
   ALARM_SEVERITY_COUNTS,
   ALARM_TYPE_COUNTS,
-  ALARMS_QUERY,
   CLEAR_ALARM,
   type AlarmAnchorInput,
   type AlarmSearchCriteriaInput,
   type AlarmStreamResult,
 } from './internal/alarm-doc';
+import { readAlarmPage } from './internal/alarm-read';
 import {
   COMMANDS_QUERY,
   CREATE_COMMAND,
@@ -36,7 +36,7 @@ import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
-import { FleetLatestReader, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
+import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -751,15 +751,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds }, { signal, ownsSession: wanted });
       return data.fleetLatestMeasurement;
     },
-    // The viewer is who the access token says: tenant, user, and what they may see (roles,
-    // authorities and the scope anchors of a membership limited to part of the tenant).
-    viewer: async () => {
-      const token = await resolveAuthToken();
-      const claims = token ? decodeToken(token) : null;
-      if (!claims) return null;
-      const sorted = (v: readonly string[] | undefined) => [...(v ?? [])].sort();
-      return JSON.stringify([claims.tenant, claims.username, sorted(claims.roles), sorted(claims.authorities), sorted(claims.scopeAnchors)]);
-    },
+    viewer: async () => fleetViewerKey(await resolveAuthToken()),
   });
 
   fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
@@ -796,12 +788,23 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   private async readBuckets(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const groups = await this.resolveDevices(datasource);
-    const reads = groups.flatMap((g) =>
-      (g.names.size ? [...g.names] : [undefined]).map((name) =>
-        this.seedLimiter(() => gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } })),
-      ),
-    );
-    return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const reads = groups.flatMap((g) =>
+        (g.names.size ? [...g.names] : [undefined]).map((name) =>
+          this.seedLimiter(
+            () => gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } }, { signal }),
+            () => signal.aborted,
+          ),
+        ),
+      );
+      return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
   }
 
   readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
@@ -987,7 +990,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       ...windowCriteria(sub.window, Date.now()),
     } satisfies Partial<AlarmSearchCriteriaInput>;
     const pages = await Promise.all(
-      originators.map((o) => gql(DEVICE_AREA, ALARMS_QUERY, { criteria: { ...base, ...o } })),
+      originators.map((o) => readAlarmPage({ ...base, ...o })),
     );
     const byToken = new Map<string, AlarmRow>();
     let total = 0;

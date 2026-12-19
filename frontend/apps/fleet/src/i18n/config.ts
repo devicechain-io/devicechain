@@ -4,15 +4,16 @@
 import i18n from 'i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 import { initReactI18next } from 'react-i18next';
+import de from './locales/de/fleet.json';
 import en from './locales/en/fleet.json';
 import es from './locales/es/fleet.json';
 import zh from './locales/zh-CN/fleet.json';
 
-export const locales = { en: 'English', es: 'Español', 'zh-CN': '简体中文' };
+export const locales = { en: 'English', es: 'Español', de: 'Deutsch', 'zh-CN': '简体中文' };
 const storageKey = 'dc.locale';
 
 void i18n.use(LanguageDetector).use(initReactI18next).init({
-  resources: { en: { fleet: en }, es: { fleet: es }, 'zh-CN': { fleet: zh }, zh: { fleet: zh } },
+  resources: { de: { fleet: de }, en: { fleet: en }, es: { fleet: es }, 'zh-CN': { fleet: zh }, zh: { fleet: zh } },
   ns: ['fleet'],
   defaultNS: 'fleet',
   fallbackLng: 'en',

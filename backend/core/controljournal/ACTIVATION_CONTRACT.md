@@ -60,7 +60,8 @@ Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `sto
 | --- | --- | --- |
 | `stored-receipt` | user-management | every receipt in the journal except a release |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
-| `key-endorsement`, `activation-binding` | user-management | reserved for owner enrolment and owner operations |
+| `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
+| `activation-binding` | user-management | reserved for a request to one owner |
 | `owner-operation` | an owner's per-boot key | reserved for owner endpoints |
 
 user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
@@ -70,6 +71,14 @@ A start only reads the key. A missing or unreadable key blocks activation (`ACTI
 The signature does not name the instance. A database restored under another name must still verify its own receipts, so a copied database is the same trust domain as its original. Owner enrolment binds the instance on its own channel.
 
 `iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
+
+## Owner enrolment
+
+Each device-management and command-delivery process makes an Ed25519 key at start and keeps it only in memory. No table holds it. With the optional census and a release catalogue, the process enrols that key every 30 seconds over TLS 1.3 on port 8444. Where a NetworkPolicy is enabled and enforced, only those two areas can reach it. Everywhere else any pod can dial it, so the listener limits connections and requests per source address and in total, and refuses what it can before it reads the registry or asks Kubernetes. Its projected token has an audience of its own.
+
+user-management asks Kubernetes to review the token, then reads the live pod: namespace, account, UIDs, labels, one container, and an image digest that the catalogue gives to that area. It answers a challenge that is good once, for 15 seconds, on that replica, for that token. After the proof of possession it reviews the workload again. The registry key then signs a statement that names the instance and the running container (`OwnerBoot`). It lasts two minutes at most and never outlives the token.
+
+Enrolment never creates the registry key. Until the first activation makes one, the endpoint answers 503 before it reviews anything, and the owner treats that as normal. Nothing gates on enrolment. A verifier supplies the boot it expects from its own reading of the cluster, never from the statement.
 
 ## Owner state
 

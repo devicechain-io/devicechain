@@ -46,6 +46,8 @@ ALTER TABLE ONLY fleet.provider_adoptions
  ADD CONSTRAINT provider_adoptions_pkey PRIMARY KEY (plan_digest);
 ALTER TABLE ONLY fleet.provider_bootstraps
  ADD CONSTRAINT provider_bootstraps_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_browser_states
+ ADD CONSTRAINT provider_browser_states_pkey PRIMARY KEY (flow_id);
 ALTER TABLE ONLY fleet.provider_clusters
  ADD CONSTRAINT provider_clusters_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_clusters
@@ -483,6 +485,16 @@ CREATE TABLE fleet.provider_bootstraps (
  incarnation text NOT NULL,
  operator text NOT NULL,
  created_at timestamp with time zone NOT NULL
+);
+CREATE TABLE fleet.provider_browser_states (
+ flow_id text NOT NULL,
+ tenant_id character varying,
+ issuer_kind text NOT NULL,
+ subject text,
+ expires_at timestamp with time zone NOT NULL,
+ retain_till timestamp with time zone NOT NULL,
+ ended_at timestamp with time zone,
+ CONSTRAINT browser_instance_v1 CHECK ((tenant_id IS NULL))
 );
 CREATE TABLE fleet.provider_clusters (
  id text NOT NULL,

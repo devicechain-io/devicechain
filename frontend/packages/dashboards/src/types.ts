@@ -363,6 +363,8 @@ export const FRAME_BORDER_WIDTHS = [0, 1, 2, 3] as const;
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
 export const FRAME_HEADERS = ['auto', 'show', 'hide'] as const;
 export type FrameHeader = (typeof FRAME_HEADERS)[number];
+export type FrameElevation = 'flat' | 'raised' | 'floating';
+export type CanvasDepth = 'solid' | 'glass';
 
 export interface FrameBorder {
   width?: FrameBorderWidth;
@@ -382,6 +384,8 @@ export interface WidgetFrameSpec {
   padding?: SpaceTokenName;
   background?: ThemeColorToken | 'transparent';
   header?: FrameHeader;
+  /** Resting elevation on a Depth board. */
+  elevation?: FrameElevation;
 }
 
 // A frame with every field decided: what the renderer hands the widget frame.
@@ -391,6 +395,7 @@ export interface ResolvedFrame {
   padding: SpaceTokenName;
   background: ThemeColorToken | 'transparent';
   header: FrameHeader;
+  elevation?: FrameElevation;
 }
 
 // The type a widget is given when its stored type is not one this build knows — one a
@@ -578,6 +583,8 @@ export interface Canvas {
   density?: CanvasDensity;
   // Absent = `standard`.
   palette?: CanvasPalette;
+  /** Optional presentation hint. Older viewers can draw the board without it. */
+  depth?: CanvasDepth;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -779,6 +786,8 @@ export interface AlarmRow {
   originatorName?: string | null;
   alarmName?: string | null;
   unit?: string | null;
+  /** Metric behind lastValue, when the service knows it. */
+  lastValueMetricKey?: string | null;
   // The originating device's type, present only on a row read for a subscription that asked for it
   // (AlarmSubscription.enrichDeviceType / deviceType). `undefined` means "not asked for or not
   // resolvable"; `null` means the originator is not a device. Additive: every other source omits it.

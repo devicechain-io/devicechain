@@ -70,7 +70,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 	stamp := attributeStampFor(ctx)
 	read := api.prefetchAttributeControl(ctx, request.EntityType, request.Scope, entityId)
 	api.awaitAttributeControl(ctx, read)
-	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope,
+	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope, stamp,
 		func(db *gorm.DB) error {
 			*created = EntityAttribute{}
 			receipt, err := api.applyAttributePatchTx(ctx, db, request.EntityType, entityId, AttributePatch{{
@@ -320,13 +320,17 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 		if rowsAffected == 0 {
 			return nil
 		}
+		var admit configurationAdmission
+		if configurationScopeEligible(entityType, scope) {
+			admit = api.prepareConfigurationAdmission(tx, entityId, control.Effect{Stamp: stamp, Kind: control.KindDirect}, []string{attrKey})
+		}
 		if membershipScopeEligible(entityType, scope) {
 			recomputed, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, attrKey)
 			if err != nil {
 				return err
 			}
 		}
-		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, false)
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, attrKey, false, admit)
 		if err != nil {
 			return err
 		}

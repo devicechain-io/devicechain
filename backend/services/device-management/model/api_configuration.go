@@ -176,12 +176,16 @@ func configurationScopeEligible(entityType, scope string) bool {
 // written is true for a set (the key must then appear in the document) and false for a
 // delete.
 //
+// admit comes from prepareConfigurationAdmission, called before any membership recompute so
+// the locks keep their order. The document holds every declared key, so a write that was
+// admitted for its own key can still be refused here for another one.
+//
 // It returns the revision it minted, or nil when none was (the write did not touch a declared
 // key, or the document did not change). The caller delivers it to the device AFTER the
 // transaction commits (publishMintedConfiguration): publishing from inside would announce a
 // revision that a rollback then erases.
 func (api *Api) reconcileDeviceConfigurationOnTx(ctx context.Context, tx *gorm.DB, entityType string,
-	deviceId uint, scope, attrKey string, written bool, admissions ...configurationAdmission) (*DeviceConfigurationRevision, error) {
+	deviceId uint, scope, attrKey string, written bool, admit configurationAdmission) (*DeviceConfigurationRevision, error) {
 	if !configurationScopeEligible(entityType, scope) {
 		return nil, nil
 	}
@@ -192,10 +196,10 @@ func (api *Api) reconcileDeviceConfigurationOnTx(ctx context.Context, tx *gorm.D
 	if !slices.ContainsFunc(declared, func(k ConfigurationKey) bool { return k.Key == attrKey }) {
 		return nil, nil
 	}
-	return reconcileDeclaredConfiguration(ctx, tx, deviceId, nil, []string{attrKey}, written, admissions...)
+	return reconcileDeclaredConfiguration(ctx, tx, deviceId, nil, []string{attrKey}, written, admit)
 }
 
-func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId uint, declared *configurationDeclaration, keys []string, written bool, admissions ...configurationAdmission) (*DeviceConfigurationRevision, error) {
+func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId uint, declared *configurationDeclaration, keys []string, written bool, admit configurationAdmission) (*DeviceConfigurationRevision, error) {
 	if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 		return nil, err
 	}
@@ -231,15 +235,14 @@ func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId u
 		// A delete can shrink a document still over the cap after a profile change.
 		return nil, nil
 	}
-	if len(admissions) > 0 && admissions[0] != nil {
+	if admit != nil {
 		latest, err := latestConfigurationRevision(tx, deviceId)
 		if err != nil {
 			return nil, err
 		}
-		if (latest == nil && string(doc.Canonical) == "{}") || (latest != nil && latest.Digest == doc.Digest) {
+		if latest != nil && latest.Digest == doc.Digest {
 			return nil, nil
 		}
-		admit := admissions[0]
 		if err := admit(tx, doc, latest); err != nil {
 			return nil, err
 		}

@@ -14,13 +14,28 @@ El descubrimiento de capacidades de instantáneas mediante `bulkChangeSnapshotCa
 
 Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl bulk-change readiness` incluye `config.set` entre los tipos ejecutables cuando la base de datos aplica el protocolo de escritura de atributos de dispositivo y tu tenant no tiene filas de atributos huérfanas. Iniciar y reanudar comprueban esos mismos dos hechos.
 
-Con la vista previa de instantáneas habilitada, al activar los contadores particionados o desplegar device-management la API rechaza temporalmente la creación de cambios masivos con instantáneas y devuelve `BULK_CHANGES_NOT_ACTIVATED`. Una vez que todas las réplicas de device-management ejecuten la misma versión con la vista previa habilitada, espera unos 35 segundos y vuelve a intentarlo.
+Con la vista previa de instantáneas habilitada, al crear un cambio masivo con instantáneas después de un despliegue de device-management, incluido uno que activa los contadores particionados, puedes recibir `BULK_CHANGES_NOT_ACTIVATED`. Un pod puede indicar que `startActivated` es `true` mientras otro aún rechaza la solicitud. Una vez que todas las réplicas de device-management ejecuten la misma compilación con la vista previa habilitada, espera unos 35 segundos y vuelve a intentarlo.
 
 ## Acceso {#access}
 
 Inicia sesión como miembro del tenant con `--tenant`, `--email` y `--password`; usa `--otp` cuando se solicite un segundo factor. Selecciona el host con `--server` y `--tls`, o usa `--instance` para leer el host y la configuración TLS declarados.
 
 Planificar, crear, iniciar, reanudar, revertir y resolver requieren `device:write` y `fleet:operate`. Pausar y abortar requieren `device:write`; las consultas requieren `device:read`. Las identidades de agente o servicio y los miembros con ámbito restringido no pueden usar estas operaciones. El nombre obsoleto `dcctl fleet-op` conserva únicamente `readiness`.
+
+## Iniciar un cambio en la consola {#console}
+
+Inicia sesión con una cuenta personal que abarque todo el tenant. Abre **Dispositivos → Cambios masivos** con `device:read`. Para ejecutar un cambio, tu rol también necesita `device:write` y `fleet:operate`. Puedes concederlos mediante un rol personalizado. El comodín `*` incluye ambos.
+
+1. Elige **Iniciar un cambio**. Busca dispositivos o pega hasta 10 000 tokens, uno por línea. Asigna un nombre al cambio e introduce una clave de configuración SHARED declarada. Elige el tipo y el valor o selecciona **Eliminar ajuste**.
+2. Define la frecuencia de envío, los umbrales de pausa opcionales y el plazo de respuesta. Pulsa **Ver plan**. Comprueba los destinos, los totales admitidos y rechazados y los ejemplos de rechazos. Vuelve atrás para corregir la lista o los ajustes y revisar el plan de nuevo.
+3. Pulsa **Crear cambio** para fijar los destinos en READY. Si pierdes la respuesta, reintenta desde la misma vista previa para reutilizar el token de solicitud. Si saliste de la página, consulta la lista antes de crear otro cambio.
+4. Revisa el contrato sellado, su resumen criptográfico y las líneas de los dispositivos. Si el plan cambió, comprueba los nuevos resultados antes de aprobarlo. Marca la casilla de revisión y pulsa **Iniciar cambio**. La consola envía el resumen mostrado por el servidor. Crear el cambio lo deja en espera.
+
+En la página de detalle, **Pausar** detiene los nuevos envíos de un cambio en ejecución. Revisa los límites, pulsa **Vista previa de reanudación** y después **Reanudar**. No puedes reanudar si amplías el contrato o aún se alcanza un umbral. Tras la confirmación, **Abortar** cancela definitivamente las líneas sin enviar de un cambio listo, en ejecución o pausado. Puedes pausar y abortar con `device:write` aunque pierdas `fleet:operate`.
+
+Si el original ya se envió o se abortó, pulsa **Revertir cambio** y revisa las líneas afectadas. Los cambios posteriores se protegen por defecto. Sobrescribirlos requiere un segundo factor reciente. Si se solicita, verifica un código de la aplicación para reintentar una vez o cancela para detenerte. Si no tienes segundo factor, configura primero una aplicación de autenticación. **Crear reversión** genera un cambio independiente en READY. Revísalo e inícialo como antes. No puedes revertir una reversión.
+
+Estos controles admiten listas explícitas de dispositivos y `config.set`. Si falta la activación o una réplica no puede ejecutar el cambio durante una actualización, actualiza la vista y reintenta tras la activación o el despliegue. Para trabajar desde el terminal, usa los siguientes comandos.
 
 ## Planificar y crear {#plan-and-create}
 

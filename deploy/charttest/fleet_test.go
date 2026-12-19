@@ -4,6 +4,7 @@
 package charttest
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"helm.sh/helm/v3/pkg/engine"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -334,6 +336,119 @@ func TestFleetChartProvider(t *testing.T) {
 	}
 	if !reflect.DeepEqual(c.VolumeMounts, wantMounts) || !reflect.DeepEqual(pod.Volumes, wantVolumes) {
 		t.Fatalf("unexpected provider Secret mounts: %+v, %+v", c.VolumeMounts, pod.Volumes)
+	}
+}
+
+func TestFleetBrowserConsole(t *testing.T) {
+	const settings = identityValues + `
+  login:
+    clientId: console
+    callback: https://provider.example/auth/callback/builtin
+provider:
+  enabled: true
+  issuer: https://login.example.org
+  databaseSecretName: fleet-db
+  authSecretName: fleet-auth
+  tlsSecretName: fleet-tls
+  imageDigest: ` + fleetDigest + `
+  console:
+    replicasReady: true
+    origin: https://provider.example
+    clientId: console
+    frontendDigest: ` + fleetDigest
+	files, err := renderFleet(t, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "Deployment/devicechain-fleet-provider"
+	pod := convert[appsv1.Deployment](t, fleetObjects(t, files)[name]).Spec.Template.Spec
+	if len(pod.InitContainers) != 1 || pod.InitContainers[0].Image != "ghcr.io/devicechain-io/frontend:v2.0.0@"+fleetDigest ||
+		len(pod.InitContainers[0].VolumeMounts) != 1 || pod.InitContainers[0].VolumeMounts[0].Name != "console" ||
+		pod.Volumes[0].EmptyDir == nil || !pod.Containers[0].VolumeMounts[0].ReadOnly ||
+		pod.Volumes[1].Secret.Items[1].Key != "managed.json" {
+		t.Fatalf("unexpected console installation: %+v", pod)
+	}
+	external := settings + `
+    external:
+      issuer: https://external.example
+      clientId: external-console`
+	both, err := renderFleet(t, external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dual := convert[appsv1.Deployment](t, fleetObjects(t, both)[name]).Spec.Template.Spec
+	for _, test := range []struct {
+		env      []corev1.EnvVar
+		external string
+	}{{pod.Containers[0].Env, ""}, {dual.Containers[0].Env, "external-console"}} {
+		values := make(map[string]string)
+		for _, v := range test.env {
+			values[v.Name] = v.Value
+		}
+		if values["DC_PROVIDER_OIDC_CLIENT_ID"] != "console" || values["DC_PROVIDER_EXTERNAL_CLIENT_ID"] != test.external {
+			t.Fatal("wrong browser client registration")
+		}
+	}
+	objects := fleetObjects(t, files)
+	um := convert[appsv1.Deployment](t, objects["Deployment/devicechain-fleet-identity"]).Spec.Template.Spec
+	for _, container := range []corev1.Container{um.Containers[0], pod.Containers[0]} {
+		found := false
+		for _, v := range container.Env {
+			if v.Name == "DC_PROVIDER_STANDING" && v.ValueFrom.SecretKeyRef.Name == "fleet-standing" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing private standing credential")
+		}
+	}
+	const route = "TLSRoute/devicechain-fleet-console"
+	want := map[string]any{
+		"parentRefs": []any{map[string]any{"name": "fleet-login-gateway", "sectionName": "fleet-console"}},
+		"hostnames":  []any{"provider.example"},
+		"rules":      []any{map[string]any{"backendRefs": []any{map[string]any{"name": "devicechain-fleet-provider", "port": int64(9443)}}}},
+	}
+	if objects[route] == nil {
+		t.Fatal("missing browser route")
+	}
+	gotSpec, err := json.Marshal(objects[route].Object["spec"])
+	wantSpec, _ := json.Marshal(want)
+	if err != nil || string(gotSpec) != string(wantSpec) {
+		t.Fatalf("missing or incorrect browser route: %v", objects[route])
+	}
+	for _, ready := range []string{"", "replicasReady: false"} {
+		staged, err := renderFleet(t, strings.Replace(settings, "replicasReady: true", ready, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := fleetObjects(t, staged)
+		if before[route] != nil || !reflect.DeepEqual(before[name], objects[name]) {
+			t.Fatal("staging must install the same console pods without publishing a route")
+		}
+	}
+	policy := convert[netv1.NetworkPolicy](t, objects["NetworkPolicy/devicechain-fleet-identity"])
+	rules := policy.Spec.Ingress
+	if len(rules) != 1 || len(rules[0].From) != 2 || len(rules[0].Ports) != 1 || rules[0].Ports[0].Port.IntVal != 9443 {
+		t.Fatal("missing gateway ingress on the identity HTTPS port")
+	}
+	peer := rules[0].From[1]
+	const label = "devicechain.io/fleet-login-gateway"
+	if peer.NamespaceSelector == nil || peer.NamespaceSelector.MatchLabels[label] != "true" ||
+		peer.PodSelector == nil || peer.PodSelector.MatchLabels[label] != "true" {
+		t.Fatal("gateway ingress must require both namespace and pod labels")
+	}
+	for _, bad := range []string{
+		strings.Replace(settings, "/callback/builtin", "/callback/external", 1),
+		strings.ReplaceAll(settings, "provider.example", "provider.example:443"),
+		strings.Replace(settings, "clientId: console", "clientId: wrong", 1),
+		strings.Replace(settings, "https://provider.example", "http://provider.example", 1),
+		strings.Replace(external, "clientId: external-console", "", 1),
+		strings.Replace(settings, "frontendDigest: "+fleetDigest, "", 1),
+		strings.Replace(settings, "clientId: console", "", 1),
+	} {
+		if _, err := renderFleet(t, bad); err == nil {
+			t.Fatal("incomplete or insecure console settings accepted")
+		}
 	}
 }
 

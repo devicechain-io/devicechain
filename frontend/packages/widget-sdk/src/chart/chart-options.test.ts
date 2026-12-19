@@ -125,6 +125,60 @@ describe('buildLineOption units, precision and thresholds', () => {
     expect(marks[1].label.formatter()).toBe('25.0 C'); // unlabelled: the value, with precision and unit
   });
 
+  describe('threshold label placement', () => {
+    const at = (minute: number) => `2026-07-02T10:${String(minute).padStart(2, '0')}:00Z`;
+    const line = (values: number[]) => values.map((v, i) => sample('temperature', v, at(i)));
+    const position = (values: number[]) =>
+      opt(buildLineOption(line(values), theme, { thresholds: [{ value: 25, level: 'critical', label: 'Above limit' }] })).series[0].markLine.data[0].label.position;
+
+    it('keeps the label off the end of the line the data is climbing towards', () => {
+      // Climbing to 28.7: the end is the crowded one, so the label goes at the start, above the line.
+      expect(position([18, 18.5, 19, 18.2, 19.5, 22, 24, 26, 27, 28, 28.7])).toBe('insideStartTop');
+    });
+
+    it('keeps the label on the far side of the line from the data', () => {
+      // Falling from 40 to just under the line: the start is the clear end, and the data there is above.
+      expect(position([40, 39, 38, 37, 36, 34, 30, 27, 26, 25.5, 24])).toBe('insideStartBottom');
+      // Starting beside the line and leaving it downwards: the end is the clear end, below the line.
+      expect(position([24.5, 24.6, 24.4, 24.7, 24.5, 22, 20, 18, 17, 16, 15])).toBe('insideEndTop');
+    });
+
+    it('draws a label where it always was when there is nothing to avoid', () => {
+      const o = opt(buildLineOption([], theme, { measurements: ['temperature'], thresholds: [{ value: 25, level: 'critical' }] }));
+      expect(o.series[0].markLine.data[0].label.position).toBe('insideEndTop');
+    });
+
+    it('shares one label between limits too close to draw apart, most severe first', () => {
+      const o = opt(buildLineOption(line([18, 18.5, 19, 18.2, 19.5, 20]), theme, {
+        thresholds: [
+          { value: 25, level: 'warning', label: 'High' },
+          { value: 25.01, level: 'critical', label: 'Above limit' },
+          { value: 40, level: 'critical', label: 'Trip' },
+        ],
+      }));
+      const [low, near, far] = o.series[0].markLine.data;
+      expect([low.label.show, near.label.show, far.label.show]).toEqual([false, true, true]);
+      expect(near.label.formatter()).toBe('Above limit · High');
+      expect(low.label.formatter()).toBe('Above limit · High');
+      expect(far.label.formatter()).toBe('Trip');
+      // The lines and their colours stay, one per limit.
+      expect(o.series[0].markLine.data).toHaveLength(3);
+    });
+
+    it('keeps one label per limit while they are far enough apart', () => {
+      const o = opt(buildLineOption(line([18, 20]), theme, {
+        thresholds: [{ value: 25, level: 'warning', label: 'High' }, { value: 30, level: 'critical', label: 'Above limit' }],
+      }));
+      expect(o.series[0].markLine.data.map((m: { label: { show: boolean } }) => m.label.show)).toEqual([true, true]);
+    });
+
+    it('orders the readings by time before looking at their ends', () => {
+      const shuffled = line([18, 18.5, 19, 18.2, 19.5, 22, 24, 26, 27, 28, 28.7]).reverse();
+      const o = opt(buildLineOption(shuffled, theme, { thresholds: [{ value: 25, level: 'critical' }] }));
+      expect(o.series[0].markLine.data[0].label.position).toBe('insideStartTop');
+    });
+  });
+
   it('draws a band per threshold (none for the neutral lead-in), open-ended at the top', () => {
     const o = opt(
       buildLineOption(data, theme, {

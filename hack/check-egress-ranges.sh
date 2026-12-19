@@ -305,8 +305,16 @@ assert_no_render_context_branches() {
     fi
     guard_hits="$(grep -nE '\.Release\b' "$guard" | sed 's/^\([0-9]*\):\(.*\)$/\1:\2/')"
   fi
+  # owner-enrolment.yaml reads one Secret, its own, so an upgrade keeps the certificate pair it finds.
+  # The lookup chooses between two values of the same objects (TestOwnerCertificateIsKeptAcrossUpgrades).
+  # The file does render objects, so it may hold no NetworkPolicy: a rule there could sit behind the lookup.
+  if grep -qE 'kind:.*NetworkPolicy' "$chart_dir/templates/owner-enrolment.yaml" 2>/dev/null; then
+    echo "owner-enrolment.yaml renders a NetworkPolicy in the one file whose objects may read a live Secret." >&2
+    return 1
+  fi
   hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
     grep -vE '/ingress-handoff-guard\.yaml:[0-9]+:\{\{- \$live := lookup "networking\.k8s\.io/v1" "Ingress" \(include "devicechain\.instanceNamespace" \.\) "" -\}\}$' |
+    grep -vE '/owner-enrolment\.yaml:[0-9]+:\{\{- \$live := lookup "v1" "Secret" \$namespace \$secretName -\}\}$' |
     grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)|\$copy := lookup "v1" "Secret" \$ns \$c\.name|\$mount := lookup "v1" "Secret" \$ns \$mountName|\$live := lookup "v1" "Secret" \$ns \$name) -\}\}$' || true)"
   if [ -n "$upgrade_line" ]; then
     hits="$(grep -vxF -- "$affinity_job:$upgrade_line:$upgrade_value" <<<"$hits" || true)"
@@ -644,6 +652,21 @@ self_test() {
     return 1
   fi
   echo "==> self-test: only the guard's own lookup is exempt"
+
+  # Arm 9: owner-enrolment.yaml is exempt for its own Secret only, and may hold no policy.
+  local planted
+  for planted in '{{- $other := lookup "v1" "Secret" $namespace "other" -}}' '# kind: NetworkPolicy'; do
+    dir="$(tampered_chart "\$a $planted" templates/owner-enrolment.yaml)"; record_tamper "$dir"
+    if ! grep -qF -- "$planted" "$dir/templates/owner-enrolment.yaml"; then
+      echo "SELF-TEST FAILED: the owner-enrolment tamper did not take effect" >&2
+      return 1
+    fi
+    if run_against "$dir" > /dev/null 2>&1; then
+      echo "SELF-TEST FAILED: owner-enrolment.yaml was allowed: $planted" >&2
+      return 1
+    fi
+  done
+  echo "==> self-test: owner-enrolment.yaml is exempt for one lookup and no policy"
 
   self_test_affinity_upgrade_exemption
 }

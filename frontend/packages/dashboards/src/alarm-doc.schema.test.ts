@@ -21,6 +21,7 @@ import {
   ALARM_STREAM,
   ALARM_TYPE_COUNTS,
   ALARMS_QUERY,
+  ALARMS_QUERY_BASE,
   CLEAR_ALARM,
 } from './internal/alarm-doc';
 
@@ -38,7 +39,7 @@ describe('alarm documents against the served device-management schema', () => {
     expect(schema.getType('AlarmEvent')).toBeDefined();
   });
 
-  const docs = { ALARMS_QUERY, ALARM_DEVICE_TYPES, ALARM_TYPE_COUNTS, ALARM_SEVERITY_COUNTS, ALARM_STREAM, ACKNOWLEDGE_ALARM, CLEAR_ALARM };
+  const docs = { ALARMS_QUERY, ALARMS_QUERY_BASE, ALARM_DEVICE_TYPES, ALARM_TYPE_COUNTS, ALARM_SEVERITY_COUNTS, ALARM_STREAM, ACKNOWLEDGE_ALARM, CLEAR_ALARM };
   for (const [name, doc] of Object.entries(docs)) {
     it(`${name} validates with no errors`, () => {
       const errors = validate(schema, parse(doc as unknown as string)).map((e) => e.message);

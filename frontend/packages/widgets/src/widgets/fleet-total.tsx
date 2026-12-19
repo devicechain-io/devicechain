@@ -96,7 +96,7 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
   const locale = viewerLocale();
 
   return (
-    <WidgetFrame title={title}>
+    <WidgetFrame title={title} severity={band?.level}>
       {({ size, scale }) => (
         <div
           data-fleet-state={figure.kind === 'value' ? 'value' : figure.reason}

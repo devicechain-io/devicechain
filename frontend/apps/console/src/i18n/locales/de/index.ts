@@ -26,6 +26,7 @@ import devices from './devices.json';
 import entities from './entities.json';
 import explorer from './explorer.json';
 import facets from './facets.json';
+import home from './home.json';
 import identities from './identities.json';
 import identityProviders from './identityProviders.json';
 import ingestFailures from './ingestFailures.json';
@@ -70,6 +71,7 @@ export default {
   entities,
   explorer,
   facets,
+  home,
   identities,
   identityProviders,
   ingestFailures,

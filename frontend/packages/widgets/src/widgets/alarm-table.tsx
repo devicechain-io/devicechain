@@ -32,7 +32,7 @@ import {
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { AlarmTypeTabsStrip, panelDomId, tabDomId } from './alarm-type-tabs';
-import { severityColor, severityLabel } from './severity';
+import { activeAlarmSeverity, severityColor, severityLabel } from './severity';
 
 const cell: CSSProperties = { padding: '6px 10px', textAlign: 'left', whiteSpace: 'nowrap' };
 const headCell: CSSProperties = {
@@ -331,7 +331,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   const tab = tabs.find(({ token }) => token === selectedType);
 
   return (
-    <WidgetFrame title={title} flush boardExportRows={loading || dropped || failed || (filtering && capped) ? undefined : async () => {
+    <WidgetFrame title={title} severity={failed ? undefined : activeAlarmSeverity(alarms)} flush boardExportRows={loading || dropped || failed || (filtering && capped) ? undefined : async () => {
       const { roundTo } = await import('../history-model');
       return {
         name: [title || widget.id, tab?.name ?? tab?.token].filter(Boolean).join('-'),

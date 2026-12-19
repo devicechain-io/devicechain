@@ -276,7 +276,7 @@ it('spreads the wait between half and all of the backoff, and caps it', () => {
     expect(fetch.mock.calls.map((c) => c[0].target.token)).toEqual(['a']);
   });
 
-  it.each(['INVALID_REQUEST', 'FLEET_LIMIT_20000', 'FLEET_UNKNOWN_UNIT', 'FLEET_MIXED_UNITS', 'FLEET_INVALID_VALUE', 'FORBIDDEN'])(
+  it.each(['INVALID_REQUEST', 'FLEET_LIMIT_20000', 'FLEET_UNKNOWN_UNIT', 'FLEET_INVALID_VALUE', 'FORBIDDEN'])(
     'never retries %s, which asking again cannot change',
     async (code) => {
       const fetch = vi.fn(async () => {
@@ -288,7 +288,7 @@ it('spreads the wait between half and all of the backoff, and caps it', () => {
     },
   );
 
-  it.each(['FLEET_MEMBERSHIP_UNVERIFIED', 'FLEET_READ_UNAVAILABLE'])('leaves %s to the next refresh without retrying inside the read', async (code) => {
+  it.each(['FLEET_MEMBERSHIP_UNVERIFIED', 'FLEET_READ_UNAVAILABLE', 'FLEET_MIXED_UNITS'])('leaves %s to the next refresh without retrying inside the read', async (code) => {
     const fetch = vi.fn(async () => {
       throw refusal(code);
     });
@@ -323,7 +323,7 @@ it('spreads the wait between half and all of the backoff, and caps it', () => {
     new SchemaSkewError('Instance does not serve the fleet query', 'unsupported', '/api/device-state/graphql'),
   ])('says a server without the query cannot total a fleet: %s', async (error) => {
     const old = reader(async () => { throw error; });
-    expect(await old.r.read(request())).toEqual({ ok: false, code: 'UNSUPPORTED_SERVER', retry: 'never' });
+    expect(await old.r.read(request())).toEqual({ ok: false, code: 'UNSUPPORTED_SERVER', retry: 'later' });
   });
 
   it('keeps no answer with no contributor as a total', () => {

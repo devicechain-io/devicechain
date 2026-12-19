@@ -57,11 +57,12 @@ func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
 	signer := NewActivationSigner(&rdb.RdbManager{Database: db}, store)
 	for range 2 {
 		require.NoError(t, signer.Check(ctx), "an empty registry is the normal state")
+		require.ErrorIs(t, signer.Active(ctx), claimreadiness.ErrNoKey)
 	}
 	_, err := signer.Sign(ctx, controljournal.PurposeStoredReceipt, []byte("x"))
-	require.ErrorIs(t, err, errNoActivationKey)
+	require.ErrorIs(t, err, claimreadiness.ErrNoKey)
 	_, err = signer.Rotate(ctx)
-	require.ErrorIs(t, err, errNoActivationKey)
+	require.ErrorIs(t, err, claimreadiness.ErrNoKey)
 	old := thisRelease()
 	old.Writers[controljournal.UserManagement] = append(old.Writers[controljournal.UserManagement],
 		claimreadiness.Writer{Name: "um-old", UID: "um-old", ExpectedArea: true})
@@ -76,6 +77,7 @@ func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
 	// With a key in place nothing is created, so nothing needs to be proved again.
 	restarted := NewActivationSigner(signer.db, store)
 	require.NoError(t, restarted.Check(ctx))
+	require.NoError(t, restarted.Active(ctx))
 	require.NoError(t, restarted.Mint(ctx, claimreadiness.Census{}))
 	require.EqualValues(t, 1, keyCount(t, restarted))
 	require.Len(t, storedSecrets(t, db), 1)

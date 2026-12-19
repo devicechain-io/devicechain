@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
@@ -68,6 +69,17 @@ import (
 // here (position_classify.go).
 func (api *Api) ApplyAlarmContributorEdge(ctx context.Context, deviceId uint,
 	alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool) error {
+	return api.applyAlarmContributorEdge(ctx, deviceId, alarmKey, metricKey, ruleID, edge, severity, value, occurredTime, requiresPosition, nil)
+}
+
+// ApplyRaiseAlarmRequest folds the same edge with any provenance supplied by REACT.
+func (api *Api) ApplyRaiseAlarmRequest(ctx context.Context, deviceId uint, req *contract.RaiseAlarmRequest, severity string) error {
+	return api.applyAlarmContributorEdge(ctx, deviceId, req.AlarmKey, req.MetricKey, req.RuleID, req.Edge,
+		severity, req.Value, req.OccurredTime, req.RequiresPosition, req.DisplaySource)
+}
+
+func (api *Api) applyAlarmContributorEdge(ctx context.Context, deviceId uint,
+	alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool, source *contract.AlarmDisplaySource) error {
 	if alarmKey == "" || ruleID == "" {
 		return fmt.Errorf("alarm-edge requires a non-empty alarm key and rule id")
 	}
@@ -89,7 +101,7 @@ func (api *Api) ApplyAlarmContributorEdge(ctx context.Context, deviceId uint,
 	const maxCASAttempts = 5
 	var err error
 	for attempt := 0; attempt < maxCASAttempts; attempt++ {
-		if err = api.applyContributorEdgeOnce(ctx, deviceId, alarmKey, metricKey, ruleID, raised, severity, value, occurredTime, requiresPosition); !errors.Is(err, errAlarmContributorConflict) {
+		if err = api.applyContributorEdgeOnce(ctx, deviceId, alarmKey, metricKey, ruleID, raised, severity, value, occurredTime, requiresPosition, source); !errors.Is(err, errAlarmContributorConflict) {
 			return err // success (nil), an idempotent no-op (nil), or a non-conflict error
 		}
 	}
@@ -100,7 +112,7 @@ func (api *Api) ApplyAlarmContributorEdge(ctx context.Context, deviceId uint,
 // errAlarmContributorConflict when its optimistic CAS loses to a concurrent write, which the caller
 // retries. Split out so the CAS retry re-reads the row (and its fresh version) each attempt.
 func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint,
-	alarmKey, metricKey, ruleID string, raised bool, severity string, value *float64, occurredTime time.Time, requiresPosition *bool) error {
+	alarmKey, metricKey, ruleID string, raised bool, severity string, value *float64, occurredTime time.Time, requiresPosition *bool, source *contract.AlarmDisplaySource) error {
 	existing, err := api.alarmByOriginatorKey(ctx, string(entity.TypeDevice), deviceId, alarmKey)
 	if err != nil {
 		return err
@@ -112,8 +124,33 @@ func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint,
 			return err
 		}
 	}
+	previous := cs[ruleID]
 	if !cs.apply(ruleID, raised, severity, occurredTime) {
 		return nil // stale or duplicate edge: nothing changed, nothing to persist (idempotent)
+	}
+	// Carry provenance in the same CAS as the contributor and value. A legacy
+	// raise clears the corresponding reference, and resolves retain it.
+	current := cs[ruleID]
+	current.DisplayRaise, current.DisplayValue = previous.DisplayRaise, previous.DisplayValue
+	cs[ruleID] = current
+	if raised || value != nil {
+		for id, contributor := range cs {
+			if raised {
+				contributor.DisplayRaise = nil
+			}
+			if value != nil {
+				contributor.DisplayValue = nil
+			}
+			cs[id] = contributor
+		}
+		current = cs[ruleID]
+		if raised {
+			current.DisplayRaise = source
+			if value != nil {
+				current.DisplayValue = source
+			}
+		}
+		cs[ruleID] = current
 	}
 	newSeverity, anyActive := cs.activeSeverity()
 	// A CLEARED (all-tombstone) set, or an active set of only unknown-rank contributors (corrupt JSON),

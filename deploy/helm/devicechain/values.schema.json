@@ -596,7 +596,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Grant only user-management permission to list pods in the instance namespace for control-admission readiness."
+          "description": "Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods in the instance namespace and create TokenReviews for owner enrolment."
         },
         "release": {
           "type": "string",

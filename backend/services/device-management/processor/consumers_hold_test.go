@@ -41,7 +41,7 @@ func finishesWithin(t *testing.T, what string, f func()) {
 	}
 }
 
-// failingEdgeApi refuses ApplyAlarmContributorEdge with err for the first `failures` calls.
+// failingEdgeApi refuses the alarm fold with err for the first `failures` calls.
 type failingEdgeApi struct {
 	*fakeAlarmApi
 	failures int32
@@ -49,11 +49,11 @@ type failingEdgeApi struct {
 	calls    atomic.Int32
 }
 
-func (f *failingEdgeApi) ApplyAlarmContributorEdge(ctx context.Context, d uint, a, m, r, e, s string, v *float64, o time.Time, p *bool) error {
+func (f *failingEdgeApi) ApplyRaiseAlarmRequest(ctx context.Context, id uint, req *model.RaiseAlarmRequest, severity string) error {
 	if f.calls.Add(1) <= f.failures {
 		return f.err
 	}
-	return f.fakeAlarmApi.ApplyAlarmContributorEdge(ctx, d, a, m, r, e, s, v, o, p)
+	return f.fakeAlarmApi.ApplyRaiseAlarmRequest(ctx, id, req, severity)
 }
 
 // THE REGRESSION: an alarm edge is edge-TRIGGERED, so a dropped raise is never re-emitted. A
