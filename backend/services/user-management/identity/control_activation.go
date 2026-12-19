@@ -173,10 +173,10 @@ func (s *ActivationSigner) Active(ctx context.Context) error {
 	})
 }
 
-// PublicKey resolves a committed key for internal distribution to owners.
-func (s *ActivationSigner) PublicKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+// ActiveKey resolves the key in use for distribution to owners. A retired one is refused.
+func (s *ActivationSigner) ActiveKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
 	// System context: a public key belongs to the instance, not to a tenant.
-	return activationPublicKey(s.db.DB(core.WithSystemContext(ctx)), kid)
+	return s.CollectorKeys(s.db.DB(core.WithSystemContext(ctx))).Live(kid)
 }
 
 func activationPublicKey(db *gorm.DB, kid string) (ed25519.PublicKey, error) {
