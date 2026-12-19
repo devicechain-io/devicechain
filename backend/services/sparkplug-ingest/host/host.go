@@ -1786,12 +1786,23 @@ var errCommandNotConnected = errors.New("no live broker session to publish a com
 // onWire, when non-nil, records the command after the connectivity check and immediately before
 // Publish, so even session loss reported inside Publish sees the record.
 func (c *Client) publishCommand(target CommandTarget, payload []byte, onWire func()) error {
+	return publishOnCommandClient(c.commandClient(), target, payload, onWire)
+}
+
+func (c *Client) commandClient() mqtt.Client {
 	c.mu.Lock()
-	client := c.mc
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return c.mc
+}
+
+func publishOnCommandClient(client mqtt.Client, target CommandTarget, payload []byte, onWire func()) error {
 	if client == nil || !client.IsConnected() {
 		return errCommandNotConnected
 	}
+	return writeCommand(client, target, payload, onWire)
+}
+
+func writeCommand(client mqtt.Client, target CommandTarget, payload []byte, onWire func()) error {
 	if onWire != nil {
 		onWire()
 	}

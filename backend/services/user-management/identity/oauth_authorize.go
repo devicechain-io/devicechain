@@ -192,6 +192,9 @@ func (c ResourceCheck) authorizeError() error {
 
 // ValidateAuthorize is ValidateAuthorizeRequest over this instance's resource allowlist.
 func (m *Manager) ValidateAuthorize(client *iam.OAuthClient, p AuthorizeParams) (ResourceCheck, error) {
+	if m.providerOnly {
+		return ResourceCheck{}, errInstanceOnly
+	}
 	return validateAuthorizeRequest(client, p, m.resourcePolicy(), m.agentActuation)
 }
 
@@ -215,6 +218,9 @@ func (m *Manager) RecordAuthorizeResource(client *iam.OAuthClient, rc ResourceCh
 // was minted) returns ErrInvalidToken, so the consent step can tell the user their
 // sign-in expired rather than report a denial to the client.
 func (m *Manager) IssueAuthorizationCode(ctx context.Context, client *iam.OAuthClient, p AuthorizeParams, subject IdentitySubject, tenant string) (string, error) {
+	if m.providerOnly {
+		return "", errInstanceOnly
+	}
 	// Belt-and-suspenders: re-assert the redirect_uri belongs to this resolved
 	// client, so a code can never be minted for an unvalidated destination even if a
 	// caller reordered the resolve/validate/issue steps. This is the single most

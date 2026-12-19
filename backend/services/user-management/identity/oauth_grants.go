@@ -295,6 +295,9 @@ func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, code
 // resources are the `resource` values of the token request (RFC 8707 section 2.2). They are
 // only ever CHECKED against the audience the code is bound to, never added to it.
 func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, redirectURI, codeVerifier string, resources []string) (*OAuthTokens, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	rec, err := m.claimAuthorizationCode(authCodeKind, code, clientId, redirectURI, codeVerifier)
 	if err != nil {
 		return nil, err
@@ -347,6 +350,9 @@ func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, r
 // token is bound to, never added to it. The BOUND audience is also re-checked against the
 // current allowlist, before the token is claimed (see below).
 func (m *Manager) RefreshOAuth(ctx context.Context, refreshToken, requestedScope, requestClientID string, resources []string) (*OAuthTokens, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateRefresh(refreshToken)
 	if err != nil {
 		return nil, errInvalidGrant("refresh token is invalid or expired")

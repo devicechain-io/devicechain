@@ -28,6 +28,17 @@ transient() {
   grep -Eiq "$network" "$@"
 }
 
+# CI_RETRY_STREAM=1 streams stdout live instead of holding it until an attempt succeeds.
+# CI_RETRY_NEVER is a regex that makes a failure final whenever the output matches it.
+# CI_RETRY_ONLY_ERRORS narrows the verdict further for a command that does more than download
+# (tofu apply): retry only when the output has at least one line starting "Error:" and EVERY such line
+# matches this regex. Any other error means the command failed for a reason a repeat could hide.
+only_errors() {
+  local errs
+  errs="$(grep -hE '^Error:' "$@" || true)"
+  [ -n "$errs" ] && ! grep -Eqv "$CI_RETRY_ONLY_ERRORS" <<<"$errs"
+}
+
 # The digest-pinned Docker puller uses the same verdict before switching registries.
 if [ "${1:-}" = --transient ]; then shift; transient "$@"; exit; fi
 
@@ -41,14 +52,29 @@ while :; do
   # stderr streams live (a long ko build must show its progress) while a copy is kept for the verdict.
   # stdout is held until the attempt succeeds, so a caller reading the image ref never sees a failed
   # attempt's output.
-  { "$@" 2>&1 1>&3 3>&- | tee "$tmp/err" >&2; echo "${PIPESTATUS[0]}" >"$tmp/rc"; } 3>"$tmp/out"
-  rc="$(cat "$tmp/rc")"
-  if [ "$rc" -eq 0 ]; then
-    cat "$tmp/out"
-    exit 0
+  if [ -n "${CI_RETRY_STREAM:-}" ]; then
+    # Long commands (tofu apply) stream stdout live too, as their caller reads it while they run; a copy is
+    # kept for the verdict only. Named pipes, so every tee has finished before the verdict is read.
+    rm -f "$tmp/out.p" "$tmp/err.p"
+    mkfifo "$tmp/out.p" "$tmp/err.p"
+    tee "$tmp/out" <"$tmp/out.p" &
+    tee "$tmp/err" <"$tmp/err.p" >&2 &
+    rc=0
+    "$@" >"$tmp/out.p" 2>"$tmp/err.p" || rc=$?
+    wait
+    if [ "$rc" -eq 0 ]; then exit 0; fi
+  else
+    { "$@" 2>&1 1>&3 3>&- | tee "$tmp/err" >&2; echo "${PIPESTATUS[0]}" >"$tmp/rc"; } 3>"$tmp/out"
+    rc="$(cat "$tmp/rc")"
+    if [ "$rc" -eq 0 ]; then
+      cat "$tmp/out"
+      exit 0
+    fi
+    cat "$tmp/out" >&2
   fi
-  cat "$tmp/out" >&2
   if ! transient "$tmp/out" "$tmp/err"; then exit "$rc"; fi
+  if [ -n "${CI_RETRY_NEVER:-}" ] && grep -Eiq "$CI_RETRY_NEVER" "$tmp/out" "$tmp/err"; then exit "$rc"; fi
+  if [ -n "${CI_RETRY_ONLY_ERRORS:-}" ] && ! only_errors "$tmp/out" "$tmp/err"; then exit "$rc"; fi
   if [ "$n" -ge "$attempts" ]; then
     echo "::error::'$*' failed after $n attempts (last status $rc)" >&2
     exit "$rc"

@@ -139,11 +139,23 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		case writer.ExpectedArea && oldWriter(err):
 			add("LIVE_OLD_WRITER", writer.Name)
 			continue
-		case err != nil || probe.WriterUID != writer.UID:
+		case err != nil || probe.WriterUID != writer.UID || !writer.ExpectedArea:
 			add("WRITER_UNVERIFIED", writer.Name)
 			continue
 		}
-		if code := probe.WriterBlocker(area); code != "" {
+		// A matching bridge probe identifies an old owner even when its image
+		// is outside the catalogue. A self-reported capability cannot clear
+		// an unattested writer or qualify it to supply store evidence.
+		code := probe.WriterBlocker(area)
+		if code == "LIVE_OLD_WRITER" {
+			add(code, writer.Name)
+			continue
+		}
+		if !writer.Trusted {
+			add("WRITER_UNVERIFIED", writer.Name)
+			continue
+		}
+		if code != "" {
 			add(code, writer.Name)
 		}
 		if evidence == nil && writer.Trusted {

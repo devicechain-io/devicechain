@@ -17,7 +17,7 @@ section: whats-new
   - An inventory with no such trusted owner reports `WRITER_INVENTORY_UNAVAILABLE`. Without a catalogue, an owner identified by its labels or container name counts as trusted, as before.
   - A pod counts as departed only when every container it declares has a terminated status.
   - Without a catalogue, no pod is left out.
-- No tenant can become ready yet: every writer still reports that it cannot enforce, and claims remain in SHADOW.
+- During a rolling upgrade, the census reports `LIVE_OLD_WRITER` for owners that reply with writer protocol 1. Unknown images and unverifiable writers still block readiness. Protocol 2 writers continue to report `canEnforce: false`. Claims remain in SHADOW.
 
 ## es
 
@@ -34,7 +34,7 @@ section: whats-new
   - Un inventario sin ningún propietario de confianza de ese tipo informa `WRITER_INVENTORY_UNAVAILABLE`. Sin catálogo, un propietario identificado por sus etiquetas o por el nombre de su contenedor cuenta como de confianza, como antes.
   - Un pod solo se considera retirado cuando todos los contenedores que declara tienen un estado terminado.
   - Sin catálogo, no se excluye ningún pod.
-- Ningún tenant puede quedar listo todavía: todos los escritores siguen indicando que no pueden aplicar la restricción, y las reclamaciones siguen en SHADOW.
+- Durante una actualización gradual, el censo informa `LIVE_OLD_WRITER` para los propietarios que responden con el protocolo de escritura 1. Las imágenes desconocidas y los escritores que no se pueden verificar siguen bloqueando la preparación. Los escritores del protocolo 2 siguen indicando `canEnforce: false`. Las reclamaciones permanecen en SHADOW.
 
 ## zh-CN
 
@@ -51,4 +51,4 @@ section: whats-new
   - 如果清单中没有这样的可信所有者，则报告 `WRITER_INVENTORY_UNAVAILABLE`。没有目录时，通过标签或容器名称识别的所有者与以前一样被视为可信。
   - 只有当 Pod 声明的每个容器都有已终止状态时，才视为已退出。
   - 没有目录时，不会排除任何 Pod。
-- 目前还没有租户能够就绪：每个写入方仍报告无法执行强制，声明仍处于 SHADOW 模式。
+- 滚动升级期间，普查会将使用写入协议 1 响应的所有者副本标记为 `LIVE_OLD_WRITER`。未知镜像和无法验证的写入方仍会阻止就绪。使用协议 2 的写入方仍报告 `canEnforce: false`。声明保持在 SHADOW 模式。
