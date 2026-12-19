@@ -41,10 +41,14 @@ func TestOperatorDecision(t *testing.T) {
 		return nil
 	}
 	for name, change := range map[string]func(*auth.Claims){
-		"service": func(c *auth.Claims) { c.TokenType = auth.TokenTypeService },
-		"tenant":  func(c *auth.Claims) { c.TokenType = auth.TokenTypeAccess },
-		"agent":   func(c *auth.Claims) { c.ClientId = "agent" },
-		"timer":   func(c *auth.Claims) { c.SessionID = "" },
+		"service":         func(c *auth.Claims) { c.TokenType = auth.TokenTypeService },
+		"tenant":          func(c *auth.Claims) { c.TokenType = auth.TokenTypeAccess },
+		"agent":           func(c *auth.Claims) { c.ClientId = "agent" },
+		"timer":           func(c *auth.Claims) { c.SessionID = "" },
+		"in a tenant":     func(c *auth.Claims) { c.Tenant = "acme" },
+		"nobody":          func(c *auth.Claims) { c.Subject, c.Username = "", "" },
+		"another person":  func(c *auth.Claims) { c.Username = "other" },
+		"service account": func(c *auth.Claims) { c.Subject = auth.ServiceAccountSubjectPrefix + "x"; c.Username = c.Subject },
 	} {
 		c := operator()
 		change(&c)
@@ -65,7 +69,7 @@ func TestOperatorDecision(t *testing.T) {
 		require.ErrorIs(t, err, auth.ErrForbidden)
 	}
 	c.Authorities = nil
-	ctx, _ := f.service(t, reconciler, auth.CommandClaim)
+	ctx, _ := f.service(t, reconciler, auth.CommandReconcile)
 	g, key := f.grant(t, reconciler, cd, h.OpReconcile)
 	cert, want := f.certify(t, g)
 	want.Attempts, want.SendHash = []h.Attempt{a}, body.SendHash
@@ -95,14 +99,31 @@ func TestOperatorDecision(t *testing.T) {
 	stored.PriorDecision = &r.Disposition.DecisionHash
 	_, err = Verify(ctx, envelope, stored, f.now, nil)
 	require.ErrorIs(t, err, ErrReplay)
+	// A new wrapper around the recorded decision is a fresh message, so its own
+	// window counts. The original one is read back at any time.
+	for _, recorded := range []*h.Digest{nil, &prior} {
+		late := envelope
+		late.ValidUntil = late.ValidUntil.Add(-time.Millisecond)
+		fresh, err := Verify(ctx, resign(t, key, late), stored, f.now, recorded)
+		require.ErrorIs(t, err, ErrReplay, "inside its window")
+		require.Zero(t, fresh)
+		for _, at := range []time.Time{late.IssuedAt.Add(-time.Nanosecond), late.ValidUntil, f.now.Add(48 * time.Hour)} {
+			_, err = Verify(ctx, resign(t, key, late), stored, at, recorded)
+			require.ErrorIs(t, err, ErrEnvelope, "wrapper at %s", at)
+		}
+	}
+	_, err = Verify(ctx, envelope, stored, f.now.Add(48*time.Hour), &prior)
+	require.ErrorIs(t, err, ErrReplay)
 	changed := body
 	changed.Reason = "different explanation"
 	conflict := envelope
 	conflict.Body = report(issue(changed))
 	_, err = Verify(ctx, resign(t, key, conflict), stored, f.now, nil)
 	require.ErrorIs(t, err, ErrConflict)
-	_, err = Verify(ctx, resign(t, key, conflict), want, f.now, &prior)
-	require.ErrorIs(t, err, ErrConflict)
+	for _, at := range []time.Time{f.now, decision.ValidUntil} {
+		_, err = Verify(ctx, resign(t, key, conflict), want, at, &prior)
+		require.ErrorIs(t, err, ErrConflict, "another receipt is stored, whether or not the decision expired")
+	}
 
 	for name, change := range map[string]func(*h.OperatorDecision){
 		"attempt":     func(d *h.OperatorDecision) { d.Attempt.WinningNonce = "other" },
@@ -111,6 +132,8 @@ func TestOperatorDecision(t *testing.T) {
 		"boot":        func(d *h.OperatorDecision) { d.Attempt.Holder.BootID = "new" },
 		"pod":         func(d *h.OperatorDecision) { d.Attempt.Holder.PodUID = "other" },
 		"begin":       func(d *h.OperatorDecision) { d.SendHash[0]++ },
+		"device":      func(d *h.OperatorDecision) { d.Attempt.DeviceToken = "other" },
+		"device life": func(d *h.OperatorDecision) { d.Attempt.DeviceID++ },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := body
@@ -185,6 +208,28 @@ func TestOperatorDecisionLife(t *testing.T) {
 	require.NoError(t, verifyDecision(r, want, expired.Add(-time.Nanosecond), false))
 	require.ErrorIs(t, verifyDecision(r, want, expired, false), ErrEnvelope)
 	require.ErrorIs(t, verifyDecision(r, want, f.now.Add(-time.Nanosecond), false), ErrEnvelope)
+	for name, at := range map[string][3]time.Time{
+		"now":    {time.Date(0, 12, 31, 23, 55, 0, 0, time.UTC), time.Date(1, 1, 1, 0, 5, 0, 0, time.UTC), {}},
+		"issued": {{}, time.Date(1, 1, 1, 0, 5, 0, 0, time.UTC), time.Date(1, 1, 1, 0, 1, 0, 0, time.UTC)},
+		"until":  {time.Date(0, 12, 31, 23, 55, 0, 0, time.UTC), {}, time.Date(0, 12, 31, 23, 56, 0, 0, time.UTC)},
+	} {
+		unset := signed
+		unset.IssuedAt, unset.ValidUntil = at[0], at[1]
+		require.ErrorIs(t, verifyDecision(report(unset), want, at[2], false), ErrEnvelope, "zero %s", name)
+	}
+	_, err = f.issuer.SignOperatorDecision(admin, allow, body, time.Date(0, 12, 31, 23, 55, 0, 0, time.UTC), time.Time{})
+	require.ErrorIs(t, err, ErrEnvelope, "a decision with no end")
+	// Another key cannot decide, whatever key it claims.
+	stranger := f.issuer
+	stranger.Key = f.cluster
+	other, err := stranger.SignOperatorDecision(admin, allow, body, f.now, f.now.Add(time.Minute))
+	require.NoError(t, err)
+	for _, kid := range []string{other.IssuerKeyID, signed.IssuerKeyID} {
+		other.IssuerKeyID = kid
+		d, err := DecisionDisposition(other)
+		require.NoError(t, err)
+		require.Error(t, verifyDecision(h.Reconciliation{Attempt: a, Decision: &other, Disposition: d, Outcome: h.AssumedHandoff}, want, f.now, false))
+	}
 	misaddressed := signed
 	misaddressed.Audience = dm
 	require.ErrorIs(t, verifyDecision(report(misaddressed), want, f.now, false), ErrBinding, "validly signed, for another service")
@@ -221,7 +266,7 @@ func TestSignedAssumedStatus(t *testing.T) {
 
 func TestSignedDiscovery(t *testing.T) {
 	f := setup(t)
-	ctx, _ := f.service(t, reconciler, auth.CommandClaim)
+	ctx, _ := f.service(t, reconciler, auth.CommandReconcile)
 	g, key := f.grant(t, reconciler, cd, h.OpInspect)
 	_, want := f.certify(t, g)
 	q := h.ListUnresolvedRequest{Binding: f.binding, Cursor: "first", Limit: 1}

@@ -135,6 +135,31 @@ func TestReconciliationValid(t *testing.T) {
 	require.True(t, r.Valid(reconciler))
 }
 
+// FinalState answers only for an outcome that carries its own disposition.
+func TestFinalStateNeedsItsDisposition(t *testing.T) {
+	assumed := Disposition{Kind: OperatorAssumed, DecisionID: "decision", Quiescence: NodeOffOrIsolated, DecisionHash: Digest{1}}
+	nameless := assumed
+	nameless.DecisionID = ""
+	none, confirmed := Disposition{Kind: NoHandoff}, Disposition{Kind: Confirmed}
+	want := map[Outcome]struct {
+		disposition Disposition
+		state       AttemptState
+	}{
+		DefinitiveNoSend: {none, NotSent},
+		ConfirmedHandoff: {confirmed, HandedOff},
+		AssumedHandoff:   {assumed, HandedOff},
+	}
+	for _, outcome := range []Outcome{DefinitiveNoSend, ConfirmedHandoff, AssumedHandoff, Indeterminate, "", "HANDED-OFF", "IN_FLIGHT"} {
+		for _, d := range []Disposition{{}, {Kind: "BOGUS"}, none, confirmed, assumed, nameless} {
+			state := AttemptState("")
+			if w, ok := want[outcome]; ok && d == w.disposition {
+				state = w.state
+			}
+			require.Equal(t, state, Reconciliation{Outcome: outcome, Disposition: d}.FinalState(), "%q with %+v", outcome, d)
+		}
+	}
+}
+
 // The canonical form is compact JSON in declared order (slice 4A). These
 // vectors fix the bytes a signature covers, empty fields included.
 func TestRevisedBodiesGoldenVectors(t *testing.T) {
@@ -159,6 +184,9 @@ func TestRevisedBodiesGoldenVectors(t *testing.T) {
 		{"query", `{"Binding":{"Activation":{"Tenant":"","Epoch":0,"Revision":0},"Incarnation":0,"PlacementGroup":0,"PlacementEpoch":0,` +
 			`"DMErasureEpoch":0,"CDErasureEpoch":0,"GateSequence":0,"RequestID":"request"},"Nonce":"read"}`,
 			"2157c2c9ee4c48a8e3e205c6af845d31acdc6a75852dc286cd1029d45d2cb701", AttemptQuery{Binding: Binding{RequestID: "request"}, Nonce: "read"}},
+		{"begin review", `{"Query":{"Binding":{"Activation":{"Tenant":"","Epoch":0,"Revision":0},"Incarnation":0,"PlacementGroup":0,"PlacementEpoch":0,` +
+			`"DMErasureEpoch":0,"CDErasureEpoch":0,"GateSequence":0,"RequestID":"request"},"Nonce":"read"},"SendHash":[` + zero + `],"WireHash":[` + zero + `],"Attempts":[` + attempt + `]}`,
+			"dd4673d09379692c14bdf20e21d02f93f60e11aceeb62941194410e66c526b8e", BeginReview{Query: AttemptQuery{Binding: Binding{RequestID: "request"}, Nonce: "read"}, Attempts: []Attempt{{}}}},
 		{"reconciliation", `{"Attempt":` + attempt + `,"Outcome":"HANDED_OFF","Rejected":false,` +
 			`"Delivery":{"Source":"s","Record":"r","ReadAt":"2026-12-18T12:00:01Z"},"HolderStopped":{"Source":"","Record":"","ReadAt":"0001-01-01T00:00:00Z"},` + confirmed + `,"Decision":null}`,
 			"d73f0136d37ceb3d936539d4f1813638af8a7052baab4bb0090d2624d5f0947e", Reconciliation{Outcome: ConfirmedHandoff, Disposition: Disposition{Kind: Confirmed},

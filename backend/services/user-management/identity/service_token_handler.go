@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -89,16 +90,16 @@ func ServiceTokenHandler(secret func() string, issue func(subject string, author
 			http.Error(w, "subject "+req.Subject+" is an area-bound caller and mints only through the area-bound endpoint", http.StatusForbidden)
 			return
 		}
-		// Nor does it mint the fleet manager's question about a sign-in, under that caller's name or
-		// any other: the admin plane answers identitySessionStanding to the fleet manager's token,
-		// so one minted from the secret every peer service holds would let any of them ask it. The
-		// fleet manager is issued its token by no shared-secret path.
-		if strings.EqualFold(req.Subject, auth.FleetManagerCaller) {
+		// Nor does it mint for a bound service caller, or grant what is reserved to one under any
+		// other name. The admin plane answers identitySessionStanding to the fleet manager's token,
+		// and command-delivery lets the dispatch reconciler's token end another process's send, so
+		// one minted from the secret every peer service holds would let any of them do either.
+		if spellsOneOf(req.Subject, auth.BoundServiceCallerNames()) {
 			http.Error(w, "subject "+req.Subject+" is not minted through the shared secret", http.StatusForbidden)
 			return
 		}
 		for _, a := range req.Authorities {
-			if strings.EqualFold(a, string(auth.IdentitySessionStanding)) {
+			if spellsOneOf(a, boundServiceAuthorities()) {
 				http.Error(w, "authority "+a+" is not minted through the shared secret", http.StatusForbidden)
 				return
 			}
@@ -135,10 +136,22 @@ func ServiceTokenHandler(secret func() string, issue func(subject string, author
 
 // spellsAreaBoundCaller reports whether subject names an area-bound caller in any letter case.
 func spellsAreaBoundCaller(subject string) bool {
-	for _, a := range auth.AreaBoundCallerNames() {
-		if strings.EqualFold(subject, a) {
-			return true
+	return spellsOneOf(subject, auth.AreaBoundCallerNames())
+}
+
+func spellsOneOf(s string, names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(s, name) })
+}
+
+// boundServiceAuthorities returns every authority in a bound service caller's ceiling. Each is
+// reserved to such callers (core/auth's tests hold that), so no shared-secret caller loses one.
+func boundServiceAuthorities() []string {
+	var out []string
+	for _, caller := range auth.BoundServiceCallerNames() {
+		ceiling, _ := auth.ServiceCeiling(caller)
+		for _, a := range ceiling {
+			out = append(out, string(a))
 		}
 	}
-	return false
+	return out
 }

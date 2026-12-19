@@ -64,11 +64,40 @@ func (s Status) MayFollow() bool {
 	return s.State == HandedOff && s.Disposition == (Disposition{Kind: Confirmed})
 }
 
+// BeginReview is CD's record of the signed begin that covers one attempt, for
+// the reconciler only. A receipt or an operator decision names that begin, and
+// Status has neither its digest nor the other commands sent with it. SendHash
+// is the digest of the holder's signed Send envelope, WireHash that of its
+// bytes, and Attempts its members in the signed order. It shows what CD
+// authorized, never what left the holder.
+type BeginReview struct {
+	Query    AttemptQuery
+	SendHash Digest
+	WireHash Digest
+	Attempts []Attempt
+}
+
+// Answers reports whether this review was made for exactly this read and
+// covers the attempt it asked about.
+func (r BeginReview) Answers(q AttemptQuery) bool {
+	if !q.Valid() || r.Query != q || r.SendHash == (Digest{}) || r.WireHash == (Digest{}) || len(r.Attempts) > MaxPullBatch {
+		return false
+	}
+	for _, a := range r.Attempts {
+		if a.Request.Binding == q.Binding {
+			return true
+		}
+	}
+	return false
+}
+
 // OperatorDecision instructs CD to treat one attempt as possibly delivered.
 // Attempt includes tenant, incarnation, winning nonce, pod UID and boot.
 // SendHash binds the signed begin including all HTTP batch members.
 // Reason explains the decision and, for NodeOffOrIsolated, the isolation.
 // Termination holds the node-confirmed Kubernetes record only in the other case.
+// The signature's domain fixes what kind of decision this is. Another kind needs
+// its own type and domain, never a reading of this one.
 type OperatorDecision struct {
 	DecisionID      string
 	Attempt         Attempt

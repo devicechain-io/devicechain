@@ -4,11 +4,13 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/google/uuid"
@@ -54,7 +56,11 @@ func decodeUnresolved(s string, b h.Binding) (unresolvedCursor, error) {
 		return c, errors.Join(errControlDeferred, err)
 	}
 	again, err := c.encode()
-	if err != nil || again != s || c.Tenant != b.Activation.Tenant || c.Incarnation != b.Incarnation || c.Sequence <= 0 || uuid.Validate(c.RequestID) != nil {
+	if err != nil || again != s || c.Tenant != b.Activation.Tenant || c.Incarnation != b.Incarnation || c.Sequence <= 0 {
+		return c, errors.Join(errControlDeferred, err)
+	}
+	// Only the form the column returns. Another spelling fails in PostgreSQL.
+	if id, err := uuid.Parse(c.RequestID); err != nil || id == uuid.Nil || id.String() != c.RequestID {
 		return c, errors.Join(errControlDeferred, err)
 	}
 	return c, nil
@@ -62,7 +68,8 @@ func decodeUnresolved(s string, b h.Binding) (unresolvedCursor, error) {
 
 // ListUnresolvedAttempts pages the attempts only the reconciler can resolve.
 // The oldest gate sequence comes first, since those block a hold or a purge.
-// A RESERVED attempt is not listed: CD revokes it itself.
+// A RESERVED attempt is not listed: CD revokes it itself. On an OPEN gate it can
+// begin behind the cursor, so only a pass over a SEALED gate is complete.
 func (s *DispatchStore) ListUnresolvedAttempts(ctx context.Context, in h.Envelope[h.ListUnresolvedRequest]) (h.Envelope[h.ListUnresolvedReply], error) {
 	var out h.Envelope[h.ListUnresolvedReply]
 	q := in.Body
@@ -84,7 +91,7 @@ func (s *DispatchStore) ListUnresolvedAttempts(ctx context.Context, in h.Envelop
 		}
 		var rows []dispatchReservation
 		if err := scan.Order("sequence, request_id").Limit(q.Limit + 1).Find(&rows).Error; err != nil {
-			return err
+			return errors.Join(errControlDeferred, err)
 		}
 		out.Body.Request = q
 		if len(rows) > q.Limit {
@@ -134,6 +141,50 @@ func (s *DispatchStore) InspectAttempt(ctx context.Context, in h.Envelope[h.Atte
 	})
 	if err != nil {
 		return h.Envelope[h.Status]{}, err
+	}
+	return out, nil
+}
+
+// ReviewBegin lets the reconciler read the begin that covers an attempt: its
+// digest and, for an HTTP response, every command sent with it in order.
+func (s *DispatchStore) ReviewBegin(ctx context.Context, in h.Envelope[h.AttemptQuery]) (h.Envelope[h.BeginReview], error) {
+	var out h.Envelope[h.BeginReview]
+	q := in.Body
+	if !q.Valid() || in.Certificate.Producer.Workload != h.WorkloadReconciler {
+		return out, errControlDeferred
+	}
+	err := s.locked(ctx, q.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+		r, err := storedAttempt(tx, q.Binding)
+		if err != nil {
+			return err
+		}
+		if _, err := s.verify(tx, h.OpInspect, "", in,
+			DispatchExpected{Workload: h.WorkloadReconciler, Binding: r.Attempt.Request.Binding}); err != nil {
+			return err
+		}
+		begin, err := receiptAt(tx, q.Binding, string(h.OpBegin))
+		if err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		var send h.Envelope[h.Send]
+		if err := json.Unmarshal([]byte(begin.Envelope), &send); err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		// The row and the receipt were written together. If they differ, neither
+		// is evidence.
+		covered := slices.ContainsFunc(send.Body.Attempts, func(a h.Attempt) bool { return sameAttempt(a, r.Attempt) })
+		if len(r.SendHash) != len(h.Digest{}) || !bytes.Equal(begin.Digest, r.SendHash) || !covered {
+			return errControlDeferred
+		}
+		out.Body = h.BeginReview{Query: q, SendHash: h.Digest(begin.Digest), WireHash: send.Body.WireHash, Attempts: send.Body.Attempts}
+		if !out.Body.Answers(q) {
+			return errControlDeferred
+		}
+		_, err = s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		return err
+	})
+	if err != nil {
+		return h.Envelope[h.BeginReview]{}, err
 	}
 	return out, nil
 }

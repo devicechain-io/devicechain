@@ -95,6 +95,8 @@ func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer,
 			return h.Digest{}, errors.New("a status without its disposition")
 		}
 		v.Certificate = cert
+	case *h.Envelope[h.BeginReview]:
+		v.Certificate = cert
 	case *h.Envelope[h.ListUnresolvedReply]:
 		v.Certificate = cert
 	default:

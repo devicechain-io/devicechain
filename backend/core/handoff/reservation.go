@@ -262,15 +262,24 @@ type Reconciliation struct {
 }
 
 // FinalState maps both forms of discharge at the handoff boundary to HANDED_OFF.
-// Use only after verification and persist Disposition alongside this state.
+// Use only after verification and persist Disposition alongside this state. An
+// outcome without exactly its own disposition has no final state.
 func (r Reconciliation) FinalState() AttemptState {
+	var s Status
+	var kind DispositionKind
 	switch r.Outcome {
-	case ConfirmedHandoff, AssumedHandoff:
-		return HandedOff
+	case ConfirmedHandoff:
+		s.State, kind = HandedOff, Confirmed
+	case AssumedHandoff:
+		s.State, kind = HandedOff, OperatorAssumed
 	case DefinitiveNoSend:
-		return NotSent
+		s.State, kind = NotSent, NoHandoff
 	}
-	return ""
+	s.Disposition = r.Disposition
+	if r.Disposition.Kind != kind || !s.Valid() {
+		return ""
+	}
+	return s.State
 }
 
 // Valid checks shape only. Verify UM's signature, signed decision digest and
@@ -278,7 +287,7 @@ func (r Reconciliation) FinalState() AttemptState {
 // Absence read while the holder could still send proves nothing.
 func (r Reconciliation) Valid(by Producer) bool {
 	if by.Workload != WorkloadReconciler || r.Attempt.Holder.Workload == WorkloadReconciler ||
-		!(Status{State: r.FinalState(), Disposition: r.Disposition}).Valid() {
+		r.FinalState() == "" {
 		return false
 	}
 	if r.Outcome == AssumedHandoff {
@@ -287,7 +296,7 @@ func (r Reconciliation) Valid(by Producer) bool {
 		}
 		d := r.Decision.Body
 		return !r.Rejected && r.Delivery == (Proof{}) && r.HolderStopped == (Proof{}) &&
-			r.Disposition.Kind == OperatorAssumed && d.Valid() && d.Attempt == r.Attempt &&
+			d.Valid() && d.Attempt == r.Attempt &&
 			d.DecisionID == r.Disposition.DecisionID && d.Quiescence == r.Disposition.Quiescence
 	}
 	if r.Decision != nil || !r.Delivery.valid() || !r.HolderStopped.valid() {
@@ -297,7 +306,7 @@ func (r Reconciliation) Valid(by Producer) bool {
 	case DefinitiveNoSend:
 		return r.HolderStopped.ReadAt.Before(r.Delivery.ReadAt)
 	case ConfirmedHandoff:
-		return !r.Rejected && r.Disposition.Kind == Confirmed
+		return !r.Rejected
 	}
 	return false
 }
@@ -338,10 +347,19 @@ type Reconciler interface {
 	// ListUnresolvedAttempts pages IN_FLIGHT and UNKNOWN across OPEN and SEALED
 	// gates, prioritizing blocked holds and pre-fence purges. Age schedules work
 	// only. Recheck state, binding and fence under lock before any transition.
+	//
+	// A pass is complete only on a SEALED gate. While the gate is OPEN an attempt
+	// can begin behind the cursor, and that pass misses it. Start every pass from
+	// an empty cursor, and never read the end of an OPEN pass as "nothing left".
 	ListUnresolvedAttempts(context.Context, Envelope[ListUnresolvedRequest]) (Envelope[ListUnresolvedReply], error)
 
 	// InspectAttempt returns a Status that echoes the nonce.
 	InspectAttempt(context.Context, Envelope[AttemptQuery]) (Envelope[Status], error)
+
+	// ReviewBegin returns the stored begin that covers the attempt. An attempt
+	// that never began has none and is refused, as is a record CD cannot match
+	// to its own row. It changes nothing.
+	ReviewBegin(context.Context, Envelope[AttemptQuery]) (Envelope[BeginReview], error)
 
 	// ReconcileAttempt accepts IN_FLIGHT or UNKNOWN and ends in NOT_SENT or
 	// HANDED_OFF. It verifies the evidence or UM decision and stores the signed

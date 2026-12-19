@@ -91,6 +91,7 @@ func TestSettlementContract(t *testing.T) {
 		"Termination Proof Actor string Reason string Incident string EvidenceChecked string")
 	pinFields(t, SignedOperatorDecision{}, "Issuer string IssuerKeyID string Audience string IssuedAt time.Time "+
 		"ValidUntil time.Time Body OperatorDecision Signature string")
+	pinFields(t, BeginReview{}, "Query AttemptQuery SendHash Digest WireHash Digest Attempts []Attempt")
 	pinFields(t, ListUnresolvedRequest{}, "Binding Binding Cursor string Limit int")
 	pinFields(t, ListUnresolvedReply{}, "Request ListUnresolvedRequest References []Binding NextCursor string")
 	require.Equal(t, "dispatch-reconciler", WorkloadReconciler)
@@ -117,6 +118,7 @@ func TestReservationContract(t *testing.T) {
 	pinInterface[Reconciler, interface {
 		ListUnresolvedAttempts(context.Context, Envelope[ListUnresolvedRequest]) (Envelope[ListUnresolvedReply], error)
 		InspectAttempt(context.Context, Envelope[AttemptQuery]) (Envelope[Status], error)
+		ReviewBegin(context.Context, Envelope[AttemptQuery]) (Envelope[BeginReview], error)
 		ReconcileAttempt(context.Context, Envelope[Reconciliation]) (Envelope[Status], error)
 	}](t)
 	pinInterface[SendOnce, interface {
