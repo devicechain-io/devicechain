@@ -165,30 +165,38 @@ func TestOperatorDecisionLife(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 15*time.Minute, h.MaxDecisionAge)
 
+	// Signs with UM's key but without the signer's own checks.
+	report := func(e h.SignedOperatorDecision) h.Reconciliation {
+		hash, err := decisionHash(e)
+		require.NoError(t, err)
+		sig, err := rsa.SignPKCS1v15(rand.Reader, f.issuer.Key, crypto.SHA256, hash[:])
+		require.NoError(t, err)
+		e.Signature = base64.RawURLEncoding.EncodeToString(sig)
+		d, err := DecisionDisposition(e)
+		require.NoError(t, err)
+		return h.Reconciliation{Attempt: a, Decision: &e, Disposition: d, Outcome: h.AssumedHandoff}
+	}
 	// A signer that does not know the limit writes a day.
 	signed.ValidUntil = f.now.Add(24 * time.Hour)
-	hash, err := decisionHash(signed)
-	require.NoError(t, err)
-	sig, err := rsa.SignPKCS1v15(rand.Reader, f.issuer.Key, crypto.SHA256, hash[:])
-	require.NoError(t, err)
-	signed.Signature = base64.RawURLEncoding.EncodeToString(sig)
-	disposition, err := DecisionDisposition(signed)
-	require.NoError(t, err)
-	r := h.Reconciliation{Attempt: a, Decision: &signed, Disposition: disposition, Outcome: h.AssumedHandoff}
+	r := report(signed)
 	want := Expected{Issuer: f.issuer.Issuer, Key: &f.issuer.Key.PublicKey, SendHash: body.SendHash}
 	expired := f.now.Add(h.MaxDecisionAge)
 	require.NoError(t, verifyDecision(r, want, f.now, false))
 	require.NoError(t, verifyDecision(r, want, expired.Add(-time.Nanosecond), false))
 	require.ErrorIs(t, verifyDecision(r, want, expired, false), ErrEnvelope)
 	require.ErrorIs(t, verifyDecision(r, want, f.now.Add(-time.Nanosecond), false), ErrEnvelope)
+	misaddressed := signed
+	misaddressed.Audience = dm
+	require.ErrorIs(t, verifyDecision(report(misaddressed), want, f.now, false), ErrBinding, "validly signed, for another service")
 
 	// The same envelope again, or the same decision in a new one, long after the window.
 	later := f.now.Add(48 * time.Hour)
 	require.NoError(t, verifyDecision(r, want, later, true), "Verify answers this one with ErrReplay")
-	want.PriorDecision = &disposition.DecisionHash
+	want.PriorDecision = &r.Disposition.DecisionHash
 	require.ErrorIs(t, verifyDecision(r, want, later, false), ErrReplay)
 	want.PriorDecision = &h.Digest{9}
 	require.ErrorIs(t, verifyDecision(r, want, later, false), ErrConflict)
+	require.ErrorIs(t, verifyDecision(h.Reconciliation{Attempt: a}, want, later, false), ErrConflict, "a receipt cannot replace a recorded decision")
 }
 
 func TestSignedAssumedStatus(t *testing.T) {
