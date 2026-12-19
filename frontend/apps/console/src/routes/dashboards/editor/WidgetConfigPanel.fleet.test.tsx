@@ -8,7 +8,7 @@
 
 import '@/i18n/config';
 import i18n from '@/i18n/config';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { FleetSelector, KnownWidgetInstance, WidgetType } from '@devicechain/dashboards';
@@ -51,7 +51,6 @@ function panel(type: WidgetType, datasource: KnownWidgetInstance['datasource'], 
   );
   return { onFleet, onDatasource };
 }
-const field = (key: string) => screen.getByTestId(`widget-option-field-${key}`);
 
 describe('the fleet total in the settings panel', () => {
   it('asks for a target and no device kind, and picks it with the picker of its kind', () => {
@@ -100,7 +99,7 @@ describe('the fleet total in the settings panel', () => {
     expect(screen.queryByTestId('widget-option-field-fleetMaxAgeSeconds')).toBeNull();
     expect(screen.queryByText(tr('widgetLabelFleetMaxAge'))).toBeNull();
     const d = builtinWidgetDescriptors['stat-card'];
-    expect(d.datasource.selectors).toEqual(['device', 'slot']);
+    expect((d.datasource as { selectors?: readonly string[] }).selectors).toEqual(['device', 'slot']);
     expect(Object.keys(d.options)).not.toContain('fleetMaxAgeSeconds');
   });
 });

@@ -13,7 +13,8 @@
 // pass keeps the last total, dated, with a line saying it could not be refreshed.
 //
 // What the card says about its coverage, its age and a failed refresh is never cut off: the lines
-// wrap, and a card too small to carry them under the figure puts them beside it.
+// wrap, and a card too small to carry them all gives up the statistic's name first, then says the
+// coverage and the age as one sentence, and lets the figure shrink before it lets a line go.
 
 import { useMemo, type ReactElement } from 'react';
 
@@ -43,13 +44,11 @@ import { BAND_LABEL_ROOM_PX, BandLabel, LevelEmpty, LevelReadout } from '../leve
 
 // The room one line of text under the figure needs, before the density scale, and the width of one
 // character of it: the card estimates how many lines a sentence wraps to, so it can tell whether the
-// lines fit under the figure or must go beside it.
+// lines fit under the figure or must be said more briefly.
 const LINE_ROOM_PX = 18;
-const CHAR_PX = 7;
+const CHAR_PX = 7.5;
 // What the age line ("12 min. ago") is taken to measure, in characters.
 const AGE_CHARS = 16;
-// The share of the width the figure is fitted to when the lines sit beside it.
-const BESIDE_FIGURE_SHARE = 0.4;
 
 const line = {
   textAlign: 'center',
@@ -60,6 +59,11 @@ const line = {
 } as const;
 
 type LineKey = 'caption' | 'coverage' | 'age' | 'refresh';
+interface Item {
+  key: LineKey;
+  text: string;
+  node?: ReactElement;
+}
 
 export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: FleetCardState | null }) {
   const severity = useSeverityColors();
@@ -89,17 +93,23 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
   const asOf = Date.parse(value.asOf);
   const coverageText = coverageLine(strings, value.coverage);
 
-  // What goes under (or beside) the figure, in order. The age and the failed-refresh notice are
+  // What goes under the figure, in order. The age and the failed-refresh notice are
   // part of the card, not the frame's footer: a small card has no footer, and they must stay.
-  const items: Array<{ key: LineKey; text: string; node?: ReactElement }> = [];
-  if (figure.kind === 'value' && stat !== 'count') items.push({ key: 'caption', text: strings.stats[stat] });
-  if (figure.kind === 'value' || figure.reason === 'noData') items.push({ key: 'coverage', text: coverageText });
-  if (!Number.isNaN(asOf) && (figure.kind === 'value' || figure.reason === 'noData')) {
-    items.push({ key: 'age', text: 'x'.repeat(AGE_CHARS), node: <Freshness at={asOf} /> });
-  }
-  if (refreshFailed) items.push({ key: 'refresh', text: strings.keptTotal });
+  const hasAge = !Number.isNaN(asOf) && (figure.kind === 'value' || figure.reason === 'noData');
+  const age = <Freshness at={asOf} />;
+  const caption: Item | undefined = figure.kind === 'value' && stat !== 'count' ? { key: 'caption', text: strings.stats[stat] } : undefined;
+  const coverage: Item | undefined = figure.kind === 'value' || figure.reason === 'noData' ? { key: 'coverage', text: coverageText } : undefined;
+  const ageLine: Item | undefined = hasAge ? { key: 'age', text: 'x'.repeat(AGE_CHARS), node: age } : undefined;
+  const refresh: Item | undefined = refreshFailed ? { key: 'refresh', text: strings.keptTotal } : undefined;
+  const present = (...list: Array<Item | undefined>): Item[] => list.filter((l): l is Item => l !== undefined);
+  // The coverage and the age said as one sentence when there is not room for two lines.
+  const joinedLine: Item | undefined = coverage
+    ? { key: 'coverage', text: `${coverage.text} · ${'x'.repeat(hasAge ? AGE_CHARS : 0)}`, node: hasAge ? <>{coverage.text} · {age}</> : undefined }
+    : undefined;
+  const items = present(caption, coverage, ageLine, refresh);
+  const tiers = [items, present(coverage, ageLine, refresh), present(joinedLine, refresh)];
 
-  const render = (shown: typeof items, beside: boolean) =>
+  const render = (shown: Item[]) =>
     shown.map((l) => (
       <div
         key={l.key}
@@ -110,7 +120,7 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
             : l.key === 'age'
               ? { 'data-fleet-age': '' }
               : { 'data-fleet-refresh-failed': refreshFailed?.code, role: 'status' })}
-        style={{ ...line, textAlign: beside ? 'left' : 'center' }}
+        style={line}
       >
         {l.node ?? l.text}
       </div>
@@ -124,7 +134,7 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
           <div style={{ flex: '1 1 0', minHeight: 0 }}>
             <LevelEmpty message={figure.reason === 'noDevices' ? strings.noDevices : strings.noData} />
           </div>
-          <div style={{ flex: '0 0 auto', overflow: 'visible' }}>{render(items, false)}</div>
+          <div style={{ flex: '0 0 auto', overflow: 'visible' }}>{render(items)}</div>
         </div>
       </WidgetFrame>
     );
@@ -140,38 +150,32 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
         const lineRoom = Math.round(LINE_ROOM_PX * scale);
         const bandRoom = bandLabel ? Math.round(scale * BAND_LABEL_ROOM_PX) : 0;
         const floor2 = 2 * Math.round(FIT_MIN_FONT_PX * scale);
-        const wrapsTo = (shown: typeof items, width: number) =>
-          shown.reduce((n, l) => n + Math.max(1, Math.ceil((l.text.length * CHAR_PX * scale) / Math.max(1, width))), 0);
-        // The lines go UNDER the figure while that leaves it two lines of the smallest readable
-        // size; without the caption (the statistic's name, which the title and the figure's unit
-        // already imply) when that is what it takes; and otherwise BESIDE it, wrapped, so the
-        // smallest card still shows the whole of what the total covers.
-        const fits = (shown: typeof items) => size.height <= 0 || size.height - wrapsTo(shown, size.width) * lineRoom - bandRoom >= floor2;
-        const bare = items.filter((l) => l.key !== 'caption');
-        const under = fits(items) ? items : fits(bare) ? bare : undefined;
-        const beside = under === undefined;
-        const shown = under ?? bare;
-        const readoutRoom = beside
-          ? { width: Math.round(size.width * BESIDE_FIGURE_SHARE), height: size.height }
-          : { width: size.width, height: Math.max(0, size.height - wrapsTo(shown, size.width) * lineRoom - bandRoom) };
+        // The lines go UNDER the figure while that leaves it two lines of the smallest readable size:
+        // first all of them; then without the caption (the statistic's name, which the title and the
+        // figure's unit already imply); then with the coverage and the age as one sentence. When even
+        // that does not fit, the figure takes what is left and the lines stay whole: the text is what
+        // must never be cut off. Each line is counted at the number of lines it wraps to in its room.
+        const wrapsTo = (shown: Item[]) =>
+          shown.reduce((n, l) => n + Math.max(1, Math.ceil((l.text.length * CHAR_PX * scale) / Math.max(1, size.width))), 0);
+        const fits = (shown: Item[]) => size.height <= 0 || size.height - wrapsTo(shown) * lineRoom - bandRoom >= floor2;
+        const shown = tiers.find(fits) ?? tiers[2]!;
+        const readoutRoom = { width: size.width, height: Math.max(0, size.height - wrapsTo(shown) * lineRoom - bandRoom) };
         return (
           <div
             data-fleet-state="value"
             data-stat={stat}
-            data-fleet-layout={beside ? 'beside' : 'under'}
             data-threshold-level={band?.level}
             title={band?.label}
             style={{
               display: 'flex',
-              flexDirection: beside ? 'row' : 'column',
-              alignItems: beside ? 'center' : undefined,
-              gap: spaceVar(beside ? 2 : 1),
+              flexDirection: 'column',
+              gap: spaceVar(1),
               justifyContent: 'safe center',
               height: '100%',
               overflow: 'hidden',
             }}
           >
-            <div style={beside ? { flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center' } : { flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <LevelReadout
                 text={formatFleetFigure(figure.value, precision, locale)}
                 unit={figure.unit ?? undefined}
@@ -185,7 +189,7 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
                 <BandLabel label={bandLabel} />
               </div>
             ) : null}
-            <div style={beside ? { flex: '1 1 0', minWidth: 0 } : { flex: '0 0 auto', minWidth: 0 }}>{render(shown, beside)}</div>
+            <div style={{ flex: '0 0 auto', minWidth: 0 }}>{render(shown)}</div>
           </div>
         );
       }}

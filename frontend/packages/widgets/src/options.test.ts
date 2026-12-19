@@ -489,6 +489,15 @@ const VALID: { [T in WidgetType]: WidgetOptions<T> } = {
     sparkline: true,
     windowSeconds: 3600,
   },
+  'fleet-total': {
+    title: 'Fuel on site',
+    measurement: 'fuel_l',
+    stat: 'sum',
+    precision: 0,
+    thresholds: [{ value: 90, level: 'major' }],
+    showBandLabel: true,
+    fleetMaxAgeSeconds: 900,
+  },
   'bar-chart': { title: 'Readings', groupBy: 'device', measurement: 'temp_c', unit: 'C', precision: 1, sort: 'descending' },
   'pie-chart': { title: 'Share', unit: 'L', precision: 0, sort: 'ascending' },
   'fleet-table': {

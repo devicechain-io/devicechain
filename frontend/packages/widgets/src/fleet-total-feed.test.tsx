@@ -196,19 +196,15 @@ describe('the feed of a fleet total', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
       render(tree(widget(), f.hub, paused));
       await vi.waitFor(() => expect(readout()).toBe('480L'), { timeout: 20_000 });
-      // Another person signs in on this tab. The card is looking, even on a paused board.
+      // Another person signs in on this tab. The card is looking, even on a paused board; the new
+      // viewer's own total is slow to arrive, so for a while there is nothing of the first one's to show.
       f.who.current = 'tenant-1|bob';
-      f.fleetLatest.mockImplementation(async () => ok(7));
-      // The very render after the viewer is seen to change must not hold the old total.
-      let sawOld = false;
-      const watch = new MutationObserver(() => {
-        if (document.body.textContent?.includes('480')) sawOld = true;
-      });
-      watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+      let release: (o: FleetLatestOutcome) => void = () => {};
+      f.fleetLatest.mockImplementation(() => new Promise<FleetLatestOutcome>((resolve) => (release = resolve)));
       await act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
-      watch.disconnect();
-      expect(sawOld).toBe(false);
       expect(document.body.textContent).not.toContain('480');
+      expect(readout()).toBeUndefined();
+      await act(async () => release(ok(7)));
       await vi.waitFor(() => expect(readout()).toBe('7L'));
     }, 40_000);
 

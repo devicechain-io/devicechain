@@ -811,9 +811,9 @@ type parsedBoard struct {
 		Type       string                           `json:"type"`
 		Layout     map[string]struct{ Mode string } `json:"layout"`
 		Datasource *struct {
-			Kind         string   `json:"kind"`
-			Slot         string   `json:"slot"`
-			Target       struct {
+			Kind   string `json:"kind"`
+			Slot   string `json:"slot"`
+			Target struct {
 				Kind  string `json:"kind"`
 				Token string `json:"token"`
 			} `json:"target"`

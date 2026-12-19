@@ -1408,7 +1408,7 @@ export const builtinWidgetDescriptors = {
     },
     defaults: { title: 'Fleet total' },
     interactions: {},
-    layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 2 }, maxSpan: { cols: 6, rows: 4 } },
+    layout: { defaultSpan: { cols: 3, rows: 3 }, minSpan: { cols: 3, rows: 3 }, maxSpan: { cols: 6, rows: 4 } },
   }),
 
   'bar-chart': defineRuntimeDescriptor({

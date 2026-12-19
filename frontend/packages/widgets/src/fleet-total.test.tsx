@@ -214,8 +214,8 @@ describe('a fleet total', () => {
     const lines = () => Array.from(document.querySelectorAll<HTMLElement>('[data-fleet-caption], [data-fleet-coverage], [data-fleet-age], [data-fleet-refresh-failed]'));
 
     it('wraps, and is never cut to an ellipsis or held to one line', () => {
-      show(ready(total({ coverage: { visibleMembers: 50, contributing: 47, stale: 1, missing: 2 } }), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } }), {}, [150, 150]);
-      expect(lines().length).toBeGreaterThanOrEqual(3);
+      show(ready(total({ coverage: { visibleMembers: 50, contributing: 47, stale: 1, missing: 2 } }), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } }), {}, [260, 300]);
+      expect(lines().length).toBe(4);
       for (const el of lines()) {
         expect(el.style.whiteSpace, el.outerHTML).not.toBe('nowrap');
         expect(el.style.textOverflow, el.outerHTML).toBe('');
@@ -224,25 +224,34 @@ describe('a fleet total', () => {
       }
     });
 
-    it('goes beside the figure when the card is too short to carry it underneath, with every line kept', () => {
-      show(ready(total({ coverage: { visibleMembers: 50, contributing: 47, stale: 1, missing: 2 } }), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } }), {}, [230, 60]);
-      expect(q('[data-fleet-layout]')?.getAttribute('data-fleet-layout')).toBe('beside');
+    const partialFailed = ready(total({ coverage: { visibleMembers: 50, contributing: 47, stale: 1, missing: 2 } }), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } });
+
+    it('gives up the statistic\'s name first, then says the coverage and the age as one sentence, never dropping a line', () => {
+      show(partialFailed, {}, [320, 260]);
+      expect(lines().map((l) => l.getAttribute('data-fleet-caption') !== null ? 'caption' : l.hasAttribute('data-fleet-coverage') ? 'coverage' : l.hasAttribute('data-fleet-age') ? 'age' : 'refresh')).toEqual(['caption', 'coverage', 'age', 'refresh']);
+      cleanup();
+      // Room for the figure and four lines, not five: the caption goes.
+      show(partialFailed, {}, [320, 130]);
+      expect(q('[data-fleet-caption]')).toBeNull();
       expect(q('[data-fleet-coverage]')?.textContent).toBe('47 of 50 devices, 1 stale, 2 with no reading');
+      expect(q('[data-fleet-age] time')?.textContent).toBeTruthy();
+      cleanup();
+      // Barely room for the figure: the coverage and the age are one sentence, and the refresh notice stays.
+      show(partialFailed, {}, [320, 100]);
+      expect(q('[data-fleet-age]')).toBeNull();
+      expect(q('[data-fleet-coverage]')?.textContent).toContain('47 of 50 devices, 1 stale, 2 with no reading · ');
+      expect(q('[data-fleet-coverage] time')?.textContent).toBeTruthy();
       expect(q('[data-fleet-refresh-failed]')?.textContent).toBe(strings.keptTotal);
-      expect(q('[data-fleet-age]')).not.toBeNull();
       expect(readout()?.textContent).toBe('480L');
     });
 
-    it('sets the same card in German, whose sentences are longer, under the figure only while they fit', () => {
+    it('keeps every line, whole, on the smallest card, and in German, whose sentences are longer', () => {
       document.documentElement.lang = 'de';
-      const tight = ready(total({ coverage: { visibleMembers: 50, contributing: 47, stale: 1, missing: 2 } }), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } });
-      show(tight, {}, [180, 120]);
-      // Four long German lines do not fit under a figure two lines tall in 120 px: they go beside it.
-      expect(q('[data-fleet-layout]')?.getAttribute('data-fleet-layout')).toBe('beside');
-      expect(q('[data-fleet-coverage]')?.textContent).toBe('47 von 50 Geräten, 1 veraltet, 2 ohne Messwert');
-      cleanup();
-      show(tight, {}, [320, 260]);
-      expect(q('[data-fleet-layout]')?.getAttribute('data-fleet-layout')).toBe('under');
+      show(partialFailed, {}, [150, 150]);
+      expect(q('[data-fleet-coverage]')?.textContent).toContain('47 von 50 Geräten, 1 veraltet, 2 ohne Messwert');
+      expect(q('[data-fleet-coverage] time')?.textContent).toBeTruthy();
+      expect(q('[data-fleet-refresh-failed]')?.textContent).toBe(fleetTotalStrings('de').keptTotal);
+      expect(readout()?.textContent).toBe('480L');
     });
   });
 
