@@ -59,6 +59,8 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   deviceTypes: 'Types to tab, in order; unset tabs all.',
   'deviceTypes.token': 'Type token.',
   maxRows: 'Alarms loaded into the table. Default 50.',
+  showBandLabel: 'Show the active threshold label below the value when a label is available.',
+  viewerFilters: 'Let viewers narrow the loaded alarm rows by severity and state for this session.',
   selectionTarget: 'Name of the slot this widget re-points when the viewer picks an entity.',
   commandName: 'Command key issued to the target device. Without it the control cannot send.',
   commandLabel: 'Name of the control for assistive technology. Defaults to the command key.',
@@ -169,6 +171,7 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
   },
   'scada-symbol': {
     symbol: 'Which process symbol to draw. Default pump.',
+    energySymbol: 'Optional energy symbol to draw. Older packs draw the configured process symbol or the default pump.',
     onAt: 'The value at or above which the symbol is on (pump or motor running, valve open, breaker closed, light lit). Default 1. For a pipe, the smallest flow that counts; a negative flow shows the reverse direction. Not used by a tank or a sensor.',
     title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
     measurement: 'The signal that drives the symbol. A 0/1 signal needs nothing else; a speed or current is read against On at.',
@@ -194,6 +197,9 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
     max: "Highest value, used only when the command's parameter declares no maximum.",
   },
   'timeseries-chart': {
+    seriesType: 'Bar and area use stored time buckets for one device grouped by measurement. These modes support threshold bands and CSV, including in the wallboard download. Alarm and command markers, time brush, exact readings and PNG are unavailable.',
+    compareTo: 'Overlay an earlier window for one device grouped by measurement. Previous period shifts by the board span, day ago by 24 hours and week ago by 168 hours. The same export and chart controls apply as in bar and area mode.',
+    bucketStatistic: 'Statistic applied to readings in each time bucket. For a cumulative counter, a daily sum adds the recorded counter values. Use interval consumption readings to sum daily usage.',
     min: 'Low end of the value axis. Unset, the axis starts where the chart picks. A reading or threshold below it still shows: the axis widens to take it in.',
     max: 'High end of the value axis, above min. Unset, the chart picks. A reading or threshold above it still shows: the axis widens to take it in.',
     groupBy: 'One line per measurement of one device (the default), or one line per device of a group for the measurement set below. Per device, stored history is drawn as the average of each time bucket (the chart says so), and thresholds are reference lines over it.',

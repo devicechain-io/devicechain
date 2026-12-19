@@ -5,13 +5,17 @@ package iam
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/controljournal"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -37,16 +41,17 @@ func (p *activationPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql
 // lock must abort the step even when the requested revision still matches.
 func TestActivationRequiresFreshSnapshotAndInstanceLock(t *testing.T) {
 	s, req := activationFixture(t)
+	key := journalKey{"acme", req.Incarnation, "check"}
 	require.NoError(t, s.ReadSnapshot(t.Context(), func(ctx context.Context) error {
-		p, err := s.advanceActivation(ctx, req)
+		err := s.advanceActivation(ctx, key, nil)
 		require.ErrorIs(t, err, ErrOutsideSnapshot)
-		require.True(t, p.fenced())
+
 		return nil
 	}))
 	require.NoError(t, s.InTransaction(t.Context(), func(tx *Store) error {
-		p, err := tx.advanceActivation(t.Context(), req)
+		err := tx.advanceActivation(t.Context(), key, nil)
 		require.ErrorIs(t, err, errActivationFenced)
-		require.Zero(t, p)
+
 		return nil
 	}))
 	db := s.db.Database
@@ -57,237 +62,542 @@ func TestActivationRequiresFreshSnapshotAndInstanceLock(t *testing.T) {
 	db.ConnPool, db.Statement.ConnPool = pool, pool
 	lockFailed := errors.New("instance writer holds the policy table")
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:instance_lock", func(tx *gorm.DB) {
-		if tx.Statement.SQL.String() == "LOCK TABLE iam_control_admission_policy_revisions IN SHARE MODE" {
+		if tx.Statement.SQL.String() == "LOCK TABLE iam_control_admission_policy_revisions IN SHARE ROW EXCLUSIVE MODE" {
 			tx.AddError(lockFailed)
 		}
 	}))
-	p, err := s.advanceActivation(t.Context(), req)
+	err = s.advanceActivation(t.Context(), key, nil)
 	require.ErrorIs(t, err, lockFailed)
-	require.True(t, p.fenced())
+
 	require.Equal(t, sql.LevelReadCommitted, pool.isolation)
 }
 
-func activationFixture(t *testing.T) (*Store, activationRequest) {
+func activationFixture(t *testing.T) (*Store, journalRequest) {
 	t.Helper()
 	s := newTestStore(t)
 	ctx := t.Context()
 	db := s.sys(ctx)
-	require.NoError(t, db.AutoMigrate(&ControlAdmissionPolicyRevision{}))
+	require.NoError(t, db.AutoMigrate(&ControlAdmissionPolicyRevision{}, &TenantTier{}))
 	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
 	tenant := Tenant{Token: "acme", Enabled: true}
 	require.NoError(t, db.Create(&tenant).Error)
-	_, err := s.SetControlAdmissionPolicy(ctx, tenant.Token, control.ModeShadow, 0, "operator", "default")
+	_, err := appendControlAdmissionPolicy(db, ControlAdmissionPolicyRevision{TenantId: tenant.Token}, control.ModeShadow, 0, "operator", "default")
 	require.NoError(t, err)
 	var count int64
 	require.NoError(t, db.Model(&activationEvent{}).Count(&count).Error)
 	require.Zero(t, count)
-	return s, activationRequest{
-		PolicyStamp: control.PolicyStamp{Tenant: tenant.Token, Revision: 1},
-		Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "  fixture  ",
+	return s, journalRequest{TenantId: tenant.Token, Incarnation: tenant.ID}
+}
+
+type fixtureKeys ed25519.PrivateKey
+
+func (k fixtureKeys) SignActivation(b []byte) ([]byte, error) {
+	return ed25519.Sign(ed25519.PrivateKey(k), b), nil
+}
+func (k fixtureKeys) VerifyActivation(b, sig []byte) bool {
+	return ed25519.Verify(ed25519.PrivateKey(k).Public().(ed25519.PublicKey), b, sig)
+}
+
+func cleanCensus() cr.Census {
+	return cr.Census{
+		Writers: map[string][]cr.Writer{
+			cj.DeviceManagement: {{UID: "dm", ExpectedArea: true, IP: "127.0.0.1"}},
+			cj.CommandDelivery:  {{UID: "cd1", ExpectedArea: true, IP: "127.0.0.2"}, {UID: "cd2", ExpectedArea: true, IP: "127.0.0.3"}}},
+		Evidence: map[string]cj.ReadinessEvidence{
+			cj.DeviceManagement: {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
+			cj.CommandDelivery:  {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},
+		Blockers: []cj.ReadinessBlocker{},
 	}
 }
 
+func ownerFixture(_ context.Context, _ cr.Census, p cj.ActivationProof, w cr.Requirement, release *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	r := cj.ActivationReceipt{ActivationProof: p, Owner: w.Owner, Kind: w.Kind, Subject: w.Subject, ObservedAt: now, Evidence: []byte("verified")}
+	r.ErasureEpoch = new(int64)
+	if w.Kind != cj.ReceiptAck && w.Kind != cj.ReceiptReleased {
+		until := now.Add(time.Minute)
+		r.ValidUntil = &until
+	}
+	if w.Kind == cj.ReceiptReleased && (release == nil || release.Kind != cj.ReceiptRelease) {
+		return r, errActivationFenced
+	}
+	return r, nil
+}
+func testCoordinator(s *Store) *Coordinator {
+	c := s.Coordinator(func(context.Context, string, string) cr.Census { return cleanCensus() }, ownerFixture, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
+	c.canEnforce = true
+	return c
+}
+func requested(tenant string) ControlRequest {
+	return ControlRequest{Tenant: tenant, Target: control.ModeEnforce, RequestID: "one", Reason: "  fixture  ", Actor: "operator", ExpectedRevision: 1, ExpectedEffectiveRevision: 1}
+}
+func coordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
+	t.Helper()
+	s, _ := activationFixture(t)
+	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}))
+	return testCoordinator(s), requested("acme")
+}
+
+func TestActivationPreflight(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	blockedWriter := cleanCensus()
+	blockedWriter.Blockers = []cj.ReadinessBlocker{{Code: "ANY_OPEN_BLOCKER"}}
+	dormant := cleanCensus()
+	dm := dormant.Evidence[cj.DeviceManagement]
+	dm.Guard = cj.GuardDormant
+	dormant.Evidence[cj.DeviceManagement] = dm
+	for _, blocked := range []cr.Census{{}, blockedWriter, dormant} {
+		c.scan = func(context.Context, string, string) cr.Census { return blocked }
+		status, err := c.Request(ctx, in)
+		require.NoError(t, err)
+		require.Equal(t, "BLOCKED", status.Phase)
+	}
+	c = testCoordinator(c.store)
+	closed := c.store.Coordinator(c.scan, c.owners, c.keys, c.worker)
+	status, err := closed.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, "BLOCKED", status.Phase)
+	require.Equal(t, "ENFORCEMENT_UNAVAILABLE", status.Blockers[0].Code)
+	for _, model := range []any{&journalRequest{}, &journalReceipt{}, &activationEvent{}} {
+		var n int64
+		require.NoError(t, c.store.sys(ctx).Model(model).Count(&n).Error)
+		require.Zero(t, n)
+	}
+	p, err := c.store.ControlAdmissionPolicy(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, p.Revision)
+	require.Equal(t, control.ModeShadow, p.Requested)
+}
+
 func TestActivationRestartAndAcknowledgements(t *testing.T) {
-	for _, first := range []string{controljournal.DeviceManagement, controljournal.CommandDelivery} {
-		t.Run(first, func(t *testing.T) {
-			s, req := activationFixture(t)
-			ctx := t.Context()
-			second := controljournal.DeviceManagement
-			if first == second {
-				second = controljournal.CommandDelivery
-			}
-			for _, step := range []string{prepareActivation, quiesceActivation, commitActivation, first, second} {
-				req.Step = step
-				req.WritersIdle, req.GrantsClear = true, true
-				p, err := s.advanceActivation(ctx, req)
-				require.NoError(t, err)
-				require.Equal(t, control.PolicyStamp{Tenant: "acme", Revision: 1, Epoch: 1}, p.PolicyStamp)
-				require.Equal(t, step != second, p.fenced())
-				// Crash after persistence, before the caller gets the reply.
-				s = NewStore(s.db)
-				require.NoError(t, schema.NewControlActivationSchema().Migrate(s.sys(ctx)))
-				retry := req
-				retry.Actor = "retry"
-				got, err := s.advanceActivation(ctx, retry)
-				require.NoError(t, err)
-				require.Equal(t, p, got)
-				req.Epoch = p.Epoch
-			}
-			var events []activationEvent
-			require.NoError(t, s.sys(ctx).Find(&events).Error)
-			require.Len(t, events, 5)
-			for _, e := range events {
-				require.Equal(t, "operator", e.Actor)
-				require.Equal(t, "fixture", e.Reason)
-				require.False(t, e.CreatedAt.IsZero())
-			}
-			policy, err := s.ControlAdmissionPolicy(ctx, req.Tenant)
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	db := c.store.sys(ctx)
+	status, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, status.Phase)
+	for _, phase := range []string{drainActivation, quiesceActivation, commitActivation, ackActivation, releaseActivation, completeActivation} {
+		c = testCoordinator(NewStore(c.store.db))
+		c.worker = phase
+		require.NoError(t, c.Resume(ctx))
+		got, err := c.Request(ctx, in)
+		require.NoError(t, err)
+		require.Equal(t, phase, got.Phase)
+		require.EqualValues(t, 1, got.Epoch)
+		require.Equal(t, phase == completeActivation, got.Active)
+		require.Equal(t, !got.Active, got.Fenced)
+	}
+	var events []activationEvent
+	require.NoError(t, db.Find(&events).Error)
+	require.Len(t, events, 5)
+	for _, e := range events {
+		require.Equal(t, "operator", e.Actor)
+		require.Equal(t, "fixture", e.Reason)
+	}
+	closed := c.store.Coordinator(c.scan, c.owners, c.keys, c.worker)
+	got, err := closed.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.False(t, got.Active)
+	in.Target = control.ModeShadow
+	_, err = c.Request(ctx, in)
+	require.ErrorIs(t, err, errActivationFenced)
+	in.RequestID = "two"
+	in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
+	c.scan = func(context.Context, string, string) cr.Census {
+		v := cleanCensus()
+		v.Blockers = []cj.ReadinessBlocker{{Code: "NOT_READY"}}
+		return v
+	}
+	got, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, got.Epoch)
+	for range 6 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	got, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, completeActivation, got.Phase)
+	require.False(t, got.Fenced)
+	require.False(t, got.Active)
+	p, err := c.store.ControlAdmissionPolicy(ctx, "acme")
+	require.NoError(t, err)
+	require.EqualValues(t, 3, p.Revision)
+	require.Equal(t, control.ModeShadow, p.Requested)
+}
+
+// A database can hold enforcement state written by another build. This build has no owner to
+// finish or undo it, so it reports the state, calls nobody and writes nothing.
+func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
+	enforce := func(t *testing.T, c *Coordinator, steps int) {
+		t.Helper()
+		_, err := c.Request(t.Context(), requested("acme"))
+		require.NoError(t, err)
+		for range steps {
+			require.NoError(t, c.Resume(t.Context()))
+		}
+	}
+	back := func(t *testing.T, c *Coordinator, steps int) {
+		t.Helper()
+		in := requested("acme")
+		in.Target, in.RequestID, in.ExpectedRevision, in.ExpectedEffectiveRevision = control.ModeShadow, "back", 2, 2
+		_, err := c.Request(t.Context(), in)
+		require.NoError(t, err)
+		for range steps {
+			require.NoError(t, c.Resume(t.Context()))
+		}
+	}
+	for name, state := range map[string]struct {
+		prepare  func(*testing.T, *Coordinator)
+		epoch    int64
+		target   control.Mode
+		recovers bool
+	}{
+		"policy row only": {func(t *testing.T, c *Coordinator) {
+			_, err := appendControlAdmissionPolicy(c.store.sys(t.Context()), ControlAdmissionPolicyRevision{TenantId: "acme", Revision: 1}, control.ModeEnforce, 1, "other", "armed build")
 			require.NoError(t, err)
-			require.Equal(t, control.ModeShadow, policy.Requested)
-			require.EqualValues(t, 1, policy.Revision)
-			require.Equal(t, control.Resolution{Mode: control.ModeShadow, Action: control.ActionContinue},
-				control.ResolveAction(control.Activation{PolicyStamp: req.PolicyStamp, Mode: control.ModeEnforce, Verified: true},
-					req.PolicyStamp, control.Decision{}))
+		}, 0, control.ModeEnforce, true},
+		"open before commit": {func(t *testing.T, c *Coordinator) { enforce(t, c, 1) }, 1, control.ModeEnforce, true},
+		"open after commit":  {func(t *testing.T, c *Coordinator) { enforce(t, c, 3) }, 1, control.ModeEnforce, true},
+		"return queued":      {func(t *testing.T, c *Coordinator) { enforce(t, c, 3); back(t, c, 0) }, 1, control.ModeEnforce, true},
+		"enforcing":          {func(t *testing.T, c *Coordinator) { enforce(t, c, 6) }, 1, control.ModeEnforce, true},
+		"return open":        {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 1) }, 2, control.ModeShadow, true},
+		// The policy is SHADOW again, but the owners have not released it.
+		"return committed": {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 3) }, 2, control.ModeShadow, true},
+		// A v1.18 pod does not know ENFORCE and appends over it. The owners still enforce.
+		"legacy append over enforcing": {func(t *testing.T, c *Coordinator) {
+			enforce(t, c, 6)
+			_, err := appendControlAdmissionPolicy(c.store.sys(t.Context()), ControlAdmissionPolicyRevision{TenantId: "acme", Revision: 2}, control.ModeShadow, 2, "v1.18", "legacy append")
+			require.NoError(t, err)
+		}, 1, control.ModeEnforce, true},
+		"returned": {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 6) }, 2, control.ModeShadow, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			armed, _ := coordinatorFixture(t)
+			state.prepare(t, armed)
+			ctx := t.Context()
+			db := armed.store.sys(ctx)
+			rows := func() (out [5]int64) {
+				for i, model := range []any{&journalRequest{}, &journalReceipt{}, &activationEvent{}, &pendingReturn{}, &ControlAdmissionPolicyRevision{}} {
+					require.NoError(t, db.Model(model).Count(&out[i]).Error)
+				}
+				return out
+			}
+			before := rows()
+			var journal []journalRequest
+			require.NoError(t, db.Order("epoch").Find(&journal).Error)
+
+			closed := armed.store.Coordinator(func(context.Context, string, string) cr.Census {
+				require.False(t, state.recovers, "a tenant that needs recovery must not be scanned")
+				return cleanCensus()
+			}, func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				require.Fail(t, "this build called an owner")
+				return cj.ActivationReceipt{}, errActivationFenced
+			}, armed.keys, "worker")
+			require.ErrorIs(t, closed.Resume(ctx), errActivationFenced)
+			status, err := closed.Status(ctx, "acme")
+			require.NoError(t, err)
+			require.Equal(t, state.epoch, status.Epoch)
+			require.Equal(t, state.target, status.Target)
+			require.False(t, status.Active)
+			require.Equal(t, state.recovers, status.Fenced)
+			require.Equal(t, state.recovers, status.Phase == recoveryRequired)
+
+			for _, target := range []control.Mode{control.ModeShadow, control.ModeEnforce} {
+				in := requested("acme")
+				in.Target, in.RequestID = target, "after "+string(target)
+				in.ExpectedRevision, in.ExpectedEffectiveRevision = 3, 3
+				got, err := closed.Request(ctx, in)
+				require.NoError(t, err)
+				if !state.recovers {
+					require.Equal(t, map[control.Mode]string{control.ModeShadow: completeActivation, control.ModeEnforce: "BLOCKED"}[target], got.Phase)
+					continue
+				}
+				require.Equal(t, recoveryRequired, got.Phase)
+				require.Equal(t, in.RequestID, got.RequestID)
+				require.Equal(t, target, got.Target)
+				require.Equal(t, []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "RECOVERY_REQUIRED"}}, got.Blockers)
+				require.Zero(t, got.Epoch)
+				require.True(t, got.Fenced)
+			}
+			// The retry of a request another build accepted is not progress either.
+			if state.recovers && state.epoch != 0 {
+				got, err := closed.Request(ctx, requested("acme"))
+				require.NoError(t, err)
+				require.Equal(t, recoveryRequired, got.Phase)
+			}
+			require.Equal(t, before, rows())
+			var after []journalRequest
+			require.NoError(t, db.Order("epoch").Find(&after).Error)
+			require.Equal(t, journal, after)
 		})
 	}
 }
 
+// The switch alone does not arm a build: an epoch opened with no owner wired never finishes.
+func TestCoordinatorWithoutOwnersIsClosed(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	c.owners = nil
+	require.True(t, c.canEnforce)
+	status, err := c.Request(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, "BLOCKED", status.Phase)
+	require.Equal(t, "ENFORCEMENT_UNAVAILABLE", status.Blockers[0].Code)
+	require.ErrorIs(t, c.Resume(t.Context()), errActivationFenced)
+}
+
 func TestActivationRejectsIncompleteAndForeignReceipts(t *testing.T) {
-	s, req := activationFixture(t)
-	ctx := t.Context()
-	reject := func(r activationRequest) {
-		t.Helper()
-		p, err := s.advanceActivation(ctx, r)
-		require.Error(t, err)
-		require.True(t, p.fenced())
+	for _, bad := range []cr.Requirement{
+		storeProof(cj.DeviceManagement, cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptWritersIdle),
+		storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear), {Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: "cd2"},
+		storeProof(cj.CommandDelivery, cj.ReceiptAck), storeProof(cj.DeviceManagement, cj.ReceiptReleased)} {
+		t.Run(string(bad.Kind)+bad.Owner, func(t *testing.T) {
+			c, in := coordinatorFixture(t)
+			ctx := t.Context()
+			_, err := c.Request(ctx, in)
+			require.NoError(t, err)
+			c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				if w == bad {
+					p.Incarnation++
+				}
+				return ownerFixture(ctx, v, p, w, d)
+			}
+			for range 6 {
+				if err = c.Resume(ctx); err != nil {
+					break
+				}
+			}
+			require.Error(t, err)
+			got, err := c.Status(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.True(t, got.Fenced)
+			require.False(t, got.Active)
+			if bad.Kind == cj.ReceiptGrantsClear || bad.Kind == cj.ReceiptWritersIdle || bad.Kind == cj.ReceiptHandoffsClear {
+				require.Equal(t, drainActivation, got.Phase)
+			}
+		})
 	}
-	bad := req
-	bad.Actor = " "
-	reject(bad)
-	bad = req
-	bad.Reason = " "
-	reject(bad)
-	bad = req
-	bad.Incarnation++
-	reject(bad)
-	p, err := s.advanceActivation(ctx, req)
-	require.NoError(t, err)
-	req.Epoch = p.Epoch
-	req.Step = commitActivation
-	reject(req)
-	req.Step = quiesceActivation
-	req.WritersIdle = true
-	reject(req)
-	req.GrantsClear, req.WritersIdle = true, false
-	reject(req)
-	req.WritersIdle = true
-	_, err = s.advanceActivation(ctx, req)
-	require.NoError(t, err)
-	req.Step = controljournal.DeviceManagement
-	reject(req)
-	req.Step = commitActivation
-	_, err = s.advanceActivation(ctx, req)
-	require.NoError(t, err)
-	req.Step = "unknown"
-	reject(req)
-	req.Step = controljournal.DeviceManagement
-	bad = req
-	bad.Epoch++
-	reject(bad)
-	bad = req
-	bad.Tenant = "other"
-	reject(bad)
-	bad = req
-	bad.Revision++
-	reject(bad)
-	require.NoError(t, s.sys(ctx).Model(&Tenant{}).Where("token = ?", req.Tenant).Update("purge_state", PurgePurging).Error)
-	_, err = s.advanceActivation(ctx, req)
-	require.ErrorIs(t, err, ErrTenantPurging)
-	var count int64
-	require.NoError(t, s.sys(ctx).Model(&activationEvent{}).Count(&count).Error)
-	require.EqualValues(t, 3, count)
 }
 
 func TestActivationSupersession(t *testing.T) {
-	s, req := activationFixture(t)
+	c, in := coordinatorFixture(t)
 	ctx := t.Context()
-	for _, step := range []string{prepareActivation, quiesceActivation, commitActivation, controljournal.DeviceManagement} {
-		req.Step, req.WritersIdle, req.GrantsClear = step, true, true
-		p, err := s.advanceActivation(ctx, req)
-		require.NoError(t, err)
-		req.Epoch = p.Epoch
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx))
+	require.NoError(t, c.Resume(ctx))
+	c.scan = func(context.Context, string, string) cr.Census {
+		v := cleanCensus()
+		v.Writers[cj.CommandDelivery][1].UID = "replacement"
+		return v
 	}
-	_, err := s.SetControlAdmissionPolicy(ctx, req.Tenant, control.ModeInherit, 1, "operator", "supersede")
-	require.NoError(t, err)
-	req.Step = controljournal.CommandDelivery
-	p, err := s.advanceActivation(ctx, req)
-	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
-	require.True(t, p.fenced())
-	req.Revision++
-	_, err = s.advanceActivation(ctx, req)
-	require.ErrorIs(t, err, errActivationFenced)
-	req.Step, req.Epoch = prepareActivation, 0
-	p, err = s.advanceActivation(ctx, req)
-	require.NoError(t, err)
-	require.EqualValues(t, 2, p.Epoch)
-	require.True(t, p.fenced())
-	require.False(t, p.Quiesced)
-	_, err = s.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "new default")
-	require.NoError(t, err)
-	_, err = s.advanceActivation(ctx, req)
-	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
-	req.Revision++
-	p, err = s.advanceActivation(ctx, req)
-	require.NoError(t, err)
-	require.EqualValues(t, 3, p.Epoch)
-	require.True(t, p.fenced())
+	require.NoError(t, c.Resume(ctx))
+	db := c.store.sys(ctx)
+	var row journalRequest
+	require.NoError(t, db.Take(&row).Error)
+	require.EqualValues(t, 2, row.ProofRound)
+	require.Equal(t, prepareActivation, row.Phase)
+	require.NoError(t, db.Model(&Tenant{}).Where("token = ?", in.Tenant).Update("purge_state", PurgePurging).Error)
+	require.Error(t, c.Resume(ctx))
+	_, err = c.Request(ctx, in)
+	require.ErrorIs(t, err, ErrTenantPurging)
 }
 
 func TestActivationEpochExhaustion(t *testing.T) {
-	s, req := activationFixture(t)
+	c, in := coordinatorFixture(t)
 	ctx := t.Context()
-	require.NoError(t, s.sys(ctx).Create(&activationEvent{TenantId: req.Tenant, Incarnation: req.Incarnation,
-		Epoch: math.MaxInt64, Revision: 1, Step: prepareActivation, Actor: "operator", Reason: "last"}).Error)
-	_, err := s.SetControlAdmissionPolicy(ctx, req.Tenant, control.ModeShadow, 1, "operator", "next")
-	require.NoError(t, err)
-	req.Revision++
-	_, err = s.advanceActivation(ctx, req)
+	require.NoError(t, c.store.sys(ctx).Create(&activationEvent{TenantId: in.Tenant, Incarnation: 1, Epoch: math.MaxInt64, Revision: 1, Step: prepareActivation, Actor: "operator", Reason: "last"}).Error)
+	_, err := c.Request(ctx, in)
 	require.ErrorIs(t, err, errActivationFenced)
 }
 
 func TestActivationFailedFinalReceiptStaysFenced(t *testing.T) {
-	s, req := activationFixture(t)
+	c, in := coordinatorFixture(t)
 	ctx := t.Context()
-	for _, step := range []string{prepareActivation, quiesceActivation, commitActivation, controljournal.DeviceManagement} {
-		req.Step, req.WritersIdle, req.GrantsClear = step, true, true
-		p, err := s.advanceActivation(ctx, req)
-		require.NoError(t, err)
-		req.Epoch = p.Epoch
-	}
-	require.NoError(t, s.sys(ctx).Exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON iam_control_activation_events
-BEGIN SELECT RAISE(ABORT, 'injected failure'); END`).Error)
-	req.Step = controljournal.CommandDelivery
-	p, err := s.advanceActivation(ctx, req)
-	require.Error(t, err)
-	require.True(t, p.fenced())
-	req.Step = prepareActivation
-	req.Epoch = 0
-	p, err = NewStore(s.db).advanceActivation(ctx, req)
+	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
-	require.True(t, p.fenced())
-	require.True(t, p.DeviceAck)
-	require.False(t, p.CommandAck)
+	for range 6 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	db := c.store.sys(ctx)
+	require.NoError(t, db.Where("kind = ? AND owner = ?", cj.ReceiptReleased, cj.CommandDelivery).Delete(&journalReceipt{}).Error)
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.True(t, status.Fenced)
+	require.False(t, status.Active)
+	require.NoError(t, db.Model(&journalReceipt{}).Where("kind = ?", cj.ReceiptAck).Update("observed_at", time.Now().Add(time.Hour)).Error)
+	_, err = c.Status(ctx, in.Tenant)
+	require.ErrorIs(t, err, errActivationFenced)
 }
 
-// A tenant that never wrote an override inherits the instance default at its implicit tenant
-// revision zero. The effective revision the admin plane publishes for it is the instance's, and
-// the coordinator prepares exactly that one; an effective revision of zero names no written
-// policy at all and stays refused.
-func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
-	s := newTestStore(t)
+func TestQueuedReturnAndPolicyFence(t *testing.T) {
+	c, in := coordinatorFixture(t)
 	ctx := t.Context()
-	db := s.sys(ctx)
-	require.NoError(t, db.AutoMigrate(&ControlAdmissionPolicyRevision{}))
-	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
-	tenant := Tenant{Token: "acme", Enabled: true}
-	require.NoError(t, db.Create(&tenant).Error)
-	req := activationRequest{PolicyStamp: control.PolicyStamp{Tenant: tenant.Token},
-		Incarnation: tenant.ID, Step: prepareActivation, Actor: "operator", Reason: "inherit"}
-	_, err := s.advanceActivation(ctx, req)
-	require.ErrorIs(t, err, errActivationFenced, "no policy has been written yet")
-	_, err = s.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "default")
+	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
-	policy, err := s.ControlAdmissionPolicy(ctx, tenant.Token)
+	_, err = c.store.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "other", "stale")
+	require.ErrorIs(t, err, errActivationFenced)
+	_, err = c.store.SetControlAdmissionPolicy(ctx, "acme", control.ModeShadow, 1, "other", "stale")
+	require.ErrorIs(t, err, errActivationFenced)
+	for range 3 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	in.Target = control.ModeShadow
+	in.RequestID = "return"
+	in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
+	for range 2 {
+		status, err := c.Request(ctx, in)
+		require.NoError(t, err)
+		require.Equal(t, "QUEUED", status.Phase)
+		require.True(t, status.Fenced)
+	}
+	for range 9 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	status, err := c.Request(ctx, in)
 	require.NoError(t, err)
-	require.Zero(t, policy.Revision, "the tenant inherits")
-	req.Revision = policy.Revision + policy.InstanceRevision
-	require.EqualValues(t, 1, req.Revision)
-	p, err := s.advanceActivation(ctx, req)
+	require.EqualValues(t, 2, status.Epoch)
+	require.Equal(t, completeActivation, status.Phase)
+	require.Equal(t, control.ModeShadow, status.Effective)
+	_, err = c.store.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "other", "released")
 	require.NoError(t, err)
-	require.Equal(t, control.PolicyStamp{Tenant: tenant.Token, Epoch: 1, Revision: 1}, p.PolicyStamp)
-	require.True(t, p.fenced())
-	bad := req
-	bad.Revision++
-	_, err = s.advanceActivation(ctx, bad)
-	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+}
+
+func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	require.NoError(t, c.store.sys(ctx).Create(&Tenant{Token: "peer", Enabled: true}).Error)
+	in.Tenant = "peer"
+	in.ExpectedRevision, in.ExpectedEffectiveRevision = 0, 0
+	_, err := c.Request(ctx, in)
+	require.ErrorIs(t, err, errActivationFenced)
+	_, err = c.store.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "default")
+	require.NoError(t, err)
+	in.ExpectedEffectiveRevision = 1
+	status, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, status.Revision)
+}
+
+func TestActivationTakeoverAfterPartialAck(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	for range 3 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		if w.Owner == cj.CommandDelivery {
+			return cj.ActivationReceipt{}, errActivationFenced
+		}
+		return ownerFixture(ctx, v, p, w, d)
+	}
+	require.Error(t, c.Resume(ctx))
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.True(t, status.DeviceAck)
+	require.False(t, status.CommandAck)
+	require.True(t, status.Fenced)
+	db := c.store.sys(ctx)
+	require.NoError(t, db.Model(&journalRequest{}).Where("tenant_id = ?", in.Tenant).UpdateColumn("lease_until", time.Now().Add(-time.Minute)).Error)
+	c = testCoordinator(c.store)
+	c.worker = "replacement"
+	for range 3 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	status, err = c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.True(t, status.Active)
+	require.EqualValues(t, 1, status.Epoch)
+}
+
+func TestActivationRechecksBeforeCommit(t *testing.T) {
+	for _, fault := range []string{"blocker", "expired", "disabled", "stale", "closed", "missing grant", "missing writer", "missing handoff"} {
+		t.Run(fault, func(t *testing.T) {
+			c, in := coordinatorFixture(t)
+			ctx := t.Context()
+			db := c.store.sys(ctx)
+			_, err := c.Request(ctx, in)
+			require.NoError(t, err)
+			require.NoError(t, c.Resume(ctx))
+			require.NoError(t, c.Resume(ctx))
+			switch fault {
+			case "blocker":
+				c.scan = func(context.Context, string, string) cr.Census {
+					v := cleanCensus()
+					v.Blockers = []cj.ReadinessBlocker{{Code: "LIVE_OLD_WRITER"}}
+					return v
+				}
+			case "expired":
+				var grant journalReceipt
+				require.NoError(t, db.Where("kind = ?", cj.ReceiptGrantsClear).Take(&grant).Error)
+				at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second)
+				grant.ValidUntil = &at
+				grant.ObservedAt = at.Add(-time.Second)
+				sig, err := c.keys.SignActivation(cr.Statement(grant.ActivationReceipt))
+				require.NoError(t, err)
+				sum := sha256.Sum256(sig)
+				require.NoError(t, db.Model(&journalReceipt{}).Where("kind = ?", cj.ReceiptGrantsClear).UpdateColumns(map[string]any{"observed_at": grant.ObservedAt, "valid_until": at, "evidence": sig, "evidence_hash": sum[:]}).Error)
+			case "disabled":
+				require.NoError(t, db.Model(&Tenant{}).Where("token = ?", in.Tenant).Update("enabled", false).Error)
+			case "stale":
+				require.NoError(t, db.Create(&ControlAdmissionPolicyRevision{Revision: 1, Requested: control.ModeShadow, Actor: "old", Reason: "old pod"}).Error)
+			case "closed":
+				c.canEnforce = false
+			case "missing grant":
+				require.NoError(t, db.Where("kind = ?", cj.ReceiptGrantsClear).Delete(&journalReceipt{}).Error)
+			case "missing writer":
+				require.NoError(t, db.Where("kind = ? AND owner = ?", cj.ReceiptWritersIdle, cj.DeviceManagement).Delete(&journalReceipt{}).Error)
+			case "missing handoff":
+				require.NoError(t, db.Where("subject = ?", "cd2").Delete(&journalReceipt{}).Error)
+			}
+			err = c.Resume(ctx)
+			if fault == "expired" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			p, err := c.store.ControlAdmissionPolicy(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.Equal(t, control.ModeShadow, p.Requested)
+			status, err := c.Status(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.False(t, status.Active)
+			if fault == "expired" {
+				require.Equal(t, prepareActivation, status.Phase)
+			}
+		})
+	}
+}
+
+func TestActivationRejectsRecreatedOwnerBeforeSigning(t *testing.T) {
+	proof := journalRequest{TenantId: "acme", Incarnation: 2, RequestID: "r", Epoch: 1, Revision: 2, Target: control.ModeEnforce, ProofRound: 1}.proof(cleanCensus().Hash())
+	ack := storeProof(cj.CommandDelivery, cj.ReceiptAck)
+	r, err := ownerFixture(t.Context(), cleanCensus(), proof, ack, nil)
+	require.NoError(t, err)
+	require.True(t, matchesReceipt(r, proof, ack))
+	r.Incarnation--
+	require.False(t, matchesReceipt(r, proof, ack))
+}
+
+func TestNewCensusRestagesBeforeDrain(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx))
+	c.scan = func(context.Context, string, string) cr.Census {
+		v := cleanCensus()
+		v.Writers[cj.CommandDelivery][1].UID = "replacement"
+		return v
+	}
+	c.owners = func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		t.Fatal("old round issued a drain operation against a new replica")
+		return cj.ActivationReceipt{}, errActivationFenced
+	}
+	require.NoError(t, c.Resume(ctx))
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, status.Phase)
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -26,17 +27,26 @@ type journalKey struct {
 	id          string
 }
 
-// Only the request fields used by replay and lease ownership. Keep the
-// tenant column on the model even for projections of an individual field.
+// The operation is immutable except for phase, proof round, lease and timestamps.
 type journalRequest struct {
-	TenantId        string `gorm:"primaryKey"`
-	Incarnation     uint   `gorm:"primaryKey;autoIncrement:false"`
-	RequestID       string `gorm:"primaryKey"`
-	Epoch           int64
-	RequestHash     []byte
-	LeaseOwner      string
-	LeaseUntil      *time.Time
-	LeaseGeneration int64
+	TenantId                  string `gorm:"primaryKey"`
+	Incarnation               uint   `gorm:"primaryKey;autoIncrement:false"`
+	RequestID                 string `gorm:"primaryKey"`
+	Epoch                     int64
+	RequestHash               []byte
+	PlacementGroup            int32
+	PlacementEpoch            int64
+	Revision                  int64
+	ExpectedRevision          int64
+	ExpectedEffectiveRevision int64
+	ProofRound                int64
+	Target                    control.Mode
+	Actor, Reason, Phase      string
+	CreatedAt, UpdatedAt      time.Time
+	FinishedAt                *time.Time
+	LeaseOwner                string `gorm:"default:null"`
+	LeaseUntil                *time.Time
+	LeaseGeneration           int64
 }
 
 func (journalRequest) TableName() string { return "iam_control_activation_requests" }
@@ -147,8 +157,7 @@ type journalReceipt struct {
 func (journalReceipt) TableName() string { return "iam_control_activation_receipts" }
 
 // Persist an already verified envelope. Never rewrite evidence on retry.
-// Signature verification and deciding whether a proof set authorizes release
-// belong to the future coordinator. No served path calls this primitive.
+// The coordinator verifies both live replies and the persisted set.
 func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof controljournal.ActivationReceipt) error {
 	if generation <= 0 || worker == "" || !proof.ValidShape() {
 		return errActivationFenced

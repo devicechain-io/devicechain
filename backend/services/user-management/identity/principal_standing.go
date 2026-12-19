@@ -243,3 +243,30 @@ func (m *Manager) PrincipalIncarnationStanding(ctx context.Context, tenant strin
 	}
 	return out, nil
 }
+
+// ControlHoldAccess uses the same anchor overlap as the claim store. The
+// ordinary approver standing query deliberately excludes scoped members.
+func (m *Manager) ControlHoldAccess(ctx context.Context, tenant, principal string, anchors []string) (bool, error) {
+	id, err := m.iam.IdentityByEmail(ctx, principal)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !id.Enabled {
+		return false, nil
+	}
+	if isSuperuser(id) {
+		return true, nil
+	}
+	mem := findMembership(id.Memberships, tenant)
+	if mem == nil || !mem.Enabled {
+		return false, nil
+	}
+	held := mem.TenantAuthorities()
+	if !slices.Contains(held, string(auth.AuthorityAll)) && !slices.Contains(held, string(auth.ControlHold)) {
+		return false, nil
+	}
+	return !mem.IsScoped() || slices.ContainsFunc(mem.Scope, func(a string) bool { return slices.Contains(anchors, a) }), nil
+}

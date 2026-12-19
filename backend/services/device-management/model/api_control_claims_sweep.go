@@ -5,9 +5,13 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -60,7 +64,7 @@ func recordControlClaimSweep(marked, restored int) {
 //     on the list, every pass, for as long as the hold stands;
 //   - a tenant with a lapsed claim nobody has marked, of any scope.
 //
-// A tenant holding only live device holds, or no claim at all, is not named and costs nothing.
+// An enforcing build also checks the standing of live principal holders.
 //
 // The list is every such tenant, in tenant order, ROTATED to start after the last tenant the
 // previous pass visited: a pass that runs out of time before the end starts the next one where
@@ -74,7 +78,7 @@ func (api *Api) controlClaimSweepTenants(ctx context.Context) ([]string, error) 
 	}
 	var tenants []string
 	if err := api.RDB.DB(system).Model(&ControlClaim{}).
-		Where("released_at IS NULL AND (scope_kind = ? OR lease_until <= ?)", string(ControlScopeGroupVersion), now.UTC()).
+		Where("released_at IS NULL AND (scope_kind = ? OR lease_until <= ? OR (? AND holder_kind = ?))", string(ControlScopeGroupVersion), now.UTC(), attributeClaimsEnabled, ControlHolderPrincipal).
 		Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}
@@ -122,16 +126,23 @@ func (api *Api) SweepAllExpiredControlClaims(ctx context.Context) error {
 				return err
 			}
 			tenantCtx := core.WithTenant(ctx, tenant)
+			var tenantErr error
 			for batch := 0; batch < controlClaimSweepBatchesPerTenant; batch++ {
 				marked, err := api.SweepExpiredControlClaims(tenantCtx)
 				if err != nil {
-					failed++
-					lastErr = err
+					tenantErr = err
 					break
 				}
 				if marked < controlClaimSweepBatch {
 					break // nothing more to MARK for this tenant now; the next tenant still runs
 				}
+			}
+			if tenantErr == nil && attributeClaimsEnabled {
+				tenantErr = api.sweepControlHolders(tenantCtx)
+			}
+			if tenantErr != nil {
+				failed++
+				lastErr = tenantErr
 			}
 			api.controlClaimSweepCursor.Lock()
 			api.controlClaimSweepCursor.after = tenant
@@ -143,4 +154,79 @@ func (api *Api) SweepAllExpiredControlClaims(ctx context.Context) error {
 		return pass() // SQLite exercises the pass; advisory locks are PostgreSQL-only.
 	}
 	return api.RDB.SingletonPass(ctx, controlClaimSweepLockName, pass)
+}
+
+type controlHolderChecker interface {
+	ControlHoldAccess(context.Context, string, []string) (bool, error)
+}
+
+// Ask outside the claims lock. A hold token is a server-generated UUID.
+// Recheck that exact live hold, holder and placement after the network call.
+//
+// One bad hold never shields the rest: a malformed holder, a failed answer or
+// a failed conversion is recorded and the pass moves on to the next hold, so a
+// revoked principal's hold later in the list is still converted. The tenant's
+// pass then fails with every recorded error. Each (principal, anchors) pair is
+// asked once per pass, whatever its answer, so many holds by one holder cost
+// one call.
+func (api *Api) sweepControlHolders(ctx context.Context) error {
+	active, err := api.ControlEnforced(ctx)
+	if err != nil || !active {
+		return err
+	}
+	checker, ok := api.PrincipalStanding.(controlHolderChecker)
+	if !ok {
+		return errControlDeferred
+	}
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	db := api.RDB.DB(ctx)
+	now, err := controlClaimNow(db)
+	if err != nil {
+		return err
+	}
+	var live []ControlClaim
+	if err := db.Where("released_at IS NULL AND lease_until > ? AND holder_kind = ? AND purpose = ?", now, ControlHolderPrincipal, control.PurposeHold).Order("id").Limit(MaxLiveControlClaims).Find(&live).Error; err != nil {
+		return err
+	}
+	type answer struct {
+		allowed bool
+		err     error
+	}
+	answers := make(map[string]answer)
+	var failures []error
+	for _, claim := range live {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		principal, ok := strings.CutPrefix(claim.HolderRef, control.WriterPrincipalPrefix)
+		if !ok || principal == "" {
+			failures = append(failures, fmt.Errorf("%w: hold %s has no principal holder", errControlDeferred, claim.Token))
+			continue
+		}
+		key := fmt.Sprintf("%q%q", principal, []string(claim.ScopeAnchors))
+		got, asked := answers[key]
+		if !asked {
+			ask, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+			got.allowed, got.err = checker.ControlHoldAccess(ask, principal, claim.ScopeAnchors)
+			cancel()
+			answers[key] = got
+		}
+		if got.err != nil {
+			if !asked {
+				failures = append(failures, got.err)
+			}
+			continue
+		}
+		if got.allowed {
+			continue
+		}
+		if !placement.Known || api.RDB.EvidencePlacementOf(ctx) != placement {
+			// The tenant moved: no conversion on this placement is safe.
+			return errors.Join(append(failures, errControlDeferred)...)
+		}
+		if _, err := api.convertControlHoldOnAccessLoss(ctx, claim.Token, principal); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }

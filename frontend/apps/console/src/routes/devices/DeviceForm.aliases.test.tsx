@@ -73,6 +73,11 @@ describe('creating a device with an alias', () => {
     fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'meter-7' } });
     fireEvent.click(document.getElementById('r-type') as HTMLButtonElement);
     fireEvent.click(await screen.findByText('Meter'));
+    // Closing a combobox popover hands focus back from a timer when its content unmounts. A test that opens
+    // the next popover before that timer ran has the focus taken out of it, which dismisses it, and a click on
+    // an option of the dismissed popover reaches nothing. Wait for the first popover to be gone, so the
+    // next one opens on a settled page.
+    await waitFor(() => expect(document.querySelector('[data-radix-popper-content-wrapper]')).toBeNull());
   }
 
   it('sends the typed alias with its scheme', async () => {

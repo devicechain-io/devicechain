@@ -84,11 +84,20 @@ func TestSettlementContract(t *testing.T) {
 	pinFields(t, Settlement{}, "Attempt Attempt SendHash Digest Outcome Outcome Rejected bool EvidenceHash Digest")
 	pinFields(t, AttemptQuery{}, "Binding Binding Nonce string")
 	pinFields(t, Proof{}, "Source string Record string ReadAt time.Time")
-	pinFields(t, Reconciliation{}, "Attempt Attempt Outcome Outcome Rejected bool Delivery Proof HolderStopped Proof")
+	pinFields(t, Reconciliation{}, "Attempt Attempt Outcome Outcome Rejected bool Delivery Proof HolderStopped Proof "+
+		"Disposition Disposition Decision *SignedOperatorDecision")
+	pinFields(t, Disposition{}, "Kind DispositionKind DecisionID string Quiescence QuiescenceKind DecisionHash Digest")
+	pinFields(t, OperatorDecision{}, "DecisionID string Attempt Attempt SendHash Digest Quiescence QuiescenceKind "+
+		"Termination Proof Actor string Reason string Incident string EvidenceChecked string")
+	pinFields(t, SignedOperatorDecision{}, "Issuer string IssuerKeyID string Audience string IssuedAt time.Time "+
+		"ValidUntil time.Time Body OperatorDecision Signature string")
+	pinFields(t, BeginReview{}, "Query AttemptQuery SendHash Digest WireHash Digest Attempts []Attempt")
+	pinFields(t, ListUnresolvedRequest{}, "Binding Binding Cursor string Limit int")
+	pinFields(t, ListUnresolvedReply{}, "Request ListUnresolvedRequest References []Binding NextCursor string")
 	require.Equal(t, "dispatch-reconciler", WorkloadReconciler)
 	require.Equal(t, "DISPATCH_ATTEMPT_UNRESOLVED", PurgeHeldReason)
 	require.Equal(t, 16<<10, MaxProofBytes)
-	pinFields(t, Status{}, "Attempt Attempt State AttemptState Nonce string")
+	pinFields(t, Status{}, "Attempt Attempt State AttemptState Nonce string Disposition Disposition")
 }
 
 func TestReservationContract(t *testing.T) {
@@ -107,7 +116,9 @@ func TestReservationContract(t *testing.T) {
 		GetDispatchAttempt(context.Context, Envelope[Binding]) (Envelope[Status], error)
 	}](t)
 	pinInterface[Reconciler, interface {
+		ListUnresolvedAttempts(context.Context, Envelope[ListUnresolvedRequest]) (Envelope[ListUnresolvedReply], error)
 		InspectAttempt(context.Context, Envelope[AttemptQuery]) (Envelope[Status], error)
+		ReviewBegin(context.Context, Envelope[AttemptQuery]) (Envelope[BeginReview], error)
 		ReconcileAttempt(context.Context, Envelope[Reconciliation]) (Envelope[Status], error)
 	}](t)
 	pinInterface[SendOnce, interface {

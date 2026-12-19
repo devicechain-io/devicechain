@@ -18,7 +18,18 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
-			// The guard contract's companion already checked the v1.16 trigger.
+			// The shared reader still inspects the frozen bridge. Only the
+			// complete successor qualifies this owner in the same snapshot.
+			var err error
+			out.Guard, err = controljournal.SuccessorGuardState(tx, controljournal.CommandDelivery,
+				commandGuardTriggers, inspectHandoffGuard(tx))
+			if err != nil {
+				return err
+			}
+			idle, err := dispatchIdle(tx, tenant)
+			if err != nil || !idle {
+				return errors.Join(errControlDeferred, err)
+			}
 			for _, path := range []struct {
 				stage    controljournal.Stage
 				baseline string
@@ -59,6 +70,11 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	}
 	return out, err
 }
+
+// commandGuardTriggers are the triggers inspectHandoffGuard requires.
+var commandGuardTriggers = []string{"dc_enforce_dispatch_control", "dc_enforce_dispatch_control_v2",
+	"dc_lock_dispatch_coverage", "dc_require_control_batch_enqueue", "dc_require_control_enqueue", "count_usage_commands",
+	"dc_protect_gate", "dc_protect_attempt"}
 
 func readinessFloorCurrent(floor commandControlFloor, now time.Time) bool {
 	// Both stamps come from other clocks (the floor worker's pod and DM's store), so

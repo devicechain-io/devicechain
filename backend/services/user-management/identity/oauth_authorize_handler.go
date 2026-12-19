@@ -334,10 +334,15 @@ func handleAuthorizeMfa(w http.ResponseWriter, r *http.Request, svc AuthorizeSer
 func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc AuthorizeService, client *iam.OAuthClient, p AuthorizeParams) {
 	var subject IdentitySubject
 	var err error
-	if op, ok := svc.(*providerIssuer); ok {
+	op, provider := svc.(*providerIssuer)
+	if provider {
 		subject, err = op.consumeConsent(r, p)
 	} else if r.PostFormValue("action") == "allow" {
 		subject, err = svc.IdentitySubject(r.PostFormValue("identity_token"))
+	}
+	if provider && err != nil && !errors.Is(err, ErrInvalidToken) {
+		renderSignInUnavailable(w)
+		return
 	}
 	if r.PostFormValue("action") != "allow" {
 		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the user denied the request", p.State)
@@ -374,6 +379,11 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 	if errors.Is(err, errMfaRequired) {
 		renderAuthorizeError(w, http.StatusForbidden, "Two-factor authentication required",
 			"This tenant requires a second factor for this sign-in. Start the authorization again and enter your code.")
+		return
+	}
+	if provider && err != nil && !errors.Is(err, ErrAuthorizeClientUnknown) {
+		// No tenant is involved here, so what is left is a store or key that did not answer.
+		redirectAuthorizeError(w, r, p.RedirectURI, "server_error", "sign-in is temporarily unavailable", p.State)
 		return
 	}
 	if err != nil {
@@ -419,15 +429,24 @@ func authorizeValues(w http.ResponseWriter, r *http.Request) (url.Values, error)
 // return true, so they are load-bearing rather than decorative. If you weaken
 // redirectURIMatches, this endpoint becomes the classic code-stealing open redirect.
 func redirectAuthorizeCode(w http.ResponseWriter, r *http.Request, redirectURI, code, state string) {
+	authorizeRedirectHeaders(w)
 	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{"code": code, "state": state}), http.StatusFound)
 }
 
 // redirectAuthorizeError 302-redirects to the (already validated) redirect_uri with
 // an error code + state (RFC 6749 §4.1.2.1).
 func redirectAuthorizeError(w http.ResponseWriter, r *http.Request, redirectURI, code, desc, state string) {
+	authorizeRedirectHeaders(w)
 	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{
 		"error": code, "error_description": desc, "state": state,
 	}), http.StatusFound)
+}
+
+// authorizeRedirectHeaders keeps the address, which carries the code or the request's state,
+// out of caches and of any Referer.
+func authorizeRedirectHeaders(w http.ResponseWriter) {
+	setNoReferrer(w)
+	w.Header().Set("Pragma", "no-cache")
 }
 
 // buildRedirect appends the given (non-empty) params to a redirect URI, preserving

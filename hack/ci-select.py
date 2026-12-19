@@ -164,6 +164,8 @@ READERS = [
         # executor_apiserver_test.go and executor_absence_apiserver_test.go install the release
         # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
+        # chartdownload_test.go reads the cases the CI shim is pinned to.
+        "hack/testdata/chart-download-errors.json",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
         "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
         "hack/harborpulse-rig.sh",  # valuesoverlay_test.go: the rig's --values heredoc
@@ -296,8 +298,18 @@ READERS = [
         "frontend/apps/console/src/routes/devices/DeviceCommandsPanel.tsx",
         "deploy/helm/devicechain/dashboards/command-delivery.json",
     ], [], "console_submission_contract_test.go:17, dashboard_series_test.go:43"),
-    # ao4_coverage_test.go parses device-management's Go source to inventory its effect entry points.
-    ("backend/services/command-delivery", "model", ["backend/testdata/authored-rules/**", "backend/services/device-management/**/*.go"], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59"),
+    # The AO-4 and control claims guards inventory live source across service boundaries.
+    ("backend/services/command-delivery", "model", [
+        "backend/testdata/authored-rules/**",
+        "backend/core/cmddownlink/**/*.go",
+        "backend/services/device-management/**/*.go",
+        "backend/services/event-processing/**/*.go",
+        "backend/services/event-sources/**/*.go",
+        "backend/services/lwm2m-ingest/**/*.go",
+        "backend/services/outbound-connectors/**/*.go",
+        "backend/services/sparkplug-ingest/**/*.go",
+        "backend/services/update-management/**/*.go",
+    ], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59, model/control_claims_paths_test.go"),
     ("backend/services/command-delivery", "verify", ["backend/services/device-management/graphql/schema.graphql"], [], "verify/proposal_target_test.go:143"),
     ("backend/services/device-management", "automationreview", ["backend/services/user-management/graphql/schema.graphql"], [], "automationreview/standing_sdl_test.go:19"),
     ("backend/services/device-management", "config", ["deploy/helm/devicechain/values.yaml"], [], "config/chart_floor_test.go:25"),
@@ -364,6 +376,7 @@ READERS = [
     ("backend/services/update-management", "profilecheck", ["backend/services/device-management/graphql/**"], [], "profilecheck/documents_test.go"),
     ("backend/services/sparkplug-ingest", "downlink", ["frontend/apps/console/src/routes/devices/sparkplugCommands.ts"], [], "downlink/reasons_test.go:89"),
     ("backend/services/update-management", "model", ["deploy/opentofu/modules/traefik/**"], [], "model/edge_lockstep_test.go:31"),
+    ("backend/services/user-management", ".", ["deploy/helm/devicechain-fleet/files/identity-nats.conf"], [], "provider_test.go"),
     ("backend/services/user-management", "basemap", ["frontend/apps/console/src/components/basemap/catalog.json"], [], "basemap/catalog_test.go:32"),
     # loadtest/documents_test.go reads the served GraphQL SDL; the authored-rules fixture.
     ("backend/sims/dc-simulator", "loadtest", [SDL, "backend/testdata/authored-rules/**"], [], "loadtest/*_test.go"),

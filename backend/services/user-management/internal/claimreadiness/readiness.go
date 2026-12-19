@@ -46,7 +46,23 @@ const evidenceQuery = `query($probe: Boolean!) {
 }`
 
 func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Check {
+	scan := NewScanner(client, issue, inventory, dm, cd)
 	return func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
+		return scan(ctx, tenant, revision).Blockers
+	}
+}
+
+// Census binds the assessed evidence to the very same inventory. A second
+// enumeration could drop an unverified replica between the two calls.
+type Census struct {
+	Writers  map[string][]Writer
+	Evidence map[string]controljournal.ReadinessEvidence
+	Blockers []controljournal.ReadinessBlocker
+}
+type Scanner func(context.Context, string, string) Census
+
+func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Scanner {
+	return func(ctx context.Context, tenant, revision string) Census {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		var writers map[string][]Writer
@@ -80,7 +96,7 @@ func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd c
 			}
 			blockers = append(blockers, observed.blockers...)
 		}
-		return controljournal.AssessReadiness(tenant, revision, evidence, blockers)
+		return Census{writers, evidence, controljournal.AssessReadiness(tenant, revision, evidence, blockers)}
 	}
 }
 
@@ -123,11 +139,23 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		case writer.ExpectedArea && oldWriter(err):
 			add("LIVE_OLD_WRITER", writer.Name)
 			continue
-		case err != nil || probe.WriterUID != writer.UID:
+		case err != nil || probe.WriterUID != writer.UID || !writer.ExpectedArea:
 			add("WRITER_UNVERIFIED", writer.Name)
 			continue
 		}
-		if code := probe.WriterBlocker(area); code != "" {
+		// A matching bridge probe identifies an old owner even when its image
+		// is outside the catalogue. A self-reported capability cannot clear
+		// an unattested writer or qualify it to supply store evidence.
+		code := probe.WriterBlocker(area)
+		if code == "LIVE_OLD_WRITER" {
+			add(code, writer.Name)
+			continue
+		}
+		if !writer.Trusted {
+			add("WRITER_UNVERIFIED", writer.Name)
+			continue
+		}
+		if code != "" {
 			add(code, writer.Name)
 		}
 		if evidence == nil && writer.Trusted {

@@ -99,6 +99,12 @@ func (s *Store) SetControlAdmissionPolicy(ctx context.Context, tenant string, re
 		if err != nil {
 			return err
 		}
+		if current.Requested == control.ModeEnforce {
+			return errActivationFenced
+		}
+		if err := policyUnfenced(tx, tenant); err != nil {
+			return err
+		}
 		current.InstanceRevision = instance.Revision
 		current.InstanceRequested = instance.Requested
 		next, err = appendControlAdmissionPolicy(tx, current, requested, expected, actor, reason)
@@ -112,11 +118,62 @@ func (s *Store) SetInstanceControlAdmissionPolicy(ctx context.Context, requested
 	if requested != control.ModeShadow {
 		return ControlAdmissionPolicyRevision{}, control.ErrInvalidPolicyMode
 	}
-	current, err := s.InstanceControlAdmissionPolicy(ctx)
-	if err != nil {
-		return ControlAdmissionPolicyRevision{}, err
+	var next ControlAdmissionPolicyRevision
+	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		// Wait for in-flight admissions before testing for pending epochs.
+		if err := lockControlPolicies(tx); err != nil {
+			return err
+		}
+		current, err := readInstanceControlAdmissionPolicy(tx)
+		if err != nil {
+			return err
+		}
+		if err := policyUnfenced(tx, ""); err != nil {
+			return err
+		}
+		next, err = appendControlAdmissionPolicy(tx, current, requested, expected, actor, reason)
+		return err
+	})
+	return next, err
+}
+
+// An instance revision changes every effective stamp. Freeze it while
+// any tenant has an open request or a latest ENFORCE policy.
+func policyUnfenced(tx *gorm.DB, tenant string) error {
+	var count int64
+	q := tx.Model(&journalRequest{}).Where("finished_at IS NULL")
+	if tenant != "" {
+		q = q.Where("tenant_id = ?", tenant)
 	}
-	return appendControlAdmissionPolicy(s.sys(ctx), current, requested, expected, actor, reason)
+	if err := q.Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return errActivationFenced
+	}
+	if tenant == "" {
+		latest := tx.Model(&ControlAdmissionPolicyRevision{}).Select("tenant_id, MAX(revision)").Group("tenant_id")
+		if err := tx.Model(&ControlAdmissionPolicyRevision{}).Where("requested = ? AND (tenant_id, revision) IN (?)", control.ModeEnforce, latest).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return errActivationFenced
+		}
+	}
+	return nil
+}
+
+// lockControlPolicies takes the policy table before a transaction reads the revisions it will
+// append to. The instance default may have no row yet and v1.18 appends to it without any other
+// lock, so only a table lock can wait that insert out.
+//
+// SHARE ROW EXCLUSIVE, not SHARE: it conflicts with itself. Two holders of SHARE each wait for
+// the other when they come to insert. A tenant row, when needed, is locked before this.
+func lockControlPolicies(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("LOCK TABLE iam_control_admission_policy_revisions IN SHARE ROW EXCLUSIVE MODE").Error
 }
 
 func lockControlTenant(tx *gorm.DB, tenant string) (uint, error) {

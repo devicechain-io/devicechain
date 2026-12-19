@@ -489,6 +489,21 @@ stage_claims_journal() {
       exit 1
     fi
   done
+  echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
+  if ! claims_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^Test(ClaimsV20DM.*|ClaimsWriterAndCleanupOnPostgres|AttributeJournalHoldBracketsFleetPostingOnPostgres)$' ./model 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
+      ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
+      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
+    if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
+      exit 1
+    fi
+  done
 }
 
 stage_effect_permit() {
