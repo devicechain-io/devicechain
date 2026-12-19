@@ -40,9 +40,14 @@ func TestOperatorHelp(t *testing.T) {
 			want: []string{"Even with MQTT 5 Preview off", "broker configuration, Secrets, Helm history and workloads", "If a required read fails, the upgrade stops before making changes"},
 		},
 		{
-			name: "chart-only upgrade",
+			name: "instance install and existing Helm upgrade",
 			cmd:  upgradeCmd,
-			want: []string{"installed directly with the Helm chart, use 'helm upgrade'", "keep the external configuration Secret and its checksum current", "Create any versioned mount copy yourself before setting instance.configMountSecret"},
+			want: []string{
+				"For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI",
+				"https://docs.devicechain.io/deployment/bootstrap",
+				"If you already installed the instance directly with Helm, follow the upgrade procedure for existing Helm installations",
+				"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
+			},
 		},
 		{
 			name: "usage export purge",
