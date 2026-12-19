@@ -4,42 +4,297 @@
 package identity
 
 import (
-	"crypto"
+	"context"
+	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
+	"database/sql"
 	"errors"
+	"fmt"
+	mathrand "math/rand/v2"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
+	"gorm.io/gorm"
 )
 
-// This domain is separate from all bearer tokens. Signatures are only
-// produced in-process, never by the service token endpoint.
-func activationDigest(data []byte) [32]byte {
-	return sha256.Sum256(append([]byte("devicechain/control-activation/v2\x00"), data...))
+// ActivationSigner is the in-process issuer and verifier for activation evidence.
+// All replicas use the same committed key registry and instance secret store.
+type ActivationSigner struct {
+	db    *rdb.RdbManager
+	store secrets.SecretStore
 }
 
-func (m *Manager) SignActivation(data []byte) ([]byte, error) {
-	m.mu.RLock()
-	key := m.activeKey
-	m.mu.RUnlock()
-	if key == nil || len(data) == 0 {
-		return nil, errors.New("activation signer unavailable")
-	}
-	digest := activationDigest(data)
-	return rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+type activationSigningKey struct {
+	KeyID     string `gorm:"primaryKey"`
+	PublicKey []byte
+	Active    bool
 }
 
-func (m *Manager) VerifyActivation(data, sig []byte) bool {
-	if len(data) == 0 {
-		return false
+func (activationSigningKey) TableName() string { return "iam_control_activation_signing_keys" }
+
+var ErrUnknownActivationKey = errors.New("unknown activation verification key")
+
+// errNoActivationKey is the state before the first activation, not a fault.
+var errNoActivationKey = errors.New("no activation signing key has been created yet")
+
+const (
+	activationKeyLockWait  = time.Second
+	activationKeyStatement = 5 * time.Second
+	activationKeyAttempts  = 3
+)
+
+// NewActivationSigner reads and writes nothing. The registry stays empty until an
+// activation must sign and no older user-management pod runs beside this one.
+func NewActivationSigner(db *rdb.RdbManager, store secrets.SecretStore) *ActivationSigner {
+	return &ActivationSigner{db: db, store: store}
+}
+
+// Check opens the active key and changes nothing. An empty registry passes. A key that
+// cannot be used is claimreadiness.ErrKeyMissing or ErrKeyUnreadable; a database failure
+// is neither.
+func (s *ActivationSigner) Check(ctx context.Context) error {
+	// System context: the registry is instance-wide and has no tenant to scope by.
+	err := s.read(s.db.DB(core.WithSystemContext(ctx)), func(ed25519.PrivateKey) error { return nil })
+	if errors.Is(err, errNoActivationKey) {
+		return nil
 	}
-	m.mu.RLock()
-	keys := m.publicKeys
-	m.mu.RUnlock()
-	digest := activationDigest(data)
-	for _, key := range keys {
-		if rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], sig) == nil {
-			return true
+	return err
+}
+
+// Mint makes sure an active key exists, and creates the first one. Only that creation needs
+// the census: it must prove that every user-management pod runs this release. Once a key
+// exists this is a read.
+func (s *ActivationSigner) Mint(ctx context.Context, census claimreadiness.Census) error {
+	// System context: the registry is instance-wide and has no tenant to scope by.
+	err := s.read(s.db.DB(core.WithSystemContext(ctx)), func(ed25519.PrivateKey) error { return nil })
+	if !errors.Is(err, errNoActivationKey) {
+		return err
+	}
+	if blockers := census.IssuerBlockers(); len(blockers) != 0 {
+		subject := blockers[0].Subject
+		if subject == "" {
+			subject = "none was found"
+		}
+		return fmt.Errorf("%w (%s: %s)", claimreadiness.ErrOldIssuer, blockers[0].Code, subject)
+	}
+	_, err = s.writeKey(ctx, false)
+	return err
+}
+
+// Rotate commits a fresh active key and retires the previous private half.
+// Every published public half remains available. It never creates the first key.
+func (s *ActivationSigner) Rotate(ctx context.Context) (string, error) {
+	return s.writeKey(ctx, true)
+}
+
+// Sign returns evidence only for a committed key. A concurrent rotation can
+// retire the key after this read. Its public half remains valid for this proof.
+func (s *ActivationSigner) Sign(ctx context.Context, purpose controljournal.ActivationPurpose, payload []byte) ([]byte, error) {
+	var evidence []byte
+	// System context: one instance key signs every tenant's evidence.
+	err := s.read(s.db.DB(core.WithSystemContext(ctx)), func(key ed25519.PrivateKey) (err error) {
+		evidence, err = controljournal.SignActivationEvidence(purpose, key, payload)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return evidence, nil
+}
+
+// read opens the active key in one read-only snapshot. The key is zeroed after use.
+func (s *ActivationSigner) read(db *gorm.DB, use func(ed25519.PrivateKey) error) error {
+	opts := rdb.SnapshotOptions{LockTimeout: activationKeyLockWait}
+	return rdb.ReadSnapshotDB(db.Statement.Context, db, opts, func(tx *gorm.DB) error {
+		current, err := activeActivationKey(tx)
+		if err != nil {
+			return err
+		}
+		store, err := secrets.BindTx(s.store, tx)
+		if err != nil {
+			return err
+		}
+		key, err := current.open(tx.Statement.Context, store)
+		if err != nil {
+			return err
+		}
+		defer zero(key)
+		return use(key)
+	})
+}
+
+func activeActivationKey(tx *gorm.DB) (activationSigningKey, error) {
+	var current activationSigningKey
+	err := tx.Where("active").Take(&current).Error
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil {
+			err = fmt.Errorf("read the activation key registry: %w", err)
+		}
+		return current, err
+	}
+	var count int64
+	if err := tx.Model(&activationSigningKey{}).Count(&count).Error; err != nil {
+		return current, fmt.Errorf("read the activation key registry: %w", err)
+	}
+	if count != 0 {
+		return current, fmt.Errorf("%w: the registry has keys and none is active", claimreadiness.ErrKeyMissing)
+	}
+	return current, errNoActivationKey
+}
+
+// Verify returns the authenticated original payload using the activation registry.
+// It reads the registry through db, the caller's own transaction or snapshot: a
+// second connection taken while the caller holds row locks could exhaust the pool.
+func (s *ActivationSigner) Verify(db *gorm.DB, purpose controljournal.ActivationPurpose, evidence []byte) ([]byte, error) {
+	return controljournal.VerifyActivationEvidence(purpose, evidence, func(kid string) (ed25519.PublicKey, error) {
+		return activationPublicKey(db, kid)
+	})
+}
+
+// PublicKey resolves a committed key for internal distribution to owners.
+func (s *ActivationSigner) PublicKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+	// System context: a public key belongs to the instance, not to a tenant.
+	return activationPublicKey(s.db.DB(core.WithSystemContext(ctx)), kid)
+}
+
+func activationPublicKey(db *gorm.DB, kid string) (ed25519.PublicKey, error) {
+	var row activationSigningKey
+	if err := db.Where("key_id = ?", kid).Take(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUnknownActivationKey
+		}
+		return nil, err
+	}
+	key := ed25519.PublicKey(row.PublicKey)
+	if len(key) != ed25519.PublicKeySize || controljournal.ActivationKeyID(key) != kid {
+		return nil, errors.New("invalid activation registry public key")
+	}
+	return key, nil
+}
+
+// writeKey bounds its wait for the registry lock and tries again a few times.
+func (s *ActivationSigner) writeKey(ctx context.Context, rotate bool) (string, error) {
+	// System context: the registry and the sealed key are instance-wide.
+	db := s.db.DB(core.WithSystemContext(ctx))
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return "", errors.New("activation signer requires its own transaction")
+	}
+	for attempt := 1; ; attempt++ {
+		kid, err := s.writeKeyOnce(db, rotate)
+		if attempt == activationKeyAttempts || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
+			return kid, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(100*time.Millisecond + mathrand.N(200*time.Millisecond)):
 		}
 	}
-	return false
+}
+
+func (s *ActivationSigner) writeKeyOnce(db *gorm.DB, rotate bool) (string, error) {
+	ctx := db.Statement.Context
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	var kid string
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := actiongate.SetExecutionTimeouts(tx, activationKeyLockWait, activationKeyStatement); err != nil {
+			return err
+		}
+		// Lock before the first read of the registry, including when there is no row to
+		// lock. Readers can still verify during rotation. READ COMMITTED sees the
+		// preceding replica's insert once the lock is granted.
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("LOCK TABLE iam_control_activation_signing_keys IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+				return fmt.Errorf("lock the activation key registry: %w", err)
+			}
+		}
+		store, err := secrets.BindTx(s.store, tx)
+		if err != nil {
+			return err
+		}
+		current, err := activeActivationKey(tx)
+		switch {
+		case err == nil:
+			key, err := current.open(ctx, store)
+			if err != nil {
+				return err
+			}
+			zero(key)
+			if !rotate {
+				kid = current.KeyID
+				return nil
+			}
+			if err := tx.Model(&current).UpdateColumn("active", false).Error; err != nil {
+				return err
+			}
+			if err := store.Delete(ctx, current.ref()); err != nil {
+				return fmt.Errorf("retire activation signing key %s: %w", current.KeyID, err)
+			}
+		case rotate || !errors.Is(err, errNoActivationKey):
+			return err
+		}
+		kid, err = mintActivationKey(ctx, tx, store)
+		return err
+	}, opts)
+	if err != nil {
+		return "", err
+	}
+	return kid, nil
+}
+
+func mintActivationKey(ctx context.Context, tx *gorm.DB, store secrets.SecretStore) (string, error) {
+	public, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	defer zero(key)
+	row := activationSigningKey{KeyID: controljournal.ActivationKeyID(public), PublicKey: public, Active: true}
+	seed := key.Seed()
+	defer zero(seed)
+	created, err := secrets.CreateIfAbsent(ctx, store, row.ref(), seed)
+	if err != nil {
+		return "", fmt.Errorf("seal activation signing key %s: %w", row.KeyID, err)
+	}
+	if !created {
+		return "", fmt.Errorf("sealed activation signing key %s already exists", row.KeyID)
+	}
+	if err := tx.Create(&row).Error; err != nil {
+		return "", err
+	}
+	return row.KeyID, nil
+}
+
+func (row activationSigningKey) ref() secrets.SecretRef {
+	return secrets.SecretRef{Scope: secrets.ScopeInstance, Name: "identity/activation-signing-key/" + row.KeyID}
+}
+
+func (row activationSigningKey) open(ctx context.Context, store secrets.SecretStore) (ed25519.PrivateKey, error) {
+	seed, err := store.Resolve(ctx, row.ref())
+	switch {
+	case errors.Is(err, secrets.ErrSecretNotFound):
+		return nil, fmt.Errorf("%w (key ID %s): restore the secrets table: %w", claimreadiness.ErrKeyMissing, row.KeyID, err)
+	case errors.Is(err, secrets.ErrSecretUnreadable):
+		return nil, fmt.Errorf("%w (key ID %s): check the instance root key: %w", claimreadiness.ErrKeyUnreadable, row.KeyID, err)
+	case err != nil:
+		return nil, fmt.Errorf("read sealed activation signing key %s: %w", row.KeyID, err)
+	}
+	defer zero(seed)
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("%w (key ID %s): invalid sealed seed", claimreadiness.ErrKeyUnreadable, row.KeyID)
+	}
+	key := ed25519.NewKeyFromSeed(seed)
+	public := key.Public().(ed25519.PublicKey)
+	if !public.Equal(ed25519.PublicKey(row.PublicKey)) || controljournal.ActivationKeyID(public) != row.KeyID {
+		zero(key)
+		return nil, fmt.Errorf("%w (key ID %s): public and sealed halves differ", claimreadiness.ErrKeyUnreadable, row.KeyID)
+	}
+	return key, nil
 }
