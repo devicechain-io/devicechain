@@ -26,8 +26,9 @@ func claimsWriter(t *testing.T, e *postEnv) {
 	t.Helper()
 	require.False(t, control.Enforced)
 	db := e.api.RDB.DB(core.WithSystemContext(e.ctx))
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}))
+	require.NoError(t, db.AutoMigrate(&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}))
 	activateFixture(t, e.api, e.ctx, 17, 3, control.ModeEnforce)
+	installHoldFake(e.api)
 	forceClaimsWriter(t, "acme")
 }
 

@@ -21,9 +21,10 @@ func TestConfigurationMintControlAdmission(t *testing.T) {
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(ctx)
 			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
-				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}))
+				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 			exerciseConfigurationMintControl(t, api, ctx, path, "acme", func() {
 				activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+				installHoldFake(api)
 			})
 		})
 	}
@@ -144,14 +145,19 @@ func exerciseConfigurationMintControl(t *testing.T, api *Api, ctx context.Contex
 		}
 	}))
 	t.Cleanup(func() { _ = db.Callback().Query().Remove(activationFault) })
-	require.NoError(t, run(), "existing revision can be replayed with evidence unavailable")
-	require.Empty(t, queueKeys())
+	if path == "repair" {
+		// A repair may also join the device to a held group, so it waits for the evidence.
+		require.ErrorIs(t, run(), errControlDeferred)
+		require.Equal(t, []string{"held"}, queueKeys())
+	} else {
+		require.NoError(t, run(), "existing revision can be replayed with evidence unavailable")
+	}
 	require.NoError(t, db.Callback().Query().Remove(activationFault))
 	advanceProfile("outage")
 	require.ErrorIs(t, run(), errControlDeferred)
 	check(4, released, true)
 	if path == "repair" {
-		require.Equal(t, []string{"outage"}, queueKeys())
+		require.Equal(t, []string{"held", "outage"}, queueKeys())
 	}
 	require.NoError(t, db.Callback().Query().Remove(fault))
 	require.NoError(t, run())
@@ -189,7 +195,7 @@ func exerciseRefusedRepair(t *testing.T, hold func(int32) *ControlHoldPlaceReque
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
-		&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}))
+		&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "climate", ValueType: "STRING"}})
 	value := "humid"
 	_, err := api.SetEntityAttribute(originService(ctx), &EntityAttributeSetRequest{EntityType: "device", Entity: "dev",
@@ -201,6 +207,7 @@ func exerciseRefusedRepair(t *testing.T, hold func(int32) *ControlHoldPlaceReque
 	revisions := countRevisions(t, api, ctx)
 	require.NoError(t, db.Model(&EntityAttribute{}).Where("entity_id = ?", dev.ID).Update("value", "arid").Error)
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	installHoldFake(api)
 	forceClaimsWriter(t, "acme")
 	request := hold(v)
 	request.ExpiresAt = time.Now().Add(time.Hour)
@@ -225,6 +232,50 @@ func exerciseRefusedRepair(t *testing.T, hold func(int32) *ControlHoldPlaceReque
 	require.NoError(t, api.DrainAttributeRepairs(ctx))
 	require.Equal(t, revisions+1, countRevisions(t, api, ctx))
 	require.Zero(t, queued())
+}
+
+// While a hold waits for commands already being sent, no path may mint a revision: the
+// pending hold may cover the device, and its decision is not known yet.
+func TestConfigurationMintWaitsForPendingHold(t *testing.T) {
+	for _, path := range []string{"sync", "repair"} {
+		t.Run(path, func(t *testing.T) {
+			api, ctx := configTestApi(t)
+			db := api.RDB.DB(ctx)
+			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
+			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
+			setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "base")
+			setConfigAttr(t, api, originService(ctx), AttributeScopeShared, "extra", AttributeValueString, "extra")
+			_, err := api.SetDeviceProfileConfigurationDeclaration(ctx, "prof", []ConfigurationKey{{Key: "base", ValueType: "STRING"}, {Key: "extra", ValueType: "STRING"}})
+			require.NoError(t, err)
+			_, err = api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+			require.NoError(t, err)
+			require.NoError(t, db.Create(&PendingAttributeRepair{EntityType: "device", EntityId: dev.ID, Scope: "SHARED", AttrKey: "extra"}).Error)
+			before := countRevisions(t, api, ctx)
+			activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+			forceClaimsWriter(t, "acme")
+			installHoldFake(api).onSeal = blockSeal
+			_, err = api.PlaceControlHold(ctx, deviceHold(dev.Token))
+			require.ErrorIs(t, err, errControlDeferred)
+			now := time.Now().UTC()
+			oldClock := syncClock
+			syncClock = func() time.Time { return now }
+			t.Cleanup(func() { syncClock = oldClock })
+			mint := func() {
+				now = now.Add(SyncCooldown)
+				if path == "sync" {
+					_, _ = api.SyncDeviceConfiguration(ctx, dev.Token, 0)
+				} else {
+					_ = api.DrainAttributeRepairs(ctx)
+				}
+			}
+			mint()
+			require.Equal(t, before, countRevisions(t, api, ctx))
+			require.NoError(t, api.recoverHold(controlFactContext(ctx), "", true))
+			mint()
+			require.Equal(t, before+1, countRevisions(t, api, ctx))
+		})
+	}
 }
 
 // repairTime pins the clock that paces refused repairs and returns a function that moves it.

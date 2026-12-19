@@ -186,6 +186,15 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		same := reflect.DeepEqual(i.binding(), b) && bytes.Equal(i.BindingHash, hash[:])
 		staged := s.TenantId == tenant && s.PreparedEpoch == b.Epoch && s.PreparedRevision == b.Revision
 		if step == controljournal.ReceiptStaged && !same {
+			if attributeClaimsEnabled {
+				outstanding, err := outstandingHold(tx)
+				if err != nil {
+					return err
+				}
+				if outstanding.RequestID != "" {
+					return errControlDeferred
+				}
+			}
 			if s.TenantId != "" || b.Revision <= p.Revision || b.Epoch <= i.Epoch || b.Revision <= i.Revision {
 				return errControlDeferred
 			}
