@@ -967,6 +967,9 @@ func ensureDevice(ctx context.Context, rt *Runtime, d DeviceInstance) error {
 			"externalId":      d.ExternalId,
 			"deviceTypeToken": d.DeviceTypeToken,
 		}
+		if d.Name != "" {
+			req["name"] = d.Name
+		}
 		if d.Metadata != "" {
 			req["metadata"] = d.Metadata
 		}
