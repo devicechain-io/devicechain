@@ -197,11 +197,11 @@ target **that the viewer may see**, added up, in the unit the platform reports i
 none, and the card has no unit setting of its own). Two viewers of one board can therefore see
 different totals, and each card says what it covers once: *48 devices* when every visible device
 contributes, and *48 of 50 devices, 2 stale* as soon as some do not (a reading older than the
-card's **Maximum reading age**, or no numeric reading at all), with how old the reading is. The
-text wraps, so a small card keeps all of it. When no device contributes the card says *No data*,
+card's **Maximum reading age**, or no numeric reading at all). The card also shows when the platform
+calculated the result. The text wraps and can be scrolled in a small card. When no device contributes the card says *No data*,
 never 0. If the platform refuses the total (more than 20,000 visible devices, devices that report the
 measurement in different units, no access) the card says why and shows no number; if only a refresh
-fails, it keeps the last total, shows how old it is and says it could not be refreshed. A fleet total
+fails, the card keeps the previous result and its calculation time, and explains why the refresh failed. A fleet total
 reads once a minute, at most one at a time for your organization, and not while its tab is hidden or the
 board is paused. It shows the latest readings, so on a board with a fixed past window it carries a
 *current state* badge. It has no trend, period comparison or link to one device, a viewer on an older

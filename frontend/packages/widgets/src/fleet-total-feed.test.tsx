@@ -39,12 +39,26 @@ const widget = (token = 'tanks', options: Record<string, unknown> = {}): WidgetI
 
 function hub(answers: FleetLatestOutcome[], withFleet = true) {
   const queue = [...answers];
-  const fleetLatest = vi.fn(async (_request?: unknown, _options?: unknown) => (queue.length > 1 ? queue.shift()! : queue[0]!));
-  // Who is signed in: a test changes it to sign somebody else in.
-  const who: { current: string | null } = { current: 'tenant-1|alice' };
-  const fleetViewer = vi.fn(async () => who.current);
+  let viewer: string | null = 'tenant-1|alice';
+  const fleetLatest = vi.fn(async (_request?: unknown, _options?: unknown) =>
+    viewer === null ? no('CANCELLED', 'later') : (queue.length > 1 ? queue.shift()! : queue[0]!),
+  );
+  let generation = 0;
+  const listeners = new Set<() => void>();
+  const fleetSession = {
+    getSnapshot: () => generation,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  const changeSession = (next: string | null) => {
+    viewer = next;
+    generation++;
+    for (const listener of listeners) listener();
+  };
   const streams = { subscribeWidget: vi.fn(() => () => {}), bucketMeasurements: vi.fn(async () => []) };
-  return { fleetLatest, fleetViewer, who, streams, hub: { ...streams, ...(withFleet ? { fleetLatest, fleetViewer } : {}), isDatasourceAvailable: async () => true } as unknown as DashboardHub };
+  return { fleetLatest, changeSession, streams, hub: { ...streams, ...(withFleet ? { fleetLatest, fleetSession } : {}), isDatasourceAvailable: async () => true } as unknown as DashboardHub };
 }
 
 beforeAll(async () => {
@@ -105,7 +119,7 @@ describe('the feed of a fleet total', () => {
     await vi.waitFor(() => expect(readout()).toBe('480L'));
     await act(async () => void (await vi.advanceTimersByTimeAsync(FLEET_REFRESH_MS + 1)));
     expect(readout()).toBe('480L');
-    expect(document.querySelector('[data-fleet-refresh-failed="FLEET_BUSY"]')?.textContent).toBe(strings.keptTotal);
+    expect(document.querySelector('[data-fleet-refresh-failed="FLEET_BUSY"]')?.textContent).toBe(strings.refusal.FLEET_BUSY);
     await act(async () => void (await vi.advanceTimersByTimeAsync(FLEET_REFRESH_MS)));
     expect(readout()).toBe('510L');
     expect(document.querySelector('[data-fleet-refresh-failed]')).toBeNull();
@@ -191,33 +205,41 @@ describe('the feed of a fleet total', () => {
       </WidgetTimeRangeProvider>
     );
 
-    it.each([false, true])("never shows the first viewer's total to the next (board paused: %s)", async (paused) => {
+    it.each([false, true])('drops the old total in the first render after the sign-in generation changes (paused: %s)', async (paused) => {
       const f = hub([ok(480)]);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
       render(tree(widget(), f.hub, paused));
       await vi.waitFor(() => expect(readout()).toBe('480L'), { timeout: 20_000 });
       // Another person signs in on this tab. The card is looking, even on a paused board; the new
       // viewer's own total is slow to arrive, so for a while there is nothing of the first one's to show.
-      f.who.current = 'tenant-1|bob';
       let release: (o: FleetLatestOutcome) => void = () => {};
       f.fleetLatest.mockImplementation(() => new Promise<FleetLatestOutcome>((resolve) => (release = resolve)));
-      await act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+      act(() => f.changeSession('tenant-1|alice')); // A new sign-in can have identical claims.
       expect(document.body.textContent).not.toContain('480');
       expect(readout()).toBeUndefined();
       await act(async () => release(ok(7)));
       await vi.waitFor(() => expect(readout()).toBe('7L'));
     }, 40_000);
 
-    it('shows nothing, and asks nothing, once the viewer has signed out', async () => {
+    it('drops the old total in the first render with a replacement hub, even when paused', async () => {
+      const first = hub([ok(480)]);
+      const next = hub([ok(7)]);
+      next.fleetLatest.mockImplementation(() => new Promise(() => {}));
+      const view = render(tree(widget(), first.hub, true));
+      await vi.waitFor(() => expect(readout()).toBe('480L'));
+      view.rerender(tree(widget(), next.hub, true));
+      expect(readout()).toBeUndefined();
+    });
+
+    it('clears the total at sign-out and stops refreshing', async () => {
       const f = hub([ok(480)]);
       await mount(widget(), f.hub);
       await vi.waitFor(() => expect(readout()).toBe('480L'));
       const asked = f.fleetLatest.mock.calls.length;
-      f.who.current = null;
-      await act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+      act(() => f.changeSession(null));
       expect(readout()).toBeUndefined();
       await act(async () => void (await vi.advanceTimersByTimeAsync(3 * FLEET_REFRESH_MS)));
-      expect(f.fleetLatest.mock.calls.length).toBe(asked);
+      expect(f.fleetLatest.mock.calls.length).toBe(asked + 1);
     }, 40_000);
 
     it('ignores a late answer that comes back for the viewer who has gone', async () => {
@@ -226,9 +248,8 @@ describe('the feed of a fleet total', () => {
       f.fleetLatest.mockImplementationOnce(() => new Promise<FleetLatestOutcome>((resolve) => (release = resolve)));
       await mount(widget(), f.hub);
       await vi.waitFor(() => expect(f.fleetLatest).toHaveBeenCalledTimes(1));
-      f.who.current = 'tenant-1|bob';
       f.fleetLatest.mockImplementation(async () => ok(7));
-      await act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+      act(() => f.changeSession('tenant-2|bob'));
       await act(async () => release(ok(999)));
       expect(document.body.textContent).not.toContain('999');
       await vi.waitFor(() => expect(readout()).toBe('7L'));

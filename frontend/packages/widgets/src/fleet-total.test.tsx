@@ -15,6 +15,7 @@ import { FleetTotal } from './widgets/fleet-total';
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   document.documentElement.lang = 'en';
 });
 beforeAll(() => {
@@ -62,6 +63,7 @@ const widget = (options: Record<string, unknown> = {}): WidgetInstance =>
   }) as unknown as WidgetInstance;
 
 function show(state: FleetCardState | null, options: Record<string, unknown> = {}, size: [number, number] = [320, 220]) {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-19T10:02:00Z'));
   sizedAt(...size);
   return render(<FleetTotal widget={widget(options)} state={state} />);
 }
@@ -103,7 +105,7 @@ describe('a fleet total', () => {
   });
 
   it('shows a count without a unit: devices are not litres', () => {
-    show(ready(), { stat: 'count' });
+    show(ready(), { stat: 'count', precision: 2 });
     expect(readout()?.textContent).toBe('48');
   });
 
@@ -131,7 +133,8 @@ describe('a fleet total', () => {
 
   it('keeps the failed-refresh notice in the no-data state', () => {
     show(ready(none, { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } }));
-    expect(q('[data-fleet-refresh-failed="FLEET_BUSY"]')?.textContent).toBe(strings.keptTotal);
+    expect(q('[data-fleet-refresh-failed="FLEET_BUSY"]')?.textContent).toBe(strings.refusal.FLEET_BUSY);
+    expect(q('[data-fleet-age] time')?.textContent).toBe('Calculated 2 min. ago');
     expect(q('[data-fleet-age]')).not.toBeNull();
   });
 
@@ -158,7 +161,7 @@ describe('a fleet total', () => {
   it('keeps the last total, its age and a notice while a refresh that may pass fails', () => {
     show(ready(total(), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } }));
     expect(readout()?.textContent).toBe('480L');
-    expect(q('[data-fleet-refresh-failed="FLEET_BUSY"]')?.textContent).toBe(strings.keptTotal);
+    expect(q('[data-fleet-refresh-failed="FLEET_BUSY"]')?.textContent).toBe(strings.refusal.FLEET_BUSY);
     expect(q('[data-fleet-age] time')?.textContent).toBeTruthy();
   });
 
@@ -226,22 +229,12 @@ describe('a fleet total', () => {
 
     const partialFailed = ready(total({ coverage: { visibleMembers: 50, contributing: 47, stale: 1, missing: 2 } }), { refreshFailed: { code: 'FLEET_BUSY', retry: 'later' } });
 
-    it('gives up the statistic\'s name first, then says the coverage and the age as one sentence, never dropping a line', () => {
-      show(partialFailed, {}, [320, 260]);
-      expect(lines().map((l) => l.getAttribute('data-fleet-caption') !== null ? 'caption' : l.hasAttribute('data-fleet-coverage') ? 'coverage' : l.hasAttribute('data-fleet-age') ? 'age' : 'refresh')).toEqual(['caption', 'coverage', 'age', 'refresh']);
-      cleanup();
-      // Room for the figure and four lines, not five: the caption goes.
-      show(partialFailed, {}, [320, 130]);
+    it('gives up the caption in a short card and keeps each status line', () => {
+      show(partialFailed, {}, [320, 100]);
       expect(q('[data-fleet-caption]')).toBeNull();
       expect(q('[data-fleet-coverage]')?.textContent).toBe('47 of 50 devices, 1 stale, 2 with no reading');
-      expect(q('[data-fleet-age] time')?.textContent).toBeTruthy();
-      cleanup();
-      // Barely room for the figure: the coverage and the age are one sentence, and the refresh notice stays.
-      show(partialFailed, {}, [320, 100]);
-      expect(q('[data-fleet-age]')).toBeNull();
-      expect(q('[data-fleet-coverage]')?.textContent).toContain('47 of 50 devices, 1 stale, 2 with no reading · ');
-      expect(q('[data-fleet-coverage] time')?.textContent).toBeTruthy();
-      expect(q('[data-fleet-refresh-failed]')?.textContent).toBe(strings.keptTotal);
+      expect(q('[data-fleet-age] time')?.textContent).toBe('Calculated 2 min. ago');
+      expect(q('[data-fleet-refresh-failed]')?.textContent).toBe(strings.refusal.FLEET_BUSY);
       expect(readout()?.textContent).toBe('480L');
     });
 
@@ -249,16 +242,17 @@ describe('a fleet total', () => {
       document.documentElement.lang = 'de';
       show(partialFailed, {}, [150, 150]);
       expect(q('[data-fleet-coverage]')?.textContent).toContain('47 von 50 Geräten, 1 veraltet, 2 ohne Messwert');
-      expect(q('[data-fleet-coverage] time')?.textContent).toBeTruthy();
-      expect(q('[data-fleet-refresh-failed]')?.textContent).toBe(fleetTotalStrings('de').keptTotal);
+      expect(q('[data-fleet-age] time')?.textContent).toBe('Vor 2 Min. berechnet');
+      expect(q('[data-fleet-refresh-failed]')?.textContent).toBe(fleetTotalStrings('de').refusal.FLEET_BUSY);
       expect(readout()?.textContent).toBe('480L');
     });
   });
 
-  it.each(['de', 'es', 'zh-CN'])('speaks %s', (lang) => {
+  it.each([['de', 'Vor 2 Min. berechnet'], ['es', 'Calculado hace 2 min'], ['zh-CN', '2分钟前计算']])('speaks %s', (lang, age) => {
     document.documentElement.lang = lang;
     show(ready());
     const s = fleetTotalStrings(lang);
+    expect(q('[data-fleet-age] time')?.textContent).toBe(age);
     expect(q('[data-fleet-coverage]')?.textContent).toBe(s.coverage(48, 50, 2, 0));
     expect(s.coverage(48, 50, 2, 0)).not.toBe(strings.coverage(48, 50, 2, 0));
   });

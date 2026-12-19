@@ -12,24 +12,22 @@
 // why, in the words of the refusal, and shows no figure. A refresh that failed in a way that may
 // pass keeps the last total, dated, with a line saying it could not be refreshed.
 //
-// What the card says about its coverage, its age and a failed refresh is never cut off: the lines
-// wrap, and a card too small to carry them all gives up the statistic's name first, then says the
-// coverage and the age as one sentence, and lets the figure shrink before it lets a line go.
+// Coverage, computation age and refresh status wrap and stay reachable in a scrollable body.
 
-import { useMemo, type ReactElement } from 'react';
+import { useMemo } from 'react';
 
 import {
   bandAt,
   css,
-  FIT_MIN_FONT_PX,
   fontVar,
-  Freshness,
+  formatAge,
   levelColor,
   optBoolean,
   optNumber,
   optString,
   optThresholds,
   spaceVar,
+  useFreshness,
   useSeverityColors,
   viewerLocale,
   WidgetFrame,
@@ -40,15 +38,17 @@ import type { WidgetInstance } from '@devicechain/dashboards';
 
 import { fleetFigure, fleetStat, formatFleetFigure, type FleetCardState } from '../fleet-total-model';
 import { coverageLine, fleetTotalStrings } from '../fleet-total-strings';
-import { BAND_LABEL_ROOM_PX, BandLabel, LevelEmpty, LevelReadout } from '../level-readout';
+import { BandLabel, LevelEmpty, LevelReadout } from '../level-readout';
 
-// The room one line of text under the figure needs, before the density scale, and the width of one
-// character of it: the card estimates how many lines a sentence wraps to, so it can tell whether the
-// lines fit under the figure or must be said more briefly.
-const LINE_ROOM_PX = 18;
-const CHAR_PX = 7.5;
-// What the age line ("12 min. ago") is taken to measure, in characters.
-const AGE_CHARS = 16;
+const body = {
+  display: 'flex',
+  flexDirection: 'column',
+  justifyContent: 'safe center',
+  alignItems: 'stretch',
+  gap: spaceVar(1),
+  height: '100%',
+  overflowY: 'auto',
+} as const;
 
 const line = {
   textAlign: 'center',
@@ -58,11 +58,11 @@ const line = {
   minWidth: 0,
 } as const;
 
-type LineKey = 'caption' | 'coverage' | 'age' | 'refresh';
-interface Item {
-  key: LineKey;
-  text: string;
-  node?: ReactElement;
+function CalculationAge({ asOf }: { asOf: string }) {
+  const at = Date.parse(asOf);
+  const reading = useFreshness(Number.isFinite(at) ? at : undefined, undefined);
+  if (!reading) return null;
+  return <time dateTime={asOf}>{fleetTotalStrings().calculated(formatAge(reading.age))}</time>;
 }
 
 export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: FleetCardState | null }) {
@@ -76,8 +76,8 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
 
   const said = (message: string, code?: string) => (
     <WidgetFrame title={title}>
-      <div data-fleet-state={code ?? 'message'} style={{ display: 'contents' }}>
-        <LevelEmpty message={message} />
+      <div data-fleet-state={code ?? 'message'} style={body}>
+        <div style={{ flexShrink: 0 }}><LevelEmpty message={message} /></div>
       </div>
     </WidgetFrame>
   );
@@ -90,109 +90,51 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
 
   const { value, refreshFailed } = state;
   const figure = fleetFigure(value, stat);
-  const asOf = Date.parse(value.asOf);
-  const coverageText = coverageLine(strings, value.coverage);
-
-  // What goes under the figure, in order. The age and the failed-refresh notice are
-  // part of the card, not the frame's footer: a small card has no footer, and they must stay.
-  const hasAge = !Number.isNaN(asOf) && (figure.kind === 'value' || figure.reason === 'noData');
-  const age = <Freshness at={asOf} />;
-  const caption: Item | undefined = figure.kind === 'value' && stat !== 'count' ? { key: 'caption', text: strings.stats[stat] } : undefined;
-  const coverage: Item | undefined = figure.kind === 'value' || figure.reason === 'noData' ? { key: 'coverage', text: coverageText } : undefined;
-  const ageLine: Item | undefined = hasAge ? { key: 'age', text: 'x'.repeat(AGE_CHARS), node: age } : undefined;
-  const refresh: Item | undefined = refreshFailed ? { key: 'refresh', text: strings.keptTotal } : undefined;
-  const present = (...list: Array<Item | undefined>): Item[] => list.filter((l): l is Item => l !== undefined);
-  // The coverage and the age said as one sentence when there is not room for two lines.
-  const joinedLine: Item | undefined = coverage
-    ? { key: 'coverage', text: `${coverage.text} · ${'x'.repeat(hasAge ? AGE_CHARS : 0)}`, node: hasAge ? <>{coverage.text} · {age}</> : undefined }
-    : undefined;
-  const items = present(caption, coverage, ageLine, refresh);
-  const tiers = [items, present(coverage, ageLine, refresh), present(joinedLine, refresh)];
-
-  const render = (shown: Item[]) =>
-    shown.map((l) => (
-      <div
-        key={l.key}
-        {...(l.key === 'caption'
-          ? { 'data-fleet-caption': '' }
-          : l.key === 'coverage'
-            ? { 'data-fleet-coverage': value.coverage.stale === 0 && value.coverage.missing === 0 ? 'complete' : 'partial' }
-            : l.key === 'age'
-              ? { 'data-fleet-age': '' }
-              : { 'data-fleet-refresh-failed': refreshFailed?.code, role: 'status' })}
-        style={line}
-      >
-        {l.node ?? l.text}
-      </div>
-    ));
-
-  if (figure.kind === 'empty') {
-    // Nothing to total, and the card says what it did look at.
-    return (
-      <WidgetFrame title={title}>
-        <div data-fleet-state={figure.reason} style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'center', gap: spaceVar(1) }}>
-          <div style={{ flex: '1 1 0', minHeight: 0 }}>
-            <LevelEmpty message={figure.reason === 'noDevices' ? strings.noDevices : strings.noData} />
-          </div>
-          <div style={{ flex: '0 0 auto', overflow: 'visible' }}>{render(items)}</div>
-        </div>
-      </WidgetFrame>
-    );
-  }
-
-  const band = bandAt(thresholds, figure.value);
+  const band = figure.kind === 'value' ? bandAt(thresholds, figure.value) : undefined;
   const bandLabel = showBandLabel ? band?.label : undefined;
+  const showCoverage = figure.kind === 'value' || figure.reason === 'noData';
   const locale = viewerLocale();
 
   return (
     <WidgetFrame title={title}>
-      {({ size, scale }) => {
-        const lineRoom = Math.round(LINE_ROOM_PX * scale);
-        const bandRoom = bandLabel ? Math.round(scale * BAND_LABEL_ROOM_PX) : 0;
-        const floor2 = 2 * Math.round(FIT_MIN_FONT_PX * scale);
-        // The lines go UNDER the figure while that leaves it two lines of the smallest readable size:
-        // first all of them; then without the caption (the statistic's name, which the title and the
-        // figure's unit already imply); then with the coverage and the age as one sentence. When even
-        // that does not fit, the figure takes what is left and the lines stay whole: the text is what
-        // must never be cut off. Each line is counted at the number of lines it wraps to in its room.
-        const wrapsTo = (shown: Item[]) =>
-          shown.reduce((n, l) => n + Math.max(1, Math.ceil((l.text.length * CHAR_PX * scale) / Math.max(1, size.width))), 0);
-        const fits = (shown: Item[]) => size.height <= 0 || size.height - wrapsTo(shown) * lineRoom - bandRoom >= floor2;
-        const shown = tiers.find(fits) ?? tiers[2]!;
-        const readoutRoom = { width: size.width, height: Math.max(0, size.height - wrapsTo(shown) * lineRoom - bandRoom) };
-        return (
-          <div
-            data-fleet-state="value"
-            data-stat={stat}
-            data-threshold-level={band?.level}
-            title={band?.label}
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: spaceVar(1),
-              justifyContent: 'safe center',
-              height: '100%',
-              overflow: 'hidden',
-            }}
-          >
-            <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      {({ size, scale }) => (
+        <div
+          data-fleet-state={figure.kind === 'value' ? 'value' : figure.reason}
+          data-stat={stat}
+          data-threshold-level={band?.level}
+          title={band?.label}
+          style={body}
+        >
+          <div style={{ flex: '0 0 auto' }}>
+            {figure.kind === 'value' ? (
               <LevelReadout
-                text={formatFleetFigure(figure.value, precision, locale)}
+                text={formatFleetFigure(figure.value, stat === 'count' ? 0 : precision, locale)}
                 unit={figure.unit ?? undefined}
                 color={levelColor(severity, band?.level)}
-                size={readoutRoom}
+                size={{ width: size.width, height: Math.round(size.height * 0.4) }}
                 scale={scale}
               />
-            </div>
-            {bandLabel ? (
-              <div style={{ textAlign: 'center', flex: '0 0 auto' }}>
-                <BandLabel label={bandLabel} />
-              </div>
-            ) : null}
-            <div style={{ flex: '0 0 auto', minWidth: 0 }}>{render(shown)}</div>
+            ) : (
+              <LevelEmpty message={figure.reason === 'noDevices' ? strings.noDevices : strings.noData} />
+            )}
           </div>
-        );
-      }}
+          {bandLabel && <div style={{ textAlign: 'center', flexShrink: 0 }}><BandLabel label={bandLabel} /></div>}
+          <div style={{ flexShrink: 0 }}>
+            {figure.kind === 'value' && stat !== 'count' && (size.height === 0 || size.height >= 150 * scale) && (
+              <div data-fleet-caption="" style={line}>{strings.stats[stat]}</div>
+            )}
+            {showCoverage && (
+              <div data-fleet-coverage={value.coverage.stale === 0 && value.coverage.missing === 0 ? 'complete' : 'partial'} style={line}>
+                {coverageLine(strings, value.coverage)}
+              </div>
+            )}
+            <div data-fleet-age="" style={line}><CalculationAge asOf={value.asOf} /></div>
+            <div data-fleet-refresh-failed={refreshFailed?.code} role="status" style={line}>
+              {refreshFailed && strings.refusal[refreshFailed.code]}
+            </div>
+          </div>
+        </div>
+      )}
     </WidgetFrame>
   );
 }

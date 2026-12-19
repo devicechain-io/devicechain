@@ -18,6 +18,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
   return { ...actual, resolveAuthToken: async () => h.token, gql: (...args: unknown[]) => h.gql(...args) };
 });
 
+import { invalidateAuthSession } from '@devicechain/client';
 import { DashboardHub } from './hub';
 
 const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -67,6 +68,14 @@ describe("the hub's fleet total", () => {
     expect(b.ok && b.value.sum).toBe(200);
   });
 
+  it('clears a cached total on a new sign-in with identical claims', async () => {
+    const shared = hub();
+    await shared.fleetLatest(request);
+    invalidateAuthSession();
+    const fresh = await shared.fleetLatest(request);
+    expect(fresh.ok && fresh.value.sum).toBe(200);
+  });
+
   it('treats a change in what the same person may see as another viewer', async () => {
     const shared = hub();
     await shared.fleetLatest(request);
@@ -78,7 +87,6 @@ describe("the hub's fleet total", () => {
   it('asks nothing for a signed-out viewer', async () => {
     const shared = hub();
     h.token = null;
-    expect(await shared.fleetViewer()).toBeNull();
     expect(await shared.fleetLatest(request)).toEqual({ ok: false, code: 'CANCELLED', retry: 'later' });
     expect(h.gql).not.toHaveBeenCalled();
   });

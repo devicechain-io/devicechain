@@ -86,3 +86,7 @@ v1.18.0 @devicechain/widgets .:useWidgetCandidates export-removed Import useWidg
 v1.18.0 @devicechain/widgets .:useWidgetSelect export-removed Import useWidgetSelect from @devicechain/widget-sdk.
 v1.18.0 @devicechain/widgets .:useWidgetThemeRoot export-removed Import useWidgetThemeRoot from @devicechain/widget-sdk.
 v1.18.0 @devicechain/widgets .:useWidgetTimeZone export-removed Import useWidgetTimeZone from @devicechain/widget-sdk.
+
+# v2.0 fleet total selectors.
+v1.18.0 @devicechain/dashboards .:DatasourceSelector export-changed Add a fleet branch to exhaustive switches over datasource selectors.
+v1.18.0 @devicechain/dashboards .:DatasourceSelectorKind export-changed Handle the fleet kind when enumerating datasource selector kinds.

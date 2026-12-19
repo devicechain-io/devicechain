@@ -31,8 +31,7 @@ export interface FleetTotalStrings {
   // "48 of 50 devices, 2 stale": said when some visible device does not contribute. The one place the
   // device count is said; the figure's caption never repeats it.
   coverage: (contributing: number, visible: number, stale: number, missing: number) => string;
-  // The last total is still shown, and this says why it is not newer.
-  keptTotal: string;
+  calculated: (age: string) => string;
   refusal: Record<FleetRefusalCode, string>;
 }
 
@@ -47,7 +46,7 @@ const EN: FleetTotalStrings = {
   devices: (n) => (n === 1 ? '1 device' : `${n} devices`),
   coverage: (c, v, stale, missing) =>
     [`${c} of ${v} ${v === 1 ? 'device' : 'devices'}`, stale > 0 ? `${stale} stale` : '', missing > 0 ? `${missing} with no reading` : ''].filter(Boolean).join(', '),
-  keptTotal: 'Showing the last total; it could not be refreshed',
+  calculated: (age) => `Calculated ${age}`,
   refusal: {
     INVALID_REQUEST: 'This card is not set up correctly: check its target, measurement and maximum age',
     FLEET_LIMIT_20000: 'More than 20,000 devices here are visible to you, too many to total. Choose a smaller group',
@@ -75,7 +74,7 @@ const ES: FleetTotalStrings = {
   devices: (n) => (n === 1 ? '1 dispositivo' : `${n} dispositivos`),
   coverage: (c, v, stale, missing) =>
     [`${c} de ${v} ${v === 1 ? 'dispositivo' : 'dispositivos'}`, stale > 0 ? `${stale} desactualizados` : '', missing > 0 ? `${missing} sin lectura` : ''].filter(Boolean).join(', '),
-  keptTotal: 'Se muestra el último total; no se pudo actualizar',
+  calculated: (age) => `Calculado ${age}`,
   refusal: {
     INVALID_REQUEST: 'Esta tarjeta no está configurada correctamente: revise su destino, su medición y la antigüedad máxima',
     FLEET_LIMIT_20000: 'Usted ve más de 20 000 dispositivos aquí, demasiados para totalizar. Elija un grupo más pequeño',
@@ -102,7 +101,7 @@ const ZH: FleetTotalStrings = {
   noDevices: '这里没有您可以查看的设备',
   devices: (n) => `${n} 台设备`,
   coverage: (c, v, stale, missing) => [`${c} / ${v} 台设备`, stale > 0 ? `${stale} 台已过期` : '', missing > 0 ? `${missing} 台无读数` : ''].filter(Boolean).join('，'),
-  keptTotal: '显示的是上一次的总计，暂时无法刷新',
+  calculated: (age) => `${age}计算`,
   refusal: {
     INVALID_REQUEST: '此卡片设置不正确，请检查其目标、测量项和最长读数时效',
     FLEET_LIMIT_20000: '您可查看的设备超过 20,000 台，数量过多，无法汇总。请选择更小的设备组',
@@ -131,7 +130,7 @@ const DE: FleetTotalStrings = {
   devices: (n) => (n === 1 ? '1 Gerät' : `${n} Geräte`),
   coverage: (c, v, stale, missing) =>
     [`${c} von ${v} ${v === 1 ? 'Gerät' : 'Geräten'}`, stale > 0 ? `${stale} veraltet` : '', missing > 0 ? `${missing} ohne Messwert` : ''].filter(Boolean).join(', '),
-  keptTotal: 'Die letzte Summe wird angezeigt; sie konnte nicht aktualisiert werden',
+  calculated: (age) => `${age.charAt(0).toUpperCase()}${age.slice(1)} berechnet`,
   refusal: {
     INVALID_REQUEST: 'Diese Karte ist nicht richtig eingerichtet: Prüfen Sie Ziel, Messgröße und maximales Alter',
     FLEET_LIMIT_20000: 'Sie sehen hier mehr als 20.000 Geräte, zu viele für eine Summe. Wählen Sie eine kleinere Gruppe',

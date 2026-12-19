@@ -11,7 +11,7 @@
 // lifecycle; widgets just hand it a datasource selector and a sink.
 
 import { windowCriteria, type EventWindow } from './event-window';
-import { decodeToken, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, type Area, type SubscriptionSink } from '@devicechain/client';
+import { decodeToken, getAuthSessionGeneration, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, subscribeAuthSession, type Area, type SubscriptionSink } from '@devicechain/client';
 
 import { ConnectionTracker, type HubConnectionState } from './connection';
 import { BoardRefresh } from './board-refresh';
@@ -445,9 +445,9 @@ export interface WidgetDataSource {
   // and one question at a time. Optional: a source with no fleet to read (the synthetic preview, a
   // recorded run) omits it, and the card then says it cannot total a fleet instead of a number.
   fleetLatest?(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
-  // Who is reading: a key that changes with the signed-in viewer (null when signed out). A card that
-  // holds a total checks it, so one viewer's total is never shown to the next.
-  fleetViewer?(): Promise<string | null>;
+  // Synchronous generation and change notification for sources that serve signed-in viewers.
+  // Change the generation at sign-in, sign-out and tenant switch, before any new viewer lookup.
+  fleetSession?: { getSnapshot: () => number; subscribe: (listener: () => void) => () => void };
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -734,11 +734,17 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // Every fleet total this hub asks goes through ONE reader: identical questions are answered once,
   // different ones one after another, a request that hangs is aborted, a busy tenant is waited out,
   // and what it holds belongs to the viewer who asked (fleet-latest.ts).
+  readonly fleetSession = {
+    getSnapshot: () => getAuthSessionGeneration(),
+    subscribe: (listener: () => void) => subscribeAuthSession(listener),
+  };
+
   private readonly fleetReader = new FleetLatestReader({
-    fetch: async (request, signal) => {
+    generation: this.fleetSession.getSnapshot,
+    fetch: async (request, signal, wanted) => {
       const { kind, token } = request.target;
       const target = kind === 'group' ? { groupToken: token } : kind === 'deviceType' ? { deviceTypeToken: token } : { customerToken: token };
-      const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds }, { signal });
+      const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds }, { signal, ownsSession: wanted });
       return data.fleetLatestMeasurement;
     },
     // The viewer is who the access token says: tenant, user, and what they may see (roles,
@@ -754,10 +760,6 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
     return this.fleetReader.read(request, options);
-  }
-
-  fleetViewer(): Promise<string | null> {
-    return this.fleetReader.viewer();
   }
 
   latestMeasurements(

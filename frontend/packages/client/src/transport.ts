@@ -9,7 +9,7 @@
 
 import type { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 import { GraphQLRequestError, type GraphQLErrorEntry } from './request-error';
-import { checkOperation, schemaNegotiationEnabled, SCHEMA_MEDIA_TYPE } from './skew';
+import { checkOperation, resetSchemaNegotiation, schemaNegotiationEnabled, SCHEMA_MEDIA_TYPE } from './skew';
 
 export { GraphQLRequestError, type GraphQLErrorEntry };
 
@@ -92,8 +92,29 @@ export function isIdentityArea(area: Area): boolean {
 
 let tokenGetter: (() => Promise<string | null>) | null = null;
 
+let authSessionGeneration = 0;
+const authSessionListeners = new Set<() => void>();
+
+export function getAuthSessionGeneration(): number {
+  return authSessionGeneration;
+}
+
+export function subscribeAuthSession(listener: () => void): () => void {
+  authSessionListeners.add(listener);
+  return () => { authSessionListeners.delete(listener); };
+}
+
+/** Call when signing in, signing out or switching tenants behind a stable token getter. */
+export function invalidateAuthSession(): void {
+  authSessionGeneration++;
+  resetSchemaNegotiation();
+  for (const listener of [...authSessionListeners]) listener();
+}
+
 export function setAuthTokenGetter(getter: (() => Promise<string | null>) | null) {
+  if (getter === tokenGetter) return;
   tokenGetter = getter;
+  invalidateAuthSession();
 }
 
 // The identity-token getter feeds the admin API (ADR-033): admin requests carry
@@ -162,6 +183,15 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+function waitForRequest<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new GraphQLRequestError('Request aborted', 0));
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    void pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 // A GraphQL document tagged with its result/variable types — what gql()/subscribe()
 // accept. A code-generated `TypedDocumentString` (client preset) satisfies it, and
 // so does a hand-authored query string cast to it: the SDK runs in documentMode
@@ -192,10 +222,17 @@ export async function gql<TResult, TVariables>(
   const handler = unauthorizedHandler;
   let token: string | null = null;
 
+  const requestSignal = options?.signal;
+  const assertRequest = () => {
+    if (requestSignal?.aborted) throw new GraphQLRequestError('Request aborted', 0);
+    if (options?.ownsSession && options.ownsSession() !== true) throw new Error('session changed');
+  };
+  assertRequest();
   if (!options?.anonymous) {
     const getter = useIdentity ? identityTokenGetter : tokenGetter;
     if (getter) {
-      token = await getter();
+      const pending = getter();
+      token = await (requestSignal ? waitForRequest(pending, requestSignal) : pending);
       if (token) headers['Authorization'] = `Bearer ${token}`;
     }
   }
@@ -203,26 +240,23 @@ export async function gql<TResult, TVariables>(
   const query = document.toString();
   const bodyText = JSON.stringify({ query, variables });
   const sendWith = async (init: RequestInit): Promise<Response> => {
-    if (options?.ownsSession !== undefined && options.ownsSession() !== true) {
-      throw new Error('session changed');
-    }
     try {
-      return await fetch(areaPath(area), options?.signal ? { ...init, signal: options.signal } : init);
+      return await fetch(areaPath(area), init);
     } catch (err) {
-      throw new GraphQLRequestError(
-        err instanceof Error ? err.message : 'Network request failed',
-        0,
-      );
+      throw new GraphQLRequestError(err instanceof Error ? err.message : 'Network request failed', 0);
     }
   };
-  const send = (): Promise<Response> =>
-    sendWith({ method: 'POST', headers: { ...headers }, body: bodyText });
+  const send = (): Promise<Response> => {
+    assertRequest();
+    return sendWith({ method: 'POST', headers: { ...headers }, body: bodyText, ...(requestSignal && { signal: requestSignal }) });
+  };
 
   // One 401 recovery, shared by the operation and (when negotiation is on) the schema discovery
   // that precedes it, so both ride the same refresh-once-then-end policy.
-  const recover = async (first: Response, resend: () => Promise<Response>): Promise<Response> => {
+  const recover = async (first: Response, resend: () => Promise<Response>, beforeRefresh?: () => void): Promise<Response> => {
     let res = first;
     if (res.status === 401 && token && handler && !options?.anonymous) {
+      beforeRefresh?.();
       const rejectedToken = token;
       // The refresh call must be anonymous, so it cannot recursively recover itself.
       // A refresh that THROWS could not be completed right now (a network failure, a 5xx or a
@@ -248,31 +282,38 @@ export async function gql<TResult, TVariables>(
   // Negotiation: check the operation against the endpoint's served contract before dispatch.
   // Authenticated requests only; login and refresh keep their stable contract.
   if (schemaNegotiationEnabled() && !options?.anonymous) {
-    const discover = () =>
-      sendWith({
-        method: 'OPTIONS',
-        headers: { ...headers, Accept: SCHEMA_MEDIA_TYPE },
-        redirect: 'error',
-      });
-    await checkOperation(
+    assertRequest();
+    const generation = getAuthSessionGeneration();
+    const check = checkOperation(
       areaPath(area),
       async () => {
-        const found = await recover(await discover(), discover);
+        const signal = AbortSignal.timeout(15_000);
+        const discover = () => {
+          // Discovery belongs to the endpoint and session. A card can stop waiting for it.
+          if (generation !== getAuthSessionGeneration()) throw new Error('session changed');
+          if (!requestSignal) assertRequest();
+          return sendWith({ method: 'OPTIONS', headers: { ...headers, Accept: SCHEMA_MEDIA_TYPE }, redirect: 'error', signal });
+        };
+        const found = await waitForRequest(discover().then((first) => recover(first, discover)), signal);
         if (found.status === 401) throw new GraphQLRequestError('Request failed (401)', 401);
         return found;
       },
       query,
       variables,
+      assertRequest,
     );
+    await (requestSignal ? waitForRequest(check, requestSignal) : check);
   }
 
-  const res = await recover(await send(), send);
+  const response = send().then((first) => recover(first, send, assertRequest));
+  const res = await (requestSignal ? waitForRequest(response, requestSignal) : response);
 
   if (!res.ok) {
     throw new GraphQLRequestError(`Request failed (${res.status})`, res.status);
   }
 
-  const body = (await res.json()) as GraphQLResponse<TResult>;
+  const pendingBody = res.json();
+  const body = (await (requestSignal ? waitForRequest(pendingBody, requestSignal) : pendingBody)) as GraphQLResponse<TResult>;
   if (body.errors && body.errors.length > 0) {
     const failure = new GraphQLRequestError(body.errors[0].message, res.status, body.errors);
     if (body.data != null) failure.data = body.data;

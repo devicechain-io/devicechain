@@ -28,7 +28,7 @@
 // Every outcome is a value of FleetLatestOutcome, never a thrown error and never a partial number:
 // a failed read cannot be mistaken for a figure by a caller that forgets to check.
 
-import { errorCode, isForbiddenError } from '@devicechain/client';
+import { errorCode, isForbiddenError, isSchemaSkewError } from '@devicechain/client';
 
 import type { FleetTarget } from './types';
 
@@ -131,8 +131,13 @@ export function fleetRefusalCode(err: unknown): FleetRefusalCode {
   if (isForbiddenError(err)) return 'FORBIDDEN';
   const code = errorCode(err);
   if (code !== null && KNOWN.has(code)) return code as FleetRefusalCode;
+  // DashboardFleetLatestMeasurement is optional on older device-state pods. The card has
+  // no equivalent query there, so stop reading and tell the viewer the feature is unavailable.
+  if (isSchemaSkewError(err) && err.kind === 'unsupported') return 'UNSUPPORTED_SERVER';
   const message = err instanceof Error ? err.message : '';
-  if (/cannot query field ["']?fleetLatestMeasurement/i.test(message)) return 'UNSUPPORTED_SERVER';
+  if (/(?:cannot query field ["']?fleetLatestMeasurement|unknown type ["']?FleetLatestMeasurementTargetInput)\b/i.test(message)) {
+    return 'UNSUPPORTED_SERVER';
+  }
   return 'UNAVAILABLE';
 }
 
@@ -187,7 +192,9 @@ export interface FleetReadOptions {
 export interface FleetReaderOptions {
   // The one network read; rejects with the server's error. It should honour the signal: the reader
   // aborts it at the deadline and releases the line either way.
-  fetch: (request: FleetLatestRequest, signal: AbortSignal) => Promise<unknown>;
+  fetch: (request: FleetLatestRequest, signal: AbortSignal, wanted: () => boolean) => Promise<unknown>;
+  // The host changes this synchronously on every replacement of the signed-in session.
+  generation?: () => number;
   // Who is asking: a key that changes when the tenant, the user or what they may see changes, or
   // null when signed out. Absent, every read belongs to one anonymous viewer.
   viewer?: () => Promise<string | null>;
@@ -212,7 +219,7 @@ interface Waiter {
 interface Job {
   key: string;
   request: FleetLatestRequest;
-  epoch: number;
+  generation: number;
   waiters: Set<Waiter>;
   notBefore: number;
   retries: number;
@@ -238,7 +245,7 @@ export class FleetLatestReader {
   private settled = new Map<string, { at: number; outcome: FleetLatestOutcome }>();
   // The viewer the held answers belong to, and how many viewers this reader has had.
   private viewerKey: string | null | undefined;
-  private epoch = 0;
+  private generation: number | undefined;
 
   constructor(private readonly config: FleetReaderOptions) {
     this.now = config.now ?? Date.now;
@@ -250,24 +257,15 @@ export class FleetLatestReader {
     this.busyCapMs = config.busyCapMs ?? 10_000;
   }
 
-  // Who is asking now (null: signed out). A change of viewer is noticed here, so every caller that
-  // asks drops what belonged to the one before.
-  async viewer(): Promise<string | null> {
-    let key: string | null;
-    try {
-      key = this.config.viewer ? await this.config.viewer() : 'anonymous';
-    } catch {
-      key = null;
-    }
-    if (this.viewerKey !== undefined && key !== this.viewerKey) this.reset();
-    this.viewerKey = key;
-    return key;
+  private currentGeneration(): number {
+    return this.config.generation?.() ?? 0;
   }
 
   // The viewer changed: nothing held or asked for the old one may reach the new one.
-  private reset(): void {
-    this.epoch++;
-    this.settled = new Map();
+  private reset(generation: number): void {
+    this.generation = generation;
+    this.viewerKey = undefined;
+    this.settled.clear();
     const stale = [...this.jobs.values()];
     this.jobs.clear();
     this.queue = [];
@@ -284,33 +282,34 @@ export class FleetLatestReader {
     job.cancel?.();
   }
 
-  async read(request: FleetLatestRequest, options: FleetReadOptions = {}): Promise<FleetLatestOutcome> {
-    if (options.signal?.aborted) return CANCELLED;
-    const viewer = await this.viewer();
-    // Signed out: nothing to ask on anyone's behalf.
-    if (viewer === null || options.signal?.aborted) return CANCELLED;
+  read(request: FleetLatestRequest, options: FleetReadOptions = {}): Promise<FleetLatestOutcome> {
+    if (options.signal?.aborted || options.wanted?.() === false) return Promise.resolve(CANCELLED);
+    const generation = this.currentGeneration();
+    if (generation !== this.generation) this.reset(generation);
     const key = fleetRequestKey(request);
-    const held = this.settled.get(key);
-    if (held && this.now() - held.at < this.floorMs) return held.outcome;
     return new Promise<FleetLatestOutcome>((resolve) => {
-      const waiter: Waiter = { resolve, wanted: options.wanted };
+      const signal = options.signal;
+      const waiter: Waiter = {
+        resolve: (outcome) => {
+          signal?.removeEventListener('abort', abort);
+          resolve(outcome);
+        },
+        wanted: options.wanted,
+      };
       let job = this.jobs.get(key);
       if (!job) {
-        job = { key, request, epoch: this.epoch, waiters: new Set(), notBefore: 0, retries: 0 };
+        job = { key, request, generation, waiters: new Set(), notBefore: 0, retries: 0 };
         this.jobs.set(key, job);
         this.queue.push(job);
       }
       job.waiters.add(waiter);
       const joined = job;
-      options.signal?.addEventListener(
-        'abort',
-        () => {
-          if (!joined.waiters.delete(waiter)) return;
-          resolve(CANCELLED);
-          if (joined.waiters.size === 0) this.drop(joined);
-        },
-        { once: true },
-      );
+      const abort = () => {
+        if (!joined.waiters.delete(waiter)) return;
+        waiter.resolve(CANCELLED);
+        if (joined.waiters.size === 0) this.drop(joined);
+      };
+      signal?.addEventListener('abort', abort, { once: true });
       this.pump();
     });
   }
@@ -350,26 +349,10 @@ export class FleetLatestReader {
   private async dispatch(job: Job): Promise<void> {
     this.running = job;
     try {
-      // Checked now, not when it was asked: a card may have been hidden or paused since.
-      for (const w of [...job.waiters]) {
-        if (w.wanted && !w.wanted()) {
-          job.waiters.delete(w);
-          w.resolve(CANCELLED);
-        }
-      }
-      if (job.waiters.size === 0) {
-        if (this.jobs.get(job.key) === job) this.jobs.delete(job.key);
-        return;
-      }
-      // The viewer may have changed while the job waited its turn.
-      await this.viewer();
-      if (job.epoch !== this.epoch) return;
       let outcome = await this.attempt(job);
-      // The answer of a viewer that has since gone is not an answer.
-      await this.viewer();
-      if (job.epoch !== this.epoch || job.waiters.size === 0) outcome = CANCELLED;
-      if (outcome.ok === false && outcome.code === 'CANCELLED') {
-        if (this.jobs.get(job.key) === job) this.jobs.delete(job.key);
+      if (!this.owns(job)) outcome = CANCELLED;
+      if (!outcome.ok && outcome.code === 'CANCELLED') {
+        this.drop(job);
         this.abandon(job);
         return;
       }
@@ -381,7 +364,6 @@ export class FleetLatestReader {
         this.queue.push(job);
         return;
       }
-      this.settled.set(job.key, { at: this.now(), outcome });
       if (this.jobs.get(job.key) === job) this.jobs.delete(job.key);
       const waiters = [...job.waiters];
       job.waiters.clear();
@@ -392,42 +374,78 @@ export class FleetLatestReader {
     }
   }
 
-  // One attempt, bounded by the deadline: resolved by the answer, the failure, the deadline or a
-  // cancel, whichever is first. The fetch is aborted in the last two, and the line is released even
-  // by a transport that ignores the signal.
+  private owns(job: Job): boolean {
+    return job.generation === this.currentGeneration() && this.jobs.get(job.key) === job;
+  }
+
+  private wanted(job: Job): boolean {
+    if (!this.owns(job)) return false;
+    for (const waiter of job.waiters) {
+      if (waiter.wanted?.() === false) {
+        job.waiters.delete(waiter);
+        waiter.resolve(CANCELLED);
+      }
+    }
+    return job.waiters.size > 0;
+  }
+
+  // The deadline covers viewer verification, the fetch and the final ownership check. A lookup
+  // or fetch that ignores cancellation cannot hold the next question in line.
   private attempt(job: Job): Promise<FleetLatestOutcome> {
     return new Promise<FleetLatestOutcome>((resolve) => {
       const controller = new AbortController();
       let done = false;
-      const finish = (outcome: FleetLatestOutcome) => {
+      let verified = false;
+      const wanted = () => !done && !controller.signal.aborted && this.wanted(job);
+      const finish = (outcome: FleetLatestOutcome, cache = false) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         job.cancel = undefined;
+        if (!this.owns(job) || job.waiters.size === 0) outcome = CANCELLED;
+        if (cache && (outcome.ok || (outcome.code !== 'CANCELLED' && (outcome.code !== 'FLEET_BUSY' || job.retries >= this.busyRetries)))) {
+          this.settled.set(job.key, { at: this.now(), outcome });
+        }
         resolve(outcome);
       };
       const timer = setTimeout(() => {
+        finish(refused('UNAVAILABLE'), verified);
         controller.abort();
-        finish(refused('UNAVAILABLE'));
       }, this.deadlineMs);
       job.cancel = () => {
-        controller.abort();
         finish(CANCELLED);
+        controller.abort();
       };
-      let pending: Promise<unknown>;
-      try {
-        pending = this.config.fetch(job.request, controller.signal);
-      } catch (err) {
-        finish(refused(fleetRefusalCode(err)));
-        return;
-      }
-      pending.then(
-        (raw) => {
+      const lookup = this.config.viewer ?? (() => 'anonymous');
+      const run = async () => {
+        if (!wanted()) return finish(CANCELLED);
+        const viewer = await lookup();
+        if (!wanted()) return finish(CANCELLED);
+        if (viewer !== this.viewerKey) {
+          this.viewerKey = viewer;
+          this.settled.clear();
+        }
+        if (viewer === null) return finish(CANCELLED);
+        verified = true;
+        const held = this.settled.get(job.key);
+        if (held && this.now() - held.at < this.floorMs) return finish(held.outcome);
+
+        let outcome: FleetLatestOutcome;
+        try {
+          const raw = await this.config.fetch(job.request, controller.signal, wanted);
           const value = readFleetLatest(raw);
-          finish(value ? { ok: true, value } : refused('UNAVAILABLE'));
-        },
-        (err) => finish(refused(fleetRefusalCode(err))),
-      );
+          outcome = value ? { ok: true, value } : refused('UNAVAILABLE');
+        } catch (err) {
+          outcome = refused(fleetRefusalCode(err));
+        }
+        if (!wanted()) return finish(CANCELLED);
+        // If verification stalls after a fetch, the answer cannot be kept for this viewer.
+        verified = false;
+        const currentViewer = await lookup();
+        if (currentViewer !== viewer || !wanted()) return finish(CANCELLED);
+        finish(outcome, true);
+      };
+      void run().catch(() => finish(refused('UNAVAILABLE')));
     });
   }
 }

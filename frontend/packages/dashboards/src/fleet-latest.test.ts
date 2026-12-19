@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { GraphQLRequestError } from '@devicechain/client';
+import { GraphQLRequestError, SchemaSkewError } from '@devicechain/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FleetLatestReader, fleetRefusalCode, readFleetLatest, type FleetLatestOutcome, type FleetLatestRequest } from './fleet-latest';
@@ -112,6 +112,61 @@ describe('a fleet total read', () => {
     expect(signals[0]?.aborted).toBe(true);
     const out = await b;
     expect(out.ok && out.value.sum).toBe(480);
+  });
+
+  it('releases B when the viewer lookup for A never settles', async () => {
+    const stalled = new Promise<string>(() => {});
+    const viewer = vi.fn().mockResolvedValue('alice').mockResolvedValueOnce('alice').mockImplementationOnce(() => stalled);
+    const fetch = vi.fn(async () => answer());
+    const { r, advance } = reader(fetch, { viewer, deadlineMs: 100 });
+    const a = r.read(request('a'));
+    await advance(0);
+    const b = r.read(request('b'));
+    await advance(101);
+    expect(await settled(b)).toMatchObject({ ok: true });
+    expect(await settled(a)).toMatchObject({ ok: false, code: 'UNAVAILABLE' });
+    expect(fetch).toHaveBeenCalled();
+  });
+
+  it('shares one deadline between a slow viewer lookup and fetch', async () => {
+    const viewer = () => new Promise<string>((resolve) => setTimeout(() => resolve('alice'), 75));
+    const fetch = vi.fn(hang);
+    const { r, advance } = reader(fetch, { viewer, deadlineMs: 100 });
+    const result = r.read(request());
+    await advance(101);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await settled(result)).toMatchObject({ ok: false, code: 'UNAVAILABLE' });
+  });
+
+  it.each([
+    { retry: false, changed: 'visibility' }, { retry: true, changed: 'visibility' },
+    { retry: false, changed: 'last card' }, { retry: true, changed: 'last card' },
+    { retry: false, changed: 'session' }, { retry: true, changed: 'session' },
+  ])('checks $changed after the viewer lookup (busy retry: $retry)', async ({ retry, changed }) => {
+    let visible = true;
+    let generation = 0;
+    const controller = new AbortController();
+    let release!: (viewer: string) => void;
+    const lookup = new Promise<string>((resolve) => { release = resolve; });
+    const viewer = vi.fn().mockResolvedValue('alice');
+    if (!retry) viewer.mockImplementationOnce(() => lookup);
+    const fetch = vi.fn<Fetch>().mockResolvedValue(answer());
+    if (retry) fetch.mockRejectedValueOnce(refusal('FLEET_BUSY'));
+    const { r, advance } = reader(fetch, { viewer, generation: () => generation, busyBaseMs: 100, random: () => 0 });
+    const result = r.read(request(), { wanted: () => visible, signal: controller.signal });
+    await advance(0);
+    if (retry) {
+      expect(fetch).toHaveBeenCalledTimes(1);
+      viewer.mockImplementationOnce(() => lookup);
+      await advance(51);
+    }
+    if (changed === 'visibility') visible = false;
+    if (changed === 'last card') controller.abort();
+    if (changed === 'session') generation++;
+    release('alice');
+    await advance(0);
+    expect(await settled(result)).toMatchObject({ ok: false, code: 'CANCELLED' });
+    expect(fetch).toHaveBeenCalledTimes(retry ? 1 : 0);
   });
 
   it('retries FLEET_BUSY with a growing, jittered wait and then succeeds', async () => {
@@ -262,10 +317,12 @@ it('spreads the wait between half and all of the backoff, and caps it', () => {
     expect(await down.r.read(request())).toEqual({ ok: false, code: 'UNAVAILABLE', retry: 'later' });
   });
 
-  it('says a server without the field cannot total a fleet, and does not ask again', async () => {
-    const old = reader(async () => {
-      throw new GraphQLRequestError('Cannot query field "fleetLatestMeasurement" on type "Query".', 422);
-    });
+  it.each([
+    new GraphQLRequestError('Cannot query field "fleetLatestMeasurement" on type "Query".', 200),
+    new GraphQLRequestError('Unknown type "FleetLatestMeasurementTargetInput".', 200),
+    new SchemaSkewError('Instance does not serve the fleet query', 'unsupported', '/api/device-state/graphql'),
+  ])('says a server without the query cannot total a fleet: %s', async (error) => {
+    const old = reader(async () => { throw error; });
     expect(await old.r.read(request())).toEqual({ ok: false, code: 'UNSUPPORTED_SERVER', retry: 'never' });
   });
 
@@ -327,17 +384,19 @@ it('spreads the wait between half and all of the backoff, and caps it', () => {
     });
 
     it('cancels what was queued for the viewer who left', async () => {
-      const fetch = vi.fn((req: FleetLatestRequest, signal: AbortSignal) => hang(req, signal));
-      const { r, as, advance } = viewerReader(fetch);
+      let generation = 0;
+      const fetch = vi.fn((req: FleetLatestRequest, signal: AbortSignal) => req.target.token === 'c' ? Promise.resolve(answer()) : hang(req, signal));
+      const { r, advance } = reader(fetch, { generation: () => generation });
       const a = r.read(request('a'));
       const b = r.read(request('b'));
       await advance(1);
-      as('tenant-1|bob');
-      await r.viewer();
+      generation++;
+      const c = r.read(request('c'));
       expect(await a).toEqual({ ok: false, code: 'CANCELLED', retry: 'later' });
       expect(await b).toEqual({ ok: false, code: 'CANCELLED', retry: 'later' });
       await advance(30_000);
-      expect(fetch).toHaveBeenCalledTimes(1);
+      expect((await c).ok).toBe(true);
+      expect(fetch.mock.calls.map(([r]) => r.target.token)).toEqual(['a', 'c']);
     });
   });
 });
