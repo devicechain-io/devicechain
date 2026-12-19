@@ -31,6 +31,9 @@ type OwnerIssuer interface {
 	PublicKey(ctx context.Context, keyID string) (ed25519.PublicKey, error)
 }
 
+// checkOwner refuses what the mounts alone can refuse. It calls neither the registry nor Kubernetes.
+type checkOwner func(string, cj.OwnerHello) error
+
 type reviewOwner func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error)
 
 type pendingChallenge struct {
@@ -44,15 +47,18 @@ type pendingChallenge struct {
 // A disconnect, replica change or restart requires a fresh challenge.
 type enrolment struct {
 	issuer   OwnerIssuer
+	check    checkOwner
 	review   reviewOwner
 	requests *sourceLimit
 	slots    chan struct{}
+	working  *sourceLimit
 	mu       sync.Mutex
 	pending  map[string]pendingChallenge
 }
 
-func newEnrolment(issuer OwnerIssuer, review reviewOwner) *enrolment {
-	return &enrolment{issuer: issuer, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
+func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enrolment {
+	return &enrolment{issuer: issuer, check: check, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
+		working:  &sourceLimit{total: ownerConns, perSource: ownerConcurrentPerSource},
 		requests: &sourceLimit{total: ownerRequests, perSource: ownerRequestsPerSource, window: ownerRequestWindow}}
 }
 
@@ -74,8 +80,12 @@ func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.
 	return c, nil
 }
 
-// challenge asks the registry first: without a key no token is reviewed and no pod is read.
+// challenge reads the token first, so a caller without one never reaches the database. Then it
+// asks the registry: without a key no token is reviewed and no pod is read.
 func (e *enrolment) challenge(ctx context.Context, q cj.OwnerHello, token string) (cj.OwnerChallenge, error) {
+	if err := e.check(token, q); err != nil {
+		return cj.OwnerChallenge{}, err
+	}
 	if err := e.issuer.Active(ctx); err != nil {
 		return cj.OwnerChallenge{}, err
 	}
@@ -123,7 +133,8 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !e.requests.take(sourceOf(r.RemoteAddr), time.Now()) {
+	source := sourceOf(r.RemoteAddr)
+	if !e.requests.take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -158,6 +169,13 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	// The place is held while the request waits for a slot too, so one source can neither
+	// hold the slots nor fill the queue for them.
+	if !e.working.take(source, time.Now()) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	defer e.working.give(source)
 	ctx, cancel := context.WithTimeout(r.Context(), ownerRequestTimeout)
 	defer cancel()
 	select {

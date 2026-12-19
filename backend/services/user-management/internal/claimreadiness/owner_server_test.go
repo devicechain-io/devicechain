@@ -123,6 +123,21 @@ func TestOwnerServingPair(t *testing.T) {
 	require.Same(t, rotated, kept)
 }
 
+// mountCluster makes api the cluster and returns a census mount for it.
+func mountCluster(t *testing.T, api *httptest.Server) string {
+	t.Helper()
+	u, err := url.Parse(api.URL)
+	require.NoError(t, err)
+	t.Setenv("KUBERNETES_SERVICE_HOST", u.Hostname())
+	t.Setenv("KUBERNETES_SERVICE_PORT", u.Port())
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{"namespace": []byte("ns"), "token": []byte("reviewer"),
+		"ca.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw})} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
+	}
+	return dir
+}
+
 // Reviews share one Kubernetes client. The token is read again for each.
 func TestOwnerReviewsShareTheKubernetesClient(t *testing.T) {
 	var conns atomic.Int32
@@ -138,19 +153,10 @@ func TestOwnerReviewsShareTheKubernetesClient(t *testing.T) {
 	}
 	api.StartTLS()
 	defer api.Close()
-	u, err := url.Parse(api.URL)
-	require.NoError(t, err)
-	t.Setenv("KUBERNETES_SERVICE_HOST", u.Hostname())
-	t.Setenv("KUBERNETES_SERVICE_PORT", u.Port())
-	dir := t.TempDir()
-	write := func(name string, data []byte) {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
-	}
-	write("ca.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw}))
-	write("namespace", []byte("ns"))
+	dir := mountCluster(t, api)
 	var shared clusterReview
 	call := func(token string) *http.Client {
-		write("token", []byte(token))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte(token), 0o600))
 		access, err := readCluster(dir)
 		require.NoError(t, err)
 		client, _, err := shared.open(dir, access.ca)

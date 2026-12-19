@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,7 +229,7 @@ func TestOwnerEnrolment(t *testing.T) {
 			case "lookup fault":
 				registry.lookup = fault
 			}
-			e := newEnrolment(registry, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+			e := newEnrolment(registry, anyOwner, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
 				reviews++
 				during()
 				return live, until, gone
@@ -306,9 +307,12 @@ func TestOwnerEnrolment(t *testing.T) {
 	}
 }
 
+// anyOwner stands in for the token check where a test is about something else.
+func anyOwner(string, cj.OwnerHello) error { return nil }
+
 // untouched is a registry and a review that no refused request may reach.
 func untouched(t *testing.T) *enrolment {
-	return newEnrolment(untouchedIssuer{t}, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+	return newEnrolment(untouchedIssuer{t}, anyOwner, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
 		t.Error("asked Kubernetes")
 		return cj.OwnerBoot{}, time.Time{}, errReview
 	})
@@ -402,6 +406,124 @@ func TestOwnerEnrolmentBoundsRequests(t *testing.T) {
 	e.ServeHTTP(w, enrolmentRequest(t, "/endorse", cj.OwnerAnswer{Nonce: "n"}))
 	require.Equal(t, 403, w.Code)
 	require.Len(t, e.slots, ownerConcurrent-1, "a finished request gives its slot back")
+}
+
+// Nobody has authenticated the caller when the token is first read, so a forged token may agree
+// with any hello. What it can never pass reaches neither the database nor Kubernetes.
+func TestOwnerChallengeReadsTheTokenFirst(t *testing.T) {
+	signer, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	var asked atomic.Int32
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer api.Close()
+	dir := mountCluster(t, api)
+	t.Setenv("DC_OWNER_DM_ACCOUNT", "dm-sa")
+	t.Setenv("DC_OWNER_CD_ACCOUNT", "")
+	check, review := inClusterReview("acme", dir)
+
+	now := time.Now()
+	for name, c := range map[string]struct {
+		area, account, pod, uid, token string
+		active                         int32
+		want                           int
+	}{
+		"eligible, and no key yet": {cj.DeviceManagement, "dm-sa", "dm", "dm-uid", "", 1, 503},
+		"garbage token":            {cj.DeviceManagement, "dm-sa", "dm", "dm-uid", "garbage", 0, 403},
+		"three garbage parts":      {cj.DeviceManagement, "dm-sa", "dm", "dm-uid", "a.b.c", 0, 403},
+		"another account's token":  {cj.DeviceManagement, "other", "dm", "dm-uid", "", 0, 403},
+		"empty area":               {"", "", "dm", "dm-uid", "", 0, 403},
+		"unknown area":             {"event-sources", "", "dm", "dm-uid", "", 0, 403},
+		"area without an account":  {cj.CommandDelivery, "", "dm", "dm-uid", "", 0, 403},
+		"empty pod name":           {cj.DeviceManagement, "dm-sa", "", "dm-uid", "", 0, 403},
+		"path in pod name":         {cj.DeviceManagement, "dm-sa", "dm/x", "dm-uid", "", 0, 403},
+		"empty pod UID":            {cj.DeviceManagement, "dm-sa", "dm", "", "", 0, 403},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := c.token
+			if token == "" {
+				token, err = jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"aud": []string{cj.OwnerAudience}, "iat": now.Unix(), "exp": now.Add(time.Minute).Unix(),
+					"sub": "system:serviceaccount:ns:" + c.account, "kubernetes.io": map[string]any{"namespace": "ns",
+						"serviceaccount": map[string]string{"name": c.account, "uid": "sa-uid"}, "pod": map[string]string{"name": c.pod, "uid": c.uid}}}).SignedString(signer)
+				require.NoError(t, err)
+			}
+			var active atomic.Int32
+			e := newEnrolment(countingIssuer{testOwnerIssuer{active: ErrNoKey}, &active}, check, review)
+			r := enrolmentRequest(t, "/challenge", cj.OwnerHello{Area: c.area, PodName: c.pod, PodUID: c.uid, PublicKey: pub})
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, r)
+			require.Equal(t, c.want, w.Code)
+			require.Equal(t, c.active, active.Load(), "registry reads")
+			require.Zero(t, asked.Load(), "Kubernetes calls")
+		})
+	}
+}
+
+type countingIssuer struct {
+	testOwnerIssuer
+	reads *atomic.Int32
+}
+
+func (i countingIssuer) Active(ctx context.Context) error {
+	i.reads.Add(1)
+	return i.testOwnerIssuer.Active(ctx)
+}
+
+// One source whose work hangs keeps its own two places, never another source's.
+func TestOwnerEnrolmentBoundsWorkPerSource(t *testing.T) {
+	entered := make(chan struct{})
+	e := newEnrolment(testOwnerIssuer{}, anyOwner, func(ctx context.Context, _ string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+		switch q.PodUID {
+		case "hangs":
+			entered <- struct{}{}
+			<-ctx.Done()
+			return cj.OwnerBoot{}, time.Time{}, errReview
+		case "panics":
+			panic("review")
+		}
+		return cj.OwnerBoot{}, time.Now().Add(time.Minute), nil
+	})
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	send := func(ctx context.Context, source, uid string) int {
+		r := enrolmentRequest(t, "/challenge", cj.OwnerHello{Area: cj.DeviceManagement, PodName: "dm", PodUID: uid, PublicKey: pub}).WithContext(ctx)
+		r.RemoteAddr = source + ":1"
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, r)
+		return w.Code
+	}
+	held, end := context.WithCancel(t.Context())
+	defer end()
+	done := make(chan int, ownerConcurrentPerSource)
+	for range ownerConcurrentPerSource {
+		go func() { done <- send(held, "10.0.0.1", "hangs") }()
+		<-entered
+	}
+	// Were it admitted, this one would be served at once: a slot is free.
+	require.Equal(t, 429, send(t.Context(), "10.0.0.1", "quick"), "its third at once")
+	require.Equal(t, 200, send(t.Context(), "10.0.0.2", "quick"), "another source is served")
+	end()
+	for range ownerConcurrentPerSource {
+		require.Equal(t, 403, <-done)
+	}
+	require.Empty(t, e.working.held, "work that failed gives its place back")
+	require.Panics(t, func() { send(t.Context(), "10.0.0.1", "panics") })
+	require.Empty(t, e.working.held, "work that panicked gives its place back")
+	require.Empty(t, e.slots)
+
+	// A request that ends while it waits for a slot gives its place back too.
+	for range ownerConcurrent {
+		e.slots <- struct{}{}
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Equal(t, 429, send(ended, "10.0.0.1", "quick"))
+	require.Empty(t, e.working.held)
 }
 
 func TestOwnerEnrolmentKeepsOneChallengePerPod(t *testing.T) {

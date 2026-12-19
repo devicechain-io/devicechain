@@ -30,6 +30,7 @@ const (
 	ownerRequests, ownerRequestsPerSource = 300, 10
 	ownerRequestWindow                    = 10 * time.Second
 	ownerConcurrent                       = 8
+	ownerConcurrentPerSource              = 2
 	ownerRequestTimeout                   = 5 * time.Second
 )
 
@@ -147,7 +148,8 @@ func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssue
 		zlog.Warn().Err(err).Msg("Claims owner TLS listener unavailable")
 		return nil
 	}
-	return serveOwners(ctx, listener, cj.OwnerMount, newEnrolment(issuer, inClusterReview(instance, censusMount)))
+	check, review := inClusterReview(instance, censusMount)
+	return serveOwners(ctx, listener, cj.OwnerMount, newEnrolment(issuer, check, review))
 }
 
 func serveOwners(ctx context.Context, listener net.Listener, mount string, handler http.Handler) *OwnerServer {

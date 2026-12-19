@@ -65,10 +65,19 @@ func (c *clusterReview) open(dir string, ca []byte) (*http.Client, *releasecatal
 	return c.client, c.catalogue, nil
 }
 
-func inClusterReview(instance, dir string) reviewOwner {
+// inClusterReview returns the check that needs only the mounts, and the full review.
+func inClusterReview(instance, dir string) (checkOwner, reviewOwner) {
 	var shared clusterReview
 	accounts := map[string]string{cj.DeviceManagement: os.Getenv("DC_OWNER_DM_ACCOUNT"), cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT")}
-	return func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+	check := func(token string, q cj.OwnerHello) error {
+		access, err := readCluster(dir)
+		if err != nil {
+			return errReview
+		}
+		_, err = ownerReviewer{namespace: access.namespace, accounts: accounts}.claims(token, q)
+		return err
+	}
+	return check, func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
 		access, err := readCluster(dir)
 		if err != nil {
 			return cj.OwnerBoot{}, time.Time{}, errReview
@@ -119,20 +128,31 @@ type reviewResponse struct {
 	}
 }
 
+// claims reads the token without trusting its signature. It only spares the registry and
+// Kubernetes a request that could not pass: the TokenReview vouches for these exact bytes.
+// An area with no account, and an empty pod name or UID, never match. A TokenReview's
+// audiences are an intersection, so the full signed audience is checked here.
+func (r ownerReviewer) claims(token string, q cj.OwnerHello) (workload.Projection, error) {
+	var c workload.Projection
+	if !podName.MatchString(q.PodName) {
+		return c, errReview
+	}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, &c); err != nil ||
+		!c.Matches(r.namespace, r.accounts[q.Area], c.Kubernetes.Account.UID, q.PodName, q.PodUID, cj.OwnerAudience, time.Now()) {
+		return c, errReview
+	}
+	return c, nil
+}
+
 func (r ownerReviewer) review(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
 	var zero cj.OwnerBoot
 	account := r.accounts[q.Area]
-	if r.catalogue == nil || r.instance == "" || r.namespace == "" || account == "" || token == "" ||
-		q.PodUID == "" || !podName.MatchString(q.PodName) {
+	if r.catalogue == nil || r.instance == "" {
 		return zero, time.Time{}, errReview
 	}
-	// Nothing is authenticated yet. This only spares Kubernetes a token that could not pass.
-	// The TokenReview below vouches for these exact bytes. Its audiences are an intersection,
-	// so the full signed audience is checked here.
-	var claims workload.Projection
-	if _, _, err := jwt.NewParser().ParseUnverified(token, &claims); err != nil ||
-		!claims.Matches(r.namespace, account, claims.Kubernetes.Account.UID, q.PodName, q.PodUID, cj.OwnerAudience, time.Now()) {
-		return zero, time.Time{}, errReview
+	claims, err := r.claims(token, q)
+	if err != nil {
+		return zero, time.Time{}, err
 	}
 	body, err := json.Marshal(map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": map[string]any{"token": token, "audiences": []string{cj.OwnerAudience}}})
 	var result reviewResponse
