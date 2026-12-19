@@ -34,6 +34,7 @@ import {
   createEntityLister,
   boardSpanFromSearch,
   effectiveBindings,
+  fleetViewerKey,
   withBindParams,
   type AbsoluteLinkRejection,
   type AbsoluteRange,
@@ -135,7 +136,9 @@ export default function App() {
       createSessionTokens({
         read: () => pairRef.current,
         apply: (pair) => {
+          const previous = pairRef.current?.accessToken ?? null;
           pairRef.current = pair;
+          if (fleetViewerKey(previous) !== fleetViewerKey(pair.accessToken)) invalidateAuthSession();
         },
         refresh: async (refreshToken) =>
           (await gql('user-management', REFRESH, { refreshToken }, { anonymous: true })).refresh,

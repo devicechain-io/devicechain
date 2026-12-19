@@ -57,11 +57,14 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 
 import App from '@/App';
 
-// The registry families load lazily, and the first import of their module graph can take longer
-// than a findBy waits when the whole suite runs at once. Which route renders is the question
-// here, not how long the chunk takes, so the module is loaded before any test asks.
+// Load the lazy module graphs before asserting route access. On a cold start the
+// chunk can otherwise still be loading when findBy times out.
 beforeAll(async () => {
-  await import('@/routes/RegistryRoute');
+  await Promise.all([
+    import('@/routes/RegistryRoute'),
+    import('@/routes/bulk-changes/BulkChangesPage'),
+    import('@/routes/bulk-changes/BulkChangeDetailPage'),
+  ]);
 }, 60_000);
 
 afterEach(cleanup);

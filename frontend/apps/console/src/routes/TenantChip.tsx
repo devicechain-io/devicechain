@@ -42,7 +42,7 @@ export function TenantChip() {
         </span>
       )}
       <div className="flex flex-col leading-tight">
-        <span className="text-sm font-medium text-foreground">{label}</span>
+        <span className="max-w-[8rem] truncate text-sm font-medium text-foreground sm:max-w-none">{label}</span>
         {scopeLine && <span className="text-[11px] text-muted-foreground" data-shot="tenant-chip-scope">{scopeLine}</span>}
         {/* Only show the token line when a name is present, so we never repeat it. */}
         {!scopeLine && tenant.name && (

@@ -12,6 +12,9 @@ import type { BulkChangeLinesQuery } from '@/gql/device-management/graphql';
 const { header, readContract, lines, gql } = vi.hoisted(() => ({
   header: vi.fn(), readContract: vi.fn(), lines: vi.fn(), gql: vi.fn(),
 }));
+vi.mock('@/auth/AuthProvider', () => ({
+  useAuth: () => ({ claims: { typ: 'access', authorities: ['device:read'] } }),
+}));
 vi.mock('@devicechain/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@devicechain/client')>(),
   gql,
@@ -36,6 +39,8 @@ const change: BulkChange = {
   lastProgressAt: null,
   lastErrorCode: null,
   lastErrorAt: null,
+  reversalOf: null,
+  safety: { effectivePostsPerSecond: 10, effectiveFailureThreshold: null, effectiveAmbiguityThreshold: null },
   contractVersion: 3,
   contractDigest: 'sha256:sealed',
   progress: {
@@ -139,33 +144,34 @@ describe('Bulk change detail', () => {
     });
     visit();
 
-    const diagnostic = (await screen.findByText('Recovered error')).nextElementSibling as HTMLElement;
+    const diagnostic = (await screen.findByText('Last error')).nextElementSibling as HTMLElement;
     expect(diagnostic.textContent).toContain('DEADLOCK');
     expect(within(diagnostic).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
     expect(await screen.findByText('Recovered error · DEADLOCK')).toBeTruthy();
     expect(screen.queryByText('Current retry error')).toBeNull();
   });
 
-  it('shows a current error when a retry is pending beyond the visible page', async () => {
+  it('keeps the latest historical error separate from a different line still retrying', async () => {
     header.mockResolvedValueOnce({
       bulkChange: { ...change, dispatch: 'RUNNING', lastErrorCode: 'LOCK_TIMEOUT', lastErrorAt,
-        progress: { ...change.progress, planned: 2, retrying: 1 } },
+        progress: { ...change.progress, planned: 1, posted: 1, retrying: 1 } },
     });
     lines.mockResolvedValueOnce({
-      bulkChangeLines: { results: [line], pagination: { pageEnd: 1, totalRecords: 2 } },
+      bulkChangeLines: { results: [{ ...line, lastErrorCode: 'LOCK_TIMEOUT' }], pagination: { pageEnd: 1, totalRecords: 2 } },
     }).mockResolvedValueOnce({
-      bulkChangeLines: { results: [{ ...line, ordinal: 28, posting: 'PLANNED', lastErrorCode: 'LOCK_TIMEOUT' }],
+      bulkChangeLines: { results: [{ ...line, ordinal: 28, posting: 'PLANNED', lastErrorCode: 'DEVICE_BUSY' }],
         pagination: { pageEnd: 1, totalRecords: 1 } },
     });
     visit();
 
-    const diagnostic = (await screen.findByText('Current retry error')).nextElementSibling as HTMLElement;
+    const diagnostic = (await screen.findByText('Last error')).nextElementSibling as HTMLElement;
     expect(diagnostic.textContent).toContain('LOCK_TIMEOUT');
     expect(within(diagnostic).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
-    expect(await screen.findByText('meter-27')).toBeTruthy();
-    expect(screen.queryByText('Current retry error · LOCK_TIMEOUT')).toBeNull();
+    expect(screen.getByText('Retrying').nextElementSibling?.textContent).toBe('1');
+    expect(await screen.findByText('Recovered error · LOCK_TIMEOUT')).toBeTruthy();
+    expect(screen.queryByText('Current retry error')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByText('Current retry error · LOCK_TIMEOUT')).toBeTruthy();
+    expect(await screen.findByText('Current retry error · DEVICE_BUSY')).toBeTruthy();
   });
 
   it('shows no retry diagnostic before the first error', async () => {
@@ -205,7 +211,8 @@ describe('Bulk change detail', () => {
     expect(await screen.findByText('FUTURE_HOLD')).toBeTruthy();
     expect(screen.getByText('Waiting on a hold')).toBeTruthy();
     expect(screen.queryByText(/pacing/i)).toBeNull();
-    const diagnostic = screen.getByText('Last error code').nextElementSibling as HTMLElement;
+    const diagnostic = screen.getByText('Last error').nextElementSibling as HTMLElement;
+    expect(screen.queryByText('Retrying')).toBeNull();
     expect(diagnostic.textContent).toContain('FUTURE_RETRY');
     expect(within(diagnostic).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
     expect(await screen.findByText('Last retryable error · FUTURE_RETRY')).toBeTruthy();
@@ -219,11 +226,11 @@ describe('Bulk change detail', () => {
     }).mockResolvedValueOnce({ bulkChange: { ...change, lastErrorCode: 'DEADLOCK', lastErrorAt } });
     visit();
 
-    expect(await screen.findByText('Last error code')).toBeTruthy();
+    expect(await screen.findByText('Last error')).toBeTruthy();
     expect(String(gql.mock.calls[1][1])).toContain('query BulkChangeWithoutRetryDiagnostics');
     expect(String(gql.mock.calls[1][1])).not.toMatch(/lastErrorAt|retrying/);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(await screen.findByText('Recovered error')).toBeTruthy();
+    expect(await screen.findByText('Last error')).toBeTruthy();
     expect(screen.getByText(formatDateTime(lastErrorAt))).toBeTruthy();
   });
 

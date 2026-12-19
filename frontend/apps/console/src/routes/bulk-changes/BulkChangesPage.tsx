@@ -4,6 +4,11 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { Plus } from 'lucide-react';
+import { useAuth } from '@/auth/AuthProvider';
+import { Button } from '@/components/ui/button';
+import { bulkAccess } from './access';
+import { StartChange } from './StartChange';
 import { Badge } from '@/components/ui/badge';
 import {
   DataTable,
@@ -33,6 +38,9 @@ const FILTERS = [
 
 export default function BulkChangesPage() {
   const { t } = useTranslation('bulkChanges');
+  const { claims } = useAuth();
+  const [starting, setStarting] = useState(false);
+  const operate = bulkAccess(claims).operate;
   const [criteria, setCriteria] = useState({ pageNumber: 1, dispatch: '', evidence: '', kind: '' });
   const { pageNumber, dispatch, evidence, kind } = criteria;
   const { data, loading, error, refetch } = useQuery(
@@ -47,9 +55,14 @@ export default function BulkChangesPage() {
     [pageNumber, dispatch, evidence, kind],
   );
 
+  const header = { title: t('title'), titleAdornment: <Badge variant="secondary">{t('preview')}</Badge> };
+  if (operate && starting) {
+    return <PageShell {...header} banner="devices"><StartChange cancel={() => setStarting(false)} /></PageShell>;
+  }
   return (
-    <PageShell title={t('title')} banner="devices" titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}>
+    <PageShell {...header} banner="devices">
       <div className="space-y-4">
+        {operate && <Button onClick={() => setStarting(true)}><Plus />{t('newChange')}</Button>}
         <div className="grid gap-3 sm:grid-cols-3 sm:max-w-3xl">
           {FILTERS.map(({ field, values }) => (
             <Select

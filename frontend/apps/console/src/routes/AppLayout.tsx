@@ -12,6 +12,7 @@ import { CurrentUserProvider } from '@/auth/CurrentUserProvider';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { BackLink } from '@/routes/common';
+import { cn } from '@/lib/utils';
 
 // Title-case a route segment: "device-types" -> "Device Types". Fallback for a
 // route not in NAV_SECTION_KEY below (a new page whose nav catalog entry hasn't
@@ -98,7 +99,8 @@ export default function AppLayout() {
           <SidebarInset className="min-w-0">
             <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-4">
               <SidebarTrigger className="-ml-1 h-9 w-9" />
-              <span className="text-base font-semibold text-foreground">{title}</span>
+              {/* On a phone a detail page shows its back link, which names the same section, instead. */}
+              <span className={cn('truncate text-base font-semibold text-foreground', back && 'max-sm:hidden')}>{title}</span>
               <div className="ml-auto flex items-center gap-3">
                 {back && <BackLink to={back.to}>{back.label}</BackLink>}
                 <TenantChip />

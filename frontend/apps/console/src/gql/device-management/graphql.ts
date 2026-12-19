@@ -557,6 +557,64 @@ export type AutomationReviewWindowRole =
   /** (Preview: may change in a minor release.) Normal. */
   | 'NORMAL';
 
+/** The change a config.set operation makes: one declared SHARED configuration key, set or unset. */
+export type BulkChangeConfigSetInput = {
+  /** The configuration key. */
+  key: string;
+  /** Remove the key instead of setting it. */
+  unset?: boolean | null | undefined;
+  /** The value, as text. Omit when unsetting. */
+  value?: string | null | undefined;
+  /** STRING, LONG, DOUBLE, BOOLEAN or JSON. Omit when unsetting. */
+  valueType?: string | null | undefined;
+};
+
+/** A request to plan or create a bulk change. */
+export type BulkChangeCreateRequest = {
+  /** The change, for kind config.set. */
+  configSet?: BulkChangeConfigSetInput | null | undefined;
+  /** Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line. */
+  deviceTokens: Array<string>;
+  /** Preview. The intent for kind devices.setEnabled. */
+  devicesSetEnabled?: BulkChangeDevicesSetEnabledInput | null | undefined;
+  /** Preview. The intent for kind facets.set. */
+  facetsSet?: BulkChangeFacetsSetInput | null | undefined;
+  /** Preview. The intent for kind groups.membership. Disabled by default. Check bulkChangeReadiness before use. */
+  groupsMembership?: BulkChangeGroupsMembershipInput | null | undefined;
+  /** The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled and groups.membership are Preview and may change in a minor release. */
+  kind: string;
+  /** Name shown to people. */
+  name: string;
+  /** The limits to run under. */
+  safety?: BulkChangeCreateSafety | null | undefined;
+  /** Preview. Ordered snapshot configuration changes, in place of configSet. */
+  snapshotKeys?: Array<BulkChangeConfigSetInput> | null | undefined;
+  /** Preview. Frozen target for createBulkChange only. Supply an empty deviceTokens list when using a snapshot. Requires snapshot activation. */
+  snapshotToken?: string | null | undefined;
+  /** Preview. Optional ordered waves for the snapshot. */
+  snapshotWaves?: Array<BulkChangeSnapshotWaveInput> | null | undefined;
+  /** Identifier for the operation, unique within the tenant. */
+  token: string;
+};
+
+/** The limits an operation asks to run under. */
+export type BulkChangeCreateSafety = {
+  /** Ambiguous lines that pause the operation. Omit for no limit. */
+  ambiguityThreshold?: number | null | undefined;
+  /** Failed lines that pause the operation. Omit for no limit. */
+  failureThreshold?: number | null | undefined;
+  /** The most lines applied per second. Default 10; at most 50. */
+  maxPostsPerSecond?: number | null | undefined;
+  /** Seconds a device has to answer before its line becomes ambiguous. Default 86400. */
+  settleDeadlineSeconds?: number | null | undefined;
+};
+
+/** Preview. Enable or disable the targeted devices. */
+export type BulkChangeDevicesSetEnabledInput = {
+  /** Preview. True to enable each device, false to disable it. */
+  enabled: boolean;
+};
+
 /** Where an operation is in dispatching its lines. A paused or dispatched operation is a resting state, not a failure. */
 export type BulkChangeDispatch =
   /** Stopped for good: lines not yet applied were cancelled. */
@@ -593,6 +651,24 @@ export type BulkChangeExecutorState =
   | 'UNKNOWN'
   /** Running and making progress. */
   | 'WORKING';
+
+/** Preview. Set one declared SHARED device facet. */
+export type BulkChangeFacetsSetInput = {
+  /** Preview. The declared device facet key. */
+  key: string;
+  /** Preview. The nonblank value as text, in the declaration's type. */
+  value: string;
+  /** Preview. The expected type of the facet declaration. */
+  valueType: string;
+};
+
+/** Preview. Add devices to or remove them from one static device group. */
+export type BulkChangeGroupsMembershipInput = {
+  /** Preview. ADD or REMOVE. Devices already in the requested state are skipped. */
+  action: string;
+  /** Preview. Token of a static device group in this tenant that is not an access scope. */
+  groupToken: string;
+};
 
 /** What happened to a line when it was applied. */
 export type BulkChangeLinePosting =
@@ -644,6 +720,38 @@ export type BulkChangeLineSettlement =
   /** The device was given a newer configuration before it answered for this one. */
   | 'SUPERSEDED';
 
+/** A request to reverse a DISPATCHED or ABORTED bulk change: a new bulk change that puts back, line by line, the value each device held before. */
+export type BulkChangeReversalRequest = {
+  /** Name shown to people. */
+  name: string;
+  /** Positions of the original's lines to reverse, starting at 1. Omit to reverse every applied line. */
+  ordinals?: Array<number> | null | undefined;
+  /** Token of the bulk change to reverse. */
+  original: string;
+  /** Apply every selected line even where the value changed after the original was applied. Needs a second factor verified within five minutes. */
+  overrideChanged?: boolean | null | undefined;
+  /** Apply only these lines even where the value changed since. Needs a second factor verified within five minutes. */
+  overrideOrdinals?: Array<number> | null | undefined;
+  /** The limits to run under. */
+  safety?: BulkChangeCreateSafety | null | undefined;
+  /** Identifier for the reversal, unique within the tenant. Reversing again with the same token and the same request returns the first reversal. */
+  token: string;
+};
+
+/** A change to the limits an operation runs under when it is resumed. Anything looser than the approved contract is refused. */
+export type BulkChangeSafetyInput = {
+  /** Ambiguous lines that pause the operation. At most the approved limit. */
+  ambiguityThreshold?: number | null | undefined;
+  /** Remove the ambiguity limit. Only where the contract has none. */
+  clearAmbiguityThreshold?: boolean | null | undefined;
+  /** Remove the failure limit. Only where the contract has none. */
+  clearFailureThreshold?: boolean | null | undefined;
+  /** Failed lines that pause the operation. At most the approved limit. */
+  failureThreshold?: number | null | undefined;
+  /** The most lines applied per second. At most the approved rate. */
+  maxPostsPerSecond?: number | null | undefined;
+};
+
 /** Criteria for listing operations. */
 export type BulkChangeSearchCriteria = {
   /** Only operations in this dispatch state, one of the BulkChangeDispatch values. Any other value is refused. */
@@ -656,6 +764,16 @@ export type BulkChangeSearchCriteria = {
   pageNumber: number;
   /** Rows per page. */
   pageSize: number;
+};
+
+/** Preview. A named subset of the frozen target selected by tokens or cumulative percentage. */
+export type BulkChangeSnapshotWaveInput = {
+  /** Preview. Explicit members from the snapshot. */
+  deviceTokens?: Array<string> | null | undefined;
+  /** Preview. Wave name. */
+  name: string;
+  /** Preview. Cumulative percentage of the remaining members. */
+  percentage?: number | null | undefined;
 };
 
 /**
@@ -2753,21 +2871,21 @@ export type BulkChangesQueryVariables = Exact<{
 
 export type BulkChangesQuery = { bulkChanges: { results: Array<{ token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, targetCount: number }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
-export type BulkChangeDetailFieldsFragment = { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } };
+export type BulkChangeDetailFieldsFragment = { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null }, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } };
 
 export type BulkChangeQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BulkChangeQuery = { bulkChange: { lastErrorAt: string | null, token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { retrying: number, planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
+export type BulkChangeQuery = { bulkChange: { lastErrorAt: string | null, token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { retrying: number, planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number }, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null } } | null };
 
 export type BulkChangeWithoutRetryDiagnosticsQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BulkChangeWithoutRetryDiagnosticsQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
+export type BulkChangeWithoutRetryDiagnosticsQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, evidence: BulkChangeEvidence, createdAt: string | null, initiator: string, targetKind: string, targetCount: number, executor: BulkChangeExecutorState, pauseReason: string | null, holdCode: string | null, holdSince: string | null, lastProgressAt: string | null, lastErrorCode: string | null, contractVersion: number, contractDigest: string, reversalOf: { token: string } | null, safety: { effectivePostsPerSecond: number, effectiveFailureThreshold: number | null, effectiveAmbiguityThreshold: number | null }, progress: { planned: number, posted: number, refused: number, skipped: number, cancelled: number, confirmed: number, serverApplied: number, failed: number, superseded: number, ambiguous: number, resolved: number, awaitingEvidence: number } } | null };
 
 export type BulkChangeContractQueryVariables = Exact<{
   token: string;
@@ -2783,6 +2901,73 @@ export type BulkChangeLinesQueryVariables = Exact<{
 
 
 export type BulkChangeLinesQuery = { bulkChangeLines: { results: Array<{ ordinal: number, targetToken: string | null, redacted: boolean, posting: BulkChangeLinePosting, settlement: BulkChangeLineSettlement | null, code: string | null, detail: string | null, lastErrorCode: string | null }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
+
+export type PlanBulkChangeQueryVariables = Exact<{
+  request: BulkChangeCreateRequest;
+}>;
+
+
+export type PlanBulkChangeQuery = { planBulkChange: { admittedCount: number, refusedCount: number, planDigest: string, refusals: Array<{ ordinal: number, token: string, code: string }> } };
+
+export type CreateBulkChangeMutationVariables = Exact<{
+  request: BulkChangeCreateRequest;
+}>;
+
+
+export type CreateBulkChangeMutation = { createBulkChange: { token: string, planDigest: string } };
+
+export type StartBulkChangeMutationVariables = Exact<{
+  token: string;
+  contractDigest: string;
+}>;
+
+
+export type StartBulkChangeMutation = { startBulkChange: { dispatch: BulkChangeDispatch } };
+
+export type PauseBulkChangeMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type PauseBulkChangeMutation = { pauseBulkChange: { dispatch: BulkChangeDispatch } };
+
+export type AbortBulkChangeMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type AbortBulkChangeMutation = { abortBulkChange: { dispatch: BulkChangeDispatch } };
+
+export type PreviewBulkChangeResumeQueryVariables = Exact<{
+  token: string;
+  safety?: BulkChangeSafetyInput | null | undefined;
+}>;
+
+
+export type PreviewBulkChangeResumeQuery = { previewBulkChangeResume: { withinContract: boolean, thresholdStillExceeded: boolean, contractDigest: string, contract: string } };
+
+export type ResumeBulkChangeMutationVariables = Exact<{
+  token: string;
+  safety?: BulkChangeSafetyInput | null | undefined;
+  contractDigest: string;
+}>;
+
+
+export type ResumeBulkChangeMutation = { resumeBulkChange: { dispatch: BulkChangeDispatch } };
+
+export type PreviewBulkChangeReversalQueryVariables = Exact<{
+  request: BulkChangeReversalRequest;
+}>;
+
+
+export type PreviewBulkChangeReversalQuery = { previewBulkChangeReversal: { reversibleCount: number, changedSinceCount: number, redactedCount: number, alreadyReversedCount: number, notPostedCount: number, planDigest: string } };
+
+export type ReverseBulkChangeMutationVariables = Exact<{
+  request: BulkChangeReversalRequest;
+}>;
+
+
+export type ReverseBulkChangeMutation = { reverseBulkChange: { token: string, planDigest: string } };
 
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
@@ -3834,6 +4019,14 @@ export const BulkChangeDetailFieldsFragmentDoc = new TypedDocumentString(`
   holdSince
   lastProgressAt
   lastErrorCode
+  reversalOf {
+    token
+  }
+  safety {
+    effectivePostsPerSecond
+    effectiveFailureThreshold
+    effectiveAmbiguityThreshold
+  }
   contractVersion
   contractDigest
   progress {
@@ -4978,6 +5171,14 @@ export const BulkChangeDocument = new TypedDocumentString(`
   holdSince
   lastProgressAt
   lastErrorCode
+  reversalOf {
+    token
+  }
+  safety {
+    effectivePostsPerSecond
+    effectiveFailureThreshold
+    effectiveAmbiguityThreshold
+  }
   contractVersion
   contractDigest
   progress {
@@ -5017,6 +5218,14 @@ export const BulkChangeWithoutRetryDiagnosticsDocument = new TypedDocumentString
   holdSince
   lastProgressAt
   lastErrorCode
+  reversalOf {
+    token
+  }
+  safety {
+    effectivePostsPerSecond
+    effectiveFailureThreshold
+    effectiveAmbiguityThreshold
+  }
   contractVersion
   contractDigest
   progress {
@@ -5062,6 +5271,90 @@ export const BulkChangeLinesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<BulkChangeLinesQuery, BulkChangeLinesQueryVariables>;
+export const PlanBulkChangeDocument = new TypedDocumentString(`
+    query PlanBulkChange($request: BulkChangeCreateRequest!) {
+  planBulkChange(request: $request) {
+    admittedCount
+    refusedCount
+    refusals {
+      ordinal
+      token
+      code
+    }
+    planDigest
+  }
+}
+    `) as unknown as TypedDocumentString<PlanBulkChangeQuery, PlanBulkChangeQueryVariables>;
+export const CreateBulkChangeDocument = new TypedDocumentString(`
+    mutation CreateBulkChange($request: BulkChangeCreateRequest!) {
+  createBulkChange(request: $request) {
+    token
+    planDigest
+  }
+}
+    `) as unknown as TypedDocumentString<CreateBulkChangeMutation, CreateBulkChangeMutationVariables>;
+export const StartBulkChangeDocument = new TypedDocumentString(`
+    mutation StartBulkChange($token: String!, $contractDigest: String!) {
+  startBulkChange(token: $token, contractDigest: $contractDigest) {
+    dispatch
+  }
+}
+    `) as unknown as TypedDocumentString<StartBulkChangeMutation, StartBulkChangeMutationVariables>;
+export const PauseBulkChangeDocument = new TypedDocumentString(`
+    mutation PauseBulkChange($token: String!) {
+  pauseBulkChange(token: $token) {
+    dispatch
+  }
+}
+    `) as unknown as TypedDocumentString<PauseBulkChangeMutation, PauseBulkChangeMutationVariables>;
+export const AbortBulkChangeDocument = new TypedDocumentString(`
+    mutation AbortBulkChange($token: String!) {
+  abortBulkChange(token: $token) {
+    dispatch
+  }
+}
+    `) as unknown as TypedDocumentString<AbortBulkChangeMutation, AbortBulkChangeMutationVariables>;
+export const PreviewBulkChangeResumeDocument = new TypedDocumentString(`
+    query PreviewBulkChangeResume($token: String!, $safety: BulkChangeSafetyInput) {
+  previewBulkChangeResume(token: $token, safety: $safety) {
+    withinContract
+    thresholdStillExceeded
+    contractDigest
+    contract
+  }
+}
+    `) as unknown as TypedDocumentString<PreviewBulkChangeResumeQuery, PreviewBulkChangeResumeQueryVariables>;
+export const ResumeBulkChangeDocument = new TypedDocumentString(`
+    mutation ResumeBulkChange($token: String!, $safety: BulkChangeSafetyInput, $contractDigest: String!) {
+  resumeBulkChange(
+    token: $token
+    safety: $safety
+    contractDigest: $contractDigest
+  ) {
+    dispatch
+  }
+}
+    `) as unknown as TypedDocumentString<ResumeBulkChangeMutation, ResumeBulkChangeMutationVariables>;
+export const PreviewBulkChangeReversalDocument = new TypedDocumentString(`
+    query PreviewBulkChangeReversal($request: BulkChangeReversalRequest!) {
+  previewBulkChangeReversal(request: $request) {
+    reversibleCount
+    changedSinceCount
+    redactedCount
+    alreadyReversedCount
+    notPostedCount
+    planDigest
+  }
+}
+    `) as unknown as TypedDocumentString<PreviewBulkChangeReversalQuery, PreviewBulkChangeReversalQueryVariables>;
+export const ReverseBulkChangeDocument = new TypedDocumentString(`
+    mutation ReverseBulkChange($request: BulkChangeReversalRequest!) {
+  reverseBulkChange(request: $request) {
+    token
+    planDigest
+  }
+}
+    `) as unknown as TypedDocumentString<ReverseBulkChangeMutation, ReverseBulkChangeMutationVariables>;
 export const DeviceCredentialsDocument = new TypedDocumentString(`
     query DeviceCredentials($criteria: DeviceCredentialSearchCriteria!) {
   deviceCredentials(criteria: $criteria) {
