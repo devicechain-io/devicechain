@@ -553,10 +553,25 @@ describe('section headers as accessible disclosure buttons', () => {
 });
 
 describe('Device Profiles', () => {
-  it('says what is inside a profile', () => {
+  it('says what is inside a profile', async () => {
     renderWith(['device:read'], '/');
-    expect(screen.getByText('rules, metrics, commands')).toBeTruthy();
-    expect(link(/^Device Profiles/)).toBeTruthy();
+    const profile = screen.getByRole('link', { name: 'Device Profiles', description: 'rules, metrics, commands' });
+    expect(profile.textContent).toBe('Device Profiles');
+    expect(profile.getAttribute('aria-describedby')).toBeTruthy();
+    expect(profile.hasAttribute('title')).toBe(false);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    fireEvent.pointerMove(profile, { pointerType: 'mouse' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect((await screen.findByRole('tooltip')).textContent).toBe('rules, metrics, commands');
+    fireEvent.pointerLeave(profile, { pointerType: 'mouse' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+
+    fireEvent.focus(profile);
+    expect(screen.getByRole('tooltip').textContent).toBe('rules, metrics, commands');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 });
 

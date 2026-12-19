@@ -15,11 +15,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   have: new Set<string>(),
+  authorities: ['device:read'],
   checkAvailability: undefined as undefined | ((token: string) => Promise<boolean>),
 }));
 
 // Every write the dashboard API offers is faked, so a test can assert the import made only
 // the one it should: a create. An update would overwrite, a publish would skip the draft.
+vi.mock('@/auth/AuthProvider', () => ({
+  useAuth: () => ({ claims: { authorities: h.authorities } }),
+}));
 vi.mock('@/lib/api/dashboards', () => ({
   createDashboard: vi.fn(),
   getDashboard: vi.fn(),
@@ -49,7 +53,8 @@ vi.mock('../editor/EntityPicker', () => ({
 import { createDashboard, getDashboard, publishDashboard, updateDashboard } from '@/lib/api/dashboards';
 import { MAX_IMPORT_TEXT_BYTES } from './importDefinition';
 import { DashboardImportDrawer } from './DashboardImportDrawer';
-import { DASHBOARD_TEMPLATES } from './templates';
+import en from '@/i18n/locales/en/dashboards.json';
+import { DASHBOARD_TEMPLATES, templateJson } from './templates';
 
 const box = { base: { mode: 'grid' as const, col: 0, row: 0, cols: 6, rows: 4 } };
 const exported = JSON.stringify({
@@ -74,6 +79,7 @@ function open(source: { text?: string; name?: string }, onCreated = vi.fn()) {
 
 beforeEach(() => {
   h.have = new Set();
+  h.authorities = ['device:read'];
   h.checkAvailability = undefined;
   vi.mocked(getDashboard).mockReset();
   vi.mocked(updateDashboard).mockReset();
@@ -234,9 +240,25 @@ describe('DashboardImportDrawer', () => {
 
   it('a template asks for a device to bind, and offers to leave it unbound', async () => {
     const detail = DASHBOARD_TEMPLATES.find((t) => t.id === 'device-detail')!;
-    open({ text: detail.json, name: 'Device detail' });
+    open({ text: templateJson(detail, (key) => en[key as keyof typeof en]), name: 'Device detail' });
     await screen.findByText('Bindings to review');
     expect(screen.getByText('Not bound yet.')).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Device detail');
   });
+});
+
+it('offers an unbound draft without looking for devices when the caller cannot read them', async () => {
+  h.authorities = ['dashboard:write'];
+  const energy = DASHBOARD_TEMPLATES.find((t) => t.id === 'energy')!;
+  open({ text: templateJson(energy, (key) => en[key as keyof typeof en]), name: 'Energy' });
+  await screen.findByLabelText('Name');
+  expect(screen.queryByText('Bindings to review')).toBeNull();
+  expect(screen.queryByLabelText('pick-device')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('token'), { target: { value: 'plant-energy' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create draft' }));
+  await waitFor(() => expect(createDashboard).toHaveBeenCalledTimes(1));
+  const saved = JSON.parse(vi.mocked(createDashboard).mock.calls[0][0].definition!);
+  expect(saved.slots.meter).toEqual({ type: 'device', label: 'Electricity meter' });
 });

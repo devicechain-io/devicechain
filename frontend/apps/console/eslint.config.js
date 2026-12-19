@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// ESLint flat config for the console — its SOLE purpose is the ADR-066
+// ESLint flat config for the console. Its string rule implements the ADR-066
 // sub-workstream (b) string-externalization sweep: eslint-plugin-i18next's
 // `no-literal-string` rule enumerates every user-facing string literal still
 // hard-coded in JSX so none is missed (the AdminUser popover slipping through the
@@ -68,7 +68,7 @@ const EXTRA_ATTRS = [
   //    (styling + query selectors), not rendered anywhere.
   //  - theme: Sonner's 'dark' | 'light' | 'system' enum.
   //  - fallback: ColorField's default hex swatch ('#1f2937'), a color code.
-  'data-sidebar', 'data-mobile', 'theme', 'fallback',
+  'data-sidebar', 'data-mobile', 'data-state', 'theme', 'fallback',
   // Registry-kit i18n/technical discriminants, never display text:
   //  - i18nKey: a catalog key. On a RegistryResource it's the family prefix
   //    ('deviceType'); on react-i18next's <Trans> it's the message key. A key,
@@ -89,6 +89,17 @@ const EXTRA_CALLEES = [
   'cn', 'cva', 'clsx', 'cx', 'twMerge', 'tv', 'navigate', 'leaveGuarded', 'act', 'e',
 ];
 const EXTRA_WORDS = ['^DeviceChain$'];
+
+const noNativeTitles = [
+  {
+    selector: 'JSXOpeningElement[name.name=/^[a-z]/][name.name!="iframe"] > JSXAttribute[name.name="title"]',
+    message: 'Use the console tooltip for hints. Keep title on iframes for their accessible name.',
+  },
+  {
+    selector: 'JSXOpeningElement[name.name=/^(Button|IconButton|ToggleButton|Badge|Link|NavLink|RadioGroupItem)$/] > JSXAttribute[name.name="title"]',
+    message: 'Use the console tooltip. This control forwards title to the DOM.',
+  },
+];
 
 export default [
   {
@@ -207,6 +218,7 @@ export default [
       // argument for gating in the linter rather than in review.
       'no-restricted-syntax': [
         'error',
+        ...noNativeTitles,
         {
           selector: 'JSXOpeningElement > JSXIdentifier[name="select"]',
           message:
@@ -234,7 +246,7 @@ export default [
     // components/ui IS the place native elements are allowed: it is what wraps them.
     // Without this the primitives could not be written at all.
     files: ['src/components/ui/**/*.{ts,tsx}'],
-    rules: { 'no-restricted-syntax': 'off' },
+    rules: { 'no-restricted-syntax': ['error', ...noNativeTitles] },
   },
 
   {

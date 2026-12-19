@@ -61,8 +61,8 @@ Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `sto
 | `stored-receipt` | user-management | every receipt in the journal except a release |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
 | `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
-| `activation-binding` | user-management | reserved for a request to one owner |
-| `owner-operation` | an owner's per-boot key | reserved for owner endpoints |
+| `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
+| `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
 
 user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
 
@@ -79,6 +79,25 @@ Each device-management and command-delivery process makes an Ed25519 key at star
 user-management asks Kubernetes to review the token, then reads the live pod: namespace, account, UIDs, labels, one container, and an image digest that the catalogue gives to that area. It answers a challenge that is good once, for 15 seconds, on that replica, for that token. After the proof of possession it reviews the workload again. The registry key then signs a statement that names the instance and the running container (`OwnerBoot`). It lasts two minutes at most and never outlives the token.
 
 Enrolment never creates the registry key. Until the first activation makes one, the endpoint answers 503 before it reviews anything, and the owner treats that as normal. Nothing gates on enrolment. A verifier supplies the boot it expects from its own reading of the cluster, never from the statement.
+
+## Owner operations
+
+user-management asks for each receipt with a signed `OwnerOperation`. It names the round, the receipt, the one process that must answer (`OwnerBoot`) and a deadline at most 15 minutes ahead. `OwnerProcess.Answer` opens it with the registry key of the last enrolment, hands it to the service to apply, and signs an `OwnerReceipt` over the exact request with the process key. After a key rotation an owner refuses until it has enrolled again. `OwnerOperation.VerifyReceipt` is the collector's side.
+
+The signature makes a request authentic, not applicable. The owner still compares tenant, placement, erasure floor, deadline and its own state under its exclusive lock, and returns the database time of that transaction. A receipt given before COMMIT expires at the deadline. ACK and RELEASED do not expire.
+
+| Receipt | device-management | command-delivery |
+| --- | --- | --- |
+| STAGED | stage and identity written together | the same, and no open attempt |
+| WRITERS_IDLE | stage read back under the exclusive lock | the same. It never creates a stage |
+| GRANTS_CLEAR | never | no SENT command behind the stage |
+| HANDOFFS_CLEAR | never | **refused**: while a tenant is in SHADOW no table accounts for a handoff in progress |
+| ACK | commit, then read back | the same, with the dispatch gate bound to device-management's purge floor |
+| RELEASED | release stored, stage removed | the same |
+
+A RELEASED request carries user-management's stored RELEASE evidence, and the owner stores those bytes. Its signer may be a rotated key that the owner cannot look up, so the signature on the request vouches for it. The owner checks that it states this operation, round and census.
+
+No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
 
 ## Owner state
 

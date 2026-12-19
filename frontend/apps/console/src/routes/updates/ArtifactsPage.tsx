@@ -11,6 +11,7 @@
 // Routed page: the AreaGate in App.tsx renders the "not deployed" state on 'absent' only.
 // Everything else (including an unanswered discovery) lets the service answer.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
@@ -187,7 +188,9 @@ export default function ArtifactsPage() {
                       <ArtifactStateBadge state={a.state} />
                     </DataTableCell>
                     <DataTableCell className="whitespace-nowrap text-muted-foreground">
-                      <span title={t('exactBytes', { bytes: a.sizeBytes })}>{formatBytes(a.sizeBytes)}</span>
+                      <TextTooltip text={t('exactBytes', { bytes: a.sizeBytes })} showOnTouch>
+                        <span tabIndex={0}>{formatBytes(a.sizeBytes)}</span>
+                      </TextTooltip>
                     </DataTableCell>
                     {/* The chip is a button inside a clickable row: stop the click so
                         copying a digest does not also navigate away. */}

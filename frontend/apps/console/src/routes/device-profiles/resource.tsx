@@ -226,7 +226,7 @@ const metricColumns: DefinitionColumn<MetricDefinition>[] = [
 function CalculatedBadge() {
   const { t } = useTranslation('deviceProfiles');
   return (
-    <Badge variant="secondary" title={t('metricCalculatedBadgeTitle')}>
+    <Badge variant="secondary" tooltip={t('metricCalculatedBadgeTitle')}>
       {t('metricKindCalculated')}
     </Badge>
   );
