@@ -22,13 +22,13 @@
 //   - the answers belong to the VIEWER (tenant, who, what they may see): when the viewer changes,
 //     the held answers are dropped, what was asked for the old viewer is cancelled, and an answer
 //     that arrives late is ignored -- one viewer's total is never handed to another;
-//   - a refusal that cannot change by asking again (a target over the limit, mixed units, no
+//   - a refusal that cannot change by asking again (a target over the limit, no
 //     access) is NEVER retried, and says so (`retry: 'never'`), so a card stops asking.
 //
 // Every outcome is a value of FleetLatestOutcome, never a thrown error and never a partial number:
 // a failed read cannot be mistaken for a figure by a caller that forgets to check.
 
-import { errorCode, isForbiddenError, isSchemaSkewError } from '@devicechain/client';
+import { decodeToken, errorCode, isForbiddenError, isSchemaSkewError } from '@devicechain/client';
 
 import type { FleetTarget } from './types';
 
@@ -42,6 +42,14 @@ export const FLEET_REFRESH_MS = 60_000;
 // The longest one attempt may take. The server gives a total five seconds; this leaves it room and
 // the network its own, and no more: a total that has not answered by then is not coming.
 export const FLEET_DEADLINE_MS = 8_000;
+
+/** Identifies the tenant, principal and access grants that a fleet total belongs to. */
+export function fleetViewerKey(token: string | null): string | null {
+  const claims = token ? decodeToken(token) : null;
+  if (!claims) return null;
+  const sorted = (values: readonly string[] | undefined) => [...(values ?? [])].sort();
+  return JSON.stringify([claims.tenant, claims.username, sorted(claims.roles), sorted(claims.authorities), sorted(claims.scopeAnchors)]);
+}
 
 // What a card asks of the server.
 export interface FleetLatestRequest {
@@ -106,10 +114,8 @@ const NEVER: ReadonlySet<FleetRefusalCode> = new Set([
   'INVALID_REQUEST',
   'FLEET_LIMIT_20000',
   'FLEET_UNKNOWN_UNIT',
-  'FLEET_MIXED_UNITS',
   'FLEET_INVALID_VALUE',
   'FORBIDDEN',
-  'UNSUPPORTED_SERVER',
 ]);
 
 const KNOWN: ReadonlySet<string> = new Set([
@@ -126,13 +132,13 @@ const KNOWN: ReadonlySet<string> = new Set([
 
 // The code a failed read carries. A code this build does not know, and a failure with none (the
 // network, a gateway), is UNAVAILABLE: it may pass, so it is tried again at the next refresh. A
-// server that predates the field is told apart by its schema error, and is not asked again.
+// pod that predates the field is told apart by its schema error and can be replaced during rollout.
 export function fleetRefusalCode(err: unknown): FleetRefusalCode {
   if (isForbiddenError(err)) return 'FORBIDDEN';
   const code = errorCode(err);
   if (code !== null && KNOWN.has(code)) return code as FleetRefusalCode;
   // DashboardFleetLatestMeasurement is optional on older device-state pods. The card has
-  // no equivalent query there, so stop reading and tell the viewer the feature is unavailable.
+  // no equivalent query there, so tell the viewer why and retry at the regular cadence.
   if (isSchemaSkewError(err) && err.kind === 'unsupported') return 'UNSUPPORTED_SERVER';
   const message = err instanceof Error ? err.message : '';
   if (/(?:cannot query field ["']?fleetLatestMeasurement|unknown type ["']?FleetLatestMeasurementTargetInput)\b/i.test(message)) {

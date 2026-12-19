@@ -20,7 +20,7 @@ import { BulkChangeLines } from './BulkChangeLines';
 import { WavePlan } from './WavePlan';
 
 const COUNT_GROUPS = [
-  { label: 'posting', counts: ['planned', 'posted', 'refused', 'skipped', 'cancelled'] },
+  { label: 'posting', counts: ['planned', 'retrying', 'posted', 'refused', 'skipped', 'cancelled'] },
   { label: 'settlement', counts: ['awaitingEvidence', 'confirmed', 'serverApplied', 'failed', 'superseded', 'ambiguous', 'resolved'] },
 ] as const;
 
@@ -34,10 +34,6 @@ function BulkChangeDetail({ token }: { token: string }) {
   const [refresh, setRefresh] = useState(0);
   const { data: change, loading, error, refetch } = useQuery(() => getBulkChange(token), [refresh]);
   const pacing = change?.holdCode === 'RATE_LIMIT';
-  const retrying = change?.progress.retrying;
-  const errorLabel = retrying != null && retrying > 0 ? 'currentErrorCode'
-    : retrying === 0 || change?.progress.planned === 0 ? 'recoveredErrorCode'
-    : 'lastErrorCode';
   const facts = change && [
     [t('kind'), t(`kind_${change.kind}`, { defaultValue: change.kind })],
     [t('createdAt'), formatDateTime(change.createdAt)],
@@ -102,7 +98,7 @@ function BulkChangeDetail({ token }: { token: string }) {
               )}
               {change.lastErrorCode && (
                 <div>
-                  <dt className="text-muted-foreground">{t(errorLabel)}</dt>
+                  <dt className="text-muted-foreground">{t('lastErrorCode')}</dt>
                   <dd>
                     {change.lastErrorCode}
                     {change.lastErrorAt && (
@@ -119,12 +115,15 @@ function BulkChangeDetail({ token }: { token: string }) {
               <div key={label} className="space-y-1">
                 <h3 className="text-sm font-medium">{t(label)}</h3>
                 <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-                  {counts.map((state) => (
-                    <div key={state}>
-                      <dt className="text-muted-foreground">{t(`count_${state}`)}</dt>
-                      <dd className="tabular-nums">{formatNumber(change.progress[state])}</dd>
-                    </div>
-                  ))}
+                  {counts.map((state) => {
+                    const count = change.progress[state];
+                    return count == null ? null : (
+                      <div key={state}>
+                        <dt className="text-muted-foreground">{t(`count_${state}`)}</dt>
+                        <dd className="tabular-nums">{formatNumber(count)}</dd>
+                      </div>
+                    );
+                  })}
                 </dl>
               </div>
             ))}
