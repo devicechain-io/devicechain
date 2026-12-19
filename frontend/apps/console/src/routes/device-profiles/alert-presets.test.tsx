@@ -313,8 +313,10 @@ describe('the preview in the form', () => {
     vi.mocked(validateDetectionRule).mockResolvedValueOnce({ ok: false, message: 'nope', warnings: [] });
     render(<DetectionRuleForm profileToken="p" entity={stored} onDone={() => {}} />);
     const button = (await screen.findByRole('button', { name: 'Run preview' })) as HTMLButtonElement;
-    await waitFor(() => expect(button.title).toMatch(/compile errors/i), { timeout: 3000 });
+    const reason = await screen.findByRole('group', { name: 'Run preview', description: /compile errors/i });
     expect(button.disabled).toBe(true);
+    fireEvent.focus(reason);
+    expect(screen.getByRole('tooltip').textContent).toMatch(/compile errors/i);
   });
 });
 

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import '@/routes/trust-anchors/catalog';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -26,8 +27,8 @@ export function X509CredentialDetails({ credential: c }: { credential: DeviceCre
   return (
     <div className="space-y-1">
       <div className="text-xs text-foreground">{t('credentialCn', { cn: cert.subjectCn })}</div>
-      <div className="break-all font-mono text-xs text-muted-foreground" title={t('pinLabel')}>
-        {cert.fingerprintSha256}
+      <div className="break-all font-mono text-xs text-muted-foreground">
+        <span className="font-sans">{t('pinLabel')} </span>{cert.fingerprintSha256}
       </div>
       {anchor && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -52,7 +53,9 @@ export function X509Expiry({ expiresAt }: { expiresAt: string | null | undefined
   const days = daysUntil(expiresAt);
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span title={t('expiryChainHint')}>{formatTime(expiresAt)}</span>
+      <TextTooltip text={t('expiryChainHint')} showOnTouch>
+        <span tabIndex={0}>{formatTime(expiresAt)}</span>
+      </TextTooltip>
       {days !== null && days < 0 && <Badge variant="destructive">{t('expiredBadge')}</Badge>}
       {days !== null && days >= 0 && days <= EXPIRY_WARN_DAYS && (
         <Badge variant="warning">{t('expiresSoonBadge', { days })}</Badge>

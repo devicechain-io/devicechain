@@ -84,7 +84,7 @@ export function AddWidgetMenu({
                 <span
                   className="ml-4 whitespace-nowrap text-xs tabular-nums text-muted-foreground"
                   data-testid={`add-widget-footprint-${descriptor.id}`}
-                  title={t('widgetMenuFootprint', { size: formatSpan(footprintOf(descriptor)) })}
+                  aria-label={t('widgetMenuFootprint', { size: formatSpan(footprintOf(descriptor)) })}
                 >
                   {formatSpan(footprintOf(descriptor))}
                 </span>
