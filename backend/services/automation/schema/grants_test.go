@@ -18,7 +18,7 @@ import (
 func TestTheManifestCoversTheChainExactly(t *testing.T) {
 	chain := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable,
 		"intents", "intent_versions", "intent_events", "intent_runtime", "intent_evaluation_events", "intent_prune_queue",
-		"intent_configuration_counts", "intent_plans"}
+		"intent_configuration_counts", "intent_actuation_policies", "intent_promotions", "intent_plans"}
 	ungranted, unknown := ManifestCoverage(chain, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)
@@ -42,11 +42,14 @@ func TestTheManifestGrantsOnlyWhatServingNeeds(t *testing.T) {
 				require.Containsf(t, []string{"intent_runtime", "intent_plans", "intent_evaluation_events"}, g.Table, "%s: only the reconciler's evidence and runtime tables are deleted from", g.Table)
 			}
 			if p == rdb.PrivUpdate {
-				require.Containsf(t, []string{"intents", "intent_runtime", "intent_prune_queue", "intent_configuration_counts"}, g.Table, "%s: only these are updated as a whole row", g.Table)
+				require.Containsf(t, []string{"intents", "intent_runtime", "intent_prune_queue", "intent_configuration_counts", "intent_actuation_policies"}, g.Table, "%s: only these are updated as a whole row", g.Table)
 			}
 		}
-		if g.Table != "intent_events" {
+		if g.Table != "intent_events" && g.Table != "intent_promotions" {
 			require.Empty(t, g.Columns, g.Table)
+		}
+		if g.Table == "intent_promotions" {
+			require.Equal(t, map[rdb.Priv][]string{rdb.PrivUpdate: {"reviews", "revoked_at", "revoked_by"}}, g.Columns)
 		}
 		if g.Table == rdb.MigrationTableName(Area) {
 			require.Equal(t, []rdb.Priv{rdb.PrivSelect}, g.Privs, "the runtime role must not write the migration table")
