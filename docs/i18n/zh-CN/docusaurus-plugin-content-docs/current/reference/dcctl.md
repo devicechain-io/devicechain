@@ -5726,7 +5726,11 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
-如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。
+创建新实例时，请使用 `dcctl install` 和 `dcctl bootstrap`，或使用这两条命令的终端界面。
+安装指南：https://docs.devicechain.io/deployment/bootstrap
+
+如果实例已直接使用 Helm 安装，请按照现有 Helm 安装的升级流程操作：
+https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade
 
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.

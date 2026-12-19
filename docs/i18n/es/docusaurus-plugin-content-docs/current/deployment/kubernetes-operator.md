@@ -36,7 +36,18 @@ NAME   PROVIDER   CLUSTER           PROFILE   REQUESTED   OPERATION   READY   RU
 prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1.0.3    12d
 ```
 
-## Desplegando con Helm
+<a id="desplegando-con-helm"></a>
+
+## Instalación con dcctl {#deploying-with-helm}
+
+Sigue la [guía de instalación](./bootstrap.md) para preparar el clúster y crear una
+instancia. El [instalador de terminal](./install-terminal-ui.md) te guía por los
+mismos comandos.
+
+```bash
+dcctl install local --compact
+dcctl bootstrap local devicechain --host localhost --no-tls
+```
 
 El chart en `deploy/helm/devicechain` renderiza:
 
@@ -65,16 +76,14 @@ tokens de inicio de sesión. Las áreas que almacenan credenciales de integraci�
 las suyas con ella. Sin la clave, el chart falla el renderizado en lugar de dejar que
 `user-management` entre en crash-loop.
 
-Genera un valor (`openssl rand -base64 32`), consérvalo y pasa el **mismo** valor en cada
-instalación y actualización. Una clave nueva vuelve ilegibles los secretos ya almacenados bajo
-la anterior, e impide que nadie inicie sesión. `dcctl bootstrap` acuña esta clave y la deposita
-en escrow por ti; solo tienes que suministrarla tú cuando manejas el chart directamente.
+En una instalación nueva, `dcctl bootstrap` genera la clave y, de forma predeterminada, guarda una copia en custodia (`--no-escrow` lo desactiva). `dcctl upgrade`
+reutiliza la misma clave. Cambiarla impide leer los secretos almacenados e iniciar sesión.
 
 El chart guarda la clave en `dci-<id>-root-key`. Solo montan ese Secret las áreas habilitadas
-que abren el almacén de secretos o derivan claves para credenciales. Si proporcionas la configuración
-en línea, el chart crea el Secret con el valor de los ejemplos de abajo. Para gestionar el Secret
-tú mismo, créalo en `dci-<id>` con `immutable: true` y una entrada `rootKey` que contenga la misma clave de 32 bytes
-codificada en base64 y establece `instance.existingRootKeySecret=dci-<id>-root-key`.
+que abren el almacén de secretos o derivan claves de credenciales. El chart puede generar
+el Secret de `instance.config.infrastructure.secrets.rootKey`. Una clave externa usa
+`instance.existingRootKeySecret=dci-<id>-root-key`, con `immutable: true` y la clave original
+de 32 bytes codificada en base64 bajo `rootKey` en el espacio de nombres de la instancia.
 
 El chart necesita conectarse al clúster para comparar la clave proporcionada con las copias
 desplegadas. Argo CD, `helm template | kubectl apply` y `--dry-run` del lado del cliente
@@ -99,46 +108,13 @@ Las áreas que usan la clave raíz leen `instance`. Las demás áreas que montan
 leen `instance-runtime`, que contiene la misma configuración sin la clave raíz. Las áreas con su
 propio Secret de configuración reducida, como `automation`, se configuran por separado. Una edición
 manual no reinicia los pods, así que reinicia los Deployments afectados. Si la configuración está
-administrada por dcctl o Helm, usa preferentemente `dcctl upgrade` o `helm upgrade` para volver a
-generar ambas entradas y reiniciar los pods de forma gradual.
+administrada por `dcctl`, usa `dcctl upgrade` para volver a generar ambas entradas y reiniciar los pods de forma gradual.
 
-```bash
-DC_ROOT_KEY="$(openssl rand -base64 32)"   # genérala UNA vez, y consérvala
+### Versiones publicadas {#released-version}
 
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
+Elige una versión siguiendo los [pasos para instalar una versión específica](./releases-and-upgrades.md#installing-a-specific-version).
 
-# Ejecuta un conjunto menor de servicios. Todos los perfiles necesitan la clave
-# raíz, también los más pequeños.
-helm install dc deploy/helm/devicechain --set profile=telemetry \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY"
-```
-
-### Instalar una versión publicada {#released-version}
-
-Para instalar una versión publicada, fija la etiqueta de imagen a una versión. Las imágenes
-publicadas son públicas en `ghcr.io/devicechain-io`, así que no hace falta construir nada
-localmente. Sustituye `<version>` por una etiqueta realmente publicada; la
-[página de versiones](https://github.com/devicechain-io/devicechain/releases) las lista.
-
-```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
-
-[Versiones y actualizaciones](./releases-and-upgrades.md) explica el modelo de versionado y el
-procedimiento de actualización. Cómo actualizas depende de cómo se creó la instancia:
-
-- **Una instancia que arrancaste con bootstrap** requiere dos comandos. `dcctl install` mueve el
-  operador, que pertenece al clúster. `dcctl upgrade` mueve el bróker y el almacén de eventos de
-  la instancia, su documento de configuración y su versión desplegada, que pertenecen a la
-  instancia. El operador no forma parte del chart, así
-  que algo externo al chart tiene que moverlo.
-- **Una instancia gobernada solo desde el chart** requiere `helm upgrade`, con tus valores
-  [trasladados a mano](./releases-and-upgrades.md#chart-only-upgrade).
+Para actualizar, consulta [Actualizaciones progresivas](./releases-and-upgrades.md#rolling-upgrades). Si instalaste la instancia directamente con Helm, consulta [Actualizar una instalación existente de Helm](./releases-and-upgrades.md#chart-only-upgrade).
 
 ### Reglas de selección de servicios {#selection-rules}
 

@@ -235,6 +235,10 @@ for DeviceChain and walks through installing onto it.
 
 ## Install
 
+Follow the [installation guide](https://docs.devicechain.io/deployment/bootstrap) to
+install DeviceChain with `dcctl`. For a guided setup, use the
+[terminal installer](https://docs.devicechain.io/deployment/install-terminal-ui).
+
 `dcctl` is the command-line tool that installs and runs DeviceChain. Download it for Linux, macOS
 or Windows from the [releases page](https://github.com/devicechain-io/devicechain/releases). It
 carries the Helm chart, the operator manifests and the OpenTofu configuration inside it, so the
@@ -265,6 +269,9 @@ dcctl install local
 # Create an instance served at http://localhost/.
 dcctl bootstrap local devicechain --host localhost --no-tls
 ```
+
+To upgrade, use the target release's `dcctl` and follow
+[Rolling upgrades](https://docs.devicechain.io/deployment/releases-and-upgrades#rolling-upgrades).
 
 Bootstrap prints the console URL and a generated password for `superuser@devicechain.local`.
 [Your first device](https://docs.devicechain.io/quickstart/first-device) continues from here. It
