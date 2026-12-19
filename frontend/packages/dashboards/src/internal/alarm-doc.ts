@@ -51,6 +51,35 @@ export interface AlarmsQueryVariables {
   criteria: AlarmSearchCriteriaInput;
 }
 
+// The same read without the display fields, for a service that predates them (a rolling upgrade
+// can leave a viewer talking to an older device-management). See readAlarmPage.
+export const ALARMS_QUERY_BASE = `
+  query DashboardAlarmsBase($criteria: AlarmSearchCriteria!) {
+    alarms(criteria: $criteria) {
+      results {
+        token
+        originatorType
+        originatorToken
+        alarmKey
+        metricKey
+        state
+        acknowledged
+        severity
+        raisedTime
+        clearedTime
+        acknowledgedTime
+        acknowledgedBy
+        lastValue
+      }
+      pagination {
+        totalRecords
+      }
+    }
+  }
+` as unknown as TypedDocument<AlarmsQueryResult, AlarmsQueryVariables>;
+
+// The display fields are null for a caller without tenant-wide device:read and for older alarm
+// records; the widgets then show the alarm key, the device token and a bare number.
 export const ALARMS_QUERY = `
   query DashboardAlarms($criteria: AlarmSearchCriteria!) {
     alarms(criteria: $criteria) {
@@ -68,6 +97,10 @@ export const ALARMS_QUERY = `
         acknowledgedTime
         acknowledgedBy
         lastValue
+        alarmName
+        lastValueMetricKey
+        unit
+        originatorName
       }
       pagination {
         totalRecords

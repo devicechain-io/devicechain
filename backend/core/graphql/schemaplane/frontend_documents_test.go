@@ -27,7 +27,7 @@ var frontendDocumentGroups = []struct {
 	{"packages/dashboards/src/queries.ts", "device-management", "CUSTOMER_DEVICES ANCHOR_DEVICES DEVICES_BY_TOKEN DEVICE_NAMES DECLARED_METRICS LIST_DEVICES LIST_CUSTOMERS LIST_AREAS LIST_ASSETS"},
 	{"packages/dashboards/src/queries.ts", "event-management", "BUCKETED_MEASUREMENTS"},
 	{"packages/dashboards/src/map-entities.ts", "device-management", "ASSETS AREAS"},
-	{"packages/dashboards/src/internal/alarm-doc.ts", "device-management", "ALARMS_QUERY ALARM_DEVICE_TYPES ALARM_TYPE_COUNTS ALARM_SEVERITY_COUNTS ALARM_STREAM ACKNOWLEDGE_ALARM CLEAR_ALARM"},
+	{"packages/dashboards/src/internal/alarm-doc.ts", "device-management", "ALARMS_QUERY ALARMS_QUERY_BASE ALARM_DEVICE_TYPES ALARM_TYPE_COUNTS ALARM_SEVERITY_COUNTS ALARM_STREAM ACKNOWLEDGE_ALARM CLEAR_ALARM"},
 	{"packages/dashboards/src/internal/command-doc.ts", "command-delivery", "COMMANDS_QUERY CREATE_COMMAND"},
 	{"packages/dashboards/src/internal/device-info-doc.ts", "device-management", "DEVICE_INFO_QUERY DEVICE_INFO_ANCHORS_QUERY"},
 	{"packages/dashboards/src/internal/location-doc.ts", "device-state", "LATEST_LOCATIONS_QUERY"},
