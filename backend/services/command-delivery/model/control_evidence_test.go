@@ -623,7 +623,7 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: reader, floor: control.ClaimFloor{
 		Tenant: "A", Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now(),
 	}}
-	var after string
+	var after controlFloorScan
 	populated, complete, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, populated && complete && ok, "correction discovers a hold whose fact was dropped")
 	var cursor uint
@@ -776,7 +776,7 @@ func TestDispatchFloorStaysFreshAcrossHealthy129TenantScan(t *testing.T) {
 		tenants[i] = fmt.Sprintf("floor-%03d", i)
 	}
 	api.ControlFloorTenants = func(context.Context) ([]string, error) { return tenants, nil }
-	var cursor string
+	var cursor controlFloorScan
 	for page := range 3 {
 		populated, complete, ok := api.syncControlFloors(ctx, 0, &cursor)
 		require.True(t, populated && ok)
@@ -875,7 +875,7 @@ func TestLateDispatchVerdictLeavesTheClaimReceiptAndRecordsTheConfirmation(t *te
 	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: read, floor: control.ClaimFloor{
 		Tenant: "A", Presence: control.FloorPresent, Generation: generation, ObservedAt: time.Now(),
 	}}
-	var after string
+	var after controlFloorScan
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &after)
 	require.True(t, ok)
 	var cursor uint

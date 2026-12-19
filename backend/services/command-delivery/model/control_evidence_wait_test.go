@@ -49,7 +49,7 @@ func TestDispatchRefreshReadsEvidenceWithoutTheWaitMark(t *testing.T) {
 	api, _, _, clock, latency, reads := heldDispatchFixture(t, 1)
 	marked := 0
 	api.ControlEvidence = markWatcher{heldClockReader: heldClockReader{clock: clock, latency: latency, reads: reads}, marked: &marked}
-	var floorCursor string
+	var floorCursor controlFloorScan
 	var cursor uint
 	_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 	require.True(t, ok)

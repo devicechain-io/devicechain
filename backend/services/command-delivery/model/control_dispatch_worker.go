@@ -71,12 +71,12 @@ func runDispatchTicks(ctx context.Context, tick func()) {
 }
 
 func (api *Api) runControlFloorSync(ctx context.Context, group int, age, pending prometheus.Gauge) {
-	var after string
+	var scan controlFloorScan
 	var last time.Time
 	var waiting bool
 	cycleOK := true
 	runDispatchTicks(ctx, func() {
-		populated, complete, ok := api.syncControlFloors(ctx, group, &after)
+		populated, complete, ok := api.syncControlFloors(ctx, group, &scan)
 		cycleOK = cycleOK && ok
 		if populated && last.IsZero() && !waiting {
 			pending.Inc()
@@ -98,19 +98,24 @@ func (api *Api) runControlFloorSync(ctx context.Context, group int, age, pending
 	})
 }
 
+type controlFloorScan struct {
+	after  string
+	failed []string
+}
+
 // syncControlFloors advances a tenant cursor independently of the command
 // cursor. Previously seen floors remain in the pass after all commands settle.
-func (api *Api) syncControlFloors(ctx context.Context, group int, after *string) (populated, complete, ok bool) {
+func (api *Api) syncControlFloors(ctx context.Context, group int, scan *controlFloorScan) (populated, complete, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
 	defer cancel()
 	// An enforcing build refreshes its ENFORCE tenants first. The general
 	// scan below still covers every other tenant with what is left of the
 	// tick: readiness needs a current floor before a tenant can activate.
-	owned := make(map[string]bool)
+	priorityOK := true
 	if api.checksControl() {
-		api.syncEnforcingFloors(ctx, group, owned)
+		priorityOK = api.syncEnforcingFloors(ctx, group, scan) == nil
 	}
-	page, err := api.ControlJournal.ControlFloorTenants(ctx, group, *after, dispatchFloorPage)
+	page, err := api.ControlJournal.ControlFloorTenants(ctx, group, scan.after, dispatchFloorPage)
 	if err != nil {
 		return false, false, false
 	}
@@ -125,7 +130,7 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 		active, err := api.ControlFloorTenants(ctx)
 		directoryOK = err == nil
 		for _, tenant := range active {
-			if tenant > *after && api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant)).Group == group {
+			if tenant > scan.after && api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant)).Group == group {
 				tenants = append(tenants, tenant)
 				total++ // A tenant in both sources only makes the estimate more conservative.
 			}
@@ -134,19 +139,29 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 		tenants = slices.Compact(tenants)
 		tenants = tenants[:min(len(tenants), dispatchFloorPage)]
 	}
-	if *after == "" && directoryOK {
+	if scan.after == "" && directoryOK {
 		// A full final page needs one more tick to detect the end of the scan.
 		// Allow an additional tick for jitter and work within a page.
 		api.dispatchFloor.setScanFreshness(group, time.Duration(total/dispatchFloorPage+2)*dispatchFloorInterval)
 	}
-	populated, ok = len(tenants) != 0 || *after != "", directoryOK
+	populated, ok = len(tenants) != 0 || scan.after != "", directoryOK && priorityOK
+	var enforcing []controljournal.Policy
+	if api.checksControl() && len(tenants) != 0 {
+		if err := api.ControlJournal.WithFloorRefresh(ctx, group, func(tx *gorm.DB) error {
+			query := tx.Select("tenant_id").Where("effective = ?", control.ModeEnforce)
+			return rdb.FindByKeys(query, &enforcing, "tenant_id", tenants)
+		}); err != nil {
+			return populated, false, false
+		}
+	}
 	for _, tenant := range tenants {
 		if ctx.Err() != nil {
 			return populated, false, ok
 		}
-		*after = tenant
+		scan.after = tenant
 		tctx := core.WithTenant(ctx, tenant)
-		if owned[tenant] || api.RDB.EvidencePlacementOf(tctx).Group != group {
+		if slices.ContainsFunc(enforcing, func(policy controljournal.Policy) bool { return policy.TenantId == tenant }) ||
+			api.RDB.EvidencePlacementOf(tctx).Group != group {
 			continue
 		}
 		fact, err := api.readControlFloor(tctx)
@@ -157,7 +172,7 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 	}
 	complete = len(tenants) < dispatchFloorPage
 	if complete {
-		*after = ""
+		scan.after = ""
 	}
 	return populated, complete, ok
 }
@@ -181,24 +196,10 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 	started := api.dispatchClock()
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
 	if api.checksControl() {
-		// Re-rank every tick. A moving expiry order is not an ID cursor.
-		due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, dispatchFloorCapacity, active)
-		if err != nil {
-			return
-		}
-		for len(due) > 0 {
-			// Preserve tenant turns, coalescing consecutive work for DM.
-			tenant := due[0].TenantId
-			var ids []uint
-			for len(due) > 0 && due[0].TenantId == tenant && len(ids) < dispatchFloorPage {
-				ids = append(ids, due[0].ID)
-				due = due[1:]
-			}
-			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, api.dispatchClock(), false)
-			if ctx.Err() != nil || api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
-				return
-			}
-		}
+		api.syncEnforcingVerdicts(ctx, group, active)
+		// Even a full priority pass leaves the other half for SHADOW and
+		// legacy receipts. The outer deadline still bounds the whole tick.
+		started = api.dispatchClock()
 	}
 	// Rotate each tenant's pages independently so a question that exhausts the
 	// tick cannot keep the same later questions waiting on every pass.
@@ -230,9 +231,63 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 	}
 }
 
-// rotate asks the tenant's questions in a rotating order (see scanRotation); the ENFORCE lane
-// passes false to keep its nearest-expiry order.
-func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, rotate bool) {
+// Re-rank every tick. Each tenant turn has a separate deadline within the
+// half-tick so a stalled reader cannot consume every other tenant's turn.
+func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, active []string) {
+	ctx, cancel := context.WithTimeout(ctx, dispatchPriorityBudget)
+	defer cancel()
+	due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, dispatchFloorCapacity, active)
+	if err != nil {
+		return
+	}
+	for len(due) > 0 && ctx.Err() == nil {
+		tenant := due[0].TenantId
+		var ids []uint
+		for len(due) > 0 && due[0].TenantId == tenant && len(ids) < dispatchFloorPage {
+			ids = append(ids, due[0].ID)
+			due = due[1:]
+		}
+		turn, stop := context.WithTimeout(core.WithTenant(ctx, tenant), dispatchPriorityBudget/4)
+		// A failed claim leaves this batch for the next tick. Never fall back
+		// to an unclaimed refresh in the general scan.
+		_ = api.withVerdictClaims(turn, group, ids, func(claimed []uint) {
+			api.syncDispatchTenant(turn, group, claimed, api.dispatchClock(), false)
+		})
+		stop()
+	}
+}
+
+// Borrow one routed connection for the work claims only. The evidence and
+// floor stores each have a single connection and must remain available during
+// the read. Transaction locks disappear on cancellation or replica loss.
+func (api *Api) withVerdictClaims(ctx context.Context, group int, ids []uint, run func([]uint)) error {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || api.RDB.EvidencePlacementOf(ctx).Group != group {
+		return controljournal.ErrStoreUnavailable
+	}
+	db := api.RDB.DB(ctx)
+	if db.Dialector.Name() == "sqlite" {
+		run(ids)
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var claimed []uint
+		if err := tx.Model(&Command{}).Where("tenant_id = ? AND id IN ?", tenant, ids).
+			Where("pg_try_advisory_xact_lock(hashtextextended('dispatch-verdict/' || id, 0))").
+			Pluck("id", &claimed).Error; err != nil {
+			return err
+		}
+		// The query has no ordering. Keep the locator's nearest expiry first.
+		ordered := slices.DeleteFunc(ids, func(id uint) bool { return !slices.Contains(claimed, id) })
+		if len(ordered) != 0 {
+			run(ordered)
+		}
+		return nil
+	})
+}
+
+// Only the general scan rotates the tenant's questions (see scanRotation).
+func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, at time.Time, general bool) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return
@@ -250,7 +305,7 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 	if err != nil {
 		return
 	}
-	capture := dispatchScanCapture{at: at, placement: placement, incarnation: incarnation}
+	capture := dispatchScanCapture{at: at, placement: placement, incarnation: incarnation, general: general}
 	var commands []Command
 	if err := db.Select("id", "created_at", "tenant_id", "token", "device_token", "name", "status", "dispatch_nonce",
 		"origin_class", "control_kind", "control_writer", "batch_id").
@@ -278,7 +333,7 @@ func (api *Api) syncDispatchTenant(ctx context.Context, group int, ids []uint, a
 		}
 		groups[q] = append(groups[q], cmd)
 	}
-	if n := len(order); rotate && n > 0 {
+	if n := len(order); general && n > 0 {
 		// Compare question names in canonical order regardless of command IDs.
 		names := make(map[question]string, n)
 		for _, q := range order {
@@ -301,6 +356,7 @@ type dispatchScanCapture struct {
 	at          time.Time
 	placement   rdb.EvidencePlacement
 	incarnation rdb.TenantIncarnation
+	general     bool
 }
 
 func (api *Api) expireDispatchVerdicts(ctx context.Context, group int, now time.Time) {
@@ -342,7 +398,8 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 	var pending []Command
 	var ids []uint
 	for _, cmd := range commands {
-		if !cmd.ControlKind.Valid {
+		// Receipt repair stays in the ID scan, including terminal commands.
+		if capture.general && !cmd.ControlKind.Valid {
 			api.ControlJournal.Try(controljournal.Row{TenantId: tenant, Stage: controljournal.StageCommandEnqueue,
 				EffectID: cmd.Token, Attempt: int64(cmd.ID), Point: cmd.Name, Device: cmd.DeviceToken, Baseline: controljournal.BaselineCommitted,
 				Decision:   control.Decision{Result: control.OutcomeNoEvidence, Reason: control.ReasonNone},
@@ -360,8 +417,10 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 	if err := floorAt(db, key).Take(&floor).Error; err != nil || floor.SyncedAt == nil {
 		return
 	}
+	// Recheck the projection after discovery. Only the priority pass may
+	// refresh ENFORCE verdicts, and it must never take over SHADOW work.
 	active, err := api.commandActivation(db)
-	if err != nil {
+	if err != nil || active.Verified == capture.general {
 		return
 	}
 	api.dispatchFloor.publishHead(key, floor)

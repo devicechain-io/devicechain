@@ -124,7 +124,7 @@ func evidenceScanTick(t *testing.T, api *Api, clock *time.Time, stalled string) 
 	var asked []string
 	var endTick context.CancelFunc
 	api.ControlEvidence = cancellingStallReader{api.ControlEvidence.(heldClockReader), stalled, &endTick, &asked}
-	var floorCursor string
+	var floorCursor controlFloorScan
 	return func(cursor *uint) []string {
 		t.Helper()
 		_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
