@@ -210,7 +210,7 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 		case control.ActionContinue:
 			rows[key] = row
 		case control.ActionRefuse:
-			return &ConfigurationRefusal{Code: string(row.Decision.Reason), Message: "a control claim covers this attribute"}
+			return &ConfigurationRefusal{Code: string(row.Decision.Reason), Message: fmt.Sprintf("a control claim covers attribute %q; nothing was written", key)}
 		default:
 			return errControlDeferred
 		}

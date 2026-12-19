@@ -189,7 +189,7 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 		}
 		var admit configurationAdmission
 		if configurationScopeEligible(row.EntityType, row.Scope) {
-			admit = api.prepareConfigurationAdmission(tx, row.EntityId)
+			admit = api.prepareConfigurationAdmission(tx, row.EntityId, control.Effect{}, nil)
 		}
 		if membershipScopeEligible(row.EntityType, row.Scope) {
 			change, err = api.recomputeMembershipForAttr(ctx, tx, row.EntityType, row.EntityId, row.AttrKey)
