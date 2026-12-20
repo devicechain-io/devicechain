@@ -16,8 +16,10 @@
 
 import type { AggregateTrendPoint } from '@devicechain/dashboards';
 import { css } from '@devicechain/widget-sdk';
+import { useContext } from 'react';
 
 import type { AggregateStat } from './aggregate-strings';
+import { BroadcastMotionContext } from './broadcast-motion';
 
 /** One sample of a trend line: `at` is the time in epoch milliseconds, `value` the reading at that time. */
 export interface TrendPoint {
@@ -108,6 +110,7 @@ export function Sparkline({
   bucketSeconds: number;
   label: string;
 }) {
+  const broadcastMotion = useContext(BroadcastMotionContext);
   const g = sparklineGeometry(points, height, bucketSeconds);
   if (g.points === 0) return null;
   return (
@@ -115,6 +118,10 @@ export function Sparkline({
       <svg viewBox={`0 0 ${VIEW_WIDTH} ${height}`} preserveAspectRatio="none" width="100%" height={height} style={{ display: 'block', overflow: 'visible' }} aria-hidden="true">
         {g.points > 1 ? (
           <path d={g.d} fill="none" stroke={css('muted-foreground')} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        ) : null}
+        {broadcastMotion && g.points > 1 ? (
+          <path data-broadcast-trace="" display="none" d={g.d} pathLength={1} fill="none"
+            strokeWidth={2} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
         ) : null}
       </svg>
       {g.end ? (

@@ -43,7 +43,7 @@ func TestTheDropJudgesCurrentGenerationConditionsOnTheExactParent(t *testing.T) 
 	const ns = "dci-prod"
 	read := func(objs ...*unstructured.Unstructured) string {
 		t.Helper()
-		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod")
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod", []string{"r"})
 		if err != nil || len(vs) != 1 {
 			t.Fatalf("read: %v %+v", err, vs)
 		}
@@ -102,7 +102,7 @@ func TestTheTargetGatewayClassMustBeAccepted(t *testing.T) {
 // on the old configuration. Two steps, and the message says so.
 func TestTheDropRefusesToChangeTheServingGatewayInTheSameUpgrade(t *testing.T) {
 	const ns = "dci-prod"
-	live := func(class, httpHost, mqttHost string) gatewayCertVerdict {
+	live := func(class, httpHost, mqttHost string, omitConsole bool) gatewayCertVerdict {
 		t.Helper()
 		gw := setConds(withGeneration(gwObj(ns, nil, ""), 1), condAt("Programmed", "True", 1))
 		if err := unstructured.SetNestedField(gw.Object, class, "spec", "gatewayClassName"); err != nil {
@@ -129,7 +129,12 @@ func TestTheDropRefusesToChangeTheServingGatewayInTheSameUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		verdicts, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(gw, api, console, mqtt), "prod")
+		team := routeWithParent(ns, "team-dashboard", map[string]interface{}{"name": "team-gateway"}, 1, condAt("Accepted", "True", 1))
+		objects := []*unstructured.Unstructured{gw, api, mqtt, team}
+		if !omitConsole {
+			objects = append(objects, console)
+		}
+		verdicts, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objects...), "prod", []string{"devicechain-api", "devicechain-console"})
 		if err != nil || len(verdicts) != 1 || verdicts[0].NotServing != "" {
 			t.Fatalf("reading live Gateway and routes: %+v, %v", verdicts, err)
 		}
@@ -156,39 +161,32 @@ func TestTheDropRefusesToChangeTheServingGatewayInTheSameUpgrade(t *testing.T) {
 		dnsReads++
 		return nil, errors.New("unresolved")
 	}
-	ok := live("traefik", "iot.example.com", "mqtt.example.com")
+	ok := live("traefik", "iot.example.com", "mqtt.example.com", false)
 	if err := run(ok, nil); err != nil {
 		t.Fatalf("an unchanged Gateway with a separate MQTT host was refused: %v", err)
 	}
 	if dnsReads == 0 {
 		t.Error("no DNS lookup for empty front-end address lists")
 	}
-	// A custom HTTPRoute of the operator's (here with no hostnames at all) is not the chart's: it never blocks.
-	custom := live("traefik", "iot.example.com", "mqtt.example.com")
-	custom.HTTPRouteHosts["team-dashboard"] = nil
-	if err := run(custom, nil); err != nil {
-		t.Errorf("a custom HTTPRoute blocked the drop: %v", err)
-	}
 	// A chart route that is not on the cluster blocks, even though another route is accepted.
-	missing := live("traefik", "iot.example.com", "mqtt.example.com")
-	delete(missing.HTTPRouteHosts, "devicechain-console")
+	missing := live("traefik", "iot.example.com", "mqtt.example.com", true)
 	if err := run(missing, nil); err == nil || !strings.Contains(err.Error(), "devicechain-console") || !strings.Contains(err.Error(), "missing") {
 		t.Errorf("a missing chart route did not block: %v", err)
 	}
 	other := map[string]interface{}{"ingress": map[string]interface{}{"gateway": map[string]interface{}{"className": "istio"}}}
-	badRoute := live("traefik", "iot.example.com", "mqtt.example.com")
+	badRoute := live("traefik", "iot.example.com", "mqtt.example.com", false)
 	badRoute.HTTPRouteHosts["devicechain-console"] = []string{"old.example.com"}
-	badMQTTRoute := live("traefik", "iot.example.com", "mqtt.example.com")
+	badMQTTRoute := live("traefik", "iot.example.com", "mqtt.example.com", false)
 	badMQTTRoute.MQTTRouteHosts = []string{"old-mqtt.example.com"}
-	swapped := live("traefik", "iot.example.com", "mqtt.example.com")
+	swapped := live("traefik", "iot.example.com", "mqtt.example.com", false)
 	swapped.ListenerHosts["http"], swapped.ListenerHosts["mqtt-tls"] = swapped.ListenerHosts["mqtt-tls"], swapped.ListenerHosts["http"]
 	for name, c := range map[string]struct {
 		v       gatewayCertVerdict
 		overlay map[string]interface{}
 	}{
 		"class":                  {ok, other},
-		"HTTP host":              {live("traefik", "old.example.com", "mqtt.example.com"), nil},
-		"MQTT host":              {live("traefik", "iot.example.com", "old-mqtt.example.com"), nil},
+		"HTTP host":              {live("traefik", "old.example.com", "mqtt.example.com", false), nil},
+		"MQTT host":              {live("traefik", "iot.example.com", "old-mqtt.example.com", false), nil},
 		"HTTP route host":        {badRoute, nil},
 		"MQTT route host":        {badMQTTRoute, nil},
 		"swapped listener hosts": {swapped, nil},

@@ -93,14 +93,14 @@ const TONE: Record<
   inset: {
     track: 'items-center gap-1 rounded-md border border-border bg-background p-0.5',
     segment: 'rounded-sm',
-    checked: 'bg-primary text-primary-foreground',
+    checked: 'bg-primary-fill text-primary-foreground',
     unchecked: 'text-muted-foreground hover:text-foreground',
     sized: true,
   },
   joined: {
     track: 'overflow-hidden rounded-md border border-border',
     segment: '',
-    checked: 'bg-primary text-primary-foreground',
+    checked: 'bg-primary-fill text-primary-foreground',
     unchecked: 'text-muted-foreground hover:bg-muted hover:text-foreground',
     sized: true,
   },

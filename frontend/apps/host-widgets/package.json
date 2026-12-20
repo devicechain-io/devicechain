@@ -6,6 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./broadcast": "./src/broadcast-player.tsx",
+    "./broadcast.css": "./src/broadcast.css",
     "./fixtures/acme-tank": "./fixtures/acme-tank/index.tsx"
   },
   "scripts": {

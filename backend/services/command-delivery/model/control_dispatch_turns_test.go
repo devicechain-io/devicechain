@@ -1,0 +1,493 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+var allActive = []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
+
+// enforceLike gives a tenant everything that the fixture gave acme.
+func enforceLike(t *testing.T, api *Api, tenant string) {
+	t.Helper()
+	from := api.RDB.DB(core.WithTenant(t.Context(), "acme"))
+	to := api.RDB.DB(core.WithTenant(t.Context(), tenant))
+	var identity commandIdentity
+	require.NoError(t, from.Take(&identity).Error)
+	identity.TenantId = tenant
+	require.NoError(t, to.Create(&identity).Error)
+	var release commandRelease
+	require.NoError(t, from.Take(&release).Error)
+	release.TenantId = tenant
+	require.NoError(t, to.Create(&release).Error)
+	var floor commandControlFloor
+	require.NoError(t, from.Take(&floor).Error)
+	floor.TenantId = tenant
+	require.NoError(t, to.Create(&floor).Error)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(t.Context())).Exec(
+		"INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 'ENFORCE', 3, 17)", tenant).Error)
+}
+
+type askedFor struct {
+	tenant, point string
+	devices       int
+}
+
+// askReader records each question. One that stalls answers nothing until its time is up.
+type askReader struct {
+	ControlEvidenceReader
+	stalled func(tenant, point string) bool
+	asked   *[]askedFor
+}
+
+func (r askReader) ReadControlEvidence(ctx context.Context, devices []string, point string, effect ControlEffect) (ControlEvidenceAnswer, error) {
+	tenant, _ := core.TenantFromContext(ctx)
+	*r.asked = append(*r.asked, askedFor{tenant, point, len(devices)})
+	if r.stalled != nil && r.stalled(tenant, point) {
+		<-ctx.Done()
+		return ControlEvidenceAnswer{}, ctx.Err()
+	}
+	return r.ControlEvidenceReader.ReadControlEvidence(ctx, devices, point, effect)
+}
+
+func TestEnforcingVerdictsShareATurnPerTenant(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	const each = dispatchFloorPage + 6
+	tenants := []string{"acme", "bolt", "coil"}
+	for _, tenant := range tenants {
+		if tenant != "acme" {
+			enforceLike(t, api, tenant)
+		}
+		scaleCommands(t, api, tenant, each, CommandParked)
+	}
+	scaleJournal(t, api)
+	var asked []askedFor
+	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked}
+	// Only the order is under test here, so one pass runs with no deadline that could end it.
+	// The tests of slow stores and stalled reads below cover what a deadline does.
+	api.dispatchBudget = time.Hour
+	var scan dispatchScan
+	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+	require.Equal(t, []askedFor{
+		{"acme", "dim", dispatchFloorPage}, {"bolt", "dim", dispatchFloorPage}, {"coil", "dim", dispatchFloorPage},
+		{"acme", "dim", 6}, {"bolt", "dim", 6}, {"coil", "dim", 6},
+	}, asked, "every tenant takes a page before any takes a second turn")
+	var stored int64
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Model(&commandControlVerdict{}).Count(&stored).Error)
+	require.EqualValues(t, each*len(tenants), stored)
+	require.Empty(t, scan.tenants.at, "a tenant with much to store has not failed")
+}
+
+// A turn that ends while it stores verdicts has made progress. The tenant keeps its rank, and
+// the rest of its page gets another turn. A tenant that can store nothing has failed.
+func TestASlowStoreIsNoFailedTurn(t *testing.T) {
+	for _, stuck := range []bool{false, true} {
+		t.Run(fmt.Sprint("stuck ", stuck), func(t *testing.T) {
+			api, _ := commandActivationFixture(t)
+			scaleCommands(t, api, "acme", dispatchFloorPage, CommandParked)
+			scaleJournal(t, api)
+			var asked []askedFor
+			api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked}
+			saves := 0
+			require.NoError(t, api.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:slow_store", func(tx *gorm.DB) {
+				if !strings.Contains(tx.Statement.SQL.String(), "INSERT INTO command_control_verdicts") {
+					return
+				}
+				// The second save of each turn outlasts it.
+				if saves++; stuck || saves%2 == 0 {
+					<-tx.Statement.Context.Done()
+					_ = tx.AddError(tx.Statement.Context.Err())
+				}
+			}))
+			var scan dispatchScan
+			turns := 0
+			for range 5 {
+				asked = nil
+				api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+				turns = max(turns, len(asked))
+				if stuck == (len(scan.tenants.at) != 0) && (stuck || turns > 1) {
+					break
+				}
+			}
+			if stuck {
+				require.Contains(t, scan.tenants.at, "acme")
+				require.Equal(t, 1, turns)
+				return
+			}
+			require.Empty(t, scan.tenants.at)
+			require.Empty(t, scan.questions.at)
+			require.Greater(t, turns, 1, "the rest of the page had no second turn")
+		})
+	}
+}
+
+func TestStalledTenantsCannotStarveAVerdict(t *testing.T) {
+	for _, stalled := range []int{4, 9} {
+		t.Run(fmt.Sprint(stalled, " stalled"), func(t *testing.T) {
+			// A slow machine can end the healthy tenant's turn early. Starvation is not a matter
+			// of luck: it would show on every attempt.
+			problem := ""
+			for range 3 {
+				if problem = starvedVerdict(t, stalled); problem == "" {
+					return
+				}
+			}
+			t.Fatal(problem)
+		})
+	}
+}
+
+func starvedVerdict(t *testing.T, stalled int) string {
+	api, _ := commandActivationFixture(t)
+	for i := range stalled {
+		tenant := fmt.Sprintf("stalled-%d", i)
+		enforceLike(t, api, tenant)
+		scaleCommands(t, api, tenant, 1, CommandParked)
+	}
+	// Last by age and by ID, so every stalled tenant is ranked ahead of it at first.
+	healthy := scaleCommands(t, api, "acme", 1, CommandParked)[0]
+	scaleJournal(t, api)
+	var asked []askedFor
+	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked,
+		stalled: func(tenant, _ string) bool { return tenant != "acme" }}
+	var scan dispatchScan
+	// Four turns fit in a pass.
+	reached := stalled/4 + 1
+	for tick := 1; tick <= reached+4; tick++ {
+		asked = nil
+		api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+		served := slices.ContainsFunc(asked, func(a askedFor) bool { return a.tenant == "acme" })
+		if tick >= reached && !served {
+			return fmt.Sprintf("tick %d asked only %v", tick, asked)
+		}
+		require.False(t, served && tick == 1 && stalled == 9, "the stalled tenants were not ranked first")
+	}
+	var verdict commandControlVerdict
+	if err := api.RDB.DB(core.WithTenant(t.Context(), "acme")).Where("command_id = ?", healthy.ID).Take(&verdict).Error; err != nil {
+		return err.Error()
+	}
+	if _, failed := scan.tenants.at["acme"]; failed || verdict.Decision.Result != control.OutcomeAdmitted {
+		return fmt.Sprintf("failed %v, stored %s", failed, verdict.Decision.Result)
+	}
+	return ""
+}
+
+func TestStalledQuestionCannotStarveItsTenant(t *testing.T) {
+	for _, stuck := range []int{1, 5 * dispatchFloorPage} {
+		t.Run(fmt.Sprint(stuck, " stuck"), func(t *testing.T) {
+			api, ctx := commandActivationFixture(t)
+			cmds := make([]Command, stuck+1)
+			for i := range cmds {
+				cmds[i] = Command{DeviceToken: fmt.Sprintf("lamp-%d", i), Name: "stuck", Status: CommandParked.String(),
+					ControlKind: sql.NullString{String: string(control.KindDirect), Valid: true}}
+				cmds[i].Token = fmt.Sprintf("cmd-%d", i)
+			}
+			cmds[stuck].Name = "dim"
+			require.NoError(t, api.RDB.DB(ctx).CreateInBatches(withOriginClass(cmds), 100).Error)
+			scaleJournal(t, api)
+			var asked []askedFor
+			api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked,
+				stalled: func(_, point string) bool { return point == "stuck" }}
+			var scan dispatchScan
+			for range 2 {
+				api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+			}
+			require.Contains(t, asked, askedFor{"acme", "dim", 1})
+			count := 0
+			for _, a := range asked {
+				if a.point == "stuck" {
+					count++
+				}
+			}
+			require.LessOrEqual(t, count, 2, "a stalled question was asked again in the same pass")
+		})
+	}
+}
+
+func TestFailedTurnsRank(t *testing.T) {
+	var f failedTurns
+	order := func(keys ...string) []string {
+		slices.SortStableFunc(keys, f.rank(keys))
+		return keys
+	}
+	f.next()
+	require.Equal(t, []string{"b", "a"}, order("b", "a"), "equal ranks keep the order given")
+	f.record("a", true)
+	f.record("a", false)
+	require.True(t, f.failedNow("a"), "another page of the same tick does not clear a failure")
+	f.next()
+	f.record("b", true)
+	require.Equal(t, []string{"c", "a", "b"}, order("b", "a", "c"), "failures go last, the longest waiting first")
+	for range failedTurnWait {
+		f.next()
+	}
+	require.Equal(t, []string{"a", "c", "b"}, order("b", "a", "c"), "a failure that waited too long goes first")
+	f.record("a", true)
+	require.Equal(t, []string{"c", "b", "a"}, order("b", "a", "c"))
+	f.record("b", false)
+	f.next()
+	f.record("a", false)
+	require.Empty(t, f.at, "an answer clears the failure")
+	f.record("gone", true)
+	for range failedTurnMemory + 1 {
+		f.next()
+	}
+	require.Empty(t, f.at, "a tenant that went away is forgotten")
+}
+
+// A turn that ends before the question, waiting for the database, has failed too.
+func TestATurnThatNeverAsksHasFailed(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	scaleCommands(t, api, "acme", 1, CommandParked)
+	scaleJournal(t, api)
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:wait", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]Command); ok {
+			<-tx.Statement.Context.Done()
+			_ = tx.AddError(tx.Statement.Context.Err())
+		}
+	}))
+	var asked []askedFor
+	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked}
+	var scan dispatchScan
+	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+	require.Empty(t, asked)
+	require.Contains(t, scan.tenants.at, "acme")
+}
+
+func TestLocatorsReturnOnlyWhatNeedsARefresh(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	scaleJournal(t, api)
+	cmd := scaleCommands(t, api, "acme", 1, CommandParked)[0]
+	db := api.RDB.DB(ctx)
+	keep := verdictKeep(time.Now())
+	epoch, rev := int64(17), int64(3)
+	for _, c := range []struct {
+		name, change string
+		due          bool
+	}{
+		{"fresh", "", false},
+		{"lapses before the next visit", "UPDATE command_control_verdicts SET refresh_after = read_at", true},
+		{"status", "UPDATE commands SET status = 'SENT'", true},
+		{"nonce", "UPDATE commands SET dispatch_nonce = 'next'", true},
+		{"placement", "UPDATE command_control_verdicts SET placement_epoch = 1", true},
+		{"incarnation", "UPDATE command_control_verdicts SET incarnation = 1", true},
+		{"activation", "UPDATE command_control_verdicts SET activation_epoch = 16", true},
+		{"revision", "UPDATE command_control_verdicts SET policy_revision = 2", true},
+		{"floor generation", "UPDATE command_control_floors SET generation = 8", true},
+		{"floor coverage", "UPDATE command_control_floors SET coverage_epoch = 5", true},
+		{"floor source", "UPDATE command_control_floors SET source_epoch = 1", true},
+		{"floor not synced", "UPDATE command_control_verdicts SET status = 'x'; UPDATE command_control_floors SET synced_at = NULL", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			require.NoError(t, db.Exec("DELETE FROM command_control_verdicts").Error)
+			require.NoError(t, db.Create(&commandControlVerdict{TenantId: "acme", CommandId: cmd.ID, Token: cmd.Token, Status: cmd.Status,
+				Generation: 7, CoverageEpoch: 4, ActivationEpoch: &epoch, PolicyRevision: &rev,
+				ReadAt: keep.Add(-time.Minute), RefreshAfter: keep.Add(time.Millisecond)}).Error)
+			var before commandControlFloor
+			require.NoError(t, db.Take(&before).Error)
+			if c.change != "" {
+				require.NoError(t, db.Exec(c.change).Error)
+			}
+			page, err := api.ControlJournal.EnforcingDispatchLocators(t.Context(), 0, 10, allActive, keep)
+			require.NoError(t, err)
+			require.Equal(t, c.due, len(page) == 1, "%v", page)
+			require.NoError(t, db.Exec("UPDATE commands SET status = 'PARKED', dispatch_nonce = NULL").Error)
+			require.NoError(t, db.Exec("UPDATE command_control_floors SET generation = 7, coverage_epoch = 4, source_epoch = 0, synced_at = ?", before.SyncedAt).Error)
+		})
+	}
+}
+
+// A peer stores a verdict while this replica's read fails. The failure must not replace it
+// before it lapses. A SHADOW tenant keeps the rule that v1.18 pods apply to the same rows.
+func TestFailedReadKeepsAPeersVerdict(t *testing.T) {
+	for _, mode := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
+		t.Run(string(mode), func(t *testing.T) {
+			api, ctx := commandActivationFixture(t)
+			db := api.RDB.DB(ctx)
+			if mode == control.ModeShadow {
+				require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandIdentity{}).Error)
+				require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandRelease{}).Error)
+				require.NoError(t, db.Exec("UPDATE control_admission_policies SET requested='SHADOW', effective='SHADOW', activation_epoch=NULL").Error)
+			}
+			cmd := scaleCommands(t, api, "acme", 1, CommandParked)[0]
+			scaleJournal(t, api)
+			api.dispatchNow = func() time.Time { return time.Now().UTC() } // SQLite compares times as text.
+			peer := NewApi(api.RDB)
+			peer.commandBoundary, peer.ControlJournal, peer.ControlEvidence = api.commandBoundary, api.ControlJournal, api.ControlEvidence
+			// The fixture's reader dates its answers now, and they last for one second.
+			inTime := false
+			api.ControlEvidence = readerFunc(func(ctx context.Context, _ []string) (ControlEvidenceAnswer, error) {
+				var scan dispatchScan
+				peer.syncDispatchEvidence(t.Context(), 0, &scan)
+				inTime = ctx.Err() == nil
+				return ControlEvidenceAnswer{}, errors.New("unavailable")
+			})
+			result := func() control.Outcome {
+				var v commandControlVerdict
+				require.NoError(t, db.Where("command_id = ?", cmd.ID).Take(&v).Error)
+				return v.Decision.Result
+			}
+			var scan dispatchScan
+			for attempt := 0; !inTime; attempt++ { // The peer can outlast this replica's turn on a slow machine.
+				require.Less(t, attempt, 20)
+				require.NoError(t, db.Exec("DELETE FROM command_control_verdicts").Error)
+				api.syncDispatchEvidence(t.Context(), 0, &scan)
+			}
+			if mode == control.ModeShadow {
+				require.Equal(t, control.OutcomeUnknown, result())
+				return
+			}
+			require.Equal(t, control.OutcomeAdmitted, result())
+			require.Contains(t, scan.tenants.at, "acme")
+			// Once it has lapsed, the failure is the newest thing known.
+			api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+				return ControlEvidenceAnswer{}, errors.New("unavailable")
+			})
+			api.dispatchNow = func() time.Time { return time.Now().UTC().Add(time.Minute) }
+			api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+			require.Equal(t, control.OutcomeUnknown, result())
+		})
+	}
+}
+
+// The pass ends after about nine stalled reads. Only those are failures: the tenants it
+// never reached keep their rank, and the healthy one is served on every tick once reached.
+func TestOnlyATriedFloorFails(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	const stalled = 20
+	for i := range stalled {
+		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)",
+			fmt.Sprintf("a-stalled-%02d", i)).Error)
+	}
+	scaleJournal(t, api)
+	var mu sync.Mutex
+	tried := make(map[string]bool)
+	api.ControlEvidence = floorScaleReader{api.ControlEvidence, func(ctx context.Context) (control.ClaimFloor, error) {
+		tenant, _ := core.TenantFromContext(ctx)
+		mu.Lock()
+		tried[tenant] = true
+		mu.Unlock()
+		if tenant == "acme" {
+			return control.ClaimFloor{Tenant: tenant, Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now()}, nil
+		}
+		<-ctx.Done()
+		return control.ClaimFloor{}, ctx.Err()
+	}}
+	var scan controlFloorScan
+	served := 0
+	for tick := 1; tick <= 8; tick++ {
+		// The one row that exists is the newest, so acme starts behind all the others.
+		require.NoError(t, db.Exec("UPDATE command_control_floors SET synced_at = observed_at, observed_at = ?", time.Now().UTC().Add(-time.Hour)).Error)
+		clear(tried)
+		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
+		for tenant := range scan.failed.at {
+			if scan.failed.failedNow(tenant) {
+				require.True(t, tried[tenant], "%s failed without an attempt", tenant)
+			}
+		}
+		require.NotContains(t, scan.failed.at, "acme")
+		if tried["acme"] {
+			served++
+		} else {
+			require.Zero(t, served, "tick %d went back to the stalled tenants only", tick)
+			require.LessOrEqual(t, tick, 4)
+		}
+	}
+	require.NotZero(t, served)
+}
+
+// One row that cannot be stored costs neither its page nor the tenants beside it.
+func TestARefusedFloorFailsAlone(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.Exec("DELETE FROM command_control_floors").Error)
+	for _, tenant := range []string{"bad", "coil"} {
+		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)", tenant).Error)
+	}
+	scaleJournal(t, api)
+	now := time.Now().UTC()
+	api.ControlEvidence = heldClockReader{clock: &now}
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:refuse", func(tx *gorm.DB) {
+		v := tx.Statement.ReflectValue
+		if v.Kind() != reflect.Slice {
+			return
+		}
+		if rows, ok := v.Interface().([]commandControlFloor); ok &&
+			slices.ContainsFunc(rows, func(row commandControlFloor) bool { return row.TenantId == "bad" }) {
+			_ = tx.AddError(errors.New("refused"))
+		}
+	}))
+	var scan controlFloorScan
+	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
+	var synced []string
+	require.NoError(t, db.Model(&commandControlFloor{}).Order("tenant_id").Pluck("tenant_id", &synced).Error)
+	require.Equal(t, []string{"acme", "coil"}, synced)
+	require.Len(t, scan.failed.at, 1)
+	require.Contains(t, scan.failed.at, "bad")
+}
+
+// A turn that the end of the pass cut short says nothing about its tenant.
+func TestATurnCutShortIsNoFailure(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	scaleCommands(t, api, "acme", 1, CommandParked)
+	scaleJournal(t, api)
+	var asked []askedFor
+	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked,
+		stalled: func(string, string) bool { return true }}
+	var scan dispatchScan
+	for range 20 { // Until a slow machine gets as far as the question.
+		ctx, stop := context.WithTimeout(t.Context(), dispatchPriorityBudget/10)
+		api.syncEnforcingVerdicts(ctx, 0, &scan, allActive)
+		stop()
+	}
+	require.NotEmpty(t, asked)
+	require.Empty(t, scan.tenants.at)
+	require.Empty(t, scan.questions.at)
+}
+
+// A page whose transaction is lost blames no tenant, and leaves the next page its turn.
+func TestALostFloorPageBlamesNoTenant(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.Exec("DELETE FROM command_control_floors").Error)
+	for i := range dispatchFloorPage {
+		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)",
+			fmt.Sprintf("a-%02d", i)).Error)
+	}
+	scaleJournal(t, api)
+	now := time.Now().UTC()
+	api.ControlEvidence = heldClockReader{clock: &now}
+	lost := false
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:lose", func(tx *gorm.DB) {
+		rows, ok := tx.Statement.ReflectValue.Interface().([]commandControlFloor)
+		if ok && rows[0].TenantId != "acme" {
+			lost = true
+			_, _ = tx.Statement.ConnPool.ExecContext(t.Context(), "ROLLBACK")
+			_ = tx.AddError(errors.New("connection lost"))
+		}
+	}))
+	var scan controlFloorScan
+	require.Error(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
+	require.True(t, lost)
+	require.Empty(t, scan.failed.at)
+	var synced []string
+	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = 'acme'").Pluck("tenant_id", &synced).Error)
+	require.Len(t, synced, 1, "acme is alone on the second page")
+}
