@@ -329,7 +329,9 @@ func TestExternalMqttFailedPublishIsCountedAndLogged(t *testing.T) {
 	rig.events(0, 3)
 	require.Eventually(t, func() bool { rig.holder.answerAll(); return rig.failed.Load() >= 1 }, 15*time.Second,
 		5*time.Millisecond, "a refused publish was not counted")
-	assert.Contains(t, logs.String(), "is lost: this transport does not retry")
+	assert.Contains(t, logs.String(), "External MQTT publish failed or was not confirmed")
+	assert.Contains(t, logs.String(), "The source does not retry")
+	assert.NotContains(t, logs.String(), "is lost: this transport does not retry")
 	assert.Contains(t, logs.String(), `"source":"ext"`)
 }
 

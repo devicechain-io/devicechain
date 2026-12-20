@@ -37,7 +37,8 @@ type scriptedPublisher struct {
 func (p *scriptedPublisher) Submit(_ context.Context, msgs []messaging.Message, done func(error)) {
 	p.mu.Lock()
 	n := len(p.calls)
-	p.calls = append(p.calls, msgs)
+	// Snapshot the attempt before a retry can modify the same slice.
+	p.calls = append(p.calls, append([]messaging.Message(nil), msgs...))
 	var res error
 	if n < len(p.results) {
 		res = p.results[n]
@@ -123,7 +124,7 @@ func TestAResubmittedPublicationIsByteIdentical(t *testing.T) {
 		return time.Unix(1_700_000_000, 0).Add(time.Duration(tick) * time.Second)
 	}
 	ing := NewIngester(NewRegistrar(fakeCreateGQL{}, "url", nil), NewEmitter(failingWriter{}, moving), IngestMetrics{})
-	pub := &scriptedPublisher{results: []error{errors.New("no PubAck")}}
+	pub := &scriptedPublisher{results: []error{context.DeadlineExceeded}}
 	failures := newFailures()
 	c := quietClient(t, ing, pub, failures)
 
@@ -134,6 +135,8 @@ func TestAResubmittedPublicationIsByteIdentical(t *testing.T) {
 	first, second := pub.call(0), pub.call(1)
 	require.Len(t, first, 1)
 	require.Len(t, second, 1)
+	require.False(t, first[0].QueuedAt.IsZero(), "first submission has no admission time")
+	require.Equal(t, first[0].QueuedAt, second[0].QueuedAt, "retry renewed the queue lifetime")
 	assert.NotEmpty(t, first[0].DedupID, "a resubmission is only idempotent if the message carries a dedup id")
 	assert.Equal(t, first[0].DedupID, second[0].DedupID)
 	assert.Equal(t, first[0].Key, second[0].Key)
