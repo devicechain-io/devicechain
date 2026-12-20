@@ -40,7 +40,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { errMessage, rowLinkProps, StatusBadge, useReload } from '@/routes/common';
+import { errMessage, StatusBadge, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
   DataTable,
@@ -48,6 +48,8 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import {
@@ -149,10 +151,12 @@ export default function AiProvidersPage() {
               {results.map((p) => (
                 <DataTableRow
                   key={p.token}
-                  {...rowLinkProps(() => navigate(aiProviderPath(p.token)))}
+                  {...dataTableLinkedRow}
                 >
                   <DataTableCell className="font-medium text-foreground">
-                    {p.name || p.token}
+                    <DataTableLink to={aiProviderPath(p.token)}>
+                      {p.name || p.token}
+                    </DataTableLink>
                   </DataTableCell>
                   {/* p.kind is the wire enum with no separate display name — see
                       AiProviderForm's ProviderBasicFields. */}

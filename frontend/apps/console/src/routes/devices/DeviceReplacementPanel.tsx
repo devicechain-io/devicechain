@@ -90,7 +90,13 @@ export function DeviceReplacementPanel({ deviceToken }: { deviceToken: string })
         credentialType: result.newCredential.credentialType,
         credentialId: result.newCredential.credentialId,
       });
-      toast(t('replaceDeviceDone'));
+      // The swap is committed either way; an unconfirmed session end is a warning on a
+      // successful replacement, never a failure that would hide the one-time credential.
+      if (result.sessionsEnded) {
+        toast(t('replaceDeviceDone'));
+      } else {
+        toast(t('replaceDeviceSessionsNotEnded'), 'error');
+      }
       setReason('');
       setUnitIdentifier('');
       rearm();

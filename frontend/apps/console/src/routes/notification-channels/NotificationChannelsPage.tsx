@@ -36,7 +36,7 @@ import { Select, SelectItem } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
-import { errMessage, rowLinkProps, useReload } from '@/routes/common';
+import { errMessage, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
   DataTable,
@@ -45,6 +45,8 @@ import {
   DataTableHead,
   DataTableHeaderCell,
   DataTableRow,
+  dataTableLinkedRow,
+  isPlainRowClick,
 } from '@/components/ui/data-table';
 import {
   REGIONS,
@@ -156,8 +158,19 @@ export default function NotificationChannelsPage() {
             </DataTableHead>
             <DataTableBody>
               {results.map((c) => (
-                <DataTableRow key={c.token} {...rowLinkProps(() => setEditing(c))}>
-                  <DataTableCell className="font-medium text-foreground">{c.name || c.token}</DataTableCell>
+                <DataTableRow
+                  key={c.token}
+                  className={dataTableLinkedRow.className}
+                  onClick={(e) => {
+                    if (!isPlainRowClick(e)) return;
+                    setEditing(c);
+                  }}
+                >
+                  <DataTableCell className="font-medium text-foreground">
+                    <Button variant="link" className="h-auto p-0 font-medium text-foreground" onClick={() => setEditing(c)}>
+                      {c.name || c.token}
+                    </Button>
+                  </DataTableCell>
                   <DataTableCell className="font-mono text-xs text-muted-foreground">{c.token}</DataTableCell>
                   <DataTableCell className="text-muted-foreground">{labelOf(c.channelType)}</DataTableCell>
                   <DataTableCell>{c.enabled ? t('common:enabled') : t('common:disabled')}</DataTableCell>

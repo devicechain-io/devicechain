@@ -29,13 +29,15 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
@@ -179,9 +181,13 @@ export default function ArtifactsPage() {
                 {results.map((a) => (
                   <DataTableRow
                     key={a.id}
-                    {...rowLinkProps(() => navigate(`/updates/artifacts/${encodeURIComponent(a.token)}`))}
+                    {...dataTableLinkedRow}
                   >
-                    <DataTableCell className="font-medium text-foreground">{a.name}</DataTableCell>
+                    <DataTableCell className="font-medium text-foreground">
+                      <DataTableLink to={`/updates/artifacts/${encodeURIComponent(a.token)}`}>
+                        {a.name}
+                      </DataTableLink>
+                    </DataTableCell>
                     <DataTableCell className="whitespace-nowrap">{a.version}</DataTableCell>
                     <DataTableCell className="text-muted-foreground">{a.component}</DataTableCell>
                     <DataTableCell>

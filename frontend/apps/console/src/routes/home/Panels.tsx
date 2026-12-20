@@ -19,7 +19,7 @@ import { listRolloutSummaries } from '@/lib/api/update-management';
 import type { ProposalArea } from '@/lib/proposal-areas';
 import { formatDateTime, formatNumber } from '@/lib/format';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
-import { originatorDevicePath, originatorLabel } from '@/routes/alarms/alarmDisplay';
+import { alarmDisplayName, originatorDevicePath, originatorDisplayName } from '@/routes/alarms/alarmDisplay';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
 import { RolloutStateBadge } from '@/routes/updates/rolloutBadges';
 import '@/i18n/lazy/home';
@@ -102,8 +102,8 @@ export function AlarmsPanel({ canReadDevices }: { canReadDevices: boolean }) {
             {results.map((alarm) => {
               const device = canReadDevices ? originatorDevicePath(alarm) : null;
               const to = device ? `${device}?tab=alarms` : `${activeAlarmsPath}&severity=${encodeURIComponent(alarm.severity)}`;
-              const originator = alarm.originatorName || originatorLabel(alarm);
-              const name = alarm.alarmName || alarm.alarmKey;
+              const originator = originatorDisplayName(alarm);
+              const name = alarmDisplayName(alarm);
               return (
                 <li key={alarm.token} className={rowClass}>
                   <div className="min-w-0 break-words">

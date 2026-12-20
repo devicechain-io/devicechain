@@ -2556,6 +2556,13 @@ export type AlarmsNamedQueryVariables = Exact<{
 
 export type AlarmsNamedQuery = { alarms: { results: Array<{ id: string, token: string, originatorType: string, originatorId: string, originatorToken: string | null, alarmKey: string, alarmName: string | null, originatorName: string | null, metricKey: string, state: string, acknowledged: boolean, acknowledgedTime: string | null, clearedTime: string | null, severity: string, raisedTime: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type AlarmNamesQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type AlarmNamesQuery = { alarmsByToken: Array<{ token: string, alarmName: string | null, originatorName: string | null }> };
+
 export type AcknowledgeAlarmMutationVariables = Exact<{
   token: string;
 }>;
@@ -4031,7 +4038,14 @@ export type ReplaceDeviceMutationVariables = Exact<{
 }>;
 
 
-export type ReplaceDeviceMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
+export type ReplaceDeviceMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, sessionsEnded: boolean, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
+
+export type ReplaceDevicePreviousMutationVariables = Exact<{
+  request: DeviceReplaceRequest;
+}>;
+
+
+export type ReplaceDevicePreviousMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
 
 export type DeviceTrustAnchorsQueryVariables = Exact<{
   criteria: DeviceTrustAnchorSearchCriteria;
@@ -4269,6 +4283,15 @@ export const AlarmsNamedDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AlarmsNamedQuery, AlarmsNamedQueryVariables>;
+export const AlarmNamesDocument = new TypedDocumentString(`
+    query AlarmNames($tokens: [String!]!) {
+  alarmsByToken(tokens: $tokens) {
+    token
+    alarmName
+    originatorName
+  }
+}
+    `) as unknown as TypedDocumentString<AlarmNamesQuery, AlarmNamesQueryVariables>;
 export const AcknowledgeAlarmDocument = new TypedDocumentString(`
     mutation AcknowledgeAlarm($token: String!) {
   acknowledgeAlarm(token: $token) {
@@ -7609,9 +7632,34 @@ export const ReplaceDeviceDocument = new TypedDocumentString(`
       credentialId
     }
     retiredCredentialTokens
+    sessionsEnded
   }
 }
     `) as unknown as TypedDocumentString<ReplaceDeviceMutation, ReplaceDeviceMutationVariables>;
+export const ReplaceDevicePreviousDocument = new TypedDocumentString(`
+    mutation ReplaceDevicePrevious($request: DeviceReplaceRequest!) {
+  replaceDevice(request: $request) {
+    device {
+      id
+      token
+    }
+    replacement {
+      id
+      occurredTime
+      actor
+      reason
+      unitIdentifier
+    }
+    newCredential {
+      id
+      token
+      credentialType
+      credentialId
+    }
+    retiredCredentialTokens
+  }
+}
+    `) as unknown as TypedDocumentString<ReplaceDevicePreviousMutation, ReplaceDevicePreviousMutationVariables>;
 export const DeviceTrustAnchorsDocument = new TypedDocumentString(`
     query DeviceTrustAnchors($criteria: DeviceTrustAnchorSearchCriteria!) {
   deviceTrustAnchors(criteria: $criteria) {

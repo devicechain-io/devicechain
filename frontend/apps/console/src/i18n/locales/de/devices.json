@@ -347,6 +347,7 @@
   "replaceDeviceAction": "Einheit austauschen",
   "replaceDeviceHint": "Binden Sie eine neue physische Einheit an dieses Gerät. Identität, externe ID, Typ, Verlauf, Alarme, Zuweisungen und Gruppenmitgliedschaft bleiben erhalten – nur die Zugangsdaten ändern sich.",
   "replaceDeviceDone": "Einheit ausgetauscht",
+  "replaceDeviceSessionsNotEnded": "Einheit ausgetauscht, die neue Zugangsberechtigung steht unten, aber das Schließen der offenen Verbindung der ausgebauten Einheit konnte nicht bestätigt werden. Sie schließt spätestens, wenn ihr Sitzungstoken abläuft. Nicht erneut austauschen: Das stellt eine weitere Zugangsberechtigung aus.",
   "replacementReasonLabel": "Grund",
   "replacementReasonHint": "Warum die Einheit ausgetauscht wurde. Wird im Wartungsverlauf festgehalten.",
   "replacementReasonPlaceholder": "Wassereintritt",

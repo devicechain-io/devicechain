@@ -4321,6 +4321,13 @@ type DeviceReplaceResult {
     behind the credential queries.
     """
     retiredCredentialTokens: [String!]!
+    """
+    True when the outgoing unit's live broker sessions were confirmed ended. False when the
+    replacement is saved and its old credentials refuse new connects, but a session already open
+    could not be confirmed ended, and ends no later than when its token expires. The replacement and
+    newCredential are valid either way: do not replace again to retry, which mints another credential.
+    """
+    sessionsEnded: Boolean!
 }
 
 """

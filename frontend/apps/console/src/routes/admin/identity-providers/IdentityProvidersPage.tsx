@@ -24,6 +24,8 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -31,7 +33,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { PageShell } from '@/components/ui/page-shell';
 import { useToast } from '@/components/ui/toast';
-import { rowLinkProps, StatusBadge, useReload } from '@/routes/common';
+import { StatusBadge, useReload } from '@/routes/common';
 import { IdpCreateForm } from './IdpCreateForm';
 import { LinkRequestsPanel } from './LinkRequestsPanel';
 import { needsReapproval } from './idpForm';
@@ -89,10 +91,12 @@ export default function IdentityProvidersPage() {
               {data.map((c) => (
                 <DataTableRow
                   key={c.token}
-                  {...rowLinkProps(() => navigate(identityProviderPath(c.token)))}
+                  {...dataTableLinkedRow}
                 >
                   <DataTableCell className="font-medium text-foreground">
-                    {c.name || c.token}
+                    <DataTableLink to={identityProviderPath(c.token)}>
+                      {c.name || c.token}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">
                     {t(`kind_${c.kind === 'instance' ? 'instance' : 'tenant'}`)}

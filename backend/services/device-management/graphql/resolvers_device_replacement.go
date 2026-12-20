@@ -140,6 +140,8 @@ type DeviceReplaceResultResolver struct {
 	M model.DeviceReplaceResult
 	S *SchemaResolver
 	C context.Context
+	// Ended is whether the outgoing unit's live sessions were confirmed ended.
+	Ended bool
 }
 
 // 🔴 THE THREE FIELDS BELOW ANSWER nil ON A NIL COMPONENT RATHER THAN A ZERO VALUE,
@@ -202,3 +204,7 @@ func (r *DeviceReplaceResultResolver) RetiredCredentialTokens() []string {
 	}
 	return tokens
 }
+
+// SessionsEnded is whether the outgoing unit's live broker sessions were confirmed ended. The
+// replacement and its new credential stand either way.
+func (r *DeviceReplaceResultResolver) SessionsEnded() bool { return r.Ended }

@@ -241,3 +241,35 @@ test('keyboard moves a dashboard widget, undoes the move and leaves edit mode', 
   await page.keyboard.press('Enter');
   await expect(edit).toBeFocused();
 });
+
+test('keyboard wires and unwires a node on the rules canvas', async ({ page, baseURL }) => {
+  const session = await open(page, baseURL!, '/device-profiles/cold-chain', 'light');
+  await page.getByRole('tab', { name: 'Detection Rules', exact: true }).click();
+  await page.locator('[data-shot="definition-add"]').click();
+  await page.getByRole('radio', { name: 'Canvas' }).click();
+  await expect(page.locator('.react-flow')).toBeVisible();
+  await expect.poll(() => session.api.some(({ operation }) => /Compile/.test(operation))).toBe(true);
+
+  // Add a threshold from the palette with the keyboard; it opens in the panel beside the canvas.
+  const add = page.getByRole('button', { name: /^Threshold$/ });
+  await tabTo(page, add);
+  await page.keyboard.press('Enter');
+  const wires = page.getByTestId('canvas-wires');
+  await expect(wires).toBeVisible();
+  await expect(wires.getByText('Nothing is wired to this node yet.')).toBeVisible();
+
+  // Connect: the select offers only what the canvas accepts, and picking one makes the wire.
+  const connect = wires.getByRole('combobox', { name: 'Add a wire' });
+  await tabTo(page, connect);
+  await page.keyboard.press('Enter');
+  await page.getByRole('option', { name: /Take from .* \(out\)/ }).first().focus();
+  await page.keyboard.press('Enter');
+  await expect(wires.getByText(/\(out\) → .* \(in\)/)).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+
+  // Remove it from the keyboard.
+  const remove = wires.getByRole('button', { name: /^Remove wire / });
+  await tabTo(page, remove);
+  await page.keyboard.press('Enter');
+  await expect(wires.getByText('Nothing is wired to this node yet.')).toBeVisible();
+});
