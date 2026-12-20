@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ErrAsyncWriterClosed is what a Submit or Settle made after Close reports, and what one
@@ -65,9 +66,10 @@ type asyncWriter struct {
 }
 
 type asyncItem struct {
-	ctx  context.Context
-	msgs []Message
-	done func(error)
+	ctx      context.Context
+	queuedAt time.Time
+	msgs     []Message
+	done     func(error)
 }
 
 // NewAsyncWriter builds an AsyncWriter for suffix with up to window publishes awaiting their
@@ -138,7 +140,7 @@ func (w *asyncWriter) Submit(ctx context.Context, msgs []Message, done func(erro
 	if done == nil {
 		panic("messaging: AsyncWriter.Submit needs a done callback: it is the only place the outcome goes")
 	}
-	if err := w.send(asyncItem{ctx: ctx, msgs: msgs, done: done}); err != nil {
+	if err := w.send(asyncItem{ctx: ctx, queuedAt: time.Now(), msgs: msgs, done: done}); err != nil {
 		done(err)
 	}
 }
@@ -242,6 +244,10 @@ func (w *asyncWriter) dispatch(it asyncItem) {
 				return nil
 			}
 		}
-		w.ow.publishGuarded(it.ctx, it.msgs[i], piece, guard)
+		msg := it.msgs[i]
+		if msg.QueuedAt.IsZero() {
+			msg.QueuedAt = it.queuedAt
+		}
+		w.ow.publishGuarded(it.ctx, msg, piece, guard)
 	}
 }

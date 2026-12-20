@@ -1334,6 +1334,14 @@ func (c *Client) ingest(ids []string, prepare func(ctx context.Context) (*Public
 	if pub == nil {
 		return // definitively dropped by the ingester (counted there)
 	}
+	// Stamp the publication we keep for retries. The async writer only
+	// timestamps its own copy, so a retry would otherwise renew the wait.
+	admitted := time.Now()
+	for i := range pub.Messages {
+		if pub.Messages[i].QueuedAt.IsZero() {
+			pub.Messages[i].QueuedAt = admitted
+		}
+	}
 	c.submit(&publishItem{pub: pub, onDrop: onDrop})
 }
 

@@ -32,6 +32,8 @@ interface ErrorBoundaryProps {
   children: ReactNode;
   /** Optional custom fallback; receives the error and a reset callback. */
   fallback?: (error: Error, reset: () => void) => ReactNode;
+  /** Called when "Try again" clears the error, before the children render again. */
+  onReset?: () => void;
 }
 
 interface ErrorBoundaryState {
@@ -53,7 +55,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     console.error('Unhandled UI error:', error, info.componentStack);
   }
 
-  reset = () => this.setState({ error: null });
+  reset = () => {
+    this.props.onReset?.();
+    this.setState({ error: null });
+  };
 
   render() {
     const { error } = this.state;

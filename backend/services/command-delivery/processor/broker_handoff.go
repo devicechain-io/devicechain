@@ -41,6 +41,12 @@ func (cproc *CommandDeliveryProcessor) brokerDispatch(ctx context.Context, cmd *
 }
 
 func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Context, cmd *model.Command, route routing) error {
+	// The envelope can reach an adapter after broker acknowledgement. Do
+	// not label a minted adapter route MQTT. An empty header alone does
+	// not establish MQTT either: activation requires tenant-wide exclusions.
+	if route.transport != "" || route.source != "" {
+		return errors.New("adapter command route excluded from enforcement")
+	}
 	broker := cproc.BrokerHandoff
 	writer, ok := cproc.DeviceCommandsWriter.(messaging.CommandSendWriter)
 	if broker == nil || broker.Client == nil || broker.Binding == nil || !ok {

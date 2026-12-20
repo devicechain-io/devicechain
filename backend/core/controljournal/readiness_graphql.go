@@ -16,3 +16,16 @@ func (r *ReadinessEvidenceResolver) PolicyRevision() string { return r.Evidence.
 func (r *ReadinessEvidenceResolver) Floor() string          { return r.Evidence.Floor }
 func (r *ReadinessEvidenceResolver) FloorCurrent() bool     { return r.Evidence.FloorCurrent }
 func (r *ReadinessEvidenceResolver) VerdictsCurrent() bool  { return r.Evidence.VerdictsCurrent }
+
+type routeResolver struct{ evidence RouteEvidence }
+
+func (r *routeResolver) Route() string   { return r.evidence.Route }
+func (r *routeResolver) Subject() string { return r.evidence.Subject }
+func (r *routeResolver) Excluded() bool  { return r.evidence.Excluded }
+func (r *ReadinessEvidenceResolver) Routes() []*routeResolver {
+	out := make([]*routeResolver, len(r.Evidence.Routes))
+	for i, e := range r.Evidence.Routes {
+		out[i] = &routeResolver{e}
+	}
+	return out
+}

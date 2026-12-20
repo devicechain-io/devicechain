@@ -21,6 +21,10 @@ The page opens the published dashboard version and the device readings allowed b
 asking you to sign in. See [Public dashboard share links](./dashboards.md#public-dashboard-share-links)
 for setup and how to issue or revoke a link.
 
+A new share link captures the published dashboard’s **Depth** or **Depth with glass** setting.
+The viewer follows your light, dark and reduced-motion preferences when Depth is enabled.
+Links created before Depth support keep the flat look. Create a new link to share the Depth look.
+
 ## Signing in
 
 The viewer has its own sign-in form, with **Email**, **Password**, **Sign in** and **Sign in with
@@ -173,6 +177,10 @@ time-range or pause controls either, but a board opened with `paused=1` still sh
 badge beside the connection indicator, so a frozen wall display says so.
 
 <GuideShot id="dash-kiosk" alt="The Widget Lab board in kiosk mode: no header, a Live indicator in the top left corner, a Fullscreen button in the top right corner, and the title card and the same live widgets below." />
+
+### Play a dashboard broadcast {#broadcast-kiosk}
+
+Sign in with `dashboard:read` and open `/dash/?dashboard=<token>&kiosk=1` for a published dashboard with [broadcast enabled](./dashboards.md#depth-and-broadcast). The show plays in scene order. With alarm cuts enabled and `alarm:read`, new matching alarms from bound devices can interrupt a scene and the show then resumes. Feed problems appear on screen. The viewer honors the display’s reduced-motion preference. Move the pointer, touch the screen, press a key or focus a playback control to reveal the previous, pause and next buttons.
 
 ## Rotating through several boards {#rotating-boards}
 

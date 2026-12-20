@@ -41,6 +41,10 @@ pueden subir o bajar la severidad de una misma alarma. El
 [ciclo de vida de las alarmas](../concepts/event-processing.md#the-alarm-lifecycle) explica ambas
 cosas.
 
+En Inicio se muestran los nombres de las alarmas y dispositivos cuando están disponibles. El resumen del dispositivo muestra el nombre de la alarma, y las tablas y cronologías de alarmas de los paneles pueden mostrar también el nombre del dispositivo y la unidad de lectura. Estas vistas muestran la clave de alarma si falta el nombre. Si un pod antiguo genera una alarma durante la actualización, el nombre o los detalles de la lectura pueden quedar vacíos hasta que un pod de v2.0 la genere con esos datos. La consola vuelve a solicitar los campos nuevos al actualizar la vista. En el widget de tabla de alarmas, los filtros de gravedad y estado se aplican a las filas ya cargadas.
+
+En el GraphQL de device-management, añade `alarmName`, `originatorName`, `lastValueMetricKey` y `unit` a la selección de campos de una alarma. Estos campos admiten nulos y requieren `device:read` en todo el inquilino además del acceso a la alarma. Los registros antiguos y las alarmas generadas sin detalles de lectura pueden devolver nulos.
+
 ## Filtrar
 
 Sobre la tabla hay tres filtros: estado (**Activa** o **Despejada**), severidad y reconocimiento

@@ -267,6 +267,10 @@ func TestExternalMqttFailedPublishIsCountedPerSource(t *testing.T) {
 	// Read by collecting, because WithLabelValues would create the series it asks about.
 	require.Equal(t, 1, testutil.CollectAndCount(PublishFailedCounter),
 		"main did not export the source's lost-event series before its first loss")
+	desc := PublishFailedCounter.WithLabelValues("ext-a").Desc().String()
+	assert.Contains(t, desc, "queue")
+	assert.Contains(t, desc, "timeout")
+	assert.NotContains(t, desc, "each one is lost")
 	require.NoError(t, w.publish(t, 0))
 	require.Zero(t, testutil.ToFloat64(PublishFailedCounter.WithLabelValues("ext-a")))
 
@@ -375,4 +379,26 @@ func TestServiceStopClosesTheExternalWritersBeforeTheBrokerStops(t *testing.T) {
 			assert.NotErrorIs(t, atBrokerStop, messaging.ErrStreamBackpressure)
 		})
 	}
+}
+
+func TestExternalMarshalFailureKeepsAdmissionTime(t *testing.T) {
+	w := failedDecodeFixture(t)
+	event := unmarshalable()
+	event.PublishQueuedAt = time.Now().Add(-time.Minute)
+	require.Nil(t, recordMarshalFailureEvidence("ext-a", "acme", event, errors.New("marshal failed")))
+	require.Len(t, w.sent, 1)
+	require.Equal(t, event.PublishQueuedAt, w.sent[0].QueuedAt)
+}
+
+func TestExpiredExternalDecodeFailureCountedOnce(t *testing.T) {
+	w := failedDecodeFixture(t)
+	counter := PublishFailedCounter.WithLabelValues("ext-a")
+	before := testutil.ToFloat64(counter)
+	event := unmarshalable()
+	event.PublishQueuedAt = time.Now().Add(-2 * time.Hour)
+	ctx := recordMarshalFailureEvidence("ext-a", "acme", event, errors.New("marshal failed"))
+	require.NotNil(t, ctx)
+	require.ErrorIs(t, processor.BuildRefusal(ctx), context.DeadlineExceeded)
+	require.Empty(t, w.sent)
+	require.Equal(t, before+1, testutil.ToFloat64(counter))
 }

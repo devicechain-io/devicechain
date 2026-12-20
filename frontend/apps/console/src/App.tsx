@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { bulkAccess } from '@/routes/bulk-changes/access';
-import { lazy } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { isScoped } from '@devicechain/client';
 import { useTranslation } from 'react-i18next';

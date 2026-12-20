@@ -79,6 +79,9 @@ func TestAdminActivationWire(t *testing.T) {
 	require.Contains(t, string(blocked.Data), `"phase":"BLOCKED"`)
 	require.Contains(t, string(blocked.Data), "ENFORCEMENT_UNAVAILABLE")
 	require.Contains(t, string(blocked.Data), "LIVE_OLD_WRITER")
+	for _, route := range []string{"MARK_COMMAND_SENT", "CONFIRM_COMMAND_DISPATCH", "HTTP_PULL", "LORAWAN", "LWM2M", "SPARKPLUG", "OTA", "MQTT5", "DESIRED_CONFIGURATION"} {
+		require.Contains(t, string(blocked.Data), route+"_EXCLUSION_UNPROVEN")
+	}
 	before := schema.Exec(ctx, query, "", nil)
 	require.Empty(t, before.Errors)
 	require.JSONEq(t, `{"tenantControlActivation":null}`, string(before.Data))

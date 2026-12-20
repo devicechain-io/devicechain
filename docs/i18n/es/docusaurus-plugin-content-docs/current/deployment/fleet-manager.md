@@ -88,7 +88,7 @@ usaste para instalarla.
 Para un proveedor habilitado en v1.18 mediante el chart de Helm, usa `helm upgrade` y vuelve a pasar
 el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
 proveedor para la versión de destino. Antes, añade `ca.crt` al Secret de base de datos del proveedor,
-como indican las notas de actualización de v2.0.
+como indican las notas de actualización de v2.0; el `dsn` del Secret requiere `sslmode=verify-full` y un host que coincida con el certificado del servidor.
 
 Para una consola instalada con dcctl, usa [provider upgrade](../reference/dcctl.md#dcctl-fleet-manager-provider-upgrade)
 de la versión de destino. Haz una copia conjunta de ambas bases de datos. Conserva el Secret del operador,

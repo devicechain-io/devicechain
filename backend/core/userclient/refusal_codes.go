@@ -228,6 +228,7 @@ var knownRefusalCodes = map[string]bool{
 	"ROLLOUT_SAFETY_DISABLED":                          true,
 	"ROLLOUT_STATE_CONFLICT":                           true,
 	"ROLLOUT_TOO_LARGE":                                true,
+	"ROUTE_UNRECOGNIZED":                               true,
 	"SCOPED_GRANT_NOT_SUPPORTED":                       true,
 	"SCOPED_MEMBER_REFUSED":                            true,
 	"SEAM_BUSY":                                        true,
