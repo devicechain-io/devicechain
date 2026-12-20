@@ -576,6 +576,14 @@ baseline_local_dcctl() {
   "$cli" "$command" local "$@" --version "$version" "${routing[@]}"
 }
 
+# pods_enforce_oauth: judge the pod list on stdin. A completed rollout can still list the old
+# ReplicaSet's pods as Terminating, so this rig drops them first. The shared judge counts them on
+# purpose (the claims bridge refuses a rollout whose old pod is still on observe), so it is not changed.
+pods_enforce_oauth() {
+  jq 'del(.items[] | select(.metadata.deletionTimestamp != null))' |
+    jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null
+}
+
 # image_tag <image>: its tag. From v1.16 dcctl pins each image as <name>:<tag>@sha256:<digest>, so the
 # reference does not end in the tag.
 image_tag() {
@@ -1017,7 +1025,7 @@ selftest_baseline_routing() (
 )
 
 selftest_oauth_rollout() {
-  local pods judge="$repo_root/hack/lib/bridge-oauth-enforced.jq" active_observe out
+  local pods active_observe
   # Reduced pod-list evidence for the rollout race: the old observe pod still appears after rollout status.
   pods='{"items":[
     {"metadata":{"deletionTimestamp":"2026-12-20T20:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}]},
@@ -1025,12 +1033,16 @@ selftest_oauth_rollout() {
     {"metadata":{},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},
      "spec":{"containers":[{"name":"user-management","env":[{"name":"DC_UNSCOPED_CLIENT_CREDENTIALS","value":"enforce"}]}]}}
   ]}'
-  jq -ef "$judge" >/dev/null <<<"$pods" || fail "selftest: OAuth rollout counted the terminating observe pod"
-  active_observe="$(jq 'del(.items[0].metadata.deletionTimestamp)' <<<"$pods")"
-  if out="$(jq -ef "$judge" <<<"$active_observe")" || [[ "$out" != false ]]; then
-    fail "selftest: OAuth rollout must return false for a non-terminating observe pod, got '$out'"
+  pods_enforce_oauth <<<"$pods" || fail "selftest: OAuth rollout counted the terminating observe pod"
+  # The shared judge itself still refuses that terminating pod: the claims bridge relies on it.
+  if jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null <<<"$pods"; then
+    fail "selftest: the shared OAuth judge stopped counting a terminating observe pod"
   fi
-  pass "OAuth rollout: terminating observe pod ignored, non-terminating observe pod refused"
+  active_observe="$(jq 'del(.items[0].metadata.deletionTimestamp)' <<<"$pods")"
+  if pods_enforce_oauth <<<"$active_observe"; then
+    fail "selftest: OAuth rollout accepted a non-terminating observe pod"
+  fi
+  pass "OAuth rollout: terminating observe pod ignored, non-terminating observe pod refused, shared judge unchanged"
 }
 
 # selftest_premises: N5, N6 and N7 count only on their own evidence. Each premise accepts the planted state
@@ -2043,7 +2055,7 @@ s_roll() {
   if [[ "$baseline" == v1.18.* ]]; then
     k -n "$namespace" rollout status deployment/user-management --timeout=240s
     k -n "$namespace" get pods -l devicechain.io/functional-area=user-management -o json |
-      jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null ||
+      pods_enforce_oauth ||
       fail "v1.18 user-management replicas have not all rolled to OAuth scope enforcement"
   fi
   wait_single_template dashboard-management
