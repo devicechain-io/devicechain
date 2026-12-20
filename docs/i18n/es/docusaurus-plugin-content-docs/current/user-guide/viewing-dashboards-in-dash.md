@@ -22,6 +22,11 @@ La página muestra la versión publicada del panel y las lecturas de dispositivo
 enlace sin pedirte que inicies sesión. Consulta [Enlaces públicos de paneles](./dashboards.md#public-dashboard-share-links)
 para configurar la función y crear o revocar enlaces.
 
+Un enlace nuevo conserva el ajuste **Profundidad** o **Profundidad con vidrio** del panel
+publicado. Cuando se activa Profundidad, el visor respeta tus preferencias de tema claro,
+tema oscuro y movimiento reducido. Los enlaces anteriores mantienen el aspecto plano.
+Crea un nuevo enlace para compartir el aspecto Profundidad.
+
 ## Iniciar sesión
 
 El visor tiene su propio formulario de inicio de sesión, con **Correo electrónico**, **Contraseña**,

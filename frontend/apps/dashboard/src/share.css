@@ -15,6 +15,28 @@ body {
   padding: clamp(1rem, 3vw, 2.5rem);
 }
 
+.share-page[data-dc-depth] {
+  --background: 207 36% 95%;
+  --card: 0 0% 100%;
+  --border: 209 34% 87%;
+  --share-plot: #f3f7fa;
+  --share-caption: #415469;
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+.share-page[data-dc-depth].dark {
+  color-scheme: dark;
+  --background: 214 32% 12%;
+  --card: 214 29% 18%;
+  --border: 214 21% 35%;
+  --foreground: 211 33% 93%;
+  --primary: 211 65% 44%;
+  --share-plot: #1a2635;
+  --share-caption: #c2d0e0;
+  color: hsl(var(--foreground));
+}
+
 .share-header, .share-actions {
   display: flex;
   align-items: center;
@@ -53,14 +75,33 @@ body {
   row-gap: 0.35rem;
 }
 
+[data-dc-depth] .share-grid {
+  row-gap: 0.85rem;
+}
+
 .share-widget {
-  background: #fff;
-  border: 1px solid #d2dee9;
-  border-radius: 0.55rem;
   margin-inline: 0.25rem;
   min-width: 0;
-  padding: 0.8rem;
   overflow-wrap: anywhere;
+}
+
+.share-widget:not([data-dc-resting]), .share-widget > [data-dc-surface] {
+  background-color: #fff;
+  border: 1px solid #d2dee9;
+  border-radius: 0.55rem;
+  padding: 0.8rem;
+}
+
+.share-widget[data-dc-resting] {
+  position: relative;
+  border-radius: 0.55rem;
+}
+
+.share-widget > [data-dc-surface] {
+  box-sizing: border-box;
+  height: 100%;
+  border-color: hsl(var(--border));
+  background-color: var(--dc-depth-fill, hsl(var(--card)));
 }
 
 .share-widget h2, .share-widget p, .share-widget figure {
@@ -87,11 +128,11 @@ body {
 
 .share-widget svg {
   max-height: 12rem;
-  background: #f3f7fa;
+  background: var(--share-plot, #f3f7fa);
 }
 
 .share-widget figcaption {
-  color: #415469;
+  color: var(--share-caption, #415469);
   margin-top: 0.45rem;
   font-size: 0.85rem;
 }

@@ -21,6 +21,10 @@ The page opens the published dashboard version and the device readings allowed b
 asking you to sign in. See [Public dashboard share links](./dashboards.md#public-dashboard-share-links)
 for setup and how to issue or revoke a link.
 
+A new share link captures the published dashboard’s **Depth** or **Depth with glass** setting.
+The viewer follows your light, dark and reduced-motion preferences when Depth is enabled.
+Links created before Depth support keep the flat look. Create a new link to share the Depth look.
+
 ## Signing in
 
 The viewer has its own sign-in form, with **Email**, **Password**, **Sign in** and **Sign in with
