@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Check, Circle, ChevronRight } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
@@ -20,7 +21,7 @@ import { FIRST_PAGE, readPanel } from './queries';
 const MEASUREMENT_EVENT = 2;
 
 export function GettingStarted({
-  device, canManageDevices, canReadEvents, canReadDashboards, canManageDashboards, dashboards,
+  device, canManageDevices, canReadEvents, canReadDashboards, canManageDashboards, dashboards, children,
 }: {
   device?: Device;
   canManageDevices: boolean;
@@ -28,6 +29,7 @@ export function GettingStarted({
   canReadDashboards: boolean;
   canManageDashboards: boolean;
   dashboards: QueryState<DashboardListItem[] | null>;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation('home');
   const types = useQuery(() => readPanel(() => listDeviceTypes(FIRST_PAGE)));
@@ -80,6 +82,7 @@ export function GettingStarted({
 
   return (
     <SectionPanel title={t('gettingStarted')} description={t('gettingStartedDescription')} className="max-w-3xl p-4 sm:p-6">
+      {children}
       <ol className="divide-y divide-border border-y border-border">
         {steps.map((step) => step && (
           <li key={step.label} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 py-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
