@@ -80,9 +80,8 @@ type Server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
-	// The Preview listener has no owner projection. Only isolated tests
-	// supply a live tenant read. An enforcing build must fail closed without it.
-	downlinkPolicy     func(context.Context, string) (control.Activation, error)
+	// nil in a build that cannot enforce: no downlink then waits for a policy answer.
+	downlinkModes      *downlinkModes
 	downlinkAckTimeout time.Duration // downlinkAckTimeout; a test shortens it
 
 	// The Preview rollout must supply the separate queue connection and handoff readiness
@@ -223,6 +222,10 @@ func (s *Server) refundSource(addr net.Addr) {
 // New builds a front end over a NATS connection that holds the publish rights of the device plane
 // (the front end, like the broker, is what makes a device subject broker-asserted).
 func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
+	return newServer(cfg, nc, auth, control.Enforced)
+}
+
+func newServer(cfg Config, nc *nats.Conn, auth Authorizer, enforced bool) (*Server, error) {
 	if cfg.MaxPacketSize == 0 || cfg.MaxPacketSize > maxInboundPacketBytes ||
 		cfg.AuthTimeout <= 0 || cfg.ConnectTimeout <= 0 || cfg.WriteTimeout <= 0 ||
 		auth == nil || nc == nil {
@@ -233,10 +236,17 @@ func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
+	s := &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
 		publishSubjects: messaging.MQTT5PublishSubjects(cfg.Instance, cfg.RawUplinks),
 		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{},
-		downlinkAckTimeout: downlinkAckTimeout}, nil
+		downlinkAckTimeout: downlinkAckTimeout}
+	if enforced {
+		if err := s.RecheckDownlinks(); err != nil {
+			stop()
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // CheckRoute refreshes CONNECT readiness and the independently enforced serving lease.

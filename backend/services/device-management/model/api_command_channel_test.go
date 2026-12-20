@@ -184,8 +184,24 @@ func TestCommandRoutesCannotReopenAfterActivation(t *testing.T) {
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "plain"})
 	require.NoError(t, err)
 	forceClaimsWriter(t, "acme")
+	mode := func(want control.Mode) {
+		t.Helper()
+		got, err := api.DownlinkMode(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
 	require.NoError(t, api.CheckMQTT5Session(ctx))
+	mode(control.ModeShadow)
+	op := ownerFixture(ctx, 17, 3, control.ModeEnforce)
+	require.NoError(t, ownerStep(api, ctx, controljournal.ReceiptStaged, op))
+	_, err = api.DownlinkMode(ctx)
+	require.ErrorIs(t, err, errControlDeferred, "a staged tenant has no mode to act on")
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	mode(control.ModeEnforce)
+	// A pod that cannot enforce answers from the same rows.
+	attributeClaimsEnabled = false
+	mode(control.ModeEnforce)
+	attributeClaimsEnabled = true
 	require.ErrorIs(t, api.CheckMQTT5Session(ctx), errControlDeferred)
 	create := &DeviceTypeCreateRequest{Token: "poll", CommandChannel: strp(CommandChannelHTTPPull)}
 	change := &DeviceTypeUpdateRequest{CommandChannel: dcgraphql.OptionalStringOf(CommandChannelHTTPPull)}
@@ -198,6 +214,7 @@ func TestCommandRoutesCannotReopenAfterActivation(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.False(t, rows[0].CommandChannel.Valid)
 	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+	mode(control.ModeShadow)
 	require.NoError(t, api.CheckMQTT5Session(ctx))
 	_, err = api.CreateDeviceType(ctx, create)
 	require.NoError(t, err)

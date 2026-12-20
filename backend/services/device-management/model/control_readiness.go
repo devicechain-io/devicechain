@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
@@ -132,7 +133,6 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) err
 		query          *gorm.DB
 	}{
 		{"HTTP_PULL", "device type with commandChannel HTTP_PULL", tx.Model(&DeviceType{}).Where("command_channel = ?", CommandChannelHTTPPull)},
-		{"LORAWAN", "LoRaWAN integration", tx.Model(&Integration{}).Where("type IN ?", []IntegrationType{IntegrationChirpStackV4, IntegrationTTSV3})},
 		{"LWM2M", "LwM2M command definition", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "lwm2m.%")},
 		{"SPARKPLUG", "Sparkplug command definition", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "sparkplug.%")},
 		{"DESIRED_CONFIGURATION", "device with stored desired configuration", tx.Model(&Device{}).Where("id IN (?)", revisions)},
@@ -144,6 +144,21 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) err
 		if len(tokens) > 0 {
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: check.setting + " " + tokens[0]})
 		}
+	}
+	// A webhook lorawan_downlink connector may name an integration of any type, and the connectors
+	// live in another service's store. So every type present counts as a route, one example each.
+	var integrations []struct{ Type, Token string }
+	if err := tx.Model(&Integration{}).Select("type, MIN(token) AS token").Where("tenant_id = ?", tenant).
+		Group("type").Order("type").Scan(&integrations).Error; err != nil {
+		return err
+	}
+	if len(integrations) > 0 {
+		names := make([]string, len(integrations))
+		for i, v := range integrations {
+			names[i] = v.Token + " (" + v.Type + ")"
+		}
+		out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: "LORAWAN",
+			Subject: "inbound integrations a lorawan_downlink connector can send through: " + strings.Join(names, ", ")})
 	}
 	// Neither OTA nor MQTT 5 requires a dedicated device type. A device
 	// can receive an assignment or connect without changing its profile.

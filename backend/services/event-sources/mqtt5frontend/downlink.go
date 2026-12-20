@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
 )
@@ -148,19 +147,43 @@ func (c *conn) onDownlinkAck(pid uint16) {
 	}
 }
 
-// The CONNECT grant and the enqueue decision both predate a possible
-// activation. Recheck under the write lock even on a PUBACK dequeue.
-func (c *conn) shadowDownlink() bool {
-	if c.s.downlinkPolicy == nil || c.grant == nil || c.grant.Tenant == "" {
+// mayDownlink requires down.mu and wmu. The CONNECT grant and the enqueue decision can both predate
+// an activation, so a build that can enforce asks for the tenant's mode before each packet, a
+// PUBACK dequeue included. Only a current SHADOW answer lets the packet out.
+func (c *conn) mayDownlink() bool {
+	modes := c.s.downlinkModes
+	if modes == nil {
+		return true
+	}
+	if c.grant == nil {
 		return false
 	}
-	a, err := c.s.downlinkPolicy(c.ctx, c.grant.Tenant)
-	return err == nil && a.Verified && a.Tenant == c.grant.Tenant && a.Mode == control.ModeShadow && a.Epoch == 0 && a.Revision >= 0
+	asked := time.Now()
+	ok := modes.shadow(c.ctx, c.grant.Tenant)
+	// The reader may have waited behind this answer with a PUBACK unread. That wait is not the
+	// device's, so it does not count against the deadlines of the packets already sent.
+	if waited := time.Since(asked); waited > time.Millisecond {
+		for id, due := range c.down.inflight {
+			c.down.inflight[id] = due.Add(waited)
+		}
+	}
+	return ok
 }
 
 // sendDownlink requires down.mu. Reserve a live identifier before writing the packet.
 func (c *conn) sendDownlink(out downlink) {
 	d := &c.down
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	if !c.mayDownlink() {
+		c.close()
+		return
+	}
 	if out.idAt != 0 {
 		if d.inflight == nil {
 			d.inflight = make(map[uint16]time.Time)
@@ -173,17 +196,6 @@ func (c *conn) sendDownlink(out downlink) {
 		}
 		d.inflight[d.lastID] = time.Now().Add(c.s.downlinkAckTimeout)
 		binary.BigEndian.PutUint16(out.prefix[out.idAt:], d.lastID)
-	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	select {
-	case <-c.done:
-		return
-	default:
-	}
-	if (control.Enforced || c.s.downlinkPolicy != nil) && !c.shadowDownlink() {
-		c.close()
-		return
 	}
 	c.writeDeadline()
 	if _, err := c.bw.Write(out.prefix); err != nil {

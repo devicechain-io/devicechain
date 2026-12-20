@@ -50,9 +50,21 @@ func TestDeviceRouteEvidenceReadsDurableState(t *testing.T) {
 	setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "value")
 	require.NoError(t, db.Model(&Device{}).Where("id = ?", dev.ID).UpdateColumn("disabled_at", time.Now()).Error)
 	require.NoError(t, db.Model(&DeviceType{}).Where("token = ?", "sensor").UpdateColumn("command_channel", CommandChannelHTTPPull).Error)
-	var radio Integration
-	radio.Token, radio.Type = "radio", string(IntegrationChirpStackV4)
-	require.NoError(t, db.Create(&radio).Error)
+	for token, kind := range map[string]IntegrationType{"radio": IntegrationChirpStackV4, "stack": IntegrationTTSV3,
+		"json": IntegrationGenericJSON, "binary": IntegrationGenericBinary} {
+		// Each type on its own is a route: the webhook connector takes any of them.
+		var v Integration
+		v.Token, v.Type = token, string(kind)
+		require.NoError(t, db.Create(&v).Error)
+		require.Contains(t, scan("acme")["LORAWAN"], token+" ("+string(kind)+")")
+		require.NoError(t, db.Unscoped().Delete(&v).Error)
+		require.NotContains(t, scan("acme"), "LORAWAN")
+	}
+	for token, kind := range map[string]IntegrationType{"radio": IntegrationChirpStackV4, "json": IntegrationGenericJSON} {
+		var v Integration
+		v.Token, v.Type = token, string(kind)
+		require.NoError(t, db.Create(&v).Error)
+	}
 	for _, name := range []string{"lwm2m", "sparkplug"} {
 		var def CommandDefinition
 		def.Token, def.CommandKey = name, name+".write"
@@ -61,6 +73,7 @@ func TestDeviceRouteEvidenceReadsDurableState(t *testing.T) {
 	require.Empty(t, scan("peer"))
 	got := scan("acme")
 	require.Len(t, got, 7)
+	require.Contains(t, got["LORAWAN"], "radio (CHIRPSTACK_V4), json (GENERIC_JSON)")
 	for route, token := range map[string]string{"HTTP_PULL": "sensor", "LORAWAN": "radio", "LWM2M": "lwm2m", "SPARKPLUG": "sparkplug", "MQTT5": "dev", "OTA": "dev", "DESIRED_CONFIGURATION": "dev"} {
 		require.Contains(t, got[route], token, route)
 	}

@@ -186,6 +186,11 @@ Only protocol tests simulate a tenant with all exclusions established.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+LORAWAN covers every type of inbound integration, because a webhook
+`lorawan_downlink` connector may name any of them. The edge agent's command
+inbox is a reviewed exemption: the cloud does not route commands to devices
+behind a gateway. It needs a route of its own before it does.
+
 Check exclusions at request, commit and takeover, including acknowledgement
 and release. Enforcing owners refuse legacy claims and excluded handoffs
 even if the route is configured later.
