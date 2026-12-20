@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
-import { Button } from '../controls/base';
 // history-table -- one device's stored history as rows: a row per time bucket over the board's span,
 // a column per measurement, each cell the AVERAGE of that measurement's readings in the bucket. It
 // answers "give me the numbers" without leaving the board, and its frame menu exports them as CSV.
@@ -52,6 +50,8 @@ import {
 } from '../history-model';
 import { historyStrings, type HistoryStrings } from '../history-strings';
 import { LevelEmpty } from '../level-readout';
+import { Tooltip } from '../controls/tooltip';
+import { Button } from '../controls/base';
 
 // Below this width (px of the widget body) the table becomes a card per bucket.
 export const STACK_BELOW_PX = 480;

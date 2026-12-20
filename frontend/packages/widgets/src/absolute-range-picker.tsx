@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from './controls/base';
-import { DateTimeField, validDateTime } from './controls/date-time-field';
 // The from-to picker for an absolute time range. Its own chunk: the time-range bar imports it on the
 // first click of "Custom", so a board that never opens it never downloads it (and the bar itself,
 // which every board with a header carries, stays small).
@@ -14,6 +12,8 @@ import { DateTimeField, validDateTime } from './controls/date-time-field';
 import type { AbsoluteRange, AbsoluteRangeProblem } from '@devicechain/dashboards';
 import { viewerLocale } from '@devicechain/widget-sdk';
 import { useId, useState, type CSSProperties } from 'react';
+import { Button } from './controls/base';
+import { DateTimeField, validDateTime } from './controls/date-time-field';
 
 export interface AbsolutePickerLabels {
   custom: string;

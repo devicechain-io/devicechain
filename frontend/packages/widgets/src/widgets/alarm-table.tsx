@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../controls/base';
-import { Tooltip, TooltipButton } from '../controls/tooltip';
 import { openBoardLabel, useOpenBoard } from '../board-navigation';
 
 // alarm-table — the raised alarms in the widget's scope (ADR-041), newest first, with
@@ -35,6 +33,8 @@ import {
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { AlarmTypeTabsStrip, panelDomId, tabDomId } from './alarm-type-tabs';
 import { activeAlarmSeverity, severityColor, severityLabel } from './severity';
+import { Button } from '../controls/base';
+import { Tooltip, TooltipButton } from '../controls/tooltip';
 
 const cell: CSSProperties = { padding: '6px 10px', textAlign: 'left', whiteSpace: 'nowrap' };
 const headCell: CSSProperties = {

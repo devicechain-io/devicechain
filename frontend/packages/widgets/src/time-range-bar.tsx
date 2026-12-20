@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from './controls/tooltip';
-import { Button } from './controls/base';
 // The viewer's time-range control: the presets, a pause, the "Paused" indicator, and a custom
 // from-to window (picked in a lazily loaded panel, or opened from a `?from=&to=` link). One
 // component for every host (the console viewer, the /dash app), so the two cannot disagree about
@@ -32,6 +30,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, 
 import { Popup } from './controls/popup';
 import type { AbsolutePickerLabels } from './absolute-range-picker';
 import { timeRangeStrings } from './time-range-strings';
+import { Tooltip } from './controls/tooltip';
+import { Button } from './controls/base';
 
 export interface TimeRangeControls {
   setSpan(spanSeconds: number): void;

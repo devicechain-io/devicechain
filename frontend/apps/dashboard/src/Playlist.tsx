@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../../../packages/widgets/src/controls/base';
-import { TooltipButton, TruncatedText } from '../../../packages/widgets/src/controls/tooltip';
 // The kiosk playlist: `/dash/?rotate=tokA,tokB&every=60` cycles the named published boards on a wall
 // display. The viewer's own settings (the time range or fixed window, the theme, density, `bind.*`)
 // ride along on every board; what this adds is the clock and the care a screen nobody is watching
@@ -27,6 +25,8 @@ import { NoteStack, skippedNote, type Note } from './LinkNotes';
 import type { Loaded, LoadError } from './load';
 import { errorDetail } from './load';
 import { IDLE_RESUME_MS, PRELOAD_LEAD_MS, TICK_MS, boardAddress, progressOf, stepIndex, type Skipped } from './rotation';
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { TooltipButton, TruncatedText } from '../../../packages/widgets/src/controls/tooltip';
 
 type LoadResult = { loaded: Loaded } | { error: LoadError };
 

@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from './controls/tooltip';
 // The trend strip under a stat card's figure: the card's own buckets drawn as one line, so "is it
 // rising?" is answered on the card itself. A few lines of SVG, no chart engine, so it adds
 // nothing to the lazy chunk it lives in beyond itself.
@@ -21,6 +20,7 @@ import { useContext } from 'react';
 
 import type { AggregateStat } from './aggregate-strings';
 import { BroadcastMotionContext } from './broadcast-motion';
+import { Tooltip } from './controls/tooltip';
 
 /** One sample of a trend line: `at` is the time in epoch milliseconds, `value` the reading at that time. */
 export interface TrendPoint {

@@ -72,7 +72,12 @@ export function Slider({
       pointer.current = null;
       stopWatching.current?.();
       const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
-      if (busy || event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+      // A captured touch or pen drag that ends past either end of the control is the normal way to reach the
+      // minimum or maximum, as it was for the native range input: it commits the clamped value. Only a release
+      // above or below the control discards. A mouse keeps the stricter rule: leaving the box cancels.
+      const captured = event.pointerType === 'touch' || event.pointerType === 'pen';
+      const insideX = event.clientX >= left && event.clientX <= right;
+      if (busy || event.clientY < top || event.clientY > bottom || (!captured && !insideX)) {
         onDiscard?.();
         return;
       }

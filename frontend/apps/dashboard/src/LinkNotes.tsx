@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../../../packages/widgets/src/controls/base';
 // Notes a kiosk must show even with no header: a link part that was set aside, a board the playlist
 // skipped. A wall display has nobody looking at a console, so a typo in its address that only
 // warned there would never be seen; this says so on the page, small, and can be dismissed.
@@ -14,6 +13,7 @@ import { loadErrorMessage } from './i18n/loadError';
 import type { RotateIssue } from './params';
 import { ROTATE_MAX_BOARDS, ROTATE_MAX_SECONDS, ROTATE_MIN_BOARDS, ROTATE_MIN_SECONDS, ROTATE_DEFAULT_SECONDS } from './params';
 import type { Skipped } from './rotation';
+import { Button } from '../../../packages/widgets/src/controls/base';
 
 const EVERY_KEYS = {
   unparseable: 'view:rotateNoteEveryUnparseable',

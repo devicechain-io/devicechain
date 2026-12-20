@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from './controls/tooltip';
 // ConnectedWidget is the one place the imperative DashboardHub meets the pure widget
 // contract. It looks the widget up in the host's REGISTRY and dispatches on the registered
 // descriptor's data CHANNEL: a measurement widget subscribes its datasource (windowed per its
@@ -84,6 +83,7 @@ import { MapDataSourceContext } from './map-runtime-context';
 import { DeviceInfoSource } from './device-info-source';
 import { WidgetDataSourceContext } from './widget-data-source';
 import { CommandActualStateFeed } from './command-actual-state';
+import { Tooltip } from './controls/tooltip';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;

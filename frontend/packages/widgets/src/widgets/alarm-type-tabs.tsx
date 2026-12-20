@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../controls/base';
 // The tab strip of an alarm table grouped by device type: "All", then one tab per type, each with an
 // attention badge. A small accessible tablist built here because the widget packages carry no UI kit.
 //
@@ -21,6 +20,7 @@ import { useRef, type CSSProperties, type KeyboardEvent } from 'react';
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { severityColor } from './severity';
+import { Button } from '../controls/base';
 
 export interface AlarmTypeTabsProps {
   // Every tab to show, All excluded.

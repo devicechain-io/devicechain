@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // pie-chart -- each measurement's share of the total of their latest readings. A pie is shares of
 // one whole, so it is only drawn for values of zero or more that add to something: a negative
 // value, or all zeros, is an explained state, never a pie that quietly means something else.
@@ -19,6 +18,7 @@ import { aggregateStrings } from '../aggregate-strings';
 import { categoryItems, parseSort, pieProblem } from '../category-items';
 import { pieSlices, wedgePath } from '../category-geometry';
 import { LevelEmpty } from '../level-readout';
+import { Tooltip } from '../controls/tooltip';
 
 // The chart ramp the wedges are drawn from, in order, repeating past five categories (the legend
 // names each one, so a repeated colour is still readable).

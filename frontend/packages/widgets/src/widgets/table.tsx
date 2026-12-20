@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { TableButton } from '../controls/base';
-import { TooltipScope } from '../controls/tooltip';
 import { openBoardLabel, useOpenBoard } from '../board-navigation';
 
 // table — the latest value of every measurement the datasource carries, one row
@@ -26,6 +24,8 @@ import {
 
 import { NoReading } from '../no-reading-core';
 import { tableStrings } from '../table-strings';
+import { TableButton } from '../controls/base';
+import { TooltipScope } from '../controls/tooltip';
 
 const cell: CSSProperties = { padding: `${spaceVar(1)} ${spaceVar(3)}`, textAlign: 'left' };
 const headCell: CSSProperties = {

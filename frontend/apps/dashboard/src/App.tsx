@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../../../packages/widgets/src/controls/base';
-import { TextAreaField, TextField } from '../../../packages/widgets/src/controls/base';
 // The standalone dashboard viewer — the ADR-039 reference external embedder. It
 // proves the embed story: bring your OWN auth (its own login, NOT the console's
 // dc-auth session), load a definition + an optional binding manifest, and render
@@ -89,6 +87,8 @@ import {
 } from './sso';
 import { useTheme } from './theme';
 import { useBoardNavigation } from './useBoardNavigation';
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { TextAreaField, TextField } from '../../../packages/widgets/src/controls/base';
 
 const BroadcastView = lazy(() => import('./BroadcastView'));
 

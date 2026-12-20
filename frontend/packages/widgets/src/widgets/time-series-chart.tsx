@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // timeseries-chart — a live line chart of the rolling measurement window, one
 // series per measurement name. The window is seeded from bucketedMeasurements
 // history (via useMeasurementStream's initialSamples) and extended by the live tail. An
@@ -43,6 +42,7 @@ import type { ReadingLoad } from '../reading-feeds';
 import { IncidentContext } from '../incident-context';
 import type { ChartTimeBrushProps } from './chart-time-brush';
 import { ChunkLoadingFrame, lazyChunk } from './lazy-chunk';
+import { Tooltip } from '../controls/tooltip';
 
 const brush = lazyChunk(() => import('./chart-time-brush'));
 const ChartTimeBrush = brush.component<never, ChartTimeBrushProps>(

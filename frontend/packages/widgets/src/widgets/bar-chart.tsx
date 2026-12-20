@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // bar-chart -- one bar per measurement, each as tall as that measurement's latest reading. The
 // categories are the measurements the datasource names (in that order, or sorted by value); one
 // that has not reported yet keeps its label with no bar rather than vanishing or reading zero.
@@ -30,6 +29,7 @@ import { fleetStrings } from '../fleet-strings';
 import { niceDomain } from '../category-geometry';
 import { LevelEmpty } from '../level-readout';
 import { Explained } from '../no-reading';
+import { Tooltip } from '../controls/tooltip';
 
 // The width of a character of the chart font, as a share of its size: an estimate for the room a
 // label needs. Wide enough for digits and capitals, so a label is trimmed rather than overlapped.

@@ -1,13 +1,13 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../../../packages/widgets/src/controls/tooltip';
 // The header's live-data state: live, reconnecting or offline. Kept apart from App.tsx so the
 // header gains one element and nothing else.
 
 import type { DashboardHub } from '@devicechain/dashboards';
 import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { useTranslation } from 'react-i18next';
+import { Tooltip } from '../../../packages/widgets/src/controls/tooltip';
 
 // `onlyWhenDown` (a kiosk with ?chrome=0) leaves the badge out while the board is LIVE, and
 // only then: a capture wants no badge on a healthy board, but a board whose socket dropped,

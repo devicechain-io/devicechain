@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from './controls/base';
 // Per-widget failure containment. Every widget implementation renders inside its own error
 // boundary: a component that throws shows a local diagnostic with a reset control while its
 // siblings keep rendering, and a host callback that rejects (an action, a candidate lookup)
@@ -14,6 +13,7 @@ import { Component, createContext, useCallback, useContext, useState, type React
 
 import { WidgetFrame } from '@devicechain/widget-sdk';
 import { describeError, type ReportRejection } from './widget-host';
+import { Button } from './controls/base';
 
 const MESSAGE_STYLE = {
   display: 'flex',

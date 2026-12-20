@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from './controls/tooltip';
 // What the command slider and toggle share beyond the pure logic: the send itself (one at a time,
 // the permission gate, the refusal's reason), the "last sent" caption with its delivery status, and
 // the explained empty state. Neither control shows device state: the caption names what was SENT.
@@ -14,6 +13,7 @@ import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
 import { controlStrings, type ControlStrings } from './command-control-strings';
 import { deliveryGroup, type LastSent, type Optimistic, type Refusal } from './command-control-core';
 import { commandStatusInk, commandStatusLabel } from './widgets/command-status';
+import { Tooltip } from './controls/tooltip';
 
 // The smallest hit area a touch control may have, in CSS px.
 export const TOUCH_TARGET_PX = 44;

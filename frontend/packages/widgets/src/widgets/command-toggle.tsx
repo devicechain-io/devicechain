@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../controls/base';
 // command-toggle — sends a command carrying ONE boolean parameter, one command per click.
 //
 // 🔴 THE SWITCH SHOWS THE LAST VALUE SENT, NOT THE DEVICE'S STATE. It rests where the newest
@@ -48,6 +47,7 @@ import {
   useCommandSender,
   type CommandSender,
 } from '../command-control';
+import { Button } from '../controls/base';
 
 const TRACK_W = 52;
 const TRACK_H = 30;

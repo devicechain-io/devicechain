@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // The fleet total: ONE statistic of one measurement's latest reading across the devices of a group,
 // device type or customer that the viewer may see. The figure is the server's total over those
 // devices, in the server's unit; under it the card says how many devices stand behind it, once
@@ -40,6 +39,7 @@ import type { WidgetInstance } from '@devicechain/dashboards';
 import { fleetFigure, fleetStat, formatFleetFigure, type FleetCardState } from '../fleet-total-model';
 import { coverageLine, fleetTotalStrings } from '../fleet-total-strings';
 import { BandLabel, LevelEmpty, LevelReadout } from '../level-readout';
+import { Tooltip } from '../controls/tooltip';
 
 const body = {
   display: 'flex',

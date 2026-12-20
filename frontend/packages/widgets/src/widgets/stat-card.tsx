@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // stat-card -- one statistic of one measurement over a span: its minimum, maximum, average, sum,
 // the number of readings, or its latest reading. The figure is the server's exact aggregate over
 // the span the board is set to (or the span this card is pinned to), and the card says which span
@@ -47,6 +46,7 @@ import { Sparkline, trendPoints } from '../sparkline';
 import { PeriodDelta, type Comparison } from '../period-delta';
 import { chartHistory } from '../reading-options';
 import type { ReadingLoad } from '../reading-feeds';
+import { Tooltip } from '../controls/tooltip';
 
 // The room the caption under the figure needs, before the density scale.
 const CAPTION_ROOM_PX = 22;

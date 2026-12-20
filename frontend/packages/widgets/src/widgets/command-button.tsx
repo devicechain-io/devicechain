@@ -1,10 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../controls/base';
-import { CheckField, TextField } from '../controls/base';
-import { isNumericText, NumberField } from '../controls/number-field';
-import { Select } from '../controls/select';
 // command-button — issue a device command from the dashboard and watch its delivery
 // lifecycle (command-delivery). The console bakes a command definition into the widget's
 // options at author time (its name + parameterSchema); this renders a typed form from
@@ -47,6 +43,10 @@ import {
   parseParameterSchema,
   validateParams,
 } from './command-params';
+import { Button } from '../controls/base';
+import { CheckField, TextField } from '../controls/base';
+import { isNumericText, NumberField } from '../controls/number-field';
+import { Select } from '../controls/select';
 
 export function CommandButton({ widget, data, actions }: WidgetProps<CommandStreamState>) {
   const strings = commandStrings();

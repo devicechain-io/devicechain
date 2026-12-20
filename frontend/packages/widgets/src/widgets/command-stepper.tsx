@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from '../controls/base';
 // The command slider's stepper mode: − / value / + and a Send button, for a touch wall where
 // dragging a thumb is too fine. The range and step come from the command parameter's declared
 // schema, exactly as the slider's do (command-slider.tsx binds them and owns the staged value).
@@ -30,6 +29,7 @@ import {
 
 import { clampToRange, type Binding } from '../command-control-core';
 import { ControlNotes, readOnlyId, TOUCH_TARGET_PX, type CommandSender } from '../command-control';
+import { Button } from '../controls/base';
 
 type Bound = Extract<Binding, { ok: true }>;
 

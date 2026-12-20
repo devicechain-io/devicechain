@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from './controls/tooltip';
 // The multi-device compare chart: ONE measurement, a line per member of a group, over the board's
 // span. Its own lazy chunk, loaded from the fleet feed's entry only when a time-series chart is set
 // to one line per device -- a board without one never downloads it.
@@ -61,6 +60,7 @@ import { Explained } from './no-reading';
 import { aggregateStrings } from './aggregate-strings';
 import { newestActual, readingStrings, useReadingRefresh, type ReadingLoad } from './reading-feeds';
 import { chartHistory, chartInterval, wantsExactSeed, type BucketStat } from './reading-options';
+import { Tooltip } from './controls/tooltip';
 
 export const FLUSH_MS = 250;
 const MINUTE_MS = 60_000;

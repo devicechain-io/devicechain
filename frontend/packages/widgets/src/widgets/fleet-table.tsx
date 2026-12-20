@@ -1,8 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { TooltipButton, Tooltip } from '../controls/tooltip';
-import { Button } from '../controls/base';
 import { openBoardLabel, useOpenBoard } from '../board-navigation';
 
 // fleet-table -- one row per device of an anchor, one column per measurement. Each cell is that
@@ -73,6 +71,8 @@ import { DeviceInfoValue } from '../device-info-value';
 import { fleetStrings, type FleetStrings } from '../fleet-strings';
 import { LevelEmpty } from '../level-readout';
 import { Explained } from '../no-reading';
+import { TooltipButton, Tooltip } from '../controls/tooltip';
+import { Button } from '../controls/base';
 
 // How often the ages are recomputed. Five seconds reads as live for "12 sec. ago" and costs a
 // page of cells one render per tick, not per second.

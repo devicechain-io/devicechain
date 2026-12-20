@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // status-grid -- one tile per device of an anchor for ONE measurement, each tile coloured by the
 // threshold band its device's latest reading is in. It answers "which of my four hundred devices
 // need me" at a glance, where the fleet table answers "what are their numbers".
@@ -36,6 +35,7 @@ import { LevelEmpty } from '../level-readout';
 import { Explained } from '../no-reading';
 import { MAX_TILES, buildTiles, tally, tileSide, type Tile } from '../status-grid-model';
 import { statusGridStrings } from '../status-grid-strings';
+import { Tooltip } from '../controls/tooltip';
 
 const MIN_SIDE_PX = 64;
 const MAX_SIDE_PX = 160;

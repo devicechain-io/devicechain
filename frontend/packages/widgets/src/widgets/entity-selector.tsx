@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Select } from '../controls/select';
 // entity-selector — a flat picker that re-points a target slot's binding (ADR-039 selection
 // amendment). It is the authored companion to the alarm-originator drill: the viewer chooses
 // WHICH entity a slot binds to, and every widget bound to that slot (and its scoped children,
@@ -25,6 +24,7 @@ import {
   WidgetFrame,
   type WidgetProps,
 } from '@devicechain/widget-sdk';
+import { Select } from '../controls/select';
 
 
 // A binding's stable option value — the device token or the anchor's target token. Used as

@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Button } from './controls/base';
 // What a host shows INSTEAD of the board when a deep link could not be honoured (see
 // useBoundDevices). One presentational component for every host, so the console and the /dash
 // viewer cannot word a refusal differently or, worse, disagree about whether to show the board.
@@ -9,6 +8,7 @@ import { Button } from './controls/base';
 
 import type { BindParamIssue } from '@devicechain/dashboards';
 import { css, fontVar } from '@devicechain/widget-sdk';
+import { Button } from './controls/base';
 
 export interface BoundDevicesNoticeProps {
   title: string;

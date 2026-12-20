@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from './controls/tooltip';
 // The fitted DOM readout and the explained empty state the level-and-indicator widgets share.
 // DOM, not canvas text, so the readability gate can measure it.
 
@@ -17,6 +16,7 @@ import {
 
 import type { LevelStrings } from './level-strings';
 import type { ScalePosition } from './value-scale';
+import { Tooltip } from './controls/tooltip';
 
 // The room the readout may fill (a box inside the frame's content column) and the density scale.
 export interface ReadoutRoom {

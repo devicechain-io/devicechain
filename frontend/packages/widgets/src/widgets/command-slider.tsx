@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Slider } from '../controls/slider';
 // command-slider — sends a command carrying ONE numeric parameter, chosen with a slider. The range
 // comes from the command definition baked into the options (the same snapshot the command button
 // renders its form from); the author's min/max/step fill only what the definition leaves open.
@@ -62,6 +61,7 @@ import {
   useCommandSender,
   type CommandSender,
 } from '../command-control';
+import { Slider } from '../controls/slider';
 
 type Bound = Extract<Binding, { ok: true }>;
 

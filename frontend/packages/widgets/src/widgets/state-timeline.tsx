@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Tooltip } from '../controls/tooltip';
 // state-timeline -- discrete states over time: one lane per measurement, each lane a strip of runs
 // ("running", "stopped", "fault") across the board's span. The states are the threshold bands the
 // measurement's bucket averages fall in, so a 0/1/2 machine-state signal with three labelled
@@ -43,6 +42,7 @@ import {
   type StateKey,
 } from '../state-timeline-model';
 import { stateTimelineStrings, type StateTimelineStrings } from '../state-timeline-strings';
+import { Tooltip } from '../controls/tooltip';
 
 const LANE_NAME_PX = 112;
 // The colours of states with no severity colour (a `normal` band, and the lead-in below the first

@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Disclosure } from './controls/disclosure';
 // The event-marker feed of a time-series chart: the alarms and commands of the chart's device inside
 // the chart's range, drawn as markers (event-markers-model.ts) and listed under the chart. Loaded on
 // first use (connected-widget.tsx imports it dynamically), so a board whose charts have the markers
@@ -62,6 +61,7 @@ import {
 import { eventMarkerStrings, type EventKind } from './event-markers-strings';
 import type { EventMarkersView } from './event-markers-types';
 import { useHeld } from './use-held';
+import { Disclosure } from './controls/disclosure';
 
 const DAY_MS = 86_400_000;
 
