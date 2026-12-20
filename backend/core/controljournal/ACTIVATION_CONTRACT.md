@@ -1,17 +1,18 @@
 # Claims activation proof and migration contract
 
 This is the frozen contract the owner slices build against: device-management (2B),
-command-delivery (2C) and, in v2.1, update-management (2D). Use
+command-delivery (2C) and update-management (2D). Use
 `github.com/devicechain-io/dc-microservice/controljournal` (this package). The executable
 contract is `activation_proof.go`, `activation_bridge.go` and `activation_proof_test.go`; this
 file explains it. user-management stores these receipts directly. Storage stays private to each
 area. Enforcement and the served policy setter are unchanged by slice 2A.
 
 Scope for v2.0: claims enforce configuration writes (device-management) and commands
-(command-delivery). OTA enforcement moves to v2.1, so the update-management vocabulary below is
-reserved now (the receipt table's producer check already admits it) but nothing in v2.0 produces
-it. command-delivery never gets authority to write device-management's permits; the final handoff
-between the two is a later slice (4), not part of 2B or 2C.
+(command-delivery). Enforcement stays off until its remaining parts land. OTA enforcement (2D) is
+one of them: the update-management vocabulary below is reserved now (the receipt table's producer
+check already admits it), but nothing produces it yet. command-delivery never gets authority to
+write device-management's permits; the final handoff between the two is a later slice (4), not part
+of 2B or 2C.
 
 ## Migration allocation
 
@@ -24,7 +25,7 @@ every ID already on `main`.
 | 20270405000101-103 | user-management (2A) | requests, receipts, policy check |
 | 20270405000104-105 | device-management (2B) | owner identities and releases, then policy and staged SHARED guard |
 | 20270405000106-107 | command-delivery (2C) | owner identities and releases, then policy and enqueue, dispatch and coverage guards |
-| 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
+| 20270405000108 | update-management (2D) | issuer fences and issuer receipts |
 | 20270405000109 | user-management | queued returns |
 | 20270405000140 | user-management | activation signing key registry |
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
