@@ -1,7 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
+import { Suspense, useId, useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { CalendarDays, Clock, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';

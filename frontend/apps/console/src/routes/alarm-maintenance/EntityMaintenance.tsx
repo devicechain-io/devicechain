@@ -1,7 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 import '@/i18n/lazy/alarmMaintenance';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
