@@ -767,7 +767,7 @@ cmd_c5a() {
   kind create cluster --name "$C" --config "$SRC/deploy/local/kind-cluster.yaml" --wait 120s >/dev/null 2>&1
   foreign_nginx "$mode"
   foreign_fp >"$EV/c5a-$mode-fp-before.txt"
-  rc=0; dc c5a-$mode-1-remove-legacy "$V118" install local --cluster "$C" --compact --no-tls=false --yes --remove-legacy-ingress || rc=$?
+  rc=0; dc "c5a-$mode-1-remove-legacy" "$V118" install local --cluster "$C" --compact --no-tls=false --yes --remove-legacy-ingress || rc=$?
   foreign_fp >"$EV/c5a-$mode-fp-after1.txt"
   {
     echo "ROUTE 1 ($mode): v1.18.0 install --remove-legacy-ingress rc=$rc"
@@ -786,7 +786,7 @@ spec:
     - host: app.example.test
       http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: app, port: {number: 80}}}}]}
 EOF2
-  rc=0; dc c5a-$mode-3-foreign-ingress "$V118" install local --cluster "$C" --compact --no-tls=false --yes --remove-legacy-ingress || rc=$?
+  rc=0; dc "c5a-$mode-3-foreign-ingress" "$V118" install local --cluster "$C" --compact --no-tls=false --yes --remove-legacy-ingress || rc=$?
   foreign_fp >"$EV/c5a-$mode-fp-after3.txt"
   {
     echo "ROUTE 3 ($mode): with one foreign application Ingress, v1.18.0 install --remove-legacy-ingress rc=$rc"
