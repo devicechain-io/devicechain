@@ -75,86 +75,66 @@ type intentPromotionSnapshot struct {
 
 func (intentPromotionSnapshot) TableName() string { return "intent_promotions" }
 
-type intentDraftAuthorsSnapshot struct {
+// v1.18 prepares SELECT * on both intents and intent_versions. Keep their
+// result types unchanged. Version zero holds the draft, positive versions
+// hold immutable publication evidence.
+type intentAuthorshipSnapshot struct {
+	TenantId     string         `gorm:"primaryKey;size:128;not null"`
+	IntentId     int64          `gorm:"primaryKey;autoIncrement:false;not null"`
+	Version      int32          `gorm:"primaryKey;autoIncrement:false;not null"`
 	DraftAuthors sql.NullString `gorm:"type:text"`
+	Authors      sql.NullString `gorm:"type:text"`
 }
 
-func (intentDraftAuthorsSnapshot) TableName() string { return "intents" }
-
-type intentVersionAuthorsSnapshot struct {
-	Authors sql.NullString `gorm:"type:text"`
-}
-
-func (intentVersionAuthorsSnapshot) TableName() string { return "intent_versions" }
+func (intentAuthorshipSnapshot) TableName() string { return "intent_authorship" }
 
 // NewIntentPromotionSchema adds review storage that no evaluator or effect writer consumes.
 func NewIntentPromotionSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: IntentPromotionSchemaID,
 		Migrate: func(db *gorm.DB) error {
-			for _, snapshot := range []any{&intentActuationPolicySnapshot{}, &intentPromotionSnapshot{}} {
+			for _, snapshot := range []any{&intentActuationPolicySnapshot{}, &intentPromotionSnapshot{}, &intentAuthorshipSnapshot{}} {
 				if !db.Migrator().HasTable(snapshot) {
 					if err := db.Migrator().CreateTable(snapshot); err != nil {
 						return err
 					}
 				}
 			}
+			// Every digest change clears the binding, including an old writer's
+			// edit away and back. A new writer replaces it after the edit in
+			// the same transaction.
 			if db.Dialector.Name() == "sqlite" {
-				for _, column := range []struct {
-					table any
-					field string
-				}{
-					{&intentDraftAuthorsSnapshot{}, "DraftAuthors"},
-					{&intentVersionAuthorsSnapshot{}, "Authors"},
-				} {
-					if !db.Migrator().HasColumn(column.table, column.field) {
-						if err := db.Migrator().AddColumn(column.table, column.field); err != nil {
-							return err
-						}
-					}
-				}
-				// Old writers omit draft_authors. Invalidate on their first changed digest
-				// so a second edit returning to the original digest cannot restore authorship.
 				return db.Exec(`CREATE TRIGGER IF NOT EXISTS intent_draft_authors
 					AFTER UPDATE OF draft_digest ON intents FOR EACH ROW
 					WHEN NEW.draft_digest IS DISTINCT FROM OLD.draft_digest
-						AND NEW.draft_authors IS NOT DISTINCT FROM OLD.draft_authors
-					BEGIN UPDATE intents SET draft_authors = NULL WHERE id = NEW.id; END`).Error
+					BEGIN UPDATE intent_authorship SET draft_authors = NULL
+					WHERE tenant_id = NEW.tenant_id AND intent_id = NEW.id AND version = 0; END`).Error
 			}
-			// Each statement group below is its own short transaction. A table lock that live
-			// writers hold ends in a lock timeout and a bounded retry, never in a queue that
-			// blocks every reader and writer of the table behind this job.
-			steps := []func(*gorm.DB) error{
-				func(tx *gorm.DB) error {
-					return tx.Exec(`ALTER TABLE intents ADD COLUMN IF NOT EXISTS draft_authors text`).Error
-				},
-				func(tx *gorm.DB) error {
-					return tx.Exec(`ALTER TABLE intent_versions ADD COLUMN IF NOT EXISTS authors text`).Error
-				},
-				func(tx *gorm.DB) error {
-					// Old writers omit draft_authors. Invalidate on their first changed digest
-					// so a second edit returning to the original digest cannot restore authorship.
-					if err := tx.Exec(`CREATE OR REPLACE FUNCTION invalidate_intent_draft_authors() RETURNS trigger LANGUAGE plpgsql AS $$
+			// Between table creation and the grant transaction, the old runtime
+			// role cannot touch this empty table yet, and its edit must succeed.
+			// Once that role itself holds any grant on the table, a missing
+			// privilege must fail the edit, never skip invalidation. A default
+			// privilege can give another role (a report reader) a grant at
+			// creation, so a grant to somebody else does not count.
+			return inBoundedTransaction(db, func(tx *gorm.DB) error {
+				if err := tx.Exec(`CREATE OR REPLACE FUNCTION invalidate_intent_draft_authors() RETURNS trigger LANGUAGE plpgsql AS $$
+				DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
 				BEGIN
-					IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest
-						AND NEW.draft_authors IS NOT DISTINCT FROM OLD.draft_authors THEN
-						NEW.draft_authors := NULL;
-					END IF;
-					RETURN NEW;
+				IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest AND
+					(has_table_privilege(attribution, 'SELECT') OR
+					EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+						WHERE c.oid = attribution AND r.rolname = current_user)) THEN
+					EXECUTE format('UPDATE %s SET draft_authors = NULL WHERE tenant_id = $1 AND intent_id = $2 AND version = 0', attribution)
+					USING NEW.tenant_id, NEW.id;
+				END IF;
+				RETURN NEW;
 				END; $$`).Error; err != nil {
-						return err
-					}
-					return tx.Exec(`CREATE OR REPLACE TRIGGER intent_draft_authors
-				BEFORE UPDATE OF draft_digest ON intents FOR EACH ROW
-				EXECUTE FUNCTION invalidate_intent_draft_authors()`).Error
-				},
-			}
-			for _, step := range steps {
-				if err := inBoundedTransaction(db, step); err != nil {
 					return err
 				}
-			}
-			return nil
+				return tx.Exec(`CREATE OR REPLACE TRIGGER intent_draft_authors
+				AFTER UPDATE OF draft_digest ON intents FOR EACH ROW
+				EXECUTE FUNCTION invalidate_intent_draft_authors()`).Error
+			})
 		},
 		Rollback: func(*gorm.DB) error { return errors.New("intent promotion storage cannot be rolled back") },
 	}

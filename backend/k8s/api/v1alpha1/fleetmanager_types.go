@@ -13,7 +13,7 @@ type FleetManagerSpec struct {
 	Namespace string `json:"namespace"`
 }
 
-// FleetManager is the Preview record for the fleet manager on its own cluster.
+// FleetManager is the record for the fleet manager on its own cluster.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'cluster'",message="FleetManager must be named cluster"

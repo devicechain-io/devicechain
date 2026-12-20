@@ -139,13 +139,15 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		if err != nil {
 			return err
 		}
-		authors := cur.draftAuthors()
+		authors, err := cur.authors(tx, 0)
+		if err != nil {
+			return err
+		}
 		if op == OpRollback {
-			source, err := versionOf(tx, tenant, int64(cur.ID), rollbackTo)
+			sourceAuthors, err := cur.authors(tx, rollbackTo)
 			if err != nil {
 				return err
 			}
-			sourceAuthors := decodeAuthors(source.Authors)
 			if authors == nil || sourceAuthors == nil {
 				authors = nil
 			} else {
@@ -165,7 +167,9 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		}
 		if op == OpPublish {
 			// Start attribution for the next draft after freezing this one.
-			set["draft_authors"] = bindDraftAuthors(cur.DraftDigest.String, []string{})
+			if err := cur.saveDraftAuthors(tx, []string{}); err != nil {
+				return err
+			}
 		}
 		if err := casUpdate(tx, cur, set); err != nil {
 			return err
@@ -301,9 +305,13 @@ func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, authors sql.NullStrin
 		Spec: string(canonical), SpecDigest: prep.SpecDigest, SpecSchema: intent.SpecSchema,
 		CompilerBuild: intent.CompilerBuild, GroupToken: prep.Spec.Target.GroupToken,
 		GroupVersion: int32(prep.Spec.Target.GroupVersion), PointKey: prep.Spec.Point.ConfigKey,
-		Class: string(prep.Spec.Class), PublishedBy: actor, Authors: authors,
+		Class: string(prep.Spec.Class), PublishedBy: actor,
 	}
 	if err := tx.Create(&v).Error; err != nil {
+		return 0, err
+	}
+	row := intentAuthorship{TenantId: in.TenantId, IntentId: int64(in.ID), Version: v.Version, Authors: authors}
+	if err := tx.Create(&row).Error; err != nil {
 		return 0, err
 	}
 	return v.Version, nil

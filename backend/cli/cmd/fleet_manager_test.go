@@ -47,22 +47,33 @@ func TestFleetManagerCommandIsRegistered(t *testing.T) {
 	}
 }
 
-func TestFleetManagerCommandIsPreviewThroughout(t *testing.T) {
+func TestFleetManagerHelpDistinguishesObserverAndProvider(t *testing.T) {
 	group := fleetManagerUnderTest(&recordedFleetRun{}, nil)
-	for _, c := range append([]*cobra.Command{group}, group.Commands()...) {
+	for _, path := range [][]string{nil, {"install"}, {"uninstall"}, {"provider"}} {
+		c, _, err := group.Find(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(c.Long, "observer workload") || !strings.Contains(c.Long, "provider databases and Secrets") {
 			t.Errorf("%s help must distinguish the observer from operator writes", c.CommandPath())
 		}
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.Contains(c.Long, "observation-only") {
-			t.Errorf("%s help does not say Preview and observation-only", c.CommandPath())
+		if !strings.Contains(c.Long, "observation-only") {
+			t.Errorf("%s help must say observation-only", c.CommandPath())
 		}
-		for _, fs := range []*pflag.FlagSet{c.Flags(), c.PersistentFlags()} {
-			fs.VisitAll(func(f *pflag.Flag) {
-				if f.Name != "help" && !strings.HasPrefix(f.Usage, "Preview.") {
-					t.Errorf("%s --%s is not marked Preview: %q", c.CommandPath(), f.Name, f.Usage)
-				}
-			})
+	}
+	provider, _, err := group.Find([]string{"provider"})
+	if err != nil || provider.Name() != "provider" || !strings.HasPrefix(provider.Long, "Preview.") {
+		t.Fatalf("provider group must be marked Preview: %v", err)
+	}
+	for _, c := range append([]*cobra.Command{provider}, provider.Commands()...) {
+		if !strings.HasPrefix(c.Short, "Preview.") {
+			t.Errorf("%s is missing its Preview label", c.CommandPath())
 		}
+		c.LocalFlags().VisitAll(func(f *pflag.Flag) {
+			if f.Name != "help" && !strings.HasPrefix(f.Usage, "Preview.") {
+				t.Errorf("%s --%s is missing its Preview label", c.CommandPath(), f.Name)
+			}
+		})
 	}
 }
 
@@ -83,7 +94,7 @@ func TestFleetManagerInstallFlags(t *testing.T) {
 	if err := runFleetManager(fleetManagerUnderTest(rec, nil), "install", "--kube-context", "mgmt"); err != nil {
 		t.Fatal(err)
 	}
-	if rec.install.Namespace != bootstrap.DefaultFleetManagerNamespace || rec.install.DryRun {
+	if rec.install == nil || *rec.install != (bootstrap.FleetManagerInstallOptions{KubeContext: "mgmt", Namespace: "dc-fleet"}) {
 		t.Fatalf("defaults: %+v", rec.install)
 	}
 }

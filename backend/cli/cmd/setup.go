@@ -56,16 +56,16 @@ var errSetupNeedsTerminal = errors.New("dcctl setup local is guided: it needs st
 
 var setupCmd = &cobra.Command{
 	Use:   "setup",
-	Short: "Preview. Guided set-up: a cluster, then an instance on it",
-	Long: `Preview. Guided set-up of DeviceChain on one terminal. See "dcctl setup local".
+	Short: "Guided set-up: a cluster, then an instance on it",
+	Long: `Guided set-up of DeviceChain on one terminal. See "dcctl setup local".
 
 dcctl install and dcctl bootstrap are unchanged by it, and stay the way to script either step.`,
 }
 
 var setupLocalCmd = &cobra.Command{
 	Use:   "local",
-	Short: "Preview. A guided install, then bootstrap, each with its own approval",
-	Long: `Preview. Prepares a cluster and creates an instance on it, in two stages on one terminal
+	Short: "A guided install, then bootstrap, each with its own approval",
+	Long: `Prepares a cluster and creates an instance on it, in two stages on one terminal
 screen, each with its own review and its own approval:
 
   1. the cluster: the same screens as "dcctl install local --ui=tui", ending on its review;
@@ -366,12 +366,12 @@ func setupInstanceReview(t setupTarget, p installtui.BootstrapPlanned) installtu
 }
 
 func init() {
-	setupLocalCmd.Flags().StringVar(&setupKubeContext, "kube-context", "", "Preview. Start from this existing cluster instead of a local kind cluster (never created or deleted by dcctl); it can be changed on screen")
-	setupLocalCmd.Flags().StringVar(&setupCluster, "cluster", bootstrap.DefaultClusterName, "Preview. Start from this local kind cluster, created if it does not exist; it can be changed on screen")
-	setupLocalCmd.Flags().BoolVar(&setupCompact, "compact", false, "Preview. Start with the small-footprint cluster preset (as dcctl install --compact); it can be changed on screen")
-	setupLocalCmd.Flags().BoolVar(&setupHA, "ha", false, "Preview. Start with the HA cluster topology (as dcctl install --ha); it can be changed on screen")
-	setupLocalCmd.Flags().BoolVar(&setupExposeLAN, "expose-lan", false, "Preview. "+exposeLANUsage+" (as dcctl install --expose-lan)")
-	setupLocalCmd.Flags().BoolVar(&setupNoSplash, "no-splash", false, "Preview. Skip the DeviceChain logo shown before the first screen")
+	setupLocalCmd.Flags().StringVar(&setupKubeContext, "kube-context", "", "Start from this existing cluster instead of a local kind cluster (never created or deleted by dcctl); it can be changed on screen")
+	setupLocalCmd.Flags().StringVar(&setupCluster, "cluster", bootstrap.DefaultClusterName, "Start from this local kind cluster, created if it does not exist; it can be changed on screen")
+	setupLocalCmd.Flags().BoolVar(&setupCompact, "compact", false, "Start with the small-footprint cluster preset (as dcctl install --compact); it can be changed on screen")
+	setupLocalCmd.Flags().BoolVar(&setupHA, "ha", false, "Start with the HA cluster topology (as dcctl install --ha); it can be changed on screen")
+	setupLocalCmd.Flags().BoolVar(&setupExposeLAN, "expose-lan", false, exposeLANUsage+" (as dcctl install --expose-lan)")
+	setupLocalCmd.Flags().BoolVar(&setupNoSplash, "no-splash", false, "Skip the DeviceChain logo shown before the first screen")
 	setupLocalCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return refusedBeforeStart(err) })
 	setupCmd.AddCommand(setupLocalCmd)
 	rootCmd.AddCommand(setupCmd)

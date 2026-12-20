@@ -54,8 +54,13 @@ var errTarget = errors.New("provider plan, management cluster or operator author
 func (p providerPlan) validate(namespace string) error {
 	canonical, err := iam.CanonicalEmail(p.First)
 	issuer, e1 := url.Parse(p.Issuer)
+	// The built-in issuer is also the chart's public origin. Check it before
+	// binding the realm. External issuers can have a path.
+	if e1 != nil || p.Issuer != "https://"+issuer.Host {
+		return fmt.Errorf("%w: built-in issuer must be https://host[:port] with no path, query or fragment", errTarget)
+	}
 	callback, e2 := url.Parse(p.Callback)
-	if err != nil || canonical != p.First || e1 != nil || e2 != nil || issuer.User != nil || callback.User != nil || issuer.Hostname() == callback.Hostname() || p.Callback != "https://"+callback.Host+"/auth/callback/builtin" ||
+	if err != nil || canonical != p.First || e2 != nil || callback.User != nil || issuer.Hostname() == callback.Hostname() || p.Callback != "https://"+callback.Host+"/auth/callback/builtin" ||
 		umconfig.ValidateProviderLogin(p.Issuer, p.Client, p.Callback) != nil || p.ClusterUID == "" || p.Namespace != namespace || !fleetNamespaceRE.MatchString(p.Project) || !p.Identity.valid() || !p.Fleet.valid() || p.Identity.Database == p.Fleet.Database {
 		return errTarget
 	}

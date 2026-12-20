@@ -7,7 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base32"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +50,35 @@ func realmFixture(t *testing.T) (ProviderOperator, *Manager, string) {
 	m.providerOnly = true
 	require.NoError(t, m.RegisterProviderEnrollment(http.NewServeMux()))
 	return p, m, rand.Text()
+}
+
+func TestProviderEnrollmentStorageFailure(t *testing.T) {
+	p, m, temp := realmFixture(t)
+	require.NoError(t, p.Seed(t.Context(), "run", temp, false))
+	mux := http.NewServeMux()
+	require.NoError(t, m.RegisterProviderEnrollment(mux))
+	post := func(t *testing.T, email, password string, status int) {
+		t.Helper()
+		body := strings.NewReader(`{"email":"` + email + `","temporary":"` + password + `"}`)
+		r := httptest.NewRequest(http.MethodPost, "https://login.example.org/provider/enroll", body)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, status, w.Code)
+		require.Empty(t, w.Body.String())
+	}
+	post(t, "missing@example.org", temp, http.StatusForbidden)
+	post(t, p.First, rand.Text(), http.StatusForbidden)
+	var inside bool
+	require.NoError(t, p.DB.Callback().Query().Before("gorm:query").Register("test:storage", func(tx *gorm.DB) {
+		_, pending := tx.Statement.Dest.(*providerEnrollment)
+		if pending == inside {
+			tx.AddError(errors.New("private database diagnostic"))
+		}
+	}))
+	t.Run("identity lookup", func(t *testing.T) { post(t, p.First, temp, http.StatusServiceUnavailable) })
+	inside = true
+	t.Run("pending enrollment", func(t *testing.T) { post(t, p.First, temp, http.StatusServiceUnavailable) })
 }
 
 func TestProviderSeedAndRefusals(t *testing.T) {
@@ -160,18 +193,28 @@ func TestInterruptedProviderEnrollment(t *testing.T) {
 	// Interrupt the last write, after the password, active factor and enabled
 	// bit were set. None of them should survive a failed confirmation.
 	require.NoError(t, p.DB.Exec("CREATE TRIGGER stop BEFORE DELETE ON provider_enrollments BEGIN SELECT RAISE(ABORT,'interrupted'); END").Error)
-	confirm := func() error {
-		_, err := m.providerEnroll(ctx, email, oneTime, rand.Text(), credential.GenerateTOTP(seed, time.Now()))
-		return err
+	mux := http.NewServeMux()
+	require.NoError(t, m.RegisterProviderEnrollment(mux))
+	confirm := func() *httptest.ResponseRecorder {
+		body := strings.NewReader(fmt.Sprintf(
+			"{\"email\":%q,\"temporary\":%q,\"password\":%q,\"code\":%q}",
+			email, oneTime, rand.Text(), credential.GenerateTOTP(seed, time.Now())))
+		r := httptest.NewRequest(http.MethodPost, "https://login.example.org/provider/enroll", body)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
 	}
-	require.Error(t, confirm())
+	failed := confirm()
+	require.Equal(t, http.StatusServiceUnavailable, failed.Code)
+	require.Empty(t, failed.Body.String())
 	id, err := m.iam.IdentityByEmail(ctx, email)
 	require.NoError(t, err)
 	require.False(t, id.Enabled)
 	_, err = m.iam.ActiveMfaFactorFor(ctx, id.ID)
 	require.ErrorIs(t, err, iam.ErrMfaFactorNotFound)
 	require.NoError(t, p.DB.Exec("DROP TRIGGER stop").Error)
-	require.NoError(t, confirm())
+	require.Equal(t, http.StatusOK, confirm().Code)
 	require.Error(t, p.Resolve(ctx, email, true, true, func(string) error { return nil }))
 }
 

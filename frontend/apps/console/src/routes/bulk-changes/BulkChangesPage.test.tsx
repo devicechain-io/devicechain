@@ -64,6 +64,8 @@ describe('Bulk changes list', () => {
     visit();
 
     await screen.findByRole('link', { name: 'Newest change' });
+    expect(screen.getByRole('heading', { level: 1, name: 'Bulk changes' })).toBeTruthy();
+    expect(screen.queryByText('Preview')).toBeNull();
     expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['Newest change', 'Older change']);
     expect(screen.getByRole('link', { name: 'Newest change' }).getAttribute('href')).toBe('/bulk-changes/newest');
     expectCriteria({ pageNumber: 1, pageSize: 20 });
@@ -97,6 +99,20 @@ describe('Bulk changes list', () => {
     await waitFor(() => expectCriteria({
       pageNumber: 1, pageSize: 20, dispatch: 'DISPATCHED', evidence: 'OPEN', kind: 'config.set',
     }));
+  });
+
+  it.each([
+    ['Set facet', 'facets.set'],
+    ['Enable or disable devices', 'devices.setEnabled'],
+    ['Change group membership', 'groups.membership'],
+  ])('marks %s as Preview before selection and sends its kind unchanged', async (label, kind) => {
+    gql.mockResolvedValue({
+      bulkChanges: { results: [], pagination: { pageStart: 1, pageEnd: 0, totalRecords: 0 } },
+    });
+    visit();
+
+    chooseFilter('Change type', `${label} Preview`);
+    await waitFor(() => expectCriteria({ pageNumber: 1, pageSize: 20, kind }));
   });
 
   it('shows a retryable error distinct from an empty list', async () => {

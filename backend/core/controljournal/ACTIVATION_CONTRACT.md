@@ -88,6 +88,7 @@ Each caller has one registry lookup for each kind of evidence:
 
 | Caller | Evidence | Lookup |
 | --- | --- | --- |
+| enrolment | its own endorsement, before it answers | `ActivationSigner.ActiveKey`: the active key. A key retired since the signature is refused and the owner enrols again |
 | owner, `Answer` | the request | only the key of its last enrolment |
 | collector, `VerifyReceipt` | the request and the owner's endorsement | `CollectorKeys.Live`: the active key. A retired key is refused, so after a rotation the collector signs a new request and waits for the owner to enrol again |
 | collector, `VerifyReceipt` | the RELEASE inside a RELEASED request | `CollectorKeys.Stored`: retired keys too |

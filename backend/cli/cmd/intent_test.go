@@ -18,7 +18,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/intent"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 // intentCommandClient answers a document the way a GraphQL server does: with the
@@ -214,16 +213,6 @@ func TestIntentCommandFixtures(t *testing.T) {
 			return
 		}
 		discovered = append(discovered, strings.TrimPrefix(c.CommandPath(), parent.CommandPath()+" "))
-		if !strings.HasPrefix(c.Short, "Preview.") || !strings.HasPrefix(c.Long, "Preview.") {
-			t.Errorf("non-Preview %s", c.Name())
-		}
-		check := func(f *pflag.Flag) {
-			if !strings.HasPrefix(f.Usage, "Preview.") {
-				t.Errorf("%s --%s missing Preview", c.Name(), f.Name)
-			}
-		}
-		c.Flags().VisitAll(check)
-		c.InheritedFlags().VisitAll(check)
 	})
 	for _, f := range fixtures {
 		covered = append(covered, f.name)
