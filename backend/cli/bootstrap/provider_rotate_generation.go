@@ -32,7 +32,7 @@ func (s providerReceipt) installID() string {
 	if s.InstallRequest != "" {
 		return s.InstallRequest
 	}
-	return s.Operation.Request
+	return s.Operation.installRequest()
 }
 
 func (g providerGenerations) name(base string) string {

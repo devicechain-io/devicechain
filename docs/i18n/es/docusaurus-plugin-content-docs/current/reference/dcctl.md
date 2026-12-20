@@ -2476,7 +2476,7 @@ Preview. Manage provider identities and project grants
 
 ### Synopsis
 
-Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. To enable it, stage the provider console with the Fleet chart, verify every provider endpoint, then publish the console route. Managed instances are unchanged.
+Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. Use provider install to enable browser sign-in and provider upgrade to update a dcctl-managed console. Managed instances are unchanged.
 
 ### Options
 
@@ -2512,6 +2512,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
 * [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - Vista previa. Rota una credencial del proveedor con el acceso suspendido
+* [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - Vista previa. Actualizar una consola de proveedor administrada con dcctl
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
 
@@ -3115,6 +3116,50 @@ dcctl fleet-manager provider rotate [flags]
       --passphrase-file string     Preview. Escrow passphrase file
       --plan string                Preview. Path to the public provider JSON plan
       --request string             Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider upgrade {#dcctl-fleet-manager-provider-upgrade}
+
+Vista previa. Actualizar una consola de proveedor administrada con dcctl
+
+### Synopsis
+
+Usa el dcctl de la versión de destino y el plan, el archivo de custodia y los archivos de confianza originales.
+Elige un identificador de solicitud nuevo. Tras una interrupción, repite el comando con el mismo identificador y los mismos datos.
+Solo se admite la misma versión o una actualización validada entre las dos versiones. El inicio de sesión se suspende
+mientras dcctl cierra ambas rutas, migra primero identidad y después Fleet con sus respectivos propietarios,
+comprueba los permisos y verifica cada punto de acceso privado. El observador sigue activo.
+Las instancias administradas no cambian. El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway.
+Si recibes el código 1, comprueba el registro de la operación y las rutas.
+Para instalaciones de v1.18 con Helm, sigue usando helm upgrade con el archivo de valores del proveedor.
+
+```
+dcctl fleet-manager provider upgrade [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --console-ca string        Preview. Path to the independent console CA bundle
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for upgrade
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

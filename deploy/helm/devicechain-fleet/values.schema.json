@@ -37,6 +37,16 @@
         }
       }
     },
+    "observerImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registry", "tag", "digest"],
+      "properties": {
+        "registry": { "$ref": "#/properties/image/properties/registry" },
+        "tag": { "$ref": "#/properties/image/properties/tag" },
+        "digest": { "$ref": "#/properties/image/properties/digest" }
+      }
+    },
     "imagePullSecrets": {
       "type": "array",
       "items": {
@@ -69,6 +79,7 @@
           "required": ["origin", "clientId", "frontendDigest"],
           "properties": {
             "replicasReady": { "type": "boolean" },
+            "standingSecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
             "trustSecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
             "keySecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
             "previousKeySecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },

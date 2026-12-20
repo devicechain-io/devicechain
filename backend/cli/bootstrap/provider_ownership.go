@@ -119,6 +119,9 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		wanted := r.phases[r.phase].objects[key]
+		if r.sourceRevision(r.last.Version) {
+			wanted = r.source.phases[r.phase].objects[key]
+		}
 		live, e := r.c.dyn.Resource(providerResource(obj)).Namespace(r.p.Namespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
 		if apierrors.IsNotFound(e) && (wanted == nil || pending && r.phase != providerPublishPhase) {
 			continue
@@ -135,7 +138,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			}
 		}
 		if !containsDesired(live.Object, wanted.Object) && !r.drainedDeployment(live, key) {
-			prev := r.phases[providerIdentityPhase].objects[key]
+			prev := r.previousObject(key)
 			if !pending || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object) {
 				return s, ownershipError(key)
 			}

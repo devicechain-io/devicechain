@@ -51,6 +51,7 @@ How to choose:
 | stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
+| verify a serving pool against the migration ledger and runtime grants | `rdb.VerifyMigrationChain`, `rdb.VerifyRuntimePrivileges` | `backend/core/rdb` |
 | write to the Instance object from dcctl with a compare-and-set that survives the operator's own status writes | `bootstrap.retryInstanceCAS`, `bootstrap.instanceCAS`, `bootstrap.updateInstanceMetadata` | `backend/cli/bootstrap` |
 
 ## Patterns
@@ -189,6 +190,14 @@ How to choose:
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### verify a serving pool against the migration ledger and runtime grants
+
+- **Use:** `rdb.VerifyMigrationChain`, `rdb.VerifyRuntimePrivileges` (`backend/core/rdb`)
+- **Replaces:** checking only the last migration ID, pinging a pool, or testing access to one table
+- **Example:** backend/fleet/provider/cmd/fleet-provider/provider_upgrade.go verifyConsoleDatabase
+- **Not for:** owner migrations or a service already using ModeVerifyOnly, which also waits for the chain
+- **Tags:** migration verification, schema, additive upgrades, runtime grants
 
 ### stop a shared test resource after m.Run without a silent hang
 

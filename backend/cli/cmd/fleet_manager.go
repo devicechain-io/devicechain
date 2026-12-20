@@ -105,7 +105,8 @@ namespace with no release is a no-op. Requires --yes.
 }
 
 func providerCommand(kubeContext, namespace *string) *cobra.Command {
-	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. To enable it, stage the provider console with the Fleet chart, verify every provider endpoint, then publish the console route. Managed instances are unchanged.", Args: cobra.NoArgs}
+	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. Use provider install to enable browser sign-in and provider upgrade to update a dcctl-managed console. Managed instances are unchanged.", Args: cobra.NoArgs}
+	group.AddCommand(providerUpgradeCommand(kubeContext, namespace))
 	group.AddCommand(providerRotateCommand(kubeContext, namespace))
 	group.AddCommand(providerEnrollCommand(kubeContext, namespace))
 	group.AddCommand(providerInstallCommand(kubeContext, namespace, bootstrap.InstallProvider))
@@ -192,10 +193,7 @@ See https://docs.devicechain.io/deployment/fleet-manager#rerun`,
 	addProviderPlanFlag(flags, &o.ProviderOptions)
 	addProviderRequestFlags(flags, &o.ProviderOptions)
 	addProviderTemporaryFlag(flags, &o.ProviderOptions)
-	flags.StringVar(&o.ConsoleCA, "console-ca", "", "Preview. Path to the independent console CA bundle")
-	flags.StringVar(&o.BuiltinCA, "builtin-ca", "", "Preview. Path to the built-in issuer CA bundle")
-	flags.StringVar(&o.ExternalPins, "external-pins", "", "Preview. Path to the external OIDC endpoint and callback pins")
-	flags.StringVar(&o.ExternalCA, "external-ca", "", "Preview. Path to the external issuer CA bundle")
+	addProviderTrustFlags(sub, &o)
 	flags.BoolVar(&o.ReplacePendingTrust, "replace-pending-trust", false, "Preview. Correct console trust for this request only while both databases are empty and pending")
 	flags.BoolVar(&o.DryRun, "dry-run", false, "Preview. Check prerequisites and render each phase without changing anything")
 	return sub

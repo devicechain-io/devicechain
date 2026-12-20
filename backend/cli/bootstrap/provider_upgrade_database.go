@@ -1,0 +1,118 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+)
+
+// Use the same owner manager, migration lock, transaction and commit
+// fence as bootstrap. Never claim a pending marker or run a seed here.
+func (r *providerRollout) upgradeDatabase(ctx context.Context, index int, migrate bool) error {
+	run, _, _, err := r.custody(ctx)
+	if err != nil {
+		return err
+	}
+	d := []*providerConnection{run.um, run.fleet}[index]
+	defer d.close()
+	if d.connect(ctx) != nil || d.preflight(false, false) != nil {
+		return errProviderDB
+	}
+	manager := d.migrationManager(providerSecrets{install: r.fence})
+	ready, err := r.upgradeContract(ctx, d, manager, index)
+	if err != nil {
+		return err
+	}
+	// A committed owner transaction is authoritative even when its reply
+	// and the following receipt update were both lost.
+	if ready {
+		return nil
+	}
+	if !migrate || r.guard(ctx) != nil || manager.RunMigrate(ctx) != nil {
+		return errors.New("provider owner migration failed. Check database roles and retry with the same request")
+	}
+	if ready, err = r.upgradeContract(ctx, d, manager, index); err != nil || !ready {
+		return errProviderDB
+	}
+	return nil
+}
+
+// Record precisely the target-only migration IDs (identity has a separate
+// provider tail) and the old manifest when a qualification changes grants.
+// Empty means the source and target have the same requirements.
+type providerUpgradeSchema struct {
+	added  []string
+	grants []rdb.Grant
+}
+
+func (r *providerRollout) upgradePreflightDB(ctx context.Context, run *providerRun, key string) (provider.DatabaseReport, error) {
+	var report provider.DatabaseReport
+	for i, d := range []*providerConnection{run.um, run.fleet} {
+		manager := d.migrationManager(run.s)
+		ready, err := r.upgradeContract(ctx, d, manager, i)
+		if err != nil {
+			return report, err
+		}
+		if i == 1 {
+			grants := manager.RuntimeGrants
+			if !ready && r.upgradeSchemas[i].grants != nil {
+				grants = r.upgradeSchemas[i].grants
+			}
+			report = r.p.installDatabases(run.inputs).VerifyUpgradeAdoption(ctx, r.p.Project, key, grants)
+		}
+	}
+	return report, nil
+}
+
+// Each database is either exactly the target, or still exactly the
+// qualified source. A hole in the old ledger never authorizes replay.
+func (r *providerRollout) upgradeContract(ctx context.Context, d *providerConnection, m *rdb.RdbManager, index int) (bool, error) {
+	ready := false
+	err := rdb.ReadSnapshotDB(ctx, d.app, rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
+		snap := tx.Statement.Context
+		matches := func(m *rdb.RdbManager) bool {
+			if rdb.VerifyMigrationChain(snap, tx, d.area, m.Migrations, true) != nil {
+				return false
+			}
+			report, err := rdb.VerifyRuntimePrivileges(snap, tx, d.area, m.RuntimeGrants)
+			return err == nil && report.StampMatched && len(report.Extras) == 0
+		}
+		if matches(m) {
+			ready = true
+			return nil
+		}
+		op := r.fence.lifecycle.state.Operation
+		if !r.sourceRevision(r.last.Version) || r.source.img.operator.Tag == r.img.operator.Tag ||
+			op.Phase != completedPhase && op.Upgrade.Migrated > index {
+			return errProviderDB
+		}
+		old := &rdb.RdbManager{RuntimeGrants: m.RuntimeGrants}
+		source := r.upgradeSchemas[index]
+		for _, step := range m.Migrations {
+			if !slices.Contains(source.added, step.ID) {
+				old.Migrations = append(old.Migrations, step)
+			}
+		}
+		if source.grants != nil {
+			old.RuntimeGrants = source.grants
+		}
+		if len(old.Migrations)+len(source.added) != len(m.Migrations) {
+			return errProviderDB
+		}
+		if !matches(old) {
+			return errProviderDB
+		}
+		return nil
+	})
+	if err != nil {
+		return false, errProviderDB
+	}
+	return ready, nil
+}
