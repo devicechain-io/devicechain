@@ -125,6 +125,7 @@ export function lazyBoundaries() {
     { what: 'the API explorer', chunk: 'ExplorerPage', markers: ['explorer-editor', 'multipleOperations'] },
     { what: 'the console search palette', chunk: 'SearchPalette', markers: ['new-dashboard', 'resultsReady'] },
     { what: 'console resource search', chunk: 'searchSources', markers: ['refusedSearchPaths'] },
+    { what: 'the English instance settings catalog', chunk: 'SettingsPage', markers: ['localeIssueNotATag'] },
   ];
 }
 

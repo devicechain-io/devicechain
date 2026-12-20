@@ -43,7 +43,7 @@
 // table; that test joins the table to the renderer.
 
 import '@/i18n/config';
-import { act, cleanup, render, fireEvent, waitFor } from '@testing-library/react';
+import { act, cleanup, render, fireEvent, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { WIDGET_TYPES, type SlotDefinition, type KnownWidgetInstance, type ResolvedWidgetInstance, type WidgetType } from '@devicechain/dashboards';
@@ -517,9 +517,7 @@ function drive(type: WidgetType, container: HTMLElement): Record<string, string 
     return { [id]: true };
   }
 
-  // Any remaining button is a Combobox trigger (its clear affordance is an svg with
-  // role="button", not a <button>, so it cannot be picked up here).
-  const trigger = container.querySelector<HTMLElement>('button');
+  const trigger = container.querySelector<HTMLElement>('button[data-shot="combobox"]');
   if (trigger && picksDeviceType(type, id)) {
     const token = optionValue(type, id, 'written') as string;
     pickDeviceType(container, trigger, token);
@@ -699,17 +697,17 @@ function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElement): vo
     return;
   }
 
-  const trigger = container.querySelector<HTMLElement>('button');
+  const trigger = container.querySelector<HTMLElement>('button[data-shot="combobox"]');
   if (trigger && picksDeviceType(type, id)) {
     showsDeviceType(container, String(optionValue(type, id, 'shown')));
     return;
   }
   if (trigger) {
-    // The Combobox renders its clear affordance (an svg with role="button") only when an
+    // The Combobox renders its Clear button only when an
     // option is actually SELECTED, so its presence is a placeholder-independent read of
     // "something is chosen". Asserted here so the unset arm below, which reads the same
     // signal in the negative, is a real observation rather than a vacuous one.
-    expect(container.querySelector('[role="button"]'), `${where} shows no chosen option at all`).not.toBeNull();
+    expect(within(container).queryByRole('button', { name: 'Clear' }), `${where} shows no chosen option at all`).not.toBeNull();
     // Read BEFORE the dropdown is opened; opening does not change the trigger, but the
     // order says which observation is the subject.
     const shown = (trigger.textContent ?? '').trim();
@@ -801,12 +799,12 @@ function assertDisplaysNothing(type: WidgetType, container: HTMLElement): void {
     return;
   }
 
-  if (container.querySelector('button')) {
+  if (container.querySelector('button[data-shot="combobox"]')) {
     // The clear affordance again, read in the negative — see the positive assertion above.
     // Comparing the trigger's text against the placeholder instead would need this file to
     // know each option's placeholder key, which is the wording table's business.
     expect(
-      container.querySelector('[role="button"]'),
+      within(container).queryByRole('button', { name: 'Clear' }),
       `${where} shows a chosen option for one nothing set`,
     ).toBeNull();
     return;

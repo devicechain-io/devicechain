@@ -278,15 +278,15 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <main className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="w-full max-w-sm">
         <div className="mb-8 flex flex-col items-center text-center">
           {/* deviceColor follows the theme's text color so the wordmark reads on
               both light and dark backgrounds; "Chain" and the cube stay brand. */}
           <Logo deviceColor="currentColor" className="mb-4 h-16 w-auto" />
-          <p className="text-sm text-muted-foreground">
+          <h1 className="text-sm text-muted-foreground">
             {identity ? t('chooseTenantSubtitle') : mfa ? t('mfaSubtitle') : t('signInSubtitle')}
-          </p>
+          </h1>
         </div>
 
         {expired && !identity && !mfa && (
@@ -434,6 +434,6 @@ export default function LoginPage() {
           <LocaleSwitcher />
         </div>
       </div>
-    </div>
+    </main>
   );
 }

@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/adminSettings';
+
 // The JSON editor every setting falls back to. It exists for two situations, and
 // both are cases where hiding the value would be worse than showing raw JSON:
 //

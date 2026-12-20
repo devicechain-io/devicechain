@@ -3,7 +3,7 @@
 
 import { listAll } from '@/lib/api/list-all';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Plus, Layers, Search, Upload, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/deviceEsim';
@@ -25,7 +25,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { useAuth } from '@/auth/AuthProvider';
 import { GraphQLRequestError, hasAuthority, isScoped } from '@devicechain/client';
 import { getDeviceEarmarks, listProvisioningProfiles, type ProfileRef } from '@/lib/api/provisioning';
@@ -45,7 +45,9 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 
 const pageSize = 20;
@@ -91,7 +93,6 @@ function StatusDot({ state }: { state: PresenceFacts | undefined }) {
 
 export default function DevicesPage() {
   const { t } = useTranslation('devices');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const [pageNumber, setPageNumber] = useState(1);
   const [params, setParams] = useSearchParams();
@@ -404,15 +405,14 @@ export default function DevicesPage() {
             </DataTableHead>
             <DataTableBody>
               {results.map((device) => (
-                <DataTableRow
-                  key={device.id}
-                  {...rowLinkProps(() => navigate(`/devices/${encodeURIComponent(device.token)}`))}
-                >
+                <DataTableRow key={device.id} {...dataTableLinkedRow}>
                   <DataTableCell>
                     <StatusDot state={stateByToken.get(device.token)} />
                   </DataTableCell>
                   <DataTableCell>
-                    <span className="font-mono text-xs text-foreground">{device.token}</span>
+                    <DataTableLink to={`/devices/${encodeURIComponent(device.token)}`} className="font-mono text-xs text-foreground">
+                      {device.token}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="font-medium text-foreground">
                     <span className="inline-flex items-center gap-2">

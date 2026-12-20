@@ -83,7 +83,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         pendingRef.current?.resolve(false);
         const request: PendingRequest = { options, resolve };
         pendingRef.current = request;
-        returnFocus.current = options.returnFocusTo ?? null;
+        returnFocus.current = options.returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
         setPending(request);
       }),
     [],

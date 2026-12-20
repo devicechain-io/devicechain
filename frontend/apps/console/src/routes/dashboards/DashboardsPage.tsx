@@ -29,7 +29,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { errMessage, rowLinkProps, useReload } from '@/routes/common';
+import { errMessage, useReload } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
 import { DashboardImportDrawer, type ImportSource } from './import/DashboardImportDrawer';
@@ -42,7 +42,9 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import '@/i18n/lazy/dashboards';
 
@@ -204,14 +206,11 @@ export default function DashboardsPage() {
             </DataTableHead>
             <DataTableBody>
               {results.map((dashboard) => (
-                <DataTableRow
-                  key={dashboard.token}
-                  {...rowLinkProps(() =>
-                    navigate(`/dashboards/${encodeURIComponent(dashboard.token)}`),
-                  )}
-                >
+                <DataTableRow key={dashboard.token} {...dataTableLinkedRow}>
                   <DataTableCell className="font-medium text-foreground">
-                    {dashboard.name || dashboard.token}
+                    <DataTableLink to={`/dashboards/${encodeURIComponent(dashboard.token)}`}>
+                      {dashboard.name || dashboard.token}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">
                     {dashboard.description || '—'}
@@ -220,22 +219,18 @@ export default function DashboardsPage() {
                     {formatTime(dashboard.updatedAt)}
                   </DataTableCell>
                   <DataTableCell className="text-right">
-                    {/* This cell hosts an interactive control, so it must swallow
-                        the row's click/keyboard activation rather than navigate. */}
                     {canWrite && (
                       <Button
                         variant="ghost"
                         size="sm"
                         data-shot="dashboard-share-button"
                         onClick={(e) => {
-                          e.stopPropagation();
                           setSharing({
                             token: dashboard.token,
                             name: dashboard.name || dashboard.token,
                             trigger: e.currentTarget,
                           });
                         }}
-                        onKeyDown={(e) => e.stopPropagation()}
                       >
                         <Share2 size={14} /> {t('share')}
                       </Button>
@@ -244,11 +239,7 @@ export default function DashboardsPage() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void clone(dashboard.token);
-                        }}
-                        onKeyDown={(e) => e.stopPropagation()}
+                        onClick={() => void clone(dashboard.token)}
                       >
                         <Copy size={14} /> {t('clone')}
                       </Button>
@@ -257,11 +248,7 @@ export default function DashboardsPage() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void remove(dashboard.token);
-                        }}
-                        onKeyDown={(e) => e.stopPropagation()}
+                        onClick={() => void remove(dashboard.token)}
                       >
                         <Trash2 size={14} /> {t('delete')}
                       </Button>

@@ -26,6 +26,8 @@ vi.mock('@/auth/CurrentUserProvider', () => ({
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarProvider: Pass,
   SidebarInset: Pass,
+  SidebarPage: Pass,
+  SidebarSkipLink: () => null,
   SidebarTrigger: () => null,
 }));
 vi.mock('@/routes/AppSidebar', () => ({ AppSidebar: () => null, useVisibleNav: () => [], navLeaves: () => [] }));
