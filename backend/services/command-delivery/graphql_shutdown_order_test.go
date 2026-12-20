@@ -219,11 +219,13 @@ func startShutdownFixture(t *testing.T) (*shutdownProbe, string) {
 
 	prevMs, prevGql, prevNats, prevRdb := Microservice, GraphQLManager, NatsManager, RdbManager
 	prevProc, prevWriteback, prevApi, prevSvc := CommandDeliveryProcessor, DeadLetterWriteback, Api, Svc
-	prevDeletion := DeletionConsumer
+	prevDeletion, prevKill, prevReaper, prevRoster, prevCampaign := DeletionConsumer, AgentKillConsumer, AgentProposalReaper, RosterConsumer, CampaignScheduler
+	// Another test may have left these built, and a second stop of them is refused.
+	AgentKillConsumer, AgentProposalReaper, RosterConsumer, CampaignScheduler = nil, nil, nil, nil
 	t.Cleanup(func() {
 		Microservice, GraphQLManager, NatsManager, RdbManager = prevMs, prevGql, prevNats, prevRdb
 		CommandDeliveryProcessor, DeadLetterWriteback, Api, Svc = prevProc, prevWriteback, prevApi, prevSvc
-		DeletionConsumer = prevDeletion
+		DeletionConsumer, AgentKillConsumer, AgentProposalReaper, RosterConsumer, CampaignScheduler = prevDeletion, prevKill, prevReaper, prevRoster, prevCampaign
 	})
 
 	area := fmt.Sprintf("command-delivery-shutdown-%d", time.Now().UnixNano())
@@ -352,4 +354,33 @@ func TestGraphQLServerStopsBeforeTheNatsConnection(t *testing.T) {
 	require.ErrorContains(t, err, rdbName,
 		"beforeMicroserviceStopped did not reach the RdbManager, so it returned early and the "+
 			"order recorded above is not the order a real shutdown produces")
+}
+
+// A row that should have gone blocks a later activation, so a stop tries again for as long as
+// it may, and says so if it could not. The broker still stops.
+func TestAStopRetriesAndReportsABootItCannotRemove(t *testing.T) {
+	for name, refused := range map[string]int{"transient": 1, "lasting": 1000} {
+		t.Run(name, func(t *testing.T) {
+			probe, _ := startShutdownFixture(t)
+			attempts := 0
+			require.NoError(t, Api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:refuse", func(tx *gorm.DB) {
+				if attempts++; attempts <= refused {
+					_ = tx.AddError(errors.New("database is restarting"))
+				}
+			}))
+			ctx, cancel := context.WithTimeout(context.Background(), shadowBootReserve+2*time.Second)
+			defer cancel()
+			err := beforeMicroserviceStopped(ctx)
+			require.Greater(t, attempts, 1, "%v", err)
+			require.Positive(t, probe.natsStoppedAt)
+			require.NoError(t, ctx.Err(), "the retries left nothing for the stops that follow")
+			if name == "transient" {
+				require.NotErrorIs(t, err, model.ErrShadowBootRemains)
+				require.Zero(t, probe.registered())
+			} else {
+				require.ErrorIs(t, err, model.ErrShadowBootRemains)
+				require.EqualValues(t, 1, probe.registered())
+			}
+		})
+	}
 }

@@ -276,6 +276,9 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 				require.NoError(t, apply(controljournal.ReceiptStaged, nil))
 				require.NoError(t, apply(controljournal.ReceiptWritersIdle, nil))
 			}
+			require.ErrorIs(t, apply(controljournal.ReceiptStaged, func(r *controljournal.OwnerOperation) {
+				r.Epoch, r.Revision, r.RequestID = r.Epoch+1, r.Revision+1, "next"
+			}), errControlDeferred, "a later operation replaced a stage that was never released")
 			require.ErrorIs(t, apply(controljournal.ReceiptGrantsClear, nil), errControlDeferred, "a SENT command is open")
 			require.ErrorIs(t, apply(controljournal.ReceiptAck, nil), errControlDeferred, "committed over a SENT command")
 			require.NoError(t, db.Model(&Command{}).Where("id = ?", cmd.ID).UpdateColumn("status", CommandTimeout.String()).Error)

@@ -100,6 +100,11 @@ func TestStructLiteralMicroserviceMethods(t *testing.T) {
 			ms.AddReadinessCondition("never", func() error { return errors.New("not yet") })
 			assert.False(t, ms.readinessConditionsMet())
 		}},
+		// A struct literal has no root context to cancel, so no shutdown can have passed.
+		{name: "FinishStartupBeforeExit", call: func(t *testing.T, ms *Microservice) {
+			assert.NoError(t, ms.FinishStartupBeforeExit())
+			assert.True(t, ms.startupHeld.Load())
+		}},
 		{name: "NewHttpServer", call: func(t *testing.T, ms *Microservice) { assert.NotNil(t, ms.NewHttpServer(0)) }},
 		{name: "NewOpsServer", call: func(t *testing.T, ms *Microservice) {
 			server := ms.NewOpsServer()

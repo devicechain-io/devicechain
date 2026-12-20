@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // The instance registry lives in the primary database even for a routed
@@ -56,11 +57,12 @@ func (api *Api) RegisterShadowBoot(ctx context.Context, ms *core.Microservice, p
 	}
 	result := db.Create(&row)
 	if result.Error != nil || result.RowsAffected != 1 {
-		// The insert can commit even though its answer was lost. This process never opens
-		// admission now, so the row would only stand for sends that cannot have happened.
+		// The insert can commit even though its answer was lost, and may still be about to.
+		// This process never opens admission now, so the row would only stand for sends that
+		// cannot have happened.
 		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if err := deleteShadowBoot(api.RDB.Database.WithContext(undo), id); err != nil {
+		if err := undoShadowBoot(api.RDB.Database.WithContext(undo), row); err != nil {
 			result.Error = errors.Join(result.Error, err)
 		}
 		return fmt.Errorf("register command boot %s: %w", id, errors.Join(errControlDeferred, result.Error))
@@ -190,8 +192,14 @@ func (s *shadowSender) drained(ctx context.Context, c *shadowCount) error {
 	return nil
 }
 
+// ErrShadowBootRemains means that every send is accounted for, but the row could not be removed.
+var ErrShadowBootRemains = errors.New("the command boot could not be removed")
+
+const shadowRemovalAttempt = time.Second
+
 // StopShadowSends runs after every claimer has been joined, or when startup failed.
-// Close entry before inspecting any count. A timeout leaves the whole row.
+// Close entry before inspecting any count. A send that stays unproven after a second leaves
+// the whole row, which is right. Otherwise the row must go, and that is tried until ctx ends.
 func (api *Api) StopShadowSends(ctx context.Context) error {
 	s := api.shadow
 	if s == nil {
@@ -203,24 +211,47 @@ func (api *Api) StopShadowSends(ctx context.Context) error {
 	if s.boot.BootID == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	drain, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	var err error
 	s.tenants.Range(func(_, value any) bool {
-		err = s.drained(ctx, value.(*shadowCount))
-		return err == nil && ctx.Err() == nil
+		err = s.drained(drain, value.(*shadowCount))
+		return err == nil && drain.Err() == nil
 	})
 	if err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if drain.Err() != nil {
+		return drain.Err()
 	}
-	return deleteShadowBoot(api.RDB.Database.WithContext(ctx), s.boot.BootID)
+	for {
+		attempt, cancel := context.WithTimeout(ctx, shadowRemovalAttempt)
+		err = deleteShadowBoot(api.RDB.Database.WithContext(attempt), s.boot.BootID)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %s: %w", ErrShadowBootRemains, s.boot.BootID, err)
+		case <-time.After(shadowRemovalAttempt / 10):
+		}
+	}
 }
 
 func deleteShadowBoot(db *gorm.DB, id string) error {
 	return db.Where("boot_id = ?", id).Delete(&shadowBoot{}).Error
+}
+
+// undoShadowBoot removes a row whose insert may not have committed yet. A plain delete would
+// miss it. Inserting the same key first waits for that transaction to end, either way.
+func undoShadowBoot(db *gorm.DB, row shadowBoot) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return err
+		}
+		return deleteShadowBoot(tx, row.BootID)
+	})
 }
 
 // Read the registry after the tenant's stage is visible. A later boot must
