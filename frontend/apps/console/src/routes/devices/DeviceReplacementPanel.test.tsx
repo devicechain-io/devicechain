@@ -18,6 +18,7 @@
 import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GraphQLRequestError } from '@devicechain/client';
 
 const { gqlMock, toastMock, confirmMock } = vi.hoisted(() => ({
   gqlMock: vi.fn(),
@@ -115,6 +116,28 @@ describe('DeviceReplacementPanel', () => {
       expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('Do not replace again'), 'error'),
     );
     expect(toastMock).not.toHaveBeenCalledWith('Unit replaced');
+  });
+
+  it('falls back to the previous shape on an older pod, once', async () => {
+    const refusal = 'Cannot query field "sessionsEnded" on type "DeviceReplaceResult".';
+    const { sessionsEnded: _omitted, ...previous } = replaceResult.replaceDevice;
+    gqlMock.mockImplementation((_service: string, doc: string) => {
+      const text = String(doc);
+      if (text.includes('mutation ReplaceDevicePrevious')) return Promise.resolve({ replaceDevice: previous });
+      if (text.includes('mutation ReplaceDevice')) {
+        return Promise.reject(new GraphQLRequestError(refusal, 200, [{ message: refusal }]));
+      }
+      return Promise.resolve(emptyJournal);
+    });
+    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+
+    await waitFor(() => expect(screen.getByText('This device has never been replaced.')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
+
+    await waitFor(() => expect(screen.getByText(BEARER)).toBeTruthy());
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith('Unit replaced'));
+    const previousCalls = gqlMock.mock.calls.filter(([, doc]) => String(doc).includes('mutation ReplaceDevicePrevious'));
+    expect(previousCalls).toHaveLength(1);
   });
 
   it('sends the operator annotations and no identity fields at all', async () => {

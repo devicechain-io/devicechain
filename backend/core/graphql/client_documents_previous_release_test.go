@@ -65,6 +65,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "DEVICE_ESIM_REFUSALS",
 		Why:    "The standalone inventory read recognises the old schema's missing Device.esim field. The base device read still works and the eSIM tab stays hidden.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
+		Symbol: "REPLACE_DEVICE_REFUSALS",
+		Why:    "An older pod refuses the new sessionsEnded field before running anything, so the console resends the previous shape. That pod failed the whole mutation when sessions could not be ended, so its result means they were.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "SEED_ESIM_REFUSALS",
