@@ -21,6 +21,8 @@ interface PageShellProps {
    * Callers must NOT wrap them in their own flex row.
    */
   action?: ReactNode;
+  /** Place actions below the title on narrow screens. */
+  stackActionsOnMobile?: boolean;
   /**
    * Category key for the muted background texture in the header, e.g. "devices".
    * Resolves to `/banners/banner-<key>-mask.png`, tinted by the foreground color
@@ -43,6 +45,7 @@ export function PageShell({
   titleAdornment,
   description,
   action,
+  stackActionsOnMobile,
   header,
   banner,
   subHeader,
@@ -61,6 +64,7 @@ export function PageShell({
             // Fixed, content-independent height for the standard header so every
             // category page lines up; custom headers keep their own sizing.
             header ? 'py-4' : 'flex h-28 items-center',
+            !header && action && stackActionsOnMobile && 'max-sm:h-auto max-sm:py-4',
           )}
         >
           {banner && (
@@ -96,7 +100,10 @@ export function PageShell({
               // column shrink/wrap instead of shoving the actions past the edge; the
               // action column is shrink-0 with its own gap so multiple buttons are spaced
               // and never crowded — the shell owns action layout, callers just pass buttons.
-              <div className="flex items-center justify-between gap-4">
+              <div className={cn(
+                'flex items-center justify-between gap-4',
+                action && stackActionsOnMobile && 'max-sm:flex-col max-sm:items-stretch max-sm:gap-2',
+              )}>
                 <div className="min-w-0">
                   <div className="flex min-w-0 items-center gap-2">
                     <h1 className="truncate text-2xl font-bold tracking-tight text-foreground">

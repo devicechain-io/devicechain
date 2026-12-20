@@ -2352,6 +2352,19 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
   pageSize: number;
 };
 
+/**
+ * Preview. Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+ * their stored values. Explicit nulls are refused.
+ */
+export type X509RenewalPolicyInput = {
+  /** Enable or disable in-place certificate renewal. New profiles default to disabled. */
+  enabled?: boolean | null | undefined;
+  /** Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero. */
+  graceSeconds?: number | null | undefined;
+  /** Retire the predecessor on the replacement's first successful grant. Defaults to false. */
+  retireOnFirstUse?: boolean | null | undefined;
+};
+
 export type AgentProposalsQueryVariables = Exact<{
   criteria: AgentProposalSearchCriteria;
 }>;
@@ -3642,7 +3655,15 @@ export type ProvisioningProfileByTokenQueryVariables = Exact<{
 }>;
 
 
-export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+
+export type SetProvisioningProfileRenewalMutationVariables = Exact<{
+  token: string;
+  input: X509RenewalPolicyInput;
+}>;
+
+
+export type SetProvisioningProfileRenewalMutation = { setProvisioningProfileRenewal: { x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean } };
 
 export type CreateProvisioningProfileMutationVariables = Exact<{
   request?: ProvisioningProfileCreateRequest | null | undefined;
@@ -6883,6 +6904,9 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
     maxDevices
     provisionedDeviceCount
     secretIssued
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
     createdAt
     updatedAt
     deviceType {
@@ -6897,6 +6921,15 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProvisioningProfileByTokenQuery, ProvisioningProfileByTokenQueryVariables>;
+export const SetProvisioningProfileRenewalDocument = new TypedDocumentString(`
+    mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
+  setProvisioningProfileRenewal(token: $token, input: $input) {
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
+  }
+}
+    `) as unknown as TypedDocumentString<SetProvisioningProfileRenewalMutation, SetProvisioningProfileRenewalMutationVariables>;
 export const CreateProvisioningProfileDocument = new TypedDocumentString(`
     mutation CreateProvisioningProfile($request: ProvisioningProfileCreateRequest) {
   createProvisioningProfile(request: $request) {

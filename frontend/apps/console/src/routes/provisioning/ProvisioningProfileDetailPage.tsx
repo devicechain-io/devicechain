@@ -29,9 +29,10 @@ import {
   getProvisioningProfile,
   revokeProvisionedDevices,
   rotateProvisioningProfileSecret,
-  type ProvisioningProfile,
+  type ProvisioningProfileDetail,
 } from '@/lib/api/provisioning';
 import { ProvisioningProfileForm } from './ProvisioningProfileForm';
+import { CertificateRenewalForm } from './CertificateRenewalForm';
 import { ProfileBadges } from './ProfileBadges';
 import { SecretReveal, type RevealedSecret } from './SecretReveal';
 import { DERIVED_TOKEN_PREFIX } from '@/routes/trust-anchors/anchorRules';
@@ -42,7 +43,7 @@ export default function ProvisioningProfileDetailPage() {
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
   const [version, reload] = useReload();
-  const { data: profile, loading, error } = useQuery(() => getProvisioningProfile(token), [token, version]);
+  const { data: profile, loading, error } = useQuery(() => getProvisioningProfile(token), [version], [token]);
 
   // Only the first load takes the page over; a reload after a rotate keeps the page (and the
   // open reveal dialog) in place.
@@ -71,7 +72,7 @@ export default function ProvisioningProfileDetailPage() {
   return <ProfileDetail key={token} profile={profile} reload={reload} />;
 }
 
-function ProfileDetail({ profile, reload }: { profile: ProvisioningProfile; reload: () => void }) {
+function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail; reload: () => void }) {
   const { t } = useTranslation('provisioning');
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -175,9 +176,10 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfile; relo
   return (
     <PageShell
       title={profile.name || profile.token}
-      titleAdornment={profile.name ? <CopyToken value={profile.token} /> : undefined}
+      titleAdornment={profile.name ? <CopyToken value={profile.token} className="max-sm:max-w-24" /> : undefined}
       banner="devices"
       description={<ProfileBadges profile={profile} />}
+      stackActionsOnMobile
       action={
         canWrite ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -246,6 +248,7 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfile; relo
             {isCertificate ? t('trustAnchors:summaryNoteCertificate', { prefix: DERIVED_TOKEN_PREFIX }) : t('summaryNote')}
           </p>
         </SectionPanel>
+        {isCertificate && <CertificateRenewalForm profile={profile} canWrite={canWrite} />}
         <SectionPanel>
           <ProvisioningProfileForm
             // Re-seeded when the stored profile changes (a save, a rotate), so the form is

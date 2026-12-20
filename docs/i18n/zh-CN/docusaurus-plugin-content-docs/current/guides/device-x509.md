@@ -196,7 +196,12 @@ echo "devicechain:acme:pv-$slug-$hash"     # devicechain:acme:pv-SN-000123-06e08
 
 ## 原地续期设备证书 {#renewal}
 
-创建证书注册配置后，调用预览版 GraphQL 变更操作 `setProvisioningProfileRenewal` 启用续期。此操作需要 `device:write` 权限。
+在控制台打开证书预配置文件，使用**证书续期**（预览）设置是否允许就地续期、以秒为单位的宽限期，
+以及是否在替换证书首次成功连接时停用旧证书。续期和提前停用默认关闭，宽限期默认为零秒。
+宽限期允许在旧证书过期后最多七天内续期，绝不会延长证书可用于身份验证的时间。
+
+在控制台保存设置或使用预览版 GraphQL 变更操作 `setProvisioningProfileRenewal` 均需
+`device:write` 权限。以下示例通过 GraphQL 启用续期：
 
 ```graphql
 mutation EnableCertificateRenewal($token: String!) {

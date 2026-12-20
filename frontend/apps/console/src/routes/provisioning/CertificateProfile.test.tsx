@@ -46,6 +46,9 @@ const CERT_PROFILE = {
   provisionedDeviceCount: 0,
   // Always false for a certificate profile: there is no secret to have issued.
   secretIssued: false,
+  x509RenewalEnabled: false,
+  x509RenewalGraceSeconds: 0,
+  x509RetireOnFirstUse: false,
   createdAt: '2026-10-01T00:00:00Z',
   updatedAt: '2026-10-01T00:00:00Z',
   deviceType: { id: 'dt-1', token: 'gateway', name: 'Gateway' },
@@ -93,6 +96,18 @@ function install() {
         profiles = [CERT_PROFILE];
         // The server issues no secret for a certificate profile.
         return Promise.resolve({ createProvisioningProfile: { issuedSecret: null, profile: CERT_PROFILE } });
+      case 'SetProvisioningProfileRenewal': {
+        const stored = profiles[0] as typeof CERT_PROFILE;
+        const input = variables.input as { enabled?: boolean; graceSeconds?: number; retireOnFirstUse?: boolean };
+        const updated = {
+          ...stored,
+          x509RenewalEnabled: input.enabled ?? stored.x509RenewalEnabled,
+          x509RenewalGraceSeconds: input.graceSeconds ?? stored.x509RenewalGraceSeconds,
+          x509RetireOnFirstUse: input.retireOnFirstUse ?? stored.x509RetireOnFirstUse,
+        };
+        profiles = [updated];
+        return Promise.resolve({ setProvisioningProfileRenewal: updated });
+      }
       default:
         return Promise.resolve({});
     }
@@ -166,6 +181,12 @@ describe('creating a certificate profile', () => {
 });
 
 describe('a certificate profile on screen', () => {
+  const renewalEnabled = 'Allow in-place certificate renewal';
+  const retirement = 'Retire the old certificate when the replacement first connects successfully.';
+  const graceLabel = 'Grace period (seconds)';
+  const renewalWrites = () => sent.filter(({ op }) => op === 'SetProvisioningProfileRenewal');
+  const renewalSave = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save renewal settings' });
+
   const renderDetail = () =>
     render(
       <MemoryRouter initialEntries={['/provisioning-profiles/cert-fleet']}>
@@ -177,6 +198,97 @@ describe('a certificate profile on screen', () => {
 
   beforeEach(() => {
     profiles = [CERT_PROFILE];
+  });
+
+  it('shows Preview, the stored defaults, and the limit on grace', async () => {
+    renderDetail();
+    expect(await screen.findByRole('heading', { name: 'Certificate renewal' })).toBeTruthy();
+    expect(screen.getByText('Preview')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: renewalEnabled }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: graceLabel }).value).toBe('0');
+    expect(screen.getByRole('checkbox', { name: retirement }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText(/The grace period never extends authentication/)).toBeTruthy();
+    expect(renewalSave().disabled).toBe(true);
+  });
+
+  it('sends explicit false for changed toggles and adopts the saved policy', async () => {
+    profiles = [{ ...CERT_PROFILE, x509RenewalEnabled: true, x509RetireOnFirstUse: true }];
+    renderDetail();
+    const enabled = await screen.findByRole('checkbox', { name: renewalEnabled });
+    const retire = screen.getByRole('checkbox', { name: retirement });
+    fireEvent.click(enabled);
+    fireEvent.click(retire);
+    fireEvent.click(renewalSave());
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('Certificate renewal settings saved'));
+    expect(renewalWrites().map(({ variables }) => variables)).toEqual([
+      { token: 'cert-fleet', input: { enabled: false, retireOnFirstUse: false } },
+    ]);
+    expect(enabled.getAttribute('aria-checked')).toBe('false');
+    expect(retire.getAttribute('aria-checked')).toBe('false');
+    expect(renewalSave().disabled).toBe(true);
+  });
+
+  it('sends explicit zero when clearing a configured grace period', async () => {
+    profiles = [{ ...CERT_PROFILE, x509RenewalEnabled: true, x509RenewalGraceSeconds: 86_400 }];
+    renderDetail();
+    const grace = await screen.findByRole<HTMLInputElement>('spinbutton', { name: graceLabel });
+    expect(grace.value).toBe('86400');
+    fireEvent.change(grace, { target: { value: '0' } });
+    fireEvent.click(renewalSave());
+    await waitFor(() => expect(renewalWrites().map(({ variables }) => variables)).toEqual([
+      { token: 'cert-fleet', input: { graceSeconds: 0 } },
+    ]));
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('Certificate renewal settings saved'));
+    expect(grace.value).toBe('0');
+  });
+
+  it('omits untouched values and changes reverted before saving', async () => {
+    profiles = [{ ...CERT_PROFILE, x509RenewalGraceSeconds: 86_400, x509RetireOnFirstUse: true }];
+    renderDetail();
+    const enabled = await screen.findByRole('checkbox', { name: renewalEnabled });
+    const grace = screen.getByRole('spinbutton', { name: graceLabel });
+    fireEvent.change(grace, { target: { value: '7' } });
+    fireEvent.change(grace, { target: { value: '86400' } });
+    expect(renewalSave().disabled).toBe(true);
+    fireEvent.click(enabled);
+    fireEvent.click(renewalSave());
+    await waitFor(() => expect(renewalWrites().map(({ variables }) => variables)).toEqual([
+      { token: 'cert-fleet', input: { enabled: true } },
+    ]));
+  });
+
+  it('blocks an empty grace period and values outside the server range', async () => {
+    renderDetail();
+    const grace = await screen.findByRole('spinbutton', { name: graceLabel });
+    for (const value of ['', '-1', '3.5', '604801']) {
+      fireEvent.change(grace, { target: { value } });
+      expect(grace.getAttribute('aria-invalid')).toBe('true');
+      expect(renewalSave().disabled).toBe(true);
+    }
+    fireEvent.change(grace, { target: { value: '604800' } });
+    expect(renewalSave().disabled).toBe(false);
+    expect(renewalWrites()).toHaveLength(0);
+  });
+
+  it('hides every renewal control on a secret profile', async () => {
+    profiles = [{ ...CERT_PROFILE, credentialType: 'ACCESS_TOKEN', trustAnchor: null, secretIssued: true }];
+    renderDetail();
+    await screen.findByRole('button', { name: 'Rotate secret' });
+    expect(screen.queryByRole('heading', { name: 'Certificate renewal' })).toBeNull();
+    expect(screen.queryByRole('spinbutton', { name: graceLabel })).toBeNull();
+  });
+
+  it('shows the policy without editable controls to a member without device:write', async () => {
+    h.claims.authorities = ['device:read'];
+    renderDetail();
+    const enabled = await screen.findByRole<HTMLButtonElement>('checkbox', { name: renewalEnabled });
+    expect(enabled.disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: graceLabel }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: retirement }).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Save renewal settings' })).toBeNull();
+    fireEvent.click(enabled);
+    expect(enabled.getAttribute('aria-checked')).toBe('false');
+    expect(renewalWrites()).toHaveLength(0);
   });
 
   it('offers no secret rotation and raises no Rotate required alarm', async () => {
