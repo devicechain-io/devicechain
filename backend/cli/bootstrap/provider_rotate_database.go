@@ -1,0 +1,145 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/secrets"
+)
+
+var errRotateDB = errors.New("provider rotation stopped. Check both database markers, exact login and credential state, session drain and adoption scope before retrying")
+
+func (x *rotationRun) offline(ctx context.Context) error {
+	r := x.r
+	if err := r.guard(ctx); err != nil {
+		return err
+	}
+	if !providerWritersOffline(ctx, r.c.typed, r.p.Namespace) {
+		return errRotateDB
+	}
+	if err := r.rotationConsumers(ctx, nil); err != nil {
+		return err
+	}
+	return r.exposure(ctx, 0)
+}
+
+// Read both sides of a cutover on every invocation. A failed commit reply
+// never selects the old password or authorizes another signer rotation.
+func (x *rotationRun) database(ctx context.Context, apply bool) error {
+	p, o := x.r.p, x.o
+	ca, err := os.ReadFile(os.Getenv("PGSSLROOTCERT"))
+	if err != nil || len(ca) == 0 || !bytes.Equal(ca, x.run.inputs["db-ca.crt"]) {
+		return errCustody
+	}
+	var before func(context.Context) error
+	if apply {
+		before = x.offline
+		if err = before(ctx); err != nil {
+			return err
+		}
+	}
+	rot := x.r.fence.lifecycle.state.Rotation
+	active := maps.Clone(x.run.inputs)
+	dbs := p.installDatabases(active)
+	switched := false
+	if o.Credential == "identity-db" || o.Credential == "fleet-db" {
+		d, area, key := dbs.Identity, "user-management", "identity-runtime"
+		if o.Credential == "fleet-db" {
+			d, area, key = dbs.Fleet, "fleet", "fleet-runtime"
+		}
+		switched, err = d.RotateRuntimePassword(ctx, ca, area, string(x.next[key]), scramSHA256Verifier, before)
+		if err != nil || !x.acceptsState(switched, apply) {
+			return errRotateDB
+		}
+		if switched {
+			active[key] = x.next[key]
+		}
+	}
+	run := *x.run
+	run.um, run.fleet, err = p.connections(active)
+	if err != nil {
+		return errCustody
+	}
+	defer run.close()
+	if run.connect(ctx) != nil || run.um.verify(ctx) != nil || run.fleet.verify(ctx) != nil {
+		return errRotateDB
+	}
+	store, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: x.key}, run.um.db)
+	if err != nil {
+		return errCustody
+	}
+	accounts, grants := run.operators(store, x.fp)
+	grants.BeforeCommit = before
+	accounts.BeforeCommit = before
+	if ok, e := grants.Completed(ctx); e != nil || !ok {
+		return errRotateDB
+	}
+	if o.Credential == "adoption" {
+		old, _ := providerAdoption(active["adoption-keys.json"], p.Project)
+		next, _ := providerAdoption(x.next["adoption-keys.json"], p.Project)
+		switched, err = grants.RotateAdoption(ctx, old, next, apply)
+		if err != nil || !x.acceptsState(switched, apply) {
+			return errRotateDB
+		}
+		if switched {
+			active["adoption-keys.json"] = x.next["adoption-keys.json"]
+		}
+	}
+	var keys map[string]string
+	if json.Unmarshal(active["adoption-keys.json"], &keys) != nil || len(keys) != 1 {
+		return errCustody
+	}
+	if report := p.installDatabases(active).VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
+		return errRotateDB
+	}
+	signing := o.Compromised || o.Credential == "signing"
+	old := ""
+	if !x.fresh {
+		old = rot.OldSigner
+	}
+	if signing && apply && grants.EndBrowserSessions(ctx, true) != nil {
+		return errRotateDB
+	}
+	kid, done, err := accounts.ProviderSigner(ctx, o.Request, old, o.Compromised, apply && signing)
+	if err != nil || !signing && done || signing && !x.acceptsState(done, apply) {
+		return errRotateDB
+	}
+	if done && grants.EndBrowserSessions(ctx, false) != nil {
+		return errRotateDB
+	}
+	x.r.signer = kid
+	run.close()
+	if apply {
+		report := p.checkProviderAdoption(ctx, run.k, active, true, x.r.fence)
+		if len(report.Problems) != 0 || report.State != "adoption verified" {
+			return errRotateDB
+		}
+	}
+	return nil
+}
+
+func (x *rotationRun) acceptsState(changed, apply bool) bool {
+	if x.fresh {
+		return !changed
+	}
+	if apply {
+		return changed
+	}
+	switch x.r.fence.lifecycle.state.Rotation.Step {
+	case "staging":
+		return !changed
+	case "draining":
+		return true // the database commit may have won the race
+	case "switching", "proving", "retiring", "retired":
+		return changed
+	}
+	return false
+}

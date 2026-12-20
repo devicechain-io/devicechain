@@ -147,7 +147,9 @@ func manifestObjects(manifest string) (map[string]*unstructured.Unstructured, er
 func (r *providerRollout) render(ch *chart.Chart) error {
 	for i := range providerInstallPhases {
 		phase := providerInstallPhase(i)
-		files, err := renderProviderInstallPhase(ch, r.p, r.img, phase)
+		values := providerInstallValues(r.p, r.img, phase)
+		r.refs.apply(values)
+		files, err := renderProviderValues(ch, r.p, values)
 		if err != nil {
 			return errRevision
 		}
@@ -179,7 +181,7 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 		if err != nil {
 			return err
 		}
-		r.phases[i] = phaseRender{manifest, objects, providerInstallValues(r.p, r.img, phase)}
+		r.phases[i] = phaseRender{manifest, objects, values}
 	}
 	// No workload or Service may change under an already completed proof.
 	pub := maps.Clone(r.phases[providerPublishPhase].objects)
@@ -201,15 +203,21 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 func (r *providerRollout) scope() string { return "dcctl-provider/" + r.p.digest() + "/" + r.origin() }
 
 func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, error) {
-	if rel == nil || rel.Name != FleetManagerReleaseName || rel.Namespace != r.p.Namespace || rel.Version < 1 || rel.Info == nil || rel.Chart == nil || rel.Chart.Metadata == nil || rel.Chart.Metadata.Name != FleetManagerReleaseName || rel.Chart.Metadata.AppVersion != r.img.operator.Tag || len(rel.Hooks) != 0 {
+	if rel != nil && r.sourceRevision(rel.Version) {
+		return r.source.identify(rel)
+	}
+	if rel == nil || rel.Name != FleetManagerReleaseName || rel.Namespace != r.p.Namespace || rel.Version < 1 || rel.Info == nil || rel.Chart == nil || rel.Chart.Metadata == nil || rel.Chart.Metadata.Name != FleetManagerReleaseName || rel.Chart.Metadata.AppVersion != r.img.operator.Tag || rel.Chart.Metadata.Version != r.chart.Metadata.Version || len(rel.Hooks) != 0 {
 		return 0, errRevision
+	}
+	if r.previous != nil && rel.Version < r.firstRevision {
+		return r.previous.identify(rel)
 	}
 	for i, render := range r.phases {
 		if !reflect.DeepEqual(rel.Config, render.values) {
 			continue
 		}
 		phase := providerInstallPhase(i)
-		if phase != providerObserverPhase && rel.Info.Description != r.scope() {
+		if phase != providerObserverPhase && rel.Info.Description != r.revisionScope() {
 			return 0, errRevision
 		}
 		if rel.Info.Status != release.StatusDeployed && !((phase != providerObserverPhase || r.uninstalling() && rel.Info.Description == r.scope()) && rel.Info.Status == release.StatusPendingUpgrade) {
@@ -276,7 +284,7 @@ func (r *providerRollout) begin(ctx context.Context, phase providerInstallPhase)
 	}
 	render := r.phases[phase]
 	rel := &release.Release{Name: FleetManagerReleaseName, Namespace: r.p.Namespace, Version: r.last.Version + 1, Chart: r.chart, Config: render.values, Manifest: render.manifest,
-		Info: &release.Info{Description: r.scope(), FirstDeployed: r.last.Info.FirstDeployed, LastDeployed: helmtime.Now(), Status: release.StatusPendingUpgrade}}
+		Info: &release.Info{Description: r.revisionScope(), FirstDeployed: r.last.Info.FirstDeployed, LastDeployed: helmtime.Now(), Status: release.StatusPendingUpgrade}}
 	if phase == providerPublishPhase {
 		rel.Info.Notes = publicationRecord{Operation: rand.Text(), Workload: r.workload}.notes()
 	}
@@ -394,8 +402,7 @@ func providerOwned(obj metav1.Object, ns, scope string) bool {
 	return obj.GetNamespace() == ns && obj.GetDeletionTimestamp() == nil && obj.GetUID() != "" && obj.GetResourceVersion() != "" && obj.GetLabels()["app.kubernetes.io/managed-by"] == "Helm" && ann["meta.helm.sh/release-name"] == FleetManagerReleaseName && ann["meta.helm.sh/release-namespace"] == ns && ann[installScope] == scope
 }
 
-// The only mutable objects in the private transition are the identity
-// Deployment (standing credential) and its NetworkPolicy. Never adopt.
+// Only transition from an exact predecessor. Never adopt.
 func (r *providerRollout) reconcile(ctx context.Context) error {
 	objects := r.phases[r.phase].objects
 	for _, kind := range []string{"NetworkPolicy", "ServiceAccount", "ConfigMap", "Service", "StatefulSet", "Deployment"} {
@@ -421,14 +428,17 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 			r.stamp(obj, 0)
 			if !missing {
 				if containsDesired(live.Object, obj.Object) {
+					if err := r.waitUpgrade(ctx, kind, name); err != nil {
+						return err
+					}
 					continue
 				}
-				prev := r.phases[providerIdentityPhase].objects[key]
+				prev := r.previousObject(key)
 				if kind == "Deployment" && prev != nil {
 					prev = prev.DeepCopy()
 					r.pinTemplate(prev)
 				}
-				if name != identityService || r.phase != providerPrivatePhase || prev == nil || (kind != "Deployment" && kind != "NetworkPolicy") || !containsDesired(live.Object, prev.Object) {
+				if !r.drainedDeployment(live, key) && (!r.canRoll(kind, name) || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object)) {
 					return refusal
 				}
 				obj.SetResourceVersion(live.GetResourceVersion())
@@ -468,6 +478,9 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 				}
 			} else if live.GetUID() != l.state.Objects[key] {
 				return refusal
+			}
+			if err := r.waitUpgrade(ctx, kind, name); err != nil {
+				return err
 			}
 		}
 	}

@@ -7,10 +7,7 @@ Use the version-matched dcctl on a trusted operator host. Install the observer
 first. These operations prepare the state for the separately verified provider
 Helm release. They never enable actions or change a managed instance. Keep the
 identity endpoints closed until all UM replicas support the same provider
-client, verify-only startup, enrollment and session revocation. During an
-upgrade, close the endpoints first. Before reopening, check that the identity
-Deployment has finished rolling out and every selected pod, including any
-terminating pod, has been replaced by a ready replica of the verified release.
+client, verify-only startup, enrollment and session revocation. Use `provider upgrade` for an installed console.
 Do not roll back to an image that ignores the revocation records. The
 `revoke-session` command needs permission to list identity pods and a released
 dcctl with the matching signed image index. It refuses an empty, unready,
@@ -257,7 +254,7 @@ no existing provider outputs can start without a receipt. A changed UID,
 missing receipt or conflicting release stops the operation. Investigate the
 named object against the original inventory and backups.
 
-Install, uninstall, standalone bootstrap (including resume) and offline restore share
+Install, upgrade, uninstall, standalone bootstrap (including resume) and offline restore share
 one request record. It tracks the command, request ID, Target and phase.
 Resume the named operation with the original inputs. A different request
 cannot take over when the Lease is released between attempts. Enrollment,
@@ -287,6 +284,35 @@ the workloads and Helm history of a deployed provider. It leaves both
 PostgreSQL databases, the signing keys, provider Secrets and both routes
 in place. Close traffic immediately if that happens. Do not reinstall over
 this state. Reconcile the inventory and backups before manual retirement.
+
+### Upgrading the console
+
+For a console installed with dcctl, use `provider upgrade`
+from the target release. Back up both databases together. Keep the operator Secret,
+`PGSSLROOTCERT`, original plan, escrow and trust files available. Exclude other
+writers to the release. Choose a fresh request ID. For external login, also
+pass the original `--external-ca` and `--external-pins` files.
+
+```sh
+dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fleet \
+  --plan provider.json --request maintenance-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+Sign-in pauses while dcctl closes both routes, migrates identity then Fleet as
+their respective owners and verifies the migration records and runtime grants.
+It waits for the private workloads and checks every endpoint before publishing
+the issuer and then the console. The observer keeps running. Inventory may lag.
+Managed instances are unchanged.
+
+Use the same release to reconcile. A forward patch or move to the next minor
+requires a pair qualified by the target release. v2.0.0 has no earlier eligible
+source. Unknown builds, downgrades and skipped minors are refused before writes.
+Exit 0 reports completion after Gateway HTTPS checks. After an interruption or
+exit 1, check the receipt and routes. Retry with the **same request ID and inputs**.
+If a route UID is uncertain, block traffic externally and verify ownership in
+the API audit log. Never force a rollback or delete a pending Helm revision.
 
 ### Retrying install
 
@@ -364,7 +390,7 @@ readers to bootstrap operators. Never mount it in a workload.
   and `--replace-pending-trust`. This requires delete permission on that
   Secret. dcctl checks both databases are empty and pending under the Lease,
   then replaces only this request's checked Secret. Once either marker has
-  been consumed, trust cannot be replaced. Investigate any other conflict.
+  been consumed, installation cannot replace trust. For a published console use `provider rotate --credential trust`. Investigate any other conflict.
 - If the first account was seeded, use the original unexpired temporary
   password. If it was lost or expired, run offline `provider resolve` and
   `provider recover` as described below with separate new request IDs.
@@ -476,6 +502,58 @@ and a unique request ID) for subsequent operations.
   incarnation and supply the exact external subject. The configured client
   determines its namespace. A repeated mutation ID is rejected. Check the
   audit records before retrying a lost reply with a new ID.
+
+## Rotate a credential {#rotate}
+
+Schedule a sign-in outage for a published dcctl installation. Use matching dcctl,
+the original plan and escrow, and a new request ID per credential. Keep other
+writers out. The observer stays up. Managed instances receive no writes.
+Existing v1.18 chart installations keep their documented `helm upgrade` procedure.
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --credential identity-db \
+  --candidate-file /private/next-password
+```
+
+Supply the current CA files and, for external login, `--external-ca` and
+`--external-pins`. Keep `PGSSLROOTCERT` set to the operator database CA.
+
+- `identity-db` and `fleet-db` change the respective runtime login's own password.
+  Use 24 or more independent random printable ASCII characters without spaces.
+  Disable SQL parameter logging on success and failure and stop other runtime connections.
+  Owner passwords remain under DBA control.
+- `adoption` takes the same single-project JSON as `adoption-keys.json`, with a
+  fresh 32-byte random key encoded as hex. Preserve the exact file for recovery.
+- For these three choices use a private Unix file (0400 or 0600), or replace
+  `--candidate-file` with `--candidate-secret NAME`. Provide an immutable Secret in
+  the management namespace containing only `plan` (Target digest), `request`
+  and `candidate`. Never put a password or key on the command line.
+- `trust` uses the replacement issuer CA or external pins in the corresponding
+  files. Omit candidate flags. Verify the new trust independently. The issuer,
+  client and callback stay fixed. Replace the entire affected CA bundle without
+  retaining old roots. Arrange customer PKI and Gateway changes under an external
+  traffic block first. The new CA must already verify the serving Secret and match
+  the backend policy. dcctl checks external discovery and JWKS from the operator host.
+- `signing` needs no candidate. It creates a sealed key offline and removes the
+  old verification key. Browser sessions end and users sign in again.
+
+For suspected compromise block both public hosts immediately at the customer
+boundary. Add `--compromised` to the affected rotation. This also replaces the
+signer and browser key, ends sessions, invalidates pending enrollment and changes
+built-in account incarnations. Require fresh sign-in. Review permissions and
+use `resolve` and `grant` for approved accounts. Keep the external block until
+replacement is verified. Permit dcctl's Gateway probes from the operator host.
+
+dcctl withdraws both routes, stages immutable Secrets, stops both workloads
+and verifies the replacement before retiring the old generation and reopening.
+Allow updates to the two Deployments and deletion of retired Secrets. On failure
+keep traffic closed and retry the same request with unchanged inputs. After
+success update the separately managed operator and finalizer inputs and backups
+before further operations. Preserve the current Secret names from the lifecycle
+receipt. Never roll back to a previous Helm revision.
 
 ## Disaster recovery
 

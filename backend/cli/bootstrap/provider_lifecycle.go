@@ -44,9 +44,13 @@ type providerReceipt struct {
 	Objects                                               map[string]types.UID // Kind/name, all in Namespace
 	Operation                                             providerOperation
 	// The immutable Secrets and ownership stamps retain the original request.
-	Origin     string `json:",omitempty"`
-	Session    int    `json:",omitempty"`
-	BackupPair string `json:",omitempty"`
+	Origin         string              `json:",omitempty"`
+	Session        int                 `json:",omitempty"`
+	BackupPair     string              `json:",omitempty"`
+	InstallRequest string              `json:",omitempty"`
+	Generations    providerGenerations `json:",omitempty"`
+	Rotation       *providerRotation   `json:",omitempty"`
+	UsedRequests   []string            `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -55,7 +59,8 @@ type providerOperation struct {
 	// retain the old UID until absence is confirmed. A revision creation also
 	// pins the intended chart phase.
 	Pending, NextPhase string
-	Withdrawal         *providerWithdrawal `json:",omitempty"`
+	Upgrade            *providerUpgradeReceipt `json:",omitempty"`
+	Withdrawal         *providerWithdrawal     `json:",omitempty"`
 }
 
 func (op providerOperation) conflict() error {
@@ -132,11 +137,33 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 		return err
 	}
 	if l.current == nil {
+		if kind == "upgrade" {
+			if err := checkProviderHistory(ctx, f.k.CoreV1().Secrets(p.Namespace)); err != nil {
+				return err
+			}
+			return errReceipt
+		}
 		l.state = expected
 	} else {
 		s := &l.state
+		if kind == "upgrade" {
+			// Upgrade does not yet carry a reattached or restored lineage.
+			if s.retainedLineage() {
+				return errReceipt
+			}
+			if err := s.acceptUpgrade(expected.Operation, version); err != nil {
+				return err
+			}
+			request, kind, version = s.Operation.Request, s.Operation.Kind, s.Version
+		}
+		op := s.Operation
+		// Rotation starts only from a completed install or rotation outside a
+		// reattached or restored lineage. A completed upgrade is refused here
+		// until the two share one record of the install request that stamps
+		// the release's Secrets.
+		starting := kind == "rotate" && op.Phase == completedPhase && (op.Kind == "install" || op.Kind == "rotate") && op.Request != request && !s.retainedLineage()
 		// advance only changes the candidate. start persists it after the second inventory.
-		if op := s.Operation; (op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target) && !s.advance(expected.Operation) {
+		if (op.Target != expected.Operation.Target || !starting && (op.Request != request || op.Kind != kind)) && !s.advance(expected.Operation) {
 			if op.Phase != completedPhase {
 				return op.conflict()
 			}
@@ -175,7 +202,10 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	}
 	s := &l.state
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall") || !validProviderPhase(s.Operation.Phase) {
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
+		return errReceipt
+	}
+	if !s.validUpgrade() {
 		return errReceipt
 	}
 	l.current = cm
@@ -333,7 +363,10 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	if err := l.compare(live); err != nil {
 		return err
 	}
-	if live.Operation.Kind == "install" {
+	if live.Operation.Kind == "upgrade" {
+		live.Version = live.Operation.Upgrade.To
+	}
+	if live.Operation.Kind == "install" || live.Operation.Kind == "upgrade" || live.Operation.Kind == "rotate" {
 		for _, key := range []string{"HTTPRoute/" + issuerRoute, "TLSRoute/" + consoleRoute} {
 			if live.Objects[key] == "" {
 				return ownershipError(key)

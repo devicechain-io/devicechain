@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	kt "k8s.io/client-go/testing"
 )
@@ -157,6 +158,29 @@ func TestProviderUninstallRetainAndReattach(t *testing.T) {
 	require.Equal(t, completedPhase, r.fence.lifecycle.state.Operation.Phase)
 	require.Equal(t, types.UID("pvc"), r.fence.lifecycle.state.Objects["PersistentVolumeClaim/"+brokerClaim])
 	require.Equal(t, now.UID, r.fence.lifecycle.state.Objects["Secret/"+now.Name])
+
+	// Upgrade and rotation do not carry a reattached lineage's session and
+	// origin yet. Both refuse it before any write, with traffic left alone.
+	attached := r.o
+	before := len(f.writes)
+	o := ProviderRotateOptions{ProviderInstallOptions: attached, Credential: "signing"}
+	o.Request, o.Operation = "rotate-after-attach", "rotate"
+	r.o = o.ProviderInstallOptions
+	x := &rotationRun{o: o, r: r, checkDB: func(context.Context, bool) error { return errors.New("unexpected database call") }}
+	err = x.inspect(ctx)
+	require.ErrorContains(t, err, "already records completed provider install request attach-1")
+	require.Len(t, f.writes, before)
+	r.o = attached
+	err = f.upgrade("upgrade-after-attach", r.img, nil, f.upgradeDB)
+	require.ErrorIs(t, err, errReceipt)
+	require.Len(t, f.writes, before)
+	for _, route := range []struct {
+		gvr  schema.GroupVersionResource
+		name string
+	}{{httpRouteGVR, issuerRoute}, {tlsRouteGVR, consoleRoute}} {
+		_, err = f.d.Tracker().Get(route.gvr, "fleet", route.name)
+		require.NoError(t, err, route.name)
+	}
 }
 
 func TestProviderUninstallResume(t *testing.T) {

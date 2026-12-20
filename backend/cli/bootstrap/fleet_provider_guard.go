@@ -234,6 +234,9 @@ func guardObserver(ctx context.Context, cluster fleetClusterState, cfg *action.C
 		return snapshot, err
 	}
 	advice := "There is no provider " + verb + " command for unverified releases. Leave the release in place"
+	if verb == "upgrade" && op.Phase == completedPhase {
+		advice = "Use dcctl fleet-manager provider upgrade for an installed console"
+	}
 	for _, rel := range snapshot.revisions {
 		stamped := providerStamped(rel)
 		if fleetProviderEnabled(rel) || stamped {

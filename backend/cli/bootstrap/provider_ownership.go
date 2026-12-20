@@ -33,16 +33,16 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 	}
 	s.RevisionUID = helm.UID
 	s.EscrowFingerprint = ""
-	for _, name := range l.state.outputs() {
+	for name, request := range l.state.outputNames() {
 		key := "Secret/" + name
 		obj, err := api.Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) && !requireAll {
+		if apierrors.IsNotFound(err) && (!requireAll || l.state.rotationMayOmit(key)) {
 			continue
 		}
 		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable {
 			return s, ownershipError(key)
 		}
-		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: s.origin()}).annotations() {
+		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: request}).annotations() {
 			if obj.Annotations[k] != v {
 				return s, ownershipError(key)
 			}
@@ -103,8 +103,9 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		rel.Info = &info
 		prior, e := r.identify(rel)
 		withdrawing := prior == providerPublishPhase && r.phase == providerPrivatePhase
+		rotating := r.rotationTransition() && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
 		removing := r.uninstalling() && r.phase == providerObserverPhase && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
-		if e != nil || !withdrawing && !removing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
+		if e != nil || !rotating && !withdrawing && !removing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
 			return s, errRevision
 		}
 	}
@@ -119,6 +120,9 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		wanted := r.phases[r.phase].objects[key]
+		if r.sourceRevision(r.last.Version) {
+			wanted = r.source.phases[r.phase].objects[key]
+		}
 		live, e := r.c.dyn.Resource(providerResource(obj)).Namespace(r.p.Namespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
 		if apierrors.IsNotFound(e) && (wanted == nil || pending && r.phase != providerPublishPhase || r.uninstalling() && r.phase == providerPrivatePhase) {
 			continue
@@ -135,26 +139,12 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		// Compare all chart entries here. The full pin and template are
 		// verified against the current inputs before serving.
 		if live.GetKind() == "Deployment" {
-			containers, _, _ := unstructured.NestedSlice(live.Object, "spec", "template", "spec", "containers")
-			if len(containers) != 1 {
-				return s, ownershipError(key)
-			}
-			container, _ := containers[0].(map[string]any)
-			env, _ := container["env"].([]any)
-			if len(env) == 0 {
-				return s, ownershipError(key)
-			}
-			pin, _ := env[len(env)-1].(map[string]any)
-			if pin["name"] != "DC_PROVIDER_SERVING_PIN" {
-				return s, ownershipError(key)
-			}
-			container["env"] = env[:len(env)-1]
-			if unstructured.SetNestedSlice(live.Object, containers, "spec", "template", "spec", "containers") != nil {
+			if !removeServingPin(live) {
 				return s, ownershipError(key)
 			}
 		}
-		if !containsDesired(live.Object, wanted.Object) {
-			prev := r.phases[providerIdentityPhase].objects[key]
+		if !containsDesired(live.Object, wanted.Object) && !r.drainedDeployment(live, key) {
+			prev := r.previousObject(key)
 			if !pending || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object) {
 				return s, ownershipError(key)
 			}
@@ -261,4 +251,25 @@ func (r *providerRollout) start(ctx context.Context) error {
 	}
 	r.started = true
 	return r.fence.lifecycle.start(ctx, live)
+}
+
+func removeServingPin(live *unstructured.Unstructured) bool {
+	containers, _, _ := unstructured.NestedSlice(live.Object, "spec", "template", "spec", "containers")
+	if len(containers) != 1 {
+		return false
+	}
+	container, _ := containers[0].(map[string]any)
+	env, _ := container["env"].([]any)
+	if len(env) == 0 {
+		return false
+	}
+	pin, _ := env[len(env)-1].(map[string]any)
+	if pin["name"] != "DC_PROVIDER_SERVING_PIN" {
+		return false
+	}
+	container["env"] = env[:len(env)-1]
+	if unstructured.SetNestedSlice(live.Object, containers, "spec", "template", "spec", "containers") != nil {
+		return false
+	}
+	return true
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"reflect"
@@ -24,6 +25,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
@@ -33,6 +35,16 @@ import (
 var ErrAwaitingEnrollment = errors.New("private rollout ready. Complete provider enroll and separately authorized provider finalize, then repeat install without --temporary-file. For uncertain enrollment, compare provider resolve with the original incarnation and use provider recover if needed")
 
 type providerRollout struct {
+	refs                 providerGenerations
+	previous             *providerRollout
+	firstRevision        int
+	signer               string
+	retiredPods          map[types.UID]bool
+	source               *providerRollout // qualified pre-upgrade chart, never supplied by Helm
+	sourceRevisionNumber int
+	upgradeSchemas       [2]providerUpgradeSchema
+	upgradeRequest       string
+
 	o        ProviderInstallOptions
 	p        providerPlan
 	c        providerInstallCluster
@@ -176,7 +188,7 @@ func (r *providerRollout) custody(ctx context.Context) (*providerRun, string, st
 	if err != nil {
 		return nil, "", "", err
 	}
-	s := providerSecrets{api: r.c.typed.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: r.origin(), install: r.fence, inspect: true, requireAll: true}
+	s := providerSecrets{refs: r.refs, api: r.c.typed.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: r.origin(), install: r.fence, inspect: true, requireAll: true}
 	key, fp, err := providerEscrow(o.Escrow, o.PassphraseFile, s.binding, false)
 	if err != nil || s.authenticate(ctx, fp) != nil || len(s.seed) == 0 {
 		return nil, "", "", errInstallEscrow
@@ -218,6 +230,15 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	var report provider.DatabaseReport
 	if r.phase == providerObserverPhase && r.fence.claim != nil {
 		report = r.p.checkProviderAdoption(ctx, r.c.typed, run.inputs, true, r.fence)
+	} else if r.source != nil {
+		defer run.close()
+		if run.connect(ctx) != nil {
+			return errProviderDB
+		}
+		report, err = r.upgradePreflightDB(ctx, run, keys[r.p.Project])
+		if err != nil {
+			return err
+		}
 	} else if r.phase == providerObserverPhase && r.retained() {
 		report = r.p.installDatabases(run.inputs).VerifyAdoptionOffline(ctx, r.p.Project, keys[r.p.Project], func(ctx context.Context) bool {
 			return providerGone(ctx, r.c.typed, r.p.Namespace) == nil && r.checkRelease(ctx) == nil
@@ -231,9 +252,11 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) {
 		return nil
 	}
-	defer run.close()
-	if run.connect(ctx) != nil {
-		return errProviderDB
+	if r.source == nil {
+		defer run.close()
+		if run.connect(ctx) != nil {
+			return errProviderDB
+		}
 	}
 	p := r.p
 	grants := provider.GrantOperator{DB: run.fleet.db, Project: p.Project, Binding: p.binding()}
@@ -251,6 +274,12 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	account := identity.ProviderOperator{DB: run.um.db, Store: store, Issuer: p.Issuer, Callback: p.Callback, Client: p.Client, First: p.First, Operator: run.operator, Fingerprint: fp, Cluster: p.ClusterUID, Binding: p.binding()}
 	for _, managed := range p.Managed {
 		account.ManagedKids = append(account.ManagedKids, managed.Kids...)
+	}
+	if r.source != nil {
+		if account.VerifyUpgrade(ctx) != nil {
+			return errCustody
+		}
+		return nil
 	}
 	// Authenticate the retained realm and its cluster before dispatch.
 	// An unfinished restore may still need private enrollment.
@@ -375,6 +404,10 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 			return err
 		}
 	}
+	return r.proveAndPublish(ctx, nil)
+}
+
+func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(context.Context) error) (err error) {
 	inventory, err := r.snapshot(ctx)
 	if err != nil {
 		return err
@@ -398,6 +431,14 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	} else {
 		if err = r.unchanged(ctx, inventory, 0); err != nil {
 			return err
+		}
+		if retire != nil {
+			if err = retire(ctx); err != nil {
+				return err
+			}
+			if err = r.unchanged(ctx, inventory, 0); err != nil {
+				return err
+			}
 		}
 		if err = r.publish(ctx, inventory); err != nil {
 			return err
@@ -535,6 +576,17 @@ func (r *providerRollout) unchanged(ctx context.Context, inventory privateInvent
 	if err != nil {
 		return err
 	}
+	if r.retiredPods != nil {
+		if !reflect.DeepEqual(inventory, now) {
+			return errors.New("provider endpoints changed after rotation proof")
+		}
+		if err = r.rotationConsumers(ctx, &now); err != nil {
+			return err
+		}
+	}
+	if r.source != nil && (!maps.Equal(inventory.identity.endpoints, now.identity.endpoints) || !maps.Equal(inventory.console.endpoints, now.console.endpoints)) {
+		return errors.New("provider endpoint replaced after private verification")
+	}
 	if inventory.digest() != now.digest() {
 		return errors.New("provider workload or immutable inputs changed after private verification")
 	}
@@ -629,6 +681,11 @@ func (r *providerRollout) withdraw(ctx context.Context) error {
 	if err := l.closePublication(ctx, r.c.dyn, w); err != nil {
 		return err
 	}
+	return r.returnPrivate(ctx, w)
+}
+
+func (r *providerRollout) returnPrivate(ctx context.Context, w *providerWithdrawal) error {
+	l := r.fence.lifecycle
 	// Helm may have committed an update despite a lost reply. Read it
 	// again only after closing traffic, before returning to private values.
 	if err := r.readRevision(ctx); err != nil || r.phase != providerPublishPhase || r.record.Operation != w.Operation || r.last.Version != l.state.Revision {
@@ -649,6 +706,11 @@ func (r *providerRollout) withdraw(ctx context.Context) error {
 	}
 	if err := r.begin(ctx, providerPrivatePhase); err != nil {
 		return err
+	}
+	// During upgrade the new private revision is still rolling. Only
+	// stage can mark it deployed after every workload has converged.
+	if r.source != nil {
+		return nil
 	}
 	if err := r.finish(ctx); err != nil {
 		return err

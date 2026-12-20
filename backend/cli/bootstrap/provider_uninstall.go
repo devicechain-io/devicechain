@@ -60,12 +60,7 @@ func UninstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Wri
 	return deployProvider(ctx, o, p, c, img, out, liveProviderSteps())
 }
 
-func (s providerReceipt) origin() string {
-	if s.Origin != "" {
-		return s.Origin
-	}
-	return s.Operation.Request
-}
+func (s providerReceipt) origin() string { return s.installID() }
 
 func (r *providerRollout) origin() string {
 	if r.fence != nil && r.fence.lifecycle != nil && r.fence.lifecycle.state.Origin != "" {

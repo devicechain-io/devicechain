@@ -297,7 +297,7 @@ func (p providerPlan) validManagedInventory() bool {
 
 type providerImages struct {
 	session                        int
-	operator                       fleetImage
+	operator, observer             fleetImage
 	provider, identity, broker, ui string
 }
 
@@ -331,6 +331,9 @@ func providerInstallImages(m releasemanifest.Manifest, manifestErr error) (provi
 // Only validated public identifiers and fixed Secret references cross this boundary.
 func providerInstallValues(p providerPlan, img providerImages, phase providerInstallPhase) map[string]interface{} {
 	values := fleetValues(img.operator)
+	if img.observer.Tag != "" {
+		values["observerImage"] = fleetValues(img.observer)["image"]
+	}
 	if phase >= providerIdentityPhase {
 		values["providerIdentity"] = map[string]interface{}{
 			"enabled": true, "imageDigest": img.identity, "brokerImageDigest": img.broker,
@@ -394,7 +397,10 @@ func renderProviderInstall(p providerPlan, images providerImages, out io.Writer)
 }
 
 func renderProviderInstallPhase(ch *chart.Chart, p providerPlan, images providerImages, phase providerInstallPhase) (map[string]string, error) {
-	data, err := chartutil.ToRenderValues(ch, providerInstallValues(p, images, phase), chartutil.ReleaseOptions{
+	return renderProviderValues(ch, p, providerInstallValues(p, images, phase))
+}
+func renderProviderValues(ch *chart.Chart, p providerPlan, values map[string]any) (map[string]string, error) {
+	data, err := chartutil.ToRenderValues(ch, values, chartutil.ReleaseOptions{
 		Name: FleetManagerReleaseName, Namespace: p.Namespace, Revision: 1,
 	}, chartutil.DefaultCapabilities)
 	if err != nil {

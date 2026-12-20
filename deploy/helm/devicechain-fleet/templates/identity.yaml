@@ -12,6 +12,14 @@ SPDX-License-Identifier: Apache-2.0
 {{- $broker := "devicechain-fleet-identity-nats" }}
 {{- $secrets := list $id.databaseSecretName $id.rootSecretName $id.tlsSecretName $id.brokerSecretName $id.brokerTlsSecretName }}
 {{- $other := list .Values.provider.databaseSecretName .Values.provider.authSecretName .Values.provider.tlsSecretName }}
+{{- with .Values.provider.console }}
+{{- $secrets = append $secrets (.standingSecretName | default "fleet-standing") }}
+{{- $secrets = append $secrets (.trustSecretName | default "fleet-console-trust") }}
+{{- $secrets = append $secrets (.keySecretName | default "fleet-browser") }}
+{{- with .previousKeySecretName }}
+{{- $secrets = append $secrets . }}
+{{- end }}
+{{- end }}
 {{- range .Values.imagePullSecrets }}
 {{- $other = append $other .name }}
 {{- end }}
@@ -73,7 +81,7 @@ spec:
             {{- if and .Values.provider.enabled .Values.provider.console }}
             - name: DC_PROVIDER_STANDING
               valueFrom:
-                secretKeyRef: {name: fleet-standing, key: credential}
+                secretKeyRef: {name: {{ $.Values.provider.console.standingSecretName | default "fleet-standing" | quote }}, key: credential}
             {{- end }}
             - name: PGSSLROOTCERT
               value: /etc/provider-identity/db/ca.crt

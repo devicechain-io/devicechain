@@ -13,6 +13,46 @@ import (
 var referenceTranslations = []struct {
 	english, spanish, chinese string
 }{
+	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
+	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
+Elige trust, identity-db, fleet-db, adoption o signing con --credential.
+Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
+--candidate-secret. signing genera una clave sellada sin conexión.
+Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
+sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
+de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
+usa la misma solicitud y los mismos archivos.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
+通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
+提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
+用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
+signing 在离线状态下生成新的密封密钥。
+两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
+结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
+重试时使用同一请求和相同输入。`},
+	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
+	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
+	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},
+	{"Preview. Replace signing trust and invalidate all sessions and built-in grants", "Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas", "预览。替换签名信任并使所有会话和内置账号授权失效"},
+	{english: providerUpgradeShort,
+		spanish: "Vista previa. Actualizar una consola de proveedor administrada con dcctl",
+		chinese: "预览版。升级由 dcctl 管理的提供方控制台"},
+	{english: providerUpgradeHelp,
+		spanish: `Usa el dcctl de la versión de destino y el plan, el archivo de custodia y los archivos de confianza originales.
+Elige un identificador de solicitud nuevo. Tras una interrupción, repite el comando con el mismo identificador y los mismos datos.
+Solo se admite la misma versión o una actualización validada entre las dos versiones. El inicio de sesión se suspende
+mientras dcctl cierra ambas rutas, migra primero identidad y después Fleet con sus respectivos propietarios,
+comprueba los permisos y verifica cada punto de acceso privado. El observador sigue activo.
+Las instancias administradas no cambian. El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway.
+Si recibes el código 1, comprueba el registro de la operación y las rutas.
+Para instalaciones de v1.18 con Helm, sigue usando helm upgrade con el archivo de valores del proveedor.`,
+		chinese: `请使用目标版本的 dcctl 以及原有的计划、托管文件和信任文件。
+选择新的请求 ID。操作中断后，请使用相同的 ID 和输入重试。
+仅允许协调同一版本或在已验证的版本组合之间向前升级。登录会暂停。
+dcctl 关闭两条路由后，分别以数据库所有者的身份先迁移身份库，再迁移 Fleet 库，
+检查权限并验证每个私有端点。观察器继续运行，受管实例保持不变。
+退出码 0 表示已通过网关 HTTPS 验证并完成操作。退出码 1 表示需要检查操作记录和路由状态。
+对于通过 Helm 安装的 v1.18 提供方，请继续使用 helm upgrade 并传入提供方的值文件。`},
 	{
 		english: `Match HTTP status or GraphQL error codes in scripts. dcctl replaces server-supplied
 error text with fixed descriptions. GraphQL refusals with an unknown or missing code
