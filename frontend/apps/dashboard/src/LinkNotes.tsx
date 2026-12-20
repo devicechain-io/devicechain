@@ -13,6 +13,7 @@ import { loadErrorMessage } from './i18n/loadError';
 import type { RotateIssue } from './params';
 import { ROTATE_MAX_BOARDS, ROTATE_MAX_SECONDS, ROTATE_MIN_BOARDS, ROTATE_MIN_SECONDS, ROTATE_DEFAULT_SECONDS } from './params';
 import type { Skipped } from './rotation';
+import { Button } from '../../../packages/widgets/src/controls/base';
 
 const EVERY_KEYS = {
   unparseable: 'view:rotateNoteEveryUnparseable',
@@ -91,14 +92,14 @@ export function NoteStack({ notes, onDismiss }: { notes: Note[]; onDismiss: (id:
           }}
         >
           <span style={{ flex: '1 1 auto', overflowWrap: 'anywhere' }}>{note.text}</span>
-          <button
+          <Button
             type="button"
             aria-label={t('view:rotateDismiss')}
             onClick={() => onDismiss(note.id)}
             style={{ flex: '0 0 auto', border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '0 2px' }}
           >
             ×
-          </button>
+          </Button>
         </div>
       ))}
     </div>

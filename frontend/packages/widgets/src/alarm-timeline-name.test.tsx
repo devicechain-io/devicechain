@@ -26,7 +26,7 @@ function show(rows: AlarmRow[]) {
 it('shows the authored alarm name and keeps the key as its tooltip', async () => {
   show([row({ alarmName: 'Engine too hot' })]);
   const name = await screen.findByText('Engine too hot');
-  expect(name.getAttribute('title')).toBe('over-temp');
+  expect(name.getAttribute('aria-description')).toBe('over-temp');
 });
 
 it('falls back to the alarm key when the name is absent or blank', async () => {

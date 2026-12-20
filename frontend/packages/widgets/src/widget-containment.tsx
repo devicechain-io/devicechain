@@ -13,6 +13,7 @@ import { Component, createContext, useCallback, useContext, useState, type React
 
 import { WidgetFrame } from '@devicechain/widget-sdk';
 import { describeError, type ReportRejection } from './widget-host';
+import { Button } from './controls/base';
 
 const MESSAGE_STYLE = {
   display: 'flex',
@@ -85,9 +86,9 @@ class WidgetErrorBoundary extends Component<BoundaryProps, BoundaryState> {
           </div>
           <div style={{ fontSize: 13, fontWeight: 600 }}>{sharedStrings().renderFailed}</div>
           <div style={{ fontSize: 11, opacity: 0.8, wordBreak: 'break-word' }}>{error.message}</div>
-          <button type="button" style={BUTTON_STYLE} onClick={this.reset}>
+          <Button type="button" style={BUTTON_STYLE} onClick={this.reset}>
             {sharedStrings().reset}
-          </button>
+          </Button>
         </div>
       </WidgetFrame>
     );
@@ -134,9 +135,9 @@ export function WidgetContainment({ title, resetKey, children }: WidgetContainme
           }}
         >
           <span style={{ flex: 1, wordBreak: 'break-word' }}>{messages.join(' · ')}</span>
-          <button type="button" aria-label={sharedStrings().dismiss} onClick={clear} style={{ cursor: 'pointer' }}>
+          <Button type="button" aria-label={sharedStrings().dismiss} onClick={clear} style={{ cursor: 'pointer' }}>
             ×
-          </button>
+          </Button>
         </div>
       )}
     </div>
