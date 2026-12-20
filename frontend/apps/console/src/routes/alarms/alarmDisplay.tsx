@@ -18,6 +18,16 @@ export function originatorLabel(a: Originator): string {
   return `${a.originatorType} #${a.originatorId}`;
 }
 
+/** The originator's name when it has one, else its token (see originatorLabel). */
+export function originatorDisplayName(a: Originator & { originatorName?: string | null }): string {
+  return a.originatorName?.trim() || originatorLabel(a);
+}
+
+/** The alarm's authored name when it has one, else its key. */
+export function alarmDisplayName(a: { alarmKey: string; alarmName?: string | null }): string {
+  return a.alarmName?.trim() || a.alarmKey;
+}
+
 /** The path of the device an alarm was raised on, or null when the originator is not a device. */
 export function originatorDevicePath(a: Originator): string | null {
   if (a.originatorType.toLowerCase() !== 'device' || !a.originatorToken) return null;
@@ -25,9 +35,9 @@ export function originatorDevicePath(a: Originator): string | null {
 }
 
 /** The originator as a link to its device page when it is a device, plain text otherwise. */
-export function OriginatorLink({ alarm }: { alarm: Originator }) {
+export function OriginatorLink({ alarm }: { alarm: Originator & { originatorName?: string | null } }) {
   const path = originatorDevicePath(alarm);
-  const label = originatorLabel(alarm);
+  const label = originatorDisplayName(alarm);
   if (!path) return <>{label}</>;
   return (
     <Link to={path} className="text-primary underline-offset-2 hover:underline" data-shot="alarm-device-link">
