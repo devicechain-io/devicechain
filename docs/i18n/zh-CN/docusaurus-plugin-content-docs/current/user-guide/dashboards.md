@@ -356,7 +356,7 @@ mutation {
 
 ## 公开仪表板分享链接 {#public-dashboard-share-links}
 
-公开仪表板分享链接通过 API 提供，默认关闭（`tenants: []`）。为指定租户启用前，请完成以下配置：
+公开仪表板分享链接默认关闭（`tenants: []`）。为指定租户启用前，请完成以下配置：
 
 - **租户允许列表。** 将 `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的
   YAML 列表，通过 `dcctl upgrade --values` 应用。请保留所有需要沿用的自定义设置和已有的允许列表条目。
@@ -375,11 +375,25 @@ mutation {
   （例如原值为 `1` 时改为 `2`），使恢复的备份中的链接失效。通过
   `functionalAreas.dashboard-management.extraEnv` 设置，并将更改应用到所有 dashboard-management Pod。
 
-租户管理员可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以打开
+拥有 `dashboard:write` 和 `member:write` 权限且访问范围不受限制的租户成员，可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以打开
 `/dash/share.html#<credential>`，无需登录即可查看仪表板和链接允许查看的设备读数。参见
 [打开公开分享链接](./viewing-dashboards-in-dash.md#opening-a-public-share-link)。
 
-发布新版本后，现有链接仍然有效。每个链接继续显示创建时对应的版本。要让访问者看不到某个组件，请用 `revokeDashboardShareLink` 撤销旧链接，发布移除了该组件的版本，再用 `createDashboardShareLink` 创建新链接。
+### 在控制台中 {#public-links-console}
+
+1. 在**仪表板**列表或编辑器中，为已发布的仪表板打开**共享**。如果尚未与该客户共享，请添加客户并选择**保存共享设置**，然后重新打开**共享**。
+2. 选择**公开链接**，选定客户和有效期（默认为一天），然后选择**创建公开链接**。
+3. 关闭侧栏前选择**复制链接**。控制台只显示一次完整链接。
+4. 如需立即终止访问，重新打开**公开链接**，在对应行选择**撤销**并确认。
+
+如果某个组件阻止创建链接，侧栏会显示服务器给出的原因。修改点名的组件，发布更新后的仪表板，再试一次。
+
+### 通过 API {#public-links-api}
+
+调用 `createDashboardShareLink`，提供仪表板令牌、客户令牌和当前已发布版本，也可指定有效期（300–604800 秒，默认 86400 秒）。
+将响应中的凭证放入实例 URL `/dash/share.html#<credential>` 的片段中。通过 `dashboardShareLinks` 列出链接元数据，通过 `revokeDashboardShareLink` 按 ID 撤销链接。
+
+发布新版本后，现有链接仍然有效。每个链接继续显示创建时对应的版本。要让访问者看不到某个组件，请撤销旧链接，发布移除了该组件的版本，再创建新链接。
 
 设备更换所有者时，DeviceChain 会将当前的 `maxEventFutureSkewSeconds` 设置值加到所有权开始时间上，以确定新所有者最早能看到哪个时间点的读数。调低此值会使这个时间点提前。如果设备时钟走快，且前任所有者的一条读数的时间戳落在新旧两个时间点之间，新所有者就可能看到这条读数。客户登录后看到的视图也可能出现这种情况。
 

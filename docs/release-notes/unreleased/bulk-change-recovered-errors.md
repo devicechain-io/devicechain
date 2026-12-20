@@ -6,12 +6,12 @@ section: whats-new
 
 ## en
 
-- **Bulk change retries in the Console.** The Console shows the last retryable error and its time separately from how many lines are retrying. Each line shows its own retry status. The Console shows rate-limit waits as pacing. The device management GraphQL API adds `BulkChange.lastErrorAt` and `BulkChangeProgress.retrying`.
+- **Bulk change retries in the Console.** The Console shows the last retryable error and its time, along with a separate count of devices waiting to retry. Each device result shows its own retry status. Rate-limit waits appear as pacing. The device-management GraphQL API adds `BulkChange.lastErrorAt` and `BulkChangeProgress.retrying`.
 
 ## es
 
-- **Reintentos de cambios masivos en la consola.** La consola muestra el último error reintentable y su hora por separado del número de líneas en reintento. Cada línea muestra su propio estado de reintento. La consola distingue las esperas por el límite de frecuencia. La API GraphQL de gestión de dispositivos incorpora `BulkChange.lastErrorAt` y `BulkChangeProgress.retrying`.
+- **Reintentos de cambios masivos en la consola.** La consola muestra el último error que admite reintento y su hora, además de un recuento separado de dispositivos pendientes de reintento. El resultado de cada dispositivo muestra su estado de reintento. Las esperas por límites de frecuencia se muestran como pausas para regular el ritmo. La API GraphQL de device-management añade `BulkChange.lastErrorAt` y `BulkChangeProgress.retrying`.
 
 ## zh-CN
 
-- **在控制台查看批量变更的重试情况。** 控制台会分别显示最近一次可重试错误及其发生时间，以及正在重试的行数。每行显示各自的重试状态。因限速而等待时，控制台会单独标明。设备管理 GraphQL API 新增 `BulkChange.lastErrorAt` 和 `BulkChangeProgress.retrying`。
+- **在控制台查看批量变更重试。** 控制台显示最近一次可重试的错误及其发生时间，并另行显示等待重试的设备数量。每台设备的结果都显示各自的重试状态。限速等待会显示为节奏调节。device-management 的 GraphQL API 新增 `BulkChange.lastErrorAt` 和 `BulkChangeProgress.retrying`。

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the event-management service.
-import { gql, GraphQLRequestError } from '@devicechain/client';
+import { gql, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/event-management';
 import type {
   EventsQuery,
@@ -12,27 +12,23 @@ import type {
   CalculatedMetricBackfillsQuery,
   StartCalculatedMetricBackfillMutationVariables,
 } from '@/gql/event-management/graphql';
+import { refusedAsUnserved, unservedField, unservedInputField } from '@/lib/api/rolling-upgrade';
+// Only the retry-window class is taken from the dashboards source: it is shared with the hub's
+// own fallbacks and is deliberately not a public export of @devicechain/dashboards.
+import { SchemaFallback } from '../../../../../packages/dashboards/src/internal/schema-fallback';
 
 // Public type derived from the generated operation result so it always reflects
 // the actual selection set and can never drift from the schema.
 export type DeviceEvent = EventsQuery['events']['results'][number];
 export type PresenceTransition = StateChangeEventsQuery['stateChangeEvents']['results'][number];
 
-// An older pod rejects both the new input and selection. Once encountered, keep
-// both event lists on the compatible documents for the rest of this session.
-let useLegacyEventLists = false;
-
-// Exactly the two validation refusals an older server gives for the new fields: an unknown
-// input field and an unknown selection. Any other error that merely names them is not one.
-const LEGACY_REFUSALS = [
-  /Field "includeTotal" is not defined by type "EventSearchCriteria"/,
-  /Cannot query field "hasMore" on type "SearchResultsPagination"/,
+// The two lists share the same pagination capability and retry window.
+const eventPagination = new SchemaFallback();
+const PAGINATION_REFUSALS = [
+  unservedInputField('EventSearchCriteria', 'includeTotal'),
+  unservedField('SearchResultsPagination', 'hasMore'),
 ];
-
-function isLegacyEventListError(error: unknown): boolean {
-  return error instanceof GraphQLRequestError &&
-    !!error.errors?.some(({ message }) => LEGACY_REFUSALS.some((refusal) => refusal.test(message)));
-}
+const refusesEventPagination = (err: unknown) => refusedAsUnserved(err, PAGINATION_REFUSALS);
 
 /** A relationship anchor: events recorded against this entity (asset, area, customer or group). */
 export type EventAnchorFilter = { type: string; token: string };
@@ -143,44 +139,33 @@ function eventCriteria(opts: EventSearchOptions) {
 
 // One page of events, newest first. Count-free: the page says whether another follows
 // (hasMore) instead of counting every match, which is what keeps a long history cheap.
-export async function listEvents(search: EventSearchOptions): Promise<EventsQuery['events']> {
+export async function listEvents(search: EventSearchOptions, options?: RequestOptions): Promise<EventsQuery['events']> {
   const opts = eventCriteria(search);
-  if (!useLegacyEventLists) {
-    try {
-      return (await gql('event-management', EVENTS, {
-        criteria: { ...opts, includeTotal: false },
-      })).events;
-    } catch (error) {
-      if (!isLegacyEventListError(error)) throw error;
-      useLegacyEventLists = true;
-    }
-  }
-  const page = (await gql('event-management', EVENTS_LEGACY, { criteria: opts })).events;
-  const { pageEnd, totalRecords } = page.pagination;
-  return {
-    ...page,
-    pagination: {
-      ...page.pagination,
-      hasMore: pageEnd != null && totalRecords != null && pageEnd < totalRecords,
+  return eventPagination.read(
+    async () => (await gql('event-management', EVENTS, { criteria: { ...opts, includeTotal: false } }, options)).events,
+    async () => {
+      const page = (await gql('event-management', EVENTS_LEGACY, { criteria: opts }, options)).events;
+      return withLegacyHasMore(page);
     },
-  };
+    refusesEventPagination,
+  );
 }
 
 // Presence history, newest first. Omit the device to read the tenant's visible history.
 // Requires event:read.
 export async function listPresenceTransitions(search: EventSearchOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
   const opts = eventCriteria(search);
-  if (!useLegacyEventLists) {
-    try {
-      return (await gql('event-management', STATE_CHANGE_EVENTS, {
-        criteria: { ...opts, includeTotal: false },
-      })).stateChangeEvents;
-    } catch (error) {
-      if (!isLegacyEventListError(error)) throw error;
-      useLegacyEventLists = true;
-    }
-  }
-  const page = (await gql('event-management', STATE_CHANGE_EVENTS_LEGACY, { criteria: opts })).stateChangeEvents;
+  return eventPagination.read(
+    async () => (await gql('event-management', STATE_CHANGE_EVENTS, { criteria: { ...opts, includeTotal: false } })).stateChangeEvents,
+    async () => {
+      const page = (await gql('event-management', STATE_CHANGE_EVENTS_LEGACY, { criteria: opts })).stateChangeEvents;
+      return withLegacyHasMore(page);
+    },
+    refusesEventPagination,
+  );
+}
+
+function withLegacyHasMore<Page extends { pagination: { pageEnd: number | null; totalRecords: number | null } }>(page: Page) {
   const { pageEnd, totalRecords } = page.pagination;
   return {
     ...page,

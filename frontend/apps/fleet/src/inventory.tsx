@@ -9,7 +9,10 @@ import {
   type LoaderFunctionArgs, type RouteObject,
 } from 'react-router-dom';
 import { ProviderClient, ProviderError, type ProviderSession, segment } from './provider';
-import { Age, Button, Feedback, Fields, Readiness } from './ui';
+import { Age, Feedback, Fields, Readiness } from './ui';
+import { Button } from './components/ui/button';
+import { TextField } from './components/ui/fields';
+import { Select } from './components/ui/select';
 import { PlanReview, canReview, loadPlan } from './plan';
 import type { Ready } from './contract.generated';
 
@@ -83,10 +86,10 @@ function Snapshot({ asOf }: { asOf: number }) {
   return (
     <div className="flex items-center gap-3 text-sm text-muted-foreground">
       {t('asOf', { time: new Date(asOf).toLocaleTimeString(i18n.language) })}
-      <button className="rounded-md p-2 hover:bg-muted" aria-label={t('refresh')}
+      <Button variant="icon" aria-label={t('refresh')}
         disabled={state !== 'idle'} onClick={() => void revalidate()}>
         <RefreshCw size={16} className={state === 'loading' ? 'animate-spin' : ''} />
-      </button>
+      </Button>
     </div>
   );
 }
@@ -95,6 +98,8 @@ function Inventory() {
   const { t } = useTranslation();
   const { page, asOf } = useLoaderData<typeof loadPage>();
   const [params] = useSearchParams();
+  const cluster = params.get('cluster') ?? '';
+  const ready = params.get('ready') ?? '';
   const location = useLocation();
   const previous: string[] = location.state?.previous ?? [];
   const hasCursor = params.has('after');
@@ -108,14 +113,11 @@ function Inventory() {
         <Snapshot asOf={asOf} />
       </div>
       <Form method="get" key={location.search} className="flex flex-wrap items-end gap-4">
-        <label>{t('cluster')}<input className="field" name="cluster" defaultValue={params.get('cluster') ?? ''} /></label>
-        <label>{t('readiness')}
-          <select className="field" name="ready" defaultValue={params.get('ready') ?? ''}>
-            <option value="">{t('all')}</option>
-            {Object.entries(readinessOptions).map(([value, key]) =>
-              <option key={value} value={value}>{t('health.' + key)}</option>)}
-          </select>
-        </label>
+        <label>{t('cluster')}<TextField name="cluster" defaultValue={cluster} /></label>
+        <Select label={t('readiness')} name="ready" defaultValue={ready} options={[
+          { value: '', label: t('all') },
+          ...Object.entries(readinessOptions).map(([value, key]) => ({ value, label: t('health.' + key) })),
+        ]} />
         <Button type="submit">{t('filter')}</Button>
         <Link className="link py-2.5 text-sm" to=".">{t('reset')}</Link>
       </Form>

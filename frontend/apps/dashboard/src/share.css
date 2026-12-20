@@ -32,13 +32,13 @@ body {
   margin: 0;
 }
 
-.share-actions label {
+.share-range {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.share-actions button, .share-actions select {
+.share-actions button {
   border: 1px solid #74899e;
   border-radius: 0.35rem;
   background: #fff;
@@ -80,7 +80,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.share-widget svg, .share-widget meter {
+.share-widget svg {
   display: block;
   width: 100%;
 }

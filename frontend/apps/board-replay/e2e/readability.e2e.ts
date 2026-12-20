@@ -216,16 +216,16 @@ for (const width of WIDTHS) {
       await expect(bar.getByRole('list', { name: 'Chart periods' }).getByRole('listitem')).toHaveCount(2);
       expect(findings.map(describeFinding), `${theme}: new readability findings`).toEqual([]);
 
-      const values = bar.locator('summary').filter({ hasText: 'Bucket values' });
+      const values = bar.getByRole('button', { name: 'Bucket values' });
       await values.focus();
       await page.keyboard.press('Enter');
-      const current = bar.locator('summary').filter({ hasText: 'Current period · meter' });
+      const current = bar.getByRole('button', { name: 'Current period · meter' });
       await current.focus();
       await page.keyboard.press('Enter');
       const slider = bar.getByRole('slider', { name: 'Bucket' }).first();
       await slider.focus();
       await page.keyboard.press('ArrowRight');
-      await expect(slider).toHaveValue('1');
+      await expect(slider).toHaveAttribute('aria-valuenow', '1');
       expect((await page.evaluate(measureReadability)).findings.map(describeFinding)).toEqual([]);
     }
   });

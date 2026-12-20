@@ -43,7 +43,7 @@ export default defineConfig({
     command: reviewPreview
       ? `node ../../node_modules/vite/bin/vite.js preview --bypass-lock --port ${PORT} --strictPort --host 127.0.0.1${reviewPreview === 'baseline' ? ' --outDir review-evidence/baseline-build' : ''}`
       : `node ../../node_modules/vite/bin/vite.js --port ${PORT} --strictPort --host 127.0.0.1`,
-    env: process.env.CONSOLE_REVIEW ? { VITE_SCHEMA_NEGOTIATION: 'off' } : {},
+    env: { VITE_SCHEMA_NEGOTIATION: 'off' },
     url: `${BASE_URL}${reviewPreview ? '/' : '/e2e/page/layout.html'}`,
     reuseExistingServer: !process.env.CI && !process.env.CONSOLE_REVIEW,
     timeout: 120_000,

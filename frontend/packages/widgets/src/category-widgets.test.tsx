@@ -104,7 +104,7 @@ describe('bar-chart', () => {
     for (const label of ['temperature', 'humidity', 'battery']) expect(text).toContain(label);
     expect(text).toContain('20.3'); // the value above its bar, precision applied
     expect(text).toContain('C'); // the unit, once
-    expect(container.querySelector('[data-bar="temperature"] title')?.textContent).toBe('temperature: 20.3 C');
+    expect(container.querySelector('[data-bar="temperature"]')?.getAttribute('aria-description')).toBe('temperature: 20.3 C');
     expect(container.querySelector('svg')?.getAttribute('aria-label')).toContain('humidity: 55.0 C');
   });
 
@@ -145,7 +145,7 @@ describe('bar-chart', () => {
     const { container } = render(<BarChart widget={widget('bar-chart', [long, 'b', 'c', 'd'])} data={stream({ [long]: 1, b: 2, c: 3, d: 4 })} />);
     const label = [...container.querySelectorAll('text')].find((t) => t.textContent?.endsWith('…'));
     expect(label, 'a long label should be cut with an ellipsis').toBeTruthy();
-    expect(container.querySelector(`[data-bar="${long}"] title`)?.textContent).toContain(long);
+    expect(container.querySelector(`[data-bar="${long}"]`)?.getAttribute('aria-description')).toContain(long);
   });
 
   it('prints values only where they fit beside each other, and keeps every one in the description', () => {
@@ -216,7 +216,7 @@ describe('pie-chart', () => {
     const { container } = render(
       <PieChart widget={widget('pie-chart', names, { unit: 'L', precision: 0 })} data={stream({ temperature: 10, humidity: 30, battery: 60 })} />,
     );
-    expect(container.querySelector('[data-slice="humidity"] title')?.textContent).toBe('humidity: 30 L (30%)');
+    expect(container.querySelector('[data-slice="humidity"]')?.getAttribute('aria-description')).toBe('humidity: 30 L (30%)');
   });
 
   it('draws a single category as a whole disc', () => {

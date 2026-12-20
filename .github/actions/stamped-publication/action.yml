@@ -1,0 +1,33 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Check stamped v2.0.0 publication
+description: Require this attempt's release verdict and recheck current candidate receipts.
+inputs:
+  verdict-session:
+    description: Session emitted after the candidate verdict or final acceptance succeeds
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Require the verdict from this attempt
+      shell: bash
+      env:
+        VERDICT_SESSION: ${{ inputs.verdict-session }}
+      run: bash hack/stamped-candidate.sh publication "$VERDICT_SESSION"
+    # Final acceptance looked up the successful RC for this exact SHA.
+    # The final run has its own attempt stamp and does not produce RC receipts.
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      if: github.ref_name != 'v2.0.0'
+      with:
+        go-version-file: go.work
+        cache: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: github.ref_name != 'v2.0.0'
+      with:
+        pattern: rc-receipts-*-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/candidate-receipts
+    - name: Recheck every stamped candidate receipt before publishing
+      if: github.ref_name != 'v2.0.0'
+      shell: bash
+      run: bash hack/stamped-candidate.sh verdict "$RUNNER_TEMP/candidate-receipts"

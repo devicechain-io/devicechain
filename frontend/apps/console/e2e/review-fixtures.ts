@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { Page } from '@playwright/test';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   buildSchema, execute, getNamedType, isEnumType, isListType, isNonNullType, isScalarType,
@@ -196,4 +197,68 @@ export async function reviewResponse(area: string, body: { query: string; operat
     variableValues: body.variables, fieldResolver,
     contextValue: { state, route } satisfies FixtureContext,
   });
+}
+
+export const publicRoutes = new Set(['/login', '/login/sso/complete', '/invitation']);
+
+export async function prepareReview(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string) {
+  let route = initialRoute;
+  const api: { operation: string; errors: string[] }[] = [];
+  const errors: string[] = [];
+  const pending = new Set<string>();
+  let nextRequest = 0;
+  let lastResponse = Date.now();
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.routeWebSocket('**/api/**', (socket) => {
+    socket.onMessage((message) => {
+      const request = JSON.parse(String(message));
+      if (request.type === 'connection_init') socket.send(JSON.stringify({ type: 'connection_ack' }));
+    });
+  });
+  const origin = new URL(baseURL).origin;
+  await page.route('**/*', async (intercept) => {
+    const url = new URL(intercept.request().url());
+    if (url.origin !== origin) return intercept.abort();
+    if (!url.pathname.startsWith('/api/')) return intercept.continue();
+    const area = /^\/api\/(.+)\/graphql$/.exec(url.pathname)?.[1];
+    if (!area || intercept.request().method() !== 'POST') return intercept.fulfill({ status: 404 });
+    const body = intercept.request().postDataJSON();
+    const operation = body.operationName ?? /(?:query|mutation)\s+(\w+)/.exec(body.query)?.[1] ?? 'anonymous';
+    const key = `${operation}:${nextRequest++}`;
+    pending.add(key);
+    let result;
+    try {
+      result = await reviewResponse(area, body, state, route);
+    } catch (error) {
+      result = { errors: [{ message: `Review fixture: ${String(error)}` }] };
+    }
+    api.push({ operation, errors: result.errors?.map(({ message }) => message) ?? [] });
+    try {
+      await intercept.fulfill({ json: result });
+    } finally {
+      pending.delete(key);
+      lastResponse = Date.now();
+    }
+  });
+  await page.addInitScript(({ admin, anonymous, language, theme, token, route, state }) => {
+    localStorage.setItem('dc.locale', language);
+    localStorage.setItem('dc-theme', theme);
+    if (!anonymous) {
+      localStorage.setItem('dc-identity', JSON.stringify({ identityToken: token, superuser: admin,
+        memberships: [{ tenant: 'harbor-operations', roles: ['operator'], ssoRequired: false }], method: 'password' }));
+      if (!admin) localStorage.setItem('dc-auth', JSON.stringify({ accessToken: token, refreshToken: token }));
+    }
+    if (route === '/login/sso/complete' && state !== 'empty') {
+      sessionStorage.setItem('dc-sso-pending', JSON.stringify({ verifier: 'local-review-fixture' }));
+    }
+  }, { admin: route.startsWith('/admin'), anonymous: publicRoutes.has(route), language, theme, token: sessionToken(), route, state });
+  return {
+    api, errors, quiet: () => pending.size === 0 && Date.now() - lastResponse > 140,
+    begin(nextRoute: string) {
+      route = nextRoute;
+      api.length = 0;
+      errors.length = 0;
+      lastResponse = Date.now();
+    },
+  };
 }

@@ -15,6 +15,7 @@ import {
   isScalar,
 } from '@devicechain/widgets';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
@@ -119,6 +120,9 @@ export function DeviceCommandsPanel({
   canCancel: boolean;
   anchorToken?: string;
 }) {
+  // A number box holding text that is not a number would be left out of the command, so the
+  // button waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('devices');
   const { toast } = useToast();
   const [name, setName] = useState('');
@@ -270,6 +274,7 @@ export function DeviceCommandsPanel({
   }, [selectedKey]);
 
   const issue = async () => {
+    if (numbers.unreadable) return;
     // Enter can arrive again before React renders the button's loading state.
     if (inFlight.current) return;
     // Unconstrained devices keep the free-text path; constrained ones send the key the
@@ -483,15 +488,17 @@ export function DeviceCommandsPanel({
                 />
               </FormField>
             ) : (
-              <CommandParameterForm
-                params={params}
-                values={paramValues}
-                errors={paramErrors}
-                disabled={submitting}
-                onChange={(paramName, value) =>
-                  setParamValues((prev) => ({ ...prev, [paramName]: value }))
-                }
-              />
+              <NumberValidityScope validity={numbers}>
+                <CommandParameterForm
+                  params={params}
+                  values={paramValues}
+                  errors={paramErrors}
+                  disabled={submitting}
+                  onChange={(paramName, value) =>
+                    setParamValues((prev) => ({ ...prev, [paramName]: value }))
+                  }
+                />
+              </NumberValidityScope>
             )}
           </>
         ) : (
@@ -536,7 +543,8 @@ export function DeviceCommandsPanel({
         <Button
           onClick={issue}
           loading={submitting}
-          disabled={submitting || vocabularyLoading || (constrained && !selectedKey)}
+          disabled={submitting || vocabularyLoading || (constrained && !selectedKey) || numbers.unreadable}
+          disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
         >
           <Send size={14} /> {t('issueCommand')}
         </Button>

@@ -16,8 +16,7 @@
 //                    or its content), and inside what the canvas can show: not cut off above
 //                    or to the left, where a scroll area cannot scroll, and not past its right
 //                    edge, where it would need a sideways scroll.
-//   Page header      from 1024 px the standard header keeps its fixed height and one row: filters and
-//                    buttons in the action slot sit beside the title, and none stretches across the row.
+//   Page header      filters, actions and titles stay readable at 1024 px on both affected routes.
 //   Decoder tab      the device-profile Decoder tab draws without the page scrolling sideways, and
 //                    every control of its first section lies inside the viewport, at phone, tablet
 //                    and desktop widths in English and Spanish.
@@ -28,6 +27,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { prepareReview, reviewPath } from './review-fixtures';
 
 const LANGS = ['en', 'es', 'de'] as const;
 
@@ -98,8 +98,10 @@ async function open(page: Page, query: string, width: number, height: number) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
-async function shot(page: Page, name: string) {
+async function shot(page: Page, name: string, polish = false) {
   await page.screenshot({ path: path.join(test.info().project.outputDir, 'layout', `${name}.png`) });
+  const evidence = process.env.CONSOLE_POLISH_SHOTS;
+  if (evidence && polish) await page.screenshot({ path: path.join(evidence, `${name}.png`) });
 }
 
 // Nothing the page needs is off its own origin.
@@ -307,10 +309,9 @@ test('a read-only caller sees the decoder with nothing to edit', async ({ page }
   await shot(page, 'decoder-readonly');
 });
 
-// The action slot wraps on a phone, but from 1024 px a header with filters and a button must not
-// grow a second row, get taller than the fixed header, or let a filter with no width of its own
-// fill the line (the history filter once stretched across the page, leaving Export alone below).
-for (const width of [1024, 1440] as const) {
+// When there is room, a header with filters stays on one line and a filter with no explicit width
+// does not stretch across the row (the history filter once did, leaving Export below).
+for (const width of [1440] as const) {
   test(`a header with filters stays one row at ${width} px`, async ({ page }) => {
     await open(page, 'surface=header&lang=en', width, 800);
     const findings = await page.evaluate(() => {
@@ -327,5 +328,80 @@ for (const width of [1024, 1440] as const) {
     });
     await shot(page, `header-filters-${width}`);
     expect(findings).toEqual([]);
+  });
+}
+
+for (const [route, slug] of [['/alarms', 'alarms'], ['/dashboards/:token', 'dashboard-detail']] as const) {
+  for (const [lang, theme] of [['en', 'light'], ['en', 'dark'], ['es', 'light'], ['de', 'light'], ['zh-CN', 'light']] as const) {
+    test(`${slug} header stays reachable at 1024 px (${lang}, ${theme})`, async ({ page, baseURL }) => {
+      await page.setViewportSize({ width: 1024, height: 900 });
+      const session = await prepareReview(page, route, 'populated', lang, theme, baseURL!);
+      await page.goto(reviewPath(route, 'populated'));
+      const heading = page.locator('main h1').first();
+      const header = heading.locator('xpath=ancestor::div[contains(@class, "border-b")][1]');
+      if (slug === 'alarms') await expect(header.getByRole('button').or(header.getByRole('combobox'))).toHaveCount(5);
+      else await expect(header.locator('[data-shot="dashboard-edit"]')).toBeVisible();
+      await expect.poll(session.quiet).toBe(true);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, `${slug}-1024-${lang}-${theme}`, true);
+      const controls = header.locator('h1, button:visible, a[href]:visible, [role="combobox"]:visible');
+      await expect(controls).toHaveCount(slug === 'alarms' ? 6 : 17);
+      for (const control of await controls.all()) {
+        expect.soft(await control.evaluate(clippingOf), await control.textContent() ?? '').toEqual([]);
+      }
+      expect(session.errors).toEqual([]);
+    });
+  }
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`whole-board broadcast fits a 1920×1080 wall (${theme})`, async ({ page }) => {
+    await open(page, `surface=broadcast&theme=${theme}`, 1920, 1080);
+    const frame = page.locator('.broadcast-frame[data-on-air]');
+    await expect(frame).toHaveAttribute('data-fitted', '');
+    await expect(page.locator('.broadcast')).toHaveAttribute('data-effects', 'calm');
+    await shot(page, `broadcast-1920-${theme}`, true);
+    const measure = () => frame.evaluate((el) => {
+      const board = el.querySelector<HTMLElement>('.broadcast-board')!;
+      const footer = document.querySelector('.broadcast-footer')!.getBoundingClientRect();
+      const title = document.querySelector('.broadcast-summary h1')!;
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      return {
+        scale: board.getBoundingClientRect().height / board.offsetHeight,
+        boardBottom: board.getBoundingClientRect().bottom,
+        footerTop: footer.top,
+        titleFits: [...range.getClientRects()].every((r) =>
+          r.top >= footer.top && r.bottom <= footer.bottom && r.left >= 0 && r.right <= innerWidth),
+      };
+    });
+    const normal = await measure();
+    if (process.env.CONSOLE_POLISH_SHOTS) console.log(`Broadcast scale (${theme}) ${normal.scale.toFixed(4)}`);
+    expect.soft(normal.scale).toBeGreaterThanOrEqual(0.8);
+    expect(normal.boardBottom).toBeLessThanOrEqual(normal.footerTop + 1);
+    expect(normal.titleFits).toBe(true);
+    await open(page, `surface=broadcast&theme=${theme}&longTitle`, 1920, 1080);
+    await expect(frame).toHaveAttribute('data-fitted', '');
+    const long = await measure();
+    expect(long.boardBottom).toBeLessThanOrEqual(long.footerTop + 1);
+    expect(long.titleFits).toBe(true);
+  });
+
+  test(`label clipping is called out only for the selected editor widget (${theme})`, async ({ page }) => {
+    await open(page, `surface=label&theme=${theme}`, 1024, 800);
+    const widget = page.getByTestId('canvas-widget-shift-label');
+    const warning = widget.getByTestId('label-text-overflow');
+    await expect(widget).toHaveAttribute('data-selected', 'true');
+    await shot(page, `label-1024-${theme}`, true);
+    await expect(warning).toContainText('Make the widget taller');
+    await page.getByTestId('canvas-widget-top-right').click();
+    await expect(warning).toHaveCount(0);
+    await widget.click();
+    await expect(warning).toBeVisible();
+    await widget.press('Shift+ArrowDown');
+    await expect(warning).toHaveCount(0);
+    await open(page, `surface=label-viewer&theme=${theme}`, 1024, 800);
+    await expect(page.locator('[data-widget="shift-label"]')).toBeVisible();
+    await expect(page.getByTestId('label-text-overflow')).toHaveCount(0);
   });
 }

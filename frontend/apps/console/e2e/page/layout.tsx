@@ -34,6 +34,9 @@ import '@fontsource-variable/inter';
 import '@/index.css';
 
 import { parseDashboardDefinition, SyntheticDataSource } from '@devicechain/dashboards';
+import BroadcastPlayer from '@devicechain/host-widgets/broadcast';
+import '@devicechain/host-widgets/broadcast.css';
+import { DashboardRenderer } from '@devicechain/widgets';
 import i18n from 'i18next';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -164,6 +167,59 @@ const BOARD = parseDashboardDefinition({
   ],
 });
 
+const LABEL_BOARD = parseDashboardDefinition({
+  title: 'Plant annotations',
+  widgets: [
+    {
+      id: 'shift-label', type: 'label',
+      layout: { base: { mode: 'grid', col: 0, row: 1, cols: 5, rows: 1 } },
+      options: { text: 'Night shift handover\nCheck the condenser\nConfirm the pump is ready', fontSize: 20 },
+    },
+    ...BOARD.widgets,
+  ].filter((widget) => widget.id !== 'top-left'),
+});
+
+const WALL_BOARD = parseDashboardDefinition({
+  title: 'North plant operations',
+  widgets: [
+    {
+      id: 'heading', type: 'label',
+      layout: { base: { mode: 'grid', col: 0, row: 0, cols: 12, rows: 1 } },
+      options: { text: 'North plant · Shift overview', fontSize: 38 },
+    },
+    ...['Cooling loop', 'Condenser', 'Feedwater', 'Boiler outlet', 'Return flow', 'Stack oxygen'].map((title, index) => ({
+      ...gauge(`wall-${index}`, title, index % 3 * 4, 1 + Math.floor(index / 3) * 3, 4, 3),
+      datasource: { kind: 'device', deviceToken: `unit-${index}`, measurements: ['reading'] },
+    })),
+  ],
+  broadcast: {
+    site: 'North plant operations',
+    scenes: [
+      { title: 'Whole plant overview', caption: 'Cooling, feedwater and boiler readings', durationSeconds: 300, transition: 'push' },
+      { title: 'Condenser', durationSeconds: 300, transition: 'pan', widgetIds: ['wall-1'] },
+    ],
+  },
+});
+
+function Wall({ longTitle }: { longTitle: boolean }) {
+  const [hub] = useState(() => new SyntheticDataSource({ generator: 'sine', min: 38, max: 76 }));
+  const show = WALL_BOARD.broadcast!;
+  return (
+    <div className="fixed inset-0">
+      <BroadcastPlayer
+        renderer={{ definition: WALL_BOARD, hub }}
+        show={longTitle ? {
+          ...show,
+          scenes: [{ ...show.scenes[0], title: 'NorthPlantOperations'.repeat(10) }, show.scenes[1]],
+        } : show}
+        demo
+        locale={i18n.language}
+        label={(key, values) => i18n.t(`broadcast_${key}`, { ns: 'dashboards', count: values?.count ?? 0 })}
+      />
+    </div>
+  );
+}
+
 function Ready({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.gate = 'ready';
@@ -171,8 +227,8 @@ function Ready({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function Canvas({ initial }: { initial: string | null }) {
-  const [definition, setDefinition] = useState(BOARD);
+function Canvas({ initial, board = BOARD }: { initial: string | null; board?: typeof BOARD }) {
+  const [definition, setDefinition] = useState(board);
   const [selected, setSelected] = useState<string | null>(initial);
   const [hub] = useState(() => new SyntheticDataSource({ generator: 'sine', min: 42, max: 42 }));
   return (
@@ -189,6 +245,11 @@ function Canvas({ initial }: { initial: string | null }) {
       />
     </div>
   );
+}
+
+function LabelViewer() {
+  const [hub] = useState(() => new SyntheticDataSource({ generator: 'sine', min: 42, max: 42 }));
+  return <DashboardRenderer definition={LABEL_BOARD} hub={hub} />;
 }
 
 async function main() {
@@ -215,6 +276,12 @@ async function main() {
     );
   } else if (surface === 'canvas') {
     page = <Canvas initial={params.get('selected')} />;
+  } else if (surface === 'label') {
+    page = <Canvas board={LABEL_BOARD} initial="shift-label" />;
+  } else if (surface === 'label-viewer') {
+    page = <LabelViewer />;
+  } else if (surface === 'broadcast') {
+    page = <Wall longTitle={params.has('longTitle')} />;
   } else if (surface === 'settings') {
     page = (
       <WidgetConfigPanel
@@ -263,7 +330,7 @@ async function main() {
       </div>
     );
   } else {
-    throw new Error(`surface must be versions, canvas, settings, decoder or header, got '${surface}'`);
+    throw new Error(`unknown layout surface '${surface}'`);
   }
   createRoot(document.getElementById('root')!).render(
     <ToastProvider>

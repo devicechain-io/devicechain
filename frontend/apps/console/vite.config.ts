@@ -31,7 +31,7 @@ export default defineConfig(({ mode }) => {
       apply: 'build',
       enforce: 'pre',
       async transform(source, id) {
-        if (!/\/src\/lib\/api\/[^/]+\.ts$/.test(id.replaceAll('\\', '/'))) return;
+        if (!/\/src\/lib\/api\/[^/]+\.ts$/.test(id.replace(/\\/g, '/'))) return;
         const area = /import\s*\{\s*graphql\s*\}\s*from\s*['"]@\/gql\/([^'"]+)['"]/.exec(source)?.[1];
         if (!area) return;
         const result = await transformAsync(source, {
@@ -116,6 +116,11 @@ export default defineConfig(({ mode }) => {
         ],
       },
       proxy: {
+        '/api/integrations': {
+          target: env.VITE_INTEGRATIONS_TARGET || env.VITE_GATEWAY_TARGET || 'http://localhost:8080',
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/api\/integrations/, '/integrations'),
+        },
         '/api': {
           target: env.VITE_GATEWAY_TARGET || 'http://localhost:8080',
           changeOrigin: true,

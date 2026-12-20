@@ -8,6 +8,7 @@ import {
 import { useHubConnectionState } from '@devicechain/widget-sdk';
 import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { DashboardRenderer, type DashboardRendererProps } from '@devicechain/widgets';
+import { BroadcastButton } from './components/ui/broadcast-button';
 
 export type BroadcastLabel =
   | 'site' | 'live' | 'demo' | 'offline' | 'reconnecting' | 'stale' | 'alarmUnavailable'
@@ -265,7 +266,8 @@ export default function BroadcastPlayer({
   const indexLabel = (index: number) => String(index + 1).padStart(2, '0');
   return (
     <section className="broadcast" aria-label={t('progress')} ref={root} tabIndex={keyboard === 'local' ? 0 : undefined}
-      data-effects={visible ? effects : 'calm'} data-cut={cut ? '' : undefined}>
+      data-effects={visible ? effects : 'calm'} data-cut={cut ? '' : undefined}
+      data-whole-board={!cut && !active.widgetIds ? '' : undefined}>
       <header className="broadcast-mast">
         <span className="broadcast-signal" data-feed={status} role={status === 'stale' || connection !== 'live' ? 'alert' : 'status'}>{t(status)}</span>
         {utility && <div className="broadcast-source">{utility}</div>}
@@ -313,9 +315,9 @@ export default function BroadcastPlayer({
         </div>
         {(chrome || state.paused) && (
           <div className="broadcast-controls" data-idle={idle ? '' : undefined}>
-            {chrome && <button type="button" aria-label={t('previous')} aria-keyshortcuts="ArrowLeft" onClick={() => dispatch({ type: 'previous' })}>‹</button>}
-            {chrome && <button type="button" aria-keyshortcuts="P Space" onClick={() => dispatch({ type: 'pause' })}>{t(state.paused ? 'resume' : 'pause')}</button>}
-            {chrome && <button type="button" aria-label={t('next')} aria-keyshortcuts="ArrowRight" onClick={() => dispatch({ type: 'next' })}>›</button>}
+            {chrome && <BroadcastButton aria-label={t('previous')} aria-keyshortcuts="ArrowLeft" onClick={() => dispatch({ type: 'previous' })}>‹</BroadcastButton>}
+            {chrome && <BroadcastButton aria-keyshortcuts="P Space" onClick={() => dispatch({ type: 'pause' })}>{t(state.paused ? 'resume' : 'pause')}</BroadcastButton>}
+            {chrome && <BroadcastButton aria-label={t('next')} aria-keyshortcuts="ArrowRight" onClick={() => dispatch({ type: 'next' })}>›</BroadcastButton>}
             {state.paused && <span role="status">{t('paused')}</span>}
           </div>
         )}
@@ -349,19 +351,16 @@ function useFitToStage(frame: RefObject<HTMLDivElement | null>, board: HTMLDivEl
       stage.removeAttribute('data-fitted');
     };
     if (!enabled) { reset(); return undefined; }
-    let scale = 1;
     let frameRequest = 0;
     const fit = () => {
-      if (window.innerWidth < FIT_MIN_WIDTH) { scale = 1; reset(); return; }
+      if (window.innerWidth < FIT_MIN_WIDTH) { reset(); return; }
       const style = getComputedStyle(stage);
       const availH = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
       if (!(availH > 0)) return;
       // offsetHeight is the layout height: a transform does not change it.
       const natural = board.offsetHeight;
       if (!(natural > 0)) return;
-      const next = Math.min(1, Math.max(MIN_FIT_SCALE, availH / natural));
-      if (Math.abs(next - scale) < 0.004 && board.style.transform !== '') return;
-      scale = next;
+      const scale = Math.min(1, Math.max(MIN_FIT_SCALE, availH / natural));
       if (scale >= 1) { reset(); return; }
       const offset = Math.max(0, (availH - natural * scale) / 2);
       board.style.transformOrigin = 'top center';

@@ -244,3 +244,7 @@ func TestPromotionWaitsForCompleteEvaluationOnPostgres(t *testing.T) {
 func TestPromotionRejectsLegacyDraftAuthorshipOnPostgres(t *testing.T) {
 	promotionRejectsLegacyDraftAuthorship(t, pgStorage(t))
 }
+
+func TestAnOlderPodsPublishEndsTheDraftWindowOnPostgres(t *testing.T) {
+	olderPublishEndsTheDraftWindow(t, pgStorage(t))
+}

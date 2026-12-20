@@ -946,7 +946,7 @@ action_re="${DC_INTENT_RIG_ACTION_RE:-$ACTION_RE_DEFAULT}"
 hook_job_labels="${DC_INTENT_RIG_HOOK_JOB_LABELS:-devicechain.io/component=area-migrate,devicechain.io/instance=$instance,devicechain.io/area=$area}"
 exe=""
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
-dcctl="$repo_root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$exe}"
 
 [[ "$cluster" != devicechain ]] || { echo "refusing: DC_INTENT_RIG_CLUSTER=devicechain is the shared developer cluster" >&2; exit 2; }
 [[ "$instance" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || fail "DC_INTENT_RIG_INSTANCE must be a DNS label, got '$instance'"
@@ -955,6 +955,14 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else pr
 umask 077
 mkdir -p "$state_dir"
 kubeconfig="$(winpath "$state_dir/kubeconfig")"
+case "${1:-}" in
+  shadow-seed|shadow-verify)
+    [[ "${DC_INTENT_RIG_EXISTING_API:-}" == http://localhost:18081 && "$cluster" == devicechain-upgrade ]] ||
+      fail "shadow roll requires the upgrade rig's disposable instance"
+    kubeconfig="$(winpath "${DC_INTENT_RIG_KUBECONFIG:?}")"
+    ;;
+  *) unset DC_INTENT_RIG_EXISTING_API ;;
+esac
 export KUBECONFIG="$kubeconfig"
 
 run_log="$state_dir/run-$(date -u +%Y%m%dT%H%M%SZ).log"
@@ -996,7 +1004,7 @@ disk_guard() {
 
 build_dcctl() {
   say "building dcctl"
-  (cd "$repo_root/backend/cli" && make build >/dev/null)
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || (cd "$repo_root/backend/cli" && make build >/dev/null)
   [[ -x "$dcctl" ]] || fail "dcctl was not built at $dcctl"
 }
 
@@ -1045,12 +1053,17 @@ cmd_up() {
       fail "$HOME/.devicechain/instances/$instance exists but the instance is not on $cluster: it belongs to something else; pick DC_INTENT_RIG_INSTANCE"
     build_dcctl
     local tag
+    local image_args=(--build)
     tag="ir-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
+    if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+      tag="${DC_RIG_STAMPED_TAG:?}"
+      image_args=()
+    fi
     printf '%s\n' "$tag" >"$state_dir/image-tag"
     say "installing the cluster prerequisites (operator image $tag built from this tree)"
-    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | redact
+    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | redact
     say "bootstrapping $instance on the DEFAULT profile (automation is NOT in it: S1 enables it)"
-    "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --build --version "$tag" 2>&1 | redact
+    "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" "${image_args[@]}" --version "$tag" 2>&1 | redact
   fi
   rm -rf "${marks:?}"
   setup_tenants
@@ -1099,7 +1112,7 @@ cmd_down() {
 # The platform's APIs
 # ---------------------------------------------------------------------------
 
-api="https://$host:$https_port"
+api="${DC_INTENT_RIG_EXISTING_API:-https://$host:$https_port}"
 # um, auto and the two tokens are read by the lib's gql / adm / aq / enter.
 # shellcheck disable=SC2034
 um="$api/api/user-management"
@@ -1113,9 +1126,13 @@ tenant_token=""
 
 curl_revoke=()
 [[ "$(curl -V 2>/dev/null)" != *[Ss]channel* ]] || curl_revoke=(--ssl-no-revoke)
-curl_api() { curl -sS "${curl_revoke[@]}" --resolve "$host:$https_port:127.0.0.1" --cacert "$(winpath "$ingress_ca")" "$@"; }
+curl_api() {
+  if [[ -n "${DC_INTENT_RIG_EXISTING_API:-}" ]]; then curl -sS "$@"; return; fi
+  curl -sS "${curl_revoke[@]}" --resolve "$host:$https_port:127.0.0.1" --cacert "$(winpath "$ingress_ca")" "$@"
+}
 
 load_ingress_ca() {
+  [[ -z "${DC_INTENT_RIG_EXISTING_API:-}" ]] || return 0
   local secret
   ingress_ca="$rig_tmp/ingress-ca.pem"
   secret="$(k -n "$namespace" get gateway -o json 2>/dev/null |
@@ -2523,11 +2540,68 @@ cmd_verdict() {
   green "the rig's own verdict" j_verdict "$passed" "$reds" "$skipped" "$require_all"
 }
 
+shadow_roll() {
+  local phase="$1" tok=rig-shadow-roll peer=shadow-roll-peer iid status plans journal original prefix generation unchanged deployment
+  local evidence="$state_dir/shadow-roll.json"
+  deployment="$(k -n "$namespace" get deployment "$area" -o json |
+    jq -er 'select(.status.readyReplicas > 0) | .metadata.uid | select(length > 0)')"
+  resolve_dbs
+  if [[ "$phase" == shadow-seed ]]; then
+    [[ ! -e "$evidence" ]] || fail "shadow roll requires a fresh fixture"
+    setup_tenants
+    make_tenant "$peer"
+    create_draft "$peer" "$tok"
+    make_owner "$tenant_a"
+    plant_fleet roll 0
+    publish_intent "$tok" "$fleet_group"
+    wait_for 240 "the bridge's SHADOW plan" status_has_plan "$tok"
+    iid="$(intent_id "$tok")"
+    is_num "$iid" || fail "no SHADOW intent on the bridge"
+    status="$(served_status "$tok")"
+    green "bridge SHADOW plan" j_same "status" "$(ledger_plan1)" "$status"
+    plans="$(served_plans "$tok")"
+    journal="$(status_journal "$iid")"
+    original="$(heads)"
+    generation="$(claim_gen "$iid")"
+    [[ -n "$plans" && -n "$journal" && -n "$original" && "$generation" =~ ^[1-9][0-9]*$ ]] ||
+      fail "bridge SHADOW evidence is incomplete"
+    prefix="$(draft_digest "$peer" "$tok")"
+    [[ -n "$prefix" && "$prefix" != null ]] || fail "peer draft was not seeded"
+    jq -n --arg id "$iid" --arg status "$status" --arg plans "$plans" --arg journal "$journal" \
+      --arg heads "$original" --arg gen "$generation" --arg fleet "$fleet_prefix" --arg peer "$prefix" \
+      --arg deployment "$deployment" \
+      '{id:$id,status:$status,plans:$plans,journal:$journal,heads:$heads,gen:$gen,fleet:$fleet,peer:$peer,deployment:$deployment}' >"$evidence"
+  else
+    green "automation stayed installed" j_same "deployment UID" "$(jq -er .deployment "$evidence")" "$deployment"
+    iid="$(jq -er .id "$evidence")"
+    fleet_prefix="$(jq -er .fleet "$evidence")"
+    green "same stored SHADOW intent" j_same "intent ID" "$iid" "$(intent_id "$tok")"
+    # Take a target-side watermark after rollout and require a subsequent evaluation.
+    generation="$(claim_gen "$iid")"
+    is_num "$generation" || fail "target claim generation is unreadable"
+    [[ "$generation" -ge "$(jq -er .gen "$evidence")" ]] || fail "SHADOW generation regressed"
+    unchanged="$(unchanged_count "$iid")"
+    need_num "candidate's completed unchanged evaluations" "$unchanged"
+    wait_for 240 "the candidate to finish evaluating the retained intent" unchanged_above "$iid" "$unchanged"
+    green "still in SHADOW" j_same "status" "$(jq -er .status "$evidence")" "$(served_status "$tok")"
+    green "plan survived" j_same "plan" "$(jq -er .plans "$evidence")" "$(served_plans "$tok")"
+    journal="$(status_journal "$iid")"
+    prefix="$(jq -er .journal "$evidence")"
+    [[ "$journal" == "$prefix" || "$journal" == "$prefix,"* ]] || fail "bridge STATUS journal was lost"
+    green "desired records survived" j_same "desired head digest" "$(jq -er .heads "$evidence")" "$(heads)"
+    green "peer draft survived" j_same "peer draft digest" "$(jq -er .peer "$evidence")" "$(draft_digest "$peer" "$tok")"
+  fi
+  green "no fleet operations or lines" j_same "bulk effects" "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev 0 0)"
+  green "no commands" j_same "commands" 0 "$(commands_since 0)"
+  green "no effect rows" j_same "permits and outboxes" $'0\n0' "$(shadow_effects)"
+}
+
 case "${1:-}" in
 up) cmd_up ;;
 run) cmd_run ;;
 control) cmd_control ;;
 verdict) cmd_verdict ;;
+shadow-seed|shadow-verify) shadow_roll "$1" ;;
 down) cmd_down ;;
 all)
   cmd_up

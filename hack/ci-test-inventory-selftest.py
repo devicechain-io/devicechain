@@ -114,8 +114,8 @@ def succeeds(script, **env):
 class Workflow(unittest.TestCase):
     def test_release(self):
         release = workflow("release")
-        self.assertIn("\n  perf:\n    uses: ./.github/workflows/perf.yml", release)
-        self.assertIn("\n  guard:\n    needs: perf\n", release)
+        self.assertIn("\n  perf:\n    needs: release-tag\n    uses: ./.github/workflows/perf.yml", release)
+        self.assertIn("\n  guard:\n    needs: [release-tag, perf]\n", release)
         self.assertIn("PERF_SHA: ${{ needs.perf.outputs.sha }}", release)
         check = command(release, "Require a green perf verdict for this commit")
         for sha in ("abc", "", "old"):

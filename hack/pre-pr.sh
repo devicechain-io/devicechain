@@ -108,6 +108,7 @@ unity-metas|sim-traffic, demo-platform, demo-hud, towerpulse-model, harborpulse-
 docs-alert-coverage|docs: every shipped alert is named in every locale|git|^deploy/helm/|^docs/|^hack/check-docs-alert-coverage\.sh$
 transport-matrix|docs: transport capability matrix cells match the conformance results|git|^docs/|^hack/check-transport-matrix\.sh$
 dependabot-modules|self-tests: Dependabot covers every workspace module|git|^\.github/dependabot\.yml$|^go\.work$|/go\.mod$|^hack/check-dependabot-modules\.sh$
+go-mod-tidy|go: every module's go.mod and go.sum tidy on their own (all modules, so a dependent of a changed module is judged)|go|/go\.(mod|sum)$|^go\.work$|^hack/check-go-mod-tidy\.sh$
 evidence-pack-workflow|self-tests: evidence-pack workflow properties|git|^\.github/workflows/evidence-pack\.yml$|^hack/check-evidence-pack-workflow\.sh$
 oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go yaml|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
 profile-workloads|helm: the workloads each profile renders|helm|^deploy/helm/|^hack/(check-profile-workloads\.sh|testdata/profile-workloads\.txt)$
@@ -155,7 +156,6 @@ check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's 
 check-fleetpg-count.sh|a stdin filter over a real-Postgres `go test -tags fleetpg -json` stream (needs DC_FLEET_PG_DSN); CI runs it inside hack/migration-diff.sh verify
 check-no-silent-skips.sh|a stdin filter over a go test -json stream, run after every go leg; there is no stream to filter here
 check-go-work-sum.sh|per-module and resolves modules over the network; the full sweep in CLAUDE.md runs it
-check-go-mod-tidy.sh|per-module GOWORK=off resolve over the network; the full sweep in CLAUDE.md runs it
 check-lifecycle-phase.sh|type-checks the whole workspace (~70s) and fails on the examples/ota-device import graph under Git Bash on Windows; CI runs it on Linux
 check-subscribe-confirmed.sh|analyzer over every workspace module, over 100s in Git Bash; CI runs it on Linux
 check-docs-drafts-rot.sh|walks the git history of every draft, over 100s in Git Bash; CI runs it on Linux
@@ -521,6 +521,13 @@ run_docs_alert_coverage() {
 run_transport_matrix() {
   selftest_if_changed '^hack/check-transport-matrix\.sh$' hack/check-transport-matrix.sh --self-test
   hack/check-transport-matrix.sh
+}
+# Every module, not just the one whose go.mod changed: a module that replaces a changed one
+# (device-state gaining a requirement, event-processing replacing device-state) goes untidy
+# in ITS go.sum while its own files are untouched. CI judges each module on its own.
+run_go_mod_tidy() {
+  selftest_if_changed '^hack/check-go-mod-tidy\.sh$' hack/check-go-mod-tidy.sh --self-test
+  hack/check-go-mod-tidy.sh
 }
 run_dependabot_modules() {
   selftest_if_changed '^hack/check-dependabot-modules\.sh$' hack/check-dependabot-modules.sh --self-test

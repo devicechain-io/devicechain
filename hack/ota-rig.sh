@@ -152,7 +152,7 @@ dtype="ota-rig-type"
 group="ota-rig-fleet"
 product="ota-device-example"
 exe="$(go env GOEXE)"
-dcctl="$repo_root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$exe}"
 
 # Windows binaries (kind, kubectl, helm, dcctl) are handed paths in the mixed C:/... form, which
 # Git Bash's own tools read too. dx, dxi and dk set MSYS_NO_PATHCONV so Git Bash does not rewrite
@@ -226,7 +226,7 @@ dk() { MSYS_NO_PATHCONV=1 docker "$@"; }
 
 build_dcctl() {
   say "building dcctl"
-  make -C "$repo_root/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$dcctl" ]] || fail "dcctl was not built at $dcctl"
 }
 
@@ -290,7 +290,12 @@ cmd_up() {
   build_dcctl
   # A unique tag: the chart pulls IfNotPresent, so a reused tag serves a node's cached layer.
   local tag
+  local image_args=(--build)
   tag="ota-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+    tag="${DC_RIG_STAMPED_TAG:?}"
+    image_args=()
+  fi
   printf '%s\n' "$tag" >"$state_dir/image-tag"
   say "installing the cluster prerequisites (operator image $tag built from this tree)"
   # --no-monitoring: the rig reads the service's own /metrics through the API server, and the
@@ -301,7 +306,7 @@ cmd_up() {
   # did not create": the object store defaults to none (every artifact upload refused) and an
   # explicit filesystem store is refused because two pods mount its ReadWriteOnce claim, which
   # dcctl colocates only on a cluster it owns.
-  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | redact
+  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | redact
   local area_args=()
   case "$bootstrap_mode" in
     profile-default) say "bootstrapping $instance on the default profile (update-management comes with it)" ;;
@@ -312,7 +317,7 @@ cmd_up() {
     *) fail "DC_OTA_RIG_BOOTSTRAP_MODE must be profile-default or enable-area, got '$bootstrap_mode'" ;;
   esac
   # --no-escrow: this instance exists to be torn down.
-  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" --build --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
+  "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster"     --host "$host" "${image_args[@]}" --version "$tag" ${area_args[@]+"${area_args[@]}"} 2>&1 | redact
   say "UP COMPLETE: run 'hack/ota-rig.sh run'"
 }
 

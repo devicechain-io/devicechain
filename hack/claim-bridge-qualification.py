@@ -514,6 +514,31 @@ def seed_tenants(args, state, env, cluster, schemas):
     return password + b"\n"
 
 
+def enforce_bridge_scope(bridge, tag, cluster, state):
+    overlay = state / "bridge-oauth.json"
+    write_json(overlay, {"functionalAreas": {"user-management": {"unscopedClientCredentials": "enforce"}}})
+    run(bridge, "upgrade", "local", cluster.instance, "--kube-context", cluster.context,
+        "--yes", "--version", tag, "--values", overlay, env=cluster.env, timeout=1800)
+    cluster.k("rollout", "status", "deployment/user-management", "--timeout=240s")
+    pods = cluster.k("get", "pods", "-l", "devicechain.io/functional-area=user-management", "-o", "json")
+    try:
+        run("jq", "-ef", HACK / "lib/bridge-oauth-enforced.jq", data=pods, env=cluster.env)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("v1.18 user-management replicas have not all rolled to OAuth scope enforcement") from exc
+
+
+def run_shadow(rig, context, namespace, pg, dbs, state, password, evidence, bridge_tag, env):
+    marker = state / "shadow-ran"
+    binding = secrets.token_hex(16)
+    # SHADOW runs before the roll. The live writer pods are on the verified bridge.
+    run("bash", rig, "shadow", context, namespace, pg, *(dbs[a] for a in (*OWNERS, "user-management")),
+        *(state / f"{t}.json" for t in TENANTS), REGISTRY, data=password, timeout=3600,
+        env={**env, "DC_CLAIMS_BINDING": binding, "DC_CLAIMS_MARKER": str(marker),
+             "DC_CLAIMS_TARGET_REGISTRY": REGISTRY, "DC_CLAIMS_TARGET_TAG": bridge_tag,
+             "DC_CLAIMS_EVIDENCE": str(evidence / "shadow.jsonl")})
+    require(marker.read_text().strip() == binding, "SHADOW rig returned without a verdict")
+
+
 def configure_and_run(args, stages, state, env, cluster_name, context, cli, releases, schemas):
     config = state / "kind.yaml"
     config.write_text(
@@ -534,6 +559,7 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
     run(bridge, "bootstrap", "local", cluster.instance, *target, "--host", "localhost", "--no-escrow",
         "--version", args.bridge, "--object-store", "filesystem", "--enable-area", "lwm2m-ingest",
         "--enable-area", "sparkplug-ingest", env=env, timeout=1800)
+    enforce_bridge_scope(bridge, args.bridge, cluster, state)
     cluster.charts(args.bridge, releases[args.bridge][0], args.evidence)
     cluster.images(args.bridge, *releases[args.bridge][:2], args.evidence)
     stages["install"] = "passed"
@@ -557,13 +583,7 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
     write_json(templates, {"items": deployments})
     rig = HACK / "claim-activation-rig.sh"
     if "shadow" not in args.skip:
-        marker = state / "shadow-ran"
-        binding = secrets.token_hex(16)
-        run("bash", rig, "shadow", context, cluster.namespace, pg, *(dbs[a] for a in (*OWNERS, "user-management")),
-            *(state / f"{t}.json" for t in TENANTS), REGISTRY, data=password, timeout=3600,
-            env={**env, "DC_CLAIMS_BINDING": binding, "DC_CLAIMS_MARKER": str(marker),
-                 "DC_CLAIMS_EVIDENCE": str(args.evidence / "shadow.jsonl")})
-        require(marker.read_text().strip() == binding, "SHADOW rig returned without a verdict")
+        run_shadow(rig, context, cluster.namespace, pg, dbs, state, password, args.evidence, args.bridge, env)
         stages["shadow"] = "passed"
     overlay = state / "census.json"
     write_json(overlay, {"claimReadinessCensus": {"enabled": True}})

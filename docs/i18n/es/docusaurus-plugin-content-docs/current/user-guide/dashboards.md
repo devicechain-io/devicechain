@@ -601,7 +601,7 @@ mutation {
 
 ## Enlaces públicos de paneles {#public-dashboard-share-links}
 
-Los enlaces públicos de paneles están disponibles a través de la API y desactivados de forma
+Los enlaces públicos de paneles están desactivados de forma
 predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
 
 - **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
@@ -627,15 +627,34 @@ predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
   `functionalAreas.dashboard-management.extraEnv` y aplica el cambio a todos los pods de
   dashboard-management.
 
-Un administrador del tenant puede crear un enlace de solo lectura para un cliente con el que ya se
-comparte el panel. Cualquiera que tenga el enlace puede abrir `/dash/share.html#<credential>` y ver
-el panel y las lecturas de dispositivos a las que da acceso, sin iniciar sesión. Consulta
+Un miembro del tenant sin restricciones de alcance y con los permisos `dashboard:write` y
+`member:write` puede crear un enlace de solo lectura para un cliente con el que ya se comparte el
+panel. Cualquiera que tenga el enlace puede abrir `/dash/share.html#<credential>` y ver el panel y
+las lecturas de dispositivos a las que da acceso, sin iniciar sesión. Consulta
 [Abrir un enlace público](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
+
+### En la consola {#public-links-console}
+
+1. En la lista de **Paneles** o en el editor, abre **Compartir** para un panel publicado. Si aún no
+   está compartido con el cliente, añádelo, selecciona **Guardar uso compartido** y vuelve a abrir **Compartir**.
+2. Selecciona **Enlace público**, elige el cliente y la caducidad (un día de forma predeterminada) y selecciona **Crear enlace público**.
+3. Selecciona **Copiar enlace** antes de cerrar el panel lateral. La consola muestra el enlace completo una sola vez.
+4. Para retirar el acceso de inmediato, vuelve a abrir **Enlace público**, selecciona **Revocar** en la fila del enlace y confirma.
+
+Si un widget impide la creación, el panel lateral muestra el motivo que devuelve el servidor.
+Modifica el widget indicado, publica el panel actualizado y vuelve a intentarlo.
+
+### Mediante la API {#public-links-api}
+
+Llama a `createDashboardShareLink` con los tokens del panel y del cliente, la versión publicada
+actual y, opcionalmente, la caducidad en segundos (300–604800, 86400 de forma predeterminada).
+Copia la credencial de la respuesta en el fragmento de `/dash/share.html#<credential>` de tu
+instancia. Usa `dashboardShareLinks` para listar los metadatos y `revokeDashboardShareLink` para
+revocar un enlace por su ID.
 
 Al publicar una nueva versión del panel, los enlaces existentes siguen activos. Cada enlace
 sigue mostrando la versión para la que se creó. Para quitar un widget de la vista que abre el
-enlace, revoca el enlace anterior con `revokeDashboardShareLink`, publica una versión sin el
-widget y crea un enlace nuevo con `createDashboardShareLink`.
+enlace, revoca el enlace anterior, publica una versión sin el widget y crea un enlace nuevo.
 
 Cuando un dispositivo cambia de propietario, DeviceChain suma el valor actual de
 `maxEventFutureSkewSeconds` al momento del cambio para determinar desde cuándo puede ver

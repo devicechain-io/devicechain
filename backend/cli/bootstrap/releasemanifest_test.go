@@ -30,21 +30,25 @@ func TestAnUnstampedBuildHasNoReleaseManifest(t *testing.T) {
 }
 
 func TestTheReleaseGuardEnforcesTheTagLength(t *testing.T) {
-	wf := loadReleaseWorkflow(t)
-	var guard string
-	for _, s := range wf.Jobs["guard"].Steps {
-		if s.ID == "semver" {
-			guard = s.Run
+	var route string
+	for _, s := range loadReleaseWorkflow(t).Jobs["release-tag"].Steps {
+		if s.ID == "route" {
+			route = s.Run
 		}
 	}
-	if guard == "" {
-		t.Fatal("missing release semver guard")
+	if !strings.Contains(route, `hack/release-tag.sh "$GITHUB_REF_NAME"`) {
+		t.Fatalf("the release-tag job does not route the tag through hack/release-tag.sh: %q", route)
+	}
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, n := range []int{64, 65} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			tag := "v1.18.0-rc." + strings.Repeat("1", n-len("v1.18.0-rc."))
 			output := filepath.Join(t.TempDir(), "github-output")
-			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-o", "pipefail", "-c", guard)
+			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-o", "pipefail", "-c", route)
+			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tag, "GITHUB_OUTPUT="+filepath.ToSlash(output))
 			log, err := cmd.CombinedOutput()
 			if n == 65 {
@@ -61,7 +65,7 @@ func TestTheReleaseGuardEnforcesTheTagLength(t *testing.T) {
 				t.Fatalf("64-character tag: exit %v, output %s", err, log)
 			}
 			got, err := os.ReadFile(output)
-			if err != nil || string(got) != "version="+tag+"\nis_prerelease=true\n" {
+			if err != nil || string(got) != "version="+tag+"\nis_prerelease=true\ncandidate=false\n" {
 				t.Fatalf("guard outputs = %q, error %v", got, err)
 			}
 		})
@@ -94,10 +98,15 @@ func TestFailedStampVerificationStopsDCCtlPublication(t *testing.T) {
 			t.Errorf("%s has no verified handoff or publication", path.job)
 		}
 	}
-	for _, name := range []string{"upgrade-gate", "cli"} {
+	// A candidate's gates need its check to have succeeded; the ordinary path never has one, so
+	// its gate demands the check was skipped and a candidate can never take that path.
+	for _, name := range []string{"candidate-upgrade-gate", "cli"} {
 		if !strings.Contains(jobs[name].If, "needs.cli-check.result == 'success'") {
 			t.Errorf("%s does not require a successful candidate check", name)
 		}
+	}
+	if c := jobs["upgrade-gate"].If; !strings.Contains(c, "needs.guard.outputs.candidate == 'false'") || !strings.Contains(c, "needs.cli-check.result == 'skipped'") {
+		t.Errorf("upgrade-gate can run for a candidate: %q", c)
 	}
 }
 
@@ -157,12 +166,14 @@ func TestTheReleaseStampsTheReleaseManifest(t *testing.T) {
 		`-X github.com/devicechain-io/dcctl/bootstrap.DefaultReleaseManifest={{ index .Env "DC_RELEASE_MANIFEST" }}`) {
 		t.Error(".goreleaser.yaml no longer stamps bootstrap.DefaultReleaseManifest from DC_RELEASE_MANIFEST")
 	}
+	// The tag script refuses a tag the manifest and the executor's fields could not hold, before
+	// anything is pushed.
+	if want := `if [ "${#version}" -gt ` + strconv.Itoa(releasemanifest.MaxReleaseLength) + ` ]; then`; !strings.Contains(read("hack/release-tag.sh"), want) {
+		t.Errorf("hack/release-tag.sh lacks %q: a tag the release manifest cannot hold would be published", want)
+	}
 	wf := read(".github/workflows/release.yml")
 	for _, want := range []string{
 		"pattern: ref-*",
-		// The guard refuses a tag the manifest and the executor's fields could not hold, before
-		// anything is pushed.
-		`if [ "${#version}" -gt ` + strconv.Itoa(releasemanifest.MaxReleaseLength) + ` ]; then`,
 		`SIGN: ${{ needs.guard.outputs.sign }}`,
 		`./releasemanifest/cmd/releasemanifest`,
 		`>> "$GITHUB_ENV"`,

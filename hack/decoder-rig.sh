@@ -56,7 +56,7 @@ tenant="${DC_DEC_RIG_TENANT:-decrig}"
 member_email="dec-admin-$tenant@$instance.example"
 exe=""
 if [[ "${1:-}" != selftest ]]; then exe="$(go env GOEXE 2>/dev/null || true)"; fi
-dcctl="$repo_root/backend/cli/build/dcctl$exe"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$exe}"
 
 winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 mkdir -p "$state_dir"
@@ -166,7 +166,7 @@ arm_deadman() {
 
 build_dcctl() {
   say "building dcctl"
-  make -C "$repo_root/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$dcctl" ]] || fail "dcctl was not built at $dcctl"
 }
 
@@ -206,11 +206,16 @@ EOF
   if k get ns "$namespace" >/dev/null 2>&1; then note "instance $instance already exists; reusing it"; return; fi
   build_dcctl
   local tag
+  local image_args=(--build)
   tag="dec-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
+    tag="${DC_RIG_STAMPED_TAG:?}"
+    image_args=()
+  fi
   printf '%s\n' "$tag" >"$state_dir/image-tag"
   say "installing the cluster prerequisites and bootstrapping $instance with images $tag built from this tree"
-  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | redact
-  (cd "$repo_root" && "$dcctl" bootstrap local "$instance" --yes --no-escrow --no-tls --cluster "$cluster" --host "$host" --build --version "$tag" 2>&1 | redact)
+  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring "${image_args[@]}" --version "$tag" 2>&1 | redact
+  (cd "$repo_root" && "$dcctl" bootstrap local "$instance" --yes --no-escrow --no-tls --cluster "$cluster" --host "$host" "${image_args[@]}" --version "$tag" 2>&1 | redact)
   say "UP COMPLETE"
 }
 
@@ -1263,8 +1268,12 @@ planted_es_image=""
 build_planted_es() {
   local wt="$rig_tmp/planted-wt" image tag
   image="$(kn get deploy event-sources -o jsonpath='{.spec.template.spec.containers[0].image}')"
+  image="${image%@*}"
   tag="$(cat "$state_dir/image-tag")-f1planted"
-  planted_es_image="${image%:*}:$tag"
+  local repository="${image%:*}"
+  # The control's image belongs to the rig's local registry even on a stamped run.
+  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then repository=localhost:5000/event-sources; fi
+  planted_es_image="$repository:$tag"
   git -C "$repo_root" worktree add --detach "$(winpath "$wt")" HEAD >/dev/null 2>&1 || fail "could not add the planted worktree"
   planted_wt="$wt"
   # `up --build` built the WORKING tree, so the control starts from it too: the planted image must
@@ -1279,7 +1288,7 @@ build_planted_es() {
     "$wt/backend/services/event-sources/processor/mqtt_device_uplink.go" || fail "the M5 defect could not be planted (the source moved)"
   say "building event-sources with the M5 defect planted, as $planted_es_image"
   (cd "$wt/backend/services/event-sources" && go build ./... &&
-    KO_DOCKER_REPO="${image%:*}" KO_CONFIG_PATH="$(winpath "$wt/.ko.yaml")" \
+    KO_DOCKER_REPO="$repository" KO_CONFIG_PATH="$(winpath "$wt/.ko.yaml")" \
       ko build --bare --tags "$tag" --platform linux/amd64 ./ >/dev/null) || fail "the planted event-sources did not build"
   remove_planted_wt
 }

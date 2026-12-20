@@ -143,7 +143,11 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		if err != nil {
 			return err
 		}
+		// A publish freezes the draft's authors with the version, so the next draft starts with
+		// none. A rollback leaves the draft and its unpublished work as they were.
+		draftAuthors := []string{}
 		if op == OpRollback {
+			draftAuthors = authors
 			sourceAuthors, err := cur.authors(tx, rollbackTo)
 			if err != nil {
 				return err
@@ -165,13 +169,11 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 			"lifecycle": string(outcome.To), "epoch": cur.Epoch + 1, "published_version": v,
 			"shadow_since": now, "state_changed_by": actor, "state_changed_at": now, "updated_at": now,
 		}
-		if op == OpPublish {
-			// Start attribution for the next draft after freezing this one.
-			if err := cur.saveDraftAuthors(tx, []string{}); err != nil {
-				return err
-			}
-		}
 		if err := casUpdate(tx, cur, set); err != nil {
+			return err
+		}
+		// After the update: moving the published version clears the stored authors.
+		if err := cur.saveDraftAuthors(tx, draftAuthors); err != nil {
 			return err
 		}
 		if err := tx.Where("tenant_id = ? AND id = ?", tenant, cur.ID).Take(cur).Error; err != nil {

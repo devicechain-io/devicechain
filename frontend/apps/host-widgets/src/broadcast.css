@@ -155,6 +155,34 @@
   color: var(--air-soft);
   font-size: clamp(.82rem, 1.35vw, 1.24rem);
 }
+.broadcast[data-whole-board] { overflow: auto; }
+.broadcast[data-whole-board] .broadcast-mast {
+  min-height: 48px;
+  padding-block: 5px;
+  flex-shrink: 0;
+}
+.broadcast[data-whole-board] .broadcast-frame:not([data-focus]) {
+  padding-block: clamp(8px, 1.2vh, 14px);
+}
+.broadcast[data-whole-board] .broadcast-footer {
+  min-height: 0;
+  flex-shrink: 0;
+  padding-block: 10px 13px;
+}
+.broadcast[data-whole-board] .broadcast-program {
+  display: inline-flex;
+  margin: 0 14px 0 0;
+}
+.broadcast[data-whole-board] .broadcast-summary .broadcast-kicker { display: inline-block; }
+.broadcast[data-whole-board] .broadcast-summary h1 {
+  font-size: clamp(1.35rem, 2.25vw, 2.625rem);
+  line-height: 1.12;
+  margin: .1em 0 0;
+}
+.broadcast[data-whole-board] .broadcast-summary p {
+  font-size: clamp(.82rem, 1.1vw, 1.05rem);
+  margin-top: .2em;
+}
 .broadcast[data-cut] .broadcast-footer {
   background: var(--air-alarm-bg);
   box-shadow: inset 5px 0 var(--air-alarm);
@@ -174,7 +202,8 @@
   gap: 5px;
 }
 .broadcast-controls span { font-size: .8rem; font-weight: 650; color: var(--air-soft); }
-.broadcast-controls button {
+.broadcast-button {
+  appearance: none;
   min-width: 44px;
   min-height: 44px;
   padding: 4px 10px;
@@ -188,11 +217,11 @@
 }
 /* Idle: the buttons fade but stay in the tab order. Focus brings them back at once, and a focused
    button is never faded. The paused notice is not a control and stays. */
-.broadcast-controls button { transition: opacity 400ms ease; }
-.broadcast-controls[data-idle] button { opacity: 0; pointer-events: none; }
-.broadcast-controls[data-idle]:focus-within button { opacity: 1; pointer-events: auto; }
-.broadcast-controls button:hover { border-color: var(--air-accent); color: var(--air-accent); }
-.broadcast-controls button:focus-visible { outline: 2px solid var(--air-accent); outline-offset: 2px; }
+.broadcast-button { transition: opacity 400ms ease; }
+.broadcast-controls[data-idle] .broadcast-button { opacity: 0; pointer-events: none; }
+.broadcast-controls[data-idle]:focus-within .broadcast-button { opacity: 1; pointer-events: auto; }
+.broadcast-button:hover { border-color: var(--air-accent); color: var(--air-accent); }
+.broadcast-button:focus-visible { outline: 2px solid var(--air-accent); outline-offset: 2px; }
 .broadcast-progress {
   position: absolute;
   inset: auto 0 0;
