@@ -43,15 +43,13 @@ func (p inlinePublisher) Publish(source, tenant string, event *model.UnresolvedE
 
 func (inlinePublisher) Settle(context.Context) error { return nil }
 
-// PublishHooks are what an AsyncEventPublisher reports through. Both are required, and both
-// are called from the writer's goroutine, so they must be quick.
+// PublishHooks run on the decode or writer goroutine. Both are required and must be quick.
 type PublishHooks struct {
 	// Backpressured counts one event refused by backpressure or unavailable placement
 	// at publish time (either can change after the source's admit check).
 	Backpressured func(source string)
-	// Failed counts one event that was NOT stored because its publish failed: the stream
-	// did not acknowledge it, or the writer was closed under it. There is no retry on this
-	// transport, so each one is an event lost, and err says why.
+	// Failed counts queue expiry or a failed or unconfirmed publish.
+	// A timed-out publish may still reach the stream on reconnect.
 	Failed func(source string, err error)
 }
 
@@ -146,9 +144,12 @@ func (p *AsyncEventPublisher) Publish(source, tenant string, event *model.Unreso
 		done(BuildRefusal(ctx))
 		return
 	}
-	if event != nil && event.TraceContext != nil {
-		msg = msg.WithTraceContext(event.TraceContext)
-		ctx = msg.Context(ctx)
+	if event != nil {
+		msg.QueuedAt = event.PublishQueuedAt
+		if event.TraceContext != nil {
+			msg = msg.WithTraceContext(event.TraceContext)
+			ctx = msg.Context(ctx)
+		}
 	}
 	w := p.current()
 	if w == nil {
@@ -168,12 +169,11 @@ func (p *AsyncEventPublisher) Publish(source, tenant string, event *model.Unreso
 	})
 }
 
-// fail surfaces one lost event: counted and logged, so a publish that fails is never a
-// silent drop. The writer logs the failure too, without the source and tenant.
+// fail records the outcome observed by the source, including uncertain delivery.
 func (p *AsyncEventPublisher) fail(source, tenant string, err error) {
 	p.hooks.Failed(source, err)
 	log.Error().Err(err).Str("source", source).Str("tenant", tenant).
-		Msg("An event from an external MQTT source was not published and is lost: this transport does not retry.")
+		Msg("External MQTT publish failed or was not confirmed. The source does not retry. A timed-out publish may still arrive.")
 }
 
 // Settle waits for every Publish made before it to have settled. With no writer installed

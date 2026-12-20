@@ -246,6 +246,9 @@ func (m Message) WithOrigin(o Origin) Message {
 type Message struct {
 	liveReadingCredit     func() error
 	holdLiveReadingCredit bool
+	// QueuedAt is local admission time for an async publish with an upstream
+	// queue (external MQTT). Never derive it from a device or broker timestamp.
+	QueuedAt time.Time `json:"-"`
 
 	Subject      string
 	Key          []byte
