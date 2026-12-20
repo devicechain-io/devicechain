@@ -58,7 +58,7 @@ func newInstallHarness(t *testing.T) *installHarness {
 	})
 	crt, key, err := certutil.GenerateSelfSignedCertKey("login.example.org", nil, []string{"fleet.example.org", "devicechain-fleet-identity-nats"})
 	require.NoError(t, err)
-	for _, file := range []string{o.BuiltinCA, o.ExternalCA} {
+	for _, file := range []string{o.BuiltinCA, o.ExternalCA, o.ConsoleCA} {
 		require.NoError(t, os.WriteFile(file, crt, 0600))
 	}
 	t.Setenv("PGSSLROOTCERT", o.BuiltinCA)
@@ -83,10 +83,11 @@ func newInstallHarness(t *testing.T) *installHarness {
 		if h.stop == phase {
 			return provider.DatabaseReport{State: "enabled, proof pending", Problems: []string{providerDryRunCanary}}
 		}
-		return provider.DatabaseReport{}
+		return provider.DatabaseReport{State: "adoption verified"}
 	}
 	h.steps = providerInstallSteps{
-		connect: func(*providerRun, context.Context) error { return nil },
+		offlineOnly: true,
+		connect:     func(*providerRun, context.Context) error { return nil },
 		verify: func(ctx context.Context, r *providerRun, stage provider.MarkerStage) provider.DatabaseReport {
 			switch stage {
 			case provider.Pending:
@@ -389,7 +390,7 @@ func TestInstallLeaseLossCancelsWork(t *testing.T) {
 					if verify == (phase == "verify") {
 						lose(ctx, r)
 					}
-					return provider.DatabaseReport{}
+					return provider.DatabaseReport{State: "adoption verified"}
 				}
 			}
 			require.Error(t, h.run(t))
@@ -570,6 +571,17 @@ func TestInstallPublishLockRecovery(t *testing.T) {
 	require.ErrorContains(t, err, "remove just the empty lock")
 	require.FileExists(t, lock)
 	h.noWrites(t)
+}
+
+func TestInstallRequiresPositiveAdoptionProof(t *testing.T) {
+	h := newInstallHarness(t)
+	h.steps.adoption = func(_ context.Context, _ *providerRun, verify bool) provider.DatabaseReport {
+		if verify {
+			return provider.DatabaseReport{State: "enabled, proof pending"}
+		}
+		return provider.DatabaseReport{State: "adoption verified"}
+	}
+	require.ErrorContains(t, h.run(t), "proof pending")
 }
 
 func TestInstallReleaseFailure(t *testing.T) {

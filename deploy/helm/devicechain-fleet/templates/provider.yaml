@@ -136,7 +136,7 @@ spec:
           readinessProbe:
             httpGet:
               scheme: HTTPS
-              path: /provider/v1/openapi.yaml
+              path: {{ ternary "/auth/session" "/provider/v1/openapi.yaml" (not (empty $provider.console)) }}
               port: https
           securityContext:
             allowPrivilegeEscalation: false

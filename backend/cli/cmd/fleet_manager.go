@@ -148,14 +148,15 @@ func providerInstallCommand(kubeContext, namespace *string, run func(context.Con
 	var o bootstrap.ProviderInstallOptions
 	sub := &cobra.Command{
 		Use:   "install",
-		Short: "Preview. Prepare provider databases and trust offline",
+		Short: "Preview. Install and verify the provider console",
 		Long: `Preview. Check the public provider plan, stamped release and management cluster.
 With --dry-run, render each Helm phase and report outstanding prerequisites
 without writing to the cluster or disk. A credential helper named in your
 kubeconfig runs as usual and can write its own cache or messages.
-Otherwise bootstrap or resume with the
-same request and escrow, create trust Secrets and verify adoption isolation.
-No workloads or public route are deployed. Sign-in remains unavailable.`,
+Otherwise prepare the databases and trust Secrets, verify adoption isolation
+and start the private workloads. Complete provider enroll and provider finalize
+separately. Repeat install with the same request and escrow to verify every
+endpoint, publish the issuer and console routes and confirm Gateway HTTPS.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -167,6 +168,7 @@ No workloads or public route are deployed. Sign-in remains unavailable.`,
 	addProviderPlanFlag(flags, &o.ProviderOptions)
 	addProviderRequestFlags(flags, &o.ProviderOptions)
 	addProviderTemporaryFlag(flags, &o.ProviderOptions)
+	flags.StringVar(&o.ConsoleCA, "console-ca", "", "Preview. Path to the independent console CA bundle")
 	flags.StringVar(&o.BuiltinCA, "builtin-ca", "", "Preview. Path to the built-in issuer CA bundle")
 	flags.StringVar(&o.ExternalPins, "external-pins", "", "Preview. Path to the external OIDC endpoint and callback pins")
 	flags.StringVar(&o.ExternalCA, "external-ca", "", "Preview. Path to the external issuer CA bundle")
