@@ -97,7 +97,142 @@ def workflow_controls(tmp):
     planted["steps"][0]["with"] = {"fetch-depth": 0}
     assert not shallow_checkout(planted)
 
+    bulk = yaml.safe_load((WORKFLOWS / "bulk-change-nightly.yml").read_text(encoding="utf-8"))["jobs"]["measure"]
+    measure, = [s["run"] for s in bulk["steps"] if s.get("name", "").startswith("Measure")]
+    assert 'bash hack/f6l-candidate-fixture.sh check "$GITHUB_SHA" "$PLATFORM" "$f6l_dir"' in measure
+    assert measure.index("f6l-candidate-fixture.sh check") < measure.index('source "$fixture/tenant.env"')
+    assert measure.index('source "$fixture/tenant.env"') < measure.index("bash hack/bulk-change-f6l.sh")
+
     return next(step["run"] for step in jobs["candidate-intake"]["steps"] if step.get("id") == "intake")
+
+
+def fixture_controls(tmp):
+    checkout = tmp / "checkout"
+    (checkout / "hack").mkdir(parents=True)
+    sha = "a" * 40
+    bridge_digest = "sha256:" + "b" * 64
+    repo = "ghcr.io/devicechain-io/device-management"
+    for script in ("f6l-candidate-fixture.sh", "stamped-candidate.sh"):
+        shutil.copyfile(Path("hack", script), checkout / "hack" / script)
+    (checkout / "hack/verify-release-signatures.sh").write_text(
+        'set -e\n'
+        '[[ "$*" == "v2.0.0-rc.1 --image device-management --source-digest $SHA --expect-refs "* ]]\n'
+        '[[ "$(<"$7")" == "$F6L_WRITER_REF" ]]\n', newline="\n")
+    setup = tmp / "f6l"
+    setup.mkdir()
+    config = dict(F6L_IMAGE=f"{repo}:{sha}", F6L_WRITER_REF=f"{repo}@{DIGEST}", F6L_IMAGE_DIGEST=DIGEST,
+                  F6L_PREVIOUS=f"{repo}:v1.18.0", F6L_BRIDGE_WRITER_REF=f"{repo}@{bridge_digest}",
+                  F6L_PREVIOUS_DIGEST=bridge_digest, F6L_NAMESPACE="dci-fixture",
+                  F6L_INSTANCE="fixture", F6L_KUBECONFIG="fixture.kubeconfig", F6L_SERVER="fixture.test")
+    for platform in ("kind", "gke"):
+        (setup / f"{platform}.env").write_text("".join(f"{key}={value}\n" for key, value in config.items()))
+    probe = tmp / "apiprobe"
+    probe.write_text("""#!/usr/bin/env bash
+set -eu
+if [[ "$*" == 'bulkchange f6l --phase revision' ]]; then
+  echo "$SHA"
+else
+  [[ "$*" == 'bulkchange f6l-fixture --tenant fresh --instance fixture --server fixture.test --scheme https --receipt receipt.json --env tenant.env' ]]
+  echo '{"tenant":"fresh","instance":"fixture"}' > receipt.json
+  printf 'F6L_RECEIPT=receipt.json\nF6L_GROUP=fresh-group\nF6L_KEY=fresh-mode\n' > tenant.env
+fi
+""", newline="\n")
+    env = dict(os.environ, **config, FIXTURE_TEST_ROOT=tmp.as_posix(), SHA=sha)
+    stubs = """
+cd "$FIXTURE_TEST_ROOT"
+export F6L_PROBE="$PWD/apiprobe" alias_digest="$PWD/alias-digest"
+chmod +x "$F6L_PROBE"
+export setup="$PWD/f6l"
+cd checkout
+git() {
+  case "$*" in
+    'rev-parse HEAD') echo "$SHA" ;;
+    'status --porcelain --untracked-files=all') printf '%s' "${DIRTY:-}" ;;
+    *) return 2 ;;
+  esac
+}
+oras() {
+  case "$*" in
+    "resolve $F6L_PREVIOUS") echo "$F6L_PREVIOUS_DIGEST" ;;
+    "resolve $F6L_IMAGE")
+      if [[ -f "$alias_digest" ]]; then
+        cat "$alias_digest"
+      else
+        echo "${ORAS_ERR:-Error response from registry: failed to resolve digest: $F6L_IMAGE: not found}" >&2
+        return 1
+      fi ;;
+    "tag $F6L_WRITER_REF $SHA") echo "$F6L_IMAGE_DIGEST" > "$alias_digest" ;;
+    *) return 2 ;;
+  esac
+}
+kubectl() {
+  case "${*:5:2}" in
+    'get namespace') echo fixture-cluster ;;
+    'get pods')
+      jq -n --arg image "$F6L_IMAGE" --arg id "$F6L_WRITER_REF" '
+        {items:[{spec:{containers:[{name:"writer",image:$image}]},
+        status:{containerStatuses:[{name:"writer",ready:true,imageID:$id}]}}]}' ;;
+    *) return 2 ;;
+  esac
+}
+export -f git oras kubectl
+fixture() { bash hack/f6l-candidate-fixture.sh "$@"; }
+"""
+    tag = 'fixture tag "$SHA" v2.0.0-rc.1 "$F6L_WRITER_REF"'
+    # An unreadable registry (auth, transport) is never read as "no such tag": nothing is created.
+    for err in ("Error response from registry: denied: requested access to the resource is denied",
+                "Get https://ghcr.io/v2/: dial tcp: i/o timeout"):
+        refused = shell(stubs + tag, env=dict(env, ORAS_ERR=err), status=1)
+        assert "cannot resolve SHA tag" in refused.stderr
+        assert not (tmp / "alias-digest").exists()
+    print("KILLED tag creation after an unreadable registry")
+    shell(stubs + tag, env=env)
+    shell(stubs + tag, env=env)  # Selecting an existing identical alias is safe.
+    for platform in ("kind", "gke"):
+        shell(stubs + f'fixture seed "$SHA" {platform} "$setup" fresh', env=env)
+        shell(stubs + f'fixture check "$SHA" {platform} "$setup"', env=env)
+    check = 'fixture check "$SHA" gke "$setup"'
+    artifact = setup / "gke" / sha
+    receipt = artifact / "receipt.json"
+    original_receipt = receipt.read_bytes()
+    receipt.unlink()
+    assert "missing completed gke fixture" in shell(stubs + check, env=env, status=1).stderr
+    receipt.write_bytes(original_receipt)
+    print("KILLED missing scale fixture")
+
+    stamp = artifact / "stamp.json"
+    original_stamp = stamp.read_bytes()
+    stamp.write_bytes(original_stamp.replace(sha.encode(), b"0" * 40, 1))
+    assert "fixture is from another commit" in shell(stubs + check, env=env, status=1).stderr
+    stamp.write_bytes(original_stamp)
+    print("KILLED scale fixture from another commit")
+
+    receipt.write_bytes(original_receipt + b" ")
+    assert "fixture receipt, runtime digests or target changed" in shell(stubs + check, env=env, status=1).stderr
+    receipt.write_bytes(original_receipt)
+    alias = tmp / "alias-digest"
+    alias.write_text(bridge_digest + "\n")
+    assert "candidate tag digest changed" in shell(stubs + check, env=env, status=1).stderr
+    assert "SHA tag already points to another digest" in shell(stubs + tag, env=env, status=1).stderr
+    assert alias.read_text().strip() == bridge_digest
+    print("KILLED changed scale fixture digest")
+
+    assert "full lowercase commit SHA" in shell(
+        stubs + 'fixture tag "${SHA:0:12}" v2.0.0-rc.1 "$F6L_WRITER_REF"', env=env, status=1).stderr
+    assert "checkout is dirty" in shell(stubs + tag, env=dict(env, DIRTY=" M tracked"), status=1).stderr
+    # The real git, not the stub: an untracked file makes the checkout dirty.
+    real = tmp / "realrepo"
+    (real / "hack").mkdir(parents=True)
+    shutil.copyfile(Path("hack", "f6l-candidate-fixture.sh"), real / "hack" / "f6l-candidate-fixture.sh")
+    git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "i"]):
+        subprocess.run(["git", *argv], cwd=real, env=git_env, check=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=real, check=True, capture_output=True, text=True).stdout.strip()
+    (real / "stray.txt").write_text("untracked")
+    refused = subprocess.run([shutil.which("bash") or "bash", "hack/f6l-candidate-fixture.sh", "tag", head, "v2.0.0-rc.1", f"{repo}@{DIGEST}"],
+                             cwd=real, capture_output=True, text=True)
+    assert refused.returncode == 1 and "checkout is dirty" in refused.stderr, refused
+    print("KILLED untracked file in the checkout")
 
 
 def upgrade_controls():
@@ -270,6 +405,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         intake = workflow_controls(tmp)
+        fixture_controls(tmp)
         upgrade_controls()
         jq_controls(tmp, intake)
 
