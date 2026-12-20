@@ -96,7 +96,7 @@ cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
 
 ## 按摘要固定镜像 {#digest}
 
-标签只是一个指针，镜像仓库可以移动它。`cosign verify` 会打印它所验证的摘要；请部署**该摘要**（`image@sha256:...`），这样你运行的就是你检查过的内容。如果你把镜像镜像到自己的仓库，请连同签名一起复制（`cosign copy`），或者在镜像之前先验证并记录摘要。请在[舰队管理器安装命令](./fleet-manager.md#install)中使用已验证的舰队管理器 chart OCI 摘要。
+标签只是一个指针，镜像仓库可以移动它。`cosign verify` 会打印它所验证的摘要；请部署**该摘要**（`image@sha256:...`），这样你运行的就是你检查过的内容。如果你把镜像镜像到自己的仓库，请连同签名一起复制（`cosign copy`），或者在镜像之前先验证并记录摘要。[安装舰队管理器](./fleet-manager.md#install)时，请使用已验证版本所对应的已发布 `dcctl`。它内置 chart，并按摘要固定 operator 镜像。
 
 若要在准入阶段而不是手动拒绝未签名镜像，可使用 [Sigstore policy controller](https://docs.sigstore.dev/policy-controller/overview/) 之类的准入策略，强制要求相同的身份和签发者。
 
