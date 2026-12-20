@@ -75,6 +75,10 @@ var errUpgradePair = errors.New("provider upgrade requires a released dcctl and 
 type providerPair struct {
 	images  providerImages
 	schemas [2]providerUpgradeSchema
+	// running lists, per image repository, the platform digests a node may
+	// report for the source's pinned image index. The source release is not
+	// in this binary's stamped manifest, so these come from qualification.
+	running map[string][]string
 }
 type providerPairs map[[2]string]providerPair
 
@@ -168,6 +172,7 @@ func (r *providerRollout) upgradeCharts(s providerReceipt, request string, pairs
 	if err != nil {
 		return nil, err
 	}
+	r.source.qualifiedSource, r.source.sourceRunning = true, pair.running
 	if s.Operation.Kind == "upgrade" {
 		r.source.upgradeRequest = s.Operation.Request
 		if s.Operation.Phase != completedPhase {

@@ -84,35 +84,42 @@ func (r *providerRollout) upgradeContract(ctx context.Context, d *providerConnec
 			report, err := rdb.VerifyRuntimePrivileges(snap, tx, d.area, m.RuntimeGrants)
 			return err == nil && report.StampMatched && len(report.Extras) == 0
 		}
-		if matches(m) {
-			ready = true
-			return nil
-		}
-		op := r.fence.lifecycle.state.Operation
-		if !r.sourceRevision(r.last.Version) || r.source.img.operator.Tag == r.img.operator.Tag ||
-			op.Phase != completedPhase && op.Upgrade.Migrated > index {
-			return errProviderDB
-		}
-		old := &rdb.RdbManager{RuntimeGrants: m.RuntimeGrants}
-		source := r.upgradeSchemas[index]
-		for _, step := range m.Migrations {
-			if !slices.Contains(source.added, step.ID) {
-				old.Migrations = append(old.Migrations, step)
-			}
-		}
-		if source.grants != nil {
-			old.RuntimeGrants = source.grants
-		}
-		if len(old.Migrations)+len(source.added) != len(m.Migrations) {
-			return errProviderDB
-		}
-		if !matches(old) {
-			return errProviderDB
-		}
-		return nil
+		var err error
+		ready, err = r.upgradeLedger(m, index, matches)
+		return err
 	})
 	if err != nil {
 		return false, errProviderDB
 	}
 	return ready, nil
+}
+
+// upgradeLedger decides from one consistent snapshot, through matches, whether
+// a database is exactly the target (ready), still exactly the qualified
+// source (not ready, may migrate), or anything else (refused). The source is
+// the target's ledger minus precisely the pair's added IDs, with the pair's
+// grant manifest when qualification changed it.
+func (r *providerRollout) upgradeLedger(m *rdb.RdbManager, index int, matches func(*rdb.RdbManager) bool) (bool, error) {
+	if matches(m) {
+		return true, nil
+	}
+	op := r.fence.lifecycle.state.Operation
+	if !r.sourceRevision(r.last.Version) || r.source.img.operator.Tag == r.img.operator.Tag ||
+		op.Phase != completedPhase && (op.Upgrade == nil || op.Upgrade.Migrated > index) {
+		return false, errProviderDB
+	}
+	old := &rdb.RdbManager{RuntimeGrants: m.RuntimeGrants}
+	source := r.upgradeSchemas[index]
+	for _, step := range m.Migrations {
+		if !slices.Contains(source.added, step.ID) {
+			old.Migrations = append(old.Migrations, step)
+		}
+	}
+	if source.grants != nil {
+		old.RuntimeGrants = source.grants
+	}
+	if len(old.Migrations)+len(source.added) != len(m.Migrations) || !matches(old) {
+		return false, errProviderDB
+	}
+	return false, nil
 }

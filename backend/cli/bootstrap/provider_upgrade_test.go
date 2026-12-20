@@ -173,8 +173,16 @@ func TestProviderUpgradeStops(t *testing.T) {
 				require.ErrorContains(t, err, "provider-1")
 			case "stale":
 				require.ErrorContains(t, err, "EndpointSlice")
+				// A stale source endpoint is refused before the first write.
+				require.Empty(t, f.writes)
+				require.NoError(t, r.exposure(ctx, 2))
+				return
 			case "mixed":
 				require.ErrorContains(t, err, "user-management-1")
+				// A mixed source rollout is refused before the first write.
+				require.Empty(t, f.writes)
+				require.NoError(t, r.exposure(ctx, 2))
+				return
 			case "identity":
 				require.NotContains(t, f.writes, "migrate 1")
 			}
@@ -215,4 +223,37 @@ func TestProviderUpgradeQualifiedForward(t *testing.T) {
 	require.ErrorIs(t, f.upgrade("back", src, pairs, f.upgradeDB), errUpgradePair)
 	require.Empty(t, f.writes)
 	require.NoError(t, f.upgrade("again", target, nil, f.upgradeDB))
+}
+
+// A qualified source is an earlier release, absent from this binary's stamped
+// manifest. Its live pods are judged against the pair's own pins.
+func TestProviderUpgradeSourceDigestsComeFromThePair(t *testing.T) {
+	pinned := "sha256:" + strings.Repeat("b", 64)
+	child := "sha256:" + strings.Repeat("c", 64)
+	other := "sha256:" + strings.Repeat("d", 64)
+	plain := &providerRollout{}
+	require.Nil(t, plain.stamped("user-management", pinned), "a digest outside the stamped manifest")
+	source := &providerRollout{qualifiedSource: true, sourceRunning: map[string][]string{"user-management": {child}}}
+	allowed := source.stamped("user-management", pinned)
+	require.True(t, allowed[pinned])
+	require.True(t, allowed[child])
+	require.False(t, allowed[other])
+	require.Equal(t, map[string]bool{pinned: true}, source.stamped("fleet-provider", pinned))
+}
+
+// A completed receipt can only start a new upgrade from the published
+// release. Anything else is refused before preflight, never left to reach
+// migration without an upgrade record.
+func TestProviderUpgradeCompletedReceiptNeedsPublishedRelease(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	r, ctx := f.r, t.Context()
+	u := providerUpgrade{r: r, request: "next", database: f.upgradeDB}
+	require.NoError(t, u.inspect(ctx))
+	require.Equal(t, completedPhase, r.fence.lifecycle.state.Operation.Phase)
+	r.phase = providerPrivatePhase
+	before := len(f.writes)
+	require.ErrorIs(t, u.held(ctx), errReceipt)
+	require.Len(t, f.writes, before)
 }

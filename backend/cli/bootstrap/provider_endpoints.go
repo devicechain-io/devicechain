@@ -35,6 +35,12 @@ type providerInventory struct {
 
 func (r *providerRollout) stamped(name, digest string) map[string]bool {
 	allowed := map[string]bool{digest: true}
+	if r.qualifiedSource {
+		for _, d := range r.sourceRunning[name] {
+			allowed[d] = true
+		}
+		return allowed
+	}
 	m, err := StampedReleaseManifest()
 	if err != nil {
 		return nil
