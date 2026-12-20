@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -297,13 +298,25 @@ func withFenceOperatorLogin(ctx context.Context, kubeContext string, dyn dynamic
 	if role != rolloutfence.LoginRoleName(instance, rolloutfence.OperatorLoginKey) || password == "" {
 		return fmt.Errorf("Secret %s/%s lacks the instance's rollout fence operator login", namespace, name)
 	}
+	return withInstancePrimary(ctx, kubeContext, dyn, rdb, instance, role, password, func(db *sql.DB) error {
+		ledger, err := rolloutfence.NewOperatorLedger(db, instance)
+		if err != nil {
+			return err
+		}
+		return run(ledger)
+	})
+}
+
+func withInstancePrimary(ctx context.Context, kubeContext string, dyn dynamic.Interface, rdb ClusterRdb,
+	instance, role, password string, run func(*sql.DB) error,
+) error {
 	cluster, err := dyn.Resource(clusterGVR).Namespace(rdb.Namespace).Get(ctx, rdb.ClusterName, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("reading the rollout fence control database Cluster: %w", err)
+		return fmt.Errorf("reading the instance database Cluster: %w", err)
 	}
 	primary, _, err := unstructured.NestedString(cluster.Object, "status", "currentPrimary")
 	if err != nil || primary == "" {
-		return fmt.Errorf("the rollout fence control database Cluster %s/%s has no known primary", rdb.Namespace, rdb.ClusterName)
+		return fmt.Errorf("the instance database Cluster %s/%s has no known primary", rdb.Namespace, rdb.ClusterName)
 	}
 	restCfg, err := RestConfig(kubeContext)
 	if err != nil {
@@ -311,12 +324,12 @@ func withFenceOperatorLogin(ctx context.Context, kubeContext string, dyn dynamic
 	}
 	port, stop, err := forwardPortCtx(ctx, restCfg, rdb.Namespace, primary, 5432)
 	if err != nil {
-		return fmt.Errorf("opening a port-forward to the rollout fence control database: %w", err)
+		return fmt.Errorf("opening a port-forward to the instance database: %w", err)
 	}
 	defer stop()
 	conn, err := pgx.ParseConfig(localPostgresURL(role, password, port, instance))
 	if err != nil {
-		return errors.New("could not configure the rollout fence operator login")
+		return errors.New("could not configure the instance database login")
 	}
 	db := stdlib.OpenDB(*conn)
 	defer db.Close()
@@ -325,13 +338,9 @@ func withFenceOperatorLogin(ctx context.Context, kubeContext string, dyn dynamic
 	err = db.PingContext(connect)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("connecting to the control database as fence operator %q: %w", role, err)
+		return fmt.Errorf("connecting to the instance database as %q: %w", role, err)
 	}
-	ledger, err := rolloutfence.NewOperatorLedger(db, instance)
-	if err != nil {
-		return err
-	}
-	return run(ledger)
+	return run(db)
 }
 
 type fenceProcessKey struct{ area, uid, incarnation string }

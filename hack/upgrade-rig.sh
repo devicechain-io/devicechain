@@ -830,7 +830,7 @@ need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required but not on PATH
 # is covered, not need_all's wiring to it — a mutation that stops need_all calling
 # this at all survives the self-test, and only a run on a machine without ko would
 # see it.
-ko_required() { [[ "$upgrade_images" == build ]]; }
+ko_required() { [[ "$upgrade_images" == build && "${DC_UPGRADE_EXTERNAL_TARGET:-0}" != 1 ]]; }
 
 need_all() {
   # The baseline is resolved here rather than at load time, and `down` is the reason:
@@ -1628,6 +1628,7 @@ image_census() {
 cmd_up() {
   local mode="${1:-}" host="${DC_UPGRADE_HOST:-localhost}"
   local area area_args=() baseline_cluster_flags=(--compact)
+  local cluster_pid=""
 
   if [[ "$mode" == --tokceil ]]; then
     # tokceil-rig supplies its private kind cluster, caller profile and fixture values.
@@ -1654,12 +1655,21 @@ cmd_up() {
     # Fresh even for two local drills of the same baseline in the same work directory.
     openssl rand -hex 16 >"$work/claims-session"
     rm -rf "${work:?}/reviewroll"
+    if [[ "${UPGRADE_LAYOUT:-}" == queue ]]; then
+      # The kind node does not use either binary. Start it while they compile.
+      create_cluster &
+      cluster_pid=$!
+    fi
     build_apiprobe
     extract_baseline
     build_baseline_dcctl
-    create_cluster
+    if [[ -n "$cluster_pid" ]]; then
+      wait "$cluster_pid" || fail "could not create the upgrade cluster"
+    else
+      create_cluster
+    fi
     if [[ "$release_target_cli" == 0 ]]; then ensure_registry; fi
-    if [[ "$upgrade_images" == build && -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
+    if ko_required && [[ -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
       # A separate process group lets baseline failure stop the whole build.
       REGISTRY="$registry" TAG="$DC_UPGRADE_PREBUILD" \
         setsid nice -n 10 "$repo_root/deploy/local/build-images.sh" >"$work/target-build.log" 2>&1 &
@@ -2445,6 +2455,7 @@ claims_binding() {
   session="$(cat "$work/claims-session")" && [[ "$session" =~ ^[a-f0-9]{32}$ ]] ||
     fail "missing claims session from up"
   printf 'claims %s %s.%s %s' "$baseline_tag" "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-0}" "$session"
+  if [[ -n "${DC_CLAIMS_PART:-}" ]]; then printf ' %s' "$DC_CLAIMS_PART"; fi
 }
 
 # The local all command checks the main drill before the later phases run.
@@ -9889,6 +9900,12 @@ selftest_claims() (
   fi
   claims_binding >"$work/claims-ran"
   cmd_ranwhat
+  DC_CLAIMS_PART=device-management claims_binding >"$work/claims-ran"
+  DC_CLAIMS_PART=device-management cmd_ranwhat
+  if out="$(DC_CLAIMS_PART=store cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
+    fail "SELF-TEST FAILED: claims marker from another leg accepted: $out"
+  fi
+  claims_binding >"$work/claims-ran"
   if out="$(GITHUB_RUN_ID=previous-run cmd_ranwhat 2>&1)" || [[ "$out" != *"CLAIMS DID NOT PASS"* ]]; then
     fail "SELF-TEST FAILED: claims marker from another run accepted: $out"
   fi
@@ -11036,6 +11053,12 @@ snapshot-roll-config-control) snapshot_roll_config_control ;;
 logins) cmd_logins ;;
 recreate) cmd_recreate ;;
 images) cmd_images "${2:?baseline or target}" ;;
+build-target)
+  need ko
+  ensure_registry
+  REGISTRY="$registry" TAG="${DC_UPGRADE_PREBUILD:?}" "$repo_root/deploy/local/build-images.sh"
+  verify_prebuild "$DC_UPGRADE_PREBUILD"
+  ;;
 import-target)
   docker cp - "$registry_container:/var/lib/registry/" <"${2:?registry archive}"
   verify_prebuild "${DC_UPGRADE_PREBUILD:?}"

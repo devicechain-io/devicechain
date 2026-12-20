@@ -43,17 +43,16 @@ dcctl upgrade local my-instance --version <new-version>
 
 Para reducir el descarte de tráfico de un inquilino que cumple sus límites tras una breve pausa
 de la plataforma, activa la medición con crédito por retraso. El valor predeterminado sigue siendo
-`legacy`; `lagCredit` aún no se ha probado a escala de producción. Pon este valor Helm de nivel
-superior en tu superposición de ajustes, junto a tus otros ajustes:
+`legacy`. `lagCredit` aún no se ha probado a escala de producción. Añade este ajuste a tu archivo de ajustes.
 
 ```yaml title="tuning.yaml"
 eventSources:
   ingestMetering: lagCredit
 ```
 
-Aplícalo con `dcctl upgrade <provider> <instance> --values tuning.yaml`, o proporciona el mismo
-valor a Helm. Actívalo después de actualizar event-sources a v1.4; las versiones anteriores rechazan
-este modo. El chart establece `EVENT_SOURCES_INGEST_METERING` en los pods de event-sources. No es
+Aplícalo con `dcctl upgrade <provider> <instance> --values tuning.yaml`. Actívalo después de
+actualizar event-sources a v1.4. Las versiones anteriores rechazan este modo.
+El chart establece `EVENT_SOURCES_INGEST_METERING` en los pods de event-sources. No es
 una clave bajo `instance.config` ni `functionalAreas.event-sources.config`. Los modos desconocidos
 se rechazan. Para volver a la medición anterior, cambia el valor a `legacy` y aplica otra vez la
 superposición. Las actualizaciones posteriores de dcctl conservan la superposición registrada.

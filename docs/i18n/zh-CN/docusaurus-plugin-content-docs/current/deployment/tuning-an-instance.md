@@ -38,16 +38,15 @@ dcctl upgrade local my-instance --version <new-version>
 ## Ingest metering {#ingest-metering}
 
 要减少平台短暂停顿后对租户合规流量的丢弃，可以选择启用带延迟补偿额度的计量方式。
-默认值仍为 `legacy`；`lagCredit` 尚未经过生产规模的验证。将以下顶层 Helm 值与其他设置
-一起放入调优覆盖层：
+默认值仍为 `legacy`。`lagCredit` 尚未经过生产规模的验证。请将以下设置添加到调优文件中。
 
 ```yaml title="tuning.yaml"
 eventSources:
   ingestMetering: lagCredit
 ```
 
-使用 `dcctl upgrade <provider> <instance> --values tuning.yaml` 应用它，或向 Helm 提供
-相同的值。请在将 event-sources 升级到 v1.4 后启用；旧版本会拒绝此模式。chart 会在
+使用 `dcctl upgrade <provider> <instance> --values tuning.yaml` 应用该设置。请在将
+event-sources 升级到 v1.4 后启用。旧版本会拒绝此模式。chart 会在
 event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instance.config` 或
 `functionalAreas.event-sources.config` 下的键。未知模式会被拒绝。要恢复以前的计量方式，
 将值改为 `legacy` 并再次应用覆盖层。之后的 dcctl 升级会保留已记录的覆盖层。

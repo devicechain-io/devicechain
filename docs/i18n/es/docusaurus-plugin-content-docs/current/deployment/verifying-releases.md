@@ -96,7 +96,7 @@ cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
 
 ## Fije por digest {#digest}
 
-Una etiqueta es un puntero, y un registro puede moverla. `cosign verify` imprime el digest que verificó; despliega **ese** (`imagen@sha256:...`) y lo que ejecutas es lo que comprobaste. Si replicas las imágenes en tu propio registro, copia con ellas las firmas (`cosign copy`), o verifica antes de replicar y registra los digests. Para el chart del gestor de flota, usa su digest OCI verificado en el [comando de instalación del gestor de flota](./fleet-manager.md#install).
+Una etiqueta es un puntero, y un registro puede moverla. `cosign verify` imprime el digest que verificó; despliega **ese** (`imagen@sha256:...`) y lo que ejecutas es lo que comprobaste. Si replicas las imágenes en tu propio registro, copia con ellas las firmas (`cosign copy`), o verifica antes de replicar y registra los digests. Para [instalar el gestor de flota](./fleet-manager.md#install), usa el `dcctl` publicado para la versión que verificaste. Incluye el chart y fija la imagen del operador por digest.
 
 Para rechazar imágenes sin firmar en la admisión en lugar de a mano, exige la misma identidad y el mismo emisor con una política de admisión como el [policy controller de Sigstore](https://docs.sigstore.dev/policy-controller/overview/).
 

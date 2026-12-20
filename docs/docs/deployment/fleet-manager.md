@@ -39,10 +39,12 @@ cluster installs neither the `FleetManager` kind nor the fleet-manager mode.
 - A Kubernetes cluster to act as the management cluster, and a kube-context for it.
 - Permission to create a namespace, a CustomResourceDefinition, a ClusterRole and a
   ClusterRoleBinding on that cluster.
-- A released `dcctl`, or Helm with OCI support for a direct chart install. `dcctl` installs the
-  operator image from its own release by digest.
+- The released `dcctl` for the version you want to install.
 
 ## Install {#install}
+
+[Verify the release](./verifying-releases.md#script) before installing. The released `dcctl`
+includes the fleet manager chart and pins the operator image to that release's digest.
 
 ```bash
 dcctl fleet-manager install --kube-context <management-context>
@@ -60,19 +62,13 @@ installed without changing anything, add `--dry-run`.
 | `--image-tag`, `--image-digest` | Install another operator image instead of this release's, for a development build of `dcctl`. |
 | `--dry-run` | Check the cluster and render the release without changing anything. |
 
-Starting with v1.18, releases publish the fleet chart to
-`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`. [Verify the release](./verifying-releases.md#script)
-before installing it. Set `TAG` to the verified release tag (for example, `v1.18.0`) and
-`FLEET_CHART_DIGEST` and `OPERATOR_DIGEST` to the verified `sha256:...` digests for
-`charts/devicechain-fleet` and `operator`, respectively.
+If you built `dcctl` from source, set `TAG` to the operator image tag and `OPERATOR_DIGEST`
+to its verified `sha256:...` digest. Use the `dcctl` build that matches that version.
 
 ```bash
-helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
-  --kube-context <management-context> --namespace dc-fleet --create-namespace \
-  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
+dcctl fleet-manager install --kube-context <management-context> \
+  --image-tag "$TAG" --image-digest "$OPERATOR_DIGEST"
 ```
-
-For a source checkout of the same release, use `deploy/helm/devicechain-fleet` as the chart path and supply the same image settings.
 
 ## Check it {#verify}
 
@@ -85,7 +81,8 @@ The fleet manager writes a log line each time it observes the `FleetManager` rec
 
 ## Run it again {#rerun}
 
-For an observer-only installation, rerun `dcctl fleet-manager install` to upgrade the same release.
+To upgrade an observer-only installation, run `dcctl fleet-manager install` with the `dcctl`
+binary for the target version and the same context and namespace you used to install it.
 For a provider-enabled release, use `helm upgrade` and pass your provider values file again,
 including `provider.enabled: true` and the provider image digest for the target release.
 
@@ -101,8 +98,10 @@ Only one fleet manager can run on a cluster.
 
 ## Publish the provider console {#provider-console}
 
-Browser sign-in is optional. Use Helm for the provider release. Prepare the dedicated
-identity service, the seeded client, the trust and session Secrets, and the signed
+Browser sign-in is optional. Use Helm for the provider release.
+[`dcctl fleet-manager provider install --dry-run`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
+checks the plan and shows what would be installed. Prepare the dedicated identity service,
+the seeded client, the trust and session Secrets, and the signed
 frontend image digest. The issuer must be reachable during setup. In the release
 namespace, configure the Gateway `fleet-login-gateway` with a TLS passthrough listener
 named `fleet-console`. Keep the console hostname off other routes.
