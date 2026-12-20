@@ -1,0 +1,340 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	umconfig "github.com/devicechain-io/dc-user-management/config"
+	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dcctl/releasemanifest"
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
+	strict "sigs.k8s.io/json"
+)
+
+// ProviderInstallOptions adds deployment inputs to the existing bootstrap selectors.
+type ProviderInstallOptions struct {
+	ProviderOptions
+	BuiltinCA, ExternalPins, ExternalCA string
+	DryRun                              bool
+}
+
+// InstallProvider checks and renders the staged install entirely in memory.
+func InstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer) error {
+	return installProvider(ctx, o, out, connectProviderInstall)
+}
+
+func installProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error)) error {
+	if !o.DryRun {
+		return errors.New("this build cannot install the fleet provider yet. Use --dry-run to check the plan")
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	p, planErr := readProviderPlan(o.Plan)
+	var problems []error
+	if planErr != nil {
+		problems = append(problems, errors.New("public plan: supply a readable provider JSON plan with --plan and use only the documented fields"))
+	}
+	namespaceOK := validProviderNamespace(o.Namespace)
+	if !namespaceOK {
+		problems = append(problems, errors.New("namespace: pass a valid management namespace with --namespace"))
+	}
+	var console *url.URL
+	var planProblems []error
+	if planErr == nil {
+		console, planProblems = p.installProblems(o.Namespace)
+		problems = append(problems, planProblems...)
+	}
+	problems = append(problems, o.inputProblems(p, planErr == nil, console)...)
+
+	manifest, manifestErr := StampedReleaseManifest()
+	images, imageProblems := providerInstallImages(manifest, manifestErr)
+	problems = append(problems, imageProblems...)
+
+	var cluster providerInstallCluster
+	if strings.TrimSpace(o.Context) == "" {
+		problems = append(problems, errors.New("management context: pass --kube-context explicitly"))
+	} else {
+		target, err := connect(o.Context)
+		if err != nil {
+			problems = append(problems, errors.New("management context: check the kubeconfig and credentials for --kube-context"))
+		} else {
+			cluster = target
+		}
+	}
+	problems = append(problems, cluster.problems(ctx, p, o.Namespace, namespaceOK, console)...)
+	if _, err := fmt.Fprintln(out, "Preview. Provider install dry run. No changes were made."); err != nil {
+		return errors.New("could not write the provider dry-run summary")
+	}
+	if planErr == nil && len(planProblems) == 0 && namespaceOK {
+		if err := p.writeDigests(out); err != nil {
+			return errors.New("could not write the provider dry-run summary")
+		}
+		if len(imageProblems) == 0 {
+			err := renderProviderInstall(p, images, out)
+			if err != nil {
+				problems = append(problems, err)
+			}
+		}
+	}
+	if _, err := fmt.Fprintln(out, "Still required before serving: verify database access and markers, bootstrap the realm and trust Secrets, stage issuer routing, enroll and finalize the first account, and verify readiness and Gateway acceptance before publication."); err != nil {
+		return errors.New("could not write the provider dry-run summary")
+	}
+	if len(problems) != 0 {
+		return fmt.Errorf("provider install preflight refused:\n%w", errors.Join(problems...))
+	}
+	return nil
+}
+
+func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, console *url.URL) []error {
+	var problems []error
+	if !fleetNamespaceRE.MatchString(o.Request) {
+		problems = append(problems, errors.New("request: set --request to a unique lowercase operation ID and reuse it only on retry"))
+	}
+	if !providerEscrowTarget(o.Escrow) {
+		problems = append(problems, errors.New("escrow: set --escrow to the original escrow file for a retry or a new file in an existing directory"))
+	}
+	type inputFile struct{ flag, path, purpose string }
+	files := []inputFile{
+		{"--passphrase-file", o.PassphraseFile, "the escrow passphrase"},
+		{"--temporary-file", o.TemporaryFile, "the one-time enrollment password"},
+		{"--builtin-ca", o.BuiltinCA, "the built-in issuer CA bundle"},
+	}
+	if p.ExternalIssuer != "" || p.ExternalClient != "" || o.ExternalPins != "" || o.ExternalCA != "" {
+		files = append(files, inputFile{"--external-pins", o.ExternalPins, "the external OIDC endpoint and callback pins"},
+			inputFile{"--external-ca", o.ExternalCA, "the external issuer CA bundle"})
+		if planRead && p.ExternalIssuer == "" && p.ExternalClient == "" {
+			problems = append(problems, errors.New("external login: add ExternalIssuer and ExternalClient to the plan before supplying external trust files"))
+		}
+	}
+	for _, file := range files {
+		info, err := os.Stat(file.path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			problems = append(problems, fmt.Errorf("%s: supply a non-empty file containing %s", file.flag, file.purpose))
+		} else if file.flag == "--external-pins" && console != nil && !externalProviderCallbackMatches(file.path, console.String()) {
+			problems = append(problems, errors.New("external callback: set Callback in --external-pins to the exact console HTTPS origin followed by /auth/callback/external"))
+		}
+	}
+	return problems
+}
+
+func externalProviderCallbackMatches(path, origin string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var pins struct{ DiscoveryURL, JWKSURL, AuthorizationURL, TokenURL, UserinfoURL, Callback string }
+	issues, err := strict.UnmarshalStrict(raw, &pins)
+	return err == nil && len(issues) == 0 && pins.Callback == origin+"/auth/callback/external"
+}
+
+func providerEscrowTarget(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err == nil {
+		return info.Mode().IsRegular() && info.Size() != 0
+	}
+	if !os.IsNotExist(err) {
+		return false
+	}
+	info, err = os.Stat(filepath.Dir(path))
+	return err == nil && info.IsDir()
+}
+
+func validProviderNamespace(namespace string) bool {
+	return ValidateFleetManagerTarget("management", namespace) == nil
+}
+
+const (
+	builtinProviderCallback = "/auth/callback/builtin"
+	providerExampleIssuer   = "https://login.example.org"
+	providerExampleCallback = "https://fleet.example.org" + builtinProviderCallback
+)
+
+func (p providerPlan) installProblems(namespace string) (*url.URL, []error) {
+	var problems []error
+	if p.ClusterUID == "" {
+		problems = append(problems, errors.New("cluster UID: set ClusterUID to the management cluster's kube-system namespace UID"))
+	}
+	if p.Namespace != namespace || !validProviderNamespace(p.Namespace) {
+		problems = append(problems, errors.New("namespace: set plan Namespace to the selected --namespace"))
+	}
+	first, err := iam.CanonicalEmail(p.First)
+	if err != nil || first != p.First || !fleetNamespaceRE.MatchString(p.Project) {
+		problems = append(problems, errors.New("realm: supply a canonical First email and a lowercase Project name"))
+	}
+	if umconfig.ValidateProviderLogin(providerExampleIssuer, p.Client, providerExampleCallback) != nil {
+		problems = append(problems, errors.New("client: set Client to the valid public client ID to seed"))
+	}
+	issuer, issuerErr := url.Parse(p.Issuer)
+	callback, callbackErr := url.Parse(p.Callback)
+	var console *url.URL
+	if callbackErr == nil && callback.User == nil &&
+		umconfig.ValidateProviderLogin(providerExampleIssuer, "fleet", "https://"+callback.Host+builtinProviderCallback) == nil && callback.Scheme == "https" {
+		console = &url.URL{Scheme: "https", Host: callback.Host}
+	}
+	if issuerErr != nil || issuer.Path != "" || umconfig.ValidateProviderLogin(p.Issuer, "fleet", providerExampleCallback) != nil ||
+		console == nil || issuer.Hostname() == console.Hostname() {
+		problems = append(problems, errors.New("HTTPS origins: use a dedicated HTTPS issuer origin and a different HTTPS console hostname, with no default port"))
+	}
+	if console == nil || p.Callback != console.String()+builtinProviderCallback {
+		problems = append(problems, errors.New("callback: set Callback to the exact console HTTPS origin followed by /auth/callback/builtin"))
+	}
+	if !p.Identity.valid() {
+		problems = append(problems, errors.New("identity database target: set Identity host, port and database name for the dedicated identity database"))
+	}
+	if !p.Fleet.valid() {
+		problems = append(problems, errors.New("fleet database target: set Fleet host, port and database name for the dedicated fleet database"))
+	}
+	if p.Identity.Database != "" && p.Identity.Database == p.Fleet.Database {
+		problems = append(problems, errors.New("database targets conflict: provide two distinctly named databases and independent owner and runtime roles"))
+	}
+	if (p.ExternalIssuer != "" || p.ExternalClient != "") &&
+		(p.ExternalIssuer == p.Issuer || umconfig.ValidateProviderLogin(p.ExternalIssuer, p.ExternalClient, providerExampleCallback) != nil) {
+		problems = append(problems, errors.New("external login: set a separate HTTPS ExternalIssuer and its public ExternalClient together"))
+	}
+	if !p.validManagedInventory() {
+		problems = append(problems, errors.New("managed-key inventory: supply Managed with distinct managed HTTPS issuers and their signing-key thumbprints, or an explicit empty array"))
+	}
+	if len(problems) == 0 && p.validate(namespace) != nil {
+		problems = append(problems, errors.New("public plan: correct the plan until dcctl fleet-manager provider plan validates it"))
+	}
+	return console, problems
+}
+
+func (p providerPlan) validManagedInventory() bool {
+	seen := map[string]bool{p.Issuer: true, p.ExternalIssuer: true}
+	for _, entry := range p.Managed {
+		if seen[entry.Issuer] || len(entry.Kids) == 0 ||
+			umconfig.ValidateProviderLogin(entry.Issuer, "fleet", providerExampleCallback) != nil {
+			return false
+		}
+		seen[entry.Issuer] = true
+		for _, kid := range entry.Kids {
+			fingerprint, err := base64.RawURLEncoding.Strict().DecodeString(kid)
+			if err != nil || len(fingerprint) != sha256.Size || len(kid) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+				return false
+			}
+		}
+	}
+	return p.Managed != nil
+}
+
+type providerImages struct {
+	operator                       fleetImage
+	provider, identity, broker, ui string
+}
+
+func providerInstallImages(m releasemanifest.Manifest, manifestErr error) (providerImages, []error) {
+	images := providerImages{operator: fleetImage{Registry: m.Registry, Tag: m.Release}}
+	var problems []error
+	if manifestErr != nil {
+		problems = append(problems, errors.New("stamped release: use a released dcctl carrying its matching release manifest"))
+	}
+	artifacts := releaseImageArtifacts(m)
+	for _, wanted := range []struct {
+		name   string
+		digest *string
+	}{
+		{"operator", &images.operator.Digest},
+		{"fleet-provider", &images.provider},
+		{"user-management", &images.identity},
+		{"dc-nats-server", &images.broker},
+		{"frontend", &images.ui},
+	} {
+		a := artifacts[wanted.name]
+		if a.Repository != wanted.name || !imageDigestRE.MatchString(a.Digest) {
+			problems = append(problems, fmt.Errorf("image %s: use a released dcctl with the stamped digest for the chart's repository", wanted.name))
+			continue
+		}
+		*wanted.digest = a.Digest
+	}
+	return images, problems
+}
+
+// Only validated public identifiers and fixed Secret references cross this boundary.
+func providerInstallValues(p providerPlan, img providerImages, phase providerInstallPhase) map[string]interface{} {
+	values := fleetValues(img.operator)
+	if phase >= providerIdentityPhase {
+		values["providerIdentity"] = map[string]interface{}{
+			"enabled": true, "imageDigest": img.identity, "brokerImageDigest": img.broker,
+			"issuer": p.Issuer, "login": map[string]interface{}{"clientId": p.Client, "callback": p.Callback},
+			"databaseSecretName": "fleet-identity-db", "rootSecretName": "fleet-identity-root", "tlsSecretName": "fleet-identity-tls",
+			"brokerSecretName": "fleet-identity-broker", "brokerTlsSecretName": "fleet-identity-broker-tls",
+		}
+	}
+	if phase >= providerPrivatePhase {
+		console := map[string]interface{}{
+			"origin": strings.TrimSuffix(p.Callback, builtinProviderCallback), "clientId": p.Client,
+			"frontendDigest": img.ui, "replicasReady": phase == providerPublishPhase,
+		}
+		if p.ExternalIssuer != "" {
+			console["external"] = map[string]interface{}{"issuer": p.ExternalIssuer, "clientId": p.ExternalClient}
+		}
+		values["provider"] = map[string]interface{}{
+			"enabled": true, "imageDigest": img.provider, "issuer": p.Issuer, "console": console,
+			"databaseSecretName": "fleet-db", "authSecretName": "fleet-auth", "tlsSecretName": "fleet-tls",
+		}
+	}
+	return values
+}
+
+type providerInstallPhase int
+
+const (
+	providerObserverPhase providerInstallPhase = iota
+	providerIdentityPhase
+	providerPrivatePhase
+	providerPublishPhase
+)
+
+var providerInstallPhases = [...]string{
+	providerObserverPhase: "observer",
+	providerIdentityPhase: "private identity and broker",
+	providerPrivatePhase:  "private provider console",
+	providerPublishPhase:  "console publication",
+}
+
+func renderProviderInstall(p providerPlan, images providerImages, out io.Writer) error {
+	ch, err := fleetChart(images.operator.Tag)
+	if err != nil {
+		return errors.New("chart: use a released dcctl with an intact embedded fleet chart")
+	}
+	var problems []error
+	for index, name := range providerInstallPhases {
+		_, err := renderProviderInstallPhase(ch, p, images, providerInstallPhase(index))
+		if err != nil {
+			problems = append(problems, fmt.Errorf("chart phase %s: check that the plan and stamped images match the embedded fleet chart", name))
+			continue
+		}
+		if _, err := fmt.Fprintf(out, "  Rendered phase %s\n", name); err != nil {
+			return errors.New("could not write the provider dry-run summary")
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func renderProviderInstallPhase(ch *chart.Chart, p providerPlan, images providerImages, phase providerInstallPhase) (map[string]string, error) {
+	data, err := chartutil.ToRenderValues(ch, providerInstallValues(p, images, phase), chartutil.ReleaseOptions{
+		Name: FleetManagerReleaseName, Namespace: p.Namespace, Revision: 1,
+	}, chartutil.DefaultCapabilities)
+	if err != nil {
+		return nil, err
+	}
+	return engine.Render(ch, data)
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 const fleetManagerHelp = `The observer workload is observation-only. It watches the FleetManager
@@ -92,7 +93,8 @@ namespace with no release is a no-op. Requires --yes.`,
 }
 
 func providerCommand(kubeContext, namespace *string) *cobra.Command {
-	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in remains unavailable. Managed instances are unchanged.", Args: cobra.NoArgs}
+	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in requires a configured provider console and trust. Managed instances are unchanged.", Args: cobra.NoArgs}
+	group.AddCommand(providerInstallCommand(kubeContext, namespace, bootstrap.InstallProvider))
 	group.AddCommand(providerEnrollCommand(kubeContext, namespace))
 	for op, description := range map[string]string{
 		"bootstrap":      "Seed the provider client and a disabled first account",
@@ -117,11 +119,9 @@ func providerCommand(kubeContext, namespace *string) *cobra.Command {
 			return bootstrap.RunProvider(cmd.Context(), o, cmd.OutOrStdout())
 		}}
 		flags := sub.Flags()
-		flags.StringVar(&o.Plan, "plan", "", "Preview. Path to the public provider JSON plan")
+		addProviderPlanFlag(flags, &o)
 		if op != "plan" {
-			flags.StringVar(&o.Request, "request", "", "Preview. Unique operation ID, reused only for a retry")
-			flags.StringVar(&o.Escrow, "escrow", "", "Preview. Fleet root-key escrow file")
-			flags.StringVar(&o.PassphraseFile, "passphrase-file", "", "Preview. Escrow passphrase file")
+			addProviderRequestFlags(flags, &o)
 		}
 		switch op {
 		case "create", "disable", "reset", "recover", "resolve", "revoke-all", "revoke-session", "grant", "regrant", "revoke":
@@ -135,13 +135,53 @@ func providerCommand(kubeContext, namespace *string) *cobra.Command {
 			flags.StringVar(&o.Issuer, "issuer", "", "Preview. Exact configured issuer")
 			flags.StringVar(&o.Permission, "permission", "", "Preview. inventory:read, adoption:plan or adoption:accept")
 		case "bootstrap", "resume", "create", "reset", "recover":
-			flags.StringVar(&o.TemporaryFile, "temporary-file", "", "Preview. File with the one-time enrollment password")
+			addProviderTemporaryFlag(flags, &o)
 		case "revoke-session":
 			flags.StringVar(&o.SessionFile, "session-file", "", "Preview. File containing the session ID")
 		}
 		group.AddCommand(sub)
 	}
 	return group
+}
+
+func providerInstallCommand(kubeContext, namespace *string, run func(context.Context, bootstrap.ProviderInstallOptions, io.Writer) error) *cobra.Command {
+	var o bootstrap.ProviderInstallOptions
+	sub := &cobra.Command{
+		Use:   "install",
+		Short: "Preview. Check and render a staged fleet provider install",
+		Long: `Preview. Check the public provider plan, stamped release and management cluster.
+With --dry-run, render each Helm phase and report outstanding prerequisites
+without writing to the cluster or disk. This build supports dry run only.`,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			o.Context, o.Namespace = *kubeContext, *namespace
+			return run(cmd.Context(), o, cmd.OutOrStdout())
+		},
+	}
+	flags := sub.Flags()
+	addProviderPlanFlag(flags, &o.ProviderOptions)
+	addProviderRequestFlags(flags, &o.ProviderOptions)
+	addProviderTemporaryFlag(flags, &o.ProviderOptions)
+	flags.StringVar(&o.BuiltinCA, "builtin-ca", "", "Preview. Path to the built-in issuer CA bundle")
+	flags.StringVar(&o.ExternalPins, "external-pins", "", "Preview. Path to the external OIDC endpoint and callback pins")
+	flags.StringVar(&o.ExternalCA, "external-ca", "", "Preview. Path to the external issuer CA bundle")
+	flags.BoolVar(&o.DryRun, "dry-run", false, "Preview. Check prerequisites and render each phase without changing anything")
+	return sub
+}
+
+func addProviderPlanFlag(flags *pflag.FlagSet, o *bootstrap.ProviderOptions) {
+	flags.StringVar(&o.Plan, "plan", "", "Preview. Path to the public provider JSON plan")
+}
+
+func addProviderRequestFlags(flags *pflag.FlagSet, o *bootstrap.ProviderOptions) {
+	flags.StringVar(&o.Request, "request", "", "Preview. Unique operation ID, reused only for a retry")
+	flags.StringVar(&o.Escrow, "escrow", "", "Preview. Fleet root-key escrow file")
+	flags.StringVar(&o.PassphraseFile, "passphrase-file", "", "Preview. Escrow passphrase file")
+}
+
+func addProviderTemporaryFlag(flags *pflag.FlagSet, o *bootstrap.ProviderOptions) {
+	flags.StringVar(&o.TemporaryFile, "temporary-file", "", "Preview. File with the one-time enrollment password")
 }
 
 func init() { rootCmd.AddCommand(newFleetManagerCommand(defaultFleetManagerRunner)) }

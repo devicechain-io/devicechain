@@ -2468,7 +2468,7 @@ Preview. Manage provider identities and project grants
 
 ### Synopsis
 
-Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in remains unavailable. Managed instances are unchanged.
+Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in requires a configured provider console and trust. Managed instances are unchanged.
 
 ### Options
 
@@ -2492,6 +2492,7 @@ Preview. The observer workload is observation-only. These commands prepare provi
 * [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
 * [dcctl fleet-manager provider finalize](#dcctl-fleet-manager-provider-finalize)	 - Preview. Grant the first enrolled administrator project access once
 * [dcctl fleet-manager provider grant](#dcctl-fleet-manager-provider-grant)	 - Preview. Grant one project permission to an exact identity
+* [dcctl fleet-manager provider install](#dcctl-fleet-manager-provider-install)	 - Preview. Check and render a staged fleet provider install
 * [dcctl fleet-manager provider plan](#dcctl-fleet-manager-provider-plan)	 - Preview. Validate the public plan and show its target and realm digests
 * [dcctl fleet-manager provider recover](#dcctl-fleet-manager-provider-recover)	 - Preview. Require fresh password and MFA enrollment after loss of access
 * [dcctl fleet-manager provider regrant](#dcctl-fleet-manager-provider-regrant)	 - Preview. Approve one reviewed external permission held in quarantine after restore
@@ -2691,6 +2692,46 @@ dcctl fleet-manager provider grant [flags]
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider install {#dcctl-fleet-manager-provider-install}
+
+Preview. Check and render a staged fleet provider install
+
+### Synopsis
+
+Preview. Check the public provider plan, stamped release and management cluster.
+With --dry-run, render each Helm phase and report outstanding prerequisites
+without writing to the cluster or disk. This build supports dry run only.
+
+```
+dcctl fleet-manager provider install [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --dry-run[=true|false]     Preview. Check prerequisites and render each phase without changing anything
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for install
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --temporary-file string    Preview. File with the one-time enrollment password
 ```
 
 ### Options inherited from parent commands

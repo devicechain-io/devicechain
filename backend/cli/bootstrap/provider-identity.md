@@ -136,11 +136,20 @@ providerIdentity:
   brokerTlsSecretName: fleet-identity-broker-tls
 ```
 
-Leave `provider.enabled` off. The Fleet browser sign-in and key trust path
-is unavailable in this build. Fleet refuses the prepared authentication
-Secret at startup. Keep the browser and standing Secrets offline. Use a
-trusted administrative connection to the private identity service for
+Keep `provider.enabled` off until the provider console and key trust are
+configured. Fleet refuses the prepared authentication Secret in API-only
+mode. Stage browser sign-in privately before publishing the console route.
+Use a trusted administrative connection to the private identity service for
 enrollment, preserving TLS hostname and certificate verification.
+
+Use `dcctl fleet-manager provider install --dry-run` to check a staged plan
+with a released dcctl. Include `Managed` explicitly, using an empty array
+when there are no managed signing keys. The cluster administrator must
+verify NetworkPolicy enforcement in the observer namespace before adding the
+`devicechain.io/network-policy-enforced=true` annotation. The dry run
+checks that input files exist, compares the external callback when supplied
+and renders the chart in memory. Database
+verification, trust publication, enrollment and rollout remain separate steps.
 
 ## Enrollment and grants
 
