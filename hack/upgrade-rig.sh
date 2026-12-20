@@ -6633,14 +6633,14 @@ au_expected() {
 # D5, the publish seam client), and `run` once it has. Exit 2 when the tree cannot be read or the stage
 # has no gate. A test file is not the thing.
 au_stage_gate() {
-  local stage="$1" src="$2" dir hits=""
+  local stage="$1" src="$2" dir gate_hit=""
   dir="$src/backend/services/automation"
   [[ -d "$dir" ]] || { echo "no automation service at $src"; return 2; }
   case "$stage" in
-  D5) hits="$(find "$dir/seamclient" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null | sed -n 1p)" || true ;;
+  D5) gate_hit="$(find "$dir/seamclient" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null | sed -n 1p)" || true ;;
   *) echo "no gate for stage '$stage'"; return 2 ;;
   esac
-  if [[ -z "$hits" ]]; then
+  if [[ -z "$gate_hit" ]]; then
     echo skip
   else
     echo run

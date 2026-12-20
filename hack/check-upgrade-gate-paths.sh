@@ -541,6 +541,7 @@ self_test() {
     cd "$tmp"
     mkdir hack
     printf 'exit 0\n' > hack/upgrade-rig.sh
+    # shellcheck disable=SC2329 # invoked by the exported-function child shell
     git() { echo "$GITHUB_SHA"; }
     export -f git
     export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa GITHUB_RUN_ID=11 GITHUB_RUN_ATTEMPT=2

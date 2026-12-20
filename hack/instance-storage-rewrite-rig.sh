@@ -41,7 +41,7 @@ source "$root/hack/lib/instance-storage-receipt.sh"
 k() { kubectl --context "$context" "$@"; }
 
 capture() {
-  local stage="$1" spec checkpoint='null'
+  local stage="$1" crd="$2" ns="$3" spec checkpoint='null'
   spec="$(k get crd "$crd" -o json | jq -ce \
     '{crdUID:.metadata.uid, generation:.metadata.generation,
       storage:[.spec.versions[] | select(.storage) | .name], stored:(.status.storedVersions | sort)}')"
@@ -82,13 +82,13 @@ live() (
       -p '{"status":{"version":{"requested":"v1.15.0"}}}'
   done
   etcd="$(instance_storage_etcd_pod)"
-  capture before
+  capture before "$crd" "$ns"
   record_instance_storage_snapshot "$etcd" "$ns" "$work"
   # Reproduce the CRD state left by the bridge install in isolation, so no
   # controller is writing these sentinel objects while dcctl rewrites them.
   k apply --server-side --force-conflicts -f backend/k8s/config/crd/bases/core.devicechain.io_instances.yaml
   k wait --timeout=60s --for='jsonpath={.spec.versions[?(@.storage==true)].name}=v1' "crd/$crd"
-  capture flipped
+  capture flipped "$crd" "$ns"
 
   # Fail the second UPDATE deterministically, after the first commit, without
   # changing the CLI or relying on a race between polling and killing it.
@@ -130,7 +130,7 @@ YAML
 
   "$cli" instances rewrite-storage --kube-context "$context" >"$work/interrupted.log" 2>&1 || rewrite_exit=$?
   grep -Fq "$message" "$work/interrupted.log" || fail "the rewrite exited without reaching the planted stop"
-  capture cut
+  capture cut "$crd" "$ns"
   k delete validatingadmissionpolicybinding interrupt-instance-rewrite
   # Admission discovery is cached. Wait for the removal to take effect before
   # running exactly the same command against the existing checkpoint.
@@ -144,7 +144,7 @@ YAML
   done
   [[ "$ready" == 1 ]] || fail "interruption admission policy is still active"
   "$cli" instances rewrite-storage --kube-context "$context" >"$work/resume.log" 2>&1 || resume_exit=$?
-  capture after
+  capture after "$crd" "$ns"
   jq -n --slurpfile before "$work/before.json" --slurpfile flipped "$work/flipped.json" \
     --slurpfile cut "$work/cut.json" --slurpfile after "$work/after.json" \
     --argjson rewriteExit "$rewrite_exit" --argjson resumeExit "$resume_exit" \
