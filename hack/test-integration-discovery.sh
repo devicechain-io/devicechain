@@ -104,7 +104,7 @@ export RUNNER_TEMP="$tmp" GITHUB_JOB=integration INTEGRATION_PG17_PLAN='[]'
 if command -v cygpath >/dev/null; then RUNNER_TEMP=$(cygpath -am "$tmp"); fi
 export INTEGRATION_PLAN='[{"name":"a","modules":"a"},{"name":"b","modules":"b"}]'
 # download-artifact names one directory per artifact: integration-receipt-<run>-<job>-<index>-<attempt>.
-declare -A artifact=([a]=integration-receipt-9-integration-0-1 [b]=integration-receipt-9-integration-1-1)
+declare -A artifact=([a]=integration-receipt-${GITHUB_RUN_ID:-9}-integration-0-1 [b]=integration-receipt-${GITHUB_RUN_ID:-9}-integration-1-1)
 mkdir -p "$tmp/integration-evidence/${artifact[a]}" "$tmp/integration-evidence/${artifact[b]}"
 for leg in a b; do
   export DC_IT_LEG="$leg" DC_IT_RECEIPT="$tmp/integration-evidence/${artifact[$leg]}/integration-receipt.json"
