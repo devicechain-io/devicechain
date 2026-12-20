@@ -373,11 +373,14 @@ The pull request cannot know which version ships it, so two rules apply at relea
   `"breaking": true` in `.github/release-highlights.json`. From 1.0.0 it is refused unless the release
   is a new major.
 - **The deprecation window.** An element may be removed only if it was marked deprecated at least two
-  minor releases before the baseline. `hack/check-deprecation-window.sh` finds the first release in
-  which a removed GraphQL field, argument, input field or enum value was deprecated (from the schemas
-  at each tag, not from a field you fill in) and fails a removal that is outside the window. It is
-  report-only while the baseline is below 1.0.0, and enforced from then on. A removal declared on
-  another surface is printed as `window-unchecked`: the same rule applies and a reviewer checks it.
+  minor releases before the baseline. `hack/check-deprecation-window.sh` follows tagged GraphQL
+  directives and directly readable npm, dcctl and C# deprecation markers back to the first release
+  in which the element was continuously deprecated. For other removals, add a reviewed row to
+  `hack/deprecation-evidence.tsv` with the declaration's surface, scope, coordinate and kind, the
+  first stable release that deprecated the element, and the exact Markdown line from that release's
+  published upgrade notes. Reviewers verify that the quotation covers the element and that the
+  release first deprecated it. The gate verifies the quotation at the tag and applies the same
+  two-minor window. It reports findings before baseline 1.0.0 and fails them from 1.0.0 onward.
 
 - Prepare the baseline PR from a clean checkout with `bash hack/refresh-release-baselines.sh <commit> <version>`
   before the final tag exists. Exit 3 lists frozen writers to review. Add `--capture-fleet` on Linux
