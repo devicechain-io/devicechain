@@ -26,7 +26,7 @@ func (img providerImages) browser() string {
 func (s providerReceipt) outputs() []string {
 	names := slices.Clone(providerOutputs)
 	for key := range s.Objects {
-		if strings.HasPrefix(key, "Secret/fleet-browser-") {
+		if sessionBrowserKey(key) {
 			names = append(names, strings.TrimPrefix(key, "Secret/"))
 		}
 	}
@@ -38,6 +38,22 @@ func (s providerReceipt) outputs() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// sessionBrowserKey matches only a reattachment's browser Secret,
+// fleet-browser-<revision>. A rotation generation of fleet-browser carries a
+// 24-character hash instead and belongs to the rotation's own request.
+func sessionBrowserKey(key string) bool {
+	n, ok := strings.CutPrefix(key, "Secret/fleet-browser-")
+	if !ok || n == "" || len(n) > 9 || n[0] == '0' {
+		return false
+	}
+	for _, c := range n {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *providerRollout) checkSessionKey(ctx context.Context, s providerSecrets) error {

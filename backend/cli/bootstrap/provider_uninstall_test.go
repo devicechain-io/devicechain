@@ -246,3 +246,15 @@ func TestProviderUninstallRefusesBeforeWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionBrowserKeyIgnoresRotationGenerations(t *testing.T) {
+	require.True(t, sessionBrowserKey("Secret/fleet-browser-7"))
+	require.True(t, sessionBrowserKey("Secret/fleet-browser-12"))
+	generation := "Secret/" + providerGenerations{"fleet-browser": "rotate-1"}.name("fleet-browser")
+	for _, key := range []string{generation, "Secret/fleet-browser", "Secret/fleet-browser-", "Secret/fleet-browser-07", "Secret/fleet-browser-123456789012345678901234", "Secret/fleet-auth-3"} {
+		require.False(t, sessionBrowserKey(key), key)
+	}
+	s := providerReceipt{Objects: map[string]types.UID{generation: "g", "Secret/fleet-browser-7": "s"}}
+	require.Contains(t, s.outputs(), "fleet-browser-7")
+	require.NotContains(t, s.outputs(), strings.TrimPrefix(generation, "Secret/"))
+}
