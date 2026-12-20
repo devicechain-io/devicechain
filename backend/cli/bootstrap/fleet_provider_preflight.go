@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,25 +20,41 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 const providerPolicyAttestation = "devicechain.io/network-policy-enforced"
 
 type providerInstallCluster struct {
-	typed kubernetes.Interface
-	dyn   dynamic.Interface
-	disco discovery.DiscoveryInterface
+	typed  kubernetes.Interface
+	dyn    dynamic.Interface
+	disco  discovery.DiscoveryInterface
+	config *rest.Config
 }
 
 func connectProviderInstall(kubeContext string) (providerInstallCluster, error) {
-	dyn, disco, typed, err := kubeClients(kubeContext)
-	if err != nil {
-		return providerInstallCluster{}, err
+	cfg, err := RestConfig(kubeContext)
+	if err != nil || cfg.Insecure || !strings.HasPrefix(cfg.Host, "https://") {
+		return providerInstallCluster{}, errTarget
 	}
-	return providerInstallCluster{typed, dyn, disco}, nil
+	cfg.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return enrollmentKubeTransport{rt} })
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return providerInstallCluster{}, errTarget
+	}
+	k, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return providerInstallCluster{}, errTarget
+	}
+	return providerInstallCluster{k, dyn, k.Discovery(), cfg}, nil
 }
 
 func (c providerInstallCluster) problems(ctx context.Context, p providerPlan, namespace string, namespaceOK bool, console *url.URL) []error {
+	return c.preflight(ctx, p, namespace, namespaceOK, console, true)
+}
+
+func (c providerInstallCluster) preflight(ctx context.Context, p providerPlan, namespace string, namespaceOK bool, console *url.URL, checkGateway bool) []error {
 	var problems []error
 	var uid string
 	var ns *corev1.Namespace
@@ -68,7 +85,7 @@ func (c providerInstallCluster) problems(ctx context.Context, p providerPlan, na
 	if !c.hasProviderStorage(ctx) {
 		problems = append(problems, errors.New("broker storage: make exactly one usable default StorageClass available for the 2 GiB identity broker volume and let dcctl list StorageClasses"))
 	}
-	if !c.hasProviderGateway(ctx, namespace, ns, console) {
+	if checkGateway && !c.hasProviderGateway(ctx, namespace, ns, console) {
 		problems = append(problems, errors.New("Gateway: configure fleet-login-gateway in the release namespace with a programmed fleet-console TLS passthrough listener for the console host and port that admits gateway.networking.k8s.io/v1 TLSRoute"))
 	}
 	if !c.ownsObserver(ctx, namespace) {
@@ -162,8 +179,12 @@ func fleetListenerMatchesOrigin(listener map[string]interface{}, console *url.UR
 }
 
 func fleetListenerAllowsRoute(listener map[string]interface{}, ns *corev1.Namespace) bool {
+	return listenerAllows(listener, ns, "TLSRoute")
+}
+
+func listenerAllows(listener map[string]any, ns *corev1.Namespace, want string) bool {
 	kinds, _, _ := unstructured.NestedSlice(listener, "allowedRoutes", "kinds")
-	if len(kinds) != 0 && !slices.ContainsFunc(kinds, isTLSRouteKind) {
+	if len(kinds) != 0 && !slices.ContainsFunc(kinds, func(v any) bool { return routeKind(v, want) }) {
 		return false
 	}
 	from, _, _ := unstructured.NestedString(listener, "allowedRoutes", "namespaces", "from")
@@ -187,6 +208,9 @@ func fleetListenerAllowsRoute(listener map[string]interface{}, ns *corev1.Namesp
 }
 
 func isTLSRouteKind(item interface{}) bool {
+	return routeKind(item, "TLSRoute")
+}
+func routeKind(item any, want string) bool {
 	kind, _ := item.(map[string]interface{})
-	return kind["kind"] == "TLSRoute" && (kind["group"] == nil || kind["group"] == tlsRouteGVR.Group)
+	return kind["kind"] == want && (kind["group"] == nil || kind["group"] == tlsRouteGVR.Group)
 }

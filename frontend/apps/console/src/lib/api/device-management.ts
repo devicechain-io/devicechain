@@ -5,10 +5,11 @@
 import { tenantSession } from '@/auth/tenantSession';
 import { listAll } from './list-all';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
-import { gql, type RequestOptions } from '@devicechain/client';
+import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
   DevicesQuery,
+  DeviceSearchCriteria,
   DeviceTypesQuery,
   DeviceTypeCreateRequest,
   DeviceTypeUpdateRequest,
@@ -18,6 +19,7 @@ import type {
   DeviceImportRow,
   DeviceImportMode,
   DeviceImportOutcome,
+  DeviceEsimSeedRequest,
   EntityGroupsQuery,
   EntityGroupCreateRequest,
   EntityGroupUpdateRequest,
@@ -53,6 +55,8 @@ import type {
 } from '@/gql/device-management/graphql';
 
 export type { DeviceFacet };
+
+export type DeviceESIMFilters = Pick<DeviceSearchCriteria, 'hasEsim' | 'esimProvider' | 'eid' | 'iccid'>;
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
@@ -142,6 +146,12 @@ const DEVICES = graphql(`
   }
 `);
 
+const ESIM_FILTER_REFUSALS = ['hasEsim', 'esimProvider', 'eid', 'iccid'].map(
+  (field) => unservedInputField('DeviceSearchCriteria', field),
+);
+
+export class ESIMFiltersUnavailable extends Error {}
+
 export async function listDevices(opts: {
   pageNumber: number;
   pageSize: number;
@@ -152,21 +162,29 @@ export async function listDevices(opts: {
   provisioningProfile?: string;
   /** Only devices earmarked for this provisioning profile (unscoped callers). */
   expectedProvisioningProfile?: string;
+  esim?: DeviceESIMFilters;
 }): Promise<DeviceSearchResults> {
-  const data = await gql('device-management', DEVICES, {
-    criteria: {
-      pageNumber: opts.pageNumber,
-      pageSize: opts.pageSize,
-      deviceType: opts.deviceType ?? null,
-      ...(opts.nameContains?.trim() ? { nameContains: opts.nameContains.trim() } : {}),
-      // Omitted, not null, when unset: a scoped caller's request must not name the fields at all.
-      ...(opts.provisioningProfile ? { provisioningProfile: opts.provisioningProfile } : {}),
-      ...(opts.expectedProvisioningProfile
-        ? { expectedProvisioningProfile: opts.expectedProvisioningProfile }
-        : {}),
-    },
-  });
-  return data.devices;
+  try {
+    const data = await gql('device-management', DEVICES, {
+      criteria: {
+        pageNumber: opts.pageNumber,
+        pageSize: opts.pageSize,
+        deviceType: opts.deviceType ?? null,
+        ...(opts.nameContains?.trim() ? { nameContains: opts.nameContains.trim() } : {}),
+        // Omitted, not null, when unset: a scoped caller's request must not name the fields at all.
+        ...(opts.provisioningProfile ? { provisioningProfile: opts.provisioningProfile } : {}),
+        ...(opts.expectedProvisioningProfile
+          ? { expectedProvisioningProfile: opts.expectedProvisioningProfile }
+          : {}),
+        ...opts.esim,
+      },
+    });
+    return data.devices;
+  } catch (err) {
+    // Keep the selected filters authoritative, including for an in-progress export.
+    if (refusedAsUnserved(err, ESIM_FILTER_REFUSALS)) throw new ESIMFiltersUnavailable();
+    throw err;
+  }
 }
 
 const DEVICE_NAMES = graphql(`
@@ -238,6 +256,59 @@ export async function getDeviceInstalledPosition(token: string) {
 export async function getDevice(token: string): Promise<DeviceDetail | null> {
   const data = await gql('device-management', DEVICE_BY_TOKEN, { tokens: [token] });
   return data.devicesByToken[0] ?? null;
+}
+
+const DEVICE_ESIM = graphql(`
+  query DeviceESIM($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      esim {
+        eid
+        iccid
+        activeProfile
+        connectivityProvider
+        source
+        observedAt
+      }
+    }
+  }
+`);
+const DEVICE_ESIM_REFUSALS = [unservedField('Device', 'esim')];
+
+export async function getDeviceESIM(token: string) {
+  try {
+    const data = await gql('device-management', DEVICE_ESIM, { tokens: [token] });
+    const device = data.devicesByToken[0];
+    return device ? { inventory: device.esim ?? null } : null;
+  } catch (err) {
+    // The base device query remains usable even when this optional panel is unavailable.
+    if (refusedAsUnserved(err, DEVICE_ESIM_REFUSALS) ||
+        (err instanceof GraphQLRequestError && err.errors?.some(({ extensions }) => extensions?.code === 'FORBIDDEN'))) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export type DeviceESIMInventory = NonNullable<Awaited<ReturnType<typeof getDeviceESIM>>>['inventory'];
+
+const SEED_DEVICE_ESIM = graphql(`
+  mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {
+    seedDeviceEsim(request: $request)
+  }
+`);
+const SEED_ESIM_REFUSALS = [
+  unservedField('Mutation', 'seedDeviceEsim'),
+  /Unknown type "DeviceESIMSeedRequest"/,
+];
+
+export async function seedDeviceESIM(request: DeviceEsimSeedRequest) {
+  try {
+    const data = await gql('device-management', SEED_DEVICE_ESIM, { request });
+    return data.seedDeviceEsim ? 'recorded' : 'skipped';
+  } catch (err) {
+    if (refusedAsUnserved(err, SEED_ESIM_REFUSALS)) return 'unavailable';
+    throw err;
+  }
 }
 
 const DEVICE_TOKEN_QUARANTINE = graphql(`

@@ -1,7 +1,7 @@
 <!-- Copyright The DeviceChain Authors
 SPDX-License-Identifier: Apache-2.0 -->
 
-# Preparing a provider realm (Preview)
+# Installing the provider console (Preview)
 
 Use the version-matched dcctl on a trusted operator host. Install the observer
 first. These operations prepare the state for the separately verified provider
@@ -29,7 +29,6 @@ Create a public plan file, for example `provider.json`.
   "ClusterUID": "replace-with-kube-system-namespace-uid",
   "Namespace": "dc-fleet",
   "Project": "operations",
-  "Managed": [],
   "First": "first@example.org",
   "Issuer": "https://login.example.org",
   "Client": "fleet",
@@ -87,7 +86,7 @@ bodies and enrollment bodies from request logs, audit payloads and traces.
   at the same database CA file. The separately authorized
   `fleet-provider-finalizer` needs the digest, database passwords and DB CA.
   Neither Secret goes to any serving pod.
-- Supply TLS keypairs in `fleet-identity-tls`, `fleet-tls` and
+- Supply immutable TLS keypairs in `fleet-identity-tls`, `fleet-tls` and
   `fleet-identity-broker-tls` for the login origin, console origin and
   `devicechain-fleet-identity-nats` respectively.
 - Protect the local passphrase file and a one-time password file (24–72
@@ -95,20 +94,40 @@ bodies and enrollment bodies from request logs, audit payloads and traces.
   arguments containing credentials. Transfer the temporary password only to
   the intended account owner.
 
-## Offline installation
+## Private rollout and publication
 
 Run `provider install` with the observer already installed. Include `Managed`
 even when it is empty. Use a released dcctl with the five stamped images.
 The cluster administrator must verify NetworkPolicy enforcement before adding
 `devicechain.io/network-policy-enforced=true` to the observer namespace.
 Provide one dynamic default StorageClass and a programmed
-`fleet-login-gateway` with the `fleet-console` TLS passthrough listener.
+`fleet-login-gateway` in the same namespace with two dedicated listeners.
+Use the exact hostnames and ports from the plan. Wildcards are refused.
+
+- `fleet-console` uses TLS passthrough and accepts v1 TLSRoute.
+- `fleet-issuer` terminates HTTPS with `fleet-identity-tls` and accepts v1
+  HTTPRoute. Label the Gateway namespace and pods
+  `devicechain.io/fleet-login-gateway=true`. Provide a v1 BackendTLSPolicy
+  targeting the whole `devicechain-fleet-identity` Service. Set the validation
+  hostname to the issuer hostname. Reference a single immutable ConfigMap with
+  `ca.crt` identical to `--builtin-ca`. The controller must report current
+  acceptance for this exact Gateway and, when specified, the issuer listener
+  before the first public route can attach. The listener must reference only
+  the local `fleet-identity-tls` Secret. dcctl checks this before offline writes.
+
+Use a dedicated, single-stack namespace and the matching stamped observer.
+Keep other Helm clients and workload writers out throughout the operation.
+Allow dcctl to read GatewayClass, list routes and Ingresses across namespaces,
+read workloads, Services, pods and EndpointSlices, forward pod ports, manage
+Helm release Secrets and the private chart resources, and dry-run, create
+and delete both routes. Do not precreate routes. Disable callback query logging.
+Provide both CA bundles independently of the served certificates.
 
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
   --plan provider.json --request initial-1 --escrow /vault/provider.escrow \
   --passphrase-file /private/passphrase --temporary-file /private/first \
-  --builtin-ca /private/login-ca.crt --dry-run
+  --builtin-ca /private/login-ca.crt --console-ca /private/console-ca.crt --dry-run
 ```
 
 For external login, also supply `--external-ca` and `--external-pins`. The
@@ -148,18 +167,105 @@ escrow and both database targets, then bootstrap the realm and enable and
 verify adoption row security. Keep competing rollouts and runtime connections
 stopped. Grant access to the cluster-wide dcctl Lease in the operator
 namespace and allow namespace creation if it is absent. The installer
-requires the provider Deployment, ReplicaSets and pods to be absent.
+requires the provider Deployment, ReplicaSets and pods to be absent during
+offline preparation.
 The operator namespace can remain if taking the Lease fails.
 
-The installer leaves the observer release unchanged. It deploys no provider
-workloads and publishes no route. **Sign-in remains unavailable.** Private
-rollout, enrollment, finalization, replica checks and Gateway publication
-are separate steps.
+The installer advances the observer Helm release through identity and broker,
+then the private console. The provider reaches the built-in issuer directly
+through the identity Service while retaining the issuer Host and TLS name.
+The first run stops with a private rollout message and a nonzero exit until
+enrollment and finalization are complete. No sign-in URL is available yet.
+
+1. Record the first account's incarnation with `provider resolve`. Have the
+   owner use `dcctl fleet-manager provider enroll` with the management context,
+   namespace, plan, `--subject`, `--builtin-ca` and private temporary file.
+   Use new `--seed-file` and `--recovery-file` destinations on a trusted Unix
+   terminal to keep credentials off the screen. If confirmation is uncertain,
+   compare the incarnation again. A changed value calls for investigation
+   before retrying. Use `provider recover` for lost codes and enroll again.
+2. Have the separately authorized finalizer run `dcctl fleet-manager provider
+   finalize` with the same plan and escrow and its own request ID. A lost
+   reply can be retried. The receipt never recreates revoked grants.
+3. Repeat install without `--dry-run` or `--temporary-file`. It authenticates
+   the escrow, checks prepared markers, adoption isolation, the receipt and
+   the enrolled account. It privately probes **every issuer and console
+   endpoint** via an HTTPS port-forward to 9443, verifying hostname, chain
+   and exact leaf. It checks issuer discovery, JWKS and the three remaining
+   OIDC paths, and expects anonymous HTTP 204 on the console's
+   `/auth/session`. This does not test a signed-in user's standing.
+
+The proof is bound to the workload: exact pod template hash, image digests
+and the immutable Secret and ConfigMap versions. A pod that joins between
+the proof and publication is acceptable only if it comes from the same
+verified template; any other member stops publication, or, if seen after
+it, withdraws both routes. Pod UIDs identify probe targets only. Ordinary
+restarts of that template do not invalidate the proof. Network plugin
+annotations and topology labels on pods are allowed. Other added pod labels
+are refused.
+
+The issuer's operations check alone did not verify the serving leaf or the
+discovery document. The console's OpenAPI probe did not authenticate TLS
+or check issuer trust. The installed issuer now verifies its pinned leaf
+and issuer over loopback HTTPS on readiness checks. The console loads the
+pinned key pair, checks issuer and projected trust, verifies discovery
+and keys at startup and requires fresh, unblocked keys for the built-in
+issuer and an unexpired leaf for session readiness. An outage of the external
+issuer stops external sign-in only. Keep inputs immutable and prevent deletion,
+replacement or admission mutations with cluster permissions. These are
+point-in-time checks during install and recheck. dcctl does not watch the
+cluster after it exits.
+
+dcctl checks both hosts at every advertised Gateway address. The closed
+console must close the connection or return a verified plain-text Gateway
+404 (`404 page not found`). The issuer must return that verified miss while
+private, and always for POST to `/provider/enroll` and `/private/fleet/standing`.
+The issuer HTTPRoute opens only exact discovery, JWKS, authorize, token
+and userinfo paths. After checking these, dcctl attaches the console TLSRoute.
+Only current route acceptance and verified Gateway HTTPS yield the sign-in
+address. This checks the inspected Kubernetes routing boundary. Independently
+exclude other proxies, custom routing APIs, host networking and external
+load balancers. Test real browser sign-in before relying on access.
 
 ### Retrying install
 
 Repeat the install command with the same request, plan, trust and credential
 files. Never switch to standalone bootstrap or resume for an install request.
+
+After private rollout starts, retries use Helm history and skip offline
+bootstrap. On an interrupted publication dcctl first withdraws the matching
+request's routes, returns to private values and repeats verification.
+Publication stays pending through the final check. Helm records a fresh
+operation ID before either create and each acknowledged route UID. A
+different UID is refused by name. With no acknowledgement, withdrawal
+requires the operation ID and exact route spec. Both delete preconditions
+protect against replacement or edits after the read.
+
+Helm requests and route writes have a five-second deadline within the
+60-second renewable Lease. A successor waits a full request window and
+reads live history and route state again. A request already accepted by
+the API server can commit after cancellation. Stale updates and deletes
+cannot overwrite a newer version, and a committed create either conflicts
+with an existing name or is recovered from the pending operation on retry.
+This relies on the API server and admission chain completing writes within
+the recovery window. Client deadlines cannot fence an indefinitely delayed
+server commit. If that bound is uncertain, keep traffic closed externally,
+wait for outstanding writes to drain and inspect both names before retry.
+Gateway data-plane changes can also lag successful route deletion.
+
+A failed publication retains the private workloads, PVC, Secrets, grants,
+databases, escrow and customer Gateway. If the lease is lost, a route was
+replaced, or closure is unconfirmed, restrict traffic at the customer
+boundary immediately. Verify the old process has stopped before recovering
+the lease and retrying. Inspect both routes and Helm history. Never roll back
+or delete a pending record to force progress. A completed publication is
+rechecked in place. dcctl waits up to a minute for pods that are being
+replaced. A recheck that fails after its local files and serving certificates
+were accepted closes both routes, even when the cause is a lost connection
+from the operator host. Repeat install to publish again.
+
+The issuer route is managed separately from the chart. Uninstalling the
+release leaves it behind. Delete `devicechain-fleet-issuer` by hand.
 
 Before publishing a new escrow, dcctl flushes and reopens the encrypted
 temporary file. It records the fingerprint in the immutable `fleet-provider-intent`

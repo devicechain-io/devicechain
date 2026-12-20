@@ -67,7 +67,11 @@ func TestSeedDeviceLifecycle(t *testing.T) {
 		}}, `{"createDevice":{"token":"server-derived-certificate-device"}}`},
 		{"resetDeviceCertificates", map[string]any{"deviceToken": "server-derived-certificate-device"}, `{"resetDeviceCertificates":0}`},
 	}
+	esim := lifecycleCall{"seedDeviceEsim", map[string]any{"req": map[string]any{
+		"deviceToken": "spine-device", "iccid": "8947010000123456784",
+	}}, `{"seedDeviceEsim":true}`}
 	both := append(append([]lifecycleCall{}, tombstone...), reset...)
+	all := append(slices.Clone(both), esim)
 
 	for _, tc := range []struct {
 		name        string
@@ -76,12 +80,13 @@ func TestSeedDeviceLifecycle(t *testing.T) {
 		deployed    deployedAreas
 		calls       []lifecycleCall
 	}{
-		{name: "upgraded seed", calls: both},
-		{name: "supporting baseline", useBaseline: true, calls: both},
-		{name: "v1.11.0 doors absent", useBaseline: true, omit: []string{"deviceTokenQuarantine", "resetDeviceCertificates"}},
-		{name: "only certificate reset", useBaseline: true, omit: []string{"deviceTokenQuarantine"}, calls: reset},
-		{name: "only tombstone", useBaseline: true, omit: []string{"resetDeviceCertificates"}, calls: tombstone},
-		{name: "delete unavailable", useBaseline: true, omit: []string{"deleteDevice"}, calls: reset},
+		{name: "upgraded seed", calls: all},
+		{name: "supporting baseline", useBaseline: true, calls: all},
+		{name: "pre-inventory baseline", useBaseline: true, omit: []string{"seedDeviceEsim"}, calls: both},
+		{name: "v1.11.0 doors absent", useBaseline: true, omit: []string{"seedDeviceEsim", "deviceTokenQuarantine", "resetDeviceCertificates"}},
+		{name: "only certificate reset", useBaseline: true, omit: []string{"seedDeviceEsim", "deviceTokenQuarantine"}, calls: reset},
+		{name: "only tombstone", useBaseline: true, omit: []string{"seedDeviceEsim", "resetDeviceCertificates"}, calls: tombstone},
+		{name: "delete unavailable", useBaseline: true, omit: []string{"seedDeviceEsim", "deleteDevice"}, calls: reset},
 		{name: "area undeployed", deployed: deployedAreas{"user-management": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

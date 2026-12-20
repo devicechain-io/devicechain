@@ -194,6 +194,7 @@ var knownRefusalCodes = map[string]bool{
 	"PAYLOAD_SCHEMA_VIOLATION":                         true,
 	"PAYLOAD_TOO_LARGE":                                true,
 	"PERSON_ONLY":                                      true,
+	"POLICY_CHANGED":                                   true,
 	"POLICY_UNAVAILABLE":                               true,
 	"PROFILE_VALIDATION_UNAVAILABLE":                   true,
 	"PROFILE_VERSION_MISSING":                          true,

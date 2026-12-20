@@ -26,10 +26,17 @@ export function useNumberValidity(): NumberValidity {
 }
 
 export function NumberValidityScope({ validity, children }: { validity: NumberValidity; children: ReactNode }) {
-  return <NumberValidityContext.Provider value={validity.report}>{children}</NumberValidityContext.Provider>;
+  const parent = useNumberValidityReport();
+  const { report } = validity;
+  const reportBoth = useCallback<Report>((id, unreadable) => {
+    report(id, unreadable);
+    parent?.(id, unreadable);
+  }, [parent, report]);
+  // A nested editor can disable its own Apply button while the outer editor still guards Save.
+  return <NumberValidityContext.Provider value={parent ? reportBoth : report}>{children}</NumberValidityContext.Provider>;
 }
 
-/** For NumberField: the nearest scope's reporter, if the field sits in one. */
+/** For NumberField: the reporter for its enclosing scopes, if any. */
 export function useNumberValidityReport(): Report | null {
   return useContext(NumberValidityContext);
 }

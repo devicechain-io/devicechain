@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- Provider enrolment now does the same password-checking work for an unknown email address as for an account with a temporary password. This makes it harder to tell from response times whether an account exists.
+- Provider enrolment now does the same password-checking work and gives the same answer whenever it refuses a well-formed request, including while the attempt store is unavailable.
 
 ## es
 
-- La inscripción en el proveedor ahora realiza el mismo trabajo de verificación de contraseña para una dirección de correo desconocida que para una cuenta con contraseña temporal. Esto dificulta saber si existe una cuenta a partir del tiempo de respuesta.
+- La inscripción en el proveedor ahora realiza el mismo trabajo de verificación de contraseña y da la misma respuesta siempre que rechaza una solicitud con formato válido, incluso mientras el almacén de intentos no está disponible.
 
 ## zh-CN
 
-- 在提供方注册时，系统现在对未知邮箱地址和设有临时密码的账户执行相同的密码验证工作，减少通过响应时间判断账户是否存在的可能性。
+- 提供方注册现在在拒绝任何格式正确的请求时都执行相同的密码验证工作并返回相同的响应，包括尝试记录存储不可用时。

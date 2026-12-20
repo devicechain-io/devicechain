@@ -70,7 +70,7 @@ func providerInstallTestOptions(t *testing.T, p providerPlan) ProviderInstallOpt
 			Plan: write("plan.json", data), Escrow: filepath.Join(dir, "escrow"),
 			PassphraseFile: write("pass", []byte(providerDryRunCanary)), TemporaryFile: write("temporary", []byte(providerDryRunCanary)),
 		},
-		DryRun: true, BuiltinCA: write("builtin.crt", []byte(providerDryRunCanary)),
+		DryRun: true, ConsoleCA: write("console.crt", []byte(providerDryRunCanary)), BuiltinCA: write("builtin.crt", []byte(providerDryRunCanary)),
 		ExternalPins: write("external.json", []byte(providerTestPins)), ExternalCA: write("external.crt", []byte(providerDryRunCanary)),
 	}
 }
@@ -144,7 +144,7 @@ func providerInstallFixture(t *testing.T, ready, dry bool) providerInstallCluste
 		k.PrependReactor("*", "*", noWrites)
 	}
 	dyn.PrependReactor("*", "*", noWrites)
-	return providerInstallCluster{k, dyn, k.Discovery()}
+	return providerInstallCluster{k, dyn, k.Discovery(), nil}
 }
 
 func providerInstallReadyCluster(t *testing.T) providerInstallCluster {

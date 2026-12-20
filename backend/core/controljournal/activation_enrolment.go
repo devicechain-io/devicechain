@@ -106,6 +106,15 @@ func NewOwner(ms *core.Microservice, area string) *OwnerProcess {
 	return p
 }
 
+// KeyID identifies this process even before the first endorsement. Renewal
+// endorses this same key. A container restart always generates another.
+func (p *OwnerProcess) KeyID() string {
+	if p == nil {
+		return ""
+	}
+	return ActivationKeyID(p.hello.PublicKey)
+}
+
 // Start begins background renewal and waits for none. The first pass comes one interval
 // later, because an owner is endorsed only once its pod is ready. A pass that fails is
 // logged and tried again: it gates no startup, readiness, traffic or SHADOW work.

@@ -758,13 +758,11 @@ func (c *Checker) CompareDummyIdentityPassword(ctx context.Context, password str
 	}
 }
 
-// CompareDummyIdentityPasswordAfterThrottle pays for the one compare a throttled Check skipped.
-// Check spends the request's budget unit before it asks the throttle, so a throttled attempt
-// leaves the unit spent and no compare done. Only an account that exists can be throttled, so a
-// flow that answers a throttled attempt without a compare of its own tells the caller the account
-// exists. This runs the dummy compare without spending a second unit: the request still does
-// exactly one. Call it only after Check returned a *ThrottledError.
-func (c *Checker) CompareDummyIdentityPasswordAfterThrottle(password string) {
+// CompareDummyIdentityPasswordAfterAdmissionRefusal pays for the one compare skipped by
+// attempt-store admission. The password check already spent the budget unit before asking
+// the store. Use this only when admission returned a *ThrottledError or *UnavailableError
+// and the endpoint answers it like an ordinary password refusal.
+func (c *Checker) CompareDummyIdentityPasswordAfterAdmissionRefusal(password string) {
 	p := Principal{Kind: KindIdentity}
 	if compare := c.compares[p.Kind]; compare != nil {
 		_ = compare(p, c.dummies[p.Kind], []byte(password))

@@ -188,6 +188,7 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
+	shadow *shadowSender
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
 	dispatchScanRotation *scanRotation
 	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's
@@ -353,12 +354,14 @@ type Api struct {
 func NewApi(rdb *rdb.RdbManager) *Api {
 	api := &Api{neverHeld: &neverHeldTenants{}, dispatchFloor: &dispatchFloor{}, dispatchScanRotation: &scanRotation{}}
 	api.RDB = rdb
+	api.shadow = &shadowSender{}
 	return api
 }
 
 // CommandDeliveryApi is the interface for the command delivery API (used for
 // mocking and dependency injection into the processor).
 type CommandDeliveryApi interface {
+	EnterShadowSend(context.Context) (context.Context, func(), error)
 	CreateCommand(ctx context.Context, request *CommandCreateRequest) (*Command, error)
 
 	// MarkSent claims a command for dispatch, reporting whether THIS caller won it and

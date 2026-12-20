@@ -6,9 +6,11 @@ package main
 import (
 	"bytes"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -181,4 +183,24 @@ func TestPackagedConsoleStartup(t *testing.T) {
 	result := call("GET", "/auth/callback/builtin?state="+q.Get("state")+"&code="+q.Get("nonce"), login.Result().Cookies()[0])
 	require.Equal(t, "/?signin=complete", result.Header().Get("Location"))
 	require.Contains(t, call("GET", "/auth/session", result.Result().Cookies()[0]).Body.String(), "operator")
+}
+
+func TestConsoleServingPin(t *testing.T) {
+	const issuer = "https://issuer.example"
+	leaf := []byte("leaf")
+	data := map[string][]byte{"builtin.crt": []byte("ca"), "managed.json": []byte("[]"), "external.crt": []byte("ca2"), "external.json": []byte("pins")}
+	files := fstest.MapFS{}
+	for name, b := range data {
+		files[name] = &fstest.MapFile{Data: b}
+	}
+	raw, _ := json.Marshal([]any{issuer, leaf, data})
+	pin := fmt.Sprintf("%x", sha256.Sum256(raw))
+	require.NoError(t, verifyServingPin(issuer, leaf, files, true, pin))
+	require.Error(t, verifyServingPin("other", leaf, files, true, pin))
+	require.Error(t, verifyServingPin(issuer, []byte("other"), files, true, pin))
+	for name, b := range data {
+		files[name].Data = []byte("changed")
+		require.Error(t, verifyServingPin(issuer, leaf, files, true, pin), name)
+		files[name].Data = b
+	}
 }

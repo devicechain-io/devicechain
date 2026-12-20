@@ -33,9 +33,10 @@ func providerPublishLock(path string) error {
 }
 
 type providerInstallFence struct {
-	k     kubernetes.Interface
-	uid   string
-	claim *Claim
+	k        kubernetes.Interface
+	uid      string
+	claim    *Claim
+	observer func(context.Context) error
 }
 
 func (f *providerInstallFence) target(ctx context.Context) error {
@@ -48,6 +49,11 @@ func (f *providerInstallFence) target(ctx context.Context) error {
 func (f *providerInstallFence) check(ctx context.Context) error {
 	if err := f.target(ctx); err != nil {
 		return err
+	}
+	if f.observer != nil {
+		if err := f.observer(ctx); err != nil {
+			return err
+		}
 	}
 	if f.claim == nil || f.claim.ConfirmHeld(ctx) != nil {
 		return errors.New("provider install stopped, dcctl cluster lease unverified")
@@ -90,21 +96,25 @@ func (f *providerInstallFence) acquire(ctx context.Context, kubeContext string) 
 // Only PostgreSQL is substituted in the interruption tests. Custody,
 // authorization, lease handling and create-only publication still run.
 type providerInstallSteps struct {
-	verify   func(context.Context, *providerRun, provider.MarkerStage) provider.DatabaseReport
-	connect  func(*providerRun, context.Context) error
-	seed     func(*providerRun, context.Context, string, string, io.Writer) error
-	adoption func(context.Context, *providerRun, bool) provider.DatabaseReport
+	offlineOnly bool
+	rollout     *providerRollout
+	verify      func(context.Context, *providerRun, provider.MarkerStage) provider.DatabaseReport
+	connect     func(*providerRun, context.Context) error
+	seed        func(*providerRun, context.Context, string, string, io.Writer) error
+	adoption    func(context.Context, *providerRun, bool) provider.DatabaseReport
 }
 
-var liveProviderSteps = providerInstallSteps{
-	verify: func(ctx context.Context, r *providerRun, stage provider.MarkerStage) provider.DatabaseReport {
-		return r.p.installDatabases(r.inputs).VerifyDatabases(ctx, stage)
-	},
-	connect: (*providerRun).connect,
-	seed:    (*providerRun).seed,
-	adoption: func(ctx context.Context, r *providerRun, verifyOnly bool) provider.DatabaseReport {
-		return r.p.checkProviderAdoption(ctx, r.k, r.inputs, verifyOnly, r.s.install)
-	},
+func liveProviderSteps() providerInstallSteps {
+	return providerInstallSteps{
+		verify: func(ctx context.Context, r *providerRun, stage provider.MarkerStage) provider.DatabaseReport {
+			return r.p.installDatabases(r.inputs).VerifyDatabases(ctx, stage)
+		},
+		connect: (*providerRun).connect,
+		seed:    (*providerRun).seed,
+		adoption: func(ctx context.Context, r *providerRun, verifyOnly bool) provider.DatabaseReport {
+			return r.p.checkProviderAdoption(ctx, r.k, r.inputs, verifyOnly, r.s.install)
+		},
+	}
 }
 
 func (o ProviderInstallOptions) prepareProvider(ctx context.Context, p providerPlan, c providerInstallCluster, out io.Writer, steps providerInstallSteps) error {
@@ -136,6 +146,10 @@ func (o ProviderInstallOptions) prepareProvider(ctx context.Context, p providerP
 	}
 
 	fence := &providerInstallFence{k: c.typed, uid: p.ClusterUID}
+	if steps.rollout != nil {
+		fence = steps.rollout.fence
+		fence.observer = steps.rollout.checkRelease
+	}
 	r := &providerRun{o: o.ProviderOptions, p: p, k: c.typed, um: um, fleet: fleet, operator: user, inputs: inputs, temporary: temporary,
 		s: providerSecrets{api: c.typed.CoreV1().Secrets(p.Namespace), cluster: p.ClusterUID, binding: p.binding(), target: p.digest(), request: o.Request, install: fence, inspect: true}}
 	if err := p.checkTLS(ctx, r.s, inputs, trust["builtin.crt"]); err != nil {
@@ -171,6 +185,11 @@ func (o ProviderInstallOptions) prepareProvider(ctx context.Context, p providerP
 		return err
 	}
 	err = r.installHeld(ctx, c, steps, trust, existing, o.ReplacePendingTrust)
+	if steps.rollout != nil {
+		// The caller retains this lease through rollout and publication.
+		fence.observer = nil
+		return err
+	}
 	if releaseErr := fence.claim.ReleaseChecked(ctx); releaseErr != nil {
 		return errors.Join(err, errors.New("could not release dcctl cluster lease. Check the lease before retrying"))
 	}
@@ -204,7 +223,7 @@ func (r *providerRun) installHeld(ctx context.Context, c providerInstallCluster,
 			return errors.New("provider workloads returned during installation")
 		}
 		report := steps.adoption(ctx, r, verifyOnly)
-		if len(report.Problems) != 0 {
+		if len(report.Problems) != 0 || report.State != "adoption verified" {
 			if slices.Contains(report.Problems, "another fleet runtime session exists") {
 				return errors.New("another fleet runtime session exists. Stop runtime connections and retry with the same request and escrow")
 			}

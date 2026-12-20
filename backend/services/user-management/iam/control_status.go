@@ -63,13 +63,22 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		if err != nil {
 			return err
 		}
+		policy, err := c.store.ControlAdmissionPolicy(ctx, key.tenant)
+		if err != nil {
+			return err
+		}
+		// Such an operation cannot finish, and neither can a return that waits behind it.
+		var stopped []cj.ReadinessBlocker
+		if row.FinishedAt == nil && !row.onPolicy(policy) {
+			stopped = []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "POLICY_CHANGED"}}
+		}
 		if (key.id == "" || row.RequestID != key.id) && row.Target == control.ModeEnforce && row.FinishedAt == nil {
 			pending, err := row.pending(db)
 			if err != nil {
 				return err
 			}
 			if pending.AfterEpoch != 0 && (key.id == "" || pending.RequestID == key.id) {
-				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: row.Revision + 1, Fenced: true}
+				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: row.Revision + 1, Fenced: true, Blockers: stopped}
 				if recovery != nil {
 					out.Phase, out.Blockers = recoveryRequired, recovery.Blockers
 				}
@@ -85,12 +94,8 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			out = recovery
 			return nil
 		}
-		policy, err := c.store.ControlAdmissionPolicy(ctx, key.tenant)
-		if err != nil {
-			return err
-		}
 		status := &ControlStatus{Tenant: key.tenant, RequestID: row.RequestID, Phase: row.Phase, Target: row.Target,
-			Epoch: row.Epoch, Revision: row.Revision, Effective: control.ModeShadow, Fenced: row.Phase != completeActivation}
+			Epoch: row.Epoch, Revision: row.Revision, Effective: control.ModeShadow, Fenced: row.Phase != completeActivation, Blockers: stopped}
 		out = status
 		set, _, err := c.proofs(db, row)
 		if err != nil {

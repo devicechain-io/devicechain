@@ -3100,6 +3100,20 @@ type Device implements Model & TokenReference & NamedEntity & MetadataEntity & E
     esim: ESIMInventory
 }
 
+"""Operator snapshot for one device. Supply at least one identifier. Omitted fields are cleared."""
+input DeviceESIMSeedRequest {
+    """Token of the device in this tenant."""
+    deviceToken: String!
+    """The 32-digit eUICC identifier, including check digits."""
+    eid: String
+    """The active profile identifier, including its check digit."""
+    iccid: String
+    """Active profile label, up to 128 characters."""
+    activeProfile: String
+    """Connectivity provider label, up to 128 characters."""
+    connectivityProvider: String
+}
+
 """Origin of an eSIM inventory observation."""
 enum ESIMInventorySource {
     """Inventory seeded by an operator."""
@@ -9883,6 +9897,15 @@ type Mutation {
     deleteDeviceCredential(
         """Token of the device credential to delete."""
         token: String!
+    ): Boolean!
+    """
+    Seeds eSIM inventory with source OPERATOR_SEED and the server time. Returns true only if stored.
+    False means no change, including when the unit already has a device report or a newer observation.
+    Requires unscoped device:write and device:esim:identifiers:read because conflicts reveal exact matches.
+    """
+    seedDeviceEsim(
+        """The device token and complete inventory snapshot."""
+        request: DeviceESIMSeedRequest!
     ): Boolean!
     """
     Binds a new physical unit to an existing logical device identity: it retires every credential

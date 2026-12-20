@@ -6,6 +6,7 @@ package ota
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -88,6 +89,8 @@ var reportShape = shape{
 	// field, and its decode refuses unknown fields.
 	"revision": nil, "digest": nil, "status": nil, "errors": nil, "document": nil,
 	"config": {"haveRevision": nil},
+	// Even v1.18 redacts the entire credentials object from dead letters.
+	"credentials": {"eid": nil, "iccid": nil, "activeProfile": nil, "connectivityProvider": nil},
 	// The assignment and download kinds (assignment.go) share the envelope too.
 	"url": nil, "expiresAt": nil, "trust": nil,
 	"signature": nil, "keyId": nil, "algorithm": nil,
@@ -97,6 +100,11 @@ var reportShape = shape{
 // inventoryForbidden are the keys that may not appear at all on an update.inventory report. They
 // are refused by presence, because a decoded struct cannot tell an absent "seq" from "seq":0.
 var inventoryForbidden = []string{"attemptId", "assignmentId", "seq", "stage", "artifactDigest", "progress", "result"}
+
+var (
+	errUnknownField   = errors.New("json: unknown field")
+	errDuplicateField = errors.New("duplicate field")
+)
 
 // scanKeys walks the raw JSON before the struct decode and enforces what encoding/json does not:
 // every key must match a field EXACTLY (the standard decoder folds case, so "ATTEMPTID" and the
@@ -128,10 +136,10 @@ func scanObject(dec *json.Decoder, sh shape, seen map[string]bool, kind *string)
 		key, _ := kt.(string)
 		child, ok := sh[key]
 		if !ok {
-			return fmt.Errorf("json: unknown field %q", key)
+			return fmt.Errorf("%w %q", errUnknownField, key)
 		}
 		if seen[key] {
-			return fmt.Errorf("duplicate field %q", key)
+			return fmt.Errorf("%w %q", errDuplicateField, key)
 		}
 		seen[key] = true
 		vt, err := dec.Token()

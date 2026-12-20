@@ -191,7 +191,7 @@ func markCommandEnqueue(tx *gorm.DB, r *enqueueControlReceipt, path, token strin
 // a SENT row (even a legacy one without a nonce) must settle or expire.
 // The coordinator must also drain OTA grants before committing this stamp.
 // The time is the database's, from the transaction that checked.
-func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStamp) (observed time.Time, clear bool, err error) {
+func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStamp, cleared ...string) (observed time.Time, clear bool, err error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != stamp.Tenant || stamp.Epoch <= 0 || stamp.Revision <= 0 {
 		return time.Time{}, false, errControlDeferred
@@ -242,6 +242,11 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 		}
 		return tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&count).Error
 	})
+	// Release the routed connection before reading the instance registry.
+	// The caller rechecks the binding under the owner lock before signing.
+	if err == nil && count == 0 {
+		err = api.shadowClear(ctx, cleared)
+	}
 	return observed, err == nil && count == 0, err
 }
 

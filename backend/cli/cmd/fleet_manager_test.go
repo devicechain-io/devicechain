@@ -63,14 +63,14 @@ func TestFleetProviderInstallCommand(t *testing.T) {
 		return nil
 	})
 	err = runFleetManager(sub, "--plan", "plan.json", "--request", "initial-1", "--escrow", "escrow",
-		"--passphrase-file", "pass", "--temporary-file", "temp", "--builtin-ca", "builtin.crt",
+		"--passphrase-file", "pass", "--temporary-file", "temp", "--builtin-ca", "builtin.crt", "--console-ca", "console.crt",
 		"--external-pins", "external.json", "--external-ca", "external.crt", "--dry-run", "--replace-pending-trust")
 	want := bootstrap.ProviderInstallOptions{
 		ProviderOptions: bootstrap.ProviderOptions{
 			Context: "management", Namespace: "fleet", Plan: "plan.json", Request: "initial-1",
 			Escrow: "escrow", PassphraseFile: "pass", TemporaryFile: "temp",
 		},
-		BuiltinCA: "builtin.crt", ExternalPins: "external.json", ExternalCA: "external.crt", DryRun: true, ReplacePendingTrust: true,
+		BuiltinCA: "builtin.crt", ConsoleCA: "console.crt", ExternalPins: "external.json", ExternalCA: "external.crt", DryRun: true, ReplacePendingTrust: true,
 	}
 	if err != nil || got != want {
 		t.Fatalf("provider install got %+v, want %+v (err %v)", got, want, err)

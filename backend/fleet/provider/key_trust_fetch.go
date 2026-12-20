@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,6 +29,8 @@ const maxTrustDocumentBytes = 64 << 10
 // IssuerPins are installed out of band. Discovery is checked against these
 // exact strings on every refresh. An empty UserinfoURL pins its absence.
 type IssuerPins struct {
+	// PrivateAddress overrides only TCP resolution for the built-in identity Service.
+	PrivateAddress   string
 	Issuer           string
 	DiscoveryURL     string
 	JWKSURL          string
@@ -94,6 +97,15 @@ func newIssuerKeyTrust(pins IssuerPins, mode IdentityIssuerMode) (*issuerKeyTrus
 	}
 	transport := httptransport.New()
 	transport.TLSClientConfig = &tls.Config{RootCAs: pins.Roots.Clone(), MinVersion: tls.VersionTLS12}
+	if pins.PrivateAddress != "" {
+		if mode != IdentityIssuerBuiltin {
+			return nil, errors.New("private identity resolution requires the built-in issuer")
+		}
+		dial := transport.DialContext
+		transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dial(ctx, network, pins.PrivateAddress)
+		}
+	}
 	client := &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {

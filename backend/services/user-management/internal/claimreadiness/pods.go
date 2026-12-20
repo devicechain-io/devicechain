@@ -271,6 +271,11 @@ func classifyPods(instance, configSecret, self string, catalogue *releasecatalog
 			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner,
 				Trusted: isOwner && ((catalogue == nil && area != controljournal.UserManagement) ||
 					(assessments[i].attested && assessments[i].origins[area]))}
+			for _, status := range p.Status.ContainerStatuses {
+				if status.Name == area {
+					writer.ContainerID = status.ContainerID
+				}
+			}
 			// An uncleared writer for the other store still blocks through shared
 			// credentials. Never send it this area's evidence token.
 			ownerArea := p.Metadata.Labels["devicechain.io/functional-area"]

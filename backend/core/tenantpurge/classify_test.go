@@ -37,6 +37,24 @@ func classOf(t *testing.T, plan *Plan, schema, name string) Entry {
 	return Entry{}
 }
 
+func TestCommandBootRegistrySurvivesTenantPurge(t *testing.T) {
+	const schema = "command-delivery"
+	for _, table := range []string{"command_shadow_boots", "command_shadow_observations"} {
+		for nullOnly, want := range map[bool]Class{true: ClassExempt, false: ClassDirect} {
+			compat := col(schema, table, "tenant_id", "character varying")
+			compat.NullOnly = nullOnly
+			plan, err := classify([]column{compat, col(schema, table, "boot_id", "text")}, nil, nil)
+			require.NoError(t, err)
+			entry := classOf(t, plan, schema, table)
+			require.Equal(t, want, entry.Class)
+			if want == ClassExempt {
+				require.NotEmpty(t, entry.Reason)
+				require.Empty(t, plan.Actionable())
+			}
+		}
+	}
+}
+
 func TestFleetPurgeDeletesLinesBeforeCounters(t *testing.T) {
 	const schema = "device-management"
 	plan, err := classify([]column{

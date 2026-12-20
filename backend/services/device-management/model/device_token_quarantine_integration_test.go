@@ -121,7 +121,14 @@ func TestTokenQuarantinePostgresRecoveryGenerationAndAuditAreAtomic(t *testing.T
 	require.NotEqual(t, first.ID, replacement.ID)
 	// The first post-commit sync must be current, even before any other event
 	// has observed the replacement. A pre-recovery report remains stale.
-	fresh := WithDeviceReportAppendTime(ctx, time.Now())
+	//
+	// The generation opens at the DATABASE's clock (microseconds), so the report is stamped
+	// from that clock too. The host's wall clock ticks about every 0.5 ms on Windows and can
+	// read earlier than a commit that finished less than a tick ago, which refused this report
+	// as stale on a developer machine and never in CI.
+	var afterCommit time.Time
+	require.NoError(t, f.mgr.Database.WithContext(ctx).Raw(`SELECT clock_timestamp()`).Scan(&afterCommit).Error)
+	fresh := WithDeviceReportAppendTime(ctx, afterCommit)
 	id, err := f.api.reportingDeviceId(fresh, request.Token)
 	require.NoError(t, err)
 	require.Equal(t, replacement.ID, id)

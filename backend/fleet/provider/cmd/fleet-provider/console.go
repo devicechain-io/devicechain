@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -135,7 +136,11 @@ func packagedHandler(ctx context.Context, db *gorm.DB, store provider.Store, val
 	if err != nil || !roots.AppendCertsFromPEM(ca) {
 		return nil, errors.New("missing or invalid provider identity CA")
 	}
-	builtin := &provider.IssuerPins{Issuer: issuer, ClientID: id, Roots: roots, DiscoveryURL: issuer + "/.well-known/openid-configuration", JWKSURL: issuer + "/oauth/jwks", AuthorizationURL: issuer + "/oauth/authorize", TokenURL: issuer + "/oauth/token", UserinfoURL: issuer + "/oauth/userinfo"}
+	private, err := url.Parse(privateURL)
+	if err != nil || private.Scheme != "https" || private.Hostname() == "" || private.Port() == "" {
+		return nil, errors.New("missing private identity Service")
+	}
+	builtin := &provider.IssuerPins{PrivateAddress: private.Host, Issuer: issuer, ClientID: id, Roots: roots, DiscoveryURL: issuer + "/.well-known/openid-configuration", JWKSURL: issuer + "/oauth/jwks", AuthorizationURL: issuer + "/oauth/authorize", TokenURL: issuer + "/oauth/token", UserinfoURL: issuer + "/oauth/userinfo"}
 	cfg := provider.KeyTrustConfig{Builtin: builtin, Managed: func(context.Context) (provider.ManagedKeyTrust, error) { return managedInventory(files) }}
 	ext, hasIssuer := os.LookupEnv("DC_PROVIDER_EXTERNAL_ISSUER")
 	client, hasClient := os.LookupEnv("DC_PROVIDER_EXTERNAL_CLIENT_ID")
@@ -188,5 +193,33 @@ func packagedHandler(ctx context.Context, db *gorm.DB, store provider.Store, val
 	for _, mode := range modes {
 		go trust.Run(ctx, mode)
 	}
-	return handler, nil
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/session" && !trust.Ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}), nil
+}
+
+// Pin exactly the projections used by packagedHandler, including the
+// managed deny list and optional external provider. No credentials enter it.
+func verifyServingPin(issuer string, leaf []byte, files fs.FS, external bool, pin string) error {
+	names := []string{"builtin.crt", "managed.json"}
+	if external {
+		names = append(names, "external.crt", "external.json")
+	}
+	trust := map[string][]byte{}
+	for _, name := range names {
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			return errors.New("provider trust projection unavailable")
+		}
+		trust[name] = data
+	}
+	raw, _ := json.Marshal([]any{issuer, leaf, trust})
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != pin {
+		return errors.New("provider serving certificate, issuer or trust changed")
+	}
+	return nil
 }

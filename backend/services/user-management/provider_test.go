@@ -5,13 +5,18 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -450,4 +455,58 @@ func TestProviderStartupRefusesOwnerBeforeConnecting(t *testing.T) {
 	defer cancel()
 	require.ErrorContains(t, p.initialize(ctx), "runtime login")
 	require.Nil(t, p.https)
+}
+
+func issuedLeaf(t *testing.T, host string) tls.Certificate {
+	t.Helper()
+	issue := func(tmpl, parent *x509.Certificate, signer *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		if parent == nil {
+			parent, signer = tmpl, key
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, signer)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert, key
+	}
+	from, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	ca, caKey := issue(&x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: from, NotAfter: until,
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}, nil, nil)
+	leaf, key := issue(&x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: from, NotAfter: until, DNSNames: []string{host},
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, ca, caKey)
+	return tls.Certificate{Certificate: [][]byte{leaf.Raw, ca.Raw}, PrivateKey: key}
+}
+
+func TestProviderIssuerReadiness(t *testing.T) {
+	const issuer = "https://example.com"
+	for _, wrong := range []bool{false, true} {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host != "example.com" || r.URL.Path != identity.OpenIDPath {
+				http.NotFound(w, r)
+				return
+			}
+			value := issuer
+			if wrong {
+				value = "https://other.example"
+			}
+			json.NewEncoder(w).Encode(map[string]string{"issuer": value, "jwks_uri": issuer + identity.OAuthJwksPath})
+		}))
+		// The operator's CA issues a serving leaf that is not itself a CA.
+		cert := issuedLeaf(t, "example.com")
+		srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		srv.StartTLS()
+		defer srv.Close()
+		raw, _ := json.Marshal([]any{issuer, cert.Certificate[0]})
+		pin := fmt.Sprintf("%x", sha256.Sum256(raw))
+		addr := srv.Listener.Addr().String()
+		err := issuerReady(issuer, cert, pin, addr)
+		if wrong {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		require.Error(t, issuerReady(issuer, cert, "stale", addr))
+	}
 }

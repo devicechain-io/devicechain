@@ -30,18 +30,18 @@ import (
 // ProviderInstallOptions adds deployment inputs to the existing bootstrap selectors.
 type ProviderInstallOptions struct {
 	ProviderOptions
-	BuiltinCA, ExternalPins, ExternalCA string
-	DryRun, ReplacePendingTrust         bool
+	ConsoleCA, BuiltinCA, ExternalPins, ExternalCA string
+	DryRun, ReplacePendingTrust                    bool
 }
 
 // InstallProvider renders all phases before preparing the offline realm.
-// No phase is applied to Helm here.
+// A live run continues under the cluster lease through verified publication.
 func InstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer) error {
 	return installProvider(ctx, o, out, connectProviderInstall)
 }
 
 func installProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error)) error {
-	return installProviderWithSteps(ctx, o, out, connect, liveProviderSteps)
+	return installProviderWithSteps(ctx, o, out, connect, liveProviderSteps())
 }
 
 func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error), steps providerInstallSteps) error {
@@ -80,7 +80,9 @@ func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out
 			cluster = target
 		}
 	}
-	problems = append(problems, cluster.problems(ctx, p, o.Namespace, namespaceOK, console)...)
+	// A broken listener must not block withdrawal of an interrupted publication.
+	// Live runs diagnose both listeners after checking Helm history.
+	problems = append(problems, cluster.preflight(ctx, p, o.Namespace, namespaceOK, console, o.DryRun || steps.offlineOnly)...)
 	summary := io.Discard
 	if o.DryRun {
 		summary = out
@@ -112,7 +114,10 @@ func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out
 	if o.DryRun {
 		return nil
 	}
-	return o.prepareProvider(ctx, p, cluster, out, steps)
+	if steps.offlineOnly {
+		return o.prepareProvider(ctx, p, cluster, out, steps)
+	}
+	return deployProvider(ctx, o, p, cluster, images, out, steps)
 }
 
 func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, console *url.URL) []error {
@@ -126,8 +131,11 @@ func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, con
 	type inputFile struct{ flag, path, purpose string }
 	files := []inputFile{
 		{"--passphrase-file", o.PassphraseFile, "the escrow passphrase"},
-		{"--temporary-file", o.TemporaryFile, "the one-time enrollment password"},
+		{"--console-ca", o.ConsoleCA, "the independent console CA bundle"},
 		{"--builtin-ca", o.BuiltinCA, "the built-in issuer CA bundle"},
+	}
+	if o.DryRun || o.TemporaryFile != "" {
+		files = append(files, inputFile{"--temporary-file", o.TemporaryFile, "the one-time enrollment password"})
 	}
 	if p.ExternalIssuer != "" || p.ExternalClient != "" || o.ExternalPins != "" || o.ExternalCA != "" {
 		files = append(files, inputFile{"--external-pins", o.ExternalPins, "the external OIDC endpoint and callback pins"},

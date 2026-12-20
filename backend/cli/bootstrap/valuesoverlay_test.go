@@ -258,7 +258,7 @@ func TestDisabledShareLinksPreservePreFeatureRenderBytes(t *testing.T) {
 			continue
 		}
 		const addition = "            {{- if eq $area \"dashboard-management\" }}"
-		const next = "            {{- with get $areaCfg \"extraEnv\" }}"
+		const next = "            {{- /* command-delivery's boot identity is the chart's, set above."
 		left, rest, starts := strings.Cut(string(tmpl.Data), addition)
 		block, right, ends := strings.Cut(rest, next)
 		if !starts || !ends || !strings.Contains(block, "$areaCfg.shareLinks") {

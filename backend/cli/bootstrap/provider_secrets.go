@@ -102,6 +102,7 @@ type providerSecrets struct {
 	binding, target, cluster, request string
 	install                           *providerInstallFence
 	inspect                           bool
+	requireAll                        bool
 	seed                              []byte
 }
 
@@ -128,6 +129,9 @@ func (s providerSecrets) labels() map[string]string {
 func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[string][]byte, random ...string) (*v1.Secret, error) {
 	obj, err := s.api.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		if s.requireAll {
+			return nil, providerSecretError(name)
+		}
 		if s.inspect {
 			return nil, nil
 		}

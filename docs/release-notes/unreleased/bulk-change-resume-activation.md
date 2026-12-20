@@ -6,12 +6,12 @@ section: before-upgrade
 
 ## en
 
-- **Resuming snapshot bulk changes during a rollout.** Snapshot execution remains an opt-in Preview. An older replica can return `OPERATION_NEWER_THAN_SERVER`. If `BULK_CHANGES_NOT_ACTIVATED` reports that snapshot writers have not converged, wait about 35 seconds after all device-management replicas are running the same build with the Preview enabled, then retry the same request.
+- **Resume snapshot bulk changes during a rollout.** Snapshot execution remains an opt-in Preview. Older replicas can return `OPERATION_NEWER_THAN_SERVER`. If `BULK_CHANGES_NOT_ACTIVATED` reports writer mismatch, enable the Preview on every device-management writer and verify identical image references and runtime image IDs. Retry the same request after 30 seconds of clean census results, typically about 35 seconds with five-second polls.
 
 ## es
 
-- **Reanudar cambios masivos con instantánea durante un despliegue.** La ejecución con instantáneas sigue en versión preliminar y requiere habilitación explícita. Una réplica antigua puede devolver `OPERATION_NEWER_THAN_SERVER`. Si `BULK_CHANGES_NOT_ACTIVATED` indica que las réplicas que escriben los cambios con instantánea aún no han convergido, espera a que todas las réplicas de device-management ejecuten la misma compilación con la función habilitada. Deja pasar unos 35 segundos y vuelve a enviar la misma solicitud.
+- **Reanuda los cambios masivos con instantánea durante el despliegue.** La ejecución con instantáneas sigue en versión preliminar y requiere habilitación explícita. Las réplicas antiguas pueden devolver `OPERATION_NEWER_THAN_SERVER`. Si `BULK_CHANGES_NOT_ACTIVATED` indica que los escritores aún no coinciden, habilita la función en todos los escritores de device-management y verifica que coincidan las referencias de imagen y los ID de imagen en ejecución. Repite la misma solicitud tras 30 segundos de comprobaciones correctas del censo, normalmente unos 35 segundos con comprobaciones cada cinco segundos.
 
 ## zh-CN
 
-- **在滚动部署期间恢复基于快照的批量变更。** 基于快照执行批量变更仍是需要手动启用的预览功能。旧副本可能返回 `OPERATION_NEWER_THAN_SERVER`。如果 `BULK_CHANGES_NOT_ACTIVATED` 提示负责写入快照变更的副本尚未达成一致，请等所有 device-management 副本运行同一构建版本并启用该预览功能，再等待约 35 秒，然后重新提交同一请求。
+- **在滚动部署期间恢复基于快照的批量变更。** 基于快照执行批量变更仍是需要手动启用的预览功能。旧副本可能返回 `OPERATION_NEWER_THAN_SERVER`。如果 `BULK_CHANGES_NOT_ACTIVATED` 提示写入方不一致，请在所有 device-management 写入方启用预览功能，并确认其镜像引用和实际运行的镜像 ID 均一致。普查连续 30 秒通过后，重新提交同一请求。按每五秒检查一次计算，通常需要约 35 秒。

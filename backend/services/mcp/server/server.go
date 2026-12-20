@@ -229,17 +229,17 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	c := NewCatalog()
 	register(s, c, &mcp.Tool{
 		Name:        "list_devices",
-		Description: "List the devices in the caller's tenant (paged). Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Address devices by token in follow-up tools.",
+		Description: "List the devices in the caller's tenant (paged). Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Includes recorded eSIM inventory when available, with identifiers masked according to the caller's permissions. Address devices by token in follow-up tools.",
 	}, ToolRisk{
 		Exposure: ExposureConfiguration, Scale: ScalePage,
-		Discloses: "the full inventory of a tenant's devices, a page at a time, including any external ids that tie them to the customer's own systems",
+		Discloses: "the tenant's device inventory a page at a time, including external ids and recorded eSIM identifiers subject to the caller's permissions",
 	}, t.ListDevices)
 	register(s, c, &mcp.Tool{
 		Name:        "get_device",
-		Description: "Look up one or more devices by token. Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Unknown tokens are simply omitted from the result (not an error), so compare the returned tokens against the ones requested.",
+		Description: "Look up one or more devices by token. Returns each device's token and device-type token, with its name, description and external id under `untrusted`. Includes recorded eSIM inventory when available, with identifiers masked according to the caller's permissions. Unknown tokens are omitted, so compare the returned tokens against the ones requested.",
 	}, ToolRisk{
 		Exposure: ExposureConfiguration, Scale: ScaleAddressed,
-		Discloses: "the registry entry for devices the caller already names, and — because unknown tokens are omitted rather than refused — whether a guessed token exists",
+		Discloses: "the registry entry for devices the caller names, recorded eSIM identifiers subject to the caller's permissions, and whether a guessed device token exists",
 	}, t.GetDevice)
 	register(s, c, &mcp.Tool{
 		Name:        "get_device_state",

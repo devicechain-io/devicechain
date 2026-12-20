@@ -48,6 +48,10 @@ ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_reservation_id UNIQUE (tenant_id, incarnation, reservation_id);
 ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce);
+ALTER TABLE ONLY "command-delivery".command_shadow_boots
+ ADD CONSTRAINT command_shadow_boots_pkey PRIMARY KEY (boot_id);
+ALTER TABLE ONLY "command-delivery".command_shadow_observations
+ ADD CONSTRAINT command_shadow_observations_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
@@ -779,6 +783,31 @@ CREATE TABLE "command-delivery".command_dispatch_reservations (
  CONSTRAINT command_dispatch_reservations_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
  CONSTRAINT command_dispatch_reservations_winning_nonce_check CHECK ((winning_nonce <> ''::text)),
  CONSTRAINT dispatch_rejected_send CHECK (((NOT rejected) OR ((state = 'NOT_SENT'::text) AND (send_hash IS NOT NULL))))
+);
+CREATE TABLE "command-delivery".command_shadow_boots (
+ boot_id text NOT NULL,
+ pod_name text NOT NULL,
+ pod_uid text NOT NULL,
+ node_name text NOT NULL,
+ release text NOT NULL,
+ process_key_id text NOT NULL,
+ started_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT shadow_instance_only CHECK ((tenant_id IS NULL)),
+ CONSTRAINT shadow_process_key CHECK ((process_key_id = boot_id))
+);
+CREATE TABLE "command-delivery".command_shadow_observations (
+ boot_id text NOT NULL,
+ registration text NOT NULL,
+ state text NOT NULL,
+ look_id text NOT NULL,
+ began_at timestamp with time zone NOT NULL,
+ first_at timestamp with time zone,
+ first_look text NOT NULL,
+ observed_at timestamp with time zone,
+ second_look text NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT shadow_observation_instance CHECK ((tenant_id IS NULL))
 );
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,

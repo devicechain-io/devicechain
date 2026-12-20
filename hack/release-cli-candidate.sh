@@ -50,6 +50,16 @@ check_inventory() {
   [[ "$got" == "$INVENTORY" ]] || die "package identity or inventory changed"
 }
 
+check_unpublished() {
+  local existing
+  # The writer's token can see drafts too, including an interrupted upload.
+  existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+    --jq ".[] | select(.tag_name == \"$tag\") | .id")" ||
+    die "could not check GitHub Releases for $tag; restore API access before retrying"
+  [[ -z "$existing" ]] ||
+    die "a GitHub Release already exists for $tag. Stop rerunning this tag. Have the release maintainer review the existing release. If a rebuild is required, use a new RC tag."
+}
+
 stage_files() {
   local dist=backend/cli/dist
   mkdir -p "$assets" "$stage/meta"
@@ -204,9 +214,11 @@ case "$1" in
   check) check_pair ;;
   handoff) handoff ;;
   v117-control) v117_control_cli ;;
+  check-unpublished) check_unpublished ;;
   publish)
     check_inventory
     [[ "$(peel "$tag")" == "$GITHUB_SHA" ]] || die "candidate tag moved"
+    if [[ "${GITHUB_RUN_ATTEMPT:?}" != 1 ]]; then check_unpublished; fi
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
       --title "$tag" --notes-file "$stage/meta/CHANGELOG.md" "$assets"/*
     ;;

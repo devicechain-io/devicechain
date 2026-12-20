@@ -317,9 +317,10 @@ type column struct {
 	Table  string
 	// Kind is the relation's pg_class relkind. It decides whether a tenant column is
 	// enough to make the table sweepable — see sweepableKind.
-	Kind string
-	Name string
-	Type string
+	Kind     string
+	Name     string
+	Type     string
+	NullOnly bool
 }
 
 // sweepableKind reports whether a relation of this pg_class relkind can be erased with
@@ -459,12 +460,21 @@ func loadColumns(ctx context.Context, db *gorm.DB) ([]column, error) {
 	var out []column
 	err := db.WithContext(ctx).Raw(`
 		SELECT ns.nspname AS schema, c.relname AS table, c.relkind AS kind,
-		       a.attname AS name, format_type(a.atttypid, NULL) AS type
+		       a.attname AS name, format_type(a.atttypid, NULL) AS type,
+		       -- v1.18 needs a varchar tenant_id to classify this instance table.
+		       -- Ignore only the validated, NULL-only compatibility column. If
+		       -- the constraint disappears the ordinary direct rule wins again.
+		       CASE WHEN ns.nspname = ? AND c.relname IN (?, ?)
+		         AND a.attname = 'tenant_id' THEN EXISTS (
+		           SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid
+		           AND k.contype = 'c' AND k.convalidated
+		           AND pg_get_expr(k.conbin, k.conrelid) = '(tenant_id IS NULL)')
+		       ELSE false END AS null_only
 		FROM pg_class c
 		JOIN pg_namespace ns ON ns.oid = c.relnamespace
 		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 		WHERE c.relkind IN ('r', 'p', 'm', 'f')
-		ORDER BY ns.nspname, c.relname, a.attnum`).Scan(&out).Error
+		ORDER BY ns.nspname, c.relname, a.attnum`, commandBootRegistry.Schema, commandBootRegistry.Name, commandBootObservations.Name).Scan(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("read catalog columns: %w", err)
 	}
@@ -656,7 +666,7 @@ func groupColumns(cols []column, extra admitted) (map[Table][]column, []Table) {
 func directColumn(cols []column) (string, bool) {
 	for _, want := range tenantColumns {
 		for _, c := range cols {
-			if c.Name == want && isCharacterType(c.Type) {
+			if c.Name == want && !c.NullOnly && isCharacterType(c.Type) {
 				return c.Name, true
 			}
 		}

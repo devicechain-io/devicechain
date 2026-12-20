@@ -128,6 +128,11 @@ BIN="$TMP/phaseguard"
 # cannot distinguish — and more to the point it exits 1 on its own errors, which is
 # exactly this tool's "findings" code. A three-valued gate whose 2 can be produced by the
 # launcher is a two-valued gate.
+# The guard type-checks the workspace, so the workspace's Go version must build and run it.
+# Its own go.mod and the fixtures name older ones, which GOWORK=off would otherwise pick where
+# the installed Go is older than go.work's.
+GOTOOLCHAIN="$(go env GOVERSION)"
+export GOTOOLCHAIN
 GOWORK=off go build -C backend/tools/phaseguard -o "$BIN" ./cmd/phaseguard
 
 # ---------------------------------------------------------------------------
@@ -1478,7 +1483,10 @@ fi
 # because they are about the comparison rather than about the load: how many services were
 # actually compared, and how many components were matched on the stop side. Both are in
 # backend/tools/phaseguard/symmetry.go with the reasoning beside them.
-"$BIN" -dir=. \
+#
+# GOOS=linux: the services and the edge agent are Linux programs, and the agent does not
+# type-check for another system. It keeps a run on Windows equal to the one in CI.
+GOOS=linux "$BIN" -dir=. \
   -min-packages=100 -min-files=500 \
   -min-initialize-entries=20 -min-start-entries=20 -min-stop-entries=20 \
   "${PATTERNS[@]}"
