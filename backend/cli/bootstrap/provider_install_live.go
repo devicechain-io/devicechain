@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -33,10 +34,11 @@ func providerPublishLock(path string) error {
 }
 
 type providerInstallFence struct {
-	k        kubernetes.Interface
-	uid      string
-	claim    *Claim
-	observer func(context.Context) error
+	k         kubernetes.Interface
+	uid       string
+	claim     *Claim
+	observer  func(context.Context) error
+	lifecycle *providerLifecycle
 }
 
 func (f *providerInstallFence) target(ctx context.Context) error {
@@ -55,7 +57,12 @@ func (f *providerInstallFence) check(ctx context.Context) error {
 			return err
 		}
 	}
-	if f.claim == nil || f.claim.ConfirmHeld(ctx) != nil {
+	if f.lifecycle != nil {
+		if err := f.lifecycle.unchanged(ctx); err != nil {
+			return err
+		}
+	}
+	if f.claim == nil || f.claim.ConfirmHeldFor(ctx, fenceWriteWindow) != nil {
 		return errors.New("provider install stopped, dcctl cluster lease unverified")
 	}
 	return nil
@@ -69,7 +76,10 @@ func (f *providerInstallFence) acquire(ctx context.Context, kubeContext string) 
 		return errTarget
 	}
 	held, err := PeekClaim(ctx, f.k, ns)
-	if err != nil || held != nil {
+	if held != nil {
+		return fmt.Errorf("dcctl cluster lease unavailable: %w", heldError(held, kubeContext))
+	}
+	if err != nil {
 		return errors.New("dcctl cluster lease unavailable")
 	}
 	namespaces := f.k.CoreV1().Namespaces()
@@ -88,7 +98,25 @@ func (f *providerInstallFence) acquire(ctx context.Context, kubeContext string) 
 	}
 	f.claim, err = acquireClaim(ctx, f.k, ns, "", kubeContext, f.target)
 	if err != nil {
-		return errors.New("cannot acquire dcctl cluster lease")
+		return fmt.Errorf("cannot acquire dcctl cluster lease: %w", err)
+	}
+	return nil
+}
+
+// Every live entry point waits out a predecessor's last bounded request
+// before inspecting state for mutation. Check the receipt and lease again
+// after the wait, including on recovery without Helm.
+func (f *providerInstallFence) acquireSettled(ctx context.Context, kubeContext string) error {
+	if err := f.acquire(ctx, kubeContext); err != nil {
+		return err
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.claim.cancelWorkOnLoss(cancel)
+	if err := f.settle(work); err != nil {
+		releaseErr := f.claim.ReleaseChecked(context.WithoutCancel(ctx))
+		f.claim = nil
+		return errors.Join(err, releaseErr)
 	}
 	return nil
 }
@@ -107,7 +135,7 @@ type providerInstallSteps struct {
 func liveProviderSteps() providerInstallSteps {
 	return providerInstallSteps{
 		verify: func(ctx context.Context, r *providerRun, stage provider.MarkerStage) provider.DatabaseReport {
-			return r.p.installDatabases(r.inputs).VerifyDatabases(ctx, stage)
+			return r.verifyDatabases(ctx, stage)
 		},
 		connect: (*providerRun).connect,
 		seed:    (*providerRun).seed,
@@ -181,23 +209,25 @@ func (o ProviderInstallOptions) prepareProvider(ctx context.Context, p providerP
 	if report := steps.verify(ctx, r, stage); len(report.Problems) != 0 {
 		return errProviderDB
 	}
-	if err := fence.acquire(ctx, r.o.Context); err != nil {
+	acquire := fence.acquireSettled
+	if steps.offlineOnly {
+		acquire = fence.acquire
+	}
+	if err := acquire(ctx, r.o.Context); err != nil {
 		return err
 	}
 	err = r.installHeld(ctx, c, steps, trust, existing, o.ReplacePendingTrust)
 	if steps.rollout != nil {
 		// The caller retains this lease through rollout and publication.
-		fence.observer = nil
 		return err
 	}
-	if releaseErr := fence.claim.ReleaseChecked(ctx); releaseErr != nil {
+	if releaseErr := fence.claim.ReleaseHeld(ctx); errors.Is(releaseErr, errClaimNotHeld) {
+		return errors.Join(err, errors.New("provider install stopped, dcctl cluster lease lost"))
+	} else if releaseErr != nil {
 		return errors.Join(err, errors.New("could not release dcctl cluster lease. Check the lease before retrying"))
 	}
 	if err != nil {
 		return err
-	}
-	if fence.claim.Lost() {
-		return errors.New("provider install stopped, dcctl cluster lease lost")
 	}
 	if _, err := fmt.Fprintln(out, "Provider databases bootstrapped, trust Secrets prepared and adoption isolation verified. No provider workloads or public route deployed. Enrollment and finalization remain. Sign-in is unavailable."); err != nil {
 		return errors.New("could not write provider install summary")
@@ -251,6 +281,15 @@ func (r *providerRun) bootstrapForInstall(ctx context.Context, c providerInstall
 	if err := steps.connect(r, ctx); err != nil {
 		return errProviderDB
 	}
+	if steps.rollout != nil {
+		user, inputs, err := providerAuthorization(ctx, r.k, r.p, "bootstrap")
+		if err != nil || user != r.operator || !reflect.DeepEqual(inputs, r.inputs) {
+			return errTarget
+		}
+		if err = steps.rollout.start(ctx); err != nil {
+			return err
+		}
+	}
 	r.s.inspect = false
 	return r.run(ctx, io.Discard, func(r *providerRun, ctx context.Context, key, fp string, out io.Writer) error {
 		// Publication has now proved the actual escrow destination writable.
@@ -259,9 +298,25 @@ func (r *providerRun) bootstrapForInstall(ctx context.Context, c providerInstall
 			if err := r.s.beforeWrite(ctx); err != nil {
 				return err
 			}
+			l := fenceFromSecrets(r.s)
+			if l != nil {
+				if l.state.Objects["Secret/"+consoleTrust] != existing.UID {
+					return providerSecretError(consoleTrust)
+				}
+				if err := l.plan(ctx, "delete Secret/"+consoleTrust, ""); err != nil {
+					return err
+				}
+			}
 			pre := &metav1.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}
-			if err := r.s.api.Delete(ctx, consoleTrust, metav1.DeleteOptions{Preconditions: pre}); err != nil {
+			if err := providerWrite(ctx, r.s.install.claim, "replacing provider trust", func(ctx context.Context) error {
+				return r.s.api.Delete(ctx, consoleTrust, metav1.DeleteOptions{Preconditions: pre})
+			}); err != nil {
 				return providerSecretError(consoleTrust)
+			}
+			if l != nil {
+				if err := l.observed(ctx, "Secret/"+consoleTrust, "", ""); err != nil {
+					return err
+				}
 			}
 		}
 		s := r.s

@@ -5,6 +5,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/devicechain-io/dcctl/bootstrap"
@@ -16,6 +18,12 @@ const fleetManagerHelp = `The observer workload is observation-only. It watches 
 record on the management cluster. It holds no provider credentials and writes nothing.
 The provider commands can write to provider databases and Secrets. Neither the
 observer nor those commands change a managed DeviceChain instance.`
+
+const observerOwnershipHelp = `dcctl treats an identical observer installed directly with Helm as its own.
+Run one command at a time. Pause automation until Helm finishes.
+An open provider request or provider revision blocks observer changes.
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun`
 
 // fleetManagerRunner is the seam the command tests replace, so flag handling and errors are
 // tested without a cluster.
@@ -43,14 +51,16 @@ func newFleetManagerCommand(run fleetManagerRunner) *cobra.Command {
 	var opts bootstrap.FleetManagerInstallOptions
 	install := &cobra.Command{
 		Use:   "install",
-		Short: "Install the fleet manager, or upgrade the one this command installed",
+		Short: "Install or upgrade the fleet observer",
 		Long: fleetManagerHelp + `
 
 Installs the devicechain-fleet chart carried in this dcctl as the Helm release devicechain-fleet:
 the FleetManager CustomResourceDefinition, the cluster's FleetManager record, and one replica of
 this release's operator image in its fleet-manager mode, pinned by the digest the release
-published. Re-running it upgrades the same release; it refuses a release in another namespace,
-one it did not install, one with an operation in progress, and a downgrade.`,
+published. Re-running it upgrades the same observer. It refuses another namespace,
+an unrecognized chart, an operation in progress or a downgrade.
+
+` + observerOwnershipHelp,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -74,7 +84,9 @@ one it did not install, one with an operation in progress, and a downgrade.`,
 
 Uninstalls the Helm release devicechain-fleet: the FleetManager record, the Deployment, its
 ServiceAccount and permissions. The CustomResourceDefinition and the namespace are kept. A
-namespace with no release is a no-op. Requires --yes.`,
+namespace with no release is a no-op. Requires --yes.
+
+` + observerOwnershipHelp,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -156,12 +168,23 @@ kubeconfig runs as usual and can write its own cache or messages.
 Otherwise prepare the databases and trust Secrets, verify adoption isolation
 and start the private workloads. Complete provider enroll and provider finalize
 separately. Repeat install with the same request and escrow to verify every
-endpoint, publish the issuer and console routes and confirm Gateway HTTPS.`,
+endpoint, publish the issuer and console routes and confirm Gateway HTTPS.
+The installer records ownership and progress in the observer namespace.
+Retry with the original request. A live retry withdraws acknowledged routes
+from interrupted publication before checking installation prerequisites.
+
+Exit status: 0 when the console is published and verified, 20 when the private
+workloads are ready and the first operator has to enroll and be finalized, 1 for
+every other result. With status 20 the only line on standard output is
+"provider-install-outcome: awaiting-enrollment".
+
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			o.Context, o.Namespace = *kubeContext, *namespace
-			return run(cmd.Context(), o, cmd.OutOrStdout())
+			return installOutcome(cmd.OutOrStdout(), run(cmd.Context(), o, cmd.OutOrStdout()))
 		},
 	}
 	flags := sub.Flags()
@@ -175,6 +198,28 @@ endpoint, publish the issuer and console routes and confirm Gateway HTTPS.`,
 	flags.BoolVar(&o.ReplacePendingTrust, "replace-pending-trust", false, "Preview. Correct console trust for this request only while both databases are empty and pending")
 	flags.BoolVar(&o.DryRun, "dry-run", false, "Preview. Check prerequisites and render each phase without changing anything")
 	return sub
+}
+
+const (
+	awaitingEnrollmentStatus = 20
+	awaitingEnrollmentLine   = "provider-install-outcome: awaiting-enrollment"
+)
+
+type awaitingEnrollment struct{ error }
+
+func (awaitingEnrollment) ExitCode() int   { return awaitingEnrollmentStatus }
+func (e awaitingEnrollment) Unwrap() error { return e.error }
+
+// installOutcome gives only the planned stop its own exit status. The comparison is == on purpose:
+// joined with any other failure it is an ordinary error.
+func installOutcome(out io.Writer, err error) error {
+	if err != bootstrap.ErrAwaitingEnrollment {
+		return err
+	}
+	if _, werr := fmt.Fprintln(out, awaitingEnrollmentLine); werr != nil {
+		return errors.Join(err, errors.New("could not write the install outcome"))
+	}
+	return awaitingEnrollment{err}
 }
 
 func addProviderPlanFlag(flags *pflag.FlagSet, o *bootstrap.ProviderOptions) {

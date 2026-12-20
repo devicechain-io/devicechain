@@ -52,6 +52,20 @@ func Serving(ms *core.Microservice, cfg config.DatastoreConfiguration) (*rdb.Rdb
 
 // Migrate rechecks the marker on the owner coordinates before running DDL.
 func Migrate(ctx context.Context, ms *core.Microservice, issuer string) error {
+	return MigrateFenced(ctx, ms, issuer, nil)
+}
+
+func MigrateFenced(ctx context.Context, ms *core.Microservice, issuer string, check func(context.Context) error) error {
+	if err := CheckMigrationTarget(ctx, ms, issuer); err != nil {
+		return err
+	}
+	db := MigrationManager(ms)
+	db.BeforeMigrationCommit = check
+	return db.RunMigrate(ctx)
+}
+
+// CheckMigrationTarget verifies the database marker as the migration owner.
+func CheckMigrationTarget(ctx context.Context, ms *core.Microservice, issuer string) error {
 	cfg := ms.InstanceConfiguration.Persistence.Rdb
 	pool := config.MicroserviceDatastoreConfiguration{}
 	guest := rdb.NewGuest(ms, "provider-migrate", cfg, pool)
@@ -66,7 +80,12 @@ func Migrate(ctx context.Context, ms *core.Microservice, issuer string) error {
 	if ms.FunctionalArea != Area || issuer == "" || guest.DB(ctx).Raw(`SELECT pg_catalog.shobj_description(oid,'pg_database') FROM pg_catalog.pg_database WHERE datname=current_database() AND datdba=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user)`).Row().Scan(&marker) != nil || marker != Marker(issuer) {
 		return errors.New("unmarked provider identity database or wrong owner")
 	}
-	db := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), Migrations, cfg, pool)
+	return nil
+}
+
+// MigrationManager supplies the same chain and grants to offline installers.
+func MigrationManager(ms *core.Microservice) *rdb.RdbManager {
+	db := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), Migrations, ms.InstanceConfiguration.Persistence.Rdb, config.MicroserviceDatastoreConfiguration{})
 	db.RuntimeGrants = Grants()
-	return db.RunMigrate(ctx)
+	return db
 }

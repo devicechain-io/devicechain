@@ -691,6 +691,26 @@ func (c *Claim) Release(ctx context.Context) {
 // "this run holds nothing"), and an error when the API server would not say, or refused the
 // delete: that lease is still on the cluster in this run's name.
 func (c *Claim) ReleaseChecked(ctx context.Context) error {
+	_, err := c.release(ctx)
+	return err
+}
+
+// errClaimNotHeld is a release that found the lease already gone or held by someone else.
+var errClaimNotHeld = errors.New("the cluster lock was already gone or held by another run")
+
+// ReleaseHeld is ReleaseChecked for a caller whose result is only true if the lease was its own to
+// the end: giving back a lease this run no longer held is an error too. Lost cannot answer that,
+// because the renewal loop may not have looked since.
+func (c *Claim) ReleaseHeld(ctx context.Context) error {
+	held, err := c.release(ctx)
+	if err == nil && (!held || c.Lost()) {
+		return errClaimNotHeld
+	}
+	return err
+}
+
+// release reports whether this run still held the lease when it gave it back.
+func (c *Claim) release(ctx context.Context) (held bool, err error) {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
 
@@ -711,34 +731,36 @@ func (c *Claim) ReleaseChecked(ctx context.Context) error {
 	for range releaseAttempts {
 		cur, err := leases.Get(ctx, claimLeaseName, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			return nil
+			return false, nil
 		}
 		if err != nil {
-			return fmt.Errorf("reading the cluster lock to give it back: %w", err)
+			return false, fmt.Errorf("reading the cluster lock to give it back: %w", err)
 		}
 		if ptrString(cur.Spec.HolderIdentity) != c.holder {
-			return nil
+			return false, nil
 		}
 		uid := cur.UID
 		rv := cur.ResourceVersion
 		if c.checkCluster != nil {
 			if err := c.checkCluster(ctx); err != nil {
-				return err
+				return false, err
 			}
 		}
 		err = leases.Delete(ctx, claimLeaseName, metav1.DeleteOptions{
 			Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
 		})
 		switch {
-		case err == nil, apierrors.IsNotFound(err):
-			return nil
+		case err == nil:
+			return true, nil
+		case apierrors.IsNotFound(err):
+			return false, nil
 		case apierrors.IsConflict(err):
 			continue
 		default:
-			return fmt.Errorf("deleting the cluster lock %s/%s: %w", c.ns, claimLeaseName, err)
+			return false, fmt.Errorf("deleting the cluster lock %s/%s: %w", c.ns, claimLeaseName, err)
 		}
 	}
-	return fmt.Errorf("the cluster lock %s/%s kept changing while this run, still its holder, tried to delete it", c.ns, claimLeaseName)
+	return false, fmt.Errorf("the cluster lock %s/%s kept changing while this run, still its holder, tried to delete it", c.ns, claimLeaseName)
 }
 
 // ReleaseSaying gives the lock back like Release, but a lock that could not be given back is

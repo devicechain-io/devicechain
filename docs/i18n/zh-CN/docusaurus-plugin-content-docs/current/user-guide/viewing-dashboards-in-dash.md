@@ -17,6 +17,9 @@ import GuideShot from '@site/src/components/GuideShot';
 已发布仪表板版本和设备读数，无需登录。配置、创建或撤销链接的方法见
 [公开仪表板分享链接](./dashboards.md#public-dashboard-share-links)。
 
+新建的分享链接会保留已发布仪表板的**立体**或**立体玻璃**设置。启用立体外观后，查看器会遵循你的
+浅色、深色和减少动态效果偏好。以前创建的链接仍使用平面外观。要分享立体外观，请创建新的链接。
+
 ## 登录 {#signing-in}
 
 查看器有自己的登录表单，包含 **Email**（电子邮件）、**Password**（密码）、**Sign in**（登录）和 **Sign in with SSO**（使用单点登录），以及语言切换。使用单点登录时，先输入你的电子邮件地址，再选择 **Sign in with SSO**。如果你的账户属于多个租户，查看器会要求你选择其中一个。

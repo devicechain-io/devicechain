@@ -37,6 +37,7 @@ const (
 type sharePayload struct {
 	SchemaVersion int                        `json:"schemaVersion"`
 	Title         string                     `json:"title"`
+	Depth         string                     `json:"depth,omitempty"`
 	Columns       int                        `json:"columns"`
 	Breakpoints   map[string]shareBreakpoint `json:"breakpoints"`
 	Widgets       []shareWidget              `json:"widgets"`
@@ -71,6 +72,7 @@ type shareDefinitionIn struct {
 			Columns int `json:"columns"`
 		} `json:"grid"`
 		Breakpoints map[string]json.RawMessage `json:"breakpoints"`
+		Depth       json.RawMessage            `json:"depth"`
 	} `json:"canvas"`
 	Slots   map[string]shareSlotIn `json:"slots"`
 	Widgets []shareWidgetIn        `json:"widgets"`
@@ -123,6 +125,11 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 	}
 	payload := sharePayload{SchemaVersion: 1, Title: def.Title, Columns: columns,
 		Breakpoints: map[string]shareBreakpoint{}, Widgets: make([]shareWidget, 0, len(def.Widgets))}
+	// Match the signed-in parser: only the two known looks opt in to Depth.
+	var depth string
+	if json.Unmarshal(def.Canvas.Depth, &depth) == nil && (depth == "solid" || depth == "glass") {
+		payload.Depth = depth
+	}
 	for label, rawBP := range def.Canvas.Breakpoints {
 		bp, err := compileBreakpoint(label, rawBP, columns)
 		if err != nil {

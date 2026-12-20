@@ -44,21 +44,27 @@ func (p providerPlan) checkProviderAdoption(ctx context.Context, k kubernetes.In
 	return d.ActivateAdoption(ctx, p.Project, keys[p.Project], offline)
 }
 
-// The chart has one adoption writer. A missing Deployment alone misses
-// orphaned ReplicaSets and terminating pods. Refuse unknown or partial lists.
+// Both services write provider state. Include orphaned ReplicaSets and
+// terminating pods even after scale-down. Unknown or partial reads fail closed.
 func providerWritersOffline(ctx context.Context, k kubernetes.Interface, ns string) bool {
-	const name = "devicechain-fleet-provider"
 	if k == nil || ns == "" {
 		return false
 	}
-	_, err := k.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
-	if !apierrors.IsNotFound(err) {
+	for _, name := range []string{providerService, identityService} {
+		dep, err := k.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+		if !apierrors.IsNotFound(err) && (err != nil || dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 || dep.Status.Replicas != 0) {
+			return false
+		}
+	}
+	opts := metav1.ListOptions{LabelSelector: "app.kubernetes.io/name in (" + providerService + "," + identityService + ")"}
+	sets, err := k.AppsV1().ReplicaSets(ns).List(ctx, opts)
+	if err != nil || sets.Continue != "" {
 		return false
 	}
-	opts := metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + name}
-	sets, err := k.AppsV1().ReplicaSets(ns).List(ctx, opts)
-	if err != nil || sets.Continue != "" || len(sets.Items) != 0 {
-		return false
+	for _, set := range sets.Items {
+		if set.Spec.Replicas == nil || *set.Spec.Replicas != 0 || set.Status.Replicas != 0 {
+			return false
+		}
 	}
 	pods, err := k.CoreV1().Pods(ns).List(ctx, opts)
 	return err == nil && pods.Continue == "" && len(pods.Items) == 0

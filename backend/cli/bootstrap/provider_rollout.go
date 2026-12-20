@@ -22,11 +22,15 @@ import (
 	"github.com/devicechain-io/dc-user-management/identity"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
+
+// ErrAwaitingEnrollment is the planned stop of an installation: the private workloads are verified
+// and the first operator has to enrol. A caller must compare it with ==. errors.Is also finds it
+// beside a second failure, such as a lost lease, and that run did not stop as planned.
+var ErrAwaitingEnrollment = errors.New("private rollout ready. Complete provider enroll and separately authorized provider finalize, then repeat install without --temporary-file. For uncertain enrollment, compare provider resolve with the original incarnation and use provider recover if needed")
 
 type providerRollout struct {
 	o        ProviderInstallOptions
@@ -37,6 +41,8 @@ type providerRollout struct {
 	phases   [4]phaseRender
 	last     *release.Release
 	phase    providerInstallPhase
+	before   providerReceipt
+	started  bool
 	fence    *providerInstallFence
 	trust    map[string][]byte
 	routes   [2]routeTarget
@@ -52,6 +58,10 @@ type providerRollout struct {
 	verify   func(context.Context, bool) error
 }
 
+func providerRoutes(issuer, console *url.URL) [2]routeTarget {
+	return [2]routeTarget{{issuerRoute, "fleet-issuer", "HTTPRoute", identityService, httpRouteGVR, issuer}, {consoleRoute, "fleet-console", "TLSRoute", providerService, tlsRouteGVR, console}}
+}
+
 func newProviderRollout(o ProviderInstallOptions, p providerPlan, c providerInstallCluster, img providerImages) (*providerRollout, error) {
 	ch, err := fleetChart(img.operator.Tag)
 	if err != nil {
@@ -61,7 +71,7 @@ func newProviderRollout(o ProviderInstallOptions, p providerPlan, c providerInst
 	console, _ := url.Parse(strings.TrimSuffix(p.Callback, builtinProviderCallback))
 	r := &providerRollout{o: o, p: p, c: c, img: img, chart: ch, timeout: helmTimeout,
 		fence:  &providerInstallFence{k: c.typed, uid: p.ClusterUID},
-		routes: [2]routeTarget{{issuerRoute, "fleet-issuer", "HTTPRoute", identityService, httpRouteGVR, issuer}, {consoleRoute, "fleet-console", "TLSRoute", providerService, tlsRouteGVR, console}}}
+		routes: providerRoutes(issuer, console)}
 	r.probe, r.external, r.verify = r.probeEndpoint, r.outside, r.prepared
 	if err := r.render(ch); err != nil {
 		return nil, err
@@ -74,13 +84,22 @@ func deployProvider(ctx context.Context, o ProviderInstallOptions, p providerPla
 	if err != nil {
 		return err
 	}
-	if err = r.readRevision(ctx); err != nil {
+	return r.deploy(ctx, out, steps)
+}
+
+func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps providerInstallSteps) error {
+	o, p, c := r.o, r.p, r.c
+	if err := r.inspect(ctx); err != nil {
+		return err
+	}
+	if r.phase != providerObserverPhase && o.ReplacePendingTrust {
+		return errors.New("cannot replace trust after provider rollout")
+	}
+	var err error
+	if r.trust, err = o.consoleTrust(p); err != nil {
 		return err
 	}
 	if r.phase == providerObserverPhase {
-		if r.trust, err = o.consoleTrust(p); err != nil {
-			return err
-		}
 		if err = r.certificates(ctx); err != nil {
 			return err
 		}
@@ -93,16 +112,15 @@ func deployProvider(ctx context.Context, o ProviderInstallOptions, p providerPla
 		// An earlier offline install may have completed without making
 		// the first Helm write. Do not require its consumed temporary
 		// password or replay migrations. Repeat the exclusive proof below.
-		if !o.ReplacePendingTrust && r.prepared(ctx, false) == nil {
-			err = r.fence.acquire(ctx, o.Context)
-		} else {
+		if o.ReplacePendingTrust || r.verify(ctx, false) != nil {
 			steps.rollout = r
 			err = o.prepareProvider(ctx, p, c, io.Discard, steps)
 		}
-	} else if o.ReplacePendingTrust {
-		return errors.New("cannot replace trust after provider rollout")
-	} else {
-		err = r.fence.acquire(ctx, o.Context)
+	} else if err = r.verify(ctx, false); err != nil {
+		return err
+	}
+	if err == nil && r.fence.claim == nil {
+		err = r.fence.acquireSettled(ctx, o.Context)
 	}
 	if r.fence.claim == nil {
 		if err == nil {
@@ -114,14 +132,9 @@ func deployProvider(ctx context.Context, o ProviderInstallOptions, p providerPla
 	defer cancel()
 	r.fence.claim.cancelWorkOnLoss(cancel)
 	if err == nil {
-		// Re-read Helm history and both live routes in run after any
-		// previous holder's last request has had a full window to settle.
-		err = r.settle(work, providerRequestLimit)
-	}
-	if err == nil {
 		err = r.run(work)
 	}
-	if releaseErr := r.fence.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || r.fence.claim.Lost() {
+	if releaseErr := r.fence.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
 	return r.report(out, err)
@@ -205,7 +218,7 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 		return errors.New("provider finalization receipt conflicts with this realm")
 	}
 	if !done {
-		return errors.New("private rollout ready. Complete provider enroll and separately authorized provider finalize, then repeat install without --temporary-file. For uncertain enrollment, compare provider resolve with the original incarnation and use provider recover if needed")
+		return ErrAwaitingEnrollment
 	}
 	store, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: key}, run.um.db)
 	if err != nil {
@@ -236,17 +249,17 @@ func (r *providerRollout) until(ctx context.Context, check func(context.Context)
 	return err
 }
 
-func (r *providerRollout) settle(ctx context.Context, bound time.Duration) error {
-	if err := r.fence.check(ctx); err != nil {
+func (f *providerInstallFence) settle(ctx context.Context) error {
+	if err := f.check(ctx); err != nil {
 		return err
 	}
-	timer := time.NewTimer(bound)
+	timer := time.NewTimer(providerRequestLimit)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return r.fence.check(ctx)
+		return f.check(ctx)
 	}
 }
 
@@ -264,7 +277,10 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 		}
 		// This synchronous installer owns the pending write under the cluster
 		// lease. A new holder can continue only the same request and chart.
-		complete := r.last.Info.Status == release.StatusDeployed
+		if err = r.start(ctx); err != nil {
+			return err
+		}
+		complete := r.last.Info.Status == release.StatusDeployed && r.fence.lifecycle.state.Operation.Phase != "withdrawing"
 		for i, t := range r.routes {
 			obj, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
 			if e != nil || r.record.UID[i] == "" || !r.routeOwner(obj, i) {
@@ -304,6 +320,11 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 		return err
 	}
 	if r.phase != providerPublishPhase {
+		if !r.started {
+			if err = r.start(ctx); err != nil {
+				return err
+			}
+		}
 		if err = r.stage(ctx); err != nil {
 			return err
 		}
@@ -340,12 +361,29 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	}
 	if r.phase == providerPublishPhase {
 		// Recheck a prior successful publication in place.
-		return r.unchanged(ctx, inventory, 2)
+		if err = r.unchanged(ctx, inventory, 2); err != nil {
+			return err
+		}
+	} else {
+		if err = r.unchanged(ctx, inventory, 0); err != nil {
+			return err
+		}
+		if err = r.publish(ctx, inventory); err != nil {
+			return err
+		}
+		// A route can disappear between marking Helm deployed and
+		// collecting the final inventory. Close its peer on failure.
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, r.withdraw(ctx))
+			}
+		}()
 	}
-	if err = r.unchanged(ctx, inventory, 0); err != nil {
+	live, err := r.ownership(ctx)
+	if err != nil {
 		return err
 	}
-	return r.publish(ctx, inventory)
+	return r.fence.lifecycle.complete(ctx, live)
 }
 
 func (r *providerRollout) stage(ctx context.Context) error {
@@ -378,6 +416,19 @@ func (r *providerRollout) stage(ctx context.Context) error {
 		}
 		if err = r.until(ctx, func(ctx context.Context) error { return r.ready(ctx, phase == providerPrivatePhase) }); err != nil {
 			return err
+		}
+		if phase == providerIdentityPhase {
+			// The broker controller has now provisioned its claim.
+			live, e := r.ownership(ctx)
+			if e != nil {
+				return e
+			}
+			if live.Objects["PersistentVolumeClaim/"+brokerClaim] == "" {
+				return ownershipError("PersistentVolumeClaim/" + brokerClaim)
+			}
+			if e = r.fence.lifecycle.start(ctx, live); e != nil {
+				return e
+			}
 		}
 		if err = r.finish(ctx); err != nil {
 			return err
@@ -481,20 +532,9 @@ func (r *providerRollout) publish(ctx context.Context, inventory privateInventor
 	defer func() {
 		if err != nil {
 			if uncertain {
-				if e := r.settle(ctx, providerRequestLimit); e != nil {
+				if e := r.fence.settle(ctx); e != nil {
 					err = errors.Join(err, e)
 					return
-				}
-			}
-			// A storage update can commit despite a lost response.
-			record := r.record
-			if e := r.readRevision(ctx); e != nil || r.phase != providerPublishPhase || record.Operation != r.record.Operation {
-				err = errors.Join(err, errRevision)
-				return
-			}
-			for i, uid := range record.UID {
-				if uid != "" {
-					r.record.UID[i] = uid
 				}
 			}
 			err = errors.Join(err, r.withdraw(ctx))
@@ -516,14 +556,22 @@ func (r *providerRollout) publish(ctx context.Context, inventory privateInventor
 			// the unanswered POST might still commit.
 			return fmt.Errorf("%s publication failed or acknowledgement lost", t.name)
 		}
+		if !r.routeOwner(live, i) {
+			return ambiguousRoute(t.kind + "/" + t.name)
+		}
 		r.record.UID[i] = live.GetUID()
+		// The receipt is the first durable acknowledgement. A successor
+		// can close traffic even if the following Helm update never ran.
+		l := r.fence.lifecycle
+		next := l.state
+		next.Operation.Withdrawal = r.withdrawal()
+		if err = l.save(ctx, next); err != nil {
+			return err
+		}
 		if err = r.status(ctx, r.last.Version, release.StatusPendingUpgrade); err != nil {
 			return err
 		}
 		r.last.Info.Notes = r.record.notes()
-		if !r.routeOwner(live, i) {
-			return fmt.Errorf("%s publication changed during admission", t.name)
-		}
 		if err = r.until(ctx, func(ctx context.Context) error { return r.boundary(ctx, i+1) }); err != nil {
 			return err
 		}
@@ -539,44 +587,27 @@ func (r *providerRollout) publish(ctx context.Context, inventory privateInventor
 	return r.markDeployed(ctx)
 }
 
+func (r *providerRollout) withdrawal() *providerWithdrawal {
+	return &providerWithdrawal{Operation: r.record.Operation, UID: r.record.UID,
+		Issuer: r.routes[0].origin.Hostname(), Console: r.routes[1].origin.Hostname()}
+}
+
 func (r *providerRollout) withdraw(ctx context.Context) error {
-	// Persist withdrawal intent before deleting either route, including
-	// recovery of a previously deployed pair with a missing member.
+	l := r.fence.lifecycle
+	w := r.withdrawal()
+	if err := l.closePublication(ctx, r.c.dyn, w); err != nil {
+		return err
+	}
+	// Helm may have committed an update despite a lost reply. Read it
+	// again only after closing traffic, before returning to private values.
+	if err := r.readRevision(ctx); err != nil || r.phase != providerPublishPhase || r.record.Operation != w.Operation || r.last.Version != l.state.Revision {
+		return errRevision
+	}
 	if r.last.Info.Status == release.StatusDeployed {
 		if err := r.status(ctx, r.last.Version, release.StatusPendingUpgrade); err != nil {
 			return err
 		}
 		r.last.Info.Status = release.StatusPendingUpgrade
-	}
-	var problems []error
-	for _, i := range []int{1, 0} {
-		t := r.routes[i]
-		api := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace)
-		obj, err := api.Get(ctx, t.name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil || !r.canWithdraw(obj, i) {
-			problems = append(problems, fmt.Errorf("cannot withdraw foreign or changed %s", t.name))
-			continue
-		}
-		if err = r.guard(ctx); err != nil {
-			return err
-		}
-		uid, rv := obj.GetUID(), obj.GetResourceVersion()
-		err = providerWrite(ctx, r.fence.claim, "withdrawing "+t.name, func(ctx context.Context) error {
-			return api.Delete(ctx, t.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
-		})
-		if err != nil && !apierrors.IsNotFound(err) {
-			problems = append(problems, fmt.Errorf("%s withdrawal failed", t.name))
-			continue
-		}
-		if _, err = api.Get(ctx, t.name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			problems = append(problems, fmt.Errorf("%s withdrawal unconfirmed", t.name))
-		}
-	}
-	if err := errors.Join(problems...); err != nil {
-		return err
 	}
 	// The interrupted revision may still have a deployed predecessor.
 	// Close that record as well, or Helm would see two deployed releases.
@@ -599,9 +630,6 @@ func (r *providerRollout) withdraw(ctx context.Context) error {
 	return nil
 }
 
-func (r *providerRollout) canWithdraw(obj *unstructured.Unstructured, i int) bool {
-	if uid := r.record.UID[i]; uid != "" {
-		return obj.GetUID() == uid && obj.GetResourceVersion() != ""
-	}
-	return r.routeOwner(obj, i)
+func ambiguousRoute(key string) error {
+	return fmt.Errorf("foreign or unacknowledged %s: close traffic externally, verify the creation UID in API audit logs and resolve the conflicting route before retrying the original request", key)
 }
