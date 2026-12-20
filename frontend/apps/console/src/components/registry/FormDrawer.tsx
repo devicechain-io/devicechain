@@ -19,6 +19,7 @@ import {
 export function FormDrawer({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   title,
   description,
   children,
@@ -27,6 +28,7 @@ export function FormDrawer({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   title: string;
   description?: string;
   children: ReactNode;
@@ -37,7 +39,7 @@ export function FormDrawer({
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" data-shot="drawer" data-shot-drawer={shot} className={cn('w-full overflow-y-auto sm:max-w-lg', contentClassName)}>
+      <SheetContent side="right" data-shot="drawer" data-shot-drawer={shot} onCloseAutoFocus={onCloseAutoFocus} className={cn('w-full overflow-y-auto sm:max-w-lg', contentClassName)}>
         <SheetHeader className="mb-6">
           <SheetTitle>{title}</SheetTitle>
           {description && <SheetDescription>{description}</SheetDescription>}

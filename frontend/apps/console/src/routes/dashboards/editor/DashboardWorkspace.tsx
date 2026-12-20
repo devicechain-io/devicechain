@@ -12,7 +12,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ClipboardPaste, Download, FlaskConical, History, Redo2, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, Download, FlaskConical, History, Redo2, Share2, Trash2, Undo2 } from 'lucide-react';
 import { mayWrite } from '@/lib/scope';
 import {
   addWidget,
@@ -113,6 +113,7 @@ import { inlineFindings, layoutFindingsOf, LAYOUT_FINDING_KEYS, publishLayoutBlo
 import { WorkspaceConnection } from './WorkspaceConnection';
 import { exportDefinitionJson } from './exportDefinition';
 import { DashboardImportDrawer } from '../import/DashboardImportDrawer';
+import { ShareDashboardDrawer } from '../ShareDashboardDrawer';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
 import { useEditHistory, type EditAction, type EditLabel } from './useEditHistory';
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
@@ -554,6 +555,7 @@ export function DashboardWorkspace({
   // Advanced after every save/rollback so a subsequent save doesn't self-conflict.
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | null>(updatedAt);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [shareTrigger, setShareTrigger] = useState<HTMLButtonElement | null>(null);
   // A rollback landed on a board saved by a newer release: nothing here may draw or save it.
   const [newerBoard, setNewerBoard] = useState(false);
   // Clone hands the board on screen to the import flow: a new token, checked, saved as a draft.
@@ -1037,6 +1039,12 @@ export function DashboardWorkspace({
     absolute: timeRangeAbsoluteLabels(t),
   };
 
+  const shareButton = (
+    <Button variant="outline" size="sm" onClick={(event) => setShareTrigger(event.currentTarget)}>
+      <Share2 size={14} /> {t('share')}
+    </Button>
+  );
+
   const viewActions = (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <TimeRangeBar
@@ -1059,6 +1067,7 @@ export function DashboardWorkspace({
           browser, and make no request of their own. */}
       {canEdit && (
         <>
+          {shareButton}
           <Button variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
             {t('workspaceEdit')}
           </Button>
@@ -1118,6 +1127,7 @@ export function DashboardWorkspace({
       {previewControl}
       {exportMenu}
       {historyButton}
+      {shareButton}
       {saveButton}
       <Button variant="outline" size="sm" onClick={toggleMode}>
         {t('workspaceDone')}
@@ -1399,6 +1409,18 @@ export function DashboardWorkspace({
           toast(t('created', { token: created }));
           setCloneOpen(false);
           navigate(`/dashboards/${encodeURIComponent(created)}`);
+        }}
+      />
+    )}
+    {canEdit && shareTrigger && (
+      <ShareDashboardDrawer
+        token={token}
+        name={heading}
+        trigger={shareTrigger}
+        onClose={() => setShareTrigger(null)}
+        onShared={(count) => {
+          toast(count === 0 ? t('sharedWithNobody', { name: heading }) : t('sharedToast', { name: heading, count }));
+          setShareTrigger(null);
         }}
       />
     )}

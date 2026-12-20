@@ -753,8 +753,7 @@ mutation {
 
 ## Public dashboard share links {#public-dashboard-share-links}
 
-Public dashboard share links are available through the API and are off by default
-(`tenants: []`). Before enabling them for named tenants:
+Public dashboard share links are off by default (`tenants: []`). Before enabling them for named tenants:
 
 - **Tenant allowlist.** Set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list
   of tenant tokens. Apply it with `dcctl upgrade --values` and include all existing overrides you
@@ -777,14 +776,32 @@ Public dashboard share links are available through the API and are off by defaul
   backup. Set it through `functionalAreas.dashboard-management.extraEnv` and apply the
   change to all dashboard-management pods.
 
-A tenant administrator can issue a read-only link for a customer the dashboard is already shared
-with. Anyone with the link can open `/dash/share.html#<credential>` and view the dashboard and its
-eligible device readings without signing in. See [Opening a public share link](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
+An unscoped tenant member with `dashboard:write` and `member:write` can issue a read-only link for
+a customer the dashboard is already shared with. Anyone with the link can open
+`/dash/share.html#<credential>` and view the dashboard and its eligible device readings without
+signing in. See [Opening a public share link](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
+
+### In the Console {#public-links-console}
+
+1. On the **Dashboards** list or in the dashboard editor, open **Share** for a published dashboard.
+   If it’s not already shared with the customer, add the customer and select **Save sharing**, then reopen **Share**.
+2. Select **Public link**, choose the customer and an expiry (one day by default), and select **Create public link**.
+3. Select **Copy link** before closing the drawer. The Console shows the complete link once.
+4. To end access immediately, reopen **Public link**, select **Revoke** on the link’s row, and confirm.
+
+If a widget prevents creation, the drawer shows the server’s refusal. Change the named widget,
+publish the updated dashboard, and try again.
+
+### Through the API {#public-links-api}
+
+Call `createDashboardShareLink` with the dashboard token, customer token, current published
+version, and optional expiry in seconds (300–604800, default 86400). Copy the credential from the
+response into the fragment of `/dash/share.html#<credential>` on your instance. Use
+`dashboardShareLinks` to list link metadata and `revokeDashboardShareLink` to revoke a link by ID.
 
 Publishing a new dashboard version leaves existing links active. Each link continues to show
-the version it was issued for. To remove a widget from what viewers can see, revoke the old link
-with `revokeDashboardShareLink`, publish a version without the widget, and issue a new link with
-`createDashboardShareLink`.
+the version it was issued for. To remove a widget from what viewers can see, revoke the old link,
+publish a version without the widget, and issue a new link.
 
 When a device changes owners, DeviceChain decides how far back the new owner can see by adding
 the current `maxEventFutureSkewSeconds` setting to the time ownership began. Lowering this

@@ -56,7 +56,7 @@ const config: CodegenConfig = {
     },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
-      documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts'],
+      documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
