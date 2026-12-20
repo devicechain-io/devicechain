@@ -1,0 +1,129 @@
+{
+  "exposure": {
+    "outsideCluster": true,
+    "gatewayAddresses": ["192.0.2.1", "192.0.2.2"],
+    "controls": [
+      {"address": "192.0.2.1", "status": 200, "tlsVerified": true},
+      {"address": "192.0.2.2", "status": 200, "tlsVerified": true}
+    ],
+    "inventory": {
+      "ingressBackends": [], "routeBackends": [], "directServices": [], "hostPorts": [],
+      "services": {"console": "ClusterIP", "identity": "ClusterIP"}
+    },
+    "before": [
+      {"target": "console", "path": "/auth/session", "address": "192.0.2.1", "status": 0, "curlExit": 35},
+      {"target": "identity", "path": "/.well-known/openid-configuration", "address": "192.0.2.1", "status": 404, "curlExit": 0, "tlsVerified": true, "gatewayMiss": true},
+      {"target": "console", "path": "/auth/session", "address": "192.0.2.2", "status": 0, "curlExit": 35},
+      {"target": "identity", "path": "/.well-known/openid-configuration", "address": "192.0.2.2", "status": 404, "curlExit": 0, "tlsVerified": true, "gatewayMiss": true}
+    ],
+    "privateAfter": [
+      {"path": "/provider/enroll", "address": "192.0.2.1", "status": 404, "curlExit": 0, "tlsVerified": true, "gatewayMiss": true},
+      {"path": "/private/fleet/standing", "address": "192.0.2.1", "status": 404, "curlExit": 0, "tlsVerified": true, "gatewayMiss": true},
+      {"path": "/provider/enroll", "address": "192.0.2.2", "status": 404, "curlExit": 0, "tlsVerified": true, "gatewayMiss": true},
+      {"path": "/private/fleet/standing", "address": "192.0.2.2", "status": 404, "curlExit": 0, "tlsVerified": true, "gatewayMiss": true}
+    ]
+  },
+  "certificates": {
+    "expected": {
+      "host": "fleet.provider.test",
+      "leafSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "providerImage": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frontendImage": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "readyPodUIDs": ["pod-a", "pod-b"],
+    "before": [
+      {"uid": "pod-a", "address": "10.0.0.2", "port": 9443},
+      {"uid": "pod-b", "address": "10.0.0.3", "port": 9443}
+    ],
+    "after": [
+      {"uid": "pod-b", "address": "10.0.0.3", "port": 9443},
+      {"uid": "pod-a", "address": "10.0.0.2", "port": 9443}
+    ],
+    "probes": [
+      {
+        "uid": "pod-a", "address": "10.0.0.2", "port": 9443, "tlsVerified": true,
+        "host": "fleet.provider.test", "sni": "fleet.provider.test",
+        "leafSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "providerImage": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "frontendImage": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "path": "/auth/session", "sentCookies": false, "status": 204, "redirects": 0
+      },
+      {
+        "uid": "pod-b", "address": "10.0.0.3", "port": 9443, "tlsVerified": true,
+        "host": "fleet.provider.test", "sni": "fleet.provider.test",
+        "leafSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "providerImage": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "frontendImage": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "path": "/auth/session", "sentCookies": false, "status": 204, "redirects": 0
+      }
+    ]
+  },
+  "signin": {
+    "flows": [
+      {
+        "mode": "builtin", "browser": true, "expectedSubject": "actor-a",
+        "anonymous": {"status": 204, "tlsVerified": true},
+        "callback": {"status": 303, "tlsVerified": true, "path": "/auth/callback/builtin"},
+        "session": {"status": 200, "tlsVerified": true, "subject": "actor-a"},
+        "consoleRendered": true
+      },
+      {
+        "mode": "external", "browser": true, "expectedSubject": "actor-b",
+        "anonymous": {"status": 204, "tlsVerified": true},
+        "callback": {"status": 303, "tlsVerified": true, "path": "/auth/callback/external"},
+        "session": {"status": 200, "tlsVerified": true, "subject": "actor-b"},
+        "consoleRendered": true
+      }
+    ]
+  },
+  "isolation": {
+    "projects": {"a": {"subject": "actor-a", "marker": "inventory-a"}, "b": {"subject": "actor-b", "marker": "inventory-b"}},
+    "requests": [
+      {"actor": "a", "subject": "actor-a", "project": "a", "status": 200, "markers": ["inventory-a"]},
+      {"actor": "a", "subject": "actor-a", "project": "b", "status": 404, "code": "NotFound", "markers": []},
+      {"actor": "b", "subject": "actor-b", "project": "a", "status": 404, "code": "NotFound", "markers": []},
+      {"actor": "b", "subject": "actor-b", "project": "b", "status": 200, "markers": ["inventory-b"]}
+    ]
+  },
+  "revocation": {
+    "before": {"subject": "actor-a", "project": "a", "status": 200, "marker": "inventory-a"},
+    "revoke": {"subject": "actor-a", "project": "a", "exit": 0},
+    "after": {"subject": "actor-a", "project": "a", "status": 404, "code": "NotFound", "markers": [], "sameBrowserSession": true, "sessionStatus": 200},
+    "otherUser": {"subject": "actor-c", "project": "a", "status": 200, "marker": "inventory-a"}
+  },
+  "observer": {
+    "before": {
+      "namespaceUID": "ns-1",
+      "objects": {
+        "Deployment/observer": {"uid": "deploy-1", "specSHA256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+        "ServiceAccount/observer": {"uid": "sa-1", "specSHA256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+        "ClusterRoleBinding/observer": {"uid": "rb-1", "specSHA256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}
+      },
+      "observation": {"status": "ready", "marker": "observed-installation"}
+    },
+    "after": {
+      "namespaceUID": "ns-1",
+      "objects": {
+        "Deployment/observer": {"uid": "deploy-1", "specSHA256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+        "ServiceAccount/observer": {"uid": "sa-1", "specSHA256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+        "ClusterRoleBinding/observer": {"uid": "rb-1", "specSHA256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}
+      },
+      "observation": {"status": "ready", "marker": "observed-installation"}
+    }
+  },
+  "databases": {
+    "relationalCluster": {"uid": "rdb-1", "name": "dc-rdb", "namespace": "dc-system"},
+    "clean": {
+      "databases": [
+        {"clusterUID": "rdb-1", "name": "rig-provider-identity", "extensions": ["plpgsql"]},
+        {"clusterUID": "rdb-1", "name": "rig-provider-fleet", "extensions": ["plpgsql"]}
+      ],
+      "pending": {"exit": 0, "problems": []}
+    },
+    "control": {
+      "clusterUID": "tsdb-1", "name": "rig-provider-contaminated", "template": "rig_provider_ts_template",
+      "templateExtensions": ["plpgsql", "timescaledb"], "extensions": ["plpgsql", "timescaledb"],
+      "pending": {"exit": 1, "problems": ["fleet owner pending database not empty", "fleet runtime pending database not empty"]}
+    }
+  }
+}

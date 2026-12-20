@@ -48,6 +48,7 @@
 #   namespace    the instance's namespace
 #   instance     the instance id (its config Secret is dci-$instance-config)
 #   sso_stub_redirect_uri   a redirect URI Dex's static client accepts
+#   sso_stub_public_client  true for a public PKCE client (default false)
 #   sso_stub_mount_ca       true to mount the rig CA into user-management (SSL_CERT_FILE),
 #                           false when the caller trusts it through the connection's bundle
 # and may set sso_stub_ca_configmap (default sso-rig-ca) to name the mounted CA ConfigMap.
@@ -81,6 +82,10 @@ sso_stub_make_pki() {
 }
 
 sso_stub_install_dex() {
+  local client_auth="secret: $dex_secret"
+  if [[ "${sso_stub_public_client:-false}" == true ]]; then
+    client_auth="public: true"
+  fi
   sso_stub_make_pki
   say "installing Dex ($dex_image)"
   k create namespace "$dex_ns" --dry-run=client -o yaml | k apply -f - >/dev/null
@@ -110,7 +115,7 @@ data:
     staticClients:
       - id: $dex_client
         name: DeviceChain rig
-        secret: $dex_secret
+        $client_auth
         redirectURIs:
           - ${sso_stub_redirect_uri:?the caller sets the stub client redirect URI}
     connectors:
