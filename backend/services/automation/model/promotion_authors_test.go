@@ -125,3 +125,77 @@ func TestPromotionRefusesAnUnknownAuthorVersionFirstWithItsRemedy(t *testing.T) 
 	_, err = api.PreviewIntentActivation(ctx, token, 1)
 	wantCode(t, err, CodeUnknownAuthors)
 }
+
+func TestAnOlderPodsPublishEndsTheDraftWindow(t *testing.T) {
+	olderPublishEndsTheDraftWindow(t, sqliteStorage(t))
+}
+
+// v1.18 moves the published version and knows nothing of authors. The draft's digest stays as
+// it was, so the stored authors would otherwise outlive the work they name.
+func olderPublishEndsTheDraftWindow(t *testing.T, st storage) {
+	const alice, bob = "alice@example.test", "bob@example.test"
+	r := newRig(t, st, mixedFleet(), "older-window", spec{})
+	api, ctx, token := r.api, tenantCtx(tenantA), r.in.Token
+	// The statements of a v1.18 publish (from the draft) and rollback (from a version).
+	older := func(version, from int) {
+		t.Helper()
+		source, digest := "i.draft_spec", "i.draft_digest"
+		if from != 0 {
+			source, digest = "v.spec", "v.spec_digest"
+		} else {
+			from = 1
+		}
+		require.NoError(t, st.raw(`INSERT INTO intent_versions (created_at, tenant_id, intent_id, version, spec, spec_digest, spec_schema,
+				compiler_build, group_token, group_version, point_key, class, published_by)
+			SELECT v.created_at, v.tenant_id, v.intent_id, ?, `+source+`, `+digest+`, v.spec_schema,
+				v.compiler_build, v.group_token, v.group_version, v.point_key, v.class, 'old-pod'
+			FROM intent_versions v JOIN intents i ON i.id = v.intent_id WHERE v.intent_id = ? AND v.version = ?`, version, r.id, from))
+		require.NoError(t, st.raw("UPDATE intents SET published_version = ?, epoch = epoch + 1 WHERE id = ?", version, r.id))
+	}
+	current := func() *Intent {
+		t.Helper()
+		in, err := findIntent(api.RDB.DB(ctx), tenantA, token)
+		require.NoError(t, err)
+		return in
+	}
+	edit := func(value, actor string) {
+		t.Helper()
+		_, err := api.ReplaceDraft(ctx, token, string(doc(spec{value: value})), current().DraftDigest.String, actor)
+		require.NoError(t, err)
+	}
+	draftAuthors := func() []string {
+		t.Helper()
+		authors, err := current().authors(api.RDB.DB(ctx), 0)
+		require.NoError(t, err)
+		return authors
+	}
+
+	// Bob's work is published by the old pod. A rollback afterwards has none of it.
+	edit("41", bob)
+	require.Equal(t, []string{bob}, draftAuthors())
+	older(2, 0)
+	require.Nil(t, draftAuthors(), "the old pod's publish left the authors of the work it published")
+	rolled, err := api.Rollback(ctx, token, 1, person)
+	require.NoError(t, err)
+	require.Nil(t, storedVersionAuthors(t, r, rolled.PublishedVersion.Int32), "authors of other work were recorded as known")
+
+	// This release's publish leaves a known empty window, and its rollback leaves unpublished work alone.
+	edit("42", alice)
+	_, err = api.Publish(ctx, token, current().DraftDigest.String, person)
+	require.NoError(t, err)
+	require.Equal(t, []string{}, draftAuthors())
+	edit("43", alice)
+	_, err = api.Rollback(ctx, token, 1, person)
+	require.NoError(t, err)
+	require.Equal(t, []string{alice}, draftAuthors())
+
+	// The old pod publishes Alice's draft and rolls back. The next editor did not work with Alice.
+	last := int(current().PublishedVersion.Int32)
+	older(last+1, 0)
+	older(last+2, 1)
+	require.Nil(t, draftAuthors())
+	edit("44", bob)
+	published, err := api.Publish(ctx, token, current().DraftDigest.String, person)
+	require.NoError(t, err)
+	require.Nil(t, storedVersionAuthors(t, r, published.PublishedVersion.Int32), "a publish joined authors from two windows")
+}
