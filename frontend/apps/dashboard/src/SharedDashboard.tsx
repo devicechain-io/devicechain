@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { CanvasDepth } from '@devicechain/dashboards';
+import { WidgetDepthProvider } from '@devicechain/widget-sdk';
 import { Button } from '../../../packages/widgets/src/controls/base';
 import { Select } from '../../../packages/widgets/src/controls/select';
 import { TooltipScope } from '../../../packages/widgets/src/controls/tooltip';
@@ -13,6 +15,17 @@ import { SharedWidget } from './SharedWidget';
 type ShareState = { board: SharedBoard } | { error: 'shareUnavailable' | 'shareReadFailed' } | null;
 
 const PRESETS = { HOUR: 'shareHour', SIX_HOURS: 'shareSixHours', DAY: 'shareDay' } as const;
+const darkPreference = '(prefers-color-scheme: dark)';
+
+function subscribeToColorScheme(onChange: () => void) {
+  const query = window.matchMedia(darkPreference);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
+}
+
+function prefersDark() {
+  return window.matchMedia(darkPreference).matches;
+}
 
 export function SharedDashboard({ credential }: { credential: string | null }) {
   const { t } = useTranslation('view');
@@ -20,6 +33,7 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
   const [state, setState] = useState<ShareState>(null);
   const [preset, setPreset] = useState<SharePreset>('HOUR');
   const [revision, setRevision] = useState(0);
+  const dark = useSyncExternalStore(subscribeToColorScheme, prefersDark);
 
   useEffect(() => {
     if (!credential) return;
@@ -44,8 +58,10 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
   }
 
   const board = state && 'board' in state ? state.board : null;
+  const look = board?.payload.depth;
+  const depth = look === 'solid' || look === 'glass' ? look : undefined;
   return (
-    <main className="share-page" aria-busy={!state}>
+    <main className={depth && dark ? 'share-page dark' : 'share-page'} data-dc-depth={depth} aria-busy={!state}>
       <header className="share-header">
         <h1>{board?.payload.title || t('shareTitle')}</h1>
         <div className="share-actions">
@@ -68,7 +84,11 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
       </header>
       {!state && <p role="status">{t('shareLoading')}</p>}
       {state && 'error' in state && <p role="alert">{t(state.error)}</p>}
-      {board && <BoardGrid board={board} />}
+      {board && (
+        <WidgetDepthProvider depth={depth}>
+          <BoardGrid board={board} depth={depth} />
+        </WidgetDepthProvider>
+      )}
     </main>
   );
 }
@@ -85,7 +105,7 @@ function currentWidth() {
 // The attribute the widget frames carry their tooltip text in.
 const FRAME_TOOLTIP_ATTRIBUTE = 'data-widget-frame-tooltip';
 
-function BoardGrid({ board }: { board: SharedBoard }) {
+function BoardGrid({ board, depth }: { board: SharedBoard; depth?: CanvasDepth }) {
   const width = useSyncExternalStore(subscribeToWidth, currentWidth);
   const { payload } = board;
   let breakpoint = 'base';
@@ -103,12 +123,13 @@ function BoardGrid({ board }: { board: SharedBoard }) {
         const box = Object.prototype.hasOwnProperty.call(widget.layout, breakpoint)
           ? widget.layout[breakpoint]
           : widget.layout.base;
+        const content = <SharedWidget widget={widget} latest={board.latest} history={board.history} />;
         return (
-          <section className="share-widget" key={widget.id} style={{
+          <section className="share-widget" data-dc-resting={depth ? 'flat' : undefined} key={widget.id} style={{
             gridColumn: `${box.col + 1} / span ${box.cols}`,
             gridRow: `${box.row + 1} / span ${box.rows}`,
           }}>
-            <SharedWidget widget={widget} latest={board.latest} history={board.history} />
+            {depth ? <div data-dc-surface="card">{content}</div> : content}
           </section>
         );
       })}

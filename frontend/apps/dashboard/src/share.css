@@ -35,6 +35,11 @@ body {
   padding: clamp(1rem, 3vw, 2.5rem);
 }
 
+.share-page[data-dc-depth] {
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
 .share-header, .share-actions {
   display: flex;
   align-items: center;
@@ -73,14 +78,32 @@ body {
   row-gap: 0.35rem;
 }
 
+[data-dc-depth] .share-grid {
+  row-gap: 0.85rem;
+}
+
 .share-widget {
-  background: hsl(var(--card));
-  border: 1px solid hsl(var(--border));
-  border-radius: 0.55rem;
   margin-inline: 0.25rem;
   min-width: 0;
-  padding: 0.8rem;
   overflow-wrap: anywhere;
+}
+
+.share-widget:not([data-dc-resting]), .share-widget > [data-dc-surface] {
+  background-color: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.55rem;
+  padding: 0.8rem;
+}
+
+.share-widget[data-dc-resting] {
+  position: relative;
+  border-radius: 0.55rem;
+}
+
+.share-widget > [data-dc-surface] {
+  box-sizing: border-box;
+  height: 100%;
+  background-color: var(--dc-depth-fill, hsl(var(--card)));
 }
 
 .share-widget h2, .share-widget p, .share-widget figure {

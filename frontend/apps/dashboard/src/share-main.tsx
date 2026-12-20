@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { configureStrictCsp } from '@devicechain/widget-sdk';
 import { createRoot } from 'react-dom/client';
 import { useSyncExternalStore } from 'react';
 
@@ -36,4 +37,5 @@ function SharePage() {
   return <SharedDashboard key={current ?? ''} credential={current} />;
 }
 
+configureStrictCsp(true);
 createRoot(document.getElementById('root')!).render(<SharePage />);
