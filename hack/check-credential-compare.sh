@@ -68,6 +68,8 @@ EXEMPTIONS=(
 
   "backend/services/device-management/model.evaluateDeviceClaim@credential.VerifyDeviceSecret=device CLAIM secret compare: ClaimDevice requires device:write and is bounded by the GraphQL root-field limit per request; the caller is an authenticated tenant user, not an anonymous device, and the claim is one-time (a redemption consumes it). The compare is the primitive's own, over two fixed-width MACs, against the stored keyed digest"
 
+  "backend/services/user-management/identity.ProviderOperator.Seed@bcrypt.CompareHashAndPassword#1=offline install replay only. The operator already holds the database owner credentials and escrow key and checks a local file against the seeded account before resuming. No serving caller can submit a guess or receive this result. Enrollment uses credential.Checker."
+
   "backend/services/user-management/identity.verifyPKCE@subtle.ConstantTimeCompare=not a guessing oracle: the authorization code is claimed by a revision-checked delete before the verifier is compared, so each code buys exactly one guess"
 
   "backend/services/user-management/identity.ServiceTokenHandler@subtle.ConstantTimeCompare=a dcctl-minted internal shared secret compared as SHA-256 digests; it cannot be guessed, so a backoff would buy nothing — the same rule that leaves OAuth client secrets unthrottled"

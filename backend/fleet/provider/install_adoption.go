@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
@@ -29,6 +30,15 @@ func (d InstallDatabases) ActivateAdoption(ctx context.Context, project, key str
 // actual visible plans with the owner's inventory, including on an empty site.
 func (d InstallDatabases) VerifyAdoption(ctx context.Context, project, key string) DatabaseReport {
 	return d.run(ctx, Prepared, &adoptionCheck{project: project, key: key})
+}
+
+// VerifyAdoptionOffline is the installer's final proof. Ordinary VerifyAdoption
+// also runs beside serving providers, where runtime sessions are expected.
+func (d InstallDatabases) VerifyAdoptionOffline(ctx context.Context, project, key string, offline func(context.Context) bool) DatabaseReport {
+	if offline == nil {
+		return DatabaseReport{Problems: []string{"provider writers not confirmed offline"}}
+	}
+	return d.run(ctx, Prepared, &adoptionCheck{project: project, key: key, offline: offline})
 }
 
 // PostgreSQL 16/17 deparse of migration 20270405000000 with only pg_catalog
@@ -68,7 +78,7 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	// to the key table the policy trusts.
 	r.check(exactRuntimeGrants(ctx, runtime), "fleet runtime privileges differ from this release")
 	r.check(noOutsideReads(ctx, runtime), "fleet runtime can read relations outside its schema")
-	if a.activate {
+	if a.activate || a.offline != nil {
 		waitForSessions(ctx, owner, runtime)
 	}
 	tx, err := owner.Begin(ctx)
@@ -108,7 +118,17 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 		return
 	}
 	if a.activate {
+		// Keep the rollout fence live through each DDL, the probe insert and
+		// commit. A lost lease before commit rolls back both policies.
+		held := func() bool {
+			ok := a.offline(ctx)
+			r.check(ok, "provider writers not confirmed offline")
+			return ok
+		}
 		for _, table := range disabled {
+			if !held() {
+				return
+			}
 			if _, err = tx.Exec(ctx, "ALTER TABLE fleet."+table+" ENABLE ROW LEVEL SECURITY"); err != nil {
 				r.check(false, "adoption activation rolled back")
 				return
@@ -120,6 +140,9 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 		// between DDL and proof so a retry can recognize and remove them. The retry
 		// can be another project's, so replace any project's inert pair. This holds
 		// the activation lock: no other activation is using it.
+		if !held() {
+			return
+		}
 		if _, err = tx.Exec(ctx, "DELETE FROM fleet.provider_adoption_plans WHERE digest IN ('dcctl:probe:a','dcctl:probe:b') AND "+inertProbe); err != nil {
 			r.check(false, "adoption probe preparation failed")
 			return
@@ -132,6 +155,13 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 			r.check(false, "adoption probe preparation failed")
 			return
 		}
+		if !held() {
+			return
+		}
+	}
+	if !a.activate && a.offline != nil && !a.offline(ctx) {
+		r.check(false, "provider writers not confirmed offline")
+		return
 	}
 	if err = tx.Commit(ctx); err != nil {
 		r.State = "commit unknown, retry"
@@ -143,21 +173,33 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	if len(r.Problems) != 0 {
 		return
 	}
+	// Outside the policy and proof transactions so pg_stat_activity is fresh.
+	a.checkAfterProof(ctx, r, func() bool { return onlyRuntimeSession(ctx, owner, runtime) })
+	if len(r.Problems) != 0 {
+		return
+	}
 	if a.activate {
-		// The offline check precedes the commit. The rollout must also
-		// remain fenced while the separate runtime connection proves it.
-		if !a.offline(ctx) {
-			r.check(false, "provider writers returned during adoption proof")
-			return
-		}
 		// Only remove the exact inert pair. Never touch a real receipt.
-		result, err := owner.Exec(ctx, "DELETE FROM fleet.provider_adoption_plans WHERE "+probePair, a.project)
-		if err != nil || result.RowsAffected() != 2 {
+		err := pgx.BeginFunc(ctx, owner, func(cleanup pgx.Tx) error {
+			result, err := cleanup.Exec(ctx, "DELETE FROM fleet.provider_adoption_plans WHERE "+probePair, a.project)
+			if err != nil || result.RowsAffected() != 2 || !a.offline(ctx) {
+				return errors.New("probe cleanup refused")
+			}
+			return nil
+		})
+		if err != nil {
 			r.check(false, "adoption probe cleanup pending")
 			return
 		}
 	}
 	r.State = "adoption verified"
+}
+
+func (a adoptionCheck) checkAfterProof(ctx context.Context, r *DatabaseReport, idle func() bool) {
+	if a.offline != nil {
+		r.check(idle(), "another fleet runtime session exists")
+		r.check(a.offline(ctx), "provider writers returned during adoption proof")
+	}
 }
 
 // exactRuntimeGrants runs the check a serving pod starts with. Its error names the
