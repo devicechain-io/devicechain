@@ -34,14 +34,17 @@ Create a public plan file, for example `provider.json`.
   "Client": "fleet",
   "Callback": "https://fleet.example.org/auth/callback/builtin",
   "Identity": {"Host": "postgres.example.org", "Port": 5432, "Database": "identity"},
-  "Fleet": {"Host": "postgres.example.org", "Port": 5432, "Database": "inventory"}
+  "Fleet": {"Host": "postgres.example.org", "Port": 5432, "Database": "inventory"},
+  "Managed": []
 }
 ```
 
 Use the console HTTPS origin followed by exactly `/auth/callback/builtin`, with no query or fragment. For external
-login also set `ExternalIssuer` and `ExternalClient`. Supply known managed verification keys as a deny list in the optional
+login also set `ExternalIssuer` and `ExternalClient`. Supply known managed verification keys as a deny list in the
 `Managed` array, with an `Issuer` and a `Kids` array of signing-key
-thumbprints per entry. Use independent issuer,
+thumbprints per entry. `provider install` requires the array, and an empty
+one states that no managed keys are known. The other commands also accept a
+plan without it. Adding it later changes the Target digest. Use independent issuer,
 signing and TLS trust roots for managed instances. The portable Realm digest binds escrow to the realm, client, project and
 database names. The Target digest also pins the cluster UID, database hosts
 and ports and managed verification list for authorization and resume.
@@ -51,7 +54,8 @@ dcctl fleet-manager provider plan --kube-context management --namespace dc-fleet
 ```
 
 The DBA creates two empty PostgreSQL databases, each owned by a dedicated
-login named for that database. Create separate runtime logins with CONNECT
+login named for that database. If the server's `template1` holds extensions,
+create both from `template0`. Create separate runtime logins with CONNECT
 only, named `<database>_user-management` and `<database>_fleet` respectively.
 Revoke PUBLIC database privileges including TEMP, grant no role memberships
 or administrative privileges, and use four unrelated random passwords.
@@ -136,11 +140,21 @@ providerIdentity:
   brokerTlsSecretName: fleet-identity-broker-tls
 ```
 
-Leave `provider.enabled` off. The Fleet browser sign-in and key trust path
-is unavailable in this build. Fleet refuses the prepared authentication
-Secret at startup. Keep the browser and standing Secrets offline. Use a
-trusted administrative connection to the private identity service for
+Keep `provider.enabled` off until the provider console and key trust are
+configured. Fleet refuses the prepared authentication Secret in API-only
+mode. Stage browser sign-in privately before publishing the console route.
+Use a trusted administrative connection to the private identity service for
 enrollment, preserving TLS hostname and certificate verification.
+
+Use `dcctl fleet-manager provider install --dry-run` to check a staged plan
+with a released dcctl. Include `Managed` explicitly, using an empty array
+when there are no managed signing keys. The cluster administrator must
+verify NetworkPolicy enforcement in the observer namespace before adding the
+`devicechain.io/network-policy-enforced=true` annotation. The dry run
+checks that input files exist, compares the external callback when supplied
+and renders the chart in memory. It reads no Secrets, so confirm the
+observer's Helm release separately with `helm status devicechain-fleet`.
+Database verification, trust publication, enrollment and rollout remain separate steps.
 
 ## Enrollment and grants
 

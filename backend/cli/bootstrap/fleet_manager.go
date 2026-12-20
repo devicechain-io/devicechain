@@ -311,6 +311,9 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 		if err := upgradableFleetRelease(last, img.Tag); err != nil {
 			return err
 		}
+		if err := refuseDroppingFleetProvider(cfg, last); err != nil {
+			return err
+		}
 	} else if fm.Present {
 		return fmt.Errorf("refusing to install: FleetManager %q is labelled as release %s in namespace %s, but that namespace "+
 			"holds no such release; remove the FleetManager by hand after checking nothing else manages it",
@@ -352,6 +355,43 @@ func installFleetManager(ctx context.Context, cfg *action.Configuration, cluster
 	fmt.Fprintf(out, "Fleet manager ready: release %s revision %d in namespace %s.\n", rel.Name, rel.Version, rel.Namespace)
 	fmt.Fprintln(out, "The pod's readiness shows the observer is running; it is not evidence of any fleet operation.")
 	return nil
+}
+
+func refuseDroppingFleetProvider(cfg *action.Configuration, last *release.Release) error {
+	refusal := errors.New("observer upgrade would drop enabled fleet provider values. Use the provider chart upgrade procedure")
+	if fleetProviderEnabled(last) {
+		return refusal
+	}
+	// Helm can use an older deployed revision as the upgrade base after a failed
+	// upgrade. Its enabled provider must be protected as well.
+	if last.Info == nil || last.Info.Status != release.StatusDeployed {
+		deployed, err := cfg.Releases.Deployed(FleetManagerReleaseName)
+		if err != nil && !errors.Is(err, driver.ErrNoDeployedReleases) && !errors.Is(err, driver.ErrReleaseNotFound) {
+			return errors.New("cannot verify the deployed fleet manager values. Check the Helm release before upgrading")
+		}
+		if fleetProviderEnabled(deployed) {
+			return refusal
+		}
+	}
+	return nil
+}
+
+func fleetProviderEnabled(rel *release.Release) bool {
+	if rel == nil {
+		return false
+	}
+	for _, name := range []string{"provider", "providerIdentity"} {
+		vals, _ := rel.Config[name].(map[string]interface{})
+		enabled, set := vals["enabled"].(bool)
+		if !set && rel.Chart != nil {
+			defaults, _ := rel.Chart.Values[name].(map[string]interface{})
+			enabled, _ = defaults["enabled"].(bool)
+		}
+		if enabled {
+			return true
+		}
+	}
+	return false
 }
 
 // requireOwnFleetManager refuses a cluster whose FleetManager belongs to something other than

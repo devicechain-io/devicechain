@@ -106,7 +106,7 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
           gap: spaceVar(2),
           height: '100%',
           boxSizing: 'border-box',
-          overflow: 'hidden',
+          overflow: 'auto',
         }}
       >
         <div
@@ -127,7 +127,7 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
         </div>
         <div
           data-alarm-severity-total=""
-          style={{ flex: '0 0 auto', fontSize: fontVar('sm'), color: css('muted-foreground'), fontVariantNumeric: 'tabular-nums' }}
+          style={{ flex: '0 0 auto', fontSize: fontVar('sm'), color: css('muted-foreground'), fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}
         >
           {caption}
         </div>
@@ -140,8 +140,7 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr))',
             gap: `${spaceVar(1)} ${spaceVar(3)}`,
-            minHeight: 0,
-            overflow: 'hidden',
+            flexShrink: 0,
           }}
         >
           {SEVERITY_SCALE.map((s) => {
@@ -172,7 +171,7 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
                     opacity: zero ? 0.35 : 1,
                   }}
                 />
-                <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>
                   {words(s)}
                 </span>
                 <span style={{ flex: '0 0 auto', fontWeight: zero ? 400 : 700, fontVariantNumeric: 'tabular-nums' }}>{counts[s]}</span>

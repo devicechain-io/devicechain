@@ -136,10 +136,52 @@ resumes from the same checkpoint. It checks both objects in etcd, including
 their spec, status, metadata and UIDs. Run its recorded controls with
 `bash hack/instance-storage-rewrite-rig.sh selftest`.
 
-The F6L jobs use the provisioned `dc-drill-perf` fixtures at the candidate SHA. Both need a
-writer from the approved v1.18 bridge and a candidate writer. Both runtime
-digests must match their respective verified device-management indexes or
-Linux child manifests. The runner uses Docker Buildx to check child digests.
+### Prepare the F6L scale fixtures
+
+1. Check out the full candidate SHA in a clean checkout. Start the ordinary
+   RC release run and wait for OCI verification and candidate intake. Use the
+   candidate device-management digest from `ref-device-management` and the
+   approved v1.18 writer digest from the candidate-intake log. If the first
+   attempt reaches F6L before setup is ready, its mandatory check fails.
+2. With the existing GHCR write login and the release verifier's tools, run
+   `bash hack/f6l-candidate-fixture.sh tag "$sha" "$rc_tag" "$writer_ref"`.
+   The script verifies the RC image's source commit and pushed digest, then
+   creates `ghcr.io/devicechain-io/device-management:$sha` or checks the
+   existing tag. Assign a single publisher to this SHA. GHCR tag creation
+   uses a read, a write and a readback.
+3. Manually arrange the authorized `dc-drill-perf` runner and isolated kind
+   and GKE instances. Any runner allowlist changes, VM startup, cloud
+   provisioning and teardown are operator steps. Deploy the verified RC on
+   each fixture instance, with its device-management deployment using the
+   full-SHA tag. On the runner set up `~/.devicechain/f6l/{kind,gke}.env` with
+   the existing `F6L_KUBECONFIG`, `F6L_NAMESPACE`, `F6L_INSTANCE`,
+   `F6L_SERVER`, optional `F6L_SCHEME`, and `F6L_BIN_DIR` settings. Build
+   `dc-loadtest` and `dc-loadtest-mqtt` from that checkout using the build
+   commands in `hack/perf-ab.sh`. Set `F6L_IMAGE` to the full-SHA image and
+   `F6L_PREVIOUS` to the approved bridge image tag. Set `F6L_IMAGE_DIGEST`
+   and `F6L_PREVIOUS_DIGEST` to the expected runtime digests for the round.
+   Docker Buildx can list the Linux child digests of each verified index.
+   Set the supported GKE ingest rates through the existing repository variables.
+4. From the same clean checkout, build `apiprobe` with
+   `go build -buildvcs=true -o "$probe" ./backend/tools/apiprobe` using an
+   absolute path outside the checkout. With the fixture superuser login
+   available to apiprobe, run the following once per platform using a fresh
+   tenant token each time.
+
+   ```bash
+   F6L_PROBE="$probe" F6L_WRITER_REF="$writer_ref" F6L_BRIDGE_WRITER_REF="$bridge_ref" \
+     bash hack/f6l-candidate-fixture.sh seed "$sha" "$platform" "$HOME/.devicechain/f6l" "$tenant"
+   ```
+
+   The script checks the running writer and provisions the 100k-device tenant.
+   It writes the existing apiprobe receipt and the candidate stamp to
+   `~/.devicechain/f6l/$platform/$sha/`. Keep this directory private. The
+   receipt contains a fixture login. If seeding fails partway through, archive
+   the incomplete directory privately and use a fresh tenant.
+5. Once both fixtures are ready, rerun all RC jobs if the original attempt
+   failed. The jobs compare the fixture stamp and both image tags with the
+   current verification outputs before measuring. Use fresh tenants for
+   subsequent measurements and clean up the isolated infrastructure by hand.
 
 The `rc-receipts-*` artifacts contain phase, verdict, tag, commit, run ID and
 run attempt. Receipts are checked by name, SHA, run and attempt.
@@ -209,3 +251,28 @@ and its planted controls. Keep the checksummed verdict, bundle and race
 reports before running `bash hack/bulk-change-roll-rig.sh down`. Store
 `DC_UPGRADE_WORK` privately because it also contains administrator fixture
 receipts and broker configuration captures.
+
+## ingress-nginx to Gateway to v2.0 handoff rig
+
+`hack/gateway-handoff-rig.sh` rehearses the published move from ingress-nginx to the Gateway, and the v1.18 to
+v2.0 crossing after it, on a disposable Linux host with Docker, kind, kubectl, helm, tofu, go, python3 and sudo
+(it edits `/etc/hosts`). It uses the released v1.18.0 `dcctl` (download, checksum), a v2.0 candidate that
+`hack/gateway-handoff-candidate.sh` builds from a checkout (images into the local registry, a release manifest,
+the chart stamped, the v1.18.0 bridge stamp read from the released binary), and runs an HTTP loop and a telemetry
+device through the whole move. "Move DNS" is a real `/etc/hosts` edit between two addresses, the second a relay
+to Traefik's NodePorts (`hack/lib/gateway-handoff-fwd.py`).
+
+```bash
+hack/gateway-handoff-rig.sh selftest   # the judges fed recorded good and bad evidence, no cluster
+hack/gateway-handoff-rig.sh prep       # released v1.18.0 dcctl + the stamped candidate
+hack/gateway-handoff-rig.sh cluster nginx bootstrap seed clients c1 prepare checks c3 move-dns drop \
+  enforce storage v2-install v2-upgrade remnants judge
+hack/gateway-handoff-rig.sh c2         # control: drop before DNS moves (run before v2-install, on a v1.18 cluster)
+hack/gateway-handoff-rig.sh c4         # a cluster whose ingress-nginx dcctl does not own
+hack/gateway-handoff-rig.sh c4b        # the same, with an instance, through the whole path
+```
+
+Controls: C1 (a v2.0 install before the handoff is refused, nothing changed), C2 (the Ingresses dropped before DNS
+moves turn the availability judge red), C3 (the drop with the Gateway's controller stopped: records whether the
+drop blocks), C4 and C4b (the operator's own ingress-nginx). Failures are judged against windows explained from the
+timeline (`GAP_OK`, `GAP_GRACE_S`); nothing is explained by default.

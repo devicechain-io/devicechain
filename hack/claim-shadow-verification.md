@@ -143,14 +143,14 @@ before step 3 and exercise the same mutation on that pod in step 4.
    additive schema for this rehearsal and return the instance to the
    candidate images before running Harborpulse.
 
-## v1.17 mixed writers on kind
+## v1.18.0 and v2.0 mixed writers on kind
 
 Run `bash hack/claim-activation-rig.sh selftest` for the offline judges.
-Run `bash hack/upgrade-rig.sh all` for the disposable kind drill. The data
+Run `DC_BASELINE_TAG=v1.18.0 bash hack/upgrade-rig.sh all` for the disposable kind drill. The data
 upgrade job runs the same `claims` phase after `bulkchange`. To repeat just
 that phase use `bash hack/upgrade-rig.sh claims` with the rig's original
 context and work directory. It needs both seed receipts, the published
-v1.15.0 and v1.16.0 images, and permission to create namespace RBAC. Do
+v1.15.0, v1.16.0 and v1.18.0 images, and permission to create namespace RBAC. Do
 not run it against a shared instance. It temporarily changes triggers and
 retained observations. Discard the drill cluster after an interrupted run.
 
@@ -176,7 +176,8 @@ The observed response never defines the expected baseline.
 | --- | --- |
 | Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 2 and cannot enforce. |
 | Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
-| v1.15.0 (no probe), v1.16.0 (no capability fields), protocol-1 bridge owner, relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
+| Published v1.18.0, also with the area label removed | The matching pod UID and protocol 1 yield `LIVE_OLD_WRITER` before the capability check. The container name still identifies the owner. |
+| v1.15.0 (no probe), v1.16.0 (no capability fields) | Keep these independent checks of the older GraphQL errors that also yield `LIVE_OLD_WRITER`. |
 | Wrong downward UID, no listener, terminating | `WRITER_UNVERIFIED` with the actual pod name, even with a healthy candidate beside it. |
 | Remove DIRECT or enqueue receipts | `PATH_OBSERVATION_MISSING` for `shared_attribute` or `command_enqueue`. |
 | Age the policy projection, floor or active command verdict | `POLICY_FLOOR_STALE`, `CLAIM_FLOOR_STALE` or `COMMAND_VERDICT_STALE` respectively. |
@@ -190,8 +191,11 @@ The served ENFORCE request must fail for its mode. Compare authoritative
 policy history and both projections before and after each probe. Require
 no activation events or stages and NULL epochs, including verdicts.
 
-Delete a winning enqueue receipt inside a rolled-back transaction and
-repeat the join. Only the receipt check may fail. Submit a real batch
+Require a decided write from each v1.18.0 copy. Read the exact stored
+SHARED value and generation or the batch's command and enqueue receipt
+before writing through the candidate. Delete each winning bridge receipt
+and a candidate enqueue receipt inside rolled-back transactions and
+repeat the joins. Only the receipt check may fail. Submit a real batch
 without a target. Inject its `BATCH_TARGET_AMBIGUOUS` rejection into the
 otherwise successful sample. Only the effect check may fail. An HTTP
 error, a missing response or an unexpected refusal is a failed drill.

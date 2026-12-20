@@ -1825,7 +1825,7 @@ Turn off an area-bound functional area on a running instance, keeping its data
 
 Takes one functional area out of an instance that is already running, and keeps
 its data. In this release it works only for an area that is bound to its own database
-login and its own mint credential — automation (a Preview) — because such an area keeps
+login and its own mint credential — automation — because such an area keeps
 its rows in a schema of its own that nothing else serves, and that a tenant purge still
 clears while the area is off. Any other area is refused, and the refusal says why: an
 enabled area may hold data, and taking it out of the deployment would leave that data with
@@ -1993,10 +1993,9 @@ Turn on a functional area on a running instance
 
 ### Synopsis
 
-Deploys one or more functional areas on an instance that is already running —
-for example outbound-connectors, ai-inference, mcp or automation (a Preview) on
-an instance bootstrapped with the default profile. It is the day-2 form of
-'dcctl bootstrap --enable-area'.
+Deploys one or more functional areas on a running instance. For example,
+you can add outbound-connectors, ai-inference, mcp or automation to an instance
+set up with the default profile. At bootstrap, use 'dcctl bootstrap --enable-area'.
 
 The area names are checked against the area catalog before anything touches the
 cluster, and the instance's resulting area set is checked for unmet dependencies
@@ -2021,15 +2020,16 @@ named is already declared and the instance's last run ended Ready, nothing is
 changed. When the last run did not end Ready, it applies the instance again,
 which finishes an earlier enable-area that stopped part of the way.
 
-Some areas need configuration before they do useful work — ai-inference needs a
-model provider registered by an administrator, for example, and automation (a
-Preview) answers only a holder of intent:read, which no role grants by default.
-Enabling the area deploys it; it does not configure it.
+Some areas need configuration after deployment. An administrator must register
+a model provider for ai-inference. Reading intents requires intent:read, which
+no built-in role grants. Intent management and observation are covered by the
+versioning policy. The automationInfo query and intent promotion review remain
+in Preview. Intent activation is also in Preview and is unavailable in v2.0.
 
 To take an area out again, see 'dcctl disable-area'. It is limited to the areas
-that keep their data in a schema of their own (automation, a Preview); every other
-area stays, because an enabled area may hold data, and taking it out of the
-deployment would leave that data with nothing serving it.
+that keep their data in a schema of their own. Automation is the only area
+that meets this condition today. Every other area stays, because it may hold data,
+and removing it would leave that data with nothing serving it.
 
 ```
 dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
@@ -2494,6 +2494,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
 * [dcctl fleet-manager provider finalize](#dcctl-fleet-manager-provider-finalize)	 - Preview. Grant the first enrolled administrator project access once
 * [dcctl fleet-manager provider grant](#dcctl-fleet-manager-provider-grant)	 - Preview. Grant one project permission to an exact identity
+* [dcctl fleet-manager provider install](#dcctl-fleet-manager-provider-install)	 - Preview. Check and render a staged fleet provider install
 * [dcctl fleet-manager provider plan](#dcctl-fleet-manager-provider-plan)	 - Preview. Validate the public plan and show its target and realm digests
 * [dcctl fleet-manager provider recover](#dcctl-fleet-manager-provider-recover)	 - Preview. Require fresh password and MFA enrollment after loss of access
 * [dcctl fleet-manager provider regrant](#dcctl-fleet-manager-provider-regrant)	 - Preview. Approve one reviewed external permission held in quarantine after restore
@@ -2689,6 +2690,48 @@ dcctl fleet-manager provider grant [flags]
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider install {#dcctl-fleet-manager-provider-install}
+
+Preview. Check and render a staged fleet provider install
+
+### Synopsis
+
+Preview. Check the public provider plan, stamped release and management cluster.
+With --dry-run, render each Helm phase and report outstanding prerequisites
+without writing to the cluster or disk. A credential helper named in your
+kubeconfig runs as usual and can write its own cache or messages. This build
+supports dry run only.
+
+```
+dcctl fleet-manager provider install [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --dry-run[=true|false]     Preview. Check prerequisites and render each phase without changing anything
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for install
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
+      --temporary-file string    Preview. File with the one-time enrollment password
 ```
 
 ### Options inherited from parent commands

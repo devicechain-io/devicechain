@@ -14,7 +14,7 @@ title: 设备批量变更
 
 只有实例已为其启用时变更才会执行：当数据库强制执行设备属性写入协议、且你的租户没有孤立属性行时，`dcctl bulk-change readiness` 会在可执行类型中列出 `config.set`。启动和恢复检查的正是这两项。
 
-启用快照预览功能后，在 device-management 滚动部署（包括开启分片计数器的部署）之后创建基于快照的批量变更时，可能会收到 `BULK_CHANGES_NOT_ACTIVATED`。一个 Pod 可能会报告 `startActivated` 为 `true`，而另一个 Pod 仍会拒绝请求。等所有 device-management 副本都运行同一构建版本并启用快照预览功能后，再等约 35 秒重试。
+在 device-management 滚动部署（包括设置 `DC_FLEET_STRIPED_ACCOUNTING=true` 的部署）之后，创建基于快照的批量变更时，GraphQL 可能会返回错误码 `BULK_CHANGES_NOT_ACTIVATED`，消息为 `snapshot writers have not converged`。每个副本大约每 5 秒检查一次 Pod，检查结果必须连续 30 秒符合要求。所有 device-management Pod 都运行同一构建版本并启用 10 万设备快照预览功能后，等待约 35 秒，再提交同一请求即可。
 
 ## 访问权限 {#access}
 
