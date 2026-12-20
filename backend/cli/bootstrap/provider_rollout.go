@@ -44,6 +44,10 @@ type providerRollout struct {
 	sourceRevisionNumber int
 	upgradeSchemas       [2]providerUpgradeSchema
 	upgradeRequest       string
+	// A qualified upgrade source verifies its live pods against the pair's
+	// pinned digests, not this binary's stamped manifest.
+	qualifiedSource bool
+	sourceRunning   map[string][]string
 
 	o        ProviderInstallOptions
 	p        providerPlan
