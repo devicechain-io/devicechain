@@ -25,7 +25,7 @@ var disableAreaCmd = &cobra.Command{
 	Short: "Turn off an area-bound functional area on a running instance, keeping its data",
 	Long: `Takes one functional area out of an instance that is already running, and keeps
 its data. In this release it works only for an area that is bound to its own database
-login and its own mint credential — automation (a Preview) — because such an area keeps
+login and its own mint credential — automation — because such an area keeps
 its rows in a schema of its own that nothing else serves, and that a tenant purge still
 clears while the area is off. Any other area is refused, and the refusal says why: an
 enabled area may hold data, and taking it out of the deployment would leave that data with
