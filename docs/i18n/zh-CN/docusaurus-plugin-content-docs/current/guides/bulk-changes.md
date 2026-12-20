@@ -16,6 +16,8 @@ title: 设备批量变更
 
 在 device-management 滚动部署（包括设置 `DC_FLEET_STRIPED_ACCOUNTING=true` 的部署）之后，创建基于快照的批量变更时，GraphQL 可能会返回错误码 `BULK_CHANGES_NOT_ACTIVATED`，消息为 `snapshot writers have not converged`。每个副本大约每 5 秒检查一次 Pod，检查结果必须连续 30 秒符合要求。所有 device-management Pod 都运行同一构建版本并启用 10 万设备快照预览功能后，等待约 35 秒，再提交同一请求即可。
 
+要启用快照预览，请使用 `dcctl upgrade --values` 应用实例设置 `fleetSnapshotScalePreview.enabled: true`。所有 device-management 写入者均须使用相同的镜像引用和运行时镜像 ID。恢复快照变更时同样需要等待副本达成一致。如果旧副本返回 `OPERATION_NEWER_THAN_SERVER`，请等滚动升级完成后再试。控制台的进度计数 `BulkChangeProgress.retrying` 包含正在等待重试的设备。
+
 ## 访问权限 {#access}
 
 通过 `--tenant`、`--email` 和 `--password` 以租户成员身份登录；需要第二因素时使用 `--otp`。通过 `--server` 和 `--tls` 选择主机，或使用 `--instance` 读取已声明的主机与 TLS 设置。

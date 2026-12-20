@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
@@ -44,6 +45,8 @@ type authReply struct {
 	Probe       string `json:"probe,omitempty"`
 	JWT         string `json:"jwt,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// Mode answers a policy question. Probe echoes the question's key beside it.
+	Mode control.Mode `json:"mode,omitempty"`
 }
 
 // CalloutAuthorizer asks device-management's callout responder (the same decision the broker's auth

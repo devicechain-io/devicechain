@@ -70,6 +70,7 @@ func previewDoorRigWithLookup(t *testing.T, lookup frontendIncarnationLookup, co
 	t.Helper()
 	data := newCountingResolveRig(t, false, nil)
 	require.NoError(t, data.db.AutoMigrate(&model.DeviceTokenTombstone{}))
+	migrateControlPolicy(t, data.db)
 	_, err := data.api.CreateDeviceCredential(data.ctx, &model.DeviceCredentialCreateRequest{
 		Token: "access", DeviceToken: "dev", CredentialType: string(model.CredentialAccessToken),
 		CredentialId: previewBearer, Enabled: true,

@@ -44,6 +44,8 @@ If you have tenant-wide `device:write` and `device:esim:identifiers:read`, choos
 
 In the device list, set **Has eSIM** or enter a connectivity provider and choose **Apply eSIM filters**. The provider matches the recorded label exactly. With identifier access, you can also search by a full EID or ICCID. Exact identifiers stay out of the page URL and browser history. **Export CSV** uses the applied filters.
 
+After every user-management replica has upgraded, grant `device:esim:identifiers:read` to roles that need exact identifiers. GraphQL clients can read `Device.esim` with normal device access. With the same permissions as **Record eSIM**, call `seedDeviceEsim` for one device. It returns false when no inventory was written, including when the device has already reported. The MCP device tools read eSIM inventory with the same identifier restrictions as the signed-in caller. Replacing the hardware clears the previous unit's inventory. For refused writes or exact filters, see [database checks](../deployment/troubleshooting.md#database-checks-v20).
+
 ## Adding one device
 
 Choose **New device**.
@@ -247,6 +249,12 @@ The page is organized in tabs. You may not see all of them: **Credentials**, **S
 **Replacement** need permission to change devices, and **Updates** appears only when your installation runs the
 update service and you are allowed to see updates. **Alarms** needs `alarm:read`. Members limited
 to part of the tenant do not see **Assignment**, **Gateway**, **Facets** or **Configuration**.
+
+### Overview {#device-overview}
+
+Open a device with `device:read`. **Overview** shows its connection state, latest readings, active alarms, location, pending work and recent activity as your role permits. Readings need `state:read` and their history needs `event:read`. Commands need `command:read`, configuration needs tenant-wide `device:read`, and updates need `artifact:read` and the update area. Reported locations need `location:read`. Either `location:read` or `location:installed:read` permits the installed position.
+
+The summary starts with four readings and shows up to six recent activity items. Open the corresponding tab for more detail. With `alarm:read` you can see the active alarms. With `alarm:write` you can also choose **Acknowledge** on an unacknowledged alarm.
 
 ### Basic
 

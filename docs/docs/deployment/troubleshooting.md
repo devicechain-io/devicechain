@@ -89,3 +89,9 @@ listed bytes, and `dcctl restore --plan` only plans. To restore objects, run
 `dcctl restore <instance> --from <backup-set> --apply --only object-store`. Stream restore
 is experimental and unsupported. Plan database recovery separately. Follow the freeze and verification requirements in
 [Exporting streams and object content](./disaster-recovery.md#export-streams-objects).
+
+## Database checks in v2.0 {#database-checks-v20}
+
+- **Schema verification times out at startup.** Read the pod log for the query that timed out. During a retry, use a PostgreSQL account with visibility into the affected session to find it in `pg_stat_activity` and identify blockers with `pg_blocking_pids(pid)`. Kubernetes restarts the pod to retry.
+- **Shared attribute writes require read committed.** Before upgrading from v1.18, run `SHOW default_transaction_isolation;` using the device-management database login. Reset server, database or role overrides so every writer uses `read committed`. Restart external poolers after changing defaults so existing database sessions pick them up. `dcctl upgrade` checks writer logins and restarts device-management before the migration. It refuses a paused Deployment or a strategy that could stop every replica, and waits up to 15 minutes for old pods to exit.
+- **PostgreSQL refuses eSIM observations or exact filters.** If statement logging, duration logging or sampling can log successful SQL with bind parameters, set `log_parameter_max_length = 0` on the device-management database role using an account allowed to change its settings. Apply the setting to new connections before retrying.

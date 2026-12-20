@@ -86,7 +86,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 		nats.UserInfo(IdentityLoginUser, password),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			log.Warn().Str("area", area).Err(redactNatsParseError(err)).
-				Msg("Disconnected from the NATS identity account; retrying indefinitely. Sign-in state is unavailable until it returns")
+				Msg("Disconnected from the NATS identity account; retrying until the outage limit. Sign-in state is unavailable until it returns")
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
 			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).Msg("Reconnected to the NATS identity account")
@@ -117,7 +117,8 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 	if err != nil {
 		return err
 	}
-	nc, err := nats.Connect(identityURLs, opts...)
+	watch := nmgr.publisherWatch("identity", requested)
+	nc, err := nats.Connect(identityURLs, append(opts, watch.option)...)
 	if err != nil {
 		return redactNatsParseError(err)
 	}
@@ -132,6 +133,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 		}
 		return fmt.Errorf("%w: the identity account at %s: %w", ErrBrokerUnreachable, address, err)
 	}
+	watch.attach(nc)
 	js, err := nc.JetStream()
 	if err != nil {
 		closeConn(nc, requested)

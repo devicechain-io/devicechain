@@ -186,7 +186,13 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if pre && (changed || set.expired(now)) {
 		return c.advance(ctx, row, generation, census, true)
 	}
-	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers()) != 0) {
+	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
+		return errActivationFenced
+	}
+	// After COMMIT the ordinary SHADOW readiness checks no longer
+	// apply. Still require every exclusion before ACK or release, including
+	// a takeover with a partially acknowledged or released round.
+	if !pre && row.Target == control.ModeEnforce && len(census.RouteBlockers(row.TenantId)) != 0 {
 		return errActivationFenced
 	}
 	// Never use a PREPARE inventory. Re-enumerate before COMMIT too,
@@ -345,7 +351,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 					return err
 				}
 			case quiesceActivation:
-				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.ActivationBlockers()) != 0) {
+				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
 					return errActivationFenced
 				}
 				if _, err := appendControlAdmissionPolicy(tx, p, row.Target, p.Revision, row.Actor, row.Reason); err != nil {

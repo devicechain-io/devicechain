@@ -545,10 +545,11 @@ func (es *MqttEventSource) onMessage(client mqtt.Client, msg mqtt.Message) {
 	}
 	es.received(es.Id, msg.Payload())
 	es.messages <- rawMessage{
-		tenant:  tenant,
-		payload: msg.Payload(),
-		device:  deviceFromTopic(msg.Topic()),
-		origin:  OriginAuthenticated,
+		queuedAt: time.Now(),
+		tenant:   tenant,
+		payload:  msg.Payload(),
+		device:   deviceFromTopic(msg.Topic()),
+		origin:   OriginAuthenticated,
 	}
 }
 
@@ -690,6 +691,10 @@ func (es *MqttEventSource) initializeDecodeWorkers() {
 	es.workers = make([]*DecodeWorker, 0)
 	for w := 1; w <= DECODE_WORKER_COUNT; w++ {
 		worker := NewDecodeWorker(w, es.Id, es.Decoder, es.messages, es.readings, es.publisher.Publish, es.failed)
+		if publisher, ok := es.publisher.(*AsyncEventPublisher); ok {
+			// Expiry before Publish bypasses the writer's completion callback.
+			worker.queueExpired = publisher.hooks.Failed
+		}
 		es.workers = append(es.workers, worker)
 		es.workersDone.Add(1)
 		go func() {

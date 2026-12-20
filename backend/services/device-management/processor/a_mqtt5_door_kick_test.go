@@ -32,13 +32,16 @@ import (
 // startPreviewListener serves a Preview listener on the rig and keeps its serving lease renewed
 // for the life of the test, so a session it closes was closed by a kick and not by a lapsed lease.
 // It returns the listener's address and its session-control subscription.
-func startPreviewListener(t *testing.T, rig *previewDoorRig) (string, *nats.Subscription) {
+func startPreviewListener(t *testing.T, rig *previewDoorRig, configure ...func(*frontend.Server) error) (string, *nats.Subscription) {
 	t.Helper()
 	cfg := frontend.DefaultConfig()
 	cfg.Instance = previewInstance
 	srv, err := frontend.New(cfg, rig.authorizer.NC, rig.authorizer)
 	require.NoError(t, err)
 	t.Cleanup(srv.Close)
+	for _, c := range configure {
+		require.NoError(t, c(srv))
+	}
 	control, err := srv.ServeSessionControl()
 	require.NoError(t, err)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -17,6 +17,9 @@ import GuideShot from '@site/src/components/GuideShot';
 已发布仪表板版本和设备读数，无需登录。配置、创建或撤销链接的方法见
 [公开仪表板分享链接](./dashboards.md#public-dashboard-share-links)。
 
+新建的分享链接会保留已发布仪表板的**立体**或**立体玻璃**设置。启用立体外观后，查看器会遵循你的
+浅色、深色和减少动态效果偏好。以前创建的链接仍使用平面外观。要分享立体外观，请创建新的链接。
+
 ## 登录 {#signing-in}
 
 查看器有自己的登录表单，包含 **Email**（电子邮件）、**Password**（密码）、**Sign in**（登录）和 **Sign in with SSO**（使用单点登录），以及语言切换。使用单点登录时，先输入你的电子邮件地址，再选择 **Sign in with SSO**。如果你的账户属于多个租户，查看器会要求你选择其中一个。
@@ -104,6 +107,10 @@ import GuideShot from '@site/src/components/GuideShot';
 如果浏览器支持全屏，右上角会显示全屏按钮，进入全屏后会变为退出全屏。设置 `chrome=0` 可隐藏这些控件。展示模式下没有退出登录控件，因此墙面显示器会一直停留在其看板上。展示模式同样没有时间范围和暂停控件，但以 `paused=1` 打开的看板仍会在连接指示器旁显示 **Paused** 徽标，所以冻结的墙面显示器会如实说明。
 
 <GuideShot id="dash-kiosk" alt="展示模式下的 Widget Lab 看板：没有页眉，左上角有 Live 指示器，右上角有 Fullscreen 按钮，下方是标题卡片和同样的实时组件。" />
+
+### 播放仪表板场景轮播 {#broadcast-kiosk}
+
+使用 `dashboard:read` 权限登录，然后通过 `/dash/?dashboard=<token>&kiosk=1` 打开已发布且[启用轮播](./dashboards.md#depth-and-broadcast)的仪表板。场景按顺序播放。如果启用了告警切换且你拥有 `alarm:read`，绑定设备中符合条件的新告警可以中断当前场景，之后轮播会继续。数据流出现问题时，屏幕会显示提示。查看器遵循显示设备的减弱动态效果偏好。移动指针、触摸屏幕、按键或将焦点移至播放控件，即可显示上一个、暂停和下一个按钮。
 
 ## 在多个看板之间轮播 {#rotating-boards}
 

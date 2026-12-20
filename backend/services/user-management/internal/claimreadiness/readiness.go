@@ -49,7 +49,7 @@ const evidenceQuery = `query($probe: Boolean!) {
 func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Check {
 	scan := NewScanner(client, issue, inventory, dm, cd)
 	return func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
-		return scan(ctx, tenant, revision).Blockers
+		return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 	}
 }
 
@@ -183,7 +183,13 @@ func readEvidence(ctx context.Context, client querier, url, tenant, token string
 	var answer struct {
 		ControlAdmissionReadinessEvidence *controljournal.ReadinessEvidence
 	}
-	err := client.QueryWithServiceToken(ctx, url, tenant, evidenceQuery, map[string]any{"probe": probe}, &answer, token)
+	// Keep the capability probe readable by the bridge. Only a trusted
+	// writer supplying full evidence may describe its durable routes.
+	query := evidenceQuery
+	if !probe {
+		query = strings.Replace(query, "guard paths", "routes { route subject excluded } guard paths", 1)
+	}
+	err := client.QueryWithServiceToken(ctx, url, tenant, query, map[string]any{"probe": probe}, &answer, token)
 	if err != nil {
 		return nil, err
 	}

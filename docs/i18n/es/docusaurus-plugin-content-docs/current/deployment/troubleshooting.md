@@ -90,3 +90,9 @@ objetos, ejecuta `dcctl restore <instancia> --from <conjunto-de-copia> --apply -
 La restauración de streams es experimental y no está soportada. Planifica la recuperación de la
 base de datos por separado. Sigue los
 requisitos de pausa y verificación de [Exportar streams y contenido de objetos](./disaster-recovery.md#export-streams-objects).
+
+## Comprobaciones de base de datos en v2.0 {#database-checks-v20}
+
+- **Se agota el tiempo de verificación del esquema al arrancar.** Consulta el registro del pod para identificar la consulta. Durante un reintento, usa una cuenta de PostgreSQL con acceso a la sesión afectada para localizarla en `pg_stat_activity` e identificar bloqueos con `pg_blocking_pids(pid)`. Kubernetes reinicia el pod para volver a intentarlo.
+- **Las escrituras de atributos compartidos requieren read committed.** Antes de actualizar desde v1.18, ejecuta `SHOW default_transaction_isolation;` con el usuario de base de datos de device-management. Restablece los valores del servidor, la base de datos o los roles para que todos los escritores usen `read committed`. Reinicia los agrupadores externos de conexiones tras cambiar los valores predeterminados para que las sesiones existentes los adopten. `dcctl upgrade` comprueba los usuarios de escritura y reinicia device-management antes de la migración. Rechaza un Deployment en pausa o una estrategia que pueda detener todas las réplicas y espera hasta 15 minutos a que terminen los pods antiguos.
+- **PostgreSQL rechaza observaciones de eSIM o filtros exactos.** Si el registro de sentencias, el de duración o el muestreo pueden registrar SQL correcto con parámetros enlazados, configura `log_parameter_max_length = 0` en el rol de base de datos de device-management con una cuenta autorizada para cambiar sus parámetros. Aplica el ajuste a las nuevas conexiones antes de reintentar.

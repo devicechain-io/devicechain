@@ -138,6 +138,15 @@ receives `actions` cannot write from the board no matter what it contains, and t
 See [Dashboards](../concepts/dashboards.md) for what a definition is, how slots and binding
 manifests let one definition serve many devices, and how the standalone `/dash` viewer uses them.
 
+## Widget imports in v2.0 {#widget-imports-v20}
+
+Import widget authoring helpers, hooks, providers, styles and types from `@devicechain/widget-sdk`. Import ECharts components, option builders and chart theme helpers from `@devicechain/widget-sdk/echarts`. The legacy re-exports from `@devicechain/widgets` have been removed.
+
+- Import `BuiltinOptionIssue` from `@devicechain/widgets` in place of `OptionIssue`.
+- Read `builtinWidgetDescriptors[id].channel` and `builtinWidgetDescriptors[id].datasource.mode !== 'none'` in place of `WIDGET_CHANNEL[id]` and `WIDGET_BINDS_DATASOURCE[id]`.
+- Import `isTerminalCommandStatus` from `@devicechain/dashboards` in place of `isTerminalStatus`.
+- Handle `fleet` in exhaustive switches on `DatasourceSelector['kind']` or `DatasourceSelectorKind`, and `fleet-total` in switches on `WidgetType`.
+
 ## Render a map {#map-host-wiring}
 
 The map widget needs one thing from you, and if you skip it the map fails quietly.

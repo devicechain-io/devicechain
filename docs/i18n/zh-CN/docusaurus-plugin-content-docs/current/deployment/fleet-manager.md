@@ -79,7 +79,7 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 并使用安装时的上下文和命名空间。
 对于在 v1.18 中通过 Helm Chart 启用的提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，
 其中应包含 `provider.enabled: true` 和目标版本的提供方镜像摘要。请先按 v2.0 升级说明，
-在提供方的数据库 Secret 中加入 `ca.crt`。
+在提供方的数据库 Secret 中加入 `ca.crt`；该 Secret 的 `dsn` 需要使用 `sslmode=verify-full`，且主机名须与服务器证书匹配。
 
 对于通过 dcctl 安装的控制台，请使用目标版本的 [provider upgrade](../reference/dcctl.md#dcctl-fleet-manager-provider-upgrade)。
 请同时备份两个数据库，准备好操作员 Secret、`PGSSLROOTCERT`、原有计划、托管文件和信任文件。

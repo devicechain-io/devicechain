@@ -131,11 +131,14 @@ export function FreshnessReadout({
   staleLabel?: string;
   style?: CSSProperties;
 }) {
+  const ageLabel = freshnessStrings().ageLabel;
   return (
     <span
       data-freshness=""
       data-stale={reading.stale ? 'true' : undefined}
-      title={freshnessStrings().ageLabel}
+      tabIndex={0}
+      aria-description={ageLabel}
+      data-widget-frame-tooltip={ageLabel}
       style={{
         display: 'inline-flex',
         alignItems: 'center',

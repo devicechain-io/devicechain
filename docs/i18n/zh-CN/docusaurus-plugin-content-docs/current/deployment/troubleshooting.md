@@ -82,3 +82,9 @@ kubectl -n dci-acme logs YOUR_POD -c YOUR_CONTAINER --previous
 `dcctl restore --plan` 只生成计划。要恢复对象，请运行
 `dcctl restore <instance> --from <backup-set> --apply --only object-store`。流恢复属于实验性功能，
 不受支持。请单独规划数据库恢复。请遵循[导出流和对象内容](./disaster-recovery.md#export-streams-objects)中的暂停写入和验证要求。
+
+## v2.0 数据库检查 {#database-checks-v20}
+
+- **启动时架构验证超时。** 查看 Pod 日志，找出超时的查询。在重试期间，使用能查看受影响会话的 PostgreSQL 账户在 `pg_stat_activity` 中查找该会话，并用 `pg_blocking_pids(pid)` 找到阻塞会话。Kubernetes 会重启 Pod 以重试。
+- **写入共享属性需要 read committed。** 从 v1.18 升级之前，使用 device-management 的数据库登录执行 `SHOW default_transaction_isolation;`。重置服务器、数据库或角色的覆盖设置，使所有写入者使用 `read committed`。更改默认值后，重启外部连接池，使现有数据库会话采用新设置。`dcctl upgrade` 会检查写入者登录，并在迁移前重启 device-management。如果 Deployment 已暂停，或策略可能同时停止所有副本，命令会拒绝执行。命令最多等待 15 分钟让旧 Pod 退出。
+- **PostgreSQL 拒绝 eSIM 观测或精确筛选。** 如果语句日志、耗时日志或采样可能记录成功执行的 SQL 及其绑定参数，请使用有权更改设置的账户，将 device-management 数据库角色的 `log_parameter_max_length` 设为 `0`。让新连接应用该设置后再重试。
