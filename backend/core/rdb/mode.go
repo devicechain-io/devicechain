@@ -198,7 +198,41 @@ func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 // due at the deadline itself, still answer), and a query the deadline cancels ends the wait as
 // "not applied", naming the blocked query.
 func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, structural func(context.Context, *gorm.DB) error) error {
-	wait := rdb.ChainWait
+	area := rdb.Microservice.FunctionalArea
+	return waitUntilApplied(ctx, area, rdb.ChainWait, func(pollCtx context.Context) (string, bool, error) {
+		pdb := db.WithContext(pollCtx)
+		if err := structural(pollCtx, pdb); err != nil {
+			return "", false, err
+		}
+		missing, err := chainMissing(pollCtx, pdb, area, rdb.Migrations)
+		if err != nil {
+			return "", false, err
+		}
+		if missing != "" {
+			return missing, false, nil
+		}
+		pending, err := grantsPending(pollCtx, pdb, area, rdb.RuntimeGrants)
+		if err != nil {
+			return "", false, err
+		}
+		if len(pending) == 0 {
+			return "", false, nil
+		}
+		return fmt.Sprintf("the job's runtime grants of this build (%s)", joinLimited(pending, 3)), true, nil
+	})
+}
+
+// waitUntilApplied is the loop of waitChainApplied over one poll. poll returns what is still
+// missing ("" when nothing is), whether that is the runtime grants alone, or an error that ends
+// the wait. It is separate so the timing rules can be tested against a clock.
+//
+// 🔑 THE WAIT CONCLUDES ONLY FROM A POLL THAT STARTED AT OR AFTER THE DEADLINE. A poll that began
+// inside the budget and answered after it holds a reading taken before the deadline: what landed
+// in between would be refused on a stale answer. It is followed by a fresh poll, and only a poll
+// begun at the deadline or later may say "not applied" (or, for the grants alone, hand over to the
+// full check). The fresh poll is still bounded by chainQueryGrace.
+func waitUntilApplied(ctx context.Context, area string, wait time.Duration,
+	poll func(context.Context) (missing string, grantsOnly bool, err error)) error {
 	if wait <= 0 {
 		wait = DefaultChainWait
 	}
@@ -207,10 +241,8 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, struct
 		interval = wait
 	}
 	deadline := time.Now().Add(wait)
-	area := rdb.Microservice.FunctionalArea
 	pollCtx, cancel := context.WithDeadline(ctx, deadline.Add(chainQueryGrace))
 	defer cancel()
-	pdb := db.WithContext(pollCtx)
 	// lapsed turns a query the wait's deadline cancelled into "not applied"; any other error,
 	// a refusal among them, is returned as it is.
 	lapsed := func(err error) error {
@@ -221,24 +253,13 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, struct
 		return err
 	}
 	for {
-		if err := structural(pollCtx, pdb); err != nil {
-			return lapsed(err)
-		}
-		missing, err := chainMissing(pollCtx, pdb, area, rdb.Migrations)
+		startedAt := time.Now()
+		missing, grantsOnly, err := poll(pollCtx)
 		if err != nil {
 			return lapsed(err)
 		}
-		grantsOnly := false
 		if missing == "" {
-			pending, err := grantsPending(pollCtx, pdb, area, rdb.RuntimeGrants)
-			if err != nil {
-				return lapsed(err)
-			}
-			if len(pending) == 0 {
-				return nil
-			}
-			grantsOnly = true
-			missing = fmt.Sprintf("the job's runtime grants of this build (%s)", joinLimited(pending, 3))
+			return nil
 		}
 		notApplied := &ChainNotAppliedError{Area: area, Missing: missing}
 		log.Warn().Str("schema", area).Str("missing", missing).
@@ -248,6 +269,9 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, struct
 		// lands inside it is seen by a final poll at the deadline.
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			if startedAt.Before(deadline) {
+				continue
+			}
 			if grantsOnly {
 				return nil
 			}
