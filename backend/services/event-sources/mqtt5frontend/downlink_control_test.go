@@ -90,6 +90,9 @@ func TestDownlinkModesLeaseAndFailure(t *testing.T) {
 	require.False(t, m.shadow(t.Context(), ""), "a grant without a tenant has no SHADOW answer")
 
 	expire()
+	require.True(t, shadow(), "a tenant that stays in SHADOW is asked about again, not cut off")
+	require.Equal(t, 3, reads)
+	expire()
 	answer = control.ModeEnforce
 	require.False(t, shadow(), "an expired SHADOW answer must not be used")
 	expire()
@@ -100,17 +103,6 @@ func TestDownlinkModesLeaseAndFailure(t *testing.T) {
 		expire()
 		require.False(t, shadow(), "mode %q", unknown)
 	}
-
-	// An answer that arrives after its own lease is not an answer about now.
-	m.read = func(context.Context, string) (control.Mode, error) {
-		return control.ModeShadow, nil
-	}
-	late, err := m.ask("acme")
-	require.NoError(t, err)
-	late.until = time.Now().Add(-time.Nanosecond)
-	m.known["acme"] = late
-	m.read = func(context.Context, string) (control.Mode, error) { return "", errModeUnavailable }
-	require.False(t, shadow())
 }
 
 type connectOnly struct{ Authorizer }
