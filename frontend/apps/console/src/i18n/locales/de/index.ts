@@ -23,6 +23,7 @@ import consoleSearch from './consoleSearch.json';
 import connectors from './connectors.json';
 import dashboards from './dashboards.json';
 import deviceProfiles from './deviceProfiles.json';
+import deviceEsim from './deviceEsim.json';
 import devices from './devices.json';
 import entities from './entities.json';
 import explorer from './explorer.json';
@@ -69,6 +70,7 @@ export default {
   connectors,
   dashboards,
   deviceProfiles,
+  deviceEsim,
   devices,
   entities,
   explorer,

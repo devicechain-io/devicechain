@@ -40,6 +40,14 @@ dispositivo. Las columnas son:
 Cómo decide DeviceChain si un dispositivo está en línea se explica en
 [Presencia de dispositivo](../concepts/device-presence.md).
 
+## Inventario de eSIM {#esim-inventory}
+
+En la página de un dispositivo, abre **eSIM** para ver el proveedor de conectividad, el perfil activo, el EID, el ICCID, el origen y la fecha de observación. El inventario aparece cuando el dispositivo envía un informe de eSIM por MQTT o un operador lo registra. El EID y el ICCID solo muestran sus cuatro últimos dígitos, salvo que tengas el permiso `device:esim:identifiers:read`.
+
+Si tienes los permisos `device:write` y `device:esim:identifiers:read` para todo el inquilino, elige **Registrar eSIM** e introduce al menos un identificador. Los campos vacíos borran valores de un registro anterior del operador. El informe del dispositivo tiene prioridad, incluso si llega mientras el diálogo está abierto.
+
+En la lista de dispositivos, configura **Tiene eSIM** o introduce un proveedor de conectividad y elige **Aplicar filtros de eSIM**. El proveedor debe coincidir exactamente con la etiqueta registrada. Si tienes acceso a los identificadores, también puedes buscar un EID o ICCID completo. Los identificadores exactos se mantienen fuera de la URL y del historial del navegador. **Exportar CSV** usa los filtros aplicados.
+
 ## Añadir un dispositivo
 
 Elige **Nuevo dispositivo**.

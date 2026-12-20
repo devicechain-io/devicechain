@@ -6,10 +6,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Layers, Search, Upload, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import '@/i18n/lazy/deviceEsim';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
-import { listDevices, type DeviceSearchResults } from '@/lib/api/device-management';
+import { ESIMFiltersUnavailable, listDevices, type DeviceESIMFilters as ESIMCriteria, type DeviceSearchResults } from '@/lib/api/device-management';
 import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
 import { getDeviceStates } from '@/lib/api/device-state';
@@ -26,7 +27,7 @@ import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { rowLinkProps, useReload } from '@/routes/common';
 import { useAuth } from '@/auth/AuthProvider';
-import { hasAuthority, isScoped } from '@devicechain/client';
+import { GraphQLRequestError, hasAuthority, isScoped } from '@devicechain/client';
 import { getDeviceEarmarks, listProvisioningProfiles, type ProfileRef } from '@/lib/api/provisioning';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { AsyncCombobox } from '@/components/ui/async-combobox';
@@ -37,6 +38,7 @@ import { DeviceForm } from '@/routes/devices/DeviceForm';
 import { NEW_ALIAS_PARAM, NEW_TYPE_PARAM, rowFromParam } from '@/routes/devices/deviceAliases';
 import { DeviceBulkForm } from '@/routes/devices/DeviceBulkForm';
 import { DeviceImportForm } from '@/routes/devices/DeviceImportForm';
+import { DeviceESIMFilters } from './DeviceESIMFilters';
 import {
   DataTable,
   DataTableBody,
@@ -119,11 +121,23 @@ export default function DevicesPage() {
   // Creating, importing and bulk-creating are device:write, which the server refuses to a
   // member limited to part of the tenant whatever their role names.
   const canWrite = !scoped && hasAuthority(claims, 'device:write');
+  const canReadESIM = hasAuthority(claims, 'device:read');
+  const canReadIdentifiers = canReadESIM && hasAuthority(claims, 'device:esim:identifiers:read');
+  // Exact identifiers live only in this mounted list and the GraphQL POST variables.
+  const [esimCriteria, setESIMCriteria] = useState<ESIMCriteria>({});
+  const [esimRevision, bumpESIMRevision] = useReload();
+  const [esimReset, resetESIMForm] = useReload();
+  useEffect(() => {
+    if (!canReadIdentifiers) setESIMCriteria(({ hasEsim, esimProvider }) => ({ hasEsim, esimProvider }));
+  }, [canReadIdentifiers]);
+  const { hasEsim, esimProvider } = canReadESIM ? esimCriteria : {};
+  const { eid, iccid } = canReadIdentifiers ? esimCriteria : {};
+  const esimFiltered = hasEsim != null || !!esimProvider || !!eid || !!iccid;
   const provisioningProfile = scoped ? '' : (params.get(REGISTERED_PARAM) ?? '');
   const expectedProvisioningProfile = scoped ? '' : (params.get(EXPECTED_PARAM) ?? '');
   const nameContains = params.get(SEARCH_PARAM) ?? '';
   const deviceType = params.get(TYPE_PARAM) ?? '';
-  const filtered =
+  const filtered = esimFiltered ||
     provisioningProfile !== '' || expectedProvisioningProfile !== '' || nameContains.trim() !== '' || deviceType !== '';
   // The box types freely; the URL (and so the query) follows after a pause.
   const [searchText, setSearchText] = useState(nameContains);
@@ -152,17 +166,29 @@ export default function DevicesPage() {
     setParams(next, { replace: true });
     setPageNumber(1);
   };
-  const { data, loading, error } = useQuery(
-    () =>
-      listDevices({
+  const fetchPage = async (pageNumber: number, pageSize: number) => {
+    try {
+      return await listDevices({
         pageNumber,
         pageSize,
         nameContains: nameContains || undefined,
         deviceType: deviceType || undefined,
         provisioningProfile: provisioningProfile || undefined,
         expectedProvisioningProfile: expectedProvisioningProfile || undefined,
-      }),
-    [pageNumber, version, nameContains, deviceType, provisioningProfile, expectedProvisioningProfile],
+        esim: esimFiltered ? { hasEsim, esimProvider, eid, iccid } : undefined,
+      });
+    } catch (err) {
+      if (err instanceof ESIMFiltersUnavailable) {
+        throw new GraphQLRequestError(t('deviceEsim:filtersUnavailable'), 0);
+      }
+      if (eid || iccid) throw new GraphQLRequestError(t('deviceEsim:exactSearchFailed'), 0);
+      throw err;
+    }
+  };
+  const { data, loading, error } = useQuery(
+    () => fetchPage(pageNumber, pageSize),
+    [pageNumber, version, nameContains, deviceType, provisioningProfile, expectedProvisioningProfile, esimRevision],
+    [canReadESIM, canReadIdentifiers],
   );
   const { current: profileList, error: profilesError } = useQuery(
     () => (scoped ? Promise.resolve(null) : listAll(page => listProvisioningProfiles({ ...page }))),
@@ -207,20 +233,14 @@ export default function DevicesPage() {
       description={t('description')}
       banner="devices"
       action={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
-            fetchPage={(pageNumber, pageSize) =>
-              listDevices({
-                pageNumber,
-                pageSize,
-                nameContains: nameContains || undefined,
-                deviceType: deviceType || undefined,
-                provisioningProfile: provisioningProfile || undefined,
-                expectedProvisioningProfile: expectedProvisioningProfile || undefined,
-              })
-            }
+            fetchPage={fetchPage}
+            scopeKey={JSON.stringify([nameContains, deviceType, provisioningProfile, expectedProvisioningProfile,
+              esimRevision, canReadESIM, canReadIdentifiers])}
+            disabled={esimFiltered && (loading || !!error)}
           />
           {canWrite && (
             <>
@@ -297,7 +317,7 @@ export default function DevicesPage() {
             />
           </div>
         </div>
-        <ListFilters values={[deviceType, provisioningProfile, expectedProvisioningProfile]}>
+        <ListFilters values={[deviceType, provisioningProfile, expectedProvisioningProfile, hasEsim, esimProvider, eid, iccid]}>
           <div className="w-64">
             <label htmlFor="dev-filter-type" className="mb-1 block text-xs font-medium text-muted-foreground">
               {t('filterDeviceType')}
@@ -340,12 +360,22 @@ export default function DevicesPage() {
               </div>
             </>
           )}
+          {canReadESIM && <DeviceESIMFilters key={`${canReadIdentifiers}:${esimReset}`}
+            canReadIdentifiers={canReadIdentifiers}
+            onApply={(criteria) => {
+              setESIMCriteria(criteria);
+              bumpESIMRevision();
+              setPageNumber(1);
+            }} />}
           {filtered && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
                 setParams(new URLSearchParams(), { replace: true });
+                setESIMCriteria({});
+                resetESIMForm();
+                bumpESIMRevision();
                 setPageNumber(1);
               }}
             >
