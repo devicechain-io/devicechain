@@ -38,7 +38,11 @@ func TestVerdict(t *testing.T) {
 			if tc.wanted != "true" {
 				drill.Result = "skipped"
 			}
-			needs := map[string]job{"scope": {"success", map[string]string{"run": tc.wanted}}, "drill": drill}
+			needs := map[string]job{
+				"scope": {"success", map[string]string{"run": tc.wanted, "layout": "standard"}},
+				"drill": drill, "claims_cd": {Result: "skipped"}, "claims_store": {Result: "skipped"},
+				"attributes": {Result: "skipped"}, "bulkchange": {Result: "skipped"}, "target": {Result: "skipped"},
+			}
 			if tc.claimsResult != "" {
 				needs["claims"] = job{tc.claimsResult, map[string]string{
 					"mode": tc.mode, "baseline": tc.baseline, "passed": tc.passed, "before": tc.before, "after": tc.after,
@@ -49,5 +53,42 @@ func TestVerdict(t *testing.T) {
 				t.Fatalf("verdict = %v, want %q", err, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestQueueVerdictRequiresEveryResult(t *testing.T) {
+	const attempt = "123.2"
+	full := map[string]job{
+		"scope":  {"success", map[string]string{"run": "true", "layout": "queue"}},
+		"target": {"success", map[string]string{"passed": attempt}},
+	}
+	for _, name := range []string{"drill", "claims", "claims_cd", "claims_store", "attributes", "bulkchange"} {
+		full[name] = job{"success", map[string]string{
+			"mode": "data", "baseline": "v1", "passed": attempt, "before": "old", "after": "new",
+		}}
+	}
+	full["claims"].Outputs["claims_part"] = "device-management"
+	full["claims_cd"].Outputs["claims_part"] = "command-delivery"
+	full["claims_store"].Outputs["claims_part"] = "store"
+	if err := verdict(full, attempt); err != nil {
+		t.Fatalf("complete queue drill failed: %v", err)
+	}
+	for _, name := range []string{"target", "claims_cd", "claims_store", "attributes", "bulkchange"} {
+		t.Run(name, func(t *testing.T) {
+			saved := full[name]
+			defer func() { full[name] = saved }()
+			delete(full, name)
+			if err := verdict(full, attempt); err == nil || !strings.Contains(err.Error(), name+" is missing") {
+				t.Fatalf("verdict without %s = %v", name, err)
+			}
+			full[name] = job{Result: "skipped", Outputs: saved.Outputs}
+			if err := verdict(full, attempt); err == nil || !strings.Contains(err.Error(), name+" result") {
+				t.Fatalf("verdict with skipped %s = %v", name, err)
+			}
+		})
+	}
+	full["claims_store"].Outputs["claims_part"] = "command-delivery"
+	if err := verdict(full, attempt); err == nil || !strings.Contains(err.Error(), "claims_store claims part") {
+		t.Fatalf("verdict with a duplicated claims part = %v", err)
 	}
 }

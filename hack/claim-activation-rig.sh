@@ -310,6 +310,19 @@ selftest_candidate() (
 selftest() {
   selftest_evidence
   selftest_overlap
+  (
+    mixed() { printf 'mixed %s\n' "$*"; }
+    store_controls() { echo store; }
+    [[ "$(DC_CLAIMS_PART='' shadow_phases)" == "mixed $dm $cd_area"$'\n'store ]] ||
+      die "the full SHADOW drill lost a phase"
+    [[ "$(DC_CLAIMS_PART="$dm" shadow_phases)" == "mixed $dm" &&
+       "$(DC_CLAIMS_PART="$cd_area" shadow_phases)" == "mixed $cd_area" &&
+       "$(DC_CLAIMS_PART=store shadow_phases)" == store ]] ||
+      die "the queue SHADOW legs lost or duplicated a phase"
+    if ( DC_CLAIMS_PART=unknown shadow_phases ) 2>/dev/null; then
+      die "an unknown SHADOW leg passed"
+    fi
+  )
   local tenant=east clean blocked extra sample change
   local actual
   actual="$(expected_writers dci-test-config <<'PODS'
@@ -1389,7 +1402,7 @@ mixed_additions() {
 
 mixed() {
   local area kind expected additions tag
-  for area in "$dm" "$cd_area"; do
+  for area in "$@"; do
     for kind in v1.18.0 relabeled v1.15.0 v1.16.0 wrong-uid unreachable terminating; do
       begin_phase mixed "$kind" "$area"
       clone "$area" "$kind"
@@ -1626,6 +1639,17 @@ stale() {
      FROM $backup b LEFT JOIN $table t ON $join"
 }
 
+shadow_phases() {
+  # Each runner establishes current-writer evidence and the hold before any
+  # overlap or store case. Each mixed case still probes both owners.
+  case "${DC_CLAIMS_PART:-}" in
+    "") mixed "$dm" "$cd_area"; store_controls ;;
+    "$dm"|"$cd_area") mixed "$DC_CLAIMS_PART" ;;
+    store) store_controls ;;
+    *) die "unknown SHADOW phase: $DC_CLAIMS_PART" ;;
+  esac
+}
+
 shadow() {
   start_shadow
   context="$1"; ns="$2"; pg="$3"; dm_db="$4"; cd_db="$5"; um_db="$6"; seed="$7"; registry="$9"
@@ -1662,8 +1686,7 @@ shadow() {
   writers="$(inventory)"
   base="$(with_paths "$writers" "$(current_paths)")"
   probe "$base"
-  mixed
-  store_controls
+  shadow_phases
   begin_phase final current all
   unchanged
   [[ "$planted" == true ]] || die "live controls did not run"
@@ -1671,7 +1694,7 @@ shadow() {
   shadow_passed=true
   echo "DM direct writes: $dm_decided decided, $dm_gaps judged as evidence gaps"
   (( dm_decided > 0 )) || die "no DM direct write was decided: every one of $dm_gaps was an evidence gap"
-  echo "SHADOW mixed writers and independent controls passed"
+  echo "SHADOW ${DC_CLAIMS_PART:-mixed writers and independent controls} passed"
 }
 
 # The RC driver supplies operations on the serving coordinator and owners. The rig

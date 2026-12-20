@@ -620,35 +620,46 @@ import os, pathlib, subprocess, sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
 decide = jobs["scope"]["steps"][-1]
 gate = jobs["upgrade-gate"]
-if gate["if"] != "always()" or set(gate["needs"]) != {"scope", "drill", "claims"}:
-    sys.exit("required check must judge scope and both drill runners")
+queue_jobs = {"target", "claims_cd", "claims_store", "attributes", "bulkchange"}
+if gate["if"] != "always()" or set(gate["needs"]) != {"scope", "drill", "claims"} | queue_jobs:
+    sys.exit("required check must judge scope and every upgrade runner")
 report = gate["steps"][-1]
 if report["env"]["NEEDS"] != "${{ toJSON(needs) }}" or "cmd/upgradeverdict/main.go" not in report["run"]:
     sys.exit("reporter must receive the actual direct dependencies")
-common = ["upgrade", "logins", "verify", "readsweep", "tablesweep"]
-for runner, phases in [
-    ("drill", common + ["control", "operator", "infra", "oldpods", "executor", "attrlock",
-                        "attrguard", "stringmetric", "bulkchange", "reviewroll"]),
-    ("claims", common + ["claims"]),
-]:
+for runner in sorted(queue_jobs | {"drill", "claims"}):
+    condition = "needs.scope.outputs.run == 'true'"
+    if runner in queue_jobs:
+        condition += " && needs.scope.outputs.layout == 'queue'"
     job = jobs[runner]
-    if job["needs"] != "scope" or job["if"] != "needs.scope.outputs.run == 'true'":
-        sys.exit(f"{runner} must start directly after scope")
-    selected = []
-    for step in job["steps"]:
-        command = step.get("run", "")
-        # The workflow runs each phase through the stamped-candidate wrapper:
-        # `bash hack/stamped-candidate.sh upgrade <receipt phase> <rig command>`.
-        if command.startswith("bash hack/stamped-candidate.sh upgrade "):
-            command = command.removeprefix("bash hack/stamped-candidate.sh upgrade ").partition(" ")[2]
-        if command not in common + ["claims", "control", "operator", "infra", "oldpods", "executor",
-                                    "attrlock", "attrguard", "stringmetric", "bulkchange", "reviewroll"]:
-            continue
-        if step.get("if") in ("env.DC_UPGRADE_MODE == 'data'",
-                              f"github.job == '{runner}' && env.DC_UPGRADE_MODE == 'data'"):
-            selected.append(command)
-    if selected != phases:
-        sys.exit(f"{runner}: expected {phases}, got {selected}")
+    if job["needs"] != "scope" or job["if"] != condition or job["runs-on"] != "ubuntu-latest":
+        sys.exit(f"{runner} must start directly after scope on a standard runner when selected")
+
+# Pin where each phase is actually selected. The cluster verdict separately
+# requires successful outcomes for the selected phases.
+data = "env.DC_UPGRADE_MODE == 'data'"
+drill = "github.job == 'drill'"
+claims = "startsWith(github.job, 'claims')"
+standard = "env.UPGRADE_LAYOUT == 'standard'"
+selectors = {
+    "seed": f"{drill} || {data}",
+    "egress": drill,
+    "shadow_seed": f"inputs.candidate && {drill}",
+    "shadow_verify": f"inputs.candidate && {drill}",
+    "bulkroll": "inputs.candidate",
+    **dict.fromkeys(("before", "roll", "logins", "after", "verify_rows"), data),
+    **dict.fromkeys(("readsweep", "tablesweep"), f"{data} && ({drill} || {claims})"),
+    "claims_phase": f"{claims} && {data}",
+    **dict.fromkeys(("controls", "operator", "infra", "oldpods", "executor", "stringmetric"), f"{drill} && {data}"),
+    **dict.fromkeys(("review_seed", "attrlock", "attrguard", "reviewroll"),
+                    f"{data} && (github.job == 'attributes' || ({drill} && {standard}))"),
+    "bulkchange": f"{data} && (github.job == 'bulkchange' || ({drill} && {standard}))",
+    **dict.fromkeys(("recreate", "controlverify"), f"{drill} && env.DC_UPGRADE_MODE == 'recreate'"),
+}
+by_id = {step.get("id"): step for step in jobs["drill"]["steps"]}
+for phase, condition in selectors.items():
+    if by_id.get(phase, {}).get("if") != condition:
+        sys.exit(f"phase {phase} must run under {condition}")
+
 # A job that runs the drill's steps must run them under the drill's job-level env: the steps read
 # KIND_SHA256, KIND_VERSION and DC_CI_KO_RETRY from it, and an empty one fails the kind checksum.
 for name, job in jobs.items():
@@ -691,7 +702,8 @@ for event, payload, live, call, want in [
     out.write_text("")
     subprocess.run([sys.argv[3], "-c", stub + decide["run"]], env=env, check=True,
                    stdin=subprocess.DEVNULL, timeout=30)
-    if [line for line in out.read_text().splitlines() if line.startswith("run=")] != ["run=" + want]:
+    layout = "queue" if event == "merge_group" and not call else "standard"
+    if sorted(out.read_text().splitlines()) != ["layout=" + layout, "run=" + want]:
         sys.exit(f"wrong drill plan for {event}/{payload}/{live}/{call}: {out.read_text()}")
 
 # The claims runner's wait for the image handoff: one "<drill status> <artifacts>" answer a round.
@@ -704,7 +716,7 @@ gh() {
     [[ "$n" -lt 9 ]] || { echo "still waiting" >&2; kill "$$"; }
     set -- "$*" $(sed -n "$((n + 1))p" <<<"$ANSWERS")
     case "$1" in
-        */attempts/2/jobs*) set -- "$2" ;;
+        */attempts/2/jobs*target*) set -- "$2" ;;
         *"artifacts?name=target-1-2 "*) set -- "$3" ;;
         *) echo "wrong request: $1" >&2; kill "$$" ;;
     esac
@@ -722,7 +734,7 @@ for answers, code, waits in [
 ]:
     rounds.write_text("")
     env = dict(os.environ, GITHUB_REPOSITORY="test/repo", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2",
-               ANSWERS=answers, ROUNDS=str(rounds))
+               ANSWERS=answers, ROUNDS=str(rounds), UPGRADE_LAYOUT="queue")
     rc = subprocess.run([sys.argv[3], "-c", stub + wait], env=env, stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL, timeout=30).returncode
     if (rc, len(rounds.read_text())) != (code, waits):

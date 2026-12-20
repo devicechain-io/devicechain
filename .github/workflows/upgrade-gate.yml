@@ -179,9 +179,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Granted here rather than at the top of the file, because a job-level block
-    # REPLACES the workflow-level one: only this job reads the pull request, only
-    # `claims` reads the run's own jobs and artifacts, and `drill` — the job that
-    # builds images — keeps the narrower set it already had.
+    # REPLACES the workflow-level one. This job reads the pull request.
+    # Cluster jobs can read the run's own job state and image artifact.
     #
     # The API is asked which files the pull request changed because that is the same
     # set GitHub's own `paths:` filter would have consulted. A merge-base diff would
@@ -193,6 +192,7 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      layout: ${{ steps.decide.outputs.layout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -217,6 +217,7 @@ jobs:
           # A reusable call inherits its caller's event and has a defaulted build
           # input. A direct merge-group run consults paths before any PR logic.
           if [ "$EVENT" = merge_group ] && [ -z "${CALL_BUILD:-}" ]; then
+            echo "layout=queue" >> "$GITHUB_OUTPUT"
             # Scope on everything in the group that is not on the target branch yet, NOT on
             # base_sha (the previous queue entry): see match_merge_group for why. Refresh the
             # branch right before; if that fails the drill runs.
@@ -232,6 +233,7 @@ jobs:
             exit 0
           fi
 
+          echo "layout=standard" >> "$GITHUB_OUTPUT"
           if [ "$EVENT" != pull_request ] || [ -z "${PR:-}" ] || [ -n "${CALL_BUILD:-}" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -265,7 +267,11 @@ jobs:
   drill:
     needs: scope
     if: needs.scope.outputs.run == 'true'
+    permissions: &cluster_permissions
+      contents: read
+      actions: read # inspect the current attempt and its local-registry artifact
     env: &drill_env
+      UPGRADE_LAYOUT: ${{ needs.scope.outputs.layout }}
       DC_CI_KO_RETRY: '1'
       KIND_VERSION: v0.27.0
       KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
@@ -298,6 +304,7 @@ jobs:
       before: ${{ steps.before.outputs.images }}
       after: ${{ steps.after.outputs.images }}
       passed: ${{ steps.verdict.outputs.passed }}
+      claims_part: ${{ steps.verdict.outputs.claims_part }}
     steps: &drill_steps
       # 🔴 fetch-depth: 0 IS REQUIRED, twice over. The rig `git archive`s the
       # baseline tag out of THIS checkout to build that release's own dcctl, and
@@ -308,13 +315,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - &setup_go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
           cache: true
           cache-dependency-path: "**/go.sum"
 
-      - uses: ./.github/actions/docker-mirror
+      - &docker_mirror
+        uses: ./.github/actions/docker-mirror
 
       # kind: the binary only, pinned to the same version loadtest-gate uses. The
       # rig runs `kind create cluster` itself from deploy/local's config, so this
@@ -366,7 +375,8 @@ jobs:
       # default: the skew-free source build is the safe shape for anything that is
       # not a release, and only an explicit `false` from release.yml selects the
       # published-image path.
-      - name: Resolve the run's shape
+      - &resolve_shape
+        name: Resolve the run's shape
         env:
           BUILD_IN: ${{ inputs.build }}
           VERSION_IN: ${{ inputs.version }}
@@ -382,6 +392,17 @@ jobs:
             echo "DC_UPGRADE_IMAGES=$images"
             echo "DC_UPGRADE_TAG=$VERSION_IN"
           } >> "$GITHUB_ENV"
+          if [[ "$images" == build && "$GITHUB_JOB" != target &&
+                ( "$UPGRADE_LAYOUT" == queue || "$GITHUB_JOB" == claims ) ]]; then
+            echo "DC_UPGRADE_EXTERNAL_TARGET=1" >> "$GITHUB_ENV"
+          fi
+          if [[ "$UPGRADE_LAYOUT" == queue ]]; then
+            case "$GITHUB_JOB" in
+              claims) echo "DC_CLAIMS_PART=device-management" ;;
+              claims_cd) echo "DC_CLAIMS_PART=command-delivery" ;;
+              claims_store) echo "DC_CLAIMS_PART=store" ;;
+            esac >> "$GITHUB_ENV"
+          fi
           echo "Image source: $images${VERSION_IN:+ (tag $VERSION_IN)}"
 
       # A missing ID must never turn download-artifact into a wildcard.
@@ -441,24 +462,21 @@ jobs:
           echo "DC_UPGRADE_OPERATOR_DIGEST=$digest" >> "$GITHUB_ENV"
           echo "DC_UPGRADE_PUSHED_REFS=$RUNNER_TEMP/upgrade-refs" >> "$GITHUB_ENV"
 
-      # Only the build path shells out to ko. Gated on the RESOLVED mode rather
-      # than on `inputs.build`: those are two encodings of one rule, and the run
-      # that drifts them apart is the one where `inputs` is absent — ko then goes
-      # uninstalled while the drill takes the path that needs it, and the failure
-      # lands forty minutes later inside build-images.sh. (Note `github.event_name`
-      # is the CALLER's event under workflow_call, so an event-name test is wrong
-      # here for a third reason.)
+      # Only the local image builder needs the full workspace and ko.
+      # Artifact consumers and published-image runs need the CLI and probes.
       - name: Prefetch Go packages used by the drill
         run: |
-          if [[ "$DC_UPGRADE_IMAGES" == build ]]; then
+          if [[ "$DC_UPGRADE_IMAGES" == build && "${DC_UPGRADE_EXTERNAL_TARGET:-0}" != 1 ]]; then
             hack/go-mod-download.sh --workspace
             GOWORK=off hack/go-mod-download.sh backend/broker/dc-nats-server
           else
             hack/go-mod-download.sh backend/cli backend/core backend/tools/apiprobe backend/tools/drdrill
           fi
 
-      - name: Install ko (build path only)
-        if: env.DC_UPGRADE_IMAGES == 'build'
+      - &install_ko
+        name: Install ko (target builder only)
+        if: env.DC_UPGRADE_IMAGES == 'build' && env.DC_UPGRADE_EXTERNAL_TARGET != '1'
+        id: install_ko
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -559,6 +577,11 @@ jobs:
       # cluster step exercises directly. Run BEFORE the hour-long part: a rig whose
       # own controls do not hold should not be trusted to spend an hour.
       - name: Rig self-test
+        id: rig_selftest
+        if: github.job == 'drill' || env.UPGRADE_LAYOUT == 'standard'
+        env:
+          UPGRADE_LAYOUT: ''
+          DC_UPGRADE_EXTERNAL_TARGET: ''
         run: hack/upgrade-rig.sh selftest
 
       # -------------------------------------------------------------------
@@ -625,6 +648,7 @@ jobs:
       # `up` is COMMON to both drills: both need the baseline installed and seeded,
       # because both measure what happens to those rows.
       - name: Install the baseline and seed one of every entity
+        id: seed
         if: github.job == 'drill' || env.DC_UPGRADE_MODE == 'data'
         run: |
           if [[ "$GITHUB_JOB" == claims ]]; then
@@ -638,14 +662,18 @@ jobs:
         if: env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade baseline-images images baseline
 
-      # The frontend Docker build and the ko builds must reach both clusters
-      # byte-for-byte. Transfer only the completed throwaway image registry.
-      - name: Pack the built target
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+      # Every cluster must get the same frontend and ko image bytes.
+      # Transfer only the completed throwaway image registry for this attempt.
+      - &pack_target
+        name: Pack the built target
+        id: pack_target
+        if: github.job == 'target' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build')
         run: docker cp kind-registry:/var/lib/registry/docker - > "$RUNNER_TEMP/registry.tar"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+      - &upload_target
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_target
+        if: github.job == 'target' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build')
         with:
           name: target-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/registry.tar
@@ -654,38 +682,41 @@ jobs:
           if-no-files-found: error
 
       - name: Wait for this attempt's built target
-        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        if: env.DC_UPGRADE_IMAGES == 'build' && ((env.UPGRADE_LAYOUT == 'queue' && (env.DC_UPGRADE_MODE == 'data' || github.job == 'drill')) || (github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'))
         timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           name="target-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          builder=drill
+          if [[ "$UPGRADE_LAYOUT" == queue ]]; then builder=target; fi
           while true; do
             # The builder's state is read first, so a builder that has ended can no longer
             # add the artifact the second read looks for. A failed read is tried again.
-            drill="$(gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name | test("(^|/ )drill$")) | .status')" || drill=unread
+            state="$(gh api --paginate "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq ".jobs[] | select(.name | test(\"(^|/ )$builder\$\")) | .status")" || state=unread
             count="$(gh api "$run/artifacts?name=$name" --jq '.artifacts | length')" || count=unread
-            case "$count:$drill" in
+            case "$count:$state" in
               1:*) break ;;
               0:completed)
-                echo "::error::The drill job ended without handing over a target in this attempt. See its log. If only failed jobs were re-run, re-run all jobs instead."
+                echo "::error::The $builder job ended without handing over a target in this attempt. See its log. If only failed jobs were re-run, re-run all jobs instead."
                 exit 1
                 ;;
-              0:* | unread:*) sleep 15 ;;
+              0:* | unread:*) sleep 5 ;;
               *) echo "::error::Unexpected artifact count for $name: $count"; exit 1 ;;
             esac
           done
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+        if: env.DC_UPGRADE_IMAGES == 'build' && ((env.UPGRADE_LAYOUT == 'queue' && (env.DC_UPGRADE_MODE == 'data' || github.job == 'drill')) || (github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'))
         with:
           name: target-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/target
 
-      - name: Load the built target into the claims registry
-        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build'
+      - name: Load the built target into the local registry
+        id: import_target
+        if: env.DC_UPGRADE_IMAGES == 'build' && ((env.UPGRADE_LAYOUT == 'queue' && (env.DC_UPGRADE_MODE == 'data' || github.job == 'drill')) || (github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'))
         run: hack/upgrade-rig.sh import-target "$RUNNER_TEMP/target/registry.tar"
 
       # The egress NetworkPolicy is API-VALIDATED here, because this job already has
@@ -731,6 +762,7 @@ jobs:
       # accepting every invalid prefix we planted. It would turn this step green over
       # precisely the defect it was written to catch.
       - name: The egress NetworkPolicy is valid Kubernetes
+        id: egress
         if: github.job == 'drill'
         run: |
           set -euo pipefail
@@ -762,19 +794,23 @@ jobs:
       # BASELINE. A failure here must not stand between the drill and its primary result, so it
       # does not stop the job; the review-roll step below then fails for want of its state.
       - name: Record a review approval on the baseline for the review-roll phase to carry across
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
-        continue-on-error: ${{ !inputs.candidate }}
+        id: review_seed
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'attributes' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard'))
+        continue-on-error: ${{ !inputs.candidate && env.UPGRADE_LAYOUT == 'standard' }}
         run: bash hack/stamped-candidate.sh upgrade reviewroll-seed reviewroll-seed
 
       - name: Seed an enabled SHADOW intent on the bridge
+        id: shadow_seed
         if: inputs.candidate && github.job == 'drill'
         run: bash hack/stamped-candidate.sh upgrade shadow-seed shadow-seed
 
       - name: Upgrade, the way the documentation says to
+        id: roll
         if: env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade roll upgrade
 
       - name: Require this session's completed bridge-started bulk operation
+        id: bulkroll
         if: inputs.candidate
         run: bash hack/stamped-candidate.sh upgrade bulkroll bulkroll-verdict
 
@@ -783,6 +819,7 @@ jobs:
       # gone from the broker, the instance document and every Deployment. It runs before verify so
       # the seeded rows are read back from an instance that has been through BOTH phases.
       - name: The shared broker login -- kept by the first upgrade, retired by the second
+        id: logins
         if: env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade logins logins
 
@@ -792,10 +829,12 @@ jobs:
         run: bash hack/stamped-candidate.sh upgrade target-images images target
 
       - name: Verify the retained intent on the candidate
+        id: shadow_verify
         if: inputs.candidate && github.job == 'drill'
         run: bash hack/stamped-candidate.sh upgrade shadow-verify shadow-verify
 
       - name: THE DRILL -- every seeded row must read back unchanged
+        id: verify_rows
         if: env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade verify verify
 
@@ -807,7 +846,8 @@ jobs:
       # is how the geofence archive's missing backfill passed this drill once
       # already.
       - name: THE READ SWEEP -- every served door must still answer
-        if: env.DC_UPGRADE_MODE == 'data'
+        id: readsweep
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'drill' || startsWith(github.job, 'claims'))
         run: bash hack/stamped-candidate.sh upgrade readsweep readsweep
 
       # Is "one of every entity" true? apiprobe's coverage table is a CLAIM, and
@@ -825,11 +865,13 @@ jobs:
       # verify and the sweep have already passed, which is what makes this a finding
       # about the drill's reach rather than about the instance's data.
       - name: THE TABLE SWEEP -- one of every entity, counted rather than claimed
-        if: env.DC_UPGRADE_MODE == 'data'
+        id: tablesweep
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'drill' || startsWith(github.job, 'claims'))
         run: bash hack/stamped-candidate.sh upgrade tablesweep tablesweep
 
       - name: Pin old claim writers and verify exact readiness blockers under SHADOW
-        if: github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'
+        id: claims_phase
+        if: startsWith(github.job, 'claims') && env.DC_UPGRADE_MODE == 'data'
         env:
           DC_CLAIMS_EVIDENCE: ${{ runner.temp }}/claims.jsonl
         run: bash hack/stamped-candidate.sh upgrade claims claims
@@ -842,6 +884,7 @@ jobs:
       # same damage. Without that second half the two checks might be seeing the
       # same thing.
       - name: Negative controls -- break the instance three ways, require the right check to notice
+        id: controls
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade controls control
 
@@ -874,6 +917,7 @@ jobs:
       # Every phase above stays green over a broker the upgrade never applied, which is
       # why this one exists.
       - name: The instance's broker and event store must carry the release's settings
+        id: infra
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade infra infra
 
@@ -884,6 +928,7 @@ jobs:
       # area's Deployment on the baseline's own image and requires it to become Ready, and
       # it shows itself to fail by planting a v1.9-only key and requiring that copy NOT to.
       - name: A baseline pod must start on the upgraded configuration
+        id: oldpods
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade oldpods oldpods
 
@@ -891,6 +936,7 @@ jobs:
       # two resource definitions and no executor, enrollment or operation. The step checks
       # exactly that, and shows itself to fail against a planted InstanceOperation.
       - name: The in-cluster executor must be installed as resource definitions only
+        id: executor
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade executor executor
 
@@ -900,7 +946,8 @@ jobs:
       # attribute row or generation head is left. The wait and the orphan count are each
       # shown to fail against a control. The delete-versus-writer window is T-del-2, a test.
       - name: A baseline pod must write attributes beside the upgraded ones
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
+        id: attrlock
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'attributes' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard'))
         run: bash hack/stamped-candidate.sh upgrade attrlock attrlock
 
       # The attribute guard: a database trigger refuses any write to a device's SHARED attribute that
@@ -912,13 +959,15 @@ jobs:
       # user-management (the only one running) purge a throwaway tenant, each beside an unmarked
       # control the trigger refuses. The pure halves are covered by the rig's self-test.
       - name: The attribute guard must pass a baseline pod's writes and refuse an unmarked one
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
+        id: attrguard
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'attributes' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard'))
         run: bash hack/stamped-candidate.sh upgrade attrguard attrguard
 
       # A STRING metric: declared, a text reading posted over the HTTP ingress and read back through
       # latestMeasurements and measurementEvents, and an aggregate over it refused. Its control is a
       # probe that reads the wrong field, which must fail with MISMATCH.
       - name: A text reading must be declared, stored and read back on the upgraded instance
+        id: stringmetric
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
         run: bash hack/stamped-candidate.sh upgrade stringmetric stringmetric
 
@@ -936,14 +985,16 @@ jobs:
       # The expectation is read from the tree, so the release that serves bulk changes needs no input
       # to turn this on.
       - name: A bulk change through the upgraded pods while a baseline pod writes, deletes and restarts
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
+        id: bulkchange
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'bulkchange' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard'))
         run: bash hack/stamped-candidate.sh upgrade bulkchange bulkchange
 
       # Review approval and protected publish while a baseline user-management serves an upgraded
       # device-management, and again after convergence. Without this step the workflow would pass
       # a release whose mixed-version approval or publish no longer works.
       - name: Review approval and protected publish across the user-management roll
-        if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'data'
+        id: reviewroll
+        if: env.DC_UPGRADE_MODE == 'data' && (github.job == 'attributes' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard'))
         run: bash hack/stamped-candidate.sh upgrade reviewroll reviewroll
 
       # -------------------------------------------------------------------
@@ -963,6 +1014,7 @@ jobs:
       # this drill exists to prove did not happen -- and the drill already asserts that
       # its image is exactly what it was.
       - name: THE RECREATE DRILL -- the unsupported upgrade must refuse and damage nothing
+        id: recreate
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'recreate'
         run: hack/upgrade-rig.sh recreate
 
@@ -975,6 +1027,7 @@ jobs:
       # the sweep builds its documents from the WORKING TREE's schemas and the instance
       # is still the baseline, so every door this release added would be a finding.
       - name: Negative controls -- verify must be shown to fail before its pass means anything
+        id: controlverify
         if: github.job == 'drill' && env.DC_UPGRADE_MODE == 'recreate'
         run: hack/upgrade-rig.sh controlverify
 
@@ -989,14 +1042,68 @@ jobs:
       # this asks: was one performed, and was it the one this baseline selected?
       - name: Verify this runner completed its selected phases
         id: verdict
+        env:
+          STEP_RESULTS: ${{ toJSON(steps) }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
-          if [[ "$GITHUB_JOB" == drill ]]; then
-            bash hack/stamped-candidate.sh upgrade complete ranwhat drill
-          elif [[ "$DC_UPGRADE_MODE" == data ]]; then
-            bash hack/stamped-candidate.sh upgrade claims-complete ranwhat
-          elif [[ "$DC_UPGRADE_MODE" != recreate ]]; then
-            exit 1
+          set -euo pipefail
+          required=(baseline drillmode)
+          if [[ "$GITHUB_JOB" == drill || "$UPGRADE_LAYOUT" == standard ]]; then
+            required+=(rig_selftest)
           fi
+          case "$DC_UPGRADE_MODE" in
+            data)
+              required+=(seed before roll logins after verify_rows)
+              case "$GITHUB_JOB" in
+                drill)
+                  required+=(egress readsweep tablesweep controls operator infra oldpods executor stringmetric)
+                  if [[ "$UPGRADE_LAYOUT" == standard ]]; then
+                    required+=(review_seed attrlock attrguard bulkchange reviewroll)
+                  fi
+                  ;;
+                claims|claims_cd|claims_store) required+=(readsweep tablesweep claims_phase) ;;
+                attributes) required+=(review_seed attrlock attrguard reviewroll) ;;
+                bulkchange) required+=(bulkchange) ;;
+                *) exit 1 ;;
+              esac
+              if [[ "$CANDIDATE" == true ]]; then
+                required+=(bulkroll)
+                if [[ "$GITHUB_JOB" == drill ]]; then required+=(shadow_seed shadow_verify); fi
+              fi
+              ;;
+            recreate)
+              if [[ "$GITHUB_JOB" == drill ]]; then required+=(seed egress recreate controlverify); fi
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$DC_UPGRADE_IMAGES" == build ]]; then
+            if [[ "$UPGRADE_LAYOUT" == queue && ( "$DC_UPGRADE_MODE" == data || "$GITHUB_JOB" == drill ) ]]; then
+              required+=(import_target)
+            elif [[ "$DC_UPGRADE_MODE" == data ]]; then
+              if [[ "$GITHUB_JOB" == drill ]]; then required+=(pack_target upload_target)
+              else required+=(import_target); fi
+            fi
+          fi
+          for stage in "${required[@]}"; do
+            if ! jq -e --arg stage "$stage" '.[$stage].outcome == "success"' <<< "$STEP_RESULTS" >/dev/null; then
+              echo "::error::Required stage $stage did not succeed on $GITHUB_JOB"
+              exit 1
+            fi
+          done
+          case "$GITHUB_JOB" in
+            drill|attributes|bulkchange)
+              if [[ "$GITHUB_JOB" == drill || "$DC_UPGRADE_MODE" == data ]]; then
+                bash hack/stamped-candidate.sh upgrade complete ranwhat drill
+              fi
+              ;;
+            claims|claims_cd|claims_store)
+              if [[ "$DC_UPGRADE_MODE" == data ]]; then
+                bash hack/stamped-candidate.sh upgrade claims-complete ranwhat
+                echo "claims_part=${DC_CLAIMS_PART:-}" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
           echo "passed=$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Upload stamped upgrade phase receipts
@@ -1009,10 +1116,10 @@ jobs:
 
       # Only the sanitized phase records. The work directory contains credentials.
       - name: Preserve claims phase evidence
-        if: github.job == 'claims' && (failure() || inputs.candidate) && env.DC_UPGRADE_MODE == 'data'
+        if: startsWith(github.job, 'claims') && (failure() || inputs.candidate) && env.DC_UPGRADE_MODE == 'data'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: claims-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/claims.jsonl
           if-no-files-found: warn
 
@@ -1162,20 +1269,64 @@ jobs:
   # The claims phase on a runner and cluster of its own, beside `drill` rather than at
   # the end of it. The step list is the same one: a step with no job condition runs on
   # both runners, and hack/check-upgrade-gate-paths.sh pins which phase runs where. The
-  # target is built once, by `drill`, and `upgrade-gate` requires both clusters to have
-  # run the same image digests before and after the upgrade.
+  # target is built once per attempt, and the reporter compares running image
+  # digests across all clusters before and after the upgrade.
   claims:
     needs: scope
     if: needs.scope.outputs.run == 'true'
-    # The steps are the drill's, so are the variables they read: the job-level env is shared by anchor.
+    # Both clusters execute the same setup and upgrade before their own checks.
     env: *drill_env
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read # see the concurrent build's job state and its artifact
+    permissions: *cluster_permissions
     timeout-minutes: ${{ inputs.build == false && inputs.candidate == false && 90 || 120 }}
     outputs: *drill_outputs
     steps: *drill_steps
+
+  # Six isolated cluster jobs at most, alongside one source-image builder.
+  # Only direct merge groups use this layout. Each job starts from its own
+  # published baseline and imports the same target from the current attempt.
+  target:
+    needs: scope
+    if: needs.scope.outputs.run == 'true' && needs.scope.outputs.layout == 'queue'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UPGRADE_LAYOUT: queue
+      DC_CI_KO_RETRY: '1'
+    outputs:
+      passed: ${{ steps.verdict.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *setup_go
+      - *docker_mirror
+      - *resolve_shape
+      - *install_ko
+      - name: Build target images
+        id: build_target
+        run: hack/upgrade-rig.sh build-target
+      - *pack_target
+      - *upload_target
+      - name: Verify the image handoff completed
+        id: verdict
+        env:
+          OUTCOMES: ${{ format('{0}/{1}/{2}/{3}', steps.install_ko.outcome, steps.build_target.outcome, steps.pack_target.outcome, steps.upload_target.outcome) }}
+        run: |
+          [[ "$OUTCOMES" == success/success/success/success ]]
+          echo "passed=$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  claims_cd: &queue_cluster
+    needs: scope
+    if: needs.scope.outputs.run == 'true' && needs.scope.outputs.layout == 'queue'
+    env: *drill_env
+    runs-on: ubuntu-latest
+    permissions: *cluster_permissions
+    timeout-minutes: 120
+    outputs: *drill_outputs
+    steps: *drill_steps
+
+  claims_store: *queue_cluster
+  attributes: *queue_cluster
+  bulkchange: *queue_cluster
 
   # ---------------------------------------------------------------------------
   # THE REPORTED RESULT. This is the check to require, not `drill` or `claims`.
@@ -1189,8 +1340,8 @@ jobs:
   # same word, in the same repository, one file apart.
   #
   # So the reasoning is written down instead. This job always runs, always reports, and
-  # says in its own log WHY it is green: either both runners ran and passed, or the
-  # decision was made, recorded, and was that there is nothing here to drill.
+  # reports why it is green: the selected runners passed, or scope explicitly
+  # excluded the change and every expensive job was skipped.
   #
   # 🔴 IT ALSO CATCHES THE CONTRADICTION, which nothing else would. `scope` saying the
   # drill was needed while `drill` reports `skipped` is not a pass and not a normal
@@ -1200,7 +1351,7 @@ jobs:
   upgrade-gate:
     name: upgrade-gate
     if: always()
-    needs: [scope, drill, claims]
+    needs: [scope, drill, claims, target, claims_cd, claims_store, attributes, bulkchange]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
