@@ -58,10 +58,9 @@ export function PageShell({
         <div
           className={cn(
             'relative shrink-0 border-b border-border bg-background px-4 sm:px-6',
-            // From 1024 px the standard header is the fixed, content-independent height it always
-            // was, so every category page lines up and a header never gets taller than before.
-            // Below that it grows to fit its wrapped title and actions.
-            header ? 'py-4' : 'flex items-center py-4 sm:min-h-28 lg:h-28 lg:overflow-hidden lg:py-0',
+            // Keep the standard height when content fits. Dense headers grow with their actions,
+            // using the space inside the app shell after the sidebar has taken its share.
+            header ? 'py-4' : 'flex items-center py-4 sm:min-h-28',
           )}
         >
           {banner && (
@@ -93,10 +92,10 @@ export function PageShell({
           )}
           <div className="relative w-full">
             {header ?? (
-              <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 lg:flex-nowrap lg:gap-4">
-                <div className="min-w-0 flex-[1_1_18rem] lg:flex-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 lg:flex-nowrap">
-                    <h1 className="min-w-0 wrap-anywhere lg:truncate text-2xl font-bold tracking-tight text-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+                <div className="min-w-0 flex-[1_1_18rem]">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <h1 className="min-w-0 wrap-anywhere text-2xl font-bold tracking-tight text-foreground">
                       {title}
                     </h1>
                     {titleAdornment}
@@ -108,9 +107,7 @@ export function PageShell({
                   )}
                 </div>
                 {action && (
-                  // Narrow screens wrap the actions below the description. From 1024 px the header is one
-                  // row, as it always was: the actions keep their own width and never wrap or stretch.
-                  <div className="flex max-w-full flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap [&>div]:min-w-0 [&>div]:flex-wrap lg:[&>div]:flex-nowrap">
+                  <div className="flex max-w-full flex-wrap items-center gap-2 [&>div]:max-w-full [&>div]:flex-wrap [&>div>button.w-full]:w-auto">
                     {action}
                   </div>
                 )}

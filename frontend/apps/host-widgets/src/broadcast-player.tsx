@@ -265,7 +265,8 @@ export default function BroadcastPlayer({
   const indexLabel = (index: number) => String(index + 1).padStart(2, '0');
   return (
     <section className="broadcast" aria-label={t('progress')} ref={root} tabIndex={keyboard === 'local' ? 0 : undefined}
-      data-effects={visible ? effects : 'calm'} data-cut={cut ? '' : undefined}>
+      data-effects={visible ? effects : 'calm'} data-cut={cut ? '' : undefined}
+      data-whole-board={!cut && !active.widgetIds ? '' : undefined}>
       <header className="broadcast-mast">
         <span className="broadcast-signal" data-feed={status} role={status === 'stale' || connection !== 'live' ? 'alert' : 'status'}>{t(status)}</span>
         {utility && <div className="broadcast-source">{utility}</div>}
@@ -349,19 +350,16 @@ function useFitToStage(frame: RefObject<HTMLDivElement | null>, board: HTMLDivEl
       stage.removeAttribute('data-fitted');
     };
     if (!enabled) { reset(); return undefined; }
-    let scale = 1;
     let frameRequest = 0;
     const fit = () => {
-      if (window.innerWidth < FIT_MIN_WIDTH) { scale = 1; reset(); return; }
+      if (window.innerWidth < FIT_MIN_WIDTH) { reset(); return; }
       const style = getComputedStyle(stage);
       const availH = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
       if (!(availH > 0)) return;
       // offsetHeight is the layout height: a transform does not change it.
       const natural = board.offsetHeight;
       if (!(natural > 0)) return;
-      const next = Math.min(1, Math.max(MIN_FIT_SCALE, availH / natural));
-      if (Math.abs(next - scale) < 0.004 && board.style.transform !== '') return;
-      scale = next;
+      const scale = Math.min(1, Math.max(MIN_FIT_SCALE, availH / natural));
       if (scale >= 1) { reset(); return; }
       const offset = Math.max(0, (availH - natural * scale) / 2);
       board.style.transformOrigin = 'top center';
