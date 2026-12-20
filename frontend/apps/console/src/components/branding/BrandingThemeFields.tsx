@@ -112,7 +112,7 @@ export function BrandingThemeFields({
       )}
 
       <FormField label={t('logoMaxHeightLabel')} htmlFor="b-height" description={t('logoMaxHeightDescription')}>
-        <NumberField emptyOnInvalid
+        <NumberField
           id="b-height"
           min={16}
           max={200}

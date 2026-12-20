@@ -721,39 +721,50 @@ for event, payload, live, call, want in [
     if sorted(out.read_text().splitlines()) != ["layout=" + layout, "run=" + want]:
         sys.exit(f"wrong drill plan for {event}/{payload}/{live}/{call}: {out.read_text()}")
 
-# The claims runner's wait for the image handoff: one "<drill status> <artifacts>" answer a round.
+# The claims runner's wait for the image handoff: one "<builder status> <artifacts>" answer a round.
 wait = next(s["run"] for s in jobs["claims"]["steps"] if s.get("name", "").startswith("Wait for this attempt"))
 stub = """
 set -e
 sleep() { printf x >> "$ROUNDS"; }
 gh() {
     local n; n="$(wc -c < "$ROUNDS")"
-    [[ "$n" -lt 9 ]] || { echo "still waiting" >&2; kill "$$"; }
+    [[ "$n" -lt 30 ]] || { echo "still waiting" >&2; kill "$$"; }
     set -- "$*" $(sed -n "$((n + 1))p" <<<"$ANSWERS")
     case "$1" in
-        */attempts/2/jobs*target*) set -- "$2" ;;
-        *"artifacts?name=target-1-2 "*) set -- "$3" ;;
+        *"/attempts/$GITHUB_RUN_ATTEMPT/jobs"*"$BUILDER"*) set -- "$2" ;;
+        *"artifacts?name=target-1-$GITHUB_RUN_ATTEMPT "*) set -- "$3" ;;
         *) echo "wrong request: $1" >&2; kill "$$" ;;
     esac
-    [[ "$1" != error ]] || return 1
-    echo "$1"
+    case "$1" in
+        error) return 1 ;;
+        absent) return 0 ;;
+        *) echo "$1" ;;
+    esac
 }
 """
 rounds = pathlib.Path(sys.argv[2]) / "rounds"
-for answers, code, waits in [
-    ("in_progress 0\nin_progress 1", 0, 1),
-    ("completed 1", 0, 0),
-    ("error error\nin_progress error\nerror 1", 0, 2),
-    ("in_progress 0\ncompleted 0", 1, 1),
-    ("in_progress 2", 1, 0),
-]:
-    rounds.write_text("")
-    env = dict(os.environ, GITHUB_REPOSITORY="test/repo", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2",
-               ANSWERS=answers, ROUNDS=str(rounds), UPGRADE_LAYOUT="queue")
-    rc = subprocess.run([sys.argv[3], "-c", stub + wait], env=env, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, timeout=30).returncode
-    if (rc, len(rounds.read_text())) != (code, waits):
-        sys.exit(f"wrong image wait for {answers!r}: exit {rc} after {len(rounds.read_text())} waits")
+for layout, builder in [("queue", "target"), ("standard", "drill")]:
+    for attempt, answers, code, waits, reason in [
+        ("1", "absent 0\nin_progress 1", 0, 1, ""),
+        ("2", "in_progress 0\nin_progress 1", 0, 1, ""),
+        ("2", "completed 1", 0, 0, ""),
+        ("2", "error 0\nin_progress error\nerror 1", 0, 2, ""),
+        ("2", "in_progress 0\ncompleted 0", 1, 1, "ended without handing over a target"),
+        ("2", "in_progress 2", 1, 0, "Unexpected artifact count"),
+        # A builder that is merely slow to be listed is waited for; only a lasting absence fails.
+        ("2", "\n".join(["absent 0"] * 11 + ["in_progress 1"]), 0, 11, ""),
+        ("2", "\n".join(["absent 0"] * 11 + ["error error"] + ["absent 0"] * 11 + ["in_progress 1"]), 0, 23, ""),
+        ("2", "\n".join(["absent 0"] * 12), 1, 11, f"The {builder} job is absent from attempt 2"),
+        ("1", "\n".join(["absent 0"] * 12 + ["in_progress 1"]), 0, 12, ""),
+    ]:
+        rounds.write_text("")
+        env = dict(os.environ, GITHUB_REPOSITORY="test/repo", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT=attempt,
+                   ANSWERS=answers, ROUNDS=str(rounds), UPGRADE_LAYOUT=layout, BUILDER=builder)
+        result = subprocess.run([sys.argv[3], "-c", stub + wait], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30)
+        if (result.returncode, len(rounds.read_text())) != (code, waits) or reason not in result.stdout:
+            sys.exit(f"wrong {layout} image wait for {answers!r}: exit {result.returncode} after "
+                     f"{len(rounds.read_text())} waits\n{result.stdout}{result.stderr}")
 PY
 
   # --- claim 3: the decision -------------------------------------------------

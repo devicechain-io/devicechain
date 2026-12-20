@@ -1,7 +1,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Offline checks for release routing, publication and candidate jq programs."""
+"""Offline checks for release routing, publication, replay handoffs and candidate jq programs."""
 
 import base64
 import copy
@@ -73,6 +73,9 @@ def workflow_controls(tmp):
 
     assert jobs["perf"]["needs"] == "release-tag"
     route = jobs["release-tag"]["steps"][1]["run"]
+    preflight = jobs["release-tag"]["steps"][2]
+    assert preflight["if"] == "steps.route.outputs.candidate == 'true' && github.run_attempt != '1'"
+    assert preflight["run"] == "bash hack/release-cli-candidate.sh check-unpublished"
     assert "release-tag" in jobs["guard"]["needs"]
     out = tmp / "output"
     for tag, candidate in (("v2.0.0-rc.0", True), (CANDIDATE, True), ("v2.0.0-rc.10", True),
@@ -471,10 +474,55 @@ def jq_controls(tmp, intake):
     print(f"Candidate jq replay: {count} inline programs, storage and OAuth judges, and job dependency predicate")
 
 
+def replay_dryrun_controls(tmp):
+    jobs = yaml.safe_load((WORKFLOWS / "replay-manifest-dryrun.yml").read_text(encoding="utf-8"))["jobs"]
+    approval = yaml.safe_load((WORKFLOWS / "replay-manifest-dryrun-attest.yml").read_text(encoding="utf-8"))
+    approver = approval["jobs"]["attest"]
+    for name, producer in (("manifest", jobs["generate"]), ("publication", jobs["sign"]),
+                           ("approval", approver), ("fixture", jobs["verify"])):
+        upload, = [s for s in producer["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+        assert upload["with"]["name"] == (
+            f"replay-manifest-dryrun-{name}"
+            "${{ github.run_attempt != '1' && format('-{0}', github.run_attempt) || '' }}")
+        assert "overwrite" not in upload["with"]
+        if name != "fixture":
+            assert producer["outputs"]["artifact-id"] == "${{ steps.handoff.outputs.artifact-id }}"
+            assert upload["id"] == "handoff"
+
+    assert approval[True]["workflow_call"]["outputs"]["artifact-id"]["value"] == (
+        "${{ jobs.attest.outputs.artifact-id }}")
+    verify = jobs["verify"]
+    assert set(verify["needs"]) == {"generate", "sign", "attest"}
+    steps = verify["steps"]
+    inputs, = [s for s in steps if s.get("id") == "inputs"]
+    download, = [s for s in steps if s.get("uses", "").startswith("actions/download-artifact@")]
+    assert steps.index(inputs) < steps.index(download) and "if" not in inputs
+    assert download["with"]["artifact-ids"] == "${{ steps.inputs.outputs.ids }}"
+    assert {"name", "pattern"}.isdisjoint(download["with"]), "a retained fixture can match a wildcard"
+    assert inputs["env"] == {
+        "MANIFEST_ID": "${{ needs.generate.outputs.artifact-id }}",
+        "PUBLICATION_ID": "${{ needs.sign.outputs.artifact-id }}",
+        "APPROVAL_ID": "${{ needs.attest.outputs.artifact-id }}",
+    }
+
+    # An old fixture may include a valid approval. A missing producer output still
+    # has to stop the verifier before any artifact download can run.
+    out = tmp / "replay-artifact-ids"
+    env = dict(os.environ, GITHUB_OUTPUT=out.as_posix(), MANIFEST_ID="17", PUBLICATION_ID="18")
+    for approval_id, reason in (("", "a producer recorded no artifact ID"),
+                                ("18", "the producers must hand over distinct artifacts")):
+        refused = shell(inputs["run"], env=dict(env, APPROVAL_ID=approval_id), status=1)
+        assert reason in refused.stdout and not out.exists()
+    shell(inputs["run"], env=dict(env, APPROVAL_ID="19"))
+    assert out.read_text() == "ids=17,18,19\n"
+    print("Replay dry-run controls: missing and repeated producer IDs refused before download")
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         intake = workflow_controls(tmp)
+        replay_dryrun_controls(tmp)
         fixture_controls(tmp)
         upgrade_controls()
         jq_controls(tmp, intake)

@@ -27,6 +27,7 @@ every ID already on `main`.
 | 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
 | 20270405000109 | user-management | queued returns |
 | 20270405000140 | user-management | activation signing key registry |
+| 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -118,6 +119,27 @@ The command-delivery pod runs its own migration chain under the service migratio
 PREPARE commits before DRAIN enumerates the registry. Match rows to the live census and require a separate signed HANDOFFS_CLEAR per key, including after a container restart under the same UID. Recheck the set before COMMIT. A later boot cannot win a staged claim because its first UPDATE follows its registration and takes the shared side of the stage lock in the trigger. Post-commit ACK relies on the authorized decision and the continuous stage fence. The v1.18 bridge needs no registration to deliver in SHADOW and independently blocks activation. Before arming, legacy publishers must also have retired.
 
 Count from before the UPDATE through wire exit. An expired SENT row does not prove a buffered publish exited. Only a process that has joined every claimer, its GraphQL and pull requests included, with every barrier clear may remove its own row. A crash after registration, even when idle, can block all tenants. A stop that cannot remove its row retries for as long as the shutdown allows and then exits non-zero. Each such crash leaves one row and nothing removes it by age, because that process could have claimed. Restarting a pod with an unprovable send does not clear its former row. Neither tenant purge nor elapsed time clears it. This does not close the separate purge and token-reuse race.
+
+### Observed clearance (internal only)
+
+The operator census is not connected to these operations yet. No timer, purge or ordinary readiness query may initiate clearance. The next slice must authenticate the caller and both sources, bind responses to each fresh look, and supply the live Kubernetes observations. Never accept an operator-supplied verdict. Until then a crash still leaves a blocking row.
+
+1. The command owner starts a look against the exact registration in the primary database. It returns a unique look ID. No lock spans remote calls. Each attempt has 30 seconds on the database clock. A missing result, including a crash during the attempt, invalidates the pair.
+2. The census must read the registered node and confirm it is reachable and Ready, even when the pod UID is absent. Require a complete pod inventory, unambiguous pod termination, or a restart with a verified different live process key in the current container. Another registration alone cannot identify the live key. Derive the expected ordinals and pod UIDs from the stable dc-nats StatefulSet and its pods. Refuse missing permissions, uncertain membership or unhealthy nodes.
+3. Device-management uses its existing system connection. Match every expected ordinal to a distinct server and read its whole CONNZ list for the exact name `command-delivery/<boot ID>`. Pages overlap by connection ID, because a connection that leaves moves the later ones down and an offset alone can step over one. A missing or partial answer blocks clearance. Submit failures too, so a reconnect or an incomplete look resets the pair.
+4. Wait at least one minute from the end of the first clean observation before starting the second. Repeat both checks. A change of node UID, broker pod UID or server ID resets the pair. The owner deletes only the locked registration and records both observations and database timestamps together as OBSERVED. A retry after a lost commit response leaves that audit intact.
+
+Every step reads the committed registration under a row lock. A process that lost the answer to its insert adds the same key again and deletes it in one transaction: a review never sees that row, and each side waits for the other. A registration that reads differently from the one on record, for example after a release that describes it differently, restarts the pair. Records of processes that removed their own registration go when the next look starts. A node deleted for good cannot be read, so its boots stay blocked until a ruling says what evidence replaces it.
+
+The next slice must also guarantee what these operations cannot check:
+
+* Membership comes from the StatefulSet during rollouts and partitions too, never from who answers a PING.
+* Every publisher connects to those servers directly and is listed there under its own name. Refuse an instance with a leaf node or an external route, where a publisher could sit behind another connection.
+* The node is the one the boot ran on. The registration stores only its name, and a node can be replaced under the same name.
+* Pod evidence names the exact container instance. The present census drops terminal pods, so it cannot supply that yet.
+* Reading nodes and the one named StatefulSet stays opt-in and belongs to the census account alone.
+
+These are point-in-time observations. A command issued before switch-on may still arrive just after it. No observation authorizes enforcement or tenant-token reuse.
 
 ## Owner state
 

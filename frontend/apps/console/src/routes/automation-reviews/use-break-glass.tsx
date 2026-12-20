@@ -1,7 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { serverErrorCode } from '@/i18n/signInError';
 
 const BreakGlass = lazy(() => import('./break-glass'));

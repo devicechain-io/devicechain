@@ -10,6 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 export RUNNER_TEMP="$tmp" GITHUB_ENV="$tmp/env" GITHUB_OUTPUT="$tmp/out"
 export GITHUB_REPOSITORY=fixture/repo GITHUB_REF_NAME=v2.0.0-rc.3
+export GITHUB_RUN_ATTEMPT=1
 export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export BRIDGE=v1.18.10 BRIDGE_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 export APPROVED_BRIDGE="$BRIDGE:YWJj" DC_APPROVED_BRIDGE_RELEASE="$BRIDGE:YWJj"
@@ -70,6 +71,14 @@ git() {
 gh() {
   case "$1 $2" in
     'api --paginate')
+      if [[ "$*" == "api --paginate repos/fixture/repo/releases?per_page=100 --jq .[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" ]]; then
+        echo lookup >> release-lookups
+        case "${DEFECT:-}" in
+          existing-release) echo 23 ;;
+          release-api) return 1 ;;
+        esac
+        return 0
+      fi
       [[ "$*" == *'.draft == false and .prerelease == false and .published_at != null'* ]] || return 1
       printf '%s\n' v1.18.9 v1.18.10 v1.18.11-rc.1 v1.19.0 v1.18.2
       # A stable patch published after the approval was staged.
@@ -166,6 +175,16 @@ CANDIDATE_SHA="$BRIDGE_SHA" reject handoff
 candidate handoff
 cmp verified/bridge checked/bridge
 cmp verified/candidate checked/candidate
+GITHUB_RUN_ATTEMPT=2 DEFECT=existing-release reject check-unpublished
+grep -q 'release maintainer review the existing release' failure
+GITHUB_RUN_ATTEMPT=2 DEFECT=existing-release reject publish
+grep -q 'use a new RC tag' failure
+GITHUB_RUN_ATTEMPT=2 DEFECT=release-api reject publish
+grep -q 'could not check GitHub Releases' failure
+[[ "$(wc -l < release-lookups)" -eq 3 ]]
 candidate publish
 [[ "$(< publisher)" == invoked ]]
+[[ "$(wc -l < release-lookups)" -eq 3 ]]
+GITHUB_RUN_ATTEMPT=2 candidate publish
+[[ "$(< publisher)" == $'invoked\ninvoked' && "$(wc -l < release-lookups)" -eq 4 ]]
 echo "candidate packaging, provenance, handoff and exact-byte publication passed (offline)"
