@@ -175,6 +175,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 	}{
 		{"v1.16", "LIVE_OLD_WRITER", false},
 		{"bridge", "LIVE_OLD_WRITER", false},
+		{"early v2", "LIVE_OLD_WRITER", false},
 		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED", false},
 		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE", false},
 		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED", false},
@@ -202,6 +203,8 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 						return &svcclient.GraphQLError{Messages: []string{`Cannot query field "writerProtocol" on type "ControlAdmissionReadinessEvidence".`}}
 					case "bridge":
 						e.WriterProtocol, e.CanEnforce, e.Transports = 1, false, nil
+					case "early v2":
+						e.WriterProtocol = 2
 					case "unknown protocol":
 						e.WriterProtocol++
 					case "shadow only":
