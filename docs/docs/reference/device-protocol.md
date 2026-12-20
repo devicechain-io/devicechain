@@ -81,7 +81,11 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 
 ## eSIM inventory {#esim-inventory}
 
-After all replicas have upgraded, an enabled device can publish a snapshot to `{instanceId}/{tenant}/device-reports/{deviceToken}` over MQTT. A v1.18 reader acknowledges the message without recording inventory. The authenticated topic identifies the device and tenant. Only direct device reports are supported.
+Wait until all replicas have upgraded, then reconnect and publish the snapshot directly over MQTT. A v1.18 reader acknowledges the message without recording inventory. Resend any report sent during rollout.
+
+- Before the first hardware replacement, use `{instanceId}/{tenant}/device-reports/{deviceToken}`.
+- After each replacement, give the incoming unit the decimal `replacement.id` returned by `replaceDevice` along with its new credential. For eSIM only, publish to `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, for example `dc/acme/device-reports/modem~42`. Use the latest replacement ID even when rotating credentials. The broker grants that topic to sessions authenticated for that unit. Reports on earlier topics cannot restore cleared inventory. If the device cannot use the new topic, an authorized operator can record the inventory with `seedDeviceEsim`.
+- The first valid report from the incoming unit supersedes an operator entry even if the broker clock is behind. Append time orders subsequent reports.
 
 ```json
 {

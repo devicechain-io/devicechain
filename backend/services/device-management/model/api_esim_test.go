@@ -297,6 +297,62 @@ func TestReplaceDeviceForgetsTheOutgoingUnitsESIM(t *testing.T) {
 	require.True(t, changed)
 }
 
+func TestESIMReplacementSession(t *testing.T) {
+	api, ctx, device, _ := esimFixture(t)
+	old := seedCredential(t, api, ctx, device.Token, "old", "old-credential-0123456789abcdefghij", true, nil)
+	original, err := api.AuthenticateDeviceConnect(ctx, accessToken(old.IssuedCredentialId), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, old.ID, original.ConnectCredentialID)
+	id, err := api.SessionReplacementID(ctx, device.ID, old.ID)
+	require.NoError(t, err)
+	require.Zero(t, id)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	report := ESIMInventory{ICCID: strp("8947010000123456784")}
+	apply := func(subject string, stamp time.Time) error {
+		return api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, stamp), subject, report)
+	}
+	require.NoError(t, apply(device.Token, at.Add(-time.Second)))
+	api.SessionKicker = &recordingKicker{err: context.DeadlineExceeded}
+	first, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", at)
+	require.ErrorIs(t, err, ErrSessionsNotEnded)
+	require.Empty(t, storedESIM(t, api, ctx, device.ID))
+
+	// CONNECT resolved before the swap, but signing is still pending.
+	_, err = api.SessionReplacementID(ctx, device.ID, original.ConnectCredentialID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	id, err = api.SessionReplacementID(ctx, device.ID, first.NewCredential.ID)
+	require.NoError(t, err)
+	require.Equal(t, first.Replacement.ID, id)
+	incoming := device.Token + "~" + strconv.Itoa(int(id))
+	// No kick, faster broker, arbitrarily delayed delivery.
+	fast := at.Add(4 * time.Minute)
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(device.Token, fast)))
+	require.Empty(t, storedESIM(t, api, ctx, device.ID))
+
+	seeded, err := api.SeedDeviceESIM(ctx, device.Token, ESIMInventory{ICCID: strp("8947010000123456792")})
+	require.NoError(t, err)
+	require.True(t, seeded)
+	// A slower broker stamps the incoming unit before both journal and seed.
+	slow := at.Add(-4 * time.Minute)
+	require.NoError(t, apply(incoming, slow))
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(incoming, slow)))
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(device.Token, fast)))
+	got := storedESIM(t, api, ctx, device.ID)
+	require.Equal(t, report.ICCID, got.ICCID)
+	require.Equal(t, slow, *got.ObservedAt)
+
+	// A second swap with an earlier clock must still win in lock order.
+	api.SessionKicker = nil
+	second, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", at.Add(-time.Second))
+	require.NoError(t, err)
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(incoming, fast)))
+	require.Empty(t, storedESIM(t, api, ctx, device.ID))
+	id, err = api.SessionReplacementID(ctx, device.ID, second.NewCredential.ID)
+	require.NoError(t, err)
+	require.Equal(t, second.Replacement.ID, id)
+	require.NoError(t, apply(device.Token+"~"+strconv.Itoa(int(id)), slow))
+}
+
 func TestESIMSQLLoggingGuardRefusesUnredactedParameters(t *testing.T) {
 	conn, mock, err := sqlmock.New()
 	require.NoError(t, err)

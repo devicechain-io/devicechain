@@ -360,6 +360,8 @@ type Device struct {
 	// return, never stored (gorm:"-"), never serialized (the device-by-token bucket holds this
 	// struct as JSON), and zero on every other read. A session must not outlive the credential
 	// that opened it, and the callout is the only place that mints the session's lifetime.
+	// The same transient copy identifies the row that authenticated this session.
+	ConnectCredentialID        uint         `gorm:"-" json:"-"`
 	ConnectCredentialExpiresAt sql.NullTime `gorm:"-" json:"-"`
 }
 

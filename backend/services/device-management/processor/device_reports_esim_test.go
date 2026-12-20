@@ -6,16 +6,23 @@ package processor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/devicechain-io/dc-microservice/streams"
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -92,6 +99,73 @@ func TestESIMReportSubjectAndAppendTime(t *testing.T) {
 		require.Empty(t, letter.Payload)
 		require.NotContains(t, string(msg.Value), reportEID)
 		require.NotContains(t, string(msg.Value), reportICCID)
+	}
+}
+
+// The ID is public. Only a broker denial proves that an outgoing connection
+// cannot choose the next unit's topic, even if it guesses the exact ID.
+func TestESIMReplacementGrantAtBroker(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}))
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	api.DeviceSecretKey = dmtest.DeviceSecretKey()
+	ctx := core.WithTenant(t.Context(), "acme")
+	device := model.Device{TokenReference: rdb.TokenReference{Token: "modem"}}
+	require.NoError(t, db.WithContext(ctx).Create(&device).Error)
+	replace := func() (string, string) {
+		res, err := api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: device.Token}, "operator", time.Now())
+		require.NoError(t, err)
+		return res.NewCredential.IssuedCredentialId, fmt.Sprintf("inst-1/acme/device-reports/modem~%d", res.Replacement.ID)
+	}
+	creds, err := natsauth.GenerateCredentials()
+	require.NoError(t, err)
+	nc, port := startCalloutBroker(t, creds)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	const stream = "ESIM_REPORTS"
+	_, err = js.AddStream(&nats.StreamConfig{Name: stream, Subjects: messaging.StreamSubjects(nsInstance, streams.DeviceReports), Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	r := mustResponder(t, nc, api, testChecker(t, credentialtest.NewStore()), creds.IssuerSeed, nil)
+	require.NoError(t, r.Start())
+	t.Cleanup(func() { _ = r.Stop() })
+
+	key, topic := replace()
+	old := connectAs(t, port, device.Token, key)
+	key, next := replace() // No kicker. The outgoing session is still live.
+	send := func(c mqtt.Client, target string) {
+		t.Helper()
+		sent := c.Publish(target, 1, false, []byte(esimBody))
+		require.True(t, sent.WaitTimeout(10*time.Second))
+		require.NoError(t, sent.Error())
+	}
+	send(old, next)
+	send(old, topic)
+	send(old, "inst-1/acme/device-reports/modem")
+	want := []string{"inst-1.acme.device-reports.modem", strings.ReplaceAll(topic, "/", ".")}
+	require.Equal(t, want, captured(t, js, stream, want))
+	old.Disconnect(100)
+	current := connectAs(t, port, device.Token, key)
+	send(current, next)
+	want = append(want, strings.ReplaceAll(next, "/", "."))
+	require.Equal(t, want, captured(t, js, stream, want))
+	rc := esimConsumer(t, api, &deadRecorder{})
+	for seq := uint64(1); seq <= 3; seq++ {
+		raw, err := js.GetMsg(stream, seq)
+		require.NoError(t, err)
+		ack := &fakeAck{}
+		msg := reportMsg(string(raw.Data), 1, ack)
+		msg.Subject, msg.AppendTime = raw.Subject, raw.Time
+		rc.handle(ctx, msg)
+		require.Equal(t, 1, ack.acks)
+		var rows []model.DeviceESIM
+		require.NoError(t, db.WithContext(ctx).Find(&rows).Error)
+		if seq < 3 {
+			require.Empty(t, rows)
+		} else {
+			require.Len(t, rows, 1)
+			require.Equal(t, reportICCID, *rows[0].ICCID)
+		}
 	}
 }
 

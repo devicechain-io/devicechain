@@ -530,6 +530,9 @@ func DevicePermissions(instanceId, tenant, deviceToken string, opts ...GrantOpti
 	// 🔴 THE RAW-PAYLOAD SUBJECT IS GRANTED ONLY ON THE OPERATOR'S OPT-IN, and only the device's OWN:
 	// the token is spliced here, into the signed grant, so a device can never publish a payload to
 	// be decoded as another device. Off, the grant is byte-for-byte the one every earlier build minted.
+	if g.replacementID != 0 {
+		p.Pub.Allow.Add(fmt.Sprintf("%s~%d", reports, g.replacementID))
+	}
 	if g.deviceUplink {
 		p.Pub.Allow.Add(messaging.DeviceUplinkSubject(instanceId, tenant, deviceToken))
 	}
@@ -547,6 +550,7 @@ type GrantOption func(*grantOptions)
 
 type grantOptions struct {
 	deviceUplink      bool
+	replacementID     uint
 	x509Credential    uint
 	tenantIncarnation time.Time
 }
@@ -556,6 +560,11 @@ func X509CredentialTag(id uint) string { return fmt.Sprintf("dc-x509-credential-
 
 // WithX509Credential labels a grant for credential-scoped retirement.
 func WithX509Credential(id uint) GrantOption { return func(g *grantOptions) { g.x509Credential = id } }
+
+// WithReplacement permits eSIM reports for this session's physical unit.
+// The suffix is one literal in the existing device-reports wildcard. A tilde
+// cannot occur in a device token, so no ordinary grant can name this subject.
+func WithReplacement(id uint) GrantOption { return func(g *grantOptions) { g.replacementID = id } }
 
 // WithDeviceUplink adds the device's own raw-payload subject
 // ("{instance}.{tenant}.devices.{device}.uplink") to what it may publish. The operator's opt-in

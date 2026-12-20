@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -221,9 +222,19 @@ func validESIMLabel(label *string) bool {
 	return digits < minICCIDDigits
 }
 
-// ApplyDeviceESIMReport uses the same subject, generation and clock as configuration
-// delivery. A held operation repeats the lookup with the original broker timestamp.
-func (api *Api) ApplyDeviceESIMReport(ctx context.Context, token string, observation ESIMInventory) error {
+// ApplyDeviceESIMReport takes the final, broker-authorized subject segment.
+// Only the exact grant for this session can publish token~replacementID.
+// Never infer a missing ID from today's database on delivery or retry.
+func (api *Api) ApplyDeviceESIMReport(ctx context.Context, subjectToken string, observation ESIMInventory) error {
+	token, suffix, bound := strings.Cut(subjectToken, "~")
+	var replacementID uint
+	if bound {
+		id, err := strconv.ParseUint(suffix, 10, strconv.IntSize)
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != suffix {
+			return &ConfigurationReportRefusal{Reason: ReportRejectedStale}
+		}
+		replacementID = uint(id)
+	}
 	at, _ := ctx.Value(deviceReportAppendTimeKey{}).(time.Time)
 	if at.IsZero() {
 		return integrity.NewRefusal(integrity.ClassInvalid, "missing device report append time")
@@ -233,7 +244,7 @@ func (api *Api) ApplyDeviceESIMReport(ctx context.Context, token string, observa
 		return err
 	}
 	observation.Source, observation.ObservedAt = ESIMDeviceReport, &at
-	recorded, err := api.RecordESIMObservation(ctx, id, observation)
+	recorded, err := api.recordESIMObservation(ctx, id, observation, false, replacementID)
 	if err == nil && !recorded {
 		return &ConfigurationReportRefusal{Reason: ReportRejectedStale}
 	}
@@ -249,7 +260,7 @@ func (api *Api) SeedDeviceESIM(ctx context.Context, token string, observation ES
 		return false, err
 	}
 	observation.Source, observation.ObservedAt = ESIMOperatorSeed, &now
-	return api.recordESIMObservation(ctx, id, observation, true)
+	return api.recordESIMObservation(ctx, id, observation, true, 0)
 }
 
 // RecordESIMObservation is for authenticated ingest paths. The caller derives the source
@@ -258,17 +269,18 @@ func (api *Api) SeedDeviceESIM(ctx context.Context, token string, observation ES
 //
 // Each newer observation replaces the whole snapshot (see ESIMInventory): a nil field clears
 // the stored value, and an empty string is refused, so a caller maps "not reported" to nil.
-// The observation time alone determines which source wins.
+// No session proof is available here. After a swap device reports must come
+// through ApplyDeviceESIMReport with the session's authorized subject.
 //
 // False with no error means the observation is stale or a duplicate,
 // predates the unit now in the field (ReplaceDevice),
 // or the tenant has no such device. An identifier another device holds is
 // ErrESIMIdentifierInUse, but only for an observation that would otherwise be recorded.
 func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory) (bool, error) {
-	return api.recordESIMObservation(ctx, deviceID, observation, false)
+	return api.recordESIMObservation(ctx, deviceID, observation, false, 0)
 }
 
-func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory, seedOnly bool) (bool, error) {
+func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory, seedOnly bool, replacementID uint) (bool, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return false, auth.ErrForbidden
@@ -327,15 +339,25 @@ func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observ
 		if seedOnly && stored.Source == ESIMDeviceReport {
 			return nil
 		}
-		if stored.ObservedAt != nil && !observedAt.After(*stored.ObservedAt) {
-			return nil
-		}
-		var replaced []DeviceReplacement
-		if err := tx.Where("device_id = ?", deviceID).
-			Order("occurred_time DESC").Limit(1).Find(&replaced).Error; err != nil {
+		// A late report can be newer than the swap even with perfect clocks.
+		// Read the journal only after the lock wait. Older writers insert here
+		// too, and their insert trigger clears inventory in the same transaction.
+		var latest DeviceReplacement
+		if err := tx.Select("id", "occurred_time").Where("device_id = ?", deviceID).
+			Order("id DESC").Limit(1).Find(&latest).Error; err != nil {
 			return err
 		}
-		if len(replaced) > 0 && !observedAt.After(replaced[0].OccurredTime) {
+		if observation.Source == ESIMDeviceReport {
+			if replacementID != latest.ID {
+				return nil
+			}
+		} else if latest.ID != 0 && !observedAt.After(latest.OccurredTime) {
+			return nil
+		}
+		// The first authenticated report from the incoming unit supersedes
+		// even a seed from a faster clock. Subsequent reports use append order.
+		firstReport := replacementID != 0 && stored.Source == ESIMOperatorSeed
+		if !firstReport && stored.ObservedAt != nil && !observedAt.After(*stored.ObservedAt) {
 			return nil
 		}
 		if err := protectESIMSQL(tx); err != nil {

@@ -31,6 +31,26 @@ import (
 // "unsupported".
 var ErrCredentialIdRequired = errors.New("credentialId is required for this credential type: only ACCESS_TOKEN can be minted server-side")
 
+// SessionReplacementID binds the session to the latest swap visible while
+// its actual credential is eligible. One statement snapshot matters:
+// a CONNECT can finish verifying the password after replacement commits.
+// A lookup by device alone would give the outgoing session the new grant.
+// IDs are allocated under the device lock, including by older replicas.
+//
+// A pending certificate is enabled only after its first grant. Before
+// releasing that grant CompleteX509Renewal locks the device and requires
+// the predecessor still enabled, so a replacement also fences that path.
+func (api *Api) SessionReplacementID(ctx context.Context, deviceID, credentialID uint) (uint, error) {
+	db := api.RDB.DB(ctx)
+	latest := db.Model(&DeviceReplacement{}).Select("MAX(id)").Where("device_id = ?", deviceID)
+	var row struct{ ReplacementID uint }
+	err := db.Model(&DeviceCredential{}).Select("COALESCE((?), 0) AS replacement_id", latest).
+		Where("id = ? AND device_id = ?", credentialID, deviceID).
+		Where("enabled OR (certificate_renewal_pending AND credential_type = ?)", CredentialX509Certificate).
+		Take(&row).Error
+	return row.ReplacementID, err
+}
+
 // ReplaceDevice binds a NEW physical unit to an EXISTING logical device identity
 // (ADR-074): it retires every credential the outgoing unit could authenticate with,
 // mints one for the incoming unit, and writes an append-only DeviceReplacement
@@ -70,12 +90,8 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 // cache is evicted after the commit: on this replica before the call returns, on the others
 // by broadcast, and within 5 s on one the broadcast does not reach.
 //
-// 🔴 THAT STOPS RECONNECTION, NOT THE SESSION ALREADY IN FLIGHT, and the difference
-// matters to whoever is standing at the device. Nothing here evicts a connected
-// client: a retired unit that is still powered and still holding its session keeps
-// publishing until it drops or its device JWT expires (12h). What is guaranteed is
-// that it can never come back. An operator who needs the old unit silent NOW has to
-// power it down; the platform will not do it for them.
+// Session termination runs after commit and can fail. The eSIM writer
+// independently checks the session's replacement ID under this same lock.
 //
 // # Consequences a caller should know
 //
@@ -88,8 +104,8 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 //     the database. That is the correct answer — reuse would make the two units
 //     indistinguishable at authentication, which is the thing being prevented — and
 //     it fails loudly rather than silently rebinding.
-//   - now is supplied by the caller so the recorded instant is deterministic in
-//     tests. It is the SERVER's clock in production, never a request field.
+//   - PostgreSQL stamps the journal when the swap is applied. The caller's
+//     clock is the fallback for deterministic SQLite tests.
 //
 // Concurrent replacements of the same device are serialized by a FOR UPDATE lock on
 // the device row, taken at the top of the transaction — see the comment there for
@@ -125,7 +141,6 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	// the record that claims to list everything this replacement retired.
 	replacement := &DeviceReplacement{
 		DeviceId:           device.ID,
-		OccurredTime:       now,
 		Actor:              actor,
 		Reason:             rdb.NullStrOf(request.Reason),
 		UnitIdentifier:     rdb.NullStrOf(request.UnitIdentifier),
@@ -208,6 +223,12 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		if err := tx.Omit("Device").Create(credential).Error; err != nil {
 			return err
 		}
+		// A truthful journal timestamp, independent of broker clocks or session expiry.
+		at, err := rdb.WallNow(tx, func() time.Time { return now })
+		if err != nil {
+			return err
+		}
+		replacement.OccurredTime = at
 		return tx.Omit("Device").Create(replacement).Error
 	})
 	if err != nil {

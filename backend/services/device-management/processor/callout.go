@@ -910,6 +910,13 @@ func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.Authorizati
 			return "", grantRefusedSessionBound
 		}
 	}
+	if device.ConnectCredentialID != 0 {
+		replacement, err := c.api.SessionReplacementID(ctx, device.ID, device.ConnectCredentialID)
+		if err != nil {
+			return "", grantRefusedFailure
+		}
+		options = append(options, natsauth.WithReplacement(replacement))
+	}
 	options = append(options, natsauth.WithDeviceUplink(c.deviceUplinks))
 	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl, options...)
 	if err != nil {

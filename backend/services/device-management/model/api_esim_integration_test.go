@@ -211,6 +211,84 @@ func TestESIMMigrationReplayPostgres(t *testing.T) {
 		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
 		VALUES (?, ?, now(), '[]', 'new-unit', 'ACCESS_TOKEN')`, oldDevice.TenantId, oldDevice.ID).Error)
 	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
+	// Even if the session survives a legacy swap and sends after commit,
+	// the old subject can never repopulate the row.
+	late := WithDeviceReportAppendTime(ctx, time.Now().Add(time.Minute))
+	require.Equal(t, ReportRejectedStale, refusalReason(api.ApplyDeviceESIMReport(late, oldDevice.Token, inventory)))
+	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
+	var swap DeviceReplacement
+	require.NoError(t, conn.Where("device_id = ?", oldDevice.ID).Take(&swap).Error)
+	early := WithDeviceReportAppendTime(ctx, at)
+	require.NoError(t, api.ApplyDeviceESIMReport(early, fmt.Sprintf("%s~%d", oldDevice.Token, swap.ID), inventory))
+	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+}
+
+// Block credential retirement after ReplaceDevice has locked the device.
+// The consumer must wait on that lock and then see the committed journal.
+func TestESIMReplacementIntervalPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	api.DeviceSecretKey = testSecretKey
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("swap-%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	a, _ := esimPostgresDevices(t, api, ctx)
+	old := seedCredential(t, api, ctx, a.Token, "old", "old-credential-0123456789abcdefghij", true, nil)
+	tx := api.RDB.DB(ctx).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	_, err := rdb.LockPinned[DeviceCredential](tx, old.ID, "UPDATE")
+	require.NoError(t, err)
+	start, err := rdb.WallNow(tx, time.Now)
+	require.NoError(t, err)
+	type result struct {
+		swap *DeviceReplaceResult
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		swap, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", start)
+		done <- result{swap, err}
+	}()
+	waitForBlock := func(blocker int) int {
+		t.Helper()
+		var waiter int
+		require.Eventually(t, func() bool {
+			return tx.Raw("SELECT pid FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)) LIMIT 1", blocker).
+				Scan(&waiter).Error == nil && waiter != 0
+		}, 10*time.Second, 10*time.Millisecond)
+		return waiter
+	}
+	var holder int
+	require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&holder).Error)
+	writer := waitForBlock(holder)
+	during, err := rdb.WallNow(tx, time.Now)
+	require.NoError(t, err)
+	require.True(t, during.After(start))
+	report := ESIMInventory{ICCID: strp("8947010000123456784")}
+	apply := func(subject string, stamp time.Time) error {
+		return api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, stamp), subject, report)
+	}
+	reportDone := make(chan error, 1)
+	go func() { reportDone <- apply(a.Token, during) }()
+	waitForBlock(writer)
+	require.NoError(t, tx.Commit().Error)
+	res := <-done
+	require.NoError(t, res.err)
+	require.Equal(t, ReportRejectedStale, refusalReason(<-reportDone))
+	require.Empty(t, storedESIM(t, api, ctx, a.ID))
+	end, err := rdb.WallNow(api.RDB.DB(ctx), time.Now)
+	require.NoError(t, err)
+	require.True(t, res.swap.Replacement.OccurredTime.After(during))
+	require.False(t, res.swap.Replacement.OccurredTime.After(end))
+	// Delayed redelivery and a fresh publish after commit on a surviving session.
+	for _, stamp := range []time.Time{during, end.Add(time.Minute)} {
+		require.Equal(t, ReportRejectedStale, refusalReason(apply(a.Token, stamp)))
+	}
+	require.Empty(t, storedESIM(t, api, ctx, a.ID))
+	id, err := api.SessionReplacementID(ctx, a.ID, res.swap.NewCredential.ID)
+	require.NoError(t, err)
+	require.Equal(t, res.swap.Replacement.ID, id)
+	require.NoError(t, apply(fmt.Sprintf("%s~%d", a.Token, id), during.Add(-time.Minute)))
+	require.Equal(t, report.ICCID, storedESIM(t, api, ctx, a.ID).ICCID)
 }
 
 func TestESIMRefusesUnredactedSQLLoggingPostgres(t *testing.T) {

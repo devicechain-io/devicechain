@@ -81,7 +81,11 @@ Una pasarela (el [agente de borde](../deployment/edge-services.md#gateway-identi
 
 ## Inventario de eSIM {#esim-inventory}
 
-Una vez actualizadas todas las réplicas, un dispositivo habilitado puede publicar una instantánea por MQTT en `{instanceId}/{tenant}/device-reports/{deviceToken}`. Un consumidor de la versión 1.18 confirma el mensaje sin registrar el inventario. El tema autenticado identifica el dispositivo y el tenant. Solo se admiten informes directos del dispositivo.
+Espere a que se actualicen todas las réplicas, vuelva a conectar el dispositivo y publique la instantánea directamente por MQTT. Un consumidor de la versión 1.18 confirma el mensaje sin registrar el inventario. Vuelva a enviar los informes enviados durante el despliegue.
+
+- Antes de la primera sustitución, use `{instanceId}/{tenant}/device-reports/{deviceToken}`.
+- En cada sustitución, entregue a la unidad nueva el valor decimal de `replacement.id` que devuelve `replaceDevice` junto con la credencial nueva. Solo para eSIM, publique en `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, por ejemplo `dc/acme/device-reports/modem~42`. Conserve el ID de la última sustitución al rotar las credenciales. El broker autoriza ese tema para las sesiones autenticadas de esa unidad. Los informes de temas anteriores no pueden restaurar el inventario borrado. Si el dispositivo no admite el tema nuevo, un operador autorizado puede registrar el inventario con `seedDeviceEsim`.
+- El primer informe válido de la unidad nueva sustituye los datos introducidos por el operador aunque el reloj del broker vaya atrasado. La hora de registro en el broker determina el orden de los informes posteriores.
 
 ```json
 {

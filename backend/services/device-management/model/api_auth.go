@@ -239,6 +239,7 @@ func (api *Api) authenticateCredential(ctx context.Context, presented *Presented
 // lookup returns can be shared with a cached credential row.
 func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 	d := *device
+	d.ConnectCredentialID = cred.ID
 	d.ConnectCredentialExpiresAt = cred.ExpiresAt
 	return &d
 }

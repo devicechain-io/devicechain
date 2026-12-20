@@ -79,7 +79,11 @@ Schema 表达不了的内容：
 
 ## eSIM 清单 {#esim-inventory}
 
-所有副本升级完成后，已启用的设备可通过 MQTT 向 `{instanceId}/{tenant}/device-reports/{deviceToken}` 发布快照。v1.18 消费者会确认消息，但不会记录清单。设备和租户由经过身份验证的主题确定。仅支持设备直接上报。
+请等所有副本升级完成后再重新连接设备，直接通过 MQTT 发布快照。v1.18 消费者会确认消息，但不会记录清单。请重新发送滚动升级期间发出的报告。
+
+- 首次更换硬件前，请使用 `{instanceId}/{tenant}/device-reports/{deviceToken}`。
+- 每次更换时，请将 `replaceDevice` 返回的十进制 `replacement.id` 和新凭据一并配置到新设备上。仅在上报 eSIM 时使用 `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`，例如 `dc/acme/device-reports/modem~42`。轮换凭据时仍使用最近一次更换的 ID。代理仅授权通过该设备身份验证的会话使用此主题。旧主题的报告无法恢复已清空的清单。若设备不支持新主题，获授权的操作员可通过 `seedDeviceEsim` 录入清单。
+- 即使代理时钟滞后，新设备的首份有效报告也会覆盖操作员录入的内容。后续报告按写入代理的时间排序。
 
 ```json
 {
