@@ -18,7 +18,8 @@ func (r *SchemaResolver) FleetMeasurementMembers(ctx context.Context, args struc
 	Cap    int32
 }) ([]*FleetMeasurementMemberResolver, error) {
 	members, err := r.GetApi(ctx).FleetMeasurementMembers(ctx, args.Target, int(args.Cap))
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	var refusal *model.FleetOperationError
+	if errors.Is(err, gorm.ErrRecordNotFound) || (errors.As(err, &refusal) && refusal.Code == string(model.RejectGroupNotFound)) {
 		return nil, auth.ErrForbidden
 	}
 	if err != nil {

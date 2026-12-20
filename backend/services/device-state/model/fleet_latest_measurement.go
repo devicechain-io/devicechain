@@ -92,18 +92,21 @@ func (api *Api) FleetLatestMeasurement(ctx context.Context, target FleetLatestTa
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var result *FleetLatestMeasurement
-	read := func() error {
+	read := func(db *gorm.DB) error {
 		var err error
-		result, err = api.readFleetLatestMeasurement(ctx, target, name, time.Duration(maxAgeSeconds)*time.Second)
+		result, err = api.readFleetLatestMeasurement(ctx, db, target, name, time.Duration(maxAgeSeconds)*time.Second)
 		return err
 	}
-	// The shared home database arbitrates admission across pods, including
-	// when a tenant's projection is served by a routed database.
+	// Resolve once and take admission on the projection's own database.
+	// Every replica uses the tenant's placement. ReadSnapshotDB checks that
+	// placement again and never waits for a second pool slot under the lock.
+	db := api.RDB.DB(ctx)
 	var err error
-	if api.RDB.Database.Dialector.Name() == "postgres" {
-		err = api.RDB.SingletonPass(ctx, "device-state/fleet-latest/"+tenant, read)
+	if db.Dialector.Name() == "postgres" {
+		store := &rdb.RdbManager{Database: db}
+		err = store.SingletonPassSession(ctx, "device-state/fleet-latest/"+tenant, read)
 	} else {
-		err = read() // SQLite test fixtures have no PostgreSQL advisory locks.
+		err = read(db) // SQLite test fixtures have no PostgreSQL advisory locks.
 	}
 	switch {
 	case errors.Is(err, core.ErrPassSkipped):
@@ -120,7 +123,7 @@ func (api *Api) FleetLatestMeasurement(ctx context.Context, target FleetLatestTa
 	return result, nil
 }
 
-func (api *Api) readFleetLatestMeasurement(ctx context.Context, target FleetLatestTarget, name string, maxAge time.Duration) (*FleetLatestMeasurement, error) {
+func (api *Api) readFleetLatestMeasurement(ctx context.Context, session *gorm.DB, target FleetLatestTarget, name string, maxAge time.Duration) (*FleetLatestMeasurement, error) {
 	members, err := api.FleetMembership.Members(ctx, target)
 	if err != nil {
 		return nil, err
@@ -133,7 +136,7 @@ func (api *Api) readFleetLatestMeasurement(ctx context.Context, target FleetLate
 	}
 	result := &FleetLatestMeasurement{VisibleMembers: int32(len(members))}
 	var stats fleetLatestStats
-	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, db *gorm.DB) error {
+	err = rdb.ReadSnapshotDB(ctx, session, rdb.SnapshotOptions{}, func(db *gorm.DB) error {
 		asOf, err := rdb.WallNow(db, time.Now)
 		if err != nil {
 			return err
