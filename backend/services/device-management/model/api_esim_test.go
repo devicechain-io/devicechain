@@ -445,3 +445,31 @@ func TestESIMImportPreservesObservation(t *testing.T) {
 		require.Equal(t, in, storedESIM(t, api, ctx, devices[0].ID))
 	}
 }
+
+func TestESIMReportIncarnation(t *testing.T) {
+	api, ctx, device, _ := esimFixture(t)
+	api.TokenQuarantine = &quarantineTestBroker{}
+	db := api.RDB.DB(ctx)
+	opened := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, db.AutoMigrate(&DeviceTokenIncarnation{}))
+	require.NoError(t, db.Create(&DeviceTokenIncarnation{
+		TenantId: device.TenantId, Token: device.Token, Generation: 1,
+		DeviceId: &device.ID, OpenedAt: &opened,
+	}).Error)
+	in := ESIMInventory{ICCID: strp("8947010000123456784")}
+	apply := func(at time.Time) error {
+		return api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, at), device.Token, in)
+	}
+	require.Error(t, apply(time.Time{}))
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(opened)))
+	require.Nil(t, storedESIM(t, api, ctx, device.ID).ObservedAt)
+	at := opened.Add(time.Second)
+	require.NoError(t, apply(at))
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(at)))
+	saved := storedESIM(t, api, ctx, device.ID)
+	require.Equal(t, ESIMDeviceReport, saved.Source)
+	require.Equal(t, at, *saved.ObservedAt)
+	require.NoError(t, db.Model(device).Update("disabled_at", at).Error)
+	require.Equal(t, ReportRejectedDeviceDisabled, refusalReason(apply(at.Add(time.Second))))
+	require.Equal(t, saved, storedESIM(t, api, ctx, device.ID))
+}

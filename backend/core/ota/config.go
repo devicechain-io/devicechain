@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ import (
 // numbers differently. A string is opaque to every parser: the device hashes what it decodes
 // from the string and compares it with the digest before it applies anything.
 const (
+	KindESIMInventory  = "esim.inventory"
 	KindSync           = "sync"
 	KindConfigStatus   = "config.status"
 	KindConfigRevision = "config.revision"
@@ -83,11 +85,22 @@ type ConfigRevision struct {
 	Document string `json:"document"`
 }
 
+// ESIMInventoryReport is the snapshot in an esim.inventory report. Keep all four
+// fields under "credentials": a previous-release reader rejects that key before
+// descending into it and redacts its value when archiving the unknown report.
+type ESIMInventoryReport struct {
+	EID                  *string
+	ICCID                *string
+	ActiveProfile        *string
+	ConnectivityProvider *string
+}
+
 // DeviceReport is one decoded device-to-platform message of any kind. Exactly one of the
 // pointers is set, the one the Kind names.
 type DeviceReport struct {
 	Kind         string
 	Update       *Report
+	ESIM         *ESIMInventoryReport
 	Sync         *SyncReport
 	ConfigStatus *ConfigStatusReport
 	// DownloadRequest is set for a download.request (assignment.go).
@@ -103,7 +116,14 @@ func DecodeDeviceReport(b []byte) (DeviceReport, error) {
 	}
 	_, kind, err := scanKeys(b)
 	if err != nil {
-		return DeviceReport{}, fmt.Errorf("ota: decode report: %w", err)
+		// A malformed key or numeric token can itself contain an identifier.
+		if errors.Is(err, errUnknownField) {
+			return DeviceReport{}, fmt.Errorf("ota: decode report: unknown field")
+		}
+		if errors.Is(err, errDuplicateField) {
+			return DeviceReport{}, fmt.Errorf("ota: decode report: duplicate field")
+		}
+		return DeviceReport{}, fmt.Errorf("ota: malformed report")
 	}
 	switch kind {
 	case KindProgress, KindInventory:
@@ -112,6 +132,36 @@ func DecodeDeviceReport(b []byte) (DeviceReport, error) {
 			return DeviceReport{}, err
 		}
 		return DeviceReport{Kind: kind, Update: &r}, nil
+	case KindESIMInventory:
+		// scanKeys already checked exact names and duplicates at both levels.
+		// A map distinguishes omission from explicit null (decoded as "").
+		var wire struct {
+			V           int               `json:"v"`
+			Kind        string            `json:"kind"`
+			Credentials map[string]string `json:"credentials"`
+		}
+		if !utf8.Valid(b) || strictDecode(b, &wire) != nil || wire.V != ReportVersion {
+			return DeviceReport{}, fmt.Errorf("ota: invalid eSIM inventory report")
+		}
+		fields := wire.Credentials
+		if fields["eid"] == "" && fields["iccid"] == "" {
+			return DeviceReport{}, fmt.Errorf("ota: eSIM inventory requires an EID or ICCID")
+		}
+		for _, value := range fields {
+			if value == "" {
+				return DeviceReport{}, fmt.Errorf("ota: eSIM inventory fields must be nonempty strings")
+			}
+		}
+		field := func(name string) *string {
+			if value, ok := fields[name]; ok {
+				return &value
+			}
+			return nil
+		}
+		return DeviceReport{Kind: kind, ESIM: &ESIMInventoryReport{
+			EID: field("eid"), ICCID: field("iccid"),
+			ActiveProfile: field("activeProfile"), ConnectivityProvider: field("connectivityProvider"),
+		}}, nil
 	case KindSync:
 		var s SyncReport
 		if err := strictDecode(b, &s); err != nil {
@@ -140,7 +190,7 @@ func DecodeDeviceReport(b []byte) (DeviceReport, error) {
 		}
 		return DeviceReport{Kind: kind, DownloadRequest: &d}, nil
 	default:
-		return DeviceReport{}, fmt.Errorf("ota: unknown report kind %q", kind)
+		return DeviceReport{}, fmt.Errorf("ota: unknown report kind")
 	}
 }
 

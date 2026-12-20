@@ -52,7 +52,7 @@ The platform broker is the MQTT server built into NATS. An MQTT topic and the NA
 | [Command delivery](#command-delivery) | platform → device | `{instanceId}/{tenant}/device-commands/{deviceToken}` | `{instanceId}.{tenant}.device-commands.{deviceToken}` |
 | [Command response](#command-response) | device → platform | `{instanceId}/{tenant}/command-responses/{deviceToken}` | `{instanceId}.{tenant}.command-responses.{deviceToken}` |
 | [Configuration](../guides/connecting-a-device.md#reserved-device-topics) and [update](../guides/connecting-a-device.md#over-the-air-updates) messages | platform → device | `{instanceId}/{tenant}/device-desired/{deviceToken}` | `{instanceId}.{tenant}.device-desired.{deviceToken}` |
-| Configuration and update reports | device → platform | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
+| Configuration, update and [eSIM inventory](#esim-inventory) reports | device → platform | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
 
 - A device is authorized to publish and subscribe only on the topics carrying **its own** device token. It cannot read another device's commands or publish as another device.
 - **Devices connect over MQTT, not raw NATS.** A device credential authorizes an MQTT connection only: a plain NATS client presenting one is refused at connect. The subject column is what an operator sees in NATS tooling, not a second way in. Connection settings (the client id, the `{tenant}:{credentialId}` username, TLS) are in [Connection settings](../guides/connecting-a-device.md#connection-settings).
@@ -78,6 +78,29 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 - Identity is the topic plus the assignment. The body carries none: an event on this namespace that carries `credentialType`, `credentialId` or `credentialSecret` is refused, and so is a body `device` that names another device. The event is attributed to the child, and the resolved event carries the gateway's token as well.
 - A notice is a JSON object, `{"altId": "...", "device": "...", "reason": "not_gateway_child"}`. It carries no payload and is not stored, so a gateway that was offline when it was sent misses it. The record of a refusal is the `failed-events` stream.
 - The grant also covers `responses` and `reports` under the namespace and subscribing to `commands` and `desired`, but nothing reads or sends them yet. Publish **events** only.
+
+## eSIM inventory {#esim-inventory}
+
+After all replicas have upgraded, an enabled device can publish a snapshot to `{instanceId}/{tenant}/device-reports/{deviceToken}` over MQTT. A v1.18 reader acknowledges the message without recording inventory. The authenticated topic identifies the device and tenant. Only direct device reports are supported.
+
+```json
+{
+  "v": 1,
+  "kind": "esim.inventory",
+  "credentials": {
+    "eid": "89049032123451234512345678901235",
+    "iccid": "8947010000123456784",
+    "activeProfile": "Metering",
+    "connectivityProvider": "Example Mobile"
+  }
+}
+```
+
+Send one JSON object of at most 4096 bytes. Use the exact keys and case shown, with no duplicates or extra fields. The `credentials` object holds inventory only. Never include a password, activation code or device token.
+
+- Include at least one identifier as a string. An EID has 32 decimal digits including its check digits. An ICCID has 18–20 decimal digits including the Luhn check digit. A shorter ICCID may be padded on the right with `F` or `f` to 20 characters. The platform removes the padding.
+- Both labels are optional strings of 1–128 characters without surrounding whitespace, NUL or 18 or more digits. Omit unknown fields instead of sending empty strings or `null`.
+- The broker append time orders snapshots. Only a newer snapshot replaces the previous one, clearing omitted fields. An identifier already held by another device in the tenant is refused. Reporting inventory never changes the active profile.
 
 ## Device event {#device-event}
 

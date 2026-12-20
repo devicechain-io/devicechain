@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -128,4 +129,36 @@ func TestKindsDoNotBlend(t *testing.T) {
 	_, err = DecodeReport([]byte(`{"v":1,"kind":"update.inventory","component":"firmware","bootId":"b",` +
 		`"running":{"version":"1"},"revision":2}`))
 	assert.Error(t, err)
+}
+
+func TestESIMInventoryWire(t *testing.T) {
+	const eid = "89049032123451234512345678901235"
+	const prefix = `{"v":1,"kind":"esim.inventory","credentials":{`
+	const valid = prefix + `"eid":"` + eid + `","activeProfile":"metering"}}`
+	r, err := DecodeDeviceReport([]byte(valid))
+	require.NoError(t, err)
+	require.NotNil(t, r.ESIM)
+	require.Equal(t, eid, *r.ESIM.EID)
+	require.Equal(t, "metering", *r.ESIM.ActiveProfile)
+	require.Nil(t, r.ESIM.ICCID)
+	require.Nil(t, r.Update)
+	// v1.18 dead-letters unknown reports after applying this redactor.
+	require.NotContains(t, string(payloadredact.Redact([]byte(valid), 0)), eid)
+	for _, bad := range []string{
+		prefix + `"activeProfile":"only"}}`,
+		prefix + `"eid":123}}`,
+		prefix + `"eid":"a","iccid":null}}`,
+		prefix + `"EID":"a"}}`,
+		prefix + `"eid":"a","\u0065id":"b"}}`,
+		prefix + `"eid":"a","deviceToken":"other"}}`,
+		prefix + `"eid":"a","` + eid + `":true}}`,
+		strings.Replace(valid, `"v":1`, `"v":2`, 1),
+		strings.Replace(valid, `"v":1`, `"v":1,"revision":2`, 1),
+		strings.Replace(valid, `"v":1`, `"v":1,"deviceToken":"other"`, 1),
+		valid + "{}",
+	} {
+		_, err := DecodeDeviceReport([]byte(bad))
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), eid)
+	}
 }

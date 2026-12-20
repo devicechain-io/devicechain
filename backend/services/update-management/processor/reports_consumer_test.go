@@ -204,6 +204,11 @@ func TestInventoryWithoutAnIncarnationIsRetriedThenDeadLettered(t *testing.T) {
 func TestMessagesThatAreNotThisServicesAreAcknowledgedAndLeftAlone(t *testing.T) {
 	api := &fakeApi{}
 	c := newConsumer(t, api)
+	ack := &ackRecorder{}
+	c.handle(context.Background(), messaging.NewConsumedMessage(reportsSubject,
+		[]byte(`{"v":1,"kind":"esim.inventory","credentials":{"iccid":"8947010000123456784"}}`), 1, nil, ack))
+	require.Equal(t, 1, ack.acks)
+	require.Zero(t, counter(c, "rejected", rejectedMalformed))
 	// config.status belongs to device-management.
 	c.handle(context.Background(), msg(reportsSubject,
 		`{"v":1,"kind":"config.status","revision":1,"digest":"sha256:`+strings.Repeat("a", 64)+`","status":"APPLIED"}`))

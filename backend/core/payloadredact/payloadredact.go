@@ -49,6 +49,8 @@ var credentialKeys = []string{
 	"bearer", "authorization",
 	"apikey", "xapikey",
 	"privatekey", "psk", "presharedkey",
+	// Also cover misplaced inventory fields in malformed device reports.
+	"eid", "iccid",
 }
 
 func isCredentialKey(k string) bool {

@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
+	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -26,6 +27,7 @@ import (
 // uses. It is narrow on purpose: the consumer can sync a device and record a report, and
 // nothing else.
 type ConfigurationReportApi interface {
+	ApplyDeviceESIMReport(ctx context.Context, deviceToken string, observation model.ESIMInventory) error
 	SyncDeviceConfiguration(ctx context.Context, deviceToken string, haveRevision int64) (*model.DeviceConfigurationRevision, error)
 	ApplyDeviceConfigurationReport(ctx context.Context, deviceToken string, revision int64, digest string,
 		status model.ConfigurationStatus, errs []string) error
@@ -41,8 +43,9 @@ const (
 )
 
 // DeviceReportsConsumer is the durable consumer of the device-reports channel: what a device
-// says to the platform about its configuration. It handles two kinds,
+// says to the platform about its configuration and eSIM inventory. It handles three kinds,
 //
+//   - esim.inventory: a complete snapshot for the unit in service;
 //   - sync: the device is connected and says what it holds; the consumer mints a revision when
 //     the device's document has moved, and delivers the current one (Api.SyncDeviceConfiguration);
 //   - config.status: the device reports RECEIVED, APPLIED or REJECTED for a revision; the
@@ -213,9 +216,11 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 
 	rep, err := ota.DecodeDeviceReport(msg.Value)
 	if err != nil {
-		log.Warn().Err(err).Str("device", token).Int("bytes", len(msg.Value)).Msg("Device report refused: it does not decode.")
+		// Even an unknown field name or a malformed value can be an identifier.
+		log.Warn().Str("device", token).Int("bytes", len(msg.Value)).Msg("Device report refused: it does not decode.")
 		rc.rejected.WithLabelValues(reportRejectedMalformed).Inc()
-		rc.deadLetter(msgctx, msg, token, "malformed device report", err)
+		msg.Value = nil
+		rc.deadLetter(msgctx, msg, token, "malformed device report", nil)
 		msg.Ack()
 		done(core.ResultInvalid)
 		return
@@ -223,6 +228,36 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 
 	msgctx = model.WithDeviceReportAppendTime(msgctx, msg.AppendTime)
 	switch {
+	case rep.ESIM != nil:
+		// Never pass inventory bytes to either letter path (including Settle
+		// on the final delivery). Ack and origin live on the message copy.
+		msg.Value = nil
+		s := rep.ESIM
+		err := rc.held(msgctx, msg, func(c context.Context) error {
+			return rc.Api.ApplyDeviceESIMReport(c, token, model.ESIMInventory{
+				EID: s.EID, ICCID: s.ICCID, ActiveProfile: s.ActiveProfile, ConnectivityProvider: s.ConnectivityProvider,
+			})
+		})
+		var refusal *model.ConfigurationReportRefusal
+		var invalid *integrity.Refusal
+		switch {
+		case err == nil:
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			rc.unknownDevice(msg, token, done)
+			return
+		case errors.As(err, &refusal):
+			rc.refused(msgctx, msg, token, refusal, done)
+			return
+		case errors.Is(err, model.ErrESIMIdentifierInUse), errors.As(err, &invalid):
+			rc.rejected.WithLabelValues(reportRejectedMalformed).Inc()
+			rc.deadLetter(msgctx, msg, token, "eSIM inventory refused", nil)
+			msg.Ack()
+			done(core.ResultInvalid)
+			return
+		default:
+			rc.retryOrDrop(msgctx, msg, token, done, esimReportFailure{err}, ota.KindESIMInventory)
+			return
+		}
 	case rep.Sync != nil:
 		if err := rc.held(msgctx, msg, func(c context.Context) error {
 			_, e := rc.Api.SyncDeviceConfiguration(c, token, rep.Sync.Config.HaveRevision)
@@ -292,16 +327,23 @@ func (rc *DeviceReportsConsumer) refused(ctx context.Context, msg messaging.Mess
 		rc.deadLetter(ctx, msg, token, "device configuration report refused", refusal)
 	case model.ReportRejectedDeviceDisabled:
 		// Discarded, as update-management and event resolution discard a disabled device's traffic.
-		log.Debug().Str("device", token).Msg("Discarding a configuration report from a disabled device.")
+		log.Debug().Str("device", token).Msg("Discarding a report from a disabled device.")
 		msg.Ack()
 		done(core.ResultUnwanted)
 		return
 	default:
-		log.Debug().Str("device", token).Str("reason", refusal.Reason).Msg("Device configuration report refused.")
+		log.Debug().Str("device", token).Str("reason", refusal.Reason).Msg("Device report refused.")
 	}
 	msg.Ack()
 	done(core.ResultInvalid)
 }
+
+// Keep the cause for messaging.Dispose (notably tenant erasure and hold
+// release), but never copy a storage error's text into logs or a letter.
+type esimReportFailure struct{ cause error }
+
+func (esimReportFailure) Error() string   { return "could not apply eSIM inventory" }
+func (e esimReportFailure) Unwrap() error { return e.cause }
 
 // retryOrDrop leaves a transiently failed message unacked for AckWait-paced redelivery, or
 // dead-letters and acks it once the redelivery cap is reached.

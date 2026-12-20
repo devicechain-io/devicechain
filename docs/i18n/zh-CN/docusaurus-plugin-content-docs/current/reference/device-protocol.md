@@ -50,7 +50,7 @@ Schema 表达不了的内容：
 | [命令下发](#command-delivery) | 平台 → 设备 | `{instanceId}/{tenant}/device-commands/{deviceToken}` | `{instanceId}.{tenant}.device-commands.{deviceToken}` |
 | [命令响应](#command-response) | 设备 → 平台 | `{instanceId}/{tenant}/command-responses/{deviceToken}` | `{instanceId}.{tenant}.command-responses.{deviceToken}` |
 | [配置](../guides/connecting-a-device.md#reserved-device-topics)与[更新](../guides/connecting-a-device.md#over-the-air-updates)消息 | 平台 → 设备 | `{instanceId}/{tenant}/device-desired/{deviceToken}` | `{instanceId}.{tenant}.device-desired.{deviceToken}` |
-| 配置与更新报告 | 设备 → 平台 | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
+| 配置、更新与 [eSIM 清单](#esim-inventory)报告 | 设备 → 平台 | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
 
 - 设备只被授权在带有**自身**设备令牌的主题上发布和订阅。它无法读取其他设备的命令，也无法冒充其他设备发布。
 - **设备通过 MQTT 连接，而不是直接使用 NATS。** 设备凭据只授权 MQTT 连接：出示设备凭据的普通 NATS 客户端在连接时即被拒绝。subject 一列是运维人员在 NATS 工具中看到的名称，而不是第二条接入途径。连接设置（client id、`{tenant}:{credentialId}` 用户名、TLS）见[连接设置](../guides/connecting-a-device.md#connection-settings)。
@@ -76,6 +76,29 @@ Schema 表达不了的内容：
 - 通知为 `{"altId", "device", "reason"}`。除 `not_gateway_child` 外，原因 `over_ceiling` 表示平台收到了事件，但因租户超过摄取上限而丢弃；该事件未被存储，可以放心重发。接受确认为 `{"altIds": [...]}`：已持久保存在平台流上的事件的幂等键，批量发送。两者都是尽力而为，不带载荷。网关删除已缓冲的事件时，应依据接受确认，而不是消息代理的确认；从未收到接受确认的网关会以同一 `altId` 重发该事件，平台只会存储一次。
 - 通知是一个 JSON 对象：`{"altId": "...", "device": "...", "reason": "not_gateway_child"}`。它不带载荷，也不存储，因此发送时离线的网关收不到。拒绝的记录是 `failed-events` 流。
 - 授权还覆盖该命名空间下的 `responses` 和 `reports`，以及订阅 `commands` 和 `desired`，但目前没有任何组件读取或发送它们。请只发布**事件**。
+
+## eSIM 清单 {#esim-inventory}
+
+所有副本升级完成后，已启用的设备可通过 MQTT 向 `{instanceId}/{tenant}/device-reports/{deviceToken}` 发布快照。v1.18 消费者会确认消息，但不会记录清单。设备和租户由经过身份验证的主题确定。仅支持设备直接上报。
+
+```json
+{
+  "v": 1,
+  "kind": "esim.inventory",
+  "credentials": {
+    "eid": "89049032123451234512345678901235",
+    "iccid": "8947010000123456784",
+    "activeProfile": "Metering",
+    "connectivityProvider": "Example Mobile"
+  }
+}
+```
+
+每条消息只能包含一个 JSON 对象，最大为 4096 字节。键名及大小写必须与示例完全一致，不允许重复键或额外字段。`credentials` 对象只存放清单数据。切勿填写密码、激活码或设备令牌。
+
+- 至少提供一个字符串形式的标识符。EID 为 32 位十进制数字，包含校验位。ICCID 为 18 至 20 位十进制数字，包含 Luhn 校验位。较短的 ICCID 可在右侧用 `F` 或 `f` 补齐至 20 个字符。平台会去掉填充字符。
+- 两个标签均为可选字符串，长度为 1 至 128 个字符，首尾不得有空白字符，不能包含 NUL，数字总数须少于 18 个。请省略未知字段，避免发送空字符串或 `null`。
+- 快照按消息写入代理的时间排序。只有更新的快照才能替换上一份快照，省略的字段会被清空。同一租户中其他设备已占用的标识符会被拒绝。上报清单不会切换当前配置文件。
 
 ## 设备事件 {#device-event}
 

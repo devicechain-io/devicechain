@@ -68,6 +68,11 @@ func TestRecorderRedactsByDeclaredAuthorship(t *testing.T) {
 		suffix, body string
 		want         func(t *testing.T, payload string)
 	}{
+		"esim": {streams.DeviceReports, `{"v":1,"kind":"esim.inventory","credentials":{"eid":"89049032123451234512345678901235"},"ICCID":"8947010000123456784"}`,
+			func(t *testing.T, payload string) {
+				require.NotContains(t, payload, "89049032123451234512345678901235")
+				require.NotContains(t, payload, "8947010000123456784")
+			}},
 		"device-reports": {streams.DeviceReports, `{"state":"ok","credentialSecret":"` + fixtureSecret + `"}`,
 			func(t *testing.T, payload string) {
 				require.NotContains(t, payload, fixtureSecret)

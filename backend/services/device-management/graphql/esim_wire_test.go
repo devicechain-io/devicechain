@@ -260,3 +260,64 @@ func TestESIMWireIsObservationOnly(t *testing.T) {
 		require.NotContains(t, got.errs[0].Message, esimICCID)
 	}
 }
+
+func TestSeedDeviceESIMScope(t *testing.T) {
+	f := newScopeFixture(t)
+	const doc = `mutation($req: DeviceESIMSeedRequest!) { seedDeviceEsim(request: $req) }`
+	seed := func(ctx context.Context, token string) served {
+		return serve(t, ctx, doc, map[string]any{"req": map[string]any{"deviceToken": token, "eid": esimEID}})
+	}
+	for _, ctx := range []context.Context{
+		f.caller(auth.DeviceWrite), f.caller(auth.DeviceESIMIdentifiersRead),
+		f.scopedCaller("customer:acme", auth.DeviceWrite, auth.DeviceESIMIdentifiersRead),
+	} {
+		for _, token := range []string{"acme-pump", "globex-pump", "missing"} {
+			require.Equal(t, "FORBIDDEN", codeOf(seed(ctx, token)))
+		}
+	}
+	other := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "other-tenant", Authorities: []string{"*"}})
+	require.Equal(t, "NOT_FOUND", codeOf(seed(other, "acme-pump")))
+	rows, err := f.api.DevicesByToken(f.operator(), []string{"acme-pump", "globex-pump"})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Nil(t, row.ESIM.ObservedAt)
+	}
+}
+
+func TestSeedDeviceESIMResult(t *testing.T) {
+	f := newScopeFixture(t)
+	ctx := f.caller(auth.DeviceWrite, auth.DeviceESIMIdentifiersRead)
+	const doc = `mutation($req: DeviceESIMSeedRequest!) { seedDeviceEsim(request: $req) }`
+	seed := func(token, eid string) served {
+		return serve(t, ctx, doc, map[string]any{"req": map[string]any{
+			"deviceToken": token, "eid": eid, "iccid": otherESIMICCID, "connectivityProvider": "example",
+		}})
+	}
+	got := seed("acme-pump", otherESIMEID)
+	require.Empty(t, got.errs)
+	require.Equal(t, true, got.data["seedDeviceEsim"])
+	rows, err := f.api.DevicesByToken(f.operator(), []string{"acme-pump"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, model.ESIMOperatorSeed, rows[0].ESIM.Source)
+	require.Equal(t, otherESIMEID, *rows[0].ESIM.EID)
+	require.Equal(t, "example", *rows[0].ESIM.ConnectivityProvider)
+
+	got = seed("globex-pump", otherESIMEID)
+	require.Equal(t, "CONFLICT", codeOf(got))
+	require.NotContains(t, got.errs[0].Message, otherESIMEID)
+	require.NotContains(t, got.errs[0].Message, otherESIMICCID)
+	got = seed("globex-pump", otherESIMEID+"1")
+	require.NotEmpty(t, got.errs)
+	require.NotContains(t, got.errs[0].Message, otherESIMEID)
+	setTestESIM(t, f, f.operator(), "globex-pump")
+	got = seed("globex-pump", otherESIMEID)
+	require.Empty(t, got.errs)
+	require.Equal(t, false, got.data["seedDeviceEsim"])
+	rows, err = f.api.DevicesByToken(f.operator(), []string{"globex-pump"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, model.ESIMDeviceReport, rows[0].ESIM.Source)
+	require.Equal(t, esimEID, *rows[0].ESIM.EID)
+}

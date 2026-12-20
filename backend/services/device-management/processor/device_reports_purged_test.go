@@ -46,6 +46,11 @@ func loopResults(t *testing.T, reg *prometheus.Registry, loop, result string) fl
 // erasure fence refuses them, identically on every delivery.
 type purgedReportsApi struct{ calls int }
 
+func (a *purgedReportsApi) ApplyDeviceESIMReport(context.Context, string, model.ESIMInventory) error {
+	a.calls++
+	return rdb.ErrTenantPurged
+}
+
 func (a *purgedReportsApi) SyncDeviceConfiguration(context.Context, string, int64) (*model.DeviceConfigurationRevision, error) {
 	a.calls++
 	return nil, fmt.Errorf("minting a revision: %w", rdb.ErrTenantPurged)
@@ -59,7 +64,7 @@ func (a *purgedReportsApi) ApplyDeviceConfigurationReport(context.Context, strin
 
 // 🔴 A DELETED TENANT'S REPORT IS DROPPED ON ITS FIRST DELIVERY. Treated as transient it would
 // spend the whole redelivery budget and then be lettered at the cap — a new record about a
-// tenant whose data is being erased. Both kinds this consumer applies reach a fenced write.
+// tenant whose data is being erased. All three kinds this consumer applies reach a fenced write.
 func TestADeviceReportForADeletedTenantIsDroppedNotLettered(t *testing.T) {
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
 	reg := prometheus.NewRegistry()
@@ -73,7 +78,8 @@ func TestADeviceReportForADeletedTenantIsDroppedNotLettered(t *testing.T) {
 	}
 
 	bodies := map[string]string{
-		"sync": `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
+		"esim.inventory": `{"v":1,"kind":"esim.inventory","credentials":{"iccid":"8947010000123456784"}}`,
+		"sync":           `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
 		"config.status": `{"v":1,"kind":"config.status","revision":1,"digest":"sha256:` +
 			strings.Repeat("a", 64) + `","status":"APPLIED"}`,
 	}
@@ -89,15 +95,15 @@ func TestADeviceReportForADeletedTenantIsDroppedNotLettered(t *testing.T) {
 			}
 		}
 	}
-	if api.calls != 4 {
-		t.Fatalf("the fake was reached %d times, want 4: the reports did not reach the fenced write", api.calls)
+	if api.calls != 6 {
+		t.Fatalf("the fake was reached %d times, want 6: the reports did not reach the fenced write", api.calls)
 	}
 	if len(dead.msgs) != 0 {
 		t.Fatalf("wrote %d dead letters for a deleted tenant, want 0", len(dead.msgs))
 	}
 	// Counted erased — not a success, and not a retry still pending.
-	if got := loopResults(t, reg, "device_reports", core.ResultErased); got != 4 {
-		t.Fatalf("device_reports results{erased} = %v, want 4", got)
+	if got := loopResults(t, reg, "device_reports", core.ResultErased); got != 6 {
+		t.Fatalf("device_reports results{erased} = %v, want 6", got)
 	}
 	for _, other := range []string{core.ResultOK, core.ResultRetry, core.ResultFailed} {
 		if got := loopResults(t, reg, "device_reports", other); got != 0 {

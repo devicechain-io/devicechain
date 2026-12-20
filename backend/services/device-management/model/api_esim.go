@@ -216,6 +216,37 @@ func validESIMLabel(label *string) bool {
 	return digits < minICCIDDigits
 }
 
+// ApplyDeviceESIMReport uses the same subject, generation and clock as configuration
+// delivery. A held operation repeats the lookup with the original broker timestamp.
+func (api *Api) ApplyDeviceESIMReport(ctx context.Context, token string, observation ESIMInventory) error {
+	at, _ := ctx.Value(deviceReportAppendTimeKey{}).(time.Time)
+	if at.IsZero() {
+		return integrity.NewRefusal(integrity.ClassInvalid, "missing device report append time")
+	}
+	id, err := api.reportingDeviceId(ctx, token)
+	if err != nil {
+		return err
+	}
+	observation.Source, observation.ObservedAt = ESIMDeviceReport, &at
+	recorded, err := api.RecordESIMObservation(ctx, id, observation)
+	if err == nil && !recorded {
+		return &ConfigurationReportRefusal{Reason: ReportRejectedStale}
+	}
+	return err
+}
+
+// SeedDeviceESIM only fills or revises operator inventory. Check the source under
+// the same lock as the write, since a delayed report can land during the lookup.
+func (api *Api) SeedDeviceESIM(ctx context.Context, token string, observation ESIMInventory) (bool, error) {
+	now := time.Now().UTC()
+	id, err := api.deviceIdByToken(ctx, token)
+	if err != nil {
+		return false, err
+	}
+	observation.Source, observation.ObservedAt = ESIMOperatorSeed, &now
+	return api.recordESIMObservation(ctx, id, observation, true)
+}
+
 // RecordESIMObservation is for authenticated ingest paths. The caller derives the source
 // and tenant from the authenticated sender and supplies the resolved device's internal ID.
 // Create, update, bulk, import and self-registration do not write inventory.
@@ -229,6 +260,10 @@ func validESIMLabel(label *string) bool {
 // or the tenant has no such device. An identifier another device holds is
 // ErrESIMIdentifierInUse, but only for an observation that would otherwise be recorded.
 func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory) (bool, error) {
+	return api.recordESIMObservation(ctx, deviceID, observation, false)
+}
+
+func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory, seedOnly bool) (bool, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return false, auth.ErrForbidden
@@ -246,10 +281,10 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 		return false, errors.New("eSIM inventory requires an observation time")
 	}
 	if observedAt.After(time.Now().Add(maxESIMClockSkew)) {
-		return false, errors.New("the eSIM observation time is in the future")
+		return false, integrity.NewRefusal(integrity.ClassInvalid, "the eSIM observation time is in the future")
 	}
 	if observation.EID == nil && observation.ICCID == nil {
-		return false, errors.New("eSIM inventory requires an EID or ICCID")
+		return false, integrity.NewRefusal(integrity.ClassInvalid, "eSIM inventory requires an EID or ICCID")
 	}
 	iccid, err := canonicalESIMIdentifiers(observation.EID, observation.ICCID)
 	if err != nil {
@@ -275,10 +310,17 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 			}
 			return err
 		}
+		// A disable can commit while a report waits for the lock.
+		if observation.Source == ESIMDeviceReport && current.IsDisabled() {
+			return &ConfigurationReportRefusal{Reason: ReportRejectedDeviceDisabled}
+		}
 		token = current.Token
 		var stored DeviceESIM
 		if err := tx.Where("device_id = ?", deviceID).Limit(1).Find(&stored).Error; err != nil {
 			return err
+		}
+		if seedOnly && stored.Source == ESIMDeviceReport {
+			return nil
 		}
 		if stored.ObservedAt != nil && !observedAt.After(*stored.ObservedAt) {
 			return nil
@@ -335,7 +377,12 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 		}
 		return tx.Model(&stored).Select("eid", "iccid", "active_profile", "connectivity_provider", "source", "observed_at").Updates(&row).Error
 	})
+	var refusal *ConfigurationReportRefusal
 	switch {
+	case errors.As(err, &refusal):
+		return false, refusal
+	case errors.Is(err, rdb.ErrTenantPurged):
+		return false, rdb.ErrTenantPurged
 	case err == nil:
 		if recorded {
 			api.evictDeviceCredentials(ctx, tenant, deviceID)
@@ -348,11 +395,19 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 		return false, errESIMSQLLogging
 	case ctx.Err() != nil:
 		return false, ctx.Err()
+	case rdb.IsStoreRefusingWrites(err), rdb.IsConnectionFailure(err):
+		// Preserve outage classification for storehold without exposing driver text.
+		return false, esimStoreFailure{err}
 	default:
 		// The state names the kind of failure without the driver's text.
 		return false, fmt.Errorf("%w (SQLSTATE %q)", errESIMWrite, rdb.SQLState(err))
 	}
 }
+
+type esimStoreFailure struct{ cause error }
+
+func (esimStoreFailure) Error() string   { return errESIMWrite.Error() }
+func (e esimStoreFailure) Unwrap() error { return e.cause }
 
 // clearESIMOnTx forgets a unit's eSIM when the unit leaves the field. The identifiers belong to
 // the hardware, so they become free for whichever device it is fitted to next.

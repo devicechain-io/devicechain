@@ -278,7 +278,7 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 	rep, err := ota.DecodeDeviceReport(msg.Value)
 	if err != nil {
 		// device-management sees the same bytes and dead-letters them.
-		log.Debug().Err(err).Str("device", token).Int("bytes", len(msg.Value)).Msg("Device report does not decode.")
+		log.Debug().Str("device", token).Int("bytes", len(msg.Value)).Msg("Device report does not decode.")
 		rc.rejected.WithLabelValues(rejectedMalformed).Inc()
 		msg.Ack()
 		done(core.ResultInvalid)
@@ -343,7 +343,7 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 		}
 		rc.Api.PublishSyncAnswer(msgctx, token, views)
 	default:
-		// config.status: device-management's.
+		// config.status and esim.inventory belong to device-management.
 	}
 
 	msg.Ack()

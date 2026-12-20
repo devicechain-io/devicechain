@@ -52,7 +52,7 @@ El broker de la plataforma es el servidor MQTT integrado en NATS. Un topic MQTT 
 | [Entrega de comando](#command-delivery) | plataforma → dispositivo | `{instanceId}/{tenant}/device-commands/{deviceToken}` | `{instanceId}.{tenant}.device-commands.{deviceToken}` |
 | [Respuesta a comando](#command-response) | dispositivo → plataforma | `{instanceId}/{tenant}/command-responses/{deviceToken}` | `{instanceId}.{tenant}.command-responses.{deviceToken}` |
 | Mensajes de [configuración](../guides/connecting-a-device.md#reserved-device-topics) y de [actualización](../guides/connecting-a-device.md#over-the-air-updates) | plataforma → dispositivo | `{instanceId}/{tenant}/device-desired/{deviceToken}` | `{instanceId}.{tenant}.device-desired.{deviceToken}` |
-| Informes de configuración y de actualización | dispositivo → plataforma | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
+| Informes de configuración, actualización e [inventario de eSIM](#esim-inventory) | dispositivo → plataforma | `{instanceId}/{tenant}/device-reports/{deviceToken}` | `{instanceId}.{tenant}.device-reports.{deviceToken}` |
 
 - Un dispositivo solo está autorizado a publicar y suscribirse en los topics que llevan **su propio** token. No puede leer los comandos de otro dispositivo ni publicar como otro dispositivo.
 - **Los dispositivos se conectan por MQTT, no por NATS directo.** Una credencial de dispositivo autoriza solo una conexión MQTT: un cliente NATS simple que presente una se rechaza al conectar. La columna de subjects es lo que ve un operador en las herramientas de NATS, no una segunda vía de entrada. La configuración de la conexión (el client id, el usuario `{tenant}:{credentialId}`, TLS) está en [Ajustes de conexión](../guides/connecting-a-device.md#connection-settings).
@@ -78,6 +78,29 @@ Una pasarela (el [agente de borde](../deployment/edge-services.md#gateway-identi
 - Un aviso es `{"altId", "device", "reason"}`. Además de `not_gateway_child`, el motivo `over_ceiling` significa que la plataforma recibió el evento y lo descartó porque el tenant superaba su límite de ingesta; el evento no se almacenó y se puede enviar de nuevo sin riesgo. Una aceptación es `{"altIds": [...]}`: las claves de idempotencia de los eventos que ya están almacenados de forma duradera en un stream de la plataforma, agrupadas. Ambos son de mejor esfuerzo y no llevan carga. Una pasarela que elimina un evento almacenado debe hacerlo con la aceptación, no con la confirmación del broker; la que nunca la recibe reenvía el evento con el mismo `altId`, y la plataforma lo almacena una sola vez.
 - Un aviso es un objeto JSON, `{"altId": "...", "device": "...", "reason": "not_gateway_child"}`. No lleva carga y no se almacena, así que una pasarela que estaba desconectada cuando se envió no lo recibe. El registro de un rechazo es el flujo `failed-events`.
 - La concesión también cubre `responses` y `reports` bajo el espacio de nombres y la suscripción a `commands` y `desired`, pero nada los lee ni los envía todavía. Publica solo **eventos**.
+
+## Inventario de eSIM {#esim-inventory}
+
+Una vez actualizadas todas las réplicas, un dispositivo habilitado puede publicar una instantánea por MQTT en `{instanceId}/{tenant}/device-reports/{deviceToken}`. Un consumidor de la versión 1.18 confirma el mensaje sin registrar el inventario. El tema autenticado identifica el dispositivo y el tenant. Solo se admiten informes directos del dispositivo.
+
+```json
+{
+  "v": 1,
+  "kind": "esim.inventory",
+  "credentials": {
+    "eid": "89049032123451234512345678901235",
+    "iccid": "8947010000123456784",
+    "activeProfile": "Metering",
+    "connectivityProvider": "Example Mobile"
+  }
+}
+```
+
+Envíe un único objeto JSON de hasta 4096 bytes. Use las claves exactas del ejemplo, respetando las mayúsculas y minúsculas, sin duplicados ni campos adicionales. El objeto `credentials` solo contiene datos de inventario. Nunca incluya contraseñas, códigos de activación ni el token del dispositivo.
+
+- Incluya al menos un identificador como cadena. El EID tiene 32 dígitos decimales, incluidos los de control. El ICCID tiene de 18 a 20 dígitos decimales, incluido el dígito de control de Luhn. Puede completar un ICCID más corto a la derecha con `F` o `f` hasta llegar a 20 caracteres. La plataforma elimina el relleno.
+- Las dos etiquetas son cadenas opcionales de 1 a 128 caracteres, sin espacios al principio ni al final, sin NUL y con menos de 18 dígitos. Omita los campos desconocidos en vez de enviar cadenas vacías o `null`.
+- El orden de las instantáneas lo determina la hora en que el broker registra el mensaje. Solo una instantánea más reciente sustituye a la anterior y borra los campos omitidos. Se rechaza un identificador que ya pertenezca a otro dispositivo del tenant. Informar del inventario nunca cambia el perfil activo.
 
 ## Evento de dispositivo {#device-event}
 
