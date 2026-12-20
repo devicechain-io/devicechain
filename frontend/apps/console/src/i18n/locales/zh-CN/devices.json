@@ -347,6 +347,7 @@
   "replaceDeviceAction": "更换单元",
   "replaceDeviceHint": "将新的物理单元绑定到此设备。其身份、外部 ID、类型、历史、告警、分配和组成员关系都会沿用，只有凭据会改变。",
   "replaceDeviceDone": "已更换单元",
+  "replaceDeviceSessionsNotEnded": "单元已更换，新凭据见下方，但无法确认被换下单元的已打开连接已关闭。该连接最迟在其会话令牌过期时关闭。请勿再次更换：那会再签发一个凭据。",
   "replacementReasonLabel": "原因",
   "replacementReasonHint": "更换单元的原因。记录在维护历史中。",
   "replacementReasonPlaceholder": "进水",

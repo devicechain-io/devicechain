@@ -513,6 +513,10 @@ Every credential the old unit could use is disabled, and a new credential is iss
 unit. The new credential is shown once, so copy it before you choose **Done**. It cannot be read
 back from the history.
 
+If the console warns that the old unit's connection could not be confirmed closed, the replacement
+still happened and the credential shown is valid. The old connection closes no later than when its
+session token expires. Do not replace the unit again to retry: that issues another credential.
+
 The table below lists earlier replacements: when, by whom, why, the new unit and how many
 credentials were retired.
 
