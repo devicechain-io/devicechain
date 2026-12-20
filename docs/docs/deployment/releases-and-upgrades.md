@@ -5,9 +5,10 @@ title: Releases & Upgrades
 
 # Releases & Upgrades
 
-DeviceChain ships as a set of prebuilt, versioned container images plus a Helm chart.
-You do **not** need to build anything to run it — pull a released version, install the
-chart, and upgrade in place with a rolling update.
+Use the [installation guide](./bootstrap.md) to prepare the cluster with `dcctl install`
+and create an instance with `dcctl bootstrap`. The [terminal installer](./install-terminal-ui.md)
+walks you through the same steps. See [Rolling upgrades](#rolling-upgrades) to move an
+instance to a new release.
 
 :::warning Some versions cannot be upgraded into
 
@@ -101,51 +102,40 @@ they run as an unprivileged user with no shell and a minimal attack surface.
 
 Because the registry is public, no credentials are required to pull released images.
 
-## Installing a specific version
+## Installing a specific version {#installing-a-specific-version}
 
-Pin the image tag to the release you want:
-
-`DC_ROOT_KEY` below is the instance's secret-store root key — required by every
-profile, generated once with `openssl rand -base64 32`, and passed unchanged on every
-install and upgrade. See
-[Deploying with Helm](./kubernetes-operator.md#deploying-with-helm) for why.
-
-Substitute a real released tag for `<version>` — the
-[releases page](https://github.com/devicechain-io/devicechain/releases) lists them, and an
-unreleased value fails at the pull rather than at install time.
+Download the `dcctl` binary for the tag you want from the
+[releases page](https://github.com/devicechain-io/devicechain/releases). Use that tag in
+both commands. This example shows a local instance.
 
 ```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
+dcctl install local --compact --version <version>
+dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 ```
 
-The Helm chart itself is also published as an OCI artifact, so you can install it without a
-checkout of the repository. The chart version is the release version without its leading `v`
-— `--version 0.16.0` installs release `v0.16.0` — so there is no separate number to look up;
-`helm show chart oci://ghcr.io/devicechain-io/charts/devicechain` prints the latest, and
-`--version` refuses anything that was never published:
+The chart that `dcctl` installs is also published as an OCI artifact. Its chart tag
+omits the leading `v` in the release and image tag.
+[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain) lists the
+published chart versions, default values and templates.
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <chart-version> \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
+## Upgrading an existing Helm installation {#chart-only-upgrade}
 
-The chart is also listed on
-[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain), which
-shows every published version alongside its default values and rendered templates.
+Use this procedure only for an instance already installed directly with Helm. For new
+instances, follow the [dcctl installation guide](./bootstrap.md).
 
-### Upgrading a chart-only install {#chart-only-upgrade}
+`dcctl upgrade` requires an instance declaration and configuration written by
+`dcctl`. For an existing Helm installation, keep its Helm release and values.
 
-An instance installed with `helm install` rather than `dcctl bootstrap` is upgraded with
-`helm upgrade`, and it keeps a trap the `dcctl` path does not have.
-
-`dcctl upgrade` does not apply to it. That command reads an instance's declaration and its
-configuration document back out of the cluster, and a chart-only install has neither.
+**Finish moving traffic to the Gateway while the instance is still on v1.18.** The v2.0 chart
+accepts only `ingress.controller: gateway` and no longer has `ingress.legacy`, `ingress.className`,
+`ingress.annotations` or `ingress.uploadMaxBodySize`. A values file that sets any of them is
+refused, and so is a release that still owns Ingress objects. On v1.18, set
+`ingress.controller: gateway` and `ingress.legacy.enabled: true` (and, if you use TLS, a separate
+TLS Secret for the Gateway in `ingress.gateway.tlsSecretName`), so both front ends serve the host.
+Check that the host answers through the Gateway, then move DNS. Only then remove `ingress.legacy`,
+`ingress.className`, `ingress.annotations` and `ingress.uploadMaxBodySize` from the values you
+carry forward and set `ingress.removeLegacyRoutes: true` for the upgrade. The steps and checks are
+in [Moving to Traefik](./ingress-cutover.md).
 
 Before running `helm upgrade`, check the PostgreSQL connection budget for the rollout.
 Starting with v1.16, budget one additional connection per AI inference or outbound connector
@@ -154,10 +144,12 @@ capacity of all pods that can run concurrently, including old and new pods durin
 rollout. Make sure the login connection limits and the server's `max_connections` both
 have room for the resulting peak before starting the upgrade.
 
-The release name below is `dc` because that is the name the `helm install` above chose. An
-instance installed by `dcctl bootstrap` carries a release named after the instance —
-`devicechain` installs as `dc-devicechain` — so any `helm` command aimed at one of those
-needs that name instead.
+If an existing `full` release lacks the connection budget for `automation`, clear
+`profile` and provide an explicit `enabledFunctionalAreas` list that omits `automation`
+in the values you carry forward.
+
+Use the chart from the target release. The example uses release `dc` in the `default` release namespace. Substitute the name
+and release namespace of your existing Helm release.
 
 ```bash
 helm get values dc -n default -o yaml > dc-values.yaml
@@ -192,7 +184,7 @@ where you can see them.
 :::caution If the instance config comes from a Secret you manage
 An install that mounts its instance config from a Secret the chart does not write — set with
 `instance.existingSecret`, the pattern External Secrets and sealed-secrets produce — now has
-to satisfy four conditions, and `helm upgrade` **fails the render** rather than proceeding
+to satisfy five conditions, and `helm upgrade` **fails the render** rather than proceeding
 when one is not met. Nothing in the release changes when that happens; the refusal is the
 whole effect.
 
@@ -222,6 +214,11 @@ whole effect.
   instance's namespace, `<service>.<namespace>` for one elsewhere). It decides which
   namespace the PodMonitor watches; a default that does not match monitors nothing. Or set
   `metrics.natsPodMonitor=false`.
+- **`instance.existingRootKeySecret` is required**: set it to `dci-<instance.id>-root-key`, a
+  Secret in the instance's namespace whose `rootKey` entry holds the instance's original
+  base64 256-bit key. Keep that same original key in the `instance` entry of the
+  `dci-<instance.id>-config` Secret as well; the render is refused when the two differ or
+  either is missing. Never replace the key on an upgrade.
 
 Each `helm` error names the value it wants and why. The two transforms the chart normally
 applies while writing the document — the `infrastructure.shutdown` block, and the removal of
@@ -238,10 +235,12 @@ before.
 
 ## Rolling upgrades {#rolling-upgrades}
 
-Upgrading is **two commands** — one for the cluster, then one for each instance on it — and
-the chart and services are built to roll forward one pod at a time, so an area with more than one
-replica keeps serving while it rolls. Five
-exceptions are documented below: the durable-ingest cutover, which is still an ordinary
+Upgrading takes **two commands**. Run the first for the cluster and the second for each instance.
+An area with multiple replicas can keep serving if its pods roll one at a time.
+Notification management stops all old pods before starting their replacements. Notification
+delivery and the notification API pause during that gap, even with multiple replicas.
+
+Five other exceptions are documented below: the durable-ingest cutover, which is still an ordinary
 upgrade but has a visible side effect; **`v0.9.0`, `v0.10.0` and any instance built by
 `v0.16.0` or earlier, which cannot be upgraded into at all**; and **`v0.19.0` for an instance
 whose event store holds more than 4,000,000 rows not yet compressed**, or a table of more than
@@ -270,7 +269,7 @@ are manual. The automated upgrade check that gates a release runs with no traffi
 
 An upgrade under sustained production load, on a cluster of production size, has not been
 measured, so DeviceChain does not promise an upgrade without interruption. Plan for a short
-interruption wherever a pod is replaced: an area with a single replica, and each broker server.
+interruption in areas with a single replica, in notification management and at each broker restart.
 Without `--ha` the single broker server restarts and the broker is unavailable meanwhile.
 A device that sends while it is disconnected must retry.
 :::

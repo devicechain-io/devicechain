@@ -8,18 +8,18 @@ import { TextTooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2",
+  "inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
   {
     variants: {
       variant: {
         default:
-          "border-transparent bg-primary text-primary-foreground hover:bg-primary/80",
+          "border-transparent bg-primary-fill text-primary-foreground",
         secondary:
-          "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
+          "border-transparent bg-secondary text-secondary-foreground",
         destructive:
-          "border-transparent bg-destructive-fill text-destructive-foreground hover:bg-destructive-fill/80",
+          "border-transparent bg-destructive-fill text-destructive-foreground",
         success:
-          "border-transparent bg-success-fill text-success-foreground hover:bg-success-fill/80",
+          "border-transparent bg-success-fill text-success-foreground",
         // `warning` is for a state that is UNRESOLVED rather than bad: pending,
         // provisioning, degraded — or a device we simply have not heard from, which
         // is neither online nor known to be down. It reads as its own thing beside
@@ -29,7 +29,7 @@ const badgeVariants = cva(
         // ink used for text on the page background and is far too light to sit under
         // white. See the token block in index.css.
         warning:
-          "border-transparent bg-warning-fill text-warning-foreground hover:bg-warning-fill/80",
+          "border-transparent bg-warning-fill text-warning-foreground",
         outline: "text-foreground",
       },
     },

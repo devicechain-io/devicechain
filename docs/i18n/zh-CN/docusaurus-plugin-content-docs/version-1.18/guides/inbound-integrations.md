@@ -44,7 +44,8 @@ Authorization: Bearer <bearer-token>
 
 - `<host>` 是你的实例地址，也就是打开控制台所用的地址。请自行替换；实例 ID 不属于该 URL。
 - `{tenant}` 是租户的令牌，`{integration}` 是集成的令牌。
-- `{messageType}` 可选。只有 The Things Stack 会用到它，因为它把每种消息发送到各自的路径。
+- `{messageType}` 可选。The Things Stack 用它将不同类型的消息发往各自的路径。
+  启用 LoRaWAN 下行后，通用 JSON 集成使用 `ack` 或以 `downlink` 开头的路径段发送确认。
 - 只接受 `POST`，其他方法返回 `405`。
 - 令牌只放在 `Authorization` 头中，不要放在别处。URL 中的令牌会被写入访问日志。
 

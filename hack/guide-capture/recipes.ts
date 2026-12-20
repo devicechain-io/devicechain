@@ -617,7 +617,7 @@ export const recipes: Recipe[] = [
     anchor: ROWS,
     minRows: { selector: ROWS, count: 2 },
   },
-  newDrawer('dashboards-new', '/dashboards', 'routes/dashboards/DashboardsPage.tsx', 'widgets'),
+  newDrawer('dashboards-new', '/dashboards', 'routes/dashboards/import/DashboardTemplateGallery.tsx', 'widgets'),
   {
     id: 'dashboards-import',
     session: 'widgets',

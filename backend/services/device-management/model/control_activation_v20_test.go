@@ -228,6 +228,60 @@ func TestApplyControlOperation(t *testing.T) {
 	require.False(t, active.Verified)
 }
 
+// The answer to RELEASED is lost and the operation moves on to another round. Only the
+// original release, under its own round, reads the result back.
+func TestOwnerLostReleasedAnswer(t *testing.T) {
+	e := claimsPost(t)
+	op := ownerFixture(e.ctx, 18, 4, control.ModeEnforce)
+	released := func(change func(*controljournal.OwnerOperation)) error {
+		r := op
+		r.Action, r.Release = controljournal.ReceiptReleased, ownerRelease(op.ActivationProof, "issuer")
+		if change != nil {
+			change(&r)
+		}
+		_, err := e.api.ApplyControlOperation(e.ctx, r)
+		return err
+	}
+	for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptAck} {
+		r := op
+		r.Action = kind
+		_, err := e.api.ApplyControlOperation(e.ctx, r)
+		require.NoError(t, err)
+	}
+	require.NoError(t, released(nil))
+	require.ErrorIs(t, released(func(r *controljournal.OwnerOperation) { r.ProofRound++ }), errControlDeferred, "a release under another round")
+	require.ErrorIs(t, released(func(r *controljournal.OwnerOperation) {
+		r.ProofRound++
+		r.Release = ownerRelease(r.ActivationProof, "issuer")
+	}), errControlDeferred, "a second release")
+	// It may come to a later process, under a fresh deadline.
+	require.NoError(t, released(func(r *controljournal.OwnerOperation) {
+		r.Boot.ContainerID, r.Deadline = "restart", r.Deadline.Add(time.Minute)
+	}))
+	active, err := activationForTest(e)
+	require.NoError(t, err)
+	require.True(t, active.Verified)
+}
+
+// ACK reads the commit back in a second transaction.
+func TestOwnerAckReadsTheCommitBack(t *testing.T) {
+	e := claimsPost(t)
+	op := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
+	require.NoError(t, ownerStep(e.api, e.ctx, controljournal.ReceiptStaged, op))
+	reads := 0
+	require.NoError(t, e.api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:ack_read", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*controlOwner); ok {
+			if reads++; reads == 2 {
+				require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Model(&controlProjection{}).Where("tenant_id = ?", op.TenantId).Update("revision", 3).Error)
+			}
+		}
+	}))
+	op.Action = controljournal.ReceiptAck
+	_, err := e.api.ApplyControlOperation(e.ctx, op)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.Equal(t, 2, reads)
+}
+
 // A cleanup carries its caller's placement and defers on a stale or unknown
 // one exactly as a configuration write does.
 func TestCleanupRequiresCurrentPlacement(t *testing.T) {

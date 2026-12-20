@@ -83,6 +83,29 @@ func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
 	require.Len(t, storedSecrets(t, db), 1)
 }
 
+// An answer in use needs the active key. Evidence from before a rotation finds its own.
+func TestCollectorKeysTellARetiredKeyApart(t *testing.T) {
+	db, ctx := keysTestDB(t), t.Context()
+	_, store := keysTestManager(t, db, rootKeyConfig(t))
+	signer := mintedSigner(t, &rdb.RdbManager{Database: db}, store)
+	var first activationSigningKey
+	require.NoError(t, registry(ctx, signer).Take(&first).Error)
+	keys := signer.CollectorKeys(registry(ctx, signer))
+	_, err := keys.Live(first.KeyID)
+	require.NoError(t, err)
+	second, err := signer.Rotate(ctx)
+	require.NoError(t, err)
+	_, err = keys.Live(first.KeyID)
+	require.ErrorIs(t, err, ErrUnknownActivationKey)
+	for _, kid := range []string{first.KeyID, second} {
+		key, err := keys.Stored(kid)
+		require.NoError(t, err)
+		require.Equal(t, kid, controljournal.ActivationKeyID(key))
+	}
+	_, err = keys.Live(second)
+	require.NoError(t, err)
+}
+
 // The three ways to lack a key read differently, and none of them creates another.
 func TestActivationKeyFaultsReadDifferently(t *testing.T) {
 	db, ctx := keysTestDB(t), t.Context()

@@ -24,16 +24,32 @@ use a generic description.`,
 			"GraphQL 拒绝请求时，如果错误码未知或缺失，则使用通用描述。",
 	},
 	{
-		english: `For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
-forward the existing Helm values. If you use instance.existingSecret, keep the external
-configuration Secret and its checksum current. Create any versioned mount copy yourself
-before setting instance.configMountSecret.`,
-		spanish: "Si instalaste la instancia directamente con el chart de Helm, usa `helm upgrade` y conserva los valores de Helm existentes. " +
-			"Si usas `instance.existingSecret`, mantén al día el Secret de configuración externo y su suma de comprobación. " +
-			"Crea la copia de montaje versionada antes de configurar `instance.configMountSecret`.",
-		chinese: "如果实例直接通过 Helm chart 安装，请使用 `helm upgrade` 并沿用现有的 Helm 值。" +
-			"如果使用 `instance.existingSecret`，请确保外部配置 Secret 及其校验和均为最新。" +
-			"如需设置 `instance.configMountSecret`，请先自行创建版本化挂载副本。",
+		english: `For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI.
+Install guide: https://docs.devicechain.io/deployment/bootstrap
+
+If you already installed the instance directly with Helm, follow the upgrade
+procedure for existing Helm installations:
+https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade`,
+		spanish: "Para una instancia nueva, usa `dcctl install` y `dcctl bootstrap` o su interfaz de terminal.\n" +
+			"Guía de instalación: https://docs.devicechain.io/deployment/bootstrap\n" +
+			"\n" +
+			"Si ya instalaste la instancia directamente con Helm, sigue el procedimiento de actualización para instalaciones existentes de Helm:\n" +
+			"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
+		chinese: "创建新实例时，请使用 `dcctl install` 和 `dcctl bootstrap`，或使用这两条命令的终端界面。\n" +
+			"安装指南：https://docs.devicechain.io/deployment/bootstrap\n" +
+			"\n" +
+			"如果实例已直接使用 Helm 安装，请按照现有 Helm 安装的升级流程操作：\n" +
+			"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
+	},
+	{
+		english: `Destroying the simulator starts a background purge of its tenant data, including devices,
+dashboards and telemetry. You can reuse the simulator name when the purge is complete and
+the tenant token is released.`,
+		spanish: "Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, " +
+			"incluidos los dispositivos, los paneles y la telemetría. Puedes volver a usar el nombre del simulador " +
+			"cuando la purga termine y se libere el token del tenant.",
+		chinese: "销毁模拟器会在后台开始清除其租户数据，包括设备、仪表板和遥测数据。" +
+			"清除完成并释放租户令牌后，即可重用该模拟器名称。",
 	},
 	{
 		english: `Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,

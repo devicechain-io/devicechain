@@ -27,6 +27,14 @@
 @layer base {
   :root {
     --radius: 0.5rem;
+    /* Where the brand colour may sit on a page (OKLCH lightness). A tenant picks its own
+     * primary, so the ink used for links and the fill under white button text are derived
+     * from it rather than trusted: ink stays dark enough on white here, and light enough
+     * on the dark ground below; a fill stays dark enough for its white text. */
+    --primary-ink-min: 0;
+    --primary-ink-max: 0.5;
+    --primary-fill-max: 0.5;
+    --primary-fill-hover-max: 0.46;
 
     /* Strength of the two brand-teal body glows (the .app-gradient treatment).
      * Faint in light mode; full devicechain.io strength in dark. */
@@ -46,7 +54,7 @@
     --secondary-foreground: 240 5.9% 10%;
 
     --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
+    --muted-foreground: 240 3.8% 41%;
 
     --accent: 240 4.8% 95.9%;
     --accent-foreground: 240 5.9% 10%;
@@ -109,6 +117,8 @@
   }
 
   .dark {
+    --primary-ink-min: 0.65;
+    --primary-ink-max: 1;
     /* Full-strength brand-teal body glows (matches devicechain.io). */
     --app-glow-1: 0.2;
     --app-glow-2: 0.1;
@@ -203,6 +213,26 @@
   }
 }
 
+/* The primary colour as ink (links, outlines) and as a fill under white text. The plain
+ * values come first and are what a browser without relative colour syntax uses; the
+ * @supports block then keeps the brand hue and chroma but moves lightness into the range
+ * that reads on the surface. They are derived here, on the element that carries --primary,
+ * so a tenant's own primary colour is covered too. */
+@layer base {
+  :root {
+    --primary-ink: hsl(var(--primary));
+    --primary-fill: hsl(var(--primary));
+    --primary-fill-hover: hsl(var(--primary) / 0.9);
+  }
+  @supports (color: oklch(from red l c h)) {
+    :root {
+      --primary-ink: oklch(from hsl(var(--primary)) clamp(var(--primary-ink-min), l, var(--primary-ink-max)) c h);
+      --primary-fill: oklch(from hsl(var(--primary)) min(l, var(--primary-fill-max)) c h);
+      --primary-fill-hover: oklch(from hsl(var(--primary)) min(l, var(--primary-fill-hover-max)) c h);
+    }
+  }
+}
+
 /* Register shadcn CSS variables as Tailwind v4 theme tokens */
 @theme inline {
   --color-background: hsl(var(--background));
@@ -211,7 +241,9 @@
   --color-card-foreground: hsl(var(--card-foreground));
   --color-popover: hsl(var(--popover));
   --color-popover-foreground: hsl(var(--popover-foreground));
-  --color-primary: hsl(var(--primary));
+  --color-primary: var(--primary-ink);
+  --color-primary-fill: var(--primary-fill);
+  --color-primary-fill-hover: var(--primary-fill-hover);
   --color-primary-foreground: hsl(var(--primary-foreground));
   --color-secondary: hsl(var(--secondary));
   --color-secondary-foreground: hsl(var(--secondary-foreground));

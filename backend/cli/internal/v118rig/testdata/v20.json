@@ -1,0 +1,218 @@
+[
+  {
+    "name": "refused once, the printed step followed, the same command recovers",
+    "phase": "interrupted-upgrade",
+    "reason": "",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "release remains pending after retry",
+    "phase": "interrupted-upgrade",
+    "reason": "INTERRUPTED_UPGRADE_NOT_RECOVERED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "retry exits unsuccessfully",
+    "phase": "interrupted-upgrade",
+    "reason": "INTERRUPTED_UPGRADE_NOT_RECOVERED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":1,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "interrupted before the declaration",
+    "phase": "interrupted-upgrade",
+    "reason": "INTERRUPTION_NOT_OBSERVED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v1.18.0","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v1.18.0","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "interrupted outside pending Helm apply",
+    "phase": "interrupted-upgrade",
+    "reason": "INTERRUPTION_NOT_OBSERVED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "process did not die by SIGKILL",
+    "phase": "interrupted-upgrade",
+    "reason": "INTERRUPTION_NOT_OBSERVED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":1,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "Helm deployed without routed APIs",
+    "phase": "interrupted-upgrade",
+    "reason": "INTERRUPTED_UPGRADE_NOT_RECOVERED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":false,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "one wire receipt and expiry",
+    "phase": "held-replay",
+    "reason": "",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long","probe"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "expired enqueue crosses the wire",
+    "phase": "held-replay",
+    "reason": "EXPIRED_COMMAND_DELIVERED",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long","probe","cmd-short"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "live command delivered twice",
+    "phase": "held-replay",
+    "reason": "HELD_COMMAND_DELIVERY_COUNT",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long","probe","cmd-long"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "live command never delivered",
+    "phase": "held-replay",
+    "reason": "HELD_COMMAND_DELIVERY_COUNT",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["probe"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "short command never reported expired",
+    "phase": "held-replay",
+    "reason": "COMMAND_EXPIRY_NOT_REPORTED",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"HELD","sentTime":null},"received":["cmd-long","probe"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "commands were not held before the roll",
+    "phase": "held-replay",
+    "reason": "COMMANDS_NOT_HELD",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"QUEUED","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long","probe"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "device witness did not receive probe",
+    "phase": "held-replay",
+    "reason": "COMMAND_CAPTURE_INCOMPLETE",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "capture did not continue for a full window",
+    "phase": "held-replay",
+    "reason": "COMMAND_CAPTURE_INCOMPLETE",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long","probe"],"probe":"probe","windowSeconds":29,"liveAtRecovery":{"token":"cmd-long","status":"HELD","sentTime":null}}
+  },
+  {
+    "name": "long command left the hold during the roll",
+    "phase": "held-replay",
+    "reason": "COMMAND_NOT_HELD_THROUGH_ROLL",
+    "evidence": {"liveBefore":{"token":"cmd-long","status":"HELD","sentTime":null},"expiredBefore":{"token":"cmd-short","status":"HELD","sentTime":null},"expiredAfter":{"token":"cmd-short","status":"EXPIRED","sentTime":null},"received":["cmd-long","probe"],"probe":"probe","windowSeconds":30,"liveAtRecovery":{"token":"cmd-long","status":"SENT","sentTime":null}}
+  },
+  {
+    "name": "candidate verifies the original signed bundle with fresh trust",
+    "phase": "signed-carry",
+    "reason": "",
+    "evidence": {"beforeHash":"1111111111111111111111111111111111111111111111111111111111111111","afterHash":"1111111111111111111111111111111111111111111111111111111111111111","beforeIssuer":"issuer-1","afterIssuer":"issuer-1","beforeVerify":0,"afterVerify":0}
+  },
+  {
+    "name": "candidate rejects the supplied change",
+    "phase": "signed-carry",
+    "reason": "PRE_ROLL_EVIDENCE_UNVERIFIED",
+    "evidence": {"beforeHash":"1111111111111111111111111111111111111111111111111111111111111111","afterHash":"1111111111111111111111111111111111111111111111111111111111111111","beforeIssuer":"issuer-1","afterIssuer":"issuer-1","beforeVerify":0,"afterVerify":1}
+  },
+  {
+    "name": "after export substituted for original bytes",
+    "phase": "signed-carry",
+    "reason": "PRE_ROLL_EVIDENCE_BYTES_CHANGED",
+    "evidence": {"beforeHash":"1111111111111111111111111111111111111111111111111111111111111111","afterHash":"2222222222222222222222222222222222222222222222222222222222222222","beforeIssuer":"issuer-1","afterIssuer":"issuer-1","beforeVerify":0,"afterVerify":0}
+  },
+  {
+    "name": "baseline verifier status missing",
+    "phase": "signed-carry",
+    "reason": "PRE_ROLL_EVIDENCE_UNVERIFIED",
+    "evidence": {"beforeHash":"1111111111111111111111111111111111111111111111111111111111111111","afterHash":"1111111111111111111111111111111111111111111111111111111111111111","beforeIssuer":"issuer-1","afterIssuer":"issuer-1","beforeVerify":null,"afterVerify":0}
+  },
+  {
+    "name": "issuer replaced on upgrade",
+    "phase": "signed-carry",
+    "reason": "PRE_ROLL_EVIDENCE_UNVERIFIED",
+    "evidence": {"beforeHash":"1111111111111111111111111111111111111111111111111111111111111111","afterHash":"1111111111111111111111111111111111111111111111111111111111111111","beforeIssuer":"issuer-1","afterIssuer":"issuer-2","beforeVerify":0,"afterVerify":0}
+  },
+  {
+    "name": "automation is enabled and ready across the roll",
+    "phase": "automation-carry",
+    "reason": "",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "carried intent was retired",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_INTENT_NOT_CARRIED",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"RETIRED","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "login fails after the roll",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_LOGIN_LOST",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":false,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "database login fails after the roll",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_LOGIN_LOST",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":false,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "no readiness during a rollout sample",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_NOT_CONTINUOUSLY_READY",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "area disabled during a rollout sample",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_NOT_CONTINUOUSLY_READY",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":false,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "same binary after the roll",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_ROLL_NOT_OBSERVED",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]}]}
+  },
+  {
+    "name": "the unchanged rerun succeeded without a refusal",
+    "phase": "interrupted-upgrade",
+    "reason": "PENDING_REFUSAL_NOT_OBSERVED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":0,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "the refusal named no recovery step",
+    "phase": "interrupted-upgrade",
+    "reason": "PENDING_REFUSAL_NOT_OBSERVED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":false,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "the refusal changed the pending revision",
+    "phase": "interrupted-upgrade",
+    "reason": "PENDING_REFUSAL_NOT_OBSERVED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":9}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "the printed step failed",
+    "phase": "interrupted-upgrade",
+    "reason": "PENDING_RECORD_NOT_CLEARED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":1,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":3}}
+  },
+  {
+    "name": "the pending record is still there after the step",
+    "phase": "interrupted-upgrade",
+    "reason": "PENDING_RECORD_NOT_CLEARED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}}
+  },
+  {
+    "name": "the step was run on a rolled-back revision",
+    "phase": "interrupted-upgrade",
+    "reason": "PENDING_RECORD_NOT_CLEARED",
+    "evidence": {"target":"v2.0.0-rc.1","before":{"uid":"instance-1","declared":"v1.18.0","status":"deployed","revision":3},"cut":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4},"after":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":5},"killed":137,"retried":0,"ready":true,"refusal":{"exit":1,"named":true,"state":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"pending-upgrade","revision":4}},"stepExit":0,"stepped":{"uid":"instance-1","declared":"v2.0.0-rc.1","status":"deployed","revision":1}}
+  },
+  {
+    "name": "only two samples of the roll",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_ROLL_NOT_OBSERVED",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  },
+  {
+    "name": "the Deployment was replaced during the roll",
+    "phase": "automation-carry",
+    "reason": "AUTOMATION_NOT_CONTINUOUSLY_READY",
+    "evidence": {"token":"rc-carry-intent","baseline":"v1.18.0","target":"v2.0.0-rc.1","before":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"after":{"login":true,"dbLogin":true,"token":"rc-carry-intent","lifecycle":"SHADOW","version":1},"deployments":[{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v1.18.0","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"another-deployment","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v1.18.0","imageID":"ghcr.io/devicechain-io/automation@sha256:old"}]},{"uid":"automation-1","image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","enabled":true,"ready":[{"image":"ghcr.io/devicechain-io/automation:v2.0.0-rc.1","imageID":"ghcr.io/devicechain-io/automation@sha256:new"}]}]}
+  }
+]

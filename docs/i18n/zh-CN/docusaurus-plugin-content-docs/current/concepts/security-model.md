@@ -114,7 +114,7 @@ OAuth 客户端可以在授权请求或令牌请求中发送 `resource` 参数�
 - `externalResources` 条目不能位于 `areaBaseUrl` 之下：当 `areaBaseUrl` 为 `https://iot.example.com/api` 时，`https://iot.example.com/api` 和 `https://iot.example.com/api/x` 都会被拒绝，`https://iot.example.com/apiary` 则不会。这样可以防止把平台区域改标为外部资源。
 - 不在上表中的键会被拒绝，与实例配置中的其他部分一样。
 
-chart 另有自己的检查，因此出错会让 `helm upgrade` 在任何 Pod 滚动之前停下。在 `instance.config` 下设置 `areaBaseUrl` 或 `mcpResources` 会让渲染失败，拼错的键或违反上述规则的 `externalResources` 条目也一样。`dcctl` 在[取值覆盖文件](../deployment/tuning-an-instance.md#tunable)中接受 `enforcement`、`unscopedClientCredentials` 和 `externalResources`，并拒绝那两个派生的键。
+chart 另有自己的检查，如果检查失败，chart 会在任何 Pod 滚动之前停止渲染。在 `instance.config` 下设置 `areaBaseUrl` 或 `mcpResources` 会让渲染失败，拼错的键或违反上述规则的 `externalResources` 条目也一样。`dcctl` 在[取值覆盖文件](../deployment/tuning-an-instance.md#tunable)中接受 `enforcement`、`unscopedClientCredentials` 和 `externalResources`，并拒绝那两个派生的键。
 
 在你自己编写配置的实例（`instance.existingSecret`）上，chart 不会写入该配置块。请把它添加到文档中，其中 MCP 服务器的 `resourceUrl` 要与 `mcp` 区域的配置完全一致，并更新 `instance.existingSecretChecksum`：
 

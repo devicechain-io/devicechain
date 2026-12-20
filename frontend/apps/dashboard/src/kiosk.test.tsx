@@ -181,6 +181,36 @@ it('opens the dashboard at the current URL after sign-in', async () => {
 });
 
 describe('kiosk mode', () => {
+  it('keeps the original board render and chrome until its author enables a show', async () => {
+    landOn('?dashboard=wall&kiosk=1&chrome=0');
+    serve();
+    const { container } = render(<App />);
+    await signIn();
+    const view = container.querySelector('[data-shot="dash-view"]');
+    expect(view?.firstElementChild?.tagName).toBe('DIV');
+    expect(view?.querySelector('main')?.innerHTML).toBe('<div data-testid="board"></div>');
+    expect(container.querySelector('.broadcast')).toBeNull();
+    expect(h.rendered).toMatchObject({ definition: board.loaded.definition });
+  });
+
+  it('opens the authored show in kiosk mode and keeps the standard viewer outside kiosk', async () => {
+    const show = { scenes: [{ title: 'Intake pressure', durationSeconds: 10, transition: 'pan' }] };
+    h.load.mockResolvedValue({ loaded: { ...board.loaded, definition: { ...board.loaded.definition, broadcast: show } } });
+    serve();
+    landOn('?dashboard=wall');
+    const standard = render(<App />);
+    await signIn();
+    expect(screen.getByTestId('board')).toBeTruthy();
+    expect(screen.queryByText('Intake pressure')).toBeNull();
+    standard.unmount();
+    window.sessionStorage.clear();
+    landOn('?dashboard=wall&kiosk=1&chrome=0');
+    render(<App />);
+    await signIn();
+    vi.useRealTimers();
+    expect(await screen.findByRole('heading', { name: 'Intake pressure' })).toBeTruthy();
+    expect(document.querySelector('[data-shot="dash-view"]')).toBeNull();
+  });
   it('hides the chrome and keeps only the fullscreen control', async () => {
     landOn('?dashboard=wall&kiosk=1');
     Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: true });

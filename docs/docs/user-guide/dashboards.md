@@ -40,22 +40,27 @@ confirm. Deleting cannot be undone.
 
 ## Creating a dashboard
 
-**New dashboard** opens a drawer with two ways to start.
+**New dashboard** opens a gallery with previews, descriptions and the devices each starter uses.
 
-<GuideShot id="dashboards-new" alt="The New dashboard drawer with Token, Name and Description fields and a Create dashboard button. Below, under Or start from a template, three templates are offered: Fleet overview, Device detail and Alarms board, each with a one-line description." />
+<GuideShot id="dashboards-new" alt="The New dashboard gallery shows starter layouts with sample data and a Start with a blank dashboard button." />
 
-- **From scratch.** Type a token, the dashboard's permanent id, or use the button beside the field
-  to generate one. The token is the only required field; a name and a description are optional. The
-  field marks a token that is already taken. Choose **Create dashboard** and the empty dashboard
-  opens.
-- **From a template.** Under **Or start from a template**, pick **Fleet overview** (alarm counts by
-  severity, an alarm table and a featured device), **Device detail** (latest values, a gauge, a
-  telemetry chart, location and alarms for one device) or **Alarms board** (alarm counts and tables
-  for the whole tenant). The template opens in the import review described below, where you bind it
-  to your own devices before it is created.
+- **From scratch.** Choose **Start with a blank dashboard**. Enter a unique token, the dashboard's
+  permanent ID. A name and description are optional. Choose **Create dashboard** to open it.
+- **From a template.** Pick a starter to open the import review. You can bind your own devices there
+  or create the draft first and bind them later. Previews show sample data.
 
-Template measurement names such as `temperature` and `humidity` are examples. Change them in the
-editor to the ones your devices report.
+If your device reports different measurement keys or units, change the widget settings in the editor.
+
+| Starter | Device and measurement keys |
+| --- | --- |
+| Fleet overview | One featured device with `temperature` (°C) and optional location. |
+| Device detail | One device with `temperature` (°C), `humidity` (%) and optional location. |
+| Alarms board | Uses tenant alarms. No device binding is required. |
+| Smart building | One room thermostat with `temperature` and `setpoint` (°C), and `humidity` (%). |
+| Energy | One electricity meter with `power_kw` (kW), cumulative `energy_kwh` (kWh) and `voltage` (V). |
+| Cold chain | One cold-storage logger with `temperature` (°C) and `battery` (%). The board shows active alarms for that device. |
+| Indoor air quality | One monitor with `co2` (ppm), `pm25` (µg/m³) and `humidity` (%). |
+| Operations wallboard | Two devices whose connectivity you want to watch. Alarm widgets show tenant alarms. |
 
 ## Creating a dashboard from a device type {#from-a-device-type}
 
@@ -360,9 +365,9 @@ The settings depend on the widget. Common ones:
   inside the building chosen elsewhere on the dashboard. With a parent, **Strategy** decides whether
   it follows the parent's **First member** or a member you choose (**Manual pick**).
 - **Data source** picks the device or entity the widget reads. For a widget scoped to a parent, it
-  explains that the widget follows the parent. Only the fleet table, the fleet count, the online doughnut, a bar chart set to one bar
-  per device and a timeseries chart set to one line per device can read a device group; every other telemetry widget shows one device, and bound to a
-  group it says so rather than mixing the readings of several devices.
+  explains that the widget follows the parent. Fleet table, Fleet count and Status grid can read
+  the readings from a device group's members. A bar chart can show one bar per device and a
+  timeseries chart can show one line per device. Online doughnut shows the members' connection status.
 - **Measurement** and display options such as units, range and precision.
 - **Time span** (timeseries chart): how much history the chart draws, in seconds, from 60 to
   604800. Leave it empty and the chart follows the board's time range, which viewers can change.

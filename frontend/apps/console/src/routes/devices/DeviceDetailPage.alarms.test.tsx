@@ -23,7 +23,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => vi.fn(), useParams: () => ({ token: route.token }) };
+  return { ...actual, useParams: () => ({ token: route.token }) };
 });
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: claims.value }) }));
 vi.mock('@/lib/updateAuthority', () => ({
@@ -96,7 +96,7 @@ describe('the Alarms tab on the device page', () => {
 
   it('is left out for a member who may not read alarms', async () => {
     renderPage(['device:read']);
-    await screen.findByRole('tab', { name: 'Events' });
+    await screen.findByRole('tab', { name: 'Overview' });
     expect(screen.queryByRole('tab', { name: 'Alarms' })).toBeNull();
   });
 });

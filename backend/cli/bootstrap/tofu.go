@@ -379,7 +379,7 @@ func copyRehearsalInputs(instance, dest string) error {
 // applyInstanceInfra applies the instance root openInstanceRoot prepared, and records
 // what it built.
 func applyInstanceInfra(ctx context.Context, st *State, tf *tofuExec, vars []string) error {
-
+	tf.beforeApply = lockFence(st, "applying the instance infrastructure")
 	opts := make([]applyOption, 0, len(vars))
 	for _, v := range vars {
 		opts = append(opts, applyVar(v))

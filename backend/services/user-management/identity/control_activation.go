@@ -153,6 +153,14 @@ func (s *ActivationSigner) Verify(db *gorm.DB, purpose controljournal.Activation
 	})
 }
 
+// CollectorKeys are the lookups for an owner's answer. db is the caller's, as for Verify.
+func (s *ActivationSigner) CollectorKeys(db *gorm.DB) controljournal.CollectorKeys {
+	return controljournal.CollectorKeys{
+		Live:   func(kid string) (ed25519.PublicKey, error) { return activationPublicKey(db.Where("active"), kid) },
+		Stored: func(kid string) (ed25519.PublicKey, error) { return activationPublicKey(db, kid) },
+	}
+}
+
 // Active reports whether a key exists to sign with, and opens nothing. Before the
 // first activation the answer is claimreadiness.ErrNoKey.
 func (s *ActivationSigner) Active(ctx context.Context) error {

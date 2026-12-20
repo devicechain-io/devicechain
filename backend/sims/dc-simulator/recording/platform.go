@@ -30,7 +30,7 @@ const measurementsQuery = `query($c: EventSearchCriteria!) {
 
 const locationsQuery = `query($c: EventSearchCriteria!) {
   locationEvents(criteria: $c) {
-    results { deviceToken occurredTime latitude longitude heading speed }
+    results { deviceToken occurredTime latitude longitude elevation heading speed }
     pagination { pageEnd totalRecords }
   }
 }`
@@ -105,6 +105,7 @@ func (g *GraphQLPlatform) Locations(ctx context.Context, device string, from, to
 					OccurredTime string   `json:"occurredTime"`
 					Latitude     *float64 `json:"latitude"`
 					Longitude    *float64 `json:"longitude"`
+					Elevation    *float64 `json:"elevation"`
 					Heading      *float64 `json:"heading"`
 					Speed        *float64 `json:"speed"`
 				} `json:"results"`
@@ -124,7 +125,8 @@ func (g *GraphQLPlatform) Locations(ctx context.Context, device string, from, to
 			if err != nil || r.Latitude == nil || r.Longitude == nil {
 				return nil, refuse("a stored %s position has no time or coordinates", device)
 			}
-			out = append(out, Fix{Device: r.DeviceToken, At: at, Latitude: *r.Latitude, Longitude: *r.Longitude, Heading: r.Heading, Speed: r.Speed})
+			out = append(out, Fix{Device: r.DeviceToken, At: at, Latitude: *r.Latitude, Longitude: *r.Longitude,
+				Elevation: r.Elevation, Heading: r.Heading, Speed: r.Speed})
 		}
 		if pg.PageEnd >= total || len(res.LocationEvents.Results) == 0 {
 			break

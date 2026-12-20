@@ -1981,8 +1981,8 @@ functionalAreas:
       enabled: true
 ```
 
-- **Installed from the Helm chart directly:** add the block to your values and run
-  `helm upgrade` as you normally do.
+- **Existing Helm installation:** carry the block forward with the other values in the
+  [Helm upgrade procedure](./releases-and-upgrades.md#chart-only-upgrade).
 - **Installed with `dcctl`:** put the block in a values file and pass it with `--values`
   (`dcctl bootstrap` or `dcctl upgrade`). `dcctl` accepts `enabled`, `blockRate` and
   `mutexFraction` under `functionalAreas.<area>.profiler`; the listener's `address` is not

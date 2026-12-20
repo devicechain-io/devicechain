@@ -244,13 +244,13 @@ var rawSQLAllowList = []siteEntry{
 
 	{
 		Path: "backend/core/controljournal/journal.go", Func: "Journal.EnforcingDispatchLocators", Count: 1,
-		Why: "system discovery on one evidence shard returns only tenant and command IDs. Both joins " +
-			"equate tenant IDs and the worker reloads each command under its own tenant context",
+		Why: "system discovery on one evidence shard returns only tenant and command IDs. Every join " +
+			"equates tenant IDs and the worker reloads each command under its own tenant context",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
-		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
-			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
+		Why: "ranks the enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
+			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,

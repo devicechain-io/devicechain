@@ -48,7 +48,7 @@ func TestHourlyDBRefreshBeforeMarker(t *testing.T) {
 			mock.ExpectQuery(`SELECT min\(at\)`).WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(floor))
 			boom := errors.New("refresh interrupted")
 			for _, view := range []string{rollupViewHourly} {
-				mock.ExpectExec(`SELECT set_config`).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(`SET statement_timeout = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
 				expect := mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(view, floor, now)
 				if view == failView {
 					expect.WillReturnError(boom)
@@ -73,6 +73,37 @@ func TestHourlyDBRefreshBeforeMarker(t *testing.T) {
 				require.Equal(t, float64(now.Unix()), testutil.ToFloat64(s.completeFrom))
 				require.Equal(t, 1.0, testutil.ToFloat64(s.remaining))
 				require.Equal(t, 0.0, testutil.ToFloat64(s.windows))
+			}
+		})
+	}
+}
+
+func TestHourlyRefreshRetriesOnlyTheTimeoutChange(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message string
+		retry   bool
+	}{
+		{"old timeout fired", "canceling statement due to statement timeout", true},
+		{"operator canceled", "canceling statement due to user request", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := hourlyMockDB(t)
+			end := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+			start := end.Add(-time.Hour)
+			canceled := &pgconn.PgError{Code: "57014", Message: tc.message}
+			mock.ExpectExec(`SET statement_timeout = 0`).WillReturnError(canceled)
+			refreshErr := errors.New("refresh failed")
+			if tc.retry {
+				mock.ExpectExec(`SET statement_timeout = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, start, end).
+					WillReturnError(refreshErr)
+			}
+			err := (&hourlyDBProgress{db: db}).refresh(t.Context(), start, end, 0)
+			if tc.retry {
+				require.ErrorIs(t, err, refreshErr, "only SET may be retried")
+			} else {
+				require.ErrorIs(t, err, canceled)
 			}
 		})
 	}
@@ -143,7 +174,7 @@ func TestHourlyBoundsRespectRetentionAndEmptyStore(t *testing.T) {
 func TestHourlyUsesExistingLock(t *testing.T) {
 	db, mock := hourlyMockDB(t)
 	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(rdb.AdvisoryLockKey("calc-backfill")).
-		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
+		WillReturnRows(sqlmock.NewRows([]string{"locked", "statement_timeout"}).AddRow(false, "0"))
 	s := hourlyTask(&rdb.RdbManager{Database: db})
 	require.ErrorIs(t, s.RunOnce(context.Background()), core.ErrPassSkipped)
 }
@@ -155,7 +186,7 @@ func TestHourlyRefreshPolicyConflictLeavesWindowOwed(t *testing.T) {
 			now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 			mock.ExpectQuery(`SELECT complete_from`).WillReturnRows(sqlmock.NewRows([]string{"complete_from", "now"}).AddRow(now, now))
 			mock.ExpectQuery(`SELECT min\(at\)`).WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(now.Add(-time.Hour)))
-			mock.ExpectExec(`SELECT set_config`).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(`SET statement_timeout = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
 			boom := &pgconn.PgError{Code: code, Message: "policy refresh collision"}
 			mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, now.Add(-time.Hour), now).
 				WillReturnError(fmt.Errorf("refresh: %w", boom))
@@ -181,7 +212,7 @@ func TestHourlyRefreshPolicyConflictLeavesWindowOwed(t *testing.T) {
 func TestHourlyProgressGaugesWaitForBounds(t *testing.T) {
 	db, mock := hourlyMockDB(t)
 	mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WithArgs(rdb.AdvisoryLockKey(lockName)).
-		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
+		WillReturnRows(sqlmock.NewRows([]string{"locked", "statement_timeout"}).AddRow(false, "0"))
 	registry := prometheus.NewRegistry()
 	ms := &core.Microservice{FunctionalArea: "event-management"}
 	ms.UseMetricsRegistry(registry)
@@ -222,13 +253,12 @@ func TestHourlySourceBoundsStopAfterReachingFloor(t *testing.T) {
 					}
 					mock.ExpectQuery(`SELECT min\(at\)`).WillReturnRows(rows)
 					if !empty {
-						mock.ExpectExec(`SELECT set_config`).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+						mock.ExpectExec(`SET statement_timeout = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
 						mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, now.Add(-time.Hour), now).WillReturnResult(sqlmock.NewResult(0, 1))
 						mock.ExpectExec(`UPDATE "event-management".rollup_levels`).WithArgs(now.Add(-time.Hour), now).WillReturnResult(sqlmock.NewResult(0, 1))
 						marker = now.Add(-time.Hour)
 					}
 				}
-				mock.ExpectExec(`RESET statement_timeout`).WillReturnResult(sqlmock.NewResult(0, 1))
 			}
 			s := hourlyTask(nil)
 			s.rdb = hourlyCallbackLock{db}
@@ -254,7 +284,7 @@ func TestHourlyOpenHourUsesDatabaseClock(t *testing.T) {
 			mock.ExpectQuery(`SELECT complete_from, now\(\)`).WillReturnRows(sqlmock.NewRows([]string{"complete_from", "now"}).AddRow(marker, now))
 			mock.ExpectQuery(`SELECT min\(at\)`).WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(floor))
 			if skew < 0 { // closed in the DB, even though the pod clock is behind
-				mock.ExpectExec(`SELECT set_config`).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(`SET statement_timeout = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, floor, marker).WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectExec(`UPDATE "event-management".rollup_levels`).WithArgs(floor, marker).WillReturnResult(sqlmock.NewResult(0, 1))
 			}
@@ -309,10 +339,9 @@ func TestHourlyRunOnceDoesNotCancelAdmittedHourAtAcquisitionDeadline(t *testing.
 	}))
 	mock.ExpectQuery(`SELECT complete_from`).WillReturnRows(sqlmock.NewRows([]string{"complete_from", "now"}).AddRow(now, now))
 	mock.ExpectQuery(`SELECT min\(at\)`).WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(floor))
-	mock.ExpectExec(`SELECT set_config`).WithArgs("0").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SET statement_timeout = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, floor, now).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE "event-management".rollup_levels`).WithArgs(floor, now).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`RESET statement_timeout`).WillReturnResult(sqlmock.NewResult(0, 1))
 	s := hourlyTask(nil)
 	s.rdb = hourlyCallbackLock{db}
 	require.NoError(t, s.RunOnce(context.Background()))

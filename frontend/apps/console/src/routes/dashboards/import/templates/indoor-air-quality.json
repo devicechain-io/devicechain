@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 3,
+  "title": "templateIndoorAirQualityName",
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "slots": {
+    "monitor": {
+      "type": "device",
+      "label": "templateLabelAirQualityMonitor"
+    }
+  },
+  "widgets": [
+    {
+      "id": "co2",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelCO2",
+        "measurement": "co2",
+        "unit": "ppm",
+        "precision": 0
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "monitor",
+        "measurements": [
+          "co2"
+        ]
+      }
+    },
+    {
+      "id": "pm25",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 4,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelPM25",
+        "measurement": "pm25",
+        "unit": "µg/m³",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "monitor",
+        "measurements": [
+          "pm25"
+        ]
+      }
+    },
+    {
+      "id": "humidity",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 8,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelHumidity",
+        "measurement": "humidity",
+        "unit": "%",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "monitor",
+        "measurements": [
+          "humidity"
+        ]
+      }
+    },
+    {
+      "id": "co2-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 2,
+          "cols": 6,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelCO2Trend",
+        "unit": "ppm"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "monitor",
+        "measurements": [
+          "co2"
+        ]
+      }
+    },
+    {
+      "id": "pm25-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 6,
+          "row": 2,
+          "cols": 6,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelPM25Trend",
+        "unit": "µg/m³"
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "monitor",
+        "measurements": [
+          "pm25"
+        ]
+      }
+    }
+  ]
+}

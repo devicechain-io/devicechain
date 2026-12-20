@@ -36,7 +36,7 @@ export interface PlaylistProps {
   // Reads one board's published snapshot (and the code of its widgets). Never expected to throw.
   load: (token: string) => Promise<LoadResult>;
   // Draws a board. `search` is the link with its `bind.*` kept only where this board has the slot.
-  renderBoard: (board: { loaded: Loaded; token: string; search: string }) => ReactNode;
+  renderBoard: (board: { loaded: Loaded; token: string; search: string; onCutChange: (cut: boolean) => void }) => ReactNode;
   // The link the viewer opened, for the per-board `bind.*` filter.
   search: string;
   // Show the pill's controls (false with `chrome=0`); the bar and a paused or skipped state always show.
@@ -66,6 +66,12 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
   const [skips, setSkips] = useState<Skipped[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const [attempt, setAttempt] = useState(0);
+  const [cut, setCut] = useState(false);
+  const cutting = useRef(false);
+  const onCutChange = useCallback((active: boolean) => {
+    cutting.current = active;
+    setCut(active);
+  }, []);
 
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -102,7 +108,7 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
   // Move to the board `step` from `from` (null: the first usable board, from the top). A board that
   // cannot be opened is skipped and noted; when no other board can be opened the current one stays.
   const go = useCallback(
-    async (from: number | null, step: 1 | -1) => {
+    async (from: number | null, step: 1 | -1, automatic = false) => {
       if (busy.current) return;
       busy.current = true;
       setSwitching(true);
@@ -114,8 +120,10 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
           const result = await ask(index);
           cache.current.delete(index);
           if (!alive.current) return;
+          if (automatic && cutting.current) return;
           const token = tokensRef.current[index];
           if ('loaded' in result) {
+            onCutChange(false);
             visits.current += 1;
             setSkips((s) => s.filter((x) => x.token !== token));
             setShown({ index, visit: visits.current, loaded: result.loaded });
@@ -138,7 +146,7 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
         if (alive.current) setSwitching(false);
       }
     },
-    [ask],
+    [ask, onCutChange],
   );
 
   // The first board, and again on "try again".
@@ -165,13 +173,13 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
   // The clock. It runs while a board is on screen and nobody has paused it; a board that is still
   // being fetched holds the bar full rather than counting past the end.
   useEffect(() => {
-    if (status !== 'running' || shown === null || paused) return undefined;
+    if (status !== 'running' || shown === null || paused || cut) return undefined;
     const timer = setInterval(() => {
-      if (busy.current) return;
+      if (busy.current || cutting.current) return;
       setElapsed((e) => Math.min(everyMs, e + TICK_MS));
     }, TICK_MS);
     return () => clearInterval(timer);
-  }, [status, shown, paused, everyMs]);
+  }, [status, shown, paused, cut, everyMs]);
 
   // Read the next board shortly before its turn, once per visit.
   useEffect(() => {
@@ -184,8 +192,8 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
 
   // Time is up: on to the next board.
   useEffect(() => {
-    if (shown !== null && elapsed >= everyMs && !busy.current) void go(shown.index, 1);
-  }, [shown, elapsed, everyMs, go]);
+    if (shown !== null && elapsed >= everyMs && !busy.current && !cut) void go(shown.index, 1, true);
+  }, [shown, elapsed, everyMs, go, cut]);
 
   // Using the board pauses the rotation, and leaving it alone resumes it.
   useEffect(() => {
@@ -210,8 +218,8 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
   const boardSearch = shown ? boardAddress(search, shown.loaded.definition) : '';
   const shownToken = shown ? tokens[shown.index] : undefined;
   const board = useMemo(
-    () => (shown && shownToken !== undefined ? renderBoard({ loaded: shown.loaded, token: shownToken, search: boardSearch }) : null),
-    [shown, shownToken, boardSearch, renderBoard],
+    () => (shown && shownToken !== undefined ? renderBoard({ loaded: shown.loaded, token: shownToken, search: boardSearch, onCutChange }) : null),
+    [shown, shownToken, boardSearch, renderBoard, onCutChange],
   );
 
   const notes: Note[] = skips
@@ -247,7 +255,7 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
   const count = tokens.length;
   return (
     <div data-rotate="" data-rotate-index={shown.index} data-rotate-paused={paused ? '' : undefined} style={{ height: '100%', position: 'relative' }}>
-      <div key={`${shown.index}:${shown.visit}`} style={{ height: '100%' }}>
+      <div key={`${shown.index}:${shown.visit}`} style={{ height: shown.loaded.definition.broadcast && (chrome || paused) ? 'calc(100% - 44px)' : '100%' }}>
         {board}
       </div>
       <NoteStack notes={notes} onDismiss={dismiss} />

@@ -40,22 +40,28 @@ el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 ## Crear un panel
 
-**Nuevo panel** abre un panel lateral con dos formas de empezar.
+**Nuevo panel** abre una galería con vistas previas, descripciones y los dispositivos que usa cada plantilla.
 
-<GuideShot id="dashboards-new" alt="El panel lateral Nuevo panel con los campos Token, Nombre y Descripción y un botón Crear panel. Debajo, bajo O empieza desde una plantilla, se ofrecen tres plantillas: Resumen de la flota, Detalle de dispositivo y Panel de alarmas, cada una con una descripción de una línea." />
+<GuideShot id="dashboards-new" alt="La galería Nuevo panel muestra plantillas con datos de ejemplo y un botón para empezar con un panel en blanco." />
 
-- **Desde cero.** Escribe un token, el identificador permanente del panel, o usa el botón junto al
-  campo para generar uno. El token es el único campo obligatorio; el nombre y la descripción son
-  opcionales. El campo marca un token que ya está en uso. Elige **Crear panel** y se abre el panel vacío.
-- **Desde una plantilla.** Bajo **O empieza desde una plantilla**, elige **Resumen de la flota**
-  (recuentos de alarmas por severidad, una tabla de alarmas y un dispositivo destacado), **Detalle de
-  dispositivo** (últimos valores, un indicador, un gráfico de telemetría, la ubicación y las alarmas
-  de un dispositivo) o **Panel de alarmas** (recuentos y tablas de alarmas de todo el inquilino). La
-  plantilla se abre en la revisión de importación que se describe más abajo, donde la vinculas a tus
-  propios dispositivos antes de crearla.
+- **Desde cero.** Elige **Empezar con un panel en blanco**. Introduce un token único, el
+  identificador permanente del panel. El nombre y la descripción son opcionales. Elige **Crear panel**.
+- **Desde una plantilla.** Elige una plantilla para abrir la revisión de importación. Puedes vincular
+  tus dispositivos en ese paso o crear primero el borrador y vincularlos después. Las vistas previas
+  muestran datos de ejemplo.
 
-Los nombres de medición de las plantillas, como `temperature` y `humidity`, son ejemplos. Cámbialos
-en el editor por los que informan tus dispositivos.
+Si tu dispositivo informa otras claves de medición o unidades, cambia los ajustes de los widgets en el editor.
+
+| Plantilla | Dispositivo y claves de medición |
+| --- | --- |
+| Resumen de la flota | Un dispositivo destacado con `temperature` (°C) y ubicación opcional. |
+| Detalle de dispositivo | Un dispositivo con `temperature` (°C), `humidity` (%) y ubicación opcional. |
+| Panel de alarmas | Usa las alarmas del inquilino. No requiere vincular dispositivos. |
+| Edificio inteligente | Un termostato de ambiente con `temperature` y `setpoint` (°C), y `humidity` (%). |
+| Energía | Un contador eléctrico con `power_kw` (kW), `energy_kwh` acumulada (kWh) y `voltage` (V). |
+| Cadena de frío | Un registrador con `temperature` (°C) y `battery` (%). El panel muestra las alarmas activas del dispositivo. |
+| Calidad del aire interior | Un medidor con `co2` (ppm), `pm25` (µg/m³) y `humidity` (%). |
+| Panel de operaciones | Dos dispositivos para vigilar su conexión. Los widgets de alarmas muestran las del inquilino. |
 
 ## Crear un panel a partir de un tipo de dispositivo {#from-a-device-type}
 
@@ -331,10 +337,10 @@ Los ajustes dependen del widget. Los más comunes:
   **Estrategia** decide si sigue al **Primer miembro** del principal o a un miembro que tú eliges
   (**Selección manual**).
 - **Fuente de datos** elige el dispositivo o la entidad que lee el widget. En un widget que sigue a
-  un principal, explica que el widget lo sigue. Solo la tabla de flota, el recuento de flota, el anillo de conexión, un gráfico de barras con una
-  barra por dispositivo y un gráfico de series temporales con una línea por dispositivo pueden leer un grupo de dispositivos; cualquier otro widget de telemetría
-  muestra un solo dispositivo y, vinculado a un grupo, lo indica en lugar de mezclar las lecturas de
-  varios dispositivos.
+  un principal, explica que el widget lo sigue. La tabla de flota, el recuento de flota y la cuadrícula de estado pueden
+  leer las mediciones de los miembros de un grupo de dispositivos. Un gráfico de barras puede mostrar una
+  barra por dispositivo y un gráfico de series temporales puede mostrar una línea por dispositivo. El anillo
+  de conexión muestra el estado de conexión de los miembros.
 - **Medición** y opciones de presentación como unidades, rango y precisión.
 - **Intervalo de tiempo** (gráfico de series temporales): cuánto historial dibuja el gráfico, en
   segundos, de 60 a 604800. Si lo dejas vacío, el gráfico sigue el intervalo de tiempo del panel,
