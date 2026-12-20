@@ -204,15 +204,28 @@ READERS = [
     ("deploy", ".", [
         ".github/workflows/release.yml",
         ".github/workflows/upgrade-gate.yml",
+        ".github/workflows/bulk-change-nightly.yml",
         "hack/release-cli-candidate.sh",
         "hack/release-cli-candidate-test.sh",
+        "hack/stamped-candidate-rig.sh",
+        "hack/stamped-candidate.sh",
         "hack/upgrade-rig.sh",
         "hack/lib/sso-stub-idp.sh",
         "hack/lib/instance-storage-receipt.sh",
         "hack/lib/upgrade-v118.sh",
         "hack/lib/bulk-change-roll.sh",
         "hack/lib/upgrade-image.jq",
+        "hack/bulk-change-f6l.sh",
     ], [], "release_cli_test.go"),
+    # candidateverdict/main_test.go requires every required phase to be recorded by a workflow step
+    # or the candidate rig, so a phase nothing records cannot fail every candidate forever.
+    ("backend/cli", "internal/candidateverdict", [
+        ".github/workflows/release.yml",
+        ".github/workflows/upgrade-gate.yml",
+        ".github/workflows/loadtest-gate.yml",
+        ".github/workflows/bulk-change-nightly.yml",
+        "hack/stamped-candidate-rig.sh",
+    ], [], "internal/candidateverdict/main_test.go"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
     ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, preview_test.go, read_test.go, watch_test.go, write_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),

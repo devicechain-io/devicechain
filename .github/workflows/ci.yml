@@ -676,6 +676,13 @@ jobs:
           go-version-file: go.work
           cache: false
 
+      - name: Stamped candidate receipt self-test (no cluster)
+        working-directory: backend/cli
+        run: go test -count=1 -timeout 5m ./internal/candidateverdict
+
+      - name: Stamped release workflow and jq self-test
+        run: python3 -I hack/stamped-candidate-selftest.py
+
       # The upgrade drill needs an hour and a kind cluster, so no part of it runs
       # on a PR -- which makes its string handling exactly the code that rots
       # unwatched, correct the day it was written and next exercised while a
@@ -692,6 +699,9 @@ jobs:
 
       - name: 100k snapshot bulk change roll self-test
         run: bash hack/bulk-change-roll-rig.sh selftest
+
+      - name: Interrupted Instance storage rewrite evidence self-test
+        run: bash hack/instance-storage-rewrite-rig.sh selftest
 
       # The share-link rig's judges against recorded evidence, plus a check that each of its
       # planted source defects (N2, N4, N6, N7) still applies exactly once to this tree, so an edit
