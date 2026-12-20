@@ -18,9 +18,9 @@
 // A password guess costs the server a bcrypt compare. Before this package, the login
 // mutation and the OAuth token endpoint each ran their own compare with nothing counting
 // attempts, so an attacker could guess as fast as the server could hash — and, through
-// GraphQL aliases, ~1,500 guesses in one request. Putting the compare and the limiter in
-// ONE function means no call path can reach the first without its kind's policy: there
-// is nothing to remember at a new call site, because there is no other compare to call.
+// GraphQL aliases, ~1,500 guesses in one request. Every comparison against a stored
+// credential goes through its kind's policy. A flow that has already refused a request
+// can pay for a comparison using only the dummy and the same request budget.
 // hack/check-credential-compare.sh fails the build if production code outside this
 // package names bcrypt.CompareHashAndPassword, or either constant-time compare
 // (subtle.ConstantTimeCompare, hmac.Equal), without an exemption for that function and
@@ -70,6 +70,12 @@
 // exactly the same schedule as a real one. A fast "throttled" reply reveals
 // only throttle state the caller built up themselves, and it looks the same whether the
 // account exists or not.
+//
+// Pattern: pay for one bcrypt compare after an identity password attempt has already been refused
+// Use: Checker.CompareDummyIdentityPassword
+// Replaces: returning early from provider enrolment before doing the password-checking work
+// Example: backend/services/user-management/identity/provider_enrollment.go equalizes refusals before the temporary password check
+// Not for: authenticating an identity or changing its attempt-store state (use Checker.Check for authentication)
 //
 // # A full store fails OPEN; an unreachable one fails closed
 //
@@ -738,6 +744,31 @@ type record struct {
 func Key(p Principal) string {
 	sum := sha256.Sum256([]byte(string(p.Kind) + "\x00" + p.ID))
 	return string(p.Kind) + "." + hex.EncodeToString(sum[:])
+}
+
+// CompareDummyIdentityPassword spends one unit of the request budget on the same
+// dummy used by Check for an absent identity. Use it for requests already refused
+// before password checking, where the existing flow did no attempt-store work.
+// The compare result is discarded. Authenticating requests must use Check or
+// CheckPasswordAndOneTime so that the per-principal policy applies.
+func (c *Checker) CompareDummyIdentityPassword(ctx context.Context, password string) {
+	p := Principal{Kind: KindIdentity}
+	if compare := c.compares[p.Kind]; compare != nil && spend(ctx) {
+		_ = compare(p, c.dummies[p.Kind], []byte(password))
+	}
+}
+
+// CompareDummyIdentityPasswordAfterThrottle pays for the one compare a throttled Check skipped.
+// Check spends the request's budget unit before it asks the throttle, so a throttled attempt
+// leaves the unit spent and no compare done. Only an account that exists can be throttled, so a
+// flow that answers a throttled attempt without a compare of its own tells the caller the account
+// exists. This runs the dummy compare without spending a second unit: the request still does
+// exactly one. Call it only after Check returned a *ThrottledError.
+func (c *Checker) CompareDummyIdentityPasswordAfterThrottle(password string) {
+	p := Principal{Kind: KindIdentity}
+	if compare := c.compares[p.Kind]; compare != nil {
+		_ = compare(p, c.dummies[p.Kind], []byte(password))
+	}
 }
 
 // Check authenticates secret for principal p.

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base32"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/providerdb"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -50,6 +52,107 @@ func realmFixture(t *testing.T) (ProviderOperator, *Manager, string) {
 	m.providerOnly = true
 	require.NoError(t, m.RegisterProviderEnrollment(http.NewServeMux()))
 	return p, m, rand.Text()
+}
+
+func TestProviderBeginEnrollmentComparesOnceForEveryAccountState(t *testing.T) {
+	testProviderEnrollmentCompares(t, false)
+}
+
+func TestProviderConfirmEnrollmentComparesOnceForEveryAccountState(t *testing.T) {
+	testProviderEnrollmentCompares(t, true)
+}
+
+func testProviderEnrollmentCompares(t *testing.T, confirm bool) {
+	t.Helper()
+	p, m, temp := realmFixture(t)
+	ctx := t.Context()
+	require.NoError(t, p.Seed(ctx, "seed", temp, false))
+	known, err := m.iam.IdentityByEmail(ctx, p.First)
+	require.NoError(t, err)
+	storedCost, err := bcrypt.Cost([]byte(known.PasswordHash))
+	require.NoError(t, err)
+	const disabled = "disabled@example.org"
+	const passwordless = "passwordless@example.org"
+	const enabled = "enabled@example.org"
+	require.NoError(t, m.iam.CreateIdentity(ctx, &iam.Identity{Email: disabled, PasswordHash: known.PasswordHash}))
+	require.NoError(t, m.iam.CreateIdentity(ctx, &iam.Identity{Email: enabled, PasswordHash: known.PasswordHash, Enabled: true}))
+	require.NoError(t, p.Account(ctx, "create-passwordless", "create", passwordless, "", rand.Text(), ""))
+	require.NoError(t, p.DB.Model(&iam.Identity{}).Where("email = ?", passwordless).Update("password_hash", "").Error)
+
+	const expired = "expired@example.org"
+	require.NoError(t, p.Account(ctx, "create-expired", "create", expired, "", rand.Text(), ""))
+	expiredId, err := m.iam.IdentityByEmail(ctx, expired)
+	require.NoError(t, err)
+	require.NoError(t, p.DB.Model(&providerEnrollment{}).Where("identity_id = ?", expiredId.ID).Update("expires_at", time.Now().Add(-time.Hour)).Error)
+
+	attempts := credentialtest.NewStore()
+	var hashes []string
+	m.credentials, err = credential.NewChecker(attempts, map[credential.Kind]credential.Policy{
+		credential.KindIdentity: CredentialPolicies[credential.KindIdentity],
+		credential.KindTotp:     CredentialPolicies[credential.KindTotp],
+	}, credential.WithCompareObserver(func(hash []byte) { hashes = append(hashes, string(hash)) }))
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	require.NoError(t, m.RegisterProviderEnrollment(mux))
+	var dummy string
+	for _, tc := range []struct {
+		email     string
+		charged   bool
+		throttled bool
+		repeat    bool
+	}{
+		{p.First, true, false, false},
+		{"unknown@example.org", false, false, false},
+		{disabled, false, false, false},
+		{enabled, false, false, false},
+		{passwordless, true, false, false},
+		{expired, false, false, false},
+		// The password policy allows five attempts before it delays: these use up the rest, and the
+		// next one is refused by the throttle without a compare of its own.
+		{p.First, false, false, true},
+		{p.First, false, false, true},
+		{p.First, false, false, true},
+		{p.First, false, false, true},
+		{p.First, false, true, false},
+	} {
+		t.Run(tc.email, func(t *testing.T) {
+			hashes = nil
+			before := len(attempts.Ops())
+			form := map[string]string{"email": tc.email, "temporary": "incorrect-temporary-password"}
+			if confirm {
+				form["password"], form["code"] = "new-permanent-password", "123456"
+			}
+			body, err := json.Marshal(form)
+			require.NoError(t, err)
+			r := httptest.NewRequest(http.MethodPost, "https://login.example.org/provider/enroll", strings.NewReader(string(body)))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Empty(t, w.Body.String())
+			// Attempts counted against the throttle are not asserted one by one; the compare count below is.
+			if !tc.throttled && !tc.repeat {
+				if tc.charged {
+					require.Equal(t, []string{"get:not-found", "create:ok"}, attempts.Ops()[before:])
+				} else {
+					require.Empty(t, attempts.Ops()[before:])
+				}
+			}
+			require.Len(t, hashes, 1)
+			cost, err := bcrypt.Cost([]byte(hashes[0]))
+			require.NoError(t, err)
+			require.Equal(t, storedCost, cost)
+			if tc.email == p.First && !tc.throttled {
+				require.Equal(t, known.PasswordHash, hashes[0])
+			} else {
+				require.NotEqual(t, known.PasswordHash, hashes[0])
+				if dummy == "" {
+					dummy = hashes[0]
+				}
+				require.Equal(t, dummy, hashes[0])
+			}
+		})
+	}
 }
 
 func TestProviderEnrollmentStorageFailure(t *testing.T) {
