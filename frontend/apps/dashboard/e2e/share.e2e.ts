@@ -7,15 +7,18 @@
 // a URL or left in the address bar, a Referer sent, author text rendered as markup, the page
 // framable, or the page needing something its CSP forbids.
 
-import { join } from 'node:path';
+import path, { join } from 'node:path';
 import { expect, test, type Page, type Request } from '@playwright/test';
+
+import type { SharedBoard } from '../src/share-api';
 
 const viewer = '/dash/share.html';
 const api = '/api/dashboard-management/public/graphql';
 const credential = `dcsl1_${'a'.repeat(42)}Q`;
 const seriesId = 'e7aea321-b686-4e29-86ab-ee969ad6b82f';
-const layout = (row: number) => ({ base: { col: 0, row, cols: 4, rows: 1 } });
+const layout = (row: number, col = 0, cols = 4) => ({ base: { col, row, cols, rows: 1 } });
 const markup = (field: string) => `<em data-author-markup>${field}</em>`;
+type ShareFixture = Omit<SharedBoard['payload'], 'depth'> & { depth?: unknown };
 const board = {
   expiresAt: '2099-01-01T00:00:00Z',
   series: [{ id: seriesId, available: true }],
@@ -34,7 +37,7 @@ const board = {
         showLegend: true, unit: markup('Chart unit'),
       } },
     ],
-  },
+  } satisfies ShareFixture,
 };
 const point = { time: '2026-12-08T13:00:00Z', value: 7 };
 
@@ -58,7 +61,7 @@ test.afterEach(async ({ page }, info) => {
   expect(await violations(page)).toEqual([]);
 });
 
-async function mockShare(page: Page, fixture = board) {
+async function mockShare(page: Page, fixture: Omit<typeof board, 'payload'> & { payload: ShareFixture } = board) {
   const reads: Request[] = [];
   let revoked = false;
   let available = true;
@@ -211,6 +214,68 @@ test('renders author-supplied markup as literal text', async ({ page }) => {
   await expect(page.getByRole('meter')).toHaveAttribute('aria-valuenow', '7');
   await expect(page.locator('svg polyline')).toBeVisible();
 });
+
+for (const depth of [undefined, 'future-look']) {
+  test(`renders the flat look for a payload with ${depth ?? 'no Depth setting'}`, async ({ page }) => {
+    await mockShare(page, depth === undefined ? board : { ...board, payload: { ...board.payload, depth } });
+    await page.goto(`${viewer}#${credential}`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(board.payload.title);
+    await expect(page.locator('[data-dc-depth], [data-dc-resting]')).toHaveCount(0);
+    await expect(page.locator('.share-widget').first()).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  });
+}
+
+for (const { name, depth, colorScheme, reducedMotion } of [
+  { name: 'light', depth: 'glass', colorScheme: 'light', reducedMotion: 'no-preference' },
+  { name: 'dark', depth: 'glass', colorScheme: 'dark', reducedMotion: 'no-preference' },
+  { name: 'reduced-motion', depth: 'solid', colorScheme: 'light', reducedMotion: 'reduce' },
+] as const) {
+  test(`renders Depth under the share CSP in ${name}`, async ({ page }) => {
+    const payload: ShareFixture = {
+      ...board.payload,
+      depth,
+      title: 'Cooling loop overview',
+      widgets: [
+        { id: 'label', type: 'label', layout: layout(0), series: [], options: { text: 'Live readings from the cooling loop' } },
+        { id: 'card', type: 'latest-card', layout: layout(1, 0, 2), series: [seriesId], options: {
+          title: 'Return temperature', unit: '°C',
+        } },
+        { id: 'gauge', type: 'gauge', layout: layout(1, 2, 2), series: [seriesId], options: {
+          title: 'Return temperature gauge', min: 0, max: 10, unit: '°C',
+        } },
+        { id: 'chart', type: 'timeseries-chart', layout: layout(2), series: [seriesId], options: {
+          title: 'Temperature history', unit: '°C',
+        } },
+      ],
+    };
+    await mockShare(page, { ...board, payload });
+    await page.emulateMedia({ colorScheme, reducedMotion });
+    await page.goto(`${viewer}#${credential}`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(payload.title);
+    const main = page.locator(`main[data-dc-depth="${depth}"]`);
+    const panel = main.locator('[data-dc-resting]').first();
+    const shadow = () => panel.evaluate((el) => getComputedStyle(el, '::before').boxShadow);
+    await expect.poll(shadow).toContain(colorScheme === 'dark' ? 'rgba(0, 0, 0, 0.44)' : 'rgba(26, 40, 59, 0.12)');
+    await expect(panel.locator('[data-dc-surface]')).toHaveCSS('background-image', /linear-gradient/);
+    await expect(panel).toHaveCSS('transition-duration', reducedMotion === 'reduce' ? '0s' : '0.2s');
+    await expect(main).toHaveCSS('background-image', /radial-gradient/);
+    await expect.poll(() => main.evaluate((el) => getComputedStyle(el).getPropertyValue('--dc-depth-glass').trim()))
+      .toBe(depth === 'glass' ? '97%' : '100%');
+
+    const screenshotDir = process.env.SHARE_DEPTH_SCREENSHOTS;
+    if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, `${name}.png`) });
+
+    if (process.env.SHARE_DEPTH_INJECT_INLINE_STYLE === '1') {
+      // Wait for Chromium to report the mutation, then let the normal afterEach assertion reject it.
+      await page.evaluate(() => {
+        const style = document.createElement('style');
+        style.textContent = 'main { opacity: 0.1; }';
+        document.head.appendChild(style);
+      });
+      await expect.poll(() => violations(page)).toContain('style-src-elem blocked inline');
+    }
+  });
+}
 
 test('clears the board when the next read sees revocation', async ({ page }) => {
   const share = await mockShare(page);

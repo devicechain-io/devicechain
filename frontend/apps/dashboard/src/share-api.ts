@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { CanvasDepth } from '@devicechain/dashboards';
+
 const PUBLIC_GRAPHQL = '/api/dashboard-management/public/graphql';
 const SERIES_PER_READ = 20;
 
@@ -32,6 +34,7 @@ export type ShareWidget = {
 type SharePayload = {
   schemaVersion: number;
   title: string;
+  depth?: CanvasDepth;
   columns: number;
   breakpoints: Record<string, Breakpoint>;
   widgets: ShareWidget[];
