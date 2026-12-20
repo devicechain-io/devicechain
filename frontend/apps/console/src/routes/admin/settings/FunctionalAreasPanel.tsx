@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/adminSettings';
+
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { HintText } from '@/components/ui/hint-text';

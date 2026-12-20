@@ -12,12 +12,12 @@
 import { isClipped, TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronsUpDown, Loader2, X } from 'lucide-react';
+import { Check, ChevronsUpDown, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FIELD_POPOVER_WIDTH } from './popover-width';
 import { useFormFieldId, useFormFieldLabelId } from './form-field-context';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { optionLabel, type ComboboxOption } from '@/components/ui/combobox';
+import { ComboboxClear, optionLabel, type ComboboxOption } from '@/components/ui/combobox';
 
 /** One page of matches. `total` is the full match count when the server knows it. */
 export interface AsyncComboboxPage {
@@ -156,6 +156,7 @@ export function AsyncCombobox({
   }, [active]);
 
   const selected: ComboboxOption | null = value ? (chosen?.value === value ? chosen : { value }) : null;
+  const showClear = allowClear && !!selected && !disabled;
   const options = page.options;
   const more = useMemo(
     () => (page.total != null && page.total > options.length ? page.total - options.length : 0),
@@ -169,14 +170,14 @@ export function AsyncCombobox({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!(e.target instanceof HTMLInputElement)) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, options.length - 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActive((i) => Math.max(i - 1, 0));
-    } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
-      // Only from the search box: on a focused option Enter is that option's own click.
+    } else if (e.key === 'Enter') {
       e.preventDefault();
       if (options[active]) choose(options[active]);
     }
@@ -189,54 +190,43 @@ export function AsyncCombobox({
           {ariaLabel}
         </span>
       )}
-      <TextTooltip
-        text={selected ? optionLabel(selected) : undefined}
-        canOpen={() => !open && isClipped(valueRef.current)}
-      >
-        <PopoverTrigger
-          id={triggerId}
-          data-shot="combobox"
-          type="button"
-          aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
-          disabled={disabled}
-          data-state={open ? 'open' : 'closed'}
-          className={cn(triggerClasses, 'max-sm:min-h-10 max-sm:max-w-full [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', className)}
-          onKeyDown={(e) => {
-            // The clear control is a pointer target nested in the trigger; this is its keyboard way.
-            if (allowClear && selected && (e.key === 'Backspace' || e.key === 'Delete')) {
-              e.preventDefault();
-              onChange('');
-            }
-          }}
+      <div className="relative min-w-0">
+        <TextTooltip
+          text={selected ? optionLabel(selected) : undefined}
+          canOpen={() => !open && isClipped(valueRef.current)}
         >
-          <span id={valueId} ref={valueRef} className={cn('truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere', !selected && 'text-muted-foreground')}>
-            {selected ? optionLabel(selected) : (placeholder ?? t('select'))}
-          </span>
-          {allowClear && selected && !disabled ? (
-            <X
-              size={14}
-              className="shrink-0 opacity-50 hover:opacity-100"
-              role="button"
-              aria-label={t('clear')}
-              onClick={(e) => {
+          <PopoverTrigger
+            id={triggerId}
+            data-shot="combobox"
+            type="button"
+            aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
+            disabled={disabled}
+            data-state={open ? 'open' : 'closed'}
+            className={cn(triggerClasses, 'max-sm:min-h-10 max-sm:max-w-full [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', showClear && 'pe-8 max-sm:pe-11', className)}
+            onKeyDown={(e) => {
+              if (showClear && (e.key === 'Backspace' || e.key === 'Delete')) {
                 e.preventDefault();
-                e.stopPropagation();
                 onChange('');
-              }}
-            />
-          ) : (
-            <ChevronsUpDown size={14} className="shrink-0 opacity-50" />
-          )}
-        </PopoverTrigger>
-      </TextTooltip>
-      <PopoverContent className={cn(FIELD_POPOVER_WIDTH, 'p-0')} onKeyDown={onKeyDown}>
+              }
+            }}
+          >
+            <span id={valueId} ref={valueRef} className={cn('truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere', !selected && 'text-muted-foreground')}>
+              {selected ? optionLabel(selected) : (placeholder ?? t('select'))}
+            </span>
+            {!showClear && <ChevronsUpDown size={14} className="shrink-0 opacity-50" aria-hidden />}
+          </PopoverTrigger>
+        </TextTooltip>
+        {showClear && <ComboboxClear triggerId={triggerId} onClear={() => onChange('')} />}
+      </div>
+      <PopoverContent aria-label={placeholder ?? t('select')} className={cn(FIELD_POPOVER_WIDTH, 'p-0')} onKeyDown={onKeyDown}>
         <div className="flex items-center border-b border-border">
           <input
             autoFocus
+            aria-label={searchPlaceholder ?? t('search')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={searchPlaceholder ?? t('search')}
-            className="w-full bg-transparent px-3 py-2 text-sm outline-none placeholder:text-muted-foreground"
+            className="w-full bg-transparent px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
           {loading && <Loader2 size={14} className="mr-3 shrink-0 animate-spin opacity-50" aria-label={t('searching')} />}
         </div>
