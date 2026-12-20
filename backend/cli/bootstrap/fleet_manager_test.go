@@ -165,8 +165,12 @@ func TestInstallFleetManagerLifecycle(t *testing.T) {
 	if !strings.Contains(rel.Manifest, wantImage) || !strings.Contains(rel.Manifest, "- --fleet-manager") {
 		t.Fatalf("release manifest does not run the pinned operator in fleet-manager mode:\n%s", rel.Manifest)
 	}
-	if !strings.Contains(out.String(), "observation-only") || strings.Contains(out.String(), "Preview") {
-		t.Fatalf("output must describe the covered observation-only mode: %s", out.String())
+	wantOutput := "The fleet manager is observation-only; it holds no credentials and changes no instance.\n" +
+		"Fleet manager install: release devicechain-fleet in namespace dc-fleet, image " + img.ref() + "\n" +
+		"Fleet manager ready: release devicechain-fleet revision 1 in namespace dc-fleet.\n" +
+		"The pod's readiness shows the observer is running; it is not evidence of any fleet operation.\n"
+	if out.String() != wantOutput {
+		t.Fatalf("observer install output = %q, want %q", out.String(), wantOutput)
 	}
 
 	// Re-run: the same owned release is upgraded, not installed beside itself.
@@ -187,6 +191,55 @@ func TestInstallFleetManagerLifecycle(t *testing.T) {
 	}
 	if rel, _ := cfg.Releases.Last(FleetManagerReleaseName); rel.Version != 2 {
 		t.Fatalf("a refused downgrade wrote revision %d", rel.Version)
+	}
+}
+
+func TestObserverUpgradeProtectsProviderValues(t *testing.T) {
+	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v2.0.0", Digest: testOperatorDigest}
+	for _, tc := range []struct {
+		area      string
+		byDefault bool // the chart's own values enable it, not the release's
+	}{{"provider", false}, {"providerIdentity", false}, {"provider", true}, {"providerIdentity", true}} {
+		area := tc.area
+		for _, failed := range []bool{false, true} {
+			cfg := fleetTestConfig()
+			enabled := map[string]interface{}{area: map[string]interface{}{"enabled": true, "legacySecretValue": providerDryRunCanary}}
+			active := &release.Release{
+				Name: FleetManagerReleaseName, Namespace: "dc-fleet", Version: 1,
+				Info:   &release.Info{Status: release.StatusDeployed},
+				Config: enabled,
+			}
+			if tc.byDefault {
+				active.Config = nil
+				active.Chart = &chart.Chart{Metadata: &chart.Metadata{AppVersion: "v1.18.0"}, Values: enabled}
+			}
+			if err := cfg.Releases.Create(active); err != nil {
+				t.Fatal(err)
+			}
+			wantRevision := 1
+			if failed {
+				wantRevision = 2
+				if err := cfg.Releases.Create(&release.Release{
+					Name: FleetManagerReleaseName, Namespace: "dc-fleet", Version: 2,
+					Info: &release.Info{Status: release.StatusFailed},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, dry := range []bool{false, true} {
+				var out bytes.Buffer
+				err := installFleetManager(t.Context(), cfg, fakeFleetCluster{fm: ownedRecord("dc-fleet")},
+					testFleetChart(t, img.Tag), img, FleetManagerInstallOptions{Namespace: "dc-fleet", DryRun: dry}, &out)
+				if err == nil || !strings.Contains(err.Error(), "would drop enabled fleet provider values") ||
+					strings.Contains(err.Error(), providerDryRunCanary) || out.Len() != 0 {
+					t.Fatalf("area %s, failed=%t, dry=%t: err=%v output=%q", area, failed, dry, err, out.String())
+				}
+				last, err := cfg.Releases.Last(FleetManagerReleaseName)
+				if err != nil || last.Version != wantRevision {
+					t.Fatalf("observer refusal changed release: %v", err)
+				}
+			}
+		}
 	}
 }
 

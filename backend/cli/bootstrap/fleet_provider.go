@@ -114,11 +114,19 @@ func (p providerPlan) connections(inputs map[string][]byte) (*providerConnection
 }
 
 func (o ProviderOptions) load() (providerPlan, error) {
-	var p providerPlan
 	if ValidateFleetManagerTarget(o.Context, o.Namespace) != nil || o.Operation != "plan" && !fleetNamespaceRE.MatchString(o.Request) {
-		return p, errTarget
+		return providerPlan{}, errTarget
 	}
-	raw, err := os.ReadFile(o.Plan)
+	p, err := readProviderPlan(o.Plan)
+	if err != nil {
+		return p, err
+	}
+	return p, p.validate(o.Namespace)
+}
+
+func readProviderPlan(path string) (providerPlan, error) {
+	var p providerPlan
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return p, errTarget
 	}
@@ -127,7 +135,7 @@ func (o ProviderOptions) load() (providerPlan, error) {
 	if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF {
 		return p, errTarget
 	}
-	return p, p.validate(o.Namespace)
+	return p, nil
 }
 
 func providerAuthorization(ctx context.Context, k kubernetes.Interface, p providerPlan, op string) (string, map[string][]byte, error) {
@@ -192,8 +200,7 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 		return err
 	}
 	if o.Operation == "plan" {
-		_, err = fmt.Fprintf(out, "Target %s\nRealm %s\n", p.digest(), p.binding())
-		return err
+		return p.writeDigests(out)
 	}
 	dyn, _, k, err := kubeClients(o.Context)
 	if err != nil {
@@ -338,6 +345,11 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	return o.commitProviderOperation(ctx, k, func() error {
 		return o.operate(ctx, accounts, grants, temporary, sid, out)
 	})
+}
+
+func (p providerPlan) writeDigests(out io.Writer) error {
+	_, err := fmt.Fprintf(out, "Target %s\nRealm %s\n", p.digest(), p.binding())
+	return err
 }
 
 // Recheck after Account commits. An older replica may have returned since

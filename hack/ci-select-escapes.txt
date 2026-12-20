@@ -27,6 +27,7 @@ backend/cli/bootstrap/escrow_test.go
 backend/cli/bootstrap/executor_absence_apiserver_test.go
 backend/cli/bootstrap/executor_apiserver_test.go
 backend/cli/bootstrap/fence_test.go
+backend/cli/bootstrap/fleet_provider_apiserver_test.go
 backend/cli/bootstrap/install_progress_test.go
 backend/cli/bootstrap/install_test.go
 backend/cli/bootstrap/instance_coexistence_test.go
