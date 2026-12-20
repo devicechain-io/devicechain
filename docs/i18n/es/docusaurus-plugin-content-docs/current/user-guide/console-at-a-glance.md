@@ -28,6 +28,22 @@ para abrir la lista de alarmas filtrada por esa severidad y por el estado activo
 La entrada **Inicio**, arriba del todo en la barra lateral, siempre te trae de vuelta aquí. No es
 lo mismo que **Paneles**, que contiene los paneles que crea tu equipo.
 
+Las desconexiones recientes requieren `state:read` y `event:read` y muestran los dispositivos cuya desconexión se registró en las últimas 24 horas y que siguen sin conexión. Con `device:read`, la lista muestra el nombre de cada dispositivo cuando está disponible. Un guion en los totales de presencia indica que el recuento no está disponible.
+
+Los cambios masivos requieren `device:read` en todo el inquilino. Los despliegues de actualizaciones requieren `artifact:read` en todo el inquilino y el área de actualizaciones. Las aprobaciones de alarmas y comandos aparecen si las aprobaciones de agentes están activadas y tienes el acceso correspondiente. Con `dashboard:read`, puedes abrir un panel desde Inicio. Si el registro está vacío, verás los pasos para conectar el primer dispositivo si tienes `device:read` en todo el inquilino.
+
+### Demostración en vivo {#live-demo}
+
+En un inquilino vacío, elige **Iniciar demostración en vivo** y después **Abrir panel de demostración** para ver cómo 12 sensores de cámaras frigoríficas envían lecturas de temperatura y puertas y generan una alarma. Usa una cuenta sin restricciones con `device:read`, `device:write`, `dashboard:read`, `dashboard:write`, `alarm:read` y `event:read`. Las áreas device-management, event-sources, event-management, event-processing y dashboard-management deben estar disponibles.
+
+La demostración se ejecuta en la pestaña del navegador durante un máximo de 20 minutos. Después de recargar, elige **Reanudar** si queda tiempo. **Eliminar datos de demostración** detiene la demostración y elimina sus recursos. Las lecturas guardadas siguen la política de retención habitual.
+
+## Búsqueda y pantallas estrechas {#search-and-narrow-screens}
+
+Abre el botón de búsqueda de la cabecera o pulsa Ctrl+K o ⌘K. Busca una página o un recurso por nombre o token. Usa las flechas y pulsa Intro para abrir un resultado. La búsqueda respeta tu acceso y devuelve hasta cuatro resultados por tipo de recurso. También permite cambiar de tema y ofrece atajos de creación si tienes el permiso de escritura correspondiente.
+
+En un teléfono, usa el botón de filtros de la lista para ver los filtros activos y el menú de acciones del panel para acceder a sus acciones. Las tablas anchas pueden desplazarse dentro de la página.
+
 ## La barra lateral
 
 La barra lateral de la izquierda es la forma de moverte por la consola. Enumera las áreas de tu
