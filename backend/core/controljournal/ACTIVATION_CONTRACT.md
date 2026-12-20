@@ -1,17 +1,18 @@
 # Claims activation proof and migration contract
 
 This is the frozen contract the owner slices build against: device-management (2B),
-command-delivery (2C) and, in v2.1, update-management (2D). Use
+command-delivery (2C) and update-management (2D). Use
 `github.com/devicechain-io/dc-microservice/controljournal` (this package). The executable
 contract is `activation_proof.go`, `activation_bridge.go` and `activation_proof_test.go`; this
 file explains it. user-management stores these receipts directly. Storage stays private to each
 area. Enforcement and the served policy setter are unchanged by slice 2A.
 
 Scope for v2.0: claims enforce configuration writes (device-management) and commands
-(command-delivery). OTA enforcement moves to v2.1, so the update-management vocabulary below is
-reserved now (the receipt table's producer check already admits it) but nothing in v2.0 produces
-it. command-delivery never gets authority to write device-management's permits; the final handoff
-between the two is a later slice (4), not part of 2B or 2C.
+(command-delivery). Enforcement stays off until its remaining parts land. OTA enforcement (2D) is
+one of them: the update-management vocabulary below is reserved now (the receipt table's producer
+check already admits it), but nothing produces it yet. command-delivery never gets authority to
+write device-management's permits; the final handoff between the two is a later slice (4), not part
+of 2B or 2C.
 
 ## Migration allocation
 
@@ -24,7 +25,7 @@ every ID already on `main`.
 | 20270405000101-103 | user-management (2A) | requests, receipts, policy check |
 | 20270405000104-105 | device-management (2B) | owner identities and releases, then policy and staged SHARED guard |
 | 20270405000106-107 | command-delivery (2C) | owner identities and releases, then policy and enqueue, dispatch and coverage guards |
-| 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
+| 20270405000108 | update-management (2D) | issuer fences and issuer receipts |
 | 20270405000109 | user-management | queued returns |
 | 20270405000140 | user-management | activation signing key registry |
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
@@ -159,9 +160,67 @@ Under migration locks, compare the entire predecessor or the entire owner-specif
 
 Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
 
+### Command routes
+
+Direct commands, batches, campaigns, rules and agent proposals enqueue work.
+The dispatcher sweeps, handles nudges and resumes devices through the same
+broker path. Only that path enters the per-boot SHADOW send counter. A
+broker acknowledgement says nothing about a downstream adapter's queue.
+
+Every route below has its own `_EXCLUSION_UNPROVEN` blocker. The full
+readiness scan reads the tenant's command and device stores. The subject
+names a setting and how many objects hold it, dormant definitions and
+disabled devices included. It never names one of them: an operator without
+the tenant's read authorities sees it. A count of zero cannot establish that
+already issued responses, packets or download capabilities have drained. This
+build supplies no positive production drain proof for these routes.
+Only protocol tests simulate a tenant with all exclusions established.
+
+| Route | Delivery boundary |
+| --- | --- |
+| MARK_COMMAND_SENT | A caller takes a command in the mutation response and sends it elsewhere. |
+| CONFIRM_COMMAND_DISPATCH | A caller confirms a retained dispatch nonce before sending. |
+| HTTP_PULL | A pull consumer claims or reclaims commands and writes the HTTP response. |
+| LORAWAN | The outbound connector enqueues a downlink at the network server. |
+| LWM2M | The adapter sends immediately or when a sleeping device wakes. |
+| SPARKPLUG | The adapter publishes a command metric immediately or after BIRTH. Automatic rebirth requests repair protocol state. |
+| OTA | Assignment, rollout and sync can publish an update. Grants, grant publication and download redemption can continue it. Cancellation remains available. |
+| MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
+| DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
+
+LORAWAN covers every type of inbound integration, because a webhook
+`lorawan_downlink` connector may name any of them. The edge agent's command
+inbox is a reviewed exemption: the cloud does not route commands to devices
+behind a gateway. It needs a route of its own before it does.
+
+Check exclusions at request, commit and takeover, including acknowledgement
+and release. Enforcing owners refuse legacy claims and excluded handoffs
+even if the route is configured later. A route the coordinator does not
+recognize, or one reported by the wrong owner, blocks as `ROUTE_UNRECOGNIZED`.
+
+A return to SHADOW is not unconditional. Once an activation is released, a
+lost exclusion does not stop the return. While the activation is still open it
+does: the coordinator refuses every further step, and the requested return
+waits behind that operation. It starts only when every exclusion is proven
+again, or through the signed ABORT that is still missing (see below).
+
+The MQTT 5 listener asks device-management for the tenant's mode before it
+writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
+A staged tenant gets no SHADOW answer, and a socket write ends with the
+answer or the grant, whichever ends first. So clearing evidence for MQTT5 has
+to wait that long after STAGED.
+
+Two known limits:
+
+* The mode question travels on the CONNECT authorization subject. A v1.18 device-management pod drops it, so a listener that can enforce closes the session at its next downlink. The question needs a versioned subject with its own capacity before any listener depends on it.
+* Route evidence is one scan. It carries no stage, epoch or expiry, and a route can change between the scan and COMMIT, ACK or release. Clearing evidence has to be a fenced receipt from the owner, bound to the stage and held through release.
+
+Review new call sites in `TestEveryActuationPathConsultsControlClaims` and
+new reservation sites in `TestCommandHandoffSiteInventory`.
+
 Also before enforcement is switched on:
 
-* Exclude the claims that leave in a response instead of through the broker: markCommandSent, confirmCommandDispatch and command pull. HANDOFFS_CLEAR does not count them, because another process hands the command to the device after the response.
+* Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod can still write policy while one is open. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. It needs a signed ABORT that an owner applies to a PREPARED stage.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.

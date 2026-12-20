@@ -204,7 +204,7 @@ func TestHoldCommittedWriterEffects(t *testing.T) {
 					require.Equal(t, "new", attr.Value.String)
 				}
 				require.Equal(t, 1, effects.evictions)
-				require.Equal(t, 1, effects.published)
+				require.Zero(t, effects.published, "committing the write cannot authorize desired delivery in enforcement")
 				require.Equal(t, 1, effects.events)
 				require.Len(t, queue, before+1)
 				require.Len(t, f.answers, i+1)

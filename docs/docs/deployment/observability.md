@@ -79,16 +79,32 @@ serves the two standard Kubernetes probes:
   retries with a growing pause of up to five seconds. A loop on a quiet stream checks
   every few seconds that the broker still answers, and a reconnect to the broker counts
   as an answer too, so two failures minutes apart count as two rather than one long
-  one, and a long broker outage does not restart the service when the broker comes
-  back. A broker that is simply unreachable does not count as failing reads at all:
-  the reads wait for it, the service keeps reconnecting, and it carries on when the
-  broker returns. See [A container that restarted](#container-restarts).
+  one. Waiting for an unreachable broker does not count as a failed read. A separate
+  limit applies to continuous disconnection. See [A container that restarted](#container-restarts).
 - **`/readyz`** — readiness: is it ready to take traffic? A service that isn't
   ready is held out of rotation by its Kubernetes Service (see
   [Deployment & Operator](./kubernetes-operator.md)).
 
 Because every pod speaks the same conventions, the monitoring stack scrapes the
 whole instance uniformly — there is no per-service integration work.
+
+**During a broker outage**, a service can remain ready while it reconnects.
+Look for `Disconnected from NATS` and `Reconnected to NATS`. The client buffers
+publishes up to its usual size limit. A write can arrive on reconnect even after
+its acknowledgement timed out. Check the outcome before retrying.
+
+**After about an hour of continuous disconnection** on the main or identity
+connection, the service closes that connection and discards its pending messages.
+A successful reconnect starts a new clock for the next outage. A replay-only
+outage does not trigger a restart. External MQTT messages have a separate local
+queue limit of about an hour from admission for decoding. Queue time can add to
+disconnection time, so a message can arrive more than an hour after admission.
+
+Look for `NATS outage limit reached` in the service log and HTTP 503 on `/healthz`.
+Kubernetes restarts the pod. If the broker is still down, startup waits up to
+60 seconds for the main connection, then fails and Kubernetes retries.
+Durable consumers resume from their last acknowledgement. Readings held only
+in memory can be lost.
 
 ### Message results {#message-results}
 
@@ -798,11 +814,11 @@ it because they cannot reach the platform's message broker.
 - **`devicechain_eventsources_total_msg_not_owner{source}`**: messages a pod was still delivered
   after it lost the source, dropped rather than stored, because the pod that took over receives
   the same messages.
-- **`devicechain_eventsources_total_msg_publish_failed{source}`**: events from the source that were
-  read from your broker and decoded, but not stored because publishing them to the platform's
-  event stream failed. That source does not retry, so each one is lost. The pod's log has a line
-  for each, naming the source and the tenant. A rate above 0 means the platform's own broker was
-  refusing or not answering; look there, not at your broker.
+- **`devicechain_eventsources_total_msg_publish_failed{source}`** counts external MQTT
+  messages discarded at the local queue limit, including during decoding, and
+  failed or unconfirmed publishes to the inbound event stream. The source does
+  not retry. A queue expiry means the message was discarded. An acknowledgement
+  timeout leaves delivery uncertain because the broker can store the event on reconnect.
 
 The source publishes through a window of events waiting for the platform broker's acknowledgement
 at once, so it is not held to one acknowledgement at a time per decode worker, which on a
@@ -818,11 +834,10 @@ At 0, nothing is reading the source and what your broker delivers meanwhile is l
 the pod that last took the source over says why. An install with no external source exports no
 such series, and the alert stays quiet.
 
-`ExternalMqttSourceLosingEvents` (warning) fires when a source has been losing events to failed
-publishes (`devicechain_eventsources_total_msg_publish_failed` rising) for ten minutes. Those events
-were read from your broker and are gone, so look at the platform's message broker, not yours; the
-event-sources log names the source and tenant of each. A single burst, such as what was in flight
-when a stop gave up waiting, clears on its own and does not raise it.
+`ExternalMqttSourceLosingEvents` (warning) fires when
+`devicechain_eventsources_total_msg_publish_failed` keeps rising for ten minutes.
+Check the event-sources logs for the source, tenant and error. Inspect the platform
+broker and check for late delivery before resending. An isolated burst clears on its own.
 
 `MqttIngestShedAfterAcknowledgement` (warning) fires as soon as an MQTT source has dropped any message at its
 tenant's ingest ceiling in the last ten minutes (`devicechain_eventsources_total_msg_shed_acknowledged` rising).

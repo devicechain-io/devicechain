@@ -325,9 +325,8 @@ var (
 	// NotOwnerCounter counts messages an external broker delivered to a pod that had
 	// already lost the source, which are dropped rather than stored a second time.
 	NotOwnerCounter *prometheus.CounterVec
-	// PublishFailedCounter counts decoded events from an external MQTT source whose publish to
-	// inbound-events failed. That transport is at-most-once and does not retry, so each is an
-	// event lost.
+	// PublishFailedCounter counts external MQTT queue expirations and failed or
+	// unconfirmed publishes. A missing acknowledgement leaves delivery uncertain.
 	PublishFailedCounter *prometheus.CounterVec
 
 	// BuildDroppedCounter counts decoded events whose inbound-events message could not be built, by
@@ -490,8 +489,8 @@ func initializeMetrics() {
 		[]string{"source"})
 	PublishFailedCounter = Microservice.NewCounterVec(
 		"total_msg_publish_failed",
-		"Count of decoded messages from an external MQTT broker that were not stored because the publish to "+
-			"the platform's inbound-events stream failed. That source does not retry, so each one is lost",
+		"External MQTT messages discarded at the local queue limit or whose inbound publish failed or was "+
+			"unconfirmed. An acknowledgement timeout can still be followed by delivery on reconnect.",
 		[]string{"source"})
 	BuildDroppedCounter = Microservice.NewCounterVec(
 		"total_msg_build_dropped",
@@ -1254,8 +1253,8 @@ func buildEventSources(peers *svcclient.Peers) error {
 				return err
 			}
 			ExternalPublishers = append(ExternalPublishers, publisher)
-			// Export the source's lost-event series at 0 from the start: a counter that first
-			// appears at 1 has no increase() over a window, so the first loss after a restart
+			// Export the source's publish failure series at 0 from the start: a counter that first
+			// appears at 1 has no increase() over a window, so the first failure after a restart
 			// would not raise ExternalMqttSourceLosingEvents.
 			if PublishFailedCounter != nil {
 				PublishFailedCounter.WithLabelValues(source.Id)
@@ -1358,7 +1357,7 @@ func onExternalMqttBackpressured(source string) {
 	}
 }
 
-// onExternalMqttPublishFailed counts an external MQTT event lost to a failed publish.
+// onExternalMqttPublishFailed counts queue expiry and failed or unconfirmed publishes.
 func onExternalMqttPublishFailed(source string, _ error) {
 	if PublishFailedCounter != nil {
 		PublishFailedCounter.WithLabelValues(source).Inc()
@@ -1632,7 +1631,7 @@ func recordMarshalFailureEvidence(source, tenant string, event *model.Unresolved
 	if FailedDecodeWriter == nil {
 		routeErr = errors.New("no failed-decode writer")
 	} else {
-		routeErr = onEventDecodeFailed(source, tenant, raw, cause)
+		routeErr = recordFailedDecode(source, tenant, raw, cause, event.PublishQueuedAt)
 	}
 	if routeErr != nil {
 		log.Error().Err(routeErr).Str("source", source).Str("tenant", tenant).
@@ -1849,6 +1848,15 @@ func countBackpressured(source string) { BackpressureCounter.WithLabelValues(sou
 // routed to the failed-decode path, so a source consuming a durable stream can
 // acknowledge on the real outcome rather than on having tried.
 func onEventDecodeFailed(source string, tenant string, raw []byte, err error) error {
+	var queuedAt time.Time
+	var admission interface{ QueuedAt() time.Time }
+	if errors.As(err, &admission) {
+		queuedAt = admission.QueuedAt()
+	}
+	return recordFailedDecode(source, tenant, raw, err, queuedAt)
+}
+
+func recordFailedDecode(source, tenant string, raw []byte, err error, queuedAt time.Time) error {
 	// Increment counter for metrics.
 	FailedDecodeCounter.WithLabelValues(source).Inc()
 	// A timestamp that is not an instant is counted APART from a malformed payload,
@@ -1892,8 +1900,16 @@ func onEventDecodeFailed(source string, tenant string, raw []byte, err error) er
 	// credential the device presented: this is the one funnel every transport's refusal
 	// passes through, so redacting here covers MQTT, HTTP and the capture-stream source alike.
 	msg := messaging.Message{
-		Key:   []byte(source),
-		Value: payloadredact.Redact(raw, failedDecodeMaxBytes),
+		Key:      []byte(source),
+		Value:    payloadredact.Redact(raw, failedDecodeMaxBytes),
+		QueuedAt: queuedAt,
+	}
+	// Redaction and marshal-failure handling also spend the original queue
+	// budget. This writer is synchronous, so check at the handoff.
+	if !queuedAt.IsZero() && messaging.PublishQueueExpired(queuedAt) {
+		onExternalMqttPublishFailed(source, context.DeadlineExceeded)
+		log.Error().Str("source", source).Str("tenant", tenant).Msg("Discarding expired external MQTT failed-decode message")
+		return context.DeadlineExceeded
 	}
 	senderr := FailedDecodeWriter.WriteMessages(ctx, msg)
 	FailedDecodeWriter.HandleResponse(senderr)

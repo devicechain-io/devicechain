@@ -80,16 +80,34 @@ sirve las dos sondas estándar de Kubernetes:
   reintenta con una pausa creciente de hasta cinco segundos. Un bucle sobre un flujo tranquilo
   comprueba cada pocos segundos que el broker sigue respondiendo, y una reconexión al broker también
   cuenta como respuesta, así que dos fallos separados por minutos cuentan como dos y no como uno
-  largo, y una caída larga del broker no reinicia el servicio cuando el broker vuelve. Un broker
-  que simplemente no es alcanzable no cuenta como lecturas fallidas: las lecturas lo esperan, el
-  servicio sigue reconectando y continúa cuando el broker vuelve. Consulta
-  [Un contenedor que se reinició](#container-restarts).
+  largo. Esperar a un broker inaccesible no cuenta como lectura fallida. La desconexión
+  continua tiene su propio límite. Consulta [Un contenedor que se reinició](#container-restarts).
 - **`/readyz`** — disponibilidad (readiness): ¿está listo para recibir tráfico? Un servicio que no está
   listo se mantiene fuera de rotación por su Service de Kubernetes (consulta
   [Despliegue y operador](./kubernetes-operator.md)).
 
 Debido a que cada pod habla las mismas convenciones, la pila de monitoreo recolecta métricas de
 toda la instancia de manera uniforme; no hay trabajo de integración por servicio.
+
+**Durante una caída del broker**, el servicio puede seguir listo para recibir tráfico.
+Busca `Disconnected from NATS` y `Reconnected to NATS` en el registro. El cliente
+guarda las publicaciones en el búfer hasta el límite de tamaño habitual. Un mensaje
+puede llegar al reconectarse aunque haya vencido el plazo de confirmación.
+Comprueba el resultado antes de reintentar el envío.
+
+Si la conexión principal o la de identidad permanece interrumpida **durante
+aproximadamente una hora**, el servicio cierra la conexión afectada y descarta sus
+mensajes pendientes. Cada reconexión correcta reinicia el cómputo. Si solo falla
+la conexión de reproducción, el servicio sigue funcionando. Los mensajes de MQTT
+externo tienen un límite independiente de aproximadamente una hora en las colas
+locales desde su admisión para la decodificación. Esta espera se puede sumar al
+tiempo de desconexión, por lo que un mensaje puede llegar más de una hora después.
+
+Busca `NATS outage limit reached` en el registro y HTTP 503 en `/healthz`.
+Kubernetes reinicia el pod. Si el bróker sigue caído, el servicio espera hasta
+60 segundos por la conexión principal al arrancar. Si el arranque falla,
+Kubernetes vuelve a intentarlo. Los consumidores duraderos continúan desde la
+última confirmación. Las lecturas almacenadas solo en memoria pueden perderse.
 
 ### Resultados de los mensajes {#message-results}
 
@@ -832,12 +850,12 @@ no llegan al bróker de mensajería de la plataforma.
 - **`devicechain_eventsources_total_msg_not_owner{source}`**: mensajes que a un pod le seguían
   llegando después de perder la fuente, descartados en lugar de almacenados, porque el pod que la
   tomó recibe los mismos mensajes.
-- **`devicechain_eventsources_total_msg_publish_failed{source}`**: eventos de la fuente que se
-  leyeron de tu bróker y se decodificaron, pero no se almacenaron porque falló publicarlos en el
-  stream de eventos de la plataforma. Esa fuente no reintenta, así que cada uno se pierde. El
-  registro del pod tiene una línea por cada uno, con la fuente y el tenant. Una tasa mayor que 0
-  significa que el bróker propio de la plataforma rechazaba o no respondía; mira ahí, no en tu
-  bróker.
+- **`devicechain_eventsources_total_msg_publish_failed{source}`** cuenta los mensajes
+  de MQTT externo que caducan en las colas locales, incluso durante la decodificación,
+  y las publicaciones fallidas o sin confirmar en el flujo de eventos entrantes.
+  La fuente no reintenta el envío. Un mensaje caducado se descarta. Si se agota
+  el tiempo de espera de la confirmación, el bróker aún puede almacenar el evento
+  al restablecerse la conexión.
 
 La fuente publica con una ventana de eventos esperando a la vez la confirmación del bróker de la
 plataforma, de modo que no queda limitada a una confirmación a la vez por cada worker de
@@ -853,12 +871,11 @@ En 0, nadie lee la fuente y lo que tu bróker entrega mientras tanto se pierde; 
 último pod que tomó la fuente dice por qué. Una instalación sin fuentes externas no exporta esa
 serie, y la alerta no salta.
 
-`ExternalMqttSourceLosingEvents` (aviso) salta cuando una fuente lleva diez minutos perdiendo
-eventos por publicaciones fallidas (`devicechain_eventsources_total_msg_publish_failed` en aumento).
-Esos eventos ya se leyeron de tu bróker y se han perdido, así que revisa el bróker de mensajería de
-la plataforma, no el tuyo; el registro de event-sources indica la fuente y el tenant de cada uno. Una
-ráfaga aislada, como lo que estaba en vuelo cuando una parada dejó de esperar, se despeja sola y no
-la dispara.
+`ExternalMqttSourceLosingEvents` (aviso) se activa si
+`devicechain_eventsources_total_msg_publish_failed` sigue aumentando durante diez minutos.
+Busca la fuente, el inquilino y el error en el registro de event-sources. Revisa el
+bróker de la plataforma y comprueba si hubo entregas tardías antes de reenviar.
+Una ráfaga aislada no activa la alerta.
 
 `MqttIngestShedAfterAcknowledgement` (aviso) salta en cuanto una fuente MQTT ha descartado algún mensaje en
 el techo de ingesta de su tenant durante los últimos diez minutos (`devicechain_eventsources_total_msg_shed_acknowledged`

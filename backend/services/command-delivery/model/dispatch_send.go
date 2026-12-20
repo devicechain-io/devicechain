@@ -66,7 +66,8 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 		rows := make([]dispatchReservation, len(list))
 		stored := make([]h.Attempt, len(list))
 		for n, a := range list {
-			if a.Request.Binding != g.binding(a.Request.Binding.RequestID) {
+			// A reservation from another build cannot authorize an excluded route.
+			if !s.API.validSite(a.Request) || a.Request.Binding != g.binding(a.Request.Binding.RequestID) {
 				return errControlDeferred
 			}
 			var err error

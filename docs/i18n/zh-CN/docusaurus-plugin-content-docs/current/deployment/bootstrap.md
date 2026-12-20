@@ -67,6 +67,8 @@ install 还创建基础数据库身份，用于创建各实例自己的数据库
 
 `install` 还会最多等待 15 分钟，直到关系数据库的每个实例都已加入；若仍有实例未加入，它会以错误退出，并指出该数据库及其已就绪的实例数。此时安装已经记录，集群锁也已释放，因此在它仍在等待时就可以初始化实例。要跟踪数据库，请用 `kubectl` 观察它；再次运行同一条 `dcctl install` 也会继续等待，但它会重新应用前置组件，并在运行期间拒绝初始化。
 
+在安装、升级或恢复时，仅当所有报告的错误都是 chart 下载网络故障时，`dcctl` 才会重试应用操作。最多尝试三次。如果等待仍处于首次尝试开始后的十分钟内，则分别等待 5 秒和 15 秒。每次重试前会重新检查集群身份和租约。如果安装仍失败，请重新运行相同的 `dcctl install` 命令继续。
+
 ### 安装状态存放位置 {#install-state}
 
 前置组件通过 OpenTofu 应用，其状态保存在运行 `dcctl install` 的机器上，位于 `~/.devicechain/clusters/<cluster-uid>/infra`。
@@ -882,6 +884,8 @@ dcctl sim create demo --instance my-instance --server localhost
 模拟器通过真实硬件相同的设备协议发送遥测及告警，见[使用模拟数据体验](../intro.md#trying-it-with-simulated-data)。
 
 所有与实例平台 API 通信的命令（`sim`、`events failed`、`dead-letters`、`attr`、`presence`、`product`、`tenant-deletion`、`test` 和 `device register`）都接受相同的选择器参数。`--server`（`-s`）指定主机；`--instance`（`-i`）指定实例：在 `sim` 中它是事件接入路径中的实例 id，在其他命令中，未给出 `--server` 时，它会使用该实例声明时的主机（以及 TLS 设置，除非给出了 `--tls`）。例如 `dcctl events failed -i my-instance -t acme ...`。
+
+两个内置清单可用于体验不同的仪表板和遥测。使用 `--manifest officepulse` 可模拟两层楼、八个房间以及电表和水表组成的智能办公室，一天压缩为 24 分钟。使用 `--manifest drone-race` 可运行由种子确定的八设备竞赛，包含高度数据以及过门和单圈参考时间。使用 `dcctl sim create` 输出的文件运行 `dc-simulator --handshake <file>`。创建模拟需要平台超级用户身份。如果你能访问实例的 Kubernetes Secret，`dcctl` 可以从该 Secret 读取超级用户密码。
 
 ### 稍后添加功能领域 {#enable-area}
 

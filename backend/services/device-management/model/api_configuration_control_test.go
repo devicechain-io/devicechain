@@ -15,6 +15,33 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestDesiredConfigurationExclusion(t *testing.T) {
+	api, ctx := configTestApi(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
+	setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "value")
+	rev := readConfig(t, api, ctx).Desired
+	require.NotNil(t, rev)
+	pub := &recordingDesired{}
+	api.DeviceDesiredPublisher = pub
+	forceClaimsWriter(t, "acme")
+	api.publishLatestConfiguration(ctx, dev)
+	require.Len(t, pub.snapshot(), 1, "inherited SHADOW")
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	api.publishMintedConfiguration(ctx, dev.ID, rev)
+	require.Len(t, pub.snapshot(), 1, "new revision")
+	api.publishLatestConfiguration(ctx, dev)
+	require.Len(t, pub.snapshot(), 1, "re-enable")
+	current, err := api.SyncDeviceConfiguration(ctx, dev.Token, 0)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.Len(t, pub.snapshot(), 1, "sync")
+	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+	api.publishLatestConfiguration(ctx, dev)
+	require.Len(t, pub.snapshot(), 2, "return to SHADOW")
+}
+
 func TestConfigurationMintControlAdmission(t *testing.T) {
 	for _, path := range []string{"sync", "repair"} {
 		t.Run(path, func(t *testing.T) {
@@ -122,8 +149,7 @@ func exerciseConfigurationMintControl(t *testing.T, api *Api, ctx context.Contex
 	check(3, last, true)
 	if path == "sync" {
 		require.Equal(t, now, reportedState(t, api, ctx).LastSyncAt.Time.UTC())
-		require.Len(t, pub.snapshot(), publishedBefore+1)
-		require.Equal(t, last, pub.snapshot()[publishedBefore].document)
+		require.Empty(t, pub.snapshot(), "an existing revision also needs a send fence")
 	} else {
 		require.Equal(t, []string{"held"}, queueKeys())
 		require.Len(t, pub.snapshot(), publishedBefore)
@@ -161,7 +187,7 @@ func exerciseConfigurationMintControl(t *testing.T, api *Api, ctx context.Contex
 		require.ErrorIs(t, run(), errControlDeferred)
 		require.Equal(t, []string{"held"}, queueKeys())
 	} else {
-		require.NoError(t, run(), "existing revision can be replayed with evidence unavailable")
+		require.NoError(t, run(), "sync records the visit without sending with evidence unavailable")
 	}
 	require.NoError(t, db.Callback().Query().Remove(activationFault))
 	advanceProfile("outage")

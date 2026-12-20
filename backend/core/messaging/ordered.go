@@ -262,6 +262,12 @@ func (o *orderedWriter) publishGuardedAck(ctx context.Context, msg Message, done
 	// here: see the interface doc.
 	o.acquire()
 
+	// Include both the fan-in and the window wait. A new PubAck budget
+	// must not revive a submission held through a long interruption.
+	if !msg.QueuedAt.IsZero() && o.nmgr.outage.remaining(msg.QueuedAt) <= 0 {
+		o.pending <- orderedPending{err: context.DeadlineExceeded, done: done}
+		return
+	}
 	subject, err := o.nmgr.tenantSubject(ctx, o.suffix, "")
 	if err != nil {
 		o.pending <- orderedPending{err: err, done: done}
