@@ -41,6 +41,8 @@ Cada tipo de solución es la respuesta correcta en algunas situaciones.
 
 ## Lo que todavía no hacemos {#not-yet}
 
+Esta lista está aquí para que descubras estas cosas antes de adoptar DeviceChain, no después.
+
 - **Controladores de buses de campo industriales.** No hay controladores BACnet, Modbus ni OPC-UA, y nada de lo que distribuye el proyecto los habla. La forma admitida es una pasarela local que habla el bus de campo y reenvía por MQTT o HTTP; la traducción del protocolo corre por tu cuenta. Consulta [No disponible](./reference/transport-matrix.md#no-disponible).
 - **SNMP.** DeviceChain no recopila datos de agentes SNMP ni recibe traps SNMP. Usa un recolector que reenvíe por MQTT o HTTP.
 - **Otros transportes.** La ingesta de dispositivos por WebSocket no está disponible, y CoAP llega a la plataforma solo a través de LwM2M. Solo el broker MQTT de la plataforma autentica un dispositivo mediante certificado de cliente; HTTP usa un token o una credencial básica y LwM2M usa claves precompartidas. Consulta la [matriz de capacidades de transporte](./reference/transport-matrix.md#no-disponible).

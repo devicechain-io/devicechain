@@ -41,6 +41,8 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 
 ## 我们目前还没有做到的 {#not-yet}
 
+列出这些,是为了让你在采用 DeviceChain 之前而不是之后了解它们。
+
 - **工业现场总线驱动。** 没有 BACnet、Modbus 或 OPC-UA 驱动,项目发布的内容也都不支持这些协议。受支持的做法是使用本地网关与现场总线通信,再通过 MQTT 或 HTTP 转发;协议转换由你自己提供。参见[不可用](./reference/transport-matrix.md#not-available)。
 - **SNMP。** DeviceChain 不从 SNMP 代理采集数据,也不接收 SNMP trap。请使用能通过 MQTT 或 HTTP 转发的采集器。
 - **其他传输方式。** 不支持 WebSocket 设备接入;CoAP 只能通过 LwM2M 到达平台。只有平台自带的 MQTT broker 支持用客户端证书认证设备;HTTP 使用令牌或基本凭据,LwM2M 使用预共享密钥。参见[传输能力矩阵](./reference/transport-matrix.md#not-available)。

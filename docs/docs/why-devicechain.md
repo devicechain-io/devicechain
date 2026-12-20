@@ -72,6 +72,8 @@ Each kind of solution is the right answer in some situations.
 
 ## What we do not do yet {#not-yet}
 
+This list is here so that you find these things out before you adopt DeviceChain, not after.
+
 - **Industrial fieldbus drivers.** There are no BACnet, Modbus or OPC-UA drivers, and nothing the
   project ships speaks them. The supported shape is a local gateway that speaks the fieldbus and
   forwards over MQTT or HTTP; you supply the protocol translation. See
