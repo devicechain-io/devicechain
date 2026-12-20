@@ -26,9 +26,11 @@ func (controlPolicyEpochSnapshot) TableName() string {
 
 // A version, not a count. Only the row's MVCC version matters. The NULL
 // tenant column lets a v1.18 purge classify the table and match no rows.
+// policyEpochVersionTable creates it; the tags restate that DDL so the
+// repository's tenant-table derivation sees a model.
 type policyEpochVersionSnapshot struct {
-	Singleton bool
-	TenantID  *string
+	Singleton bool    `gorm:"primaryKey;check:singleton"`
+	TenantID  *string `gorm:"size:128;check:tenant_id IS NULL"`
 }
 
 func (policyEpochVersionSnapshot) TableName() string { return "iam_control_policy_epoch_version" }
