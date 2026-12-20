@@ -135,6 +135,9 @@ def dm_shard(shard, packages, required):
         print(pkg, name)
 
 
+ARTIFACT = re.compile(r"integration-receipt-(?P<run>[0-9]+)-(?P<job>integration(?:-pg17)?)-(?P<index>[0-9]+)-(?P<attempt>[0-9]+)")
+
+
 def verify_integration(root, pg16, pg17):
     """Require evidence for each planned assignment, even if the matrix reports success."""
     # Both majors run the same device-management assignments. Compare them even when
@@ -145,13 +148,32 @@ def verify_integration(root, pg16, pg17):
                 for job, plan in (("integration", pg16), ("integration-pg17", pg17)) for leg in plan]
     if not expected or len(expected) != len(set(expected)):
         raise ValueError("empty or duplicate integration assignments")
-    found = set()
-    for path in root.glob("*/integration-receipt.json"):
+    # download-artifact puts each artifact in its own directory named after it, EXCEPT when the
+    # pattern matches exactly one artifact: that one is extracted straight into the path
+    # (actions/download-artifact `artifacts.length === 1`). A PR that selects a single
+    # integration leg therefore gets a flat file, so read both layouts.
+    paths = sorted(root.rglob("integration-receipt.json"))
+    nested = [p for p in paths if p.parent != root]
+    if len(paths) != len(nested) and (nested or len(paths) > 1):
+        raise ValueError("a flat integration receipt beside other receipts")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    found, seen = set(), set()
+    for path in paths:
         data = json.loads(path.read_text(encoding="utf-8"))
         key = tuple(data[field] for field in ("job", "name", "modules", "shard"))
+        attempt = 0  # a flat receipt names no attempt; it is the only one
+        if path.parent != root:
+            named = ARTIFACT.fullmatch(path.parent.name)
+            if not named or (run and named["run"] != run):
+                raise ValueError(f"integration receipt from another run or an unknown artifact: {path.parent.name}")
+            attempt = int(named["attempt"])
         if type(data["tests"]) is not int or data["tests"] < 1:
             raise ValueError(f"integration receipt ran no tests: {key}")
-        # A successful earlier attempt can supply the receipt for a job not re-run.
+        # A successful earlier attempt can supply the receipt for a job not re-run, so the same
+        # key may appear once per attempt; twice in one attempt is a defect.
+        if (key, attempt) in seen:
+            raise ValueError(f"duplicate integration receipt: {key}")
+        seen.add((key, attempt))
         found.add(key)
     missing = sorted(set(expected) - found)
     extra = sorted(found - set(expected))
