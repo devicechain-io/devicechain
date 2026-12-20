@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"context"
 	"testing"
 
 	"github.com/devicechain-io/dc-fleet/schema"
@@ -150,4 +151,14 @@ func TestProviderRuntimeCannotGrant(t *testing.T) {
 			require.Equal(t, map[rdb.Priv][]string{rdb.PrivUpdate: {"adoption_lock"}}, g.Columns)
 		}
 	}
+}
+
+func TestProviderPrepareLeaseRollback(t *testing.T) {
+	g := grantFixture(t)
+	require.NoError(t, g.DB.Exec("DELETE FROM provider_adoption_keys").Error)
+	require.NoError(t, g.DB.Exec("DELETE FROM provider_projects").Error)
+	g.BeforePrepareCommit = func(context.Context) error { return context.Canceled }
+	require.ErrorIs(t, g.Prepare(t.Context(), make([]byte, 32), false), context.Canceled)
+	g.BeforePrepareCommit = nil
+	require.NoError(t, g.Prepare(t.Context(), make([]byte, 32), false))
 }

@@ -98,6 +98,11 @@ func providerInstallTestGateway() *unstructured.Unstructured {
 
 func providerInstallTestCluster(t *testing.T, ready bool) providerInstallCluster {
 	t.Helper()
+	return providerInstallFixture(t, ready, true)
+}
+
+func providerInstallFixture(t *testing.T, ready, dry bool) providerInstallCluster {
+	t.Helper()
 	var objects, dynamicObjects []runtime.Object
 	if ready {
 		objects = append(objects,
@@ -135,14 +140,21 @@ func providerInstallTestCluster(t *testing.T, ready bool) providerInstallCluster
 		}
 		return false, nil, nil
 	}
-	k.PrependReactor("*", "*", noWrites)
+	if dry {
+		k.PrependReactor("*", "*", noWrites)
+	}
 	dyn.PrependReactor("*", "*", noWrites)
 	return providerInstallCluster{k, dyn, k.Discovery()}
 }
 
 func providerInstallReadyCluster(t *testing.T) providerInstallCluster {
 	t.Helper()
-	c := providerInstallTestCluster(t, true)
+	return providerInstallReady(t, true)
+}
+
+func providerInstallReady(t *testing.T, dry bool) providerInstallCluster {
+	t.Helper()
+	c := providerInstallFixture(t, true, dry)
 	k := c.typed.(*fake.Clientset)
 	k.Resources = []*metav1.APIResourceList{
 		{GroupVersion: "networking.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "networkpolicies", Namespaced: true, Kind: "NetworkPolicy"}}},
@@ -161,12 +173,12 @@ func TestProviderInstallMissingInputs(t *testing.T) {
 	require.Contains(t, out.String(), "Still required before serving")
 }
 
-func TestProviderInstallRefusesWithoutDryRun(t *testing.T) {
+func TestProviderInstallLivePreflight(t *testing.T) {
 	err := installProvider(t.Context(), ProviderInstallOptions{}, io.Discard, func(string) (providerInstallCluster, error) {
 		t.Fatal("install attempted to contact the cluster")
 		return providerInstallCluster{}, nil
 	})
-	require.EqualError(t, err, "this build cannot install the fleet provider yet. Use --dry-run to check the plan")
+	require.ErrorContains(t, err, "provider install preflight refused")
 }
 
 func TestProviderInstallAggregatesRefusals(t *testing.T) {
