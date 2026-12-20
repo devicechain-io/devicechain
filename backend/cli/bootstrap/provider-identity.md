@@ -144,8 +144,9 @@ enrollment, preserving TLS hostname and certificate verification.
 
 ## Enrollment and grants
 
-A trusted enrollment client sends two direct HTTPS JSON POST requests to
-UM at `/provider/enroll`. The first supplies `Email` and `Temporary`, receives
+Use `dcctl fleet-manager provider enroll`, or another trusted client that
+works as follows. It sends two direct HTTPS JSON POST requests to UM at
+`/provider/enroll`. The first supplies `Email` and `Temporary`, receives
 `seed` and provisions the authenticator privately. The second supplies the same
 fields plus a different `Password` (12–72 bytes) and a six-digit `Code`.
 Store the returned `recovery` codes immediately in private custody. Never
