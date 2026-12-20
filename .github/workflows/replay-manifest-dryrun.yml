@@ -21,8 +21,9 @@
 #   - the verifier binds the BYTES: a manifest differing by one level is refused.
 #
 # The bundles, the manifest and the trusted root are kept as the run's artifact
-# `replay-manifest-dryrun-fixture`; backend/cli/replaymanifest/testdata/real holds one such set,
-# verified offline by TestRealCosignBundles.
+# `replay-manifest-dryrun-fixture` (with an attempt suffix on reruns);
+# backend/cli/replaymanifest/testdata/real holds one such set, verified offline by
+# TestRealCosignBundles.
 #
 # Fork pull requests cannot mint an OIDC token, so they skip it.
 
@@ -105,7 +106,7 @@ jobs:
         id: handoff
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: replay-manifest-dryrun-manifest
+          name: replay-manifest-dryrun-manifest${{ github.run_attempt != '1' && format('-{0}', github.run_attempt) || '' }}
           path: ${{ runner.temp }}/out/replay-manifest.json
           if-no-files-found: error
 
@@ -115,7 +116,15 @@ jobs:
     permissions:
       contents: read
       id-token: write # Sigstore keyless signing identity: this workflow at this ref
+    outputs:
+      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
     steps:
+      - name: Require the generator's artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.generate.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the generator recorded no artifact ID"; exit 1; }
+
       # The same fetch and check as release.yml's replay-manifest-sign job.
       - name: Fetch the manifest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -147,8 +156,9 @@ jobs:
         run: cosign sign-blob --yes --bundle replay-manifest.json.sigstore.json replay-manifest.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: handoff
         with:
-          name: replay-manifest-dryrun-publication
+          name: replay-manifest-dryrun-publication${{ github.run_attempt != '1' && format('-{0}', github.run_attempt) || '' }}
           path: ${{ runner.temp }}/out/replay-manifest.json.sigstore.json
           if-no-files-found: error
 
@@ -160,9 +170,11 @@ jobs:
     uses: ./.github/workflows/replay-manifest-dryrun-attest.yml
     with:
       release: v0.0.0-dryrun
+      manifest-id: ${{ needs.generate.outputs.artifact-id }}
+      manifest-sha256: ${{ needs.generate.outputs.sha256 }}
 
   verify:
-    needs: [sign, attest]
+    needs: [generate, sign, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -182,26 +194,51 @@ jobs:
         working-directory: backend/cli
         run: go build -o "$RUNNER_TEMP/replaymanifest" ./replaymanifest/cmd/replaymanifest
 
+      # A partial rerun may reuse a successful job's output. Select exactly the
+      # artifacts those jobs handed over, even if an older fixture is still kept.
+      - name: Require all three producer artifact IDs
+        id: inputs
+        env:
+          MANIFEST_ID: ${{ needs.generate.outputs.artifact-id }}
+          PUBLICATION_ID: ${{ needs.sign.outputs.artifact-id }}
+          APPROVAL_ID: ${{ needs.attest.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          for id in "$MANIFEST_ID" "$PUBLICATION_ID" "$APPROVAL_ID"; do
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::a producer recorded no artifact ID"; exit 1; }
+          done
+          if [[ "$MANIFEST_ID" == "$PUBLICATION_ID" || "$MANIFEST_ID" == "$APPROVAL_ID" || "$PUBLICATION_ID" == "$APPROVAL_ID" ]]; then
+            echo "::error::the producers must hand over distinct artifacts"
+            exit 1
+          fi
+          echo "ids=$MANIFEST_ID,$PUBLICATION_ID,$APPROVAL_ID" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: replay-manifest-dryrun-*
+          artifact-ids: ${{ steps.inputs.outputs.ids }}
           merge-multiple: true
           path: ${{ runner.temp }}/fixture
 
       - name: Verify, and refuse each control
+        env:
+          WANT: ${{ needs.generate.outputs.sha256 }}
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/fixture"
           tool="$RUNNER_TEMP/replaymanifest"
+          for file in replay-manifest.json replay-manifest.json.sigstore.json replay-manifest-approval.sigstore.json; do
+            [[ -s "$f/$file" ]] || { echo "::error::missing dry-run input $file"; exit 1; }
+          done
+          got="$(sha256sum < "$f/replay-manifest.json" | cut -d' ' -f1)"
+          [[ "$got" == "$WANT" ]] || { echo "::error::the manifest digest differs from the generator's handoff"; exit 1; }
           "$tool" trusted-root --out "$f/trusted_root.json"
           base="https://github.com/$GITHUB_REPOSITORY/.github/workflows"
           publisher="$base/replay-manifest-dryrun.yml@$GITHUB_REF"
           approver="$base/replay-manifest-dryrun-attest.yml@$GITHUB_REF"
           printf '%s\n%s\n' "$publisher" "$approver" > "$f/identities.txt"
-          sha="sha256:$(sha256sum < "$f/replay-manifest.json" | cut -d' ' -f1)"
           common=(--manifest "$f/replay-manifest.json" --publication "$f/replay-manifest.json.sigstore.json"
             --approval "$f/replay-manifest-approval.sigstore.json" --trusted-root "$f/trusted_root.json"
-            --repo "$GITHUB_REPOSITORY" --release "$RELEASE" --commit "$GITHUB_SHA" --sha256 "$sha")
+            --repo "$GITHUB_REPOSITORY" --release "$RELEASE" --commit "$GITHUB_SHA" --sha256 "sha256:$WANT")
 
           echo "::group::the dry run's own identities verify"
           "$tool" verify "${common[@]}" --publisher "$publisher" --approver "$approver" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -232,6 +269,6 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: replay-manifest-dryrun-fixture
+          name: replay-manifest-dryrun-fixture${{ github.run_attempt != '1' && format('-{0}', github.run_attempt) || '' }}
           path: ${{ runner.temp }}/fixture
           if-no-files-found: error

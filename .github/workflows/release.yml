@@ -114,6 +114,11 @@ jobs:
       - name: Validate and route the tag before any build
         id: route
         run: bash hack/release-tag.sh "$GITHUB_REF_NAME"
+      - name: Refuse a candidate rerun after GitHub Release creation
+        if: steps.route.outputs.candidate == 'true' && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash hack/release-cli-candidate.sh check-unpublished
 
   perf:
     needs: release-tag
