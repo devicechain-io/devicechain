@@ -159,9 +159,54 @@ Under migration locks, compare the entire predecessor or the entire owner-specif
 
 Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
 
+### Command routes
+
+Direct commands, batches, campaigns, rules and agent proposals enqueue work.
+The dispatcher sweeps, handles nudges and resumes devices through the same
+broker path. Only that path enters the per-boot SHADOW send counter. A
+broker acknowledgement says nothing about a downstream adapter's queue.
+
+Every route below has its own `_EXCLUSION_UNPROVEN` blocker. The full
+readiness scan reads the tenant's command and device stores. The subject
+identifies a setting or gives one example, including dormant definitions
+and disabled devices. Removing the example cannot establish that already
+issued responses, packets or download capabilities have drained. This
+build supplies no positive production drain proof for these routes.
+Only protocol tests simulate a tenant with all exclusions established.
+
+| Route | Delivery boundary |
+| --- | --- |
+| MARK_COMMAND_SENT | A caller takes a command in the mutation response and sends it elsewhere. |
+| CONFIRM_COMMAND_DISPATCH | A caller confirms a retained dispatch nonce before sending. |
+| HTTP_PULL | A pull consumer claims or reclaims commands and writes the HTTP response. |
+| LORAWAN | The outbound connector enqueues a downlink at the network server. |
+| LWM2M | The adapter sends immediately or when a sleeping device wakes. |
+| SPARKPLUG | The adapter publishes a command metric immediately or after BIRTH. Automatic rebirth requests repair protocol state. |
+| OTA | Assignment, rollout and sync can publish an update. Grants, grant publication and download redemption can continue it. Cancellation remains available. |
+| MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
+| DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
+
+Check exclusions at request, commit and takeover, including acknowledgement
+and release. Enforcing owners refuse legacy claims and excluded handoffs
+even if the route is configured later.
+
+A return to SHADOW is not unconditional. Once an activation is released, a
+lost exclusion does not stop the return. While the activation is still open it
+does: the coordinator refuses every further step, and the requested return
+waits behind that operation. It starts only when every exclusion is proven
+again, or through the signed ABORT that is still missing (see below).
+
+The MQTT 5 listener asks device-management for the tenant's mode before it
+writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
+A staged tenant gets no SHADOW answer, so clearing evidence for MQTT5 has to
+wait that long after STAGED, plus one socket write timeout.
+
+Review new call sites in `TestEveryActuationPathConsultsControlClaims` and
+new reservation sites in `TestCommandHandoffSiteInventory`.
+
 Also before enforcement is switched on:
 
-* Exclude the claims that leave in a response instead of through the broker: markCommandSent, confirmCommandDispatch and command pull. HANDOFFS_CLEAR does not count them, because another process hands the command to the device after the response.
+* Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod can still write policy while one is open. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. It needs a signed ABORT that an owner applies to a PREPARED stage.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.

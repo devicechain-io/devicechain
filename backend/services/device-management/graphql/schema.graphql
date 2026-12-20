@@ -9018,8 +9018,20 @@ type Query {
     ): [AlarmSuppressionStatus!]!
 }
 
+"""One route outside per-process command send accounting."""
+type ControlRouteEvidence {
+    """Route checked by the owning store."""
+    route: String!
+    """Tenant setting or example device requiring attention."""
+    subject: String!
+    """Whether previous sends have drained and the route is fenced against reopening."""
+    excluded: Boolean!
+}
+
 """Evidence for the platform's observe-only control admission readiness check."""
 type ControlAdmissionReadinessEvidence {
+    """Durable route observations from the full read. Empty on a capability probe."""
+    routes: [ControlRouteEvidence!]!
     """Tenant whose store was examined."""
     tenant: String!
     """Identity of the probed Kubernetes pod, when available."""

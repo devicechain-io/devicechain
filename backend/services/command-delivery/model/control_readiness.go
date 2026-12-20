@@ -62,6 +62,9 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 				CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt,
 			})
 			out.FloorCurrent = readinessFloorCurrent(floor, now)
+			if err := commandRouteEvidence(tx, out); err != nil {
+				return err
+			}
 			out.VerdictsCurrent, err = readinessVerdicts(tx, key, floor, now)
 			return err
 		})
@@ -159,4 +162,26 @@ func currentControlDecision(d control.Decision, readAt time.Time, floor commandC
 	default:
 		return false
 	}
+}
+
+// Use the command rows in the owner's full readiness snapshot. A retained
+// SENT nonce is actionable even if a previous adapter disconnected. The
+// absence of a row cannot disprove a claim already returned in a response.
+func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) error {
+	for _, check := range []struct {
+		route, operation string
+		statuses         []string
+	}{
+		{"MARK_COMMAND_SENT", "markCommandSent", claimableStatusStrings()},
+		{"CONFIRM_COMMAND_DISPATCH", "confirmCommandDispatch", []string{CommandSent.String()}},
+	} {
+		var devices []string
+		if err := tx.Model(&Command{}).Where("tenant_id = ? AND status IN ?", out.Tenant, check.statuses).Order("id").Limit(1).Pluck("device_token", &devices).Error; err != nil {
+			return err
+		}
+		if len(devices) > 0 {
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: "command:claim (" + check.operation + ") for device " + devices[0]})
+		}
+	}
+	return nil
 }

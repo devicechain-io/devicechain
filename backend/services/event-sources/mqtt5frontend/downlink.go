@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
 )
@@ -147,6 +148,16 @@ func (c *conn) onDownlinkAck(pid uint16) {
 	}
 }
 
+// The CONNECT grant and the enqueue decision both predate a possible
+// activation. Recheck under the write lock even on a PUBACK dequeue.
+func (c *conn) shadowDownlink() bool {
+	if c.s.downlinkPolicy == nil || c.grant == nil || c.grant.Tenant == "" {
+		return false
+	}
+	a, err := c.s.downlinkPolicy(c.ctx, c.grant.Tenant)
+	return err == nil && a.Verified && a.Tenant == c.grant.Tenant && a.Mode == control.ModeShadow && a.Epoch == 0 && a.Revision >= 0
+}
+
 // sendDownlink requires down.mu. Reserve a live identifier before writing the packet.
 func (c *conn) sendDownlink(out downlink) {
 	d := &c.down
@@ -169,6 +180,10 @@ func (c *conn) sendDownlink(out downlink) {
 	case <-c.done:
 		return
 	default:
+	}
+	if (control.Enforced || c.s.downlinkPolicy != nil) && !c.shadowDownlink() {
+		c.close()
+		return
 	}
 	c.writeDeadline()
 	if _, err := c.bw.Write(out.prefix); err != nil {

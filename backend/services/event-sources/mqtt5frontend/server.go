@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
@@ -79,6 +80,9 @@ type Server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
+	// The Preview listener has no owner projection. Only isolated tests
+	// supply a live tenant read. An enforcing build must fail closed without it.
+	downlinkPolicy     func(context.Context, string) (control.Activation, error)
 	downlinkAckTimeout time.Duration // downlinkAckTimeout; a test shortens it
 
 	// The Preview rollout must supply the separate queue connection and handoff readiness

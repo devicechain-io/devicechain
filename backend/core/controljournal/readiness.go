@@ -35,7 +35,17 @@ const (
 // protocol, tenant activation and qualification of the actual write paths.
 const WriterProtocol int32 = 2
 
+// RouteEvidence belongs to one full tenant store read. Excluded requires
+// proof of both prior drain and a fence against reopening. A missing row,
+// an empty subject or an idle device alone never constitutes that proof.
+type RouteEvidence struct {
+	Route    string
+	Subject  string
+	Excluded bool
+}
+
 type ReadinessEvidence struct {
+	Routes          []RouteEvidence
 	Tenant          string
 	WriterUID       string
 	WriterProtocol  int32

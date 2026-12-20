@@ -49,7 +49,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 					out.Paths = append(out.Paths, path.name)
 				}
 			}
-			return nil
+			return deviceRouteEvidence(tx, out)
 		})
 	if err != nil {
 		return out, readinessFailure("journal", err)
@@ -117,4 +117,44 @@ func matchesReadinessFloor(f control.ClaimFloor, tenant string, p rdb.EvidencePl
 	}
 	return p.Known && incarnation.Known && f.Valid() && f.Tenant == tenant &&
 		f.Group == p.Group && f.Placement == p.Generation && f.Incarnation == epoch
+}
+
+// ReadReadiness supplies one tenant-routed, repeatable-read transaction.
+// Include disabled devices and dormant definitions: re-enabling either is
+// not a new boot. Report one concrete example per route, never credentials
+// or document contents. Empty results do not establish prior wire drain,
+// including sessions, PSK bindings and issuers outside this store.
+func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) error {
+	tenant := out.Tenant
+	revisions := tx.Model(&DeviceConfigurationRevision{}).Select("device_id").Where("tenant_id = ?", tenant)
+	for _, check := range []struct {
+		route, setting string
+		query          *gorm.DB
+	}{
+		{"HTTP_PULL", "device type with commandChannel HTTP_PULL", tx.Model(&DeviceType{}).Where("command_channel = ?", CommandChannelHTTPPull)},
+		{"LORAWAN", "LoRaWAN integration", tx.Model(&Integration{}).Where("type IN ?", []IntegrationType{IntegrationChirpStackV4, IntegrationTTSV3})},
+		{"LWM2M", "LwM2M command definition", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "lwm2m.%")},
+		{"SPARKPLUG", "Sparkplug command definition", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "sparkplug.%")},
+		{"DESIRED_CONFIGURATION", "device with stored desired configuration", tx.Model(&Device{}).Where("id IN (?)", revisions)},
+	} {
+		var tokens []string
+		if err := check.query.Where("tenant_id = ?", tenant).Order("id").Limit(1).Pluck("token", &tokens).Error; err != nil {
+			return err
+		}
+		if len(tokens) > 0 {
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: check.setting + " " + tokens[0]})
+		}
+	}
+	// Neither OTA nor MQTT 5 requires a dedicated device type. A device
+	// can receive an assignment or connect without changing its profile.
+	var devices []string
+	if err := tx.Model(&Device{}).Where("tenant_id = ?", tenant).Order("id").Limit(1).Pluck("token", &devices).Error; err != nil {
+		return err
+	}
+	if len(devices) > 0 {
+		out.Routes = append(out.Routes,
+			controljournal.RouteEvidence{Route: "OTA", Subject: "OTA assignments and download grants possible for device " + devices[0]},
+			controljournal.RouteEvidence{Route: "MQTT5", Subject: "MQTT 5 sessions and queued downlinks not excluded for device " + devices[0]})
+	}
+	return nil
 }

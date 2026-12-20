@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
@@ -333,6 +334,12 @@ func (c *CalloutResponder) authorizeFrontendGrant(ctx context.Context, in messag
 		}
 	}
 	checkToken := func(ctx context.Context, token string) error {
+		if control.Enforced {
+			gate, ok := tokenStatus.(interface{ CheckMQTT5Session(context.Context) error })
+			if !ok || gate.CheckMQTT5Session(ctx) != nil {
+				return errors.New("MQTT 5 session exclusion unavailable")
+			}
+		}
 		_, refusal, err := tokenStatus.DeviceTokenQuarantineStatus(ctx, token)
 		if err != nil {
 			return err

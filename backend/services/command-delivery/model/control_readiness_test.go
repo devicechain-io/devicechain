@@ -209,3 +209,26 @@ func TestReadinessRequiresCurrentVerdictForSentCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, current)
 }
+
+func TestCommandRouteEvidenceReadsDurableState(t *testing.T) {
+	api := newTestApi(t)
+	ctx := as(tenantCtx(), personClaims())
+	cmd := enqueueFor(t, api, ctx, "command", "pump")
+	db := api.RDB.DB(ctx)
+	check := func(want string) {
+		out := controljournal.ReadinessEvidence{Tenant: "acme"}
+		require.NoError(t, commandRouteEvidence(db, &out))
+		require.Len(t, out.Routes, 1)
+		require.Equal(t, want, out.Routes[0].Route)
+		require.Contains(t, out.Routes[0].Subject, "pump")
+		require.False(t, out.Routes[0].Excluded)
+	}
+	check("MARK_COMMAND_SENT")
+	_, won, err := api.MarkSentByToken(ctx, cmd.Token)
+	require.NoError(t, err)
+	require.True(t, won)
+	check("CONFIRM_COMMAND_DISPATCH")
+	other := controljournal.ReadinessEvidence{Tenant: "peer"}
+	require.NoError(t, commandRouteEvidence(api.RDB.DB(core.WithTenant(ctx, "peer")), &other))
+	require.Empty(t, other.Routes)
+}
