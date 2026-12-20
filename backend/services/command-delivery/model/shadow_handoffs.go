@@ -22,7 +22,9 @@ import (
 
 // One durable obligation covers every send by this process for a tenant.
 // Only this boot can attest to its local zero. A crash, even between sends,
-// leaves the obligation for independent fencing. There is no expiry.
+// leaves the obligation for independent fencing. So does a live boot whose broker
+// connection was replaced around a failed publish: it can never prove that publish
+// left the old socket (see messaging.PublishBarrier). There is no expiry.
 type shadowBoot struct {
 	TenantId  string    `gorm:"primaryKey"`
 	BootID    string    `gorm:"primaryKey"`
@@ -142,7 +144,7 @@ func unresolvedBoot(boot string) error {
 	return fmt.Errorf("%w: unresolved SHADOW handoffs for boot %s", errControlDeferred, boot)
 }
 
-// ShadowPublishFailed coalesces failures on the same connection. No flush
+// ShadowPublishFailed coalesces failures on the same socket. No flush
 // runs on the dispatch path. Even an unknown writer leaves an obligation.
 func ShadowPublishFailed(ctx context.Context, barrier messaging.PublishBarrier) {
 	c, ok := ctx.Value(shadowClaimKey{}).(*shadowCount)
@@ -158,7 +160,8 @@ func ShadowPublishFailed(ctx context.Context, barrier messaging.PublishBarrier) 
 }
 
 // The tenant mutex excludes new entries through withdrawal. No SQL lock
-// is held during a round trip. A failed proof leaves the boot unresolved.
+// is held during a round trip. A failed proof leaves the boot unresolved, and
+// a barrier whose socket is gone fails every time, for the life of this boot.
 func (c *shadowCount) drained(ctx context.Context) bool {
 	if c.open != 0 {
 		return false
