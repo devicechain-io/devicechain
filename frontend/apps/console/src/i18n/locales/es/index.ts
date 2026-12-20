@@ -14,6 +14,7 @@ import esNav from './nav.json';
 import esAdminNav from './adminNav.json';
 import esUserMenu from './userMenu.json';
 import esTheme from './theme.json';
+import deviceEsim from './deviceEsim.json';
 import esDevices from './devices.json';
 import esApprovals from './approvals.json';
 import esAutomationReview from './automationReview.json';
@@ -60,6 +61,7 @@ const es = {
     adminNav: esAdminNav,
     userMenu: esUserMenu,
     theme: esTheme,
+    deviceEsim,
     devices: esDevices,
     alarms: esAlarms,
     approvals: esApprovals,
