@@ -619,10 +619,12 @@ func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
 		SELECT tenant_id, id, now(), '[]', 'x', 'ACCESS_TOKEN' FROM "device-management".devices WHERE token LIKE 'bulk-%'`).Error)
 	require.NoError(t, db.Exec(`ANALYZE`).Error)
-	query, err := connectReplacementQuery(mgr.Database)
+	column, err := connectReplacementColumn(mgr.Database)
 	require.NoError(t, err)
 	var plan []string
-	require.NoError(t, db.Raw(`EXPLAIN (ANALYZE, BUFFERS) `+query, never.ID, never.TenantId, never.DeviceId).Scan(&plan).Error)
+	require.NoError(t, db.Raw(`EXPLAIN (ANALYZE, BUFFERS) SELECT `+column+` FROM "device-management".device_credentials
+		AS device_credentials WHERE id = ? AND tenant_id = ? AND device_id = ? AND deleted_at IS NULL`,
+		never.ID, never.TenantId, never.DeviceId).Scan(&plan).Error)
 	text := strings.Join(plan, "\n")
 	t.Log("\n" + text)
 	require.Contains(t, text, "idx_device-management_device_replacements_device_id")

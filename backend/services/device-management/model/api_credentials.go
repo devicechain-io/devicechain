@@ -861,10 +861,12 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 // is everything a device never replaced needs, and a replaced unit is still accepted on its
 // ordinary topic once outgoingSessionLimit has passed. It is logged so it is not silent.
 func (api *Api) connectReplacement(ctx context.Context, cred *DeviceCredential) uint {
-	query, err := connectReplacementQuery(api.RDB.Database)
+	column, err := connectReplacementColumn(api.RDB.Database)
 	var id uint
 	if err == nil {
-		err = api.RDB.DB(ctx).Raw(query, cred.ID, cred.TenantId, cred.DeviceId).Scan(&id).Error
+		err = api.RDB.DB(ctx).Model(&DeviceCredential{}).Select(column).
+			Where("device_credentials.id = ? AND device_credentials.device_id = ?", cred.ID, cred.DeviceId).
+			Scan(&id).Error
 	}
 	if err != nil {
 		log.Warn().Err(err).Str("tenant", cred.TenantId).
@@ -874,21 +876,16 @@ func (api *Api) connectReplacement(ctx context.Context, cred *DeviceCredential) 
 	return id
 }
 
-// connectReplacementQuery is connectReplacement's statement; its arguments are the credential's
-// id, tenant and device.
-func connectReplacementQuery(db *gorm.DB) (string, error) {
+// connectReplacementColumn is what connectReplacement selects from the credential's row. The
+// journal is matched on the credential's own tenant, which the tenant-scope callback has bound.
+func connectReplacementColumn(db *gorm.DB) (string, error) {
 	journal, err := journalTable(db, &DeviceReplacement{})
 	if err != nil {
 		return "", err
 	}
-	creds, err := journalTable(db, &DeviceCredential{})
-	if err != nil {
-		return "", err
-	}
-	quote := (&gorm.Statement{DB: db}).Quote
-	return "SELECT CASE WHEN c.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " + quote(journal) +
-		" AS swap WHERE swap.device_id = c.device_id AND swap.tenant_id = c.tenant_id AND swap.deleted_at IS NULL), 0) END" +
-		" FROM " + quote(creds) + " AS c WHERE c.id = ? AND c.tenant_id = ? AND c.device_id = ?", nil
+	return "CASE WHEN device_credentials.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " +
+		(&gorm.Statement{DB: db}).Quote(journal) + " AS swap WHERE swap.device_id = device_credentials.device_id" +
+		" AND swap.tenant_id = device_credentials.tenant_id AND swap.deleted_at IS NULL), 0) END", nil
 }
 
 // markMetadataUnread marks the device of each row a narrow lookup found as read without
