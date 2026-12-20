@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Toaster, toast as sonnerToast } from 'sonner';
+import { useTranslation } from 'react-i18next';
 
 /**
  * Toast system, backed by `sonner` (the toast library shadcn/ui ships).
@@ -38,10 +39,12 @@ export function useToast(): ToastAPI {
  * root mount point is unchanged.
  */
 export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useTranslation('common');
   return (
     <>
       {children}
-      <Toaster position="top-right" theme="dark" richColors closeButton />
+      <Toaster position="top-right" theme="dark" richColors closeButton
+        containerAriaLabel={t('notifications')} toastOptions={{ closeButtonAriaLabel: t('dismiss') }} />
     </>
   );
 }
