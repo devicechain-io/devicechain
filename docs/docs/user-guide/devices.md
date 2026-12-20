@@ -36,6 +36,14 @@ The list shows 20 devices per page. Select a row to open that device's page. The
 How DeviceChain decides whether a device is online is explained in
 [Device presence](/concepts/device-presence).
 
+## eSIM inventory {#esim-inventory}
+
+On a device page, open **eSIM** to see the connectivity provider, active profile, EID, ICCID, source, and observation time. The inventory appears after the device sends an MQTT eSIM report or an operator records it. EID and ICCID show only the last four digits unless you have `device:esim:identifiers:read`.
+
+If you have tenant-wide `device:write` and `device:esim:identifiers:read`, choose **Record eSIM** and enter at least one identifier. Blank fields clear values from an earlier operator entry. A device report takes priority, including one received while the dialog is open.
+
+In the device list, set **Has eSIM** or enter a connectivity provider and choose **Apply eSIM filters**. The provider matches the recorded label exactly. With identifier access, you can also search by a full EID or ICCID. Exact identifiers stay out of the page URL and browser history. **Export CSV** uses the applied filters.
+
 ## Adding one device
 
 Choose **New device**.

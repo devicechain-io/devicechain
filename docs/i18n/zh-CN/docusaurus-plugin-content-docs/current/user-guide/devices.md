@@ -27,6 +27,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concepts/device-presence)。
 
+## eSIM 清单 {#esim-inventory}
+
+在设备页面打开 **eSIM**，即可查看连接服务提供商、活动配置文件、EID、ICCID、来源和记录时间。设备通过 MQTT 上报或操作员录入后会显示清单。拥有 `device:esim:identifiers:read` 权限的用户可以查看完整标识符，其他用户只能看到末四位。
+
+拥有整个租户的 `device:write` 和 `device:esim:identifiers:read` 权限时，可选择 **录入 eSIM**，并输入至少一个标识符。留空的字段会清除操作员此前录入的值。设备上报始终优先，包括对话框打开期间收到的上报。
+
+在设备列表中设置 **有 eSIM** 或输入连接服务提供商，然后选择 **应用 eSIM 筛选条件**。提供商必须与清单中的名称完全匹配。有标识符读取权限时，也可以按完整 EID 或 ICCID 搜索。完整标识符不会进入页面网址或浏览器历史记录。**导出 CSV** 会使用已应用的筛选条件。
+
 ## 添加单台设备 {#adding-one-device}
 
 选择 **New device**（新建设备）。

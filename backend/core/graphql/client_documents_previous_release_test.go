@@ -58,7 +58,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "listDevices",
-		Why:    esimFilterSkew,
+		Why:    "Unfiltered lists omit the new criteria. An older pod's refusal of an applied eSIM filter leaves the selected filters in place and tells the caller to clear them or retry. The export cannot silently broaden the criteria.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceESIM": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "DEVICE_ESIM_REFUSALS",
+		Why:    "The standalone inventory read recognises the old schema's missing Device.esim field. The base device read still works and the eSIM tab stays hidden.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "SEED_ESIM_REFUSALS",
+		Why:    "The action is shown after a successful inventory read. A write may still reach an older pod, so an unserved mutation is reported as unavailable.",
 	},
 	"frontend/packages/dashboards/src/queries.ts#DashboardListDevices": {
 		Probe:  "frontend/packages/dashboards/src/queries.ts",

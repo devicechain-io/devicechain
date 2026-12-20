@@ -1295,6 +1295,20 @@ export type DeviceCredentialUpdateRequest = {
   metadata?: string | null | undefined;
 };
 
+/** Operator snapshot for one device. Supply at least one identifier. Omitted fields are cleared. */
+export type DeviceEsimSeedRequest = {
+  /** Active profile label, up to 128 characters. */
+  activeProfile?: string | null | undefined;
+  /** Connectivity provider label, up to 128 characters. */
+  connectivityProvider?: string | null | undefined;
+  /** Token of the device in this tenant. */
+  deviceToken: string;
+  /** The 32-digit eUICC identifier, including check digits. */
+  eid?: string | null | undefined;
+  /** The active profile identifier, including its check digit. */
+  iccid?: string | null | undefined;
+};
+
 /** A free-text classification field whose values in use facetValues can list. */
 export type DeviceFacet =
   /** The category field of device profiles. */
@@ -1763,6 +1777,13 @@ export type DeviceUpdateRequest = {
   /** New name, or null to clear it. */
   name?: string | null | undefined;
 };
+
+/** Origin of an eSIM inventory observation. */
+export type EsimInventorySource =
+  /** Inventory observed by the device. */
+  | 'DEVICE_REPORT'
+  /** Inventory seeded by an operator. */
+  | 'OPERATOR_SEED';
 
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
@@ -3187,6 +3208,20 @@ export type DeviceInstalledPositionQueryVariables = Exact<{
 
 
 export type DeviceInstalledPositionQuery = { devicesByToken: Array<{ installedPosition: { latitude: number, longitude: number } | null }> };
+
+export type DeviceEsimQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DeviceEsimQuery = { devicesByToken: Array<{ esim: { eid: string | null, iccid: string | null, activeProfile: string | null, connectivityProvider: string | null, source: EsimInventorySource, observedAt: string } | null }> };
+
+export type SeedDeviceEsimMutationVariables = Exact<{
+  request: DeviceEsimSeedRequest;
+}>;
+
+
+export type SeedDeviceEsimMutation = { seedDeviceEsim: boolean };
 
 export type DeviceTokenQuarantineQueryVariables = Exact<{
   token: string;
@@ -5870,6 +5905,25 @@ export const DeviceInstalledPositionDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceInstalledPositionQuery, DeviceInstalledPositionQueryVariables>;
+export const DeviceEsimDocument = new TypedDocumentString(`
+    query DeviceESIM($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    esim {
+      eid
+      iccid
+      activeProfile
+      connectivityProvider
+      source
+      observedAt
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceEsimQuery, DeviceEsimQueryVariables>;
+export const SeedDeviceEsimDocument = new TypedDocumentString(`
+    mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {
+  seedDeviceEsim(request: $request)
+}
+    `) as unknown as TypedDocumentString<SeedDeviceEsimMutation, SeedDeviceEsimMutationVariables>;
 export const DeviceTokenQuarantineDocument = new TypedDocumentString(`
     query DeviceTokenQuarantine($token: String!) {
   deviceTokenQuarantine(token: $token) {
