@@ -114,6 +114,7 @@ func (d InstallDatabases) run(ctx context.Context, stage MarkerStage, adoption *
 			}
 			r.inspect(ctx, conn, db, login, label, i == 0, stage)
 			if adoption == nil && stage != Prepared && i == 1 {
+				waitForSessions(ctx, conn, conn) // a previous check's own may still be closing
 				r.check(onlyRuntimeSession(ctx, conn, conn), area+" competing runtime session")
 			}
 			if adoption == nil && stage == Resuming && area == "fleet" && i == 0 {

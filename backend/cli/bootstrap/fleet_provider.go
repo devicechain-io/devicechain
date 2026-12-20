@@ -277,6 +277,15 @@ type providerRun struct {
 	um, fleet                *providerConnection
 	operator, temporary, sid string
 	inputs                   map[string][]byte
+	// databaseCheck replaces the real verification in tests.
+	databaseCheck func(context.Context, provider.MarkerStage) provider.DatabaseReport
+}
+
+func (r *providerRun) verifyDatabases(ctx context.Context, stage provider.MarkerStage) provider.DatabaseReport {
+	if r.databaseCheck != nil {
+		return r.databaseCheck(ctx, stage)
+	}
+	return r.p.installDatabases(r.inputs).VerifyDatabases(ctx, stage)
 }
 
 func (r *providerRun) close() {
@@ -284,8 +293,21 @@ func (r *providerRun) close() {
 	r.fleet.close()
 }
 
+// connect is the only way to the databases, so a bootstrap cannot reach the
+// step that consumes a marker without the full verification, whichever command
+// started it. Callers connect again under the lease. The verification comes
+// first because it refuses any other runtime session, this run's included.
 func (r *providerRun) connect(ctx context.Context) error {
 	resume := r.o.Operation == "resume"
+	if resume || r.o.Operation == "bootstrap" {
+		stage := provider.Pending
+		if resume {
+			stage = provider.Resuming
+		}
+		if len(r.verifyDatabases(ctx, stage).Problems) != 0 {
+			return errProviderDB
+		}
+	}
 	for _, d := range []*providerConnection{r.um, r.fleet} {
 		if d.connect(ctx) != nil || d.preflight(r.o.Operation == "bootstrap" || resume, resume) != nil {
 			return errProviderDB

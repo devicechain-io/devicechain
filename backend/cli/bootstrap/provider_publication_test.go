@@ -315,16 +315,20 @@ func TestProviderDelayedCreation(t *testing.T) {
 		time.AfterFunc(time.Second, func() { committed <- f.d.Tracker().Create(tlsRouteGVR, o, "fleet") })
 		return true, nil, errors.New("timed out")
 	})
-	require.ErrorContains(t, f.run(), "acknowledgement lost")
+	err := f.run()
 	require.NoError(t, <-committed)
-	// Only the issuer UID was acknowledged. A late POST is indistinguishable
-	// from a replacement until the operator verifies the creation UID.
-	require.ErrorContains(t, f.run(), "API audit logs")
-	_, err := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
-	require.True(t, apierrors.IsNotFound(err))
-	live, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.ErrorContains(t, err, "acknowledgement lost")
+	// Only a recorded UID permits deletion. Waiting for the late route is what lets the error name
+	// it, so the operator learns that it is public. The acknowledged issuer route is closed.
+	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
+	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
 	require.NoError(t, err)
-	require.EqualValues(t, "delayed", live.(*unstructured.Unstructured).GetUID())
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+	// Once the operator has closed it, the same request finishes.
+	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+	f.d.ReactionChain = f.d.ReactionChain[1:]
+	f.judge("")
 }
 
 func TestProviderRouteOwnership(t *testing.T) {
@@ -433,11 +437,9 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm.Immutable = frozen
 	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	// Restoring the bytes cannot restore the pinned resource version.
-	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
-	r.policyCA = ""
+	r.policyCA = "" // the repaired ConfigMap is a new version, and a run accepts only one
+	f.writes = nil  // this test's own two updates
 	require.NoError(t, r.backendTLS(ctx, g))
-	f.writes = nil // exclude the fixture's ConfigMap edits
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)
 	tls["certificateRefs"] = []any{map[string]any{"name": "fleet-identity-tls", "namespace": "other"}}

@@ -88,6 +88,8 @@ func (d *providerConnection) connect(ctx context.Context) error {
 
 // The DBA designates both empty targets in advance. Neither an unmarked
 // database nor a matching name in another cluster is evidence of ownership.
+// Whether a pending target is empty is not asked here: providerRun.connect has
+// the full verification answer it first.
 func (d *providerConnection) preflight(initial, resume bool) error {
 	for _, pair := range []struct {
 		db    *gorm.DB
@@ -104,14 +106,6 @@ AND (d.datdba=r.oid OR NOT has_database_privilege(d.oid,'CREATE,TEMP'))
 FROM pg_database d JOIN pg_roles r ON r.rolname=current_user WHERE d.datname=current_database()`, d.Database, pair.name, pair.owner).Row().Scan(&marker, &ok)
 		if err != nil || !ok || !d.accepts(marker, initial, resume) {
 			return errProviderDB
-		}
-		if marker == "pending:"+d.marker {
-			var empty bool
-			if pair.db.Raw(`SELECT NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('public','information_schema'))
-AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace)
-AND NOT EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace='public'::regnamespace)`).Row().Scan(&empty) != nil || !empty {
-				return errProviderDB
-			}
 		}
 	}
 	return nil

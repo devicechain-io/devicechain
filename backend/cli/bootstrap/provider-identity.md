@@ -67,6 +67,11 @@ placeholders with the exact issuer and the Realm digest returned by plan.
 - Identity uses `pending:devicechain-provider-identity:v1:<issuer>`.
 - Fleet uses `pending:devicechain-provider-fleet:v1:<digest>`.
 
+Before `provider bootstrap`, `provider resume` or `provider install` consumes
+a marker, and again under the cluster lease, dcctl verifies all four logins
+over TLS with password authentication and requires a pending database to be
+empty. It refuses one whose emptiness it cannot establish.
+
 The bootstrap operation consumes these markers and runs the two migration
 chains as the respective owners. Only runtime credentials go to the workloads.
 The Fleet role covers the inventory API and observe-only adoption. Provision
