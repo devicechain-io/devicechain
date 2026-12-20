@@ -991,6 +991,7 @@ selftest_baseline() {
 selftest_baseline_routing() (
   # Excerpt of v1.18.0 bootstrap local --help, plus its recorded refusal of the old argv.
   local bootstrap_flag=""
+  # shellcheck disable=SC2329 # called by name through baseline_local_dcctl
   recorded_dcctl() {
     case "$*" in
       'bootstrap local --help')
