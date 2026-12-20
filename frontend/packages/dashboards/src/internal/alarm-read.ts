@@ -1,6 +1,12 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// The one read of an alarm page. DashboardAlarms asks for the display fields (alarm name, last
+// reading's metric and unit, the device's name). An older service refuses exactly those fields, and
+// the read then sends DashboardAlarmsBase (the same page without them), so a rolling upgrade shows
+// today's text instead of an error. The refusal is remembered only until the next capability check
+// (see schema-fallback.ts). Any other failure (authorization, network) is the caller's, untouched.
+
 import { gql } from '@devicechain/client';
 
 import { ALARMS_QUERY, ALARMS_QUERY_BASE, type AlarmsQueryResult, type AlarmSearchCriteriaInput } from './alarm-doc';
