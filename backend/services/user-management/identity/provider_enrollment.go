@@ -69,21 +69,26 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 	if err != nil || canonical != email || len(temp) < 24 || len(temp) > 72 || !begin && (len(password) < 12 || len(password) > 72 || password == temp || !credential.IsTOTPCodeShape(code)) {
 		return reply, errRealm
 	}
+	refuseBeforePasswordCheck := func() (enrollmentReply, error) {
+		if m.credentials != nil {
+			m.credentials.CompareDummyIdentityPassword(ctx, temp)
+		}
+		return enrollmentReply{}, errRealm
+	}
 	id, err := m.iam.IdentityByEmail(ctx, email)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return reply, errRealm
+		return refuseBeforePasswordCheck()
 	}
 	if err != nil {
 		return reply, err
 	}
 	if id.Enabled || id.Email != email {
-		return reply, errRealm
+		return refuseBeforePasswordCheck()
 	}
 	// A failed code spends the pending factor's durable budget even though
 	// confirmation is refused. A storage error rolls everything back.
 	var refused bool
-	// Until the temporary password has matched, a failure looks like a refusal. An unknown
-	// address never gets this far, so any other answer would tell that this one exists.
+	// Until the temporary password has matched, failures here are reported as refusals.
 	var verified bool
 	err = m.db.DB(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
 		live, err := rdb.LockPinned[iam.Identity](tx, id.ID, "UPDATE")
@@ -172,6 +177,15 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		reply.Recovery = codes
 		return nil
 	})
+	if !verified && errors.Is(err, errRealm) {
+		return refuseBeforePasswordCheck()
+	}
+	// A throttled account was refused before any compare. Only an account that exists can be throttled,
+	// so without this the refusal would be the one answer that skips the work and tells the caller so.
+	var throttled *credential.ThrottledError
+	if !verified && errors.As(err, &throttled) && m.credentials != nil {
+		m.credentials.CompareDummyIdentityPasswordAfterThrottle(temp)
+	}
 	if err != nil && !verified && !enrollmentRefused(err) {
 		log.Error().Err(err).Msg("Provider enrollment failed before the temporary password was checked. The caller was refused.")
 		return enrollmentReply{}, errRealm
