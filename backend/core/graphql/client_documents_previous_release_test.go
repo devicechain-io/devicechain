@@ -85,6 +85,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusesDisplayFields",
 		Why:    "DashboardAlarms asks for alarmName, lastValueMetricKey, unit and originatorName. On an older pod's refusal of exactly those fields, readAlarmPage sends DashboardAlarmsBase (the same page without them) and remembers; the widgets then show the alarm key, the device token and a bare number.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmNames": {
+		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
+		Symbol: "ALARM_NAME_REFUSALS",
+		Why:    "readAlarmNames asks for alarmName and originatorName through the shared SchemaFallback and refusedAsUnserved; on an older pod's refusal of exactly those fields it answers with no names and remembers, so the Alarms page and the device tab show the alarm key and the device token",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
 		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
 		Symbol: "ALARM_NAME_REFUSALS",
