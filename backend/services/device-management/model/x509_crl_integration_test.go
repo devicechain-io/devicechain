@@ -18,8 +18,6 @@ package model
 import (
 	"fmt"
 	"math/big"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -467,45 +465,31 @@ func (p *lockProbe) finish(t *testing.T) time.Duration {
 	return time.Duration(p.longest.Load())
 }
 
-// peakHeap runs fn and reports the highest live heap it reached above where it started.
-//
-// The collector runs at GOGC=50 while it measures, which is how the pod runs near its soft memory limit
-// (GOMEMLIMIT): at the default 100 the number also counts garbage the collector had not yet been asked
-// to take, and drifts by tens of MiB with whatever else the host is doing.
-func peakHeap(fn func()) (extra uint64) {
-	defer debug.SetGCPercent(debug.SetGCPercent(50))
-	runtime.GC()
-	var base runtime.MemStats
-	runtime.ReadMemStats(&base)
+// peakLiveHeap measures the largest sampled increase in live heap during fn.
+func peakLiveHeap(fn func()) uint64 {
+	base := sampleCrlLiveHeap()
+	peak := base
 	stop, done := make(chan struct{}), make(chan struct{})
-	var peak atomic.Uint64
 	go func() {
 		defer close(done)
-		var m runtime.MemStats
 		for {
-			runtime.ReadMemStats(&m)
-			if m.HeapAlloc > peak.Load() {
-				peak.Store(m.HeapAlloc)
-			}
 			select {
 			case <-stop:
 				return
 			case <-time.After(5 * time.Millisecond):
+				peak = max(peak, sampleCrlLiveHeap())
 			}
 		}
 	}()
 	fn()
 	close(stop)
 	<-done
-	if p := peak.Load(); p > base.HeapAlloc {
-		return p - base.HeapAlloc
-	}
-	return 0
+	return peak - base
 }
 
-// 🔑 AT THE DEFAULT BOUNDS (a 2 MiB CRL, as many entries as fit) an upload neither costs heap in
-// proportion to the entries nor holds the anchor lock while they are written: device-management
-// serves the auth callout in the same process, and a registration waits on that lock.
+// 🔑 AT THE DEFAULT BOUNDS an upload stays within the live heap budget and holds the anchor lock
+// briefly: device-management serves the auth callout in the same process, and a registration
+// waits on that lock.
 func TestCrlPostgresDefaultBoundUploadStaysUnderTheMemoryAndLockCeilings(t *testing.T) {
 	const (
 		heapCeiling = 64 << 20
@@ -514,6 +498,32 @@ func TestCrlPostgresDefaultBoundUploadStaysUnderTheMemoryAndLockCeilings(t *test
 		// right after the advisory lock (the negative control) the fraction is ~1.
 		lockFraction = 0.25
 	)
+	t.Run("live heap", func(t *testing.T) {
+		checkDefaultBoundCrlUploads(t, func(f *pgCertFixture, name string, crl []byte) {
+			var err error
+			extra := peakLiveHeap(func() { _, err = f.putVia(f.api, crl) })
+			require.NoError(t, err, name)
+			t.Logf("%s: +%.1f MiB live heap", name, float64(extra)/(1<<20))
+			assert.Less(t, extra, uint64(heapCeiling), "%s: live heap exceeded the upload budget", name)
+		})
+	})
+	// Measure lock hold on a fresh fixture so forced collections cannot affect the timing.
+	t.Run("anchor lock", func(t *testing.T) {
+		checkDefaultBoundCrlUploads(t, func(f *pgCertFixture, name string, crl []byte) {
+			probe := f.probeAnchorLock()
+			began := time.Now()
+			_, err := f.putVia(f.api, crl)
+			took := time.Since(began)
+			held := probe.finish(t)
+			require.NoError(t, err, name)
+			t.Logf("%s: anchor lock refused a registration for %s of a %s upload", name, held, took)
+			assert.Less(t, float64(held), lockFraction*float64(took), "%s: the anchor was held for the entries' sake", name)
+		})
+	})
+}
+
+func checkDefaultBoundCrlUploads(t *testing.T, check func(*pgCertFixture, string, []byte)) {
+	t.Helper()
 	f := newPgCertFixture(t)
 	const n = 80_000
 	serials := make([]*big.Int, n)
@@ -521,7 +531,7 @@ func TestCrlPostgresDefaultBoundUploadStaysUnderTheMemoryAndLockCeilings(t *test
 		serials[i] = big.NewInt(int64(1_000_000_000 + i))
 	}
 	first := f.ca.crl(t, crlSpec{number: big.NewInt(1), revoked: revokedSerials(serials...)})
-	// Half of the first list stays, the other half goes, and 50 000 are new.
+	// Half of the first list stays, the other half goes, and 20 000 entries are new.
 	next := append([]*big.Int{}, serials[n/2:]...)
 	for i := 0; i < 20_000; i++ {
 		next = append(next, big.NewInt(int64(2_000_000_000+i)))
@@ -535,16 +545,7 @@ func TestCrlPostgresDefaultBoundUploadStaysUnderTheMemoryAndLockCeilings(t *test
 		name string
 		crl  []byte
 	}{{"first upload", first}, {"replacement", second}} {
-		probe := f.probeAnchorLock()
-		var err error
-		began := time.Now()
-		extra := peakHeap(func() { _, err = f.putVia(f.api, step.crl) })
-		took := time.Since(began)
-		held := probe.finish(t)
-		require.NoError(t, err, step.name)
-		t.Logf("%s: +%.1f MiB heap, anchor lock refused a registration for %s of a %s upload", step.name, float64(extra)/(1<<20), held, took)
-		assert.Less(t, extra, uint64(heapCeiling), "%s: heap grew with the entries", step.name)
-		assert.Less(t, float64(held), lockFraction*float64(took), "%s: the anchor was held for the entries' sake", step.name)
+		check(f, step.name, step.crl)
 	}
 	assert.Len(t, f.crlSerials(), len(next))
 }

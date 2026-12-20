@@ -92,6 +92,9 @@ type Api struct {
 	ProfileCapabilitiesEnabled bool
 
 	commandEvidence commandEvidencePools
+
+	// attributeControlReadBudgetForTest gives PostgreSQL journal tests their own read budget.
+	attributeControlReadBudgetForTest time.Duration
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
 	suppressionCache              suppressionCache
