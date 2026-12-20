@@ -83,7 +83,7 @@
 //
 // It was left on its own wiring rather than converted. command-delivery needs the same gap
 // after GraphQL, for a record that must outlive the last request, so that gap has a hook
-// (StopWith). The other one, between NATS and Rdb, has no caller and no hook.
+// (OnGraphQLStopped). The other one, between NATS and Rdb, has no caller and no hook.
 package service
 
 import (
@@ -263,6 +263,9 @@ type Service struct {
 	// otherwise. It is not in Managers because nothing outside this package drives it.
 	probes *probeServer
 
+	// graphQLStopped is the step OnGraphQLStopped set, or nil.
+	graphQLStopped func(context.Context)
+
 	safetyGatesOnce sync.Once
 	safetyGates     *governance.SafetyGates
 
@@ -432,24 +435,25 @@ func (s *Service) Start(ctx context.Context) error {
 	})
 }
 
-// Stop stops the managers in the reverse order.
-func (s *Service) Stop(ctx context.Context) error { return s.StopWith(ctx, nil) }
+// OnGraphQLStopped sets one step for the first downward gap of Stop: it runs once the GraphQL
+// server has stopped, so every request it accepted has finished, and while the broker and the
+// database are still up. It is for state that must outlive the last request. If the GraphQL
+// server could not join its requests, Stop returns that error and the step does not run. A
+// service without a GraphQL server has no such gap, and the step does not run there either.
+// Call it before Stop, from the same callback.
+func (s *Service) OnGraphQLStopped(step func(context.Context)) { s.graphQLStopped = step }
 
-// StopWith is Stop with one step in the first downward gap: afterGraphQL runs once the
-// GraphQL server has stopped, so every request it accepted has finished, and while the broker
-// and the database are still up. It is for state that must outlive the last request. If the
-// GraphQL server could not join its requests, its error is returned and the step does not run.
-// A service without a GraphQL server has no such gap, and the step does not run there either.
-func (s *Service) StopWith(ctx context.Context, afterGraphQL func(context.Context)) error {
+// Stop stops the managers in the reverse order.
+func (s *Service) Stop(ctx context.Context) error {
 	return s.reverse(ctx, "stopping", func(c core.LifecycleComponent) func(context.Context) error {
-		if afterGraphQL == nil || c != core.LifecycleComponent(s.GraphQL) {
+		if s.graphQLStopped == nil || c != core.LifecycleComponent(s.GraphQL) {
 			return c.Stop
 		}
 		return func(ctx context.Context) error {
 			if err := c.Stop(ctx); err != nil {
 				return err
 			}
-			afterGraphQL(ctx)
+			s.graphQLStopped(ctx)
 			return nil
 		}
 	})

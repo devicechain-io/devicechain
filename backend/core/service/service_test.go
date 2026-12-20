@@ -296,9 +296,9 @@ func TestTheWalkGoesForwardToComeUpAndBackwardToGoDown(t *testing.T) {
 			"on a connection that is already draining")
 }
 
-// StopWith's step sits after the GraphQL server and before the broker, and a server that could
-// not stop must keep it from running.
-func TestStopWithRunsBetweenGraphQLAndTheBroker(t *testing.T) {
+// The OnGraphQLStopped step sits after the GraphQL server and before the broker, and a server
+// that could not stop must keep it from running.
+func TestOnGraphQLStoppedRunsBetweenGraphQLAndTheBroker(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		host, port := startEmbeddedNats(t)
 		ms := testMicroservice(t)
@@ -315,7 +315,8 @@ func TestStopWithRunsBetweenGraphQLAndTheBroker(t *testing.T) {
 		require.NoError(t, gql.Initialize(context.Background()))
 		svc := FromManagers(ms, Managers{Nats: nats, GraphQL: gql})
 		log = nil
-		err := svc.StopWith(context.Background(), func(context.Context) { log = append(log, "step") })
+		svc.OnGraphQLStopped(func(context.Context) { log = append(log, "step") })
+		err := svc.Stop(context.Background())
 		if failed {
 			require.ErrorContains(t, err, "a request is still running")
 			require.NotContains(t, log, "step")

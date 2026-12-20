@@ -847,7 +847,8 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	// GraphQL and pull requests can still be claiming until the server has joined them, so the
 	// registration goes after that and before the broker connection and the database close.
-	err = Svc.StopWith(ctx, retireShadowBoot)
+	Svc.OnGraphQLStopped(retireShadowBoot)
+	err = Svc.Stop(ctx)
 	if Api != nil {
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
