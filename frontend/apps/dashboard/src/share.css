@@ -2,9 +2,29 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 :root {
+  color-scheme: light dark;
+  --foreground: 212 44% 16%;
+  --background: 208 36% 95%;
+  --card: 0 0% 100%;
+  --border: 209 34% 86%;
+  --input: 210 18% 54%;
+  --muted-foreground: 210 23% 33%;
+  --chart-background: 210 33% 96%;
   font-family: system-ui, sans-serif;
-  color: #17283b;
-  background: #eef3f7;
+  color: hsl(var(--foreground));
+  background: hsl(var(--background));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --foreground: 210 32% 92%;
+    --background: 216 27% 11%;
+    --card: 215 23% 17%;
+    --border: 211 19% 31%;
+    --input: 210 18% 50%;
+    --muted-foreground: 210 23% 74%;
+    --chart-background: 215 23% 14%;
+  }
 }
 
 body {
@@ -16,25 +36,8 @@ body {
 }
 
 .share-page[data-dc-depth] {
-  --background: 207 36% 95%;
-  --card: 0 0% 100%;
-  --border: 209 34% 87%;
-  --share-plot: #f3f7fa;
-  --share-caption: #415469;
   min-height: 100vh;
   box-sizing: border-box;
-}
-
-.share-page[data-dc-depth].dark {
-  color-scheme: dark;
-  --background: 214 32% 12%;
-  --card: 214 29% 18%;
-  --border: 214 21% 35%;
-  --foreground: 211 33% 93%;
-  --primary: 211 65% 44%;
-  --share-plot: #1a2635;
-  --share-caption: #c2d0e0;
-  color: hsl(var(--foreground));
 }
 
 .share-header, .share-actions {
@@ -61,9 +64,9 @@ body {
 }
 
 .share-actions button {
-  border: 1px solid #74899e;
+  border: 1px solid hsl(var(--input));
   border-radius: 0.35rem;
-  background: #fff;
+  background: hsl(var(--card));
   color: inherit;
   font: inherit;
   padding: 0.4rem 0.65rem;
@@ -86,8 +89,8 @@ body {
 }
 
 .share-widget:not([data-dc-resting]), .share-widget > [data-dc-surface] {
-  background-color: #fff;
-  border: 1px solid #d2dee9;
+  background-color: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
   border-radius: 0.55rem;
   padding: 0.8rem;
 }
@@ -100,7 +103,6 @@ body {
 .share-widget > [data-dc-surface] {
   box-sizing: border-box;
   height: 100%;
-  border-color: hsl(var(--border));
   background-color: var(--dc-depth-fill, hsl(var(--card)));
 }
 
@@ -128,11 +130,11 @@ body {
 
 .share-widget svg {
   max-height: 12rem;
-  background: var(--share-plot, #f3f7fa);
+  background: hsl(var(--chart-background));
 }
 
 .share-widget figcaption {
-  color: var(--share-caption, #415469);
+  color: hsl(var(--muted-foreground));
   margin-top: 0.45rem;
   font-size: 0.85rem;
 }

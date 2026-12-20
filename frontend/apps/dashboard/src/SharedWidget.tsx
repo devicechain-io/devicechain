@@ -21,8 +21,8 @@ export function SharedWidget({ widget, latest, history }: Props) {
 
   return (
     <>
-      {options.title && <h2>{options.title}</h2>}
-      {options.subtitle && <p>{options.subtitle}</p>}
+      {options.title && <h2 tabIndex={0} data-widget-frame-tooltip={options.title}>{options.title}</h2>}
+      {options.subtitle && <p tabIndex={0} data-widget-frame-tooltip={options.subtitle}>{options.subtitle}</p>}
       {options.label && <p>{options.label}</p>}
       {widget.type === 'label' && (
         <p className="share-label" style={{ textAlign: options.align === 'center' || options.align === 'right'

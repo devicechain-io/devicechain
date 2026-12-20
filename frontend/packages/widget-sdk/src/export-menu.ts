@@ -166,9 +166,7 @@ export function mountExportButton(host: HTMLElement, size: number, source: () =>
   const button = document.createElement('button');
   button.type = 'button';
   button.setAttribute('aria-label', words.button);
-  // A board's tooltip scope reads the data attribute and drops the native title as it takes over.
   button.dataset.widgetFrameTooltip = words.button;
-  button.title = words.button;
   button.setAttribute('aria-haspopup', 'menu');
   button.innerHTML = ICON;
   const side = `var(--dc-widget-export-size,${size}px)`;
