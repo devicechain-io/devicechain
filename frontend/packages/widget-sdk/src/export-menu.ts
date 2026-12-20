@@ -161,18 +161,20 @@ const ICON =
  * title bar. The button opens and closes the menu. Returns a function that removes both (the frame
  * unmounting, or no longer having anything to export).
  */
-export function mountExportButton(host: HTMLElement, size: number, source: () => ExportSource): () => void {
+export function mountExportButton(host: HTMLElement, size: number, source: () => ExportSource, customTooltip = false): () => void {
   const words = exportWords();
   const button = document.createElement('button');
   button.type = 'button';
   button.setAttribute('aria-label', words.button);
-  button.title = words.button;
+  if (customTooltip) button.dataset.widgetFrameTooltip = words.button;
+  else button.title = words.button;
   button.setAttribute('aria-haspopup', 'menu');
   button.innerHTML = ICON;
+  const side = customTooltip ? `var(--dc-widget-export-size,${size}px)` : `${size}px`;
   const look = (open: boolean): void => {
     button.setAttribute('aria-expanded', String(open));
     button.style.cssText =
-      `width:${size}px;height:${size}px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:none;` +
+      `width:${side};height:${side};padding:0;display:inline-flex;align-items:center;justify-content:center;border:none;` +
       `border-radius:4px;color:hsl(var(--muted-foreground));cursor:pointer;background:${open ? 'hsl(var(--muted))' : 'transparent'}`;
   };
   look(false);

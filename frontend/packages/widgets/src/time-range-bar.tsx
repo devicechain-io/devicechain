@@ -124,7 +124,9 @@ export function rejectedLinkNote(rejected: AbsoluteLinkRejection, labels: TimeRa
 
 const button = (active: boolean): CSSProperties => ({
   padding: '2px 8px',
-  fontSize: 12,
+  fontSize: 'max(12px, var(--dc-font-floor, 0px))',
+  minWidth: 'var(--dc-time-range-target, 0px)',
+  minHeight: 'var(--dc-time-range-target, 0px)',
   lineHeight: '18px',
   cursor: 'pointer',
   color: active ? 'hsl(var(--background))' : 'hsl(var(--foreground))',
@@ -153,7 +155,7 @@ export function PausedIndicator({
         alignItems: 'center',
         gap: 4,
         padding: '2px 8px',
-        fontSize: 12,
+        fontSize: 'max(12px, var(--dc-font-floor, 0px))',
         fontWeight: 700,
         letterSpacing: 0.4,
         textTransform: 'uppercase',
@@ -201,7 +203,7 @@ export function AbsoluteIndicator({
         flexWrap: 'wrap',
         gap: 4,
         padding: '2px 8px',
-        fontSize: 12,
+        fontSize: 'max(12px, var(--dc-font-floor, 0px))',
         fontWeight: 700,
         color: 'hsl(var(--background))',
         background: 'hsl(var(--foreground))',
@@ -372,7 +374,7 @@ export function TimeRangeBar({
         </Popup>
       ) : null}
       {loadFailed ? (
-        <div role="alert" data-time-range-load-failed="" style={{ fontSize: 12, color: 'hsl(var(--destructive))' }}>
+        <div role="alert" data-time-range-load-failed="" style={{ fontSize: 'max(12px, var(--dc-font-floor, 0px))', color: 'hsl(var(--destructive))' }}>
           {l.loadFailed}
         </div>
       ) : null}
@@ -380,7 +382,7 @@ export function TimeRangeBar({
         <div
           role="status"
           data-time-range-notice=""
-          style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 4, fontSize: 12, color: 'hsl(var(--muted-foreground))' }}
+          style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 4, fontSize: 'max(12px, var(--dc-font-floor, 0px))', color: 'hsl(var(--muted-foreground))' }}
         >
           <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{notice}</span>
           <Button type="button" onClick={() => setNoticeShown(false)} style={{ ...button(false), flex: '0 0 auto' }}>

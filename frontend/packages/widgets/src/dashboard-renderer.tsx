@@ -75,6 +75,7 @@ import { readsPeriodHistory } from './period-history';
 import { chartHistory, chartPresentation, wantsExactSeed } from './reading-options';
 import { BoardDevicePicker, OpenBoardContext } from './board-navigation';
 import { ConnectedWidget } from './connected-widget';
+import { TooltipScope } from './controls/tooltip';
 import {
   type WidgetCandidates,
   WidgetCandidatesProvider,
@@ -94,6 +95,7 @@ import { BroadcastMotionContext } from './broadcast-motion';
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
   hub: WidgetDataSource;
+  customTooltips?: boolean;
   // The widget registry that resolves every widget's component, channel, binding policy and
   // history eligibility. Omitted = the built-ins. A host with extension packages passes the
   // SAME registry it parsed `definition` with (parseDashboardDefinition(raw, { catalog:
@@ -161,6 +163,7 @@ export interface DashboardRendererProps {
 export function DashboardRenderer({
   definition,
   hub,
+  customTooltips = false,
   registry: registryProp,
   actions,
   seedHistory = true,
@@ -237,7 +240,7 @@ export function DashboardRenderer({
     : themeRoot;
 
   return (
-    <div
+    <TooltipScope attribute="data-widget-frame-tooltip"><div
       ref={boardRef}
       data-density={effectiveDensity}
       data-columns={columns}
@@ -286,7 +289,7 @@ export function DashboardRenderer({
                 lengths={lengths}
                 render={(widget) => {
                   const token = widgetSubjectLabel(widget);
-                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
+                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))} customTooltips={customTooltips}>
                     <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
                       <ConnectedWidget
                         key={windowKey}
@@ -316,7 +319,7 @@ export function DashboardRenderer({
       </BroadcastMotionContext.Provider>
       </WidgetDensityProvider>
       </WidgetDepthProvider>
-    </div>
+    </div></TooltipScope>
   );
 }
 

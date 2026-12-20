@@ -92,6 +92,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { PageShell } from '@/components/ui/page-shell';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
+import './dashboard-phone.css';
 import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Combobox } from '@/components/ui/combobox';
@@ -1364,6 +1365,7 @@ export function DashboardWorkspace({
           ) : (
           <DashboardRenderer
             definition={working}
+            customTooltips
             hub={dataHub}
             registry={registry}
             actions={viewportWidth === undefined ? dataHub : undefined}

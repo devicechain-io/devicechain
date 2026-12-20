@@ -134,8 +134,9 @@ export function dimensionUnit(t: TFunction, name: string, fallback: string): str
 // the user to the resource's list.
 export function BackLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-      <ArrowLeft size={14} /> {children}
+    <Link to={to} className="inline-flex min-h-8 min-w-7 items-center justify-center gap-1 text-sm text-muted-foreground hover:text-foreground max-sm:min-h-10 max-sm:min-w-10">
+      <ArrowLeft size={14} aria-hidden />
+      <span className="max-sm:sr-only">{children}</span>
     </Link>
   );
 }

@@ -25,6 +25,7 @@ import { loadLandStyle, rasterStyleFor, themeLandStyle } from '@devicechain/widg
 import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl';
 
 import { loadMapLibre } from '@/map-runtime';
+import './fence-map-phone.css';
 import {
   DRAG_THRESHOLD_PX,
   boundsOf,
@@ -433,6 +434,8 @@ export function FenceMap({
           // Natural Earth" for the bundled world.
         });
         instance.addControl(new maplibre.NavigationControl({ showCompass: false }), 'top-right');
+        container.current.querySelectorAll('.maplibregl-ctrl-group button[title], .maplibregl-ctrl-attrib-button[title]')
+          .forEach((control) => control.removeAttribute('title'));
         instance.on('load', () => {
           if (cancelled) return;
           instance.addSource(SOURCE, {

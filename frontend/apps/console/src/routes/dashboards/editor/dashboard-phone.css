@@ -1,0 +1,19 @@
+/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+@media (width < 40rem) {
+  :root {
+    --dc-font-floor: var(--text-xs);
+    --dc-font-xs: var(--text-xs);
+    --dc-font-sm: var(--text-xs);
+    --dc-time-range-target: 2.5rem;
+    --dc-widget-export-size: 2.5rem;
+  }
+
+  /* Widget density sets these variables inline on the board root. */
+  [data-density] {
+    --dc-font-xs: max(var(--dc-font-floor), 11px * var(--dc-scale)) !important;
+    --dc-font-sm: max(var(--dc-font-floor), 12px * var(--dc-scale)) !important;
+    --dc-font-md: max(var(--dc-font-floor), 13px * var(--dc-scale)) !important;
+  }
+}

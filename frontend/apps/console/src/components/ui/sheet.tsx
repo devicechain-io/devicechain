@@ -104,7 +104,7 @@ const SheetContent = React.forwardRef<
         ref={ref}
         // User-guide capture anchor; FormDrawer overrides it through props with "drawer".
         data-shot="sheet"
-        className={cn(sheetVariants({ side }), className)}
+        className={cn(sheetVariants({ side }), 'max-sm:max-h-dvh max-sm:overflow-y-auto max-sm:overscroll-y-contain', className)}
         onOpenAutoFocus={(e) => {
           if (!autoFocusOnOpen) e.preventDefault()
           onOpenAutoFocus?.(e)
@@ -112,7 +112,7 @@ const SheetContent = React.forwardRef<
         {...props}
       >
         {children}
-        <SheetPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary">
+        <SheetPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary max-sm:right-2 max-sm:top-2 max-sm:grid max-sm:min-h-10 max-sm:min-w-10 max-sm:place-items-center">
           <X className="h-4 w-4" />
           <span className="sr-only">{t('close')}</span>
         </SheetPrimitive.Close>

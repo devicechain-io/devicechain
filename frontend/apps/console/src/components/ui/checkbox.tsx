@@ -24,6 +24,7 @@ const Checkbox = React.forwardRef<
   return (
     <CheckboxPrimitive.Root
       ref={ref}
+      data-slot="checkbox"
       className={cn(
         'peer size-4 shrink-0 rounded-sm border border-primary shadow',
         'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
@@ -34,7 +35,7 @@ const Checkbox = React.forwardRef<
       {...props}
       id={id}
     >
-      <CheckboxPrimitive.Indicator className={cn('flex items-center justify-center text-current')}>
+      <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
         <Check className="size-3.5" />
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>

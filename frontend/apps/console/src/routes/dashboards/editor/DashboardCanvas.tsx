@@ -400,6 +400,7 @@ export function DashboardCanvas({
           widget subscribes with — edit mode has no live selection overlay (selection is inert
           here), so the author's own bindings are the right subject. */}
       <WidgetFrameStyleProvider
+        customTooltips
         frame={resolveFrame(canvasFrame, widget.type === UNKNOWN_WIDGET_TYPE ? undefined : widget.frame)}
       >
         <WidgetSubjectProvider label={widgetSubjectLabel(resolved.get(widget.id) ?? widget)}>

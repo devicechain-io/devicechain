@@ -66,23 +66,26 @@ export function Tooltip({ children, text, clipped }: {
 function Bubble({ anchor, text }: { anchor: Element; text: string }) {
   return <Popup anchor={anchor} tooltip style={{
     padding: '5px 8px', width: 'max-content', maxWidth: 'min(20rem, calc(100vw - 16px))',
-    whiteSpace: 'pre-line', overflowWrap: 'anywhere', fontSize: 12, pointerEvents: 'none',
+    whiteSpace: 'pre-line', overflowWrap: 'anywhere', fontSize: 'max(12px, var(--dc-font-floor, 0px))', pointerEvents: 'none',
   }}><span role="tooltip" aria-hidden="true">{text}</span></Popup>;
 }
 
-// Dense tables share one interactive tooltip for their already-focusable buttons.
-export function TooltipScope({ children }: { children: ReactElement<Trigger> }) {
+// Boards and dense tables share one tooltip for each group of controls.
+export function TooltipScope({ children, attribute = 'data-widget-tooltip' }: {
+  children: ReactElement<Trigger>;
+  attribute?: 'data-widget-tooltip' | 'data-widget-frame-tooltip';
+}) {
   const [anchor, setAnchor] = useState<Element | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const trigger = (target: EventTarget | null) =>
-    target instanceof Element ? target.closest('[data-widget-tooltip]') : null;
+    target instanceof Element ? target.closest(`[${attribute}]`) : null;
   const clear = () => {
     clearTimeout(timer.current);
     setAnchor(null);
   };
-  const text = anchor?.getAttribute('aria-description');
+  const text = anchor?.getAttribute(attribute) || anchor?.getAttribute('aria-description');
   return <>
     {cloneElement(children, {
       onPointerOver: (event) => {

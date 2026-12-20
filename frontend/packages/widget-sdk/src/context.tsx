@@ -229,9 +229,16 @@ export function useWidgetDeclaredMetrics(): WidgetDeclaredMetrics {
 // (resolveFrame in @devicechain/dashboards). Absent -- a widget mounted outside a board -- the
 // frame is today's card.
 const WidgetFrameStyleContext = createContext<ResolvedFrame | undefined>(undefined);
+export const WidgetFrameTooltipsContext = createContext(false);
 
-export function WidgetFrameStyleProvider({ frame, children }: { frame: ResolvedFrame | undefined; children: ReactNode }) {
-  return <WidgetFrameStyleContext.Provider value={frame}>{children}</WidgetFrameStyleContext.Provider>;
+export function WidgetFrameStyleProvider({ frame, customTooltips = false, children }: {
+  frame: ResolvedFrame | undefined;
+  customTooltips?: boolean;
+  children: ReactNode;
+}) {
+  return <WidgetFrameStyleContext.Provider value={frame}>
+    <WidgetFrameTooltipsContext.Provider value={customTooltips}>{children}</WidgetFrameTooltipsContext.Provider>
+  </WidgetFrameStyleContext.Provider>;
 }
 
 export function useWidgetFrameStyle(): ResolvedFrame | undefined {

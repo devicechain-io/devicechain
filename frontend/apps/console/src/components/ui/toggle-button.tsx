@@ -38,6 +38,7 @@ export const ToggleButton = React.forwardRef<HTMLButtonElement, ToggleButtonProp
         className={cn(
           'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
           'disabled:cursor-not-allowed disabled:opacity-50',
+          'max-sm:inline-flex max-sm:min-h-10 max-sm:min-w-10 max-sm:items-center max-sm:justify-center',
           className,
         )}
         {...props}

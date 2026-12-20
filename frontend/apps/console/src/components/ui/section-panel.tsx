@@ -35,27 +35,32 @@ export function SectionPanel({
   // The header renders when there's a title or an action to show.
   const header = (title || action) && (
     <div className={cn('flex flex-col', open && 'mb-4')}>
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 max-sm:flex-wrap">
         {collapsible && title ? (
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
-            className="flex items-center gap-1.5 text-lg font-semibold text-foreground transition-colors hover:text-muted-foreground"
+            aria-expanded={open}
+            className="flex items-center gap-1.5 text-lg font-semibold text-foreground transition-colors hover:text-muted-foreground max-sm:min-h-10 max-sm:text-start"
           >
             {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
             {title}
           </button>
         ) : (
-          <h2 className="text-lg font-semibold text-foreground">{title}</h2>
+          <h2 className="text-lg font-semibold text-foreground max-sm:wrap-anywhere">{title}</h2>
         )}
-        {action && <div className="flex items-center gap-2">{action}</div>}
+        {action && (
+          <div data-section-actions="" className="flex items-center gap-2">
+            {action}
+          </div>
+        )}
       </div>
       {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
     </div>
   );
 
   return (
-    <section className={cn('rounded-lg border border-border bg-card p-6', className)}>
+    <section className={cn('rounded-lg border border-border bg-card p-6 max-sm:min-w-0 max-sm:p-4', className)}>
       {header}
       {(!collapsible || open) && children}
     </section>
