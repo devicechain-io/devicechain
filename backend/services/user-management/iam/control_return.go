@@ -78,14 +78,18 @@ func (r journalRequest) queueReturn(tx *gorm.DB, in ControlRequest, p ControlAdm
 		RequestID: in.RequestID, RequestHash: hash, Actor: in.Actor, Reason: in.Reason, CreatedAt: now}).Error
 }
 
-func (r journalRequest) startReturn(tx *gorm.DB, now time.Time) error {
+func (r journalRequest) startReturn(tx *gorm.DB, now time.Time, p ControlAdmissionPolicyRevision) error {
 	queued, err := r.pending(tx)
 	if err != nil || queued.AfterEpoch == 0 {
 		return err
 	}
+	effective := p.Revision + p.InstanceRevision
+	if effective == math.MaxInt64 || r.Epoch == math.MaxInt64 {
+		return errActivationFenced
+	}
 	next := journalRequest{TenantId: r.TenantId, Incarnation: r.Incarnation, Epoch: r.Epoch + 1,
-		PlacementGroup: r.PlacementGroup, PlacementEpoch: r.PlacementEpoch, Revision: r.Revision + 1,
-		ExpectedRevision: r.ExpectedRevision + 1, ExpectedEffectiveRevision: r.Revision, RequestID: queued.RequestID,
+		PlacementGroup: r.PlacementGroup, PlacementEpoch: r.PlacementEpoch, Revision: effective + 1,
+		ExpectedRevision: p.Revision, ExpectedEffectiveRevision: effective, RequestID: queued.RequestID,
 		RequestHash: queued.RequestHash, Actor: queued.Actor, Reason: queued.Reason, Target: control.ModeShadow,
 		Phase: prepareActivation, ProofRound: 1, CreatedAt: now, UpdatedAt: now}
 	if err := tx.Create(&next).Error; err != nil {

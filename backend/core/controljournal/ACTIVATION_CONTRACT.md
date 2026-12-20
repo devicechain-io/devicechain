@@ -29,6 +29,7 @@ every ID already on `main`.
 | 20270405000109 | user-management | queued returns |
 | 20270405000140 | user-management | activation signing key registry |
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
+| 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -41,18 +42,18 @@ dormant API sweep entries. No inter-service FKs or migration ordering dependenci
 
 `ActivationBinding` carries tenant, positive UM incarnation, known nonnegative placement group and epoch, local erasure epoch, positive operation epoch and revision, request ID and SHADOW or ENFORCE target. The UM incarnation is the tenant row ID. Erasure is the owner's last completed purge in Unix microseconds, zero initially and NULL only on UM receipts. Recheck both after asynchronous work. Verify lifecycle, placement and signed binding before applying an operation.
 
-`ActivationProof` adds a positive round and 32-byte SHA-256 census hash. UM locks tenant then request. The first receipt fixes the hash for (tenant, incarnation, epoch, round) regardless of producer. Changed census or expired precommit evidence requires advancing the round. Retain old receipts but exclude them from decisions. A lease requires both the current worker and generation and uses database time. A takeover preserves the operation.
+`ActivationProof` adds a positive round and 32-byte SHA-256 census hash. UM locks tenant then request. The first receipt fixes the hash for (tenant, incarnation, epoch, round) regardless of producer. Changed census or expired precommit evidence requires advancing the round. Retain old observations but exclude them from fresh readiness decisions. An epoch decision freezes its proof round, even when the live inventory changes. A lease requires both the current worker and generation and uses database time. A takeover preserves the operation.
 
 `ActivationReceipt` adds owner, kind, subject, signed evidence (1-65536 bytes), nonzero observed time and optional expiry after observation. Use database timestamps at PostgreSQL microsecond precision. UM derives SHA-256 of the envelope and stamps local creation. Replay must match every other column. A single UM RELEASE or ABORT is allowed per epoch across rounds. ValidShape checks structure only. Signature verification, phase eligibility, complete fresh evidence and release authorization belong to the coordinator.
 
 | Owner | Allowed kinds |
 | --- | --- |
 | user-management | CENSUS, RELEASE, ABORT |
-| device-management | STAGED, WRITERS_IDLE, ACK, RELEASED |
-| command-delivery | STAGED, WRITERS_IDLE, GRANTS_CLEAR, HANDOFFS_CLEAR, ACK, RELEASED |
+| device-management | STAGED, WRITERS_IDLE, ACK, RELEASED, ABORTED |
+| command-delivery | STAGED, WRITERS_IDLE, GRANTS_CLEAR, HANDOFFS_CLEAR, ACK, RELEASED, ABORTED |
 | update-management | STAGED, ISSUER_IDLE, GRANTS_CLEAR, RELEASED |
 
-Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE and `store` otherwise. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
+Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE and `store` otherwise. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN, release and abort evidence out of the legacy event table.
 
 ## Stored evidence and its keys
 
@@ -60,7 +61,8 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 
 | Purpose | Signed by | Use |
 | --- | --- | --- |
-| `stored-receipt` | user-management | every receipt in the journal except a release |
+| `stored-receipt` | user-management | all observations, including ABORTED, except the two decision kinds |
+| `abort-authorization` | user-management | its ABORT receipt, the bytes an owner stores with its tombstone |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
 | `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
@@ -93,10 +95,10 @@ Each caller has one registry lookup for each kind of evidence:
 | enrolment | its own endorsement, before it answers | `ActivationSigner.ActiveKey`: the active key. A key retired since the signature is refused and the owner enrols again |
 | owner, `Answer` | the request | only the key of its last enrolment |
 | collector, `VerifyReceipt` | the request and the owner's endorsement | `CollectorKeys.Live`: the active key. A retired key is refused, so after a rotation the collector signs a new request and waits for the owner to enrol again |
-| collector, `VerifyReceipt` | the RELEASE inside a RELEASED request | `CollectorKeys.Stored`: retired keys too |
+| collector, `VerifyReceipt` | the RELEASE inside RELEASED or the ABORT inside ABORTED | `CollectorKeys.Stored`: retired keys too |
 | coordinator and journal | stored receipts | `ActivationSigner.Verify`: retired keys too |
 
-The signature makes a request authentic, not applicable. The owner still compares tenant, placement, erasure floor, deadline and its own state under its exclusive lock, and returns the database time of that transaction. A receipt given before COMMIT expires at the deadline. ACK and RELEASED do not expire.
+The signature makes a request authentic, not applicable. The owner still compares tenant, placement, erasure floor, deadline and its own state under its exclusive lock, and returns the database time of that transaction. Evidence collected for COMMIT expires at the deadline. ACK, RELEASED and ABORTED do not expire.
 
 | Receipt | device-management | command-delivery |
 | --- | --- | --- |
@@ -106,12 +108,173 @@ The signature makes a request authentic, not applicable. The owner still compare
 | HANDOFFS_CLEAR | never | this process has no open send or unresolved publish for this tenant after stage read-back |
 | ACK | commit, then read back | the same, with the dispatch gate bound to device-management's purge floor |
 | RELEASED | release stored, stage removed | the same |
+| ABORTED | tombstone stored, prior identity restored, no matching stage | the same, prior dispatch gate intact |
 
 A RELEASED request carries user-management's stored RELEASE evidence, and the owner stores those bytes. Its signer may be a rotated key that the owner cannot look up, so the signature on the request vouches for it. The owner checks that it states this operation, round and census.
 
 **A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
 
 No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
+
+## Cancel an uncommitted epoch
+
+The admin mutation `abortTenantControlActivation` requires a human identity with
+`tenant:write`, the tenant, original request ID, `expectedIncarnation`, `expectedEpoch`
+and an audit reason. Copy both positive decimal values from the original status.
+Compare the incarnation before taking the lease and again under the tenant lock.
+A recreated tenant can reuse both request ID and epoch.
+The actor comes from the identity. Repeating the same request returns its outcome.
+The coordinator may also decide ABORT on permanent precommit revision drift,
+recording user-management as actor and POLICY_CHANGED as reason. Neither route is
+available in this build. Enforcement remains compiled off.
+
+Before recording a decision, `AbortTransport.Resolve` must independently confirm
+that **every writer** in each store understands tombstones, including writers
+that might receive delayed operations. Check the live inventory against a qualified
+release catalogue, the final database catalogue and undo support for this binding.
+Return one live boot with its current endorsement and authoritative purge floor per
+store. Fail closed on mixed versions, an old stage without recoverable history,
+unsupported operations or missing evidence. This is a read-only check. Never use an
+abort as a capability probe. Never take the answer from the operator.
+
+### Placement and qualification across rollouts
+
+* UM freezes the authoritative generation at admission as this request's
+  `PlacementEpoch`. A promoted return inherits the pin. All signed bindings,
+  stages, gates, decisions and retries compare that epoch and group **exactly**.
+  The live routing table can advance independently. Resolve this tenant again,
+  require the same group and a table generation at least as new as the pin.
+  Never substitute the latest global generation into the proof. A stale mirror,
+  unknown route or changed group blocks delivery. Recheck after lock waits.
+  Both owners must apply this rule to operation admission and readback, including
+  any comparisons with live routing or floor evidence. A mirror advancing alone
+  is no reason to discard a stage.
+* UM serializes placement writes against admission and promotion on the config
+  row. Refuse pin set/clear and reassignment of the tenant's current vpartition
+  (override first, otherwise hash) while its request is unfinished. Other tenants
+  may move or complete purge. Before arming, retire all writers that can bypass
+  this interlock. For an older open binding, verify uninterrupted ownership at
+  the original group and epoch from placement history and both owners' durable
+  records before recovery. If continuity cannot be proved, keep it fenced.
+* Resolve on **each attempt**, outside the transaction, against a fresh,
+  complete deployment inventory including leaving writers. Require the exact
+  container, process key and unexpired registry endorsement. Attest every
+  eligible image and database schema for stage capture, undo, tombstones and
+  refresh exclusion. Neither readiness nor a cached capability from a prior
+  boot qualifies. Before decision require both stores, even when unstaged.
+  Recheck membership after discovery. Discard results on turnover or expiry.
+  A point-in-time probe alone cannot guarantee safety across a rollout. Gate
+  admission of replacement writers on the same minimum protocol before they
+  can write, including delayed work, until all stages and tombstones are gone.
+  Refuse to arm without this guarantee. Never roll back to an unaware writer.
+* Discover the floor from the owner's primary under its activation and purge
+  fences. Use an authenticated read-only challenge bound to instance, area,
+  boot, tenant, incarnation, placement, epoch, request, proof round/hash, fresh
+  nonce and deadline. Verify the boot-signed response over that challenge,
+  capability, stage undoability and exact floor. Discard replayed, expired,
+  partial or contradictory replies. Zero requires verified absence of erasure.
+  Check every earlier round's floors before deciding. Compare against the
+  signed decision on retry and recheck locally under lock before applying.
+  Never rebase across erasure.
+
+### Decision and delivery
+
+User-management locks the tenant, policy, placement and request in that order.
+Check incarnation, lifecycle, placement, worker, live lease generation and the
+original binding. Only PREPARE, DRAIN or QUIESCE can abort. The COMMIT phase and
+event for this tenant, incarnation and epoch are written atomically with policy.
+Either rules out ABORT. A matching SHADOW revision and mode alone can come from
+v1.18 and do not prove COMMIT. Also reject ACK, RELEASE or RELEASED in any round. The immutable
+ABORT receipt **is** the pending marker. Insert it and release the lease together,
+leaving the request unfinished. Never advance the round, COMMIT, or authorize a
+release once it exists. Never put ABORT or ABORTED in the legacy events table.
+
+The signed `AbortAuthorization` contains the original UM receipt with its binding,
+round, census hash and observation time, the audit actor and reason, and both floors.
+Use the frozen hash if a receipt already exists, otherwise the current census.
+Only after commit, send each missing owner an `OwnerOperation` for ABORTED,
+subject `store`. Supply its own erasure epoch and no release, cleared boots or
+dispatch-gate floor. `BindAbort` carries the exact decision and registry public key
+inside a new live-key signature for the selected boot and deadline. The owner trusts
+that key only inside the verified outer request. The collector independently checks
+the original signature against the registry, including retired keys.
+
+Cross-clock comparisons use the single five-second `OwnerClockSkew` bound.
+An observation may precede boot start, request creation or the ABORT decision
+by that much, or lead the collector's clock by that much. Same-database ordering
+remains strict. Never extend a deadline, endorsement, proof expiry or lease.
+After waiting for locks, enforce the deadline on the owner's database clock
+before writing or reading back. The observed time must precede the deadline even
+for a nonexpiring receipt. Reject late replies and retry with a fresh envelope.
+
+### Required owner transaction
+
+1. At PREPARE, capture the previous released identity or explicit pristine SHADOW
+   marker atomically with the stage. Preserve the previous command gate. A retry
+   or round change must never overwrite this before-image. A pre-upgrade stage
+   lacking it cannot be treated as pristine. Report undo unsupported unless an
+   audited migration can reconstruct and persist the exact prior image and gate
+   from independently verified immutable history under the same lock. Otherwise
+   finish forward through the original protocol if safe, or keep it fenced for
+   restoration or verified full purge. Never infer absence from an empty table.
+   A missing image discovered after decision blocks that owner indefinitely
+   until recovered. The other owner can still complete.
+2. Use `OwnerProcess.Answer`. Before changing anything, verify the live boot and
+   both signature purposes. Under the same exclusive lock as PREPARE and COMMIT,
+   recheck deadline on the database clock, exact catalogue, tenant lifecycle,
+   incarnation, placement, local purge floor, binding and canonical binding hash.
+   Refuse conflicting epochs, mismatched stages, unavailable history and any
+   COMMITTED or RELEASED state for this epoch.
+3. In one transaction persist a tombstone keyed by tenant, incarnation and epoch
+   with the original request ID, binding hash and exact ABORT bytes. For PREPARED,
+   restore the before-image and remove only the matching stage. A never-staged
+   owner must also store the tombstone, leaving its existing identity untouched.
+   Preserve policy, claims, release history, high-water marks and the previous
+   dispatch gate. A failed transaction leaves all of them unchanged.
+4. Under that lock every later stage, COMMIT, ACK or release must check for a
+   tombstone before writing. Reject delayed operations for this epoch, even after
+   a new epoch begins. Retain tombstones until tenant erasure. Identical retries
+   read back the tombstone without restoring or deleting anything again. Reject
+   different bytes. Sign ABORTED only after commit, with the database time of the
+   successful apply or readback and the digest of this fresh request.
+
+### Observational refresh and recovery
+
+For both owners, an observational policy refresh must read its remote source
+outside the transaction. In the projection transaction take the shared side of
+the very same tenant advisory lock as PREPARE, COMMIT, RELEASE and ABORT. DM uses
+`hashtextextended('dm:control:' || tenant, 0)`, CD uses
+`hashtextextended(tenant, 20270405000106)`. Read the stage after the wait at
+READ COMMITTED. While **any** stage exists skip the entire upsert, including
+timestamps. A lock or read failure cannot authorize a write. Only owner COMMIT
+may install the staged revision. Test a delayed SHADOW refresh between UM COMMIT
+and owner ACK after a queued return is promoted behind ABORT. ACK must still
+advance the projection, and ordinary refresh must work again after stage removal.
+
+A crash before decision commit requires another attempt. Afterwards, a replacement
+worker verifies the journal and sends only missing requests with fresh envelopes,
+even across boot and key changes. It verifies both signed replies and persists
+each UM attestation separately. With both present it finishes ABORTED and promotes
+a queued SHADOW return in one transaction using the actual locked tenant and
+instance revisions. A crash in that transaction retries completion without owner
+calls. No abort writes a policy revision.
+
+After decision qualify only each missing area against its own fresh inventory
+and the frozen proof. Continue with the other area if the first is unavailable.
+Retain ABORTING with `ABORT_READBACK_PENDING` per missing owner. No timeout,
+higher floor, empty deployment or operator assertion substitutes for a receipt.
+Restore the original store and compatible writers to resume. Permanent loss
+requires the separate full tenant purge and independent verification of every
+store on its ledger. If erasure cannot be verified, leave the tenant fenced
+and the token reserved. Purge never fabricates ABORTED or promotes a return.
+
+Tenant status shows ABORTING ahead of a queued return. A retry of the queued
+ID marks its predicted revision `revisionProvisional` until the predecessor
+decides. Then read the current combined revision plus one and allocate under
+the promotion locks. After a cancelled SHADOW return, show ENFORCE active only
+for a matching verified release with both ACKs and RELEASED attestations and
+both authenticated ABORTED readbacks for every intervening return. The aborted
+request retains its own ID, epoch, revision and ACK fields.
 
 ## Command publisher boots
 
@@ -202,7 +365,7 @@ A return to SHADOW is not unconditional. Once an activation is released, a
 lost exclusion does not stop the return. While the activation is still open it
 does: the coordinator refuses every further step, and the requested return
 waits behind that operation. It starts only when every exclusion is proven
-again, or through the signed ABORT that is still missing (see below).
+again, or through a signed ABORT once the owners can apply one (see below).
 
 The MQTT 5 listener asks device-management for the tenant's mode before it
 writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
@@ -221,7 +384,7 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
-* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod can still write policy while one is open. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. It needs a signed ABORT that an owner applies to a PREPARED stage.
+* Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.

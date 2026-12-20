@@ -28,6 +28,7 @@ type Keys interface {
 	Mint(context.Context, Census) error
 	Sign(context.Context, cj.ActivationPurpose, []byte) ([]byte, error)
 	Verify(*gorm.DB, cj.ActivationPurpose, []byte) ([]byte, error)
+	CollectorKeys(*gorm.DB) cj.CollectorKeys
 }
 
 var (
@@ -38,9 +39,12 @@ var (
 	ErrOldIssuer     = errors.New("the first activation signing key needs proof that every user-management pod runs this release")
 )
 
-// Only user-management's release decision is an authorization. Every other stored
+// Both user-management decisions are authorizations. Every other stored
 // receipt, its own census included, records what was observed.
 func receiptPurpose(r cj.ActivationReceipt) cj.ActivationPurpose {
+	if r.Owner == cj.UserManagement && r.Kind == cj.ReceiptAbort {
+		return cj.PurposeAbortAuthorization
+	}
 	if r.Owner == cj.UserManagement && r.Kind == cj.ReceiptRelease {
 		return cj.PurposeReleaseAuthorization
 	}
@@ -49,6 +53,10 @@ func receiptPurpose(r cj.ActivationReceipt) cj.ActivationPurpose {
 
 // Attest signs the receipt's columns. The result is stored unchanged as its evidence.
 func Attest(ctx context.Context, keys Keys, r cj.ActivationReceipt) ([]byte, error) {
+	// ABORT requires the signed audit and purge floors.
+	if r.Kind == cj.ReceiptAbort {
+		return nil, cj.ErrOwnerProof
+	}
 	return keys.Sign(ctx, receiptPurpose(r), Statement(r))
 }
 
@@ -58,6 +66,13 @@ func Authenticate(db *gorm.DB, keys Keys, r cj.ActivationReceipt) error {
 	payload, err := keys.Verify(db, receiptPurpose(r), r.Evidence)
 	if err != nil {
 		return err
+	}
+	if r.Kind == cj.ReceiptAbort {
+		a, err := cj.DecodeAbort(payload)
+		if err != nil || !bytes.Equal(Statement(a.ActivationReceipt), Statement(r)) {
+			return cj.ErrOwnerProof
+		}
+		return nil
 	}
 	var signed cj.ActivationReceipt
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -84,9 +99,25 @@ type Requirement struct {
 	Subject string
 }
 
+type AbortTarget struct {
+	Boot        cj.OwnerBoot
+	Endorsement []byte
+	Floor       int64
+}
+
+// AbortTransport is deliberately absent until both owners implement durable undo.
+// Resolve must independently qualify every writer of the area for abort and
+// return a currently enrolled target and its authoritative local purge floor.
+// Send returns the raw signed answer, never an asserted success flag.
+type AbortTransport interface {
+	Resolve(context.Context, Census, cj.ActivationProof, string) (AbortTarget, error)
+	Send(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
+}
+
 // Owners is the still-unwired owner transport. Registered reads CD's
 // registry under a WRITERS_IDLE read-back of the supplied proof.
 type Owners struct {
+	Abort      AbortTransport
 	Collect    Collect
 	Registered func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 }
@@ -169,9 +200,19 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 // Include every replica, even when only one returned full store evidence.
 // Order changes in a Kubernetes list do not constitute a new round.
 func (c Census) Hash() []byte {
+	return c.writerHash(cj.DeviceManagement, cj.CommandDelivery)
+}
+
+// HasOwnerInventory checks only the area still owing a durable readback.
+// Never use a partial inventory to establish a new proof round.
+func (c Census) HasOwnerInventory(area string) bool {
+	return (area == cj.DeviceManagement || area == cj.CommandDelivery) && c.writerHash(area) != nil
+}
+
+func (c Census) writerHash(areas ...string) []byte {
 	var members [][4]string
 	seen := map[string]bool{}
-	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+	for _, area := range areas {
 		if len(c.Writers[area]) == 0 {
 			return nil
 		}

@@ -28,6 +28,14 @@ func (r *controlActivationStatus) RequestID() string     { return r.status.Reque
 func (r *controlActivationStatus) Phase() string         { return r.status.Phase }
 func (r *controlActivationStatus) RequestedMode() string { return string(r.status.Target) }
 func (r *controlActivationStatus) EffectiveMode() string { return string(r.status.Effective) }
+func (r *controlActivationStatus) Incarnation() *string {
+	if r.status.Incarnation == 0 {
+		return nil
+	}
+	id := strconv.FormatUint(uint64(r.status.Incarnation), 10)
+	return &id
+}
+func (r *controlActivationStatus) RevisionProvisional() bool { return r.status.RevisionProvisional }
 func (r *controlActivationStatus) Epoch() *string {
 	if r.status.Epoch == 0 {
 		return nil
@@ -102,6 +110,33 @@ func requestControl(ctx context.Context, args controlActivationArgs, target cont
 	}
 	status, err := c.Request(ctx, iam.ControlRequest{Tenant: in.Tenant, RequestID: in.RequestID, Reason: in.Reason,
 		Actor: operator.Username, ExpectedRevision: rev, ExpectedEffectiveRevision: effective, Target: target})
+	if err != nil {
+		return nil, err
+	}
+	return &controlActivationStatus{status}, nil
+}
+
+func (*AdminResolver) AbortTenantControlActivation(ctx context.Context, args struct {
+	Request struct{ Tenant, RequestID, ExpectedIncarnation, ExpectedEpoch, Reason string }
+}) (*controlActivationStatus, error) {
+	operator, err := controlOperator(ctx, auth.TenantWrite)
+	if err != nil {
+		return nil, err
+	}
+	in := args.Request
+	incarnation, err := strconv.ParseUint(in.ExpectedIncarnation, 10, strconv.IntSize)
+	if err != nil || incarnation == 0 {
+		return nil, integrity.NewRefusal(integrity.ClassInvalid, "invalid control activation incarnation")
+	}
+	epoch, err := strconv.ParseInt(in.ExpectedEpoch, 10, 64)
+	if err != nil || epoch <= 0 {
+		return nil, integrity.NewRefusal(integrity.ClassInvalid, "invalid control activation epoch")
+	}
+	c, err := coordinator(ctx)
+	if err != nil {
+		return nil, err
+	}
+	status, err := c.Abort(ctx, iam.ControlAbort{Tenant: in.Tenant, RequestID: in.RequestID, ExpectedEpoch: epoch, ExpectedIncarnation: uint(incarnation), Actor: operator.Username, Reason: in.Reason})
 	if err != nil {
 		return nil, err
 	}

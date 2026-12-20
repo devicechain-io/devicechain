@@ -99,6 +99,12 @@ func (k fixtureKeys) Sign(_ context.Context, purpose cj.ActivationPurpose, b []b
 }
 func (fixtureKeys) Check(context.Context) error           { return nil }
 func (fixtureKeys) Mint(context.Context, cr.Census) error { return nil }
+func (k fixtureKeys) CollectorKeys(*gorm.DB) cj.CollectorKeys {
+	lookup := func(string) (ed25519.PublicKey, error) {
+		return ed25519.PrivateKey(k).Public().(ed25519.PublicKey), nil
+	}
+	return cj.CollectorKeys{Live: lookup, Stored: lookup}
+}
 func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence []byte) ([]byte, error) {
 	return cj.VerifyActivationEvidence(purpose, evidence, func(string) (ed25519.PublicKey, error) {
 		return ed25519.PrivateKey(k).Public().(ed25519.PublicKey), nil

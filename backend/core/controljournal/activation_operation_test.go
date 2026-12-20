@@ -289,7 +289,7 @@ func TestOwnerReceiptIsForItsRequestOnly(t *testing.T) {
 	require.NoError(t, err, "control: the forge itself is sound")
 	refused(t, f.op, authorization, forge(PurposeStoredReceipt, f.p.key, nil), f.keys(), f.now)
 	refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.issuer, nil), f.keys(), f.now)
-	for _, at := range []time.Time{f.op.Boot.StartedAt.Add(-time.Microsecond), f.now.Add(ownerClockSkew + time.Microsecond), f.now.Add(time.Nanosecond)} {
+	for _, at := range []time.Time{f.op.Boot.StartedAt.Add(-OwnerClockSkew - time.Microsecond), f.now.Add(OwnerClockSkew + time.Microsecond), f.now.Add(time.Nanosecond)} {
 		refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.ObservedAt = at }), f.keys(), f.now)
 	}
 	refused(t, f.op, authorization, forge(PurposeOwnerOperation, f.p.key, func(r *OwnerReceipt) { r.Endorsement = authorization }), f.keys(), f.now)
@@ -445,4 +445,63 @@ func TestOwnerOperationShape(t *testing.T) {
 	other, err := f.op.ActivationBinding.Canonical()
 	require.NoError(t, err)
 	require.NotEqual(t, first, other)
+}
+
+func TestOwnerDatabaseBehindNewBoot(t *testing.T) {
+	f := newOperationFixture(t)
+	f.op.Boot.StartedAt = f.now
+	f.enrol(t, f.op.Boot, f.issuer)
+	auth := f.authorize(t, f.op)
+	answer, err := f.p.Answer(auth, func(OwnerOperation) (time.Time, error) { return f.now.Add(-time.Second), nil })
+	require.NoError(t, err)
+	_, err = f.op.VerifyReceipt(auth, answer, f.keys(), f.now)
+	require.NoError(t, err)
+}
+
+func TestAbortRequiresItsOwnPurposeBeforeApply(t *testing.T) {
+	f := newOperationFixture(t)
+	proof := f.op.ActivationProof
+	proof.ErasureEpoch = nil
+	decision := AbortAuthorization{ActivationReceipt: ActivationReceipt{ActivationProof: proof, Owner: UserManagement, Kind: ReceiptAbort, Subject: StoreSubject, ObservedAt: f.now}, Actor: "operator", Reason: "cancel"}
+	payload, err := decision.Encode()
+	require.NoError(t, err)
+	op := f.op
+	op.Action = ReceiptAborted
+	require.False(t, op.Valid())
+	for _, purpose := range []ActivationPurpose{PurposeStoredReceipt, PurposeReleaseAuthorization} {
+		op.Abort = signed(t, purpose, f.rotated, payload)
+		op.AbortKey = f.rotated.Public().(ed25519.PublicKey)
+		raw, err := json.Marshal(op)
+		require.NoError(t, err)
+		_, err = f.p.Answer(signed(t, PurposeActivationBinding, f.issuer, raw), func(OwnerOperation) (time.Time, error) {
+			t.Fatal("wrong purpose reached the owner")
+			return time.Time{}, nil
+		})
+		require.ErrorIs(t, err, ErrOwnerProof)
+	}
+	require.NoError(t, op.BindAbort(signed(t, PurposeAbortAuthorization, f.rotated, payload), f.keys().Stored))
+	auth := f.authorize(t, op)
+	answer, err := f.p.Answer(auth, func(OwnerOperation) (time.Time, error) { return f.now, nil })
+	require.NoError(t, err)
+	receipt, err := op.VerifyReceipt(auth, answer, f.keys(), time.Now())
+	require.NoError(t, err)
+	require.Nil(t, receipt.ValidUntil)
+	require.Equal(t, ReceiptAborted, receipt.Kind)
+	_, err = f.p.Answer(auth, func(OwnerOperation) (time.Time, error) { return op.Deadline, nil })
+	require.ErrorIs(t, err, ErrOwnerProof, "owner DB at deadline")
+	keys := f.keys()
+	keys.Stored = keys.Live
+	_, err = op.VerifyReceipt(auth, answer, keys, time.Now())
+	require.ErrorIs(t, err, ErrOwnerProof)
+	for _, alter := range []func(*OwnerOperation){
+		func(o *OwnerOperation) { o.ProofRound++ },
+		func(o *OwnerOperation) { o.RequestID = "other" },
+		func(o *OwnerOperation) { o.ErasureEpoch = new(int64(1)) },
+		func(o *OwnerOperation) { o.Release = f.release(t, nil) },
+		func(o *OwnerOperation) { o.Action = ReceiptAck },
+	} {
+		other := op
+		alter(&other)
+		require.False(t, other.Valid())
+	}
 }

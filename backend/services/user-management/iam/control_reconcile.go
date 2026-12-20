@@ -42,7 +42,10 @@ func matchesReceipt(r cj.ActivationReceipt, p cj.ActivationProof, want cr.Requir
 // One owner's purge floor may never change part way through the operation.
 func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte, error) {
 	var rows []journalReceipt
-	if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND proof_round = ?", row.TenantId, row.Incarnation, row.Epoch, row.ProofRound).Find(&rows).Error; err != nil {
+	// Decisions and durable answers belong to the epoch. A different round
+	// must fence this one, even if every expiring proof here is fresh.
+	if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch = ?", row.TenantId, row.Incarnation, row.Epoch).
+		Where("proof_round = ? OR kind IN ?", row.ProofRound, []cj.ReceiptKind{cj.ReceiptAbort, cj.ReceiptAborted, cj.ReceiptRelease, cj.ReceiptReleased, cj.ReceiptAck}).Find(&rows).Error; err != nil {
 		return nil, nil, err
 	}
 	set := receipts{}
@@ -55,7 +58,7 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 		}
 		key := cr.Requirement{Owner: r.Owner, Kind: r.Kind, Subject: r.Subject}
 		digest := sha256.Sum256(r.Evidence)
-		if !matchesReceipt(r, row.proof(hash), key) || !bytes.Equal(stored.EvidenceHash, digest[:]) || c.keys == nil || r.Kind == cj.ReceiptAbort {
+		if !matchesReceipt(r, row.proof(hash), key) || !bytes.Equal(stored.EvidenceHash, digest[:]) || c.keys == nil {
 			return nil, nil, errActivationFenced
 		}
 		if err := cr.Authenticate(db, c.keys, r); err != nil {
@@ -69,6 +72,25 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 		}
 		set[key] = r
 	}
+	aborting := set.has(cj.UserManagement, cj.ReceiptAbort)
+	if aborting && !row.beforeCommit() && row.Phase != abortedActivation || row.Phase == abortedActivation && !aborting {
+		return nil, nil, errActivationFenced
+	}
+	for need := range set {
+		switch need.Kind {
+		case cj.ReceiptAborted:
+			if !aborting {
+				return nil, nil, errActivationFenced
+			}
+		case cj.ReceiptAck, cj.ReceiptReleased, cj.ReceiptRelease:
+			if aborting || row.beforeCommit() {
+				return nil, nil, errActivationFenced
+			}
+		}
+	}
+	if row.Phase == abortedActivation && !set.complete(abortingActivation, cr.Census{}) {
+		return nil, nil, errActivationFenced
+	}
 	return set, hash, nil
 }
 
@@ -77,6 +99,8 @@ func required(phase string, census cr.Census) []cr.Requirement {
 		return []cr.Requirement{storeProof(cj.DeviceManagement, kind), storeProof(cj.CommandDelivery, kind)}
 	}
 	switch phase {
+	case abortingActivation:
+		return both(cj.ReceiptAborted)
 	case prepareActivation:
 		return append([]cr.Requirement{storeProof(cj.UserManagement, cj.ReceiptCensus)}, both(cj.ReceiptStaged)...)
 	case drainActivation:
@@ -172,15 +196,31 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if pre {
 		revision = row.ExpectedEffectiveRevision
 	}
-	census := c.census(ctx, row.TenantId, revision)
-	hash := census.Hash()
 	set, old, err := c.proofs(db, row)
 	if err != nil {
 		return err
 	}
+	if set.has(cj.UserManagement, cj.ReceiptAbort) {
+		var census cr.Census
+		if !set.complete(abortingActivation, census) {
+			census = c.census(ctx, row.TenantId, revision)
+		}
+		return c.resumeAbort(ctx, row, generation, census, set)
+	}
+	census := c.census(ctx, row.TenantId, revision)
+	hash := census.Hash()
 	now, err := rdb.WallNow(db, time.Now)
 	if err != nil {
 		return err
+	}
+	if pre && c.abort != nil {
+		policy, err := c.store.ControlAdmissionPolicy(ctx, row.TenantId)
+		if err != nil {
+			return err
+		}
+		if !row.onPolicy(policy) {
+			return c.decideAbort(ctx, row, generation, census, cj.UserManagement, "POLICY_CHANGED", true)
+		}
 	}
 	changed := old != nil && !bytes.Equal(old, hash)
 	if pre && (changed || set.expired(now)) {
@@ -277,7 +317,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			if need.Kind == cj.ReceiptHandoffsClear && receipt.ObservedAt.Before(set[storeProof(cj.CommandDelivery, cj.ReceiptStaged)].ObservedAt) {
 				return fmt.Errorf("%w: command boot %s answered before staging", errActivationFenced, need.Subject)
 			}
-			if receipt.ObservedAt.After(observed) || receipt.ObservedAt.Before(row.CreatedAt.Truncate(time.Microsecond)) ||
+			if receipt.ObservedAt.After(observed.Add(cj.OwnerClockSkew)) || receipt.ObservedAt.Before(row.CreatedAt.Truncate(time.Microsecond).Add(-cj.OwnerClockSkew)) ||
 				(pre && receipt.ValidUntil == nil) || (!pre && receipt.ValidUntil != nil) {
 				return errActivationFenced
 			}
@@ -298,21 +338,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 
 func (c *Coordinator) advance(ctx context.Context, row journalRequest, generation int64, census cr.Census, restart bool) error {
 	key := row.key()
-	return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
-		var locked journalRequest
-		err := key.request(tx).Where("finished_at IS NULL AND phase = ? AND proof_round = ? AND lease_owner = ? AND lease_generation = ?", row.Phase, row.ProofRound, c.worker, generation).
-			Clauses(clause.Locking{Strength: "UPDATE"}).Take(&locked).Error
-		if err != nil {
-			return err
-		}
-		now, err := rdb.WallNow(tx, time.Now)
-		if err != nil {
-			return err
-		}
-		if locked.LeaseUntil == nil || !locked.LeaseUntil.After(now) || locked.Epoch != row.Epoch || locked.Target != row.Target || locked.Revision != row.Revision ||
-			!place.Known || int32(place.Group) != row.PlacementGroup || int64(place.Generation) != row.PlacementEpoch || !c.armed() {
-			return errActivationFenced
-		}
+	return c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time) error {
 		pre := row.beforeCommit()
 		if pre && row.Target == control.ModeEnforce {
 			var tenant Tenant
@@ -330,6 +356,9 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 		set, hash, err := c.proofs(tx, row)
 		if err != nil {
 			return err
+		}
+		if set.has(cj.UserManagement, cj.ReceiptAbort) {
+			return errActivationFenced
 		}
 		if pre && (restart || set.expired(now) || !bytes.Equal(hash, census.Hash())) {
 			if row.ProofRound == math.MaxInt64 {
@@ -384,8 +413,43 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 			return err
 		}
 		if row.Target == control.ModeEnforce && changes["phase"] == completeActivation {
-			return row.startReturn(tx, now)
+			return row.startReturn(tx, now, p)
 		}
 		return nil
+	})
+}
+
+// The request pins the tenant's placement epoch at admission. Later
+// table generations can reflect other tenants. A move of this tenant
+// is excluded by the config lock and open request until completion.
+func (row journalRequest) atPlacement(place rdb.EvidencePlacement) bool {
+	return place.Known && place.Group == int(row.PlacementGroup) && row.PlacementEpoch >= 0 && place.Generation >= uint64(row.PlacementEpoch)
+}
+
+// Network calls and signing run outside these locks. Recheck the immutable
+// binding, proof round and lease after every wait.
+func (c *Coordinator) withLeasedRequest(ctx context.Context, row journalRequest, generation int64, fn func(*gorm.DB, ControlAdmissionPolicyRevision, time.Time) error) error {
+	key := row.key()
+	return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
+		var locked journalRequest
+		err := key.request(tx).Where("finished_at IS NULL AND phase = ? AND proof_round = ? AND lease_owner = ? AND lease_generation = ?", row.Phase, row.ProofRound, c.worker, generation).
+			Clauses(clause.Locking{Strength: "UPDATE"}).Take(&locked).Error
+		if err != nil {
+			return err
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		if locked.LeaseUntil == nil || !locked.LeaseUntil.After(now) || locked.Epoch != row.Epoch || locked.Target != row.Target || locked.Revision != row.Revision ||
+			!row.atPlacement(place) || !c.armed() {
+			return errActivationFenced
+		}
+		if locked.PlacementGroup != row.PlacementGroup || locked.PlacementEpoch != row.PlacementEpoch ||
+			locked.ExpectedRevision != row.ExpectedRevision || locked.ExpectedEffectiveRevision != row.ExpectedEffectiveRevision ||
+			locked.Actor != row.Actor || locked.Reason != row.Reason {
+			return errActivationFenced
+		}
+		return fn(tx, p, now)
 	})
 }
