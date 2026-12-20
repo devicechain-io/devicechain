@@ -22,8 +22,7 @@ import {
   enumOptionValues,
   type WidgetOptions,
 } from './options';
-import { builtinWidgetCatalog } from './builtin-descriptors';
-import { WIDGET_BINDS_DATASOURCE, WIDGET_CHANNEL } from './registry';
+import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descriptors';
 import { calendarHeatmapWidget, histogramWidget } from './widgets/distribution-registration';
 import { markdownWidget } from './widgets/markdown-registration';
 import { entityInfoWidget } from './widgets/entity-info-registration';
@@ -81,6 +80,7 @@ const WIDGET_SOURCES: Record<WidgetType, string> = {
   'command-slider': 'widgets/command-slider.tsx',
   'command-toggle': 'widgets/command-toggle.tsx',
   'stat-card': 'widgets/stat-card.tsx',
+  'fleet-total': 'widgets/fleet-total.tsx',
   'bar-chart': 'widgets/bar-chart.tsx',
   'pie-chart': 'widgets/pie-chart.tsx',
   'fleet-table': 'widgets/fleet-table.tsx',
@@ -106,6 +106,7 @@ const ENTITY_INFO_SOURCE = 'widgets/entity-info.tsx';
 const SHARED_SOURCES = [
   'connected-widget.tsx',
   'board-navigation.tsx',
+  'device-drill.tsx',
   '../../widget-sdk/src/widget-options.ts',
   '../../dashboards/src/slots.ts',
   // Copy and paste carry the slot a selector re-points (`selectionTarget`) across with the widget.
@@ -115,9 +116,13 @@ const SHARED_SOURCES = [
   // The fleet feed reads the per-device bar chart's `measurement` (what its seed must find) and
   // the title of the pane it shows a one-device widget bound to a group.
   'fleet-feed.tsx',
+  // The fleet total's request (target, measurement, maximum age) and statistic are read here, apart
+  // from the card that draws them.
+  'fleet-total-model.ts',
   // The aggregate feed reads the stat card's `sparkline`, to ask for the trend's buckets.
   'aggregate-feed.tsx',
   'reading-options.ts',
+  'widgets/bucket-time-series.tsx',
   // The chart's event markers: binding-policy decides whether they are wanted, and the feed reads
   // which channels (alarms, commands) to draw.
   'binding-policy.ts',
@@ -133,7 +138,8 @@ const SHARED_SOURCES = [
 // ConnectedWidget reads `state` inside alarmSubscription(), which runs for the alarm
 // channel only — so it is declared here and checked against the table. Without it, a key
 // deleted from one alarm widget's schema still looks "declared somewhere" and passes.
-const BOARD_LINK_WIDGETS: WidgetType[] = ['latest-card', 'table', 'alarm-table', 'fleet-table', 'map'];
+const DEVICE_DRILL_WIDGETS = ['latest-card', 'stat-card', 'scada-symbol', 'fleet-count', 'alarm-count', 'alarm-severity', 'online-doughnut'] as const;
+const BOARD_LINK_WIDGETS: WidgetType[] = [...DEVICE_DRILL_WIDGETS, 'table', 'alarm-table', 'fleet-table', 'map'];
 const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   openBoard: BOARD_LINK_WIDGETS,
   openBoardSlot: BOARD_LINK_WIDGETS,
@@ -144,20 +150,24 @@ const SHARED_KEY_TYPES: Record<string, readonly WidgetType[]> = {
   // (and the level widgets, through the shared useLevelReading hook).
   // The fleet feed reads it for the bar chart's one bar per device.
   measurement: ['latest-card', 'gauge', 'linear-gauge', 'level-gauge', 'battery', 'status-light', 'signal-bars', 'compass', 'progress-ring', 'scada-symbol', 'stat-card', 'bar-chart', 'fleet-count', 'status-grid', 'timeseries-chart'],
-  // The entity-selector authors it; the alarm-table's originator drill reuses it; slots.ts
-  // reads it generically to keep a referenced slot alive, and editor-clipboard.ts to carry it
-  // across a paste.
-  selectionTarget: ['alarm-table', 'entity-selector'],
+  // Device and originator drills and the entity selector can re-point a slot. The slot walker
+  // keeps the reference alive and the editor clipboard carries it across a paste.
+  selectionTarget: [...DEVICE_DRILL_WIDGETS, 'alarm-table', 'entity-selector'],
   // aggregate-feed.tsx asks for the trend's buckets when the stat card is set to draw one.
   sparkline: ['stat-card'],
   exactSeed: ['timeseries-chart', 'latest-card', 'gauge', 'stat-card'],
   previousPeriodDelta: ['latest-card', 'stat-card'],
   bucketStatistic: ['timeseries-chart'],
+  seriesType: ['timeseries-chart'],
+  compareTo: ['timeseries-chart'],
+  groupBy: ['timeseries-chart'],
+  windowSeconds: ['timeseries-chart'],
   bucketResolution: ['timeseries-chart', 'stat-card'],
   actualMeasurement: ['command-button', 'command-slider', 'command-toggle'],
   timeBrush: ['timeseries-chart'],
   // binding-policy.ts: a stat card showing the latest reading takes the stored history as a seed.
-  stat: ['stat-card'],
+  stat: ['stat-card', 'fleet-total'],
+  fleetMaxAgeSeconds: ['fleet-total'],
   // binding-policy.ts and event-markers-feed.tsx read which markers the timeseries chart draws.
   markAlarms: ['timeseries-chart'],
   markAlarmsScope: ['timeseries-chart'],
@@ -479,6 +489,15 @@ const VALID: { [T in WidgetType]: WidgetOptions<T> } = {
     sparkline: true,
     windowSeconds: 3600,
   },
+  'fleet-total': {
+    title: 'Fuel on site',
+    measurement: 'fuel_l',
+    stat: 'sum',
+    precision: 0,
+    thresholds: [{ value: 90, level: 'major' }],
+    showBandLabel: true,
+    fleetMaxAgeSeconds: 900,
+  },
   'bar-chart': { title: 'Readings', groupBy: 'device', measurement: 'temp_c', unit: 'C', precision: 1, sort: 'descending' },
   'pie-chart': { title: 'Share', unit: 'L', precision: 0, sort: 'ascending' },
   'fleet-table': {
@@ -756,11 +775,7 @@ describe('numberOptionSpec', () => {
   });
 });
 
-describe('WIDGET_BINDS_DATASOURCE', () => {
-  it('classifies every widget type', () => {
-    expect(Object.keys(WIDGET_BINDS_DATASOURCE).sort()).toEqual([...WIDGET_TYPES].sort());
-  });
-
+describe('built-in datasource policies', () => {
   // The structural half, and only that half.
   //
   // An earlier version required `window` to be declared exactly where a widget both
@@ -774,7 +789,7 @@ describe('WIDGET_BINDS_DATASOURCE', () => {
   // datasource has no stream for a window to size.
   it('declares no stream option on a widget that binds no stream', () => {
     for (const type of WIDGET_TYPES) {
-      if (WIDGET_BINDS_DATASOURCE[type]) continue;
+      if (builtinWidgetDescriptors[type].datasource.mode !== 'none') continue;
       expect(
         'window' in WIDGET_OPTIONS[type],
         `${type} binds no datasource, so there is no stream for its window to size`,
@@ -785,14 +800,14 @@ describe('WIDGET_BINDS_DATASOURCE', () => {
   it('claims no datasource for a widget on the selection channel', () => {
     // A selection widget drives a slot through its options and reads no data at all.
     for (const type of WIDGET_TYPES) {
-      if (WIDGET_CHANNEL[type] !== 'selection') continue;
+      if (builtinWidgetDescriptors[type].channel !== 'selection') continue;
       expect(
-        WIDGET_BINDS_DATASOURCE[type],
+        builtinWidgetDescriptors[type].datasource.mode,
         `${type} is a selection widget but claims to bind a datasource`,
-      ).toBe(false);
+      ).toBe('none');
     }
   });
-})
+});
 
 describe('clampNumberOption', () => {
   const precision = numberOptionSpec('table', 'precision');

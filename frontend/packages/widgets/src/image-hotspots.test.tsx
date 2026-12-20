@@ -1,12 +1,15 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { DatasourceSelector, MeasurementSample, TimeRangeState, WidgetDataSource, WidgetInstance, WidgetStreamSink } from '@devicechain/dashboards';
+import type { DatasourceSelector, MeasurementSample, ResolvedWidgetInstance, TimeRangeState, WidgetDataSource, WidgetStreamSink } from '@devicechain/dashboards';
 import { css, SEVERITY_TOKENS, WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConnectedWidget } from './connected-widget';
+import { DashboardRenderer } from './dashboard-renderer';
+import { defaultWidgetRegistry } from './default-registry';
+import { preloadWidgets } from './preload';
 import { ImageHotspotActionsProvider } from './widgets/image-hotspots';
 
 const layout = { base: { mode: 'grid' as const, col: 0, row: 0, cols: 4, rows: 2 } };
@@ -15,7 +18,7 @@ const boardHotspot = {
   x: 0.6, y: 0.2, label: 'Extract fan', deviceToken: 'fan-2', measurement: 'state', warningState: 'Fault',
   action: 'board', boardToken: 'ventilation',
 };
-const widget = (options: Record<string, unknown>): WidgetInstance => ({
+const widget = (options: Record<string, unknown>): ResolvedWidgetInstance => ({
   id: 'plan', type: 'image', layout, options: { url: 'https://example.test/plan.jpg', alt: 'Office plan', ...options },
 });
 
@@ -76,6 +79,102 @@ function send(sink: WidgetStreamSink, sample: Partial<MeasurementSample>) {
 }
 
 describe('floor-plan hotspots', () => {
+  it('routes floor-plan actions through the renderer only when the host supports them', async () => {
+    const select = vi.fn();
+    const openBoard = vi.fn();
+    const host = vi.fn();
+    const timeRange = { spanSeconds: 900, paused: true, pausedAt: 3000 };
+    const room = { relationship: 'contains', targetType: 'area', targetToken: 'room-a' };
+    const plan = widget({
+      selectionTarget: 'machine', openBoardSlot: 'device',
+      hotspots: [
+        { ...hotspot, action: 'device' }, boardHotspot,
+        { x: 0.2, y: 0.4, label: 'Room A', action: 'anchor', ...room },
+        { x: 0.7, y: 0.4, label: 'Room board', action: 'board', boardToken: 'room-a' },
+      ],
+    });
+    const definition = {
+      schemaVersion: 2 as const, title: 'Floor plan',
+      canvas: { grid: { columns: 4, minCellSize: 56, gutter: 0, padding: 0 }, sizing: 'fill' as const, breakpoints: { base: 0 } },
+      slots: { machine: { type: 'device' as const }, room: { type: 'anchor' as const } },
+      widgets: [plan],
+    };
+    await preloadWidgets(defaultWidgetRegistry(), ['image']);
+    const props = { definition, hub: source().hub, seedHistory: false, timeRange };
+    const { rerender } = render(<DashboardRenderer {...props} />);
+    load();
+    expect(screen.queryByRole('button')).toBeNull();
+    rerender(<DashboardRenderer {...props} select={select} openBoard={openBoard} />);
+    const device = screen.getByRole('button', { name: /^Air handler/ });
+    device.focus();
+    expect(document.activeElement).toBe(device);
+    fireEvent.click(device);
+    expect(select).toHaveBeenCalledWith({ slot: 'machine', binding: { kind: 'device', deviceToken: 'hvac-1' } });
+    expect(screen.getByRole('img', { name: /^Room A/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Extract fan/ }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'ventilation', slot: 'device', deviceToken: 'fan-2' }, timeRange);
+    fireEvent.click(screen.getByRole('button', { name: /^Room board/ }));
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'room-a', slot: '', deviceToken: '' }, timeRange);
+
+    const roomPlan = { ...plan, options: { ...plan.options, selectionTarget: 'room' } };
+    const roomBoard = { ...definition, widgets: [roomPlan] };
+    rerender(<DashboardRenderer {...props} definition={roomBoard} select={select} />);
+    expect(screen.getByRole('img', { name: /^Air handler/ })).toBeTruthy();
+    expect(screen.getByRole('img', { name: /^Extract fan/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Room A/ }));
+    expect(select).toHaveBeenLastCalledWith({ slot: 'room', binding: { kind: 'anchor', anchor: room } });
+
+    rerender(<ImageHotspotActionsProvider value={host}>
+      <DashboardRenderer {...props} select={select} openBoard={openBoard} />
+    </ImageHotspotActionsProvider>);
+    load();
+    fireEvent.click(screen.getByRole('button', { name: /^Air handler/ }));
+    expect(host).toHaveBeenCalledExactlyOnceWith({ kind: 'device', deviceToken: 'hvac-1' });
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(openBoard).toHaveBeenCalledTimes(2);
+    rerender(<ImageHotspotActionsProvider value={undefined}>
+      <DashboardRenderer {...props} select={select} openBoard={openBoard} />
+    </ImageHotspotActionsProvider>);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('shows opted-in labels with units and names the active threshold band', () => {
+    const { hub, streams } = source();
+    const hotspots = [
+      { ...hotspot, labelMode: 'both', unit: '°C' },
+      { ...boardHotspot, labelMode: 'value' },
+      { x: 0.83, y: 0.78, label: 'Spare room', labelMode: 'name' },
+      { ...hotspot, x: 0.25, y: 0.95, label: 'Legacy', measurement: 'legacy' },
+    ];
+    const thresholds = [
+      { measurement: 'temp', value: 40, level: 'critical', label: 'Overheat' },
+      { measurement: 'temp', value: 30, level: 'normal' },
+      { measurement: 'temp', value: 35, level: 'major' },
+    ];
+    render(<ConnectedWidget widget={widget({ hotspots, thresholds })} hub={hub} />);
+    load(800, 400);
+    const caption = (value: string) => expect(screen.getByText(
+      (_text, element) => element?.hasAttribute('data-image-hotspot-label') === true && element.textContent === value,
+    )).toBeTruthy();
+    caption('Air handler · No data');
+    caption('Spare room');
+    send(streams[0].sink, { value: 30 });
+    caption('Air handler · 30 °C');
+    const normal = screen.getByRole('img', { name: 'Air handler · 30 °C · Normal' });
+    expect(normal.style.background).toBe(css('chart-1'));
+    send(streams[0].sink, { value: 40 });
+    caption('Air handler · 40 °C');
+    const critical = screen.getByRole('img', { name: 'Air handler · 40 °C · Overheat' });
+    const swatch = document.createElement('span');
+    swatch.style.background = `hsl(${SEVERITY_TOKENS.critical.light})`;
+    expect(critical.style.background).toBe(swatch.style.background);
+    send(streams[1].sink, { name: 'state', deviceToken: 'fan-2', textValue: 'Running' });
+    caption('Running');
+    send(streams[2].sink, { name: 'legacy', value: 30 });
+    expect(screen.getByRole('img', { name: 'Legacy · 30' })).toBeTruthy();
+    expect(screen.queryByText('Legacy · 30')).toBeNull();
+  });
+
   it.each([
     ['contain', [144, 195], [644, 585]],
     ['cover', [120, 225], [640, 590]],

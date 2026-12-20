@@ -84,6 +84,17 @@ async function pasteAndCheck(text: string, onDone = vi.fn()) {
 }
 
 describe('the device import wizard', () => {
+  it('refuses rows with eSIM data before importing', () => {
+    render(<DeviceImportForm onDone={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Or paste the rows'), {
+      target: { value: 'token,deviceTypeToken,ICCID\nd1,gateway,8947010000123456784\n' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Use pasted rows' }));
+    expect(screen.getByText('Device import does not accept eSIM inventory.')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Check the file' })).toBeNull();
+    expect(imports()).toHaveLength(0);
+  });
+
   it('maps the columns by header, previews with a dry run, then imports', async () => {
     const onDone = await pasteAndCheck('token,deviceTypeToken,name\r\nd1,gateway,One\r\nbad token,gateway,Two\r\n');
 

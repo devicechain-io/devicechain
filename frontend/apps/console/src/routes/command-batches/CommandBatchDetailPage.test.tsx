@@ -380,7 +380,8 @@ describe('CommandBatchDetailPage maintenance-window hold', () => {
     await screen.findByText('dev-a');
     const notes = screen.getAllByTestId('command-waiting');
     expect(notes).toHaveLength(1);
-    expect(notes[0].getAttribute('title')).toBe('Maintenance window: night');
+    fireEvent.focus(notes[0]);
+    expect(screen.getByRole('tooltip').textContent).toBe('Maintenance window: night');
     expect(notes[0].textContent).toMatch(/^Waiting for maintenance window until /);
   });
 

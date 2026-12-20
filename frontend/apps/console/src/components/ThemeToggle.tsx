@@ -33,7 +33,7 @@ export function ThemeToggle() {
         // user hovers for.)
         label: <Icon className="size-3.5" />,
         ariaLabel: t(label),
-        title: t(label),
+        tooltip: t(label),
       }))}
     />
   );

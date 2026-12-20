@@ -5,6 +5,12 @@ SPDX-License-Identifier: Apache-2.0
 {{- if .Values.provider.enabled }}
 {{- $name := "devicechain-fleet-provider" }}
 {{- $provider := .Values.provider }}
+{{- with $provider.console }}
+{{- $identity := $.Values.providerIdentity }}
+{{- if or (not $identity.enabled) (ne $provider.issuer $identity.issuer) (not $identity.login) (ne $identity.login.clientId .clientId) (ne $identity.login.callback (printf "%s/auth/callback/builtin" .origin)) }}
+{{- fail "provider.console requires providerIdentity with the same issuer, seeded client and exact builtin callback" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,6 +18,11 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
+  {{- if $provider.console }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $name }}
@@ -26,9 +37,28 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
+        {{- if $provider.console }}
+        fsGroup: 101
+        {{- end }}
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      {{- with $provider.console }}
+      initContainers:
+        - name: fleet-console
+          image: {{ printf "%s/frontend:%s@%s" $.Values.image.registry $.Values.image.tag .frontendDigest | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["cp", "-R", "/opt/devicechain/fleet/.", "/srv/fleet/"]
+          securityContext:
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: console
+              mountPath: /srv/fleet
+      {{- end }}
       containers:
         - name: provider
           image: {{ printf "%s/fleet-provider:%s@%s" .Values.image.registry .Values.image.tag $provider.imageDigest | quote }}
@@ -48,6 +78,8 @@ spec:
                 secretKeyRef:
                   name: {{ $provider.databaseSecretName | quote }}
                   key: dsn
+            - name: PGSSLROOTCERT
+              value: /etc/fleet-provider/db/ca.crt
             - name: DC_PROVIDER_ADOPTION_KEYS
               valueFrom:
                 secretKeyRef:
@@ -60,7 +92,41 @@ spec:
               value: /etc/fleet-provider/tls/tls.crt
             - name: DC_PROVIDER_TLS_KEY
               value: /etc/fleet-provider/tls/tls.key
+            {{- with $provider.console }}
+            - name: DC_PROVIDER_ORIGIN
+              value: {{ .origin | quote }}
+            - name: DC_PROVIDER_OIDC_CLIENT_ID
+              value: {{ .clientId | quote }}
+            - name: DC_PROVIDER_SESSION_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .keySecretName | default "fleet-browser" | quote }}, key: cookie-key}
+            {{- with .previousKeySecretName }}
+            - name: DC_PROVIDER_PREVIOUS_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ . | quote }}, key: cookie-key}
+            {{- end }}
+            - name: DC_PROVIDER_STANDING
+              valueFrom:
+                secretKeyRef: {name: fleet-standing, key: credential}
+            {{- with .external }}
+            - name: DC_PROVIDER_EXTERNAL_ISSUER
+              value: {{ .issuer | quote }}
+            - name: DC_PROVIDER_EXTERNAL_CLIENT_ID
+              value: {{ .clientId | quote }}
+            {{- end }}
+            {{- end }}
           volumeMounts:
+            {{- if $provider.console }}
+            - name: console
+              mountPath: /srv/fleet
+              readOnly: true
+            - name: trust
+              mountPath: /etc/fleet-provider/trust
+              readOnly: true
+            {{- end }}
+            - name: db
+              mountPath: /etc/fleet-provider/db
+              readOnly: true
             - name: auth
               mountPath: /etc/fleet-provider/auth
               readOnly: true
@@ -85,6 +151,26 @@ spec:
               cpu: 200m
               memory: 128Mi
       volumes:
+        {{- with $provider.console }}
+        - name: console
+          emptyDir: {}
+        - name: trust
+          secret:
+            secretName: fleet-console-trust
+            items:
+              - {key: builtin.crt, path: builtin.crt}
+              - {key: managed.json, path: managed.json}
+              {{- if .external }}
+              - {key: external.crt, path: external.crt}
+              - {key: external.json, path: external.json}
+              {{- end }}
+        {{- end }}
+        - name: db
+          secret:
+            secretName: {{ $provider.databaseSecretName | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
         - name: auth
           secret:
             secretName: {{ $provider.authSecretName | quote }}
@@ -113,4 +199,24 @@ spec:
     - name: https
       port: 9443
       targetPort: https
+{{- with $provider.console }}
+{{- if .replicasReady }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: devicechain-fleet-console
+  namespace: {{ $.Release.Namespace }}
+spec:
+  parentRefs:
+    - name: fleet-login-gateway
+      sectionName: fleet-console
+  hostnames:
+    - {{ (first (splitList ":" (trimPrefix "https://" .origin))) | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: 9443
+{{- end }}
+{{- end }}
 {{- end }}

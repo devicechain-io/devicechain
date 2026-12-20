@@ -6,6 +6,7 @@
 // free-text Input the user has to type exactly. Built on the Popover primitive;
 // no extra dependency beyond @radix-ui/react-popover.
 
+import { isClipped, TextTooltip } from '@/components/ui/tooltip';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronsUpDown, X } from 'lucide-react';
@@ -97,6 +98,7 @@ export function Combobox({
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const activeRef = useRef<HTMLButtonElement>(null);
+  const valueRef = useRef<HTMLSpanElement>(null);
 
   const filtered = useMemo(() => filterOptions(options, query), [options, query]);
   const selected = options.find((o) => o.value === value) ?? null;
@@ -138,37 +140,43 @@ export function Combobox({
           {ariaLabel}
         </span>
       )}
-      <PopoverTrigger
-        id={triggerId}
-        data-shot="combobox"
-        type="button"
-        aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
-        disabled={disabled}
-        className={cn(triggerClasses, selected?.wrap && 'h-auto min-h-10', className)}
+      <TextTooltip
+        text={selected ? optionLabel(selected) : undefined}
+        canOpen={() => !open && isClipped(valueRef.current)}
       >
-        <span
-          id={valueId}
-          title={selected ? optionLabel(selected) : undefined}
-          className={cn(selected?.wrap ? 'min-w-0 break-all text-left' : 'truncate', !selected && 'text-muted-foreground')}
+        <PopoverTrigger
+          id={triggerId}
+          data-shot="combobox"
+          type="button"
+          aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
+          disabled={disabled}
+          data-state={open ? 'open' : 'closed'}
+          className={cn(triggerClasses, '[@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', selected?.wrap && 'h-auto min-h-10', className)}
         >
-          {selected ? optionLabel(selected) : placeholderText}
-        </span>
-        {allowClear && selected && !disabled ? (
-          <X
-            size={14}
-            className="shrink-0 opacity-50 hover:opacity-100"
-            role="button"
-            aria-label={t('clear')}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onChange('');
-            }}
-          />
-        ) : (
-          <ChevronsUpDown size={14} className="shrink-0 opacity-50" />
-        )}
-      </PopoverTrigger>
+          <span
+            id={valueId}
+            ref={valueRef}
+            className={cn(selected?.wrap ? 'min-w-0 break-all text-left' : 'truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere', !selected && 'text-muted-foreground')}
+          >
+            {selected ? optionLabel(selected) : placeholderText}
+          </span>
+          {allowClear && selected && !disabled ? (
+            <X
+              size={14}
+              className="shrink-0 opacity-50 hover:opacity-100"
+              role="button"
+              aria-label={t('clear')}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onChange('');
+              }}
+            />
+          ) : (
+            <ChevronsUpDown size={14} className="shrink-0 opacity-50" />
+          )}
+        </PopoverTrigger>
+      </TextTooltip>
       <PopoverContent className={cn(FIELD_POPOVER_WIDTH, 'p-0')} onKeyDown={onKeyDown}>
         <input
           autoFocus

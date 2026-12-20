@@ -37,16 +37,18 @@ import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading, useSettledEmpty } from './no-reading-lazy';
 import type { EventMarkersView } from '../event-markers-types';
 import { aggregateStrings } from '../aggregate-strings';
-import { chartHistory, chartInterval } from '../reading-options';
+import { chartHistory, chartInterval, chartPresentation } from '../reading-options';
 import type { ReadingLoad } from '../reading-feeds';
 import { IncidentContext } from '../incident-context';
 import type { ChartTimeBrushProps } from './chart-time-brush';
-import { lazyChunk } from './lazy-chunk';
+import { ChunkLoadingFrame, lazyChunk } from './lazy-chunk';
 
 const brush = lazyChunk(() => import('./chart-time-brush'));
 const ChartTimeBrush = brush.component<never, ChartTimeBrushProps>(
   'ChartTimeBrush', undefined, ({ option }) => <EChart option={option} />,
 );
+const BucketTimeSeries = lazyChunk<typeof import('./bucket-time-series')>(() => import('./bucket-time-series'))
+  .component<never, { widget: WidgetProps['widget'] }>('BucketTimeSeries', undefined, ChunkLoadingFrame);
 
 // `markers` is supplied by the event-marker feed (a chart with markAlarms / markCommands on) and by
 // nothing else; without it the chart is drawn exactly as it always was.
@@ -55,6 +57,11 @@ type TimeSeriesProps = WidgetProps & { markers?: EventMarkersView };
 type ChartProps = Omit<TimeSeriesProps, 'data'> & { data: ChartData };
 
 export function TimeSeriesChart({ widget, data: base, markers }: TimeSeriesProps) {
+  if (chartPresentation(widget).bucketed) return <BucketTimeSeries widget={widget} />;
+  return <StreamTimeSeriesChart widget={widget} data={base} markers={markers} />;
+}
+
+function StreamTimeSeriesChart({ widget, data: base, markers }: TimeSeriesProps) {
   const data = base as ChartData;
   const range = useWidgetTimeRange();
   const pinned = optNumber(widget.options, 'windowSeconds');

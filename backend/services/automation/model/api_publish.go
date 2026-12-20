@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -138,13 +139,37 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		if err != nil {
 			return err
 		}
-		v, err := insertVersion(tx, cur, prep, actor, now)
+		authors, err := cur.authors(tx, 0)
+		if err != nil {
+			return err
+		}
+		if op == OpRollback {
+			sourceAuthors, err := cur.authors(tx, rollbackTo)
+			if err != nil {
+				return err
+			}
+			if authors == nil || sourceAuthors == nil {
+				authors = nil
+			} else {
+				// Two known-empty sets merge to empty, never to unknown.
+				merged := append(slices.Clone(authors), sourceAuthors...)
+				slices.Sort(merged)
+				authors = append([]string{}, slices.Compact(merged)...)
+			}
+		}
+		v, err := insertVersion(tx, cur, prep, encodeAuthors(authors), actor, now)
 		if err != nil {
 			return err
 		}
 		set := map[string]any{
 			"lifecycle": string(outcome.To), "epoch": cur.Epoch + 1, "published_version": v,
 			"shadow_since": now, "state_changed_by": actor, "state_changed_at": now, "updated_at": now,
+		}
+		if op == OpPublish {
+			// Start attribution for the next draft after freezing this one.
+			if err := cur.saveDraftAuthors(tx, []string{}); err != nil {
+				return err
+			}
 		}
 		if err := casUpdate(tx, cur, set); err != nil {
 			return err
@@ -259,7 +284,7 @@ func quotaEntries(db *gorm.DB, tenant string) ([]QuotaEntry, error) {
 }
 
 // insertVersion freezes prep as the intent's next version and returns its number.
-func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, actor string, now time.Time) (int32, error) {
+func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, authors sql.NullString, actor string, now time.Time) (int32, error) {
 	var latest sql.NullInt32
 	if err := tx.Model(&IntentVersion{}).Select("max(version)").
 		Where("tenant_id = ? AND intent_id = ?", in.TenantId, int64(in.ID)).Scan(&latest).Error; err != nil {
@@ -283,6 +308,10 @@ func insertVersion(tx *gorm.DB, in *Intent, prep Prepared, actor string, now tim
 		Class: string(prep.Spec.Class), PublishedBy: actor,
 	}
 	if err := tx.Create(&v).Error; err != nil {
+		return 0, err
+	}
+	row := intentAuthorship{TenantId: in.TenantId, IntentId: int64(in.ID), Version: v.Version, Authors: authors}
+	if err := tx.Create(&row).Error; err != nil {
 		return 0, err
 	}
 	return v.Version, nil

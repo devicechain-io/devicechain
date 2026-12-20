@@ -57,6 +57,15 @@ export const SEVERITY_TOKENS: Readonly<Record<AlarmLevel, { light: string; dark:
   critical: { light: '0 72% 46%', dark: '0 84% 66%' },
 };
 
+// The standard light hues at ink contrast on solid and glass cards. Host
+// values and the operator palette already have their own contrast recipes.
+const DEPTH_LIGHT_INK: Readonly<Record<AlarmLevel, string>> = {
+  warning: '199 89% 34%',
+  minor: '32 95% 32%',
+  major: '25 95% 35%',
+  critical: SEVERITY_TOKENS.critical.light,
+};
+
 // The custom-property name a host defines for a coloured level.
 export function severityVar(level: AlarmLevel): string {
   return `--sev-${level}`;
@@ -93,10 +102,13 @@ function hslFromChannels(channels: string): string {
   return `hsl(${h}, ${s}, ${l})`;
 }
 
-function severityColors(dark: boolean, host: (cssVar: string) => string | undefined): Record<AlarmLevel, string> {
+function severityColors(dark: boolean, host: (cssVar: string) => string | undefined, depth = false): Record<AlarmLevel, string> {
   const out = {} as Record<AlarmLevel, string>;
   for (const level of ALARM_LEVELS) {
-    out[level] = hslFromChannels(host(severityVar(level)) || SEVERITY_TOKENS[level][dark ? 'dark' : 'light']);
+    const standard = SEVERITY_TOKENS[level][dark ? 'dark' : 'light'];
+    const channels = host(severityVar(level)) || standard;
+    const depthInk = dark ? (level === 'critical' ? '0 84% 69%' : standard) : DEPTH_LIGHT_INK[level];
+    out[level] = hslFromChannels(depth && channels === standard ? depthInk : channels);
   }
   return out;
 }
@@ -114,7 +126,7 @@ export function severityFallbackColors(): Record<AlarmLevel, string> {
 
 // The colours in scope at `el`. `style` is its computed style when the caller already has it.
 export function severityColorsAt(el: Element, style: CSSStyleDeclaration = getComputedStyle(el)): Record<AlarmLevel, string> {
-  return severityColors(isDark(el), (name) => style.getPropertyValue(name).trim() || undefined);
+  return severityColors(isDark(el), (name) => style.getPropertyValue(name).trim() || undefined, el.hasAttribute('data-dc-depth'));
 }
 
 // One page-wide observer, shared by every caller (the same O(1)-per-toggle shape as the chart
@@ -170,7 +182,7 @@ function scopedStore(root: Element) {
           for (const l of subs) l();
         });
         for (let element: Element | null = root; element; element = element.parentElement) {
-          watcher.observe(element, { attributes: true, attributeFilter: ['class', 'style'] });
+          watcher.observe(element, { attributes: true, attributeFilter: ['class', 'style', 'data-dc-depth'] });
         }
       }
       subs.add(listener);

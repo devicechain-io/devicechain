@@ -9,7 +9,7 @@ You can let an AI assistant — Claude Desktop and Claude Code, Cursor, VS Code 
 The server is built on one principle: **an AI agent can never do more than the person who authorized it.** It is not a broad, over-permissioned gateway. It is a thin, curated layer for reads and proposals over the platform's existing GraphQL API, and it carries the signed-in user's own tenant-scoped token.
 
 :::note Status
-**Available today:** an opt-in `mcp` service with curated read tools, fronted by a full OAuth 2.1 authorization server on `user-management`, Preview tools for reading automation intents and proposing alarm actions and commands for human review, and Preview [skills](#skills) that guide an assistant through common multi-step tasks. Clients are registered by an administrator; self-registration is planned through Client ID Metadata Documents. This repository is the source of truth for what currently builds.
+**Available today:** an opt-in `mcp` service with curated read tools, fronted by a full OAuth 2.1 authorization server on `user-management`, tools for reading automation intents, Preview tools for proposing alarm actions and commands for human review, and Preview [skills](#skills) that guide an assistant through common multi-step tasks. Clients are registered by an administrator; self-registration is planned through Client ID Metadata Documents. This repository is the source of truth for what currently builds.
 :::
 
 The authorization server supports the authorization-code flow with PKCE, RFC 8414 metadata, refresh-token rotation and RFC 8707 audience binding. An administrator registers clients; see [How a client connects](#how-a-client-connects).
@@ -49,7 +49,9 @@ A reading from a `STRING` metric is text, so `get_latest_measurements` and `quer
 
 - `list_commands` — the commands issued to a device and their status.
 
-**Automation intents (Preview)**
+**Automation intents**
+
+The inventory, detail, version and shadow-report tools remain in Preview.
 
 - `list_intents` returns a page of intents, newest first. Use `lifecycle` to filter by `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` or `RETIRED`.
 - `get_intent` looks up an intent by `token` and returns its lifecycle, draft details and `publishedVersion`, the current published version number when there is one.

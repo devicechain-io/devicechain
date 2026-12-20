@@ -1,0 +1,168 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if .Values.providerIdentity.enabled }}
+{{- $id := .Values.providerIdentity }}
+{{- $config := dict "issuer" $id.issuer }}
+{{- with $id.login }}
+{{- $_ := set $config "login" . }}
+{{- end }}
+{{- $um := "devicechain-fleet-identity" }}
+{{- $broker := "devicechain-fleet-identity-nats" }}
+{{- $secrets := list $id.databaseSecretName $id.rootSecretName $id.tlsSecretName $id.brokerSecretName $id.brokerTlsSecretName }}
+{{- $other := list .Values.provider.databaseSecretName .Values.provider.authSecretName .Values.provider.tlsSecretName }}
+{{- range .Values.imagePullSecrets }}
+{{- $other = append $other .name }}
+{{- end }}
+{{- range $secrets }}
+{{- if or (not .) (has . $other) }}
+{{- fail "providerIdentity requires dedicated Secret names" }}
+{{- end }}
+{{- $other = append $other . }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $um }}
+  namespace: {{ .Release.Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $um }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $um }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $um }}
+    spec:
+      serviceAccountName: {{ $um }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: user-management
+          image: {{ printf "%s/user-management:%s@%s" .Values.image.registry .Values.image.tag $id.imageDigest | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DC_UM_PROFILE
+              value: provider-identity
+            - name: DC_PROVIDER_IDENTITY_CONFIG
+              value: {{ $config | toJson | quote }}
+            {{- if and .Values.provider.enabled .Values.provider.console }}
+            - name: DC_PROVIDER_STANDING
+              valueFrom:
+                secretKeyRef: {name: fleet-standing, key: credential}
+            {{- end }}
+            - name: PGSSLROOTCERT
+              value: /etc/provider-identity/db/ca.crt
+          ports:
+            - name: https
+              containerPort: 9443
+            - name: ops
+              containerPort: 8083
+          startupProbe:
+            httpGet: {path: /startupz, port: ops}
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: {path: /readyz, port: ops}
+          livenessProbe:
+            httpGet: {path: /healthz, port: ops}
+          volumeMounts:
+            - name: identity
+              mountPath: /etc/provider-identity
+              readOnly: true
+      volumes:
+        - name: identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ $id.databaseSecretName | quote }}
+                  items:
+                    {{- range list "host" "port" "database" "username" "password" "ca.crt" }}
+                    - key: {{ . }}
+                      path: db/{{ . }}
+                    {{- end }}
+              - secret:
+                  name: {{ $id.rootSecretName | quote }}
+                  items:
+                    - key: root-key
+                      path: root-key
+              - secret:
+                  name: {{ $id.brokerSecretName | quote }}
+                  items:
+                    {{- range list "app-password" "identity-password" "ca.crt" }}
+                    - key: {{ . }}
+                      path: broker/{{ . }}
+                    {{- end }}
+              - secret:
+                  name: {{ $id.tlsSecretName | quote }}
+                  items:
+                    - key: tls.crt
+                      path: tls/tls.crt
+                    - key: tls.key
+                      path: tls/tls.key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $um }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ $um }}
+  ports:
+    - name: https
+      port: 9443
+      targetPort: https
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $um }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $um }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: devicechain-fleet-provider
+        {{- if and .Values.provider.enabled .Values.provider.console }}
+        - namespaceSelector:
+            matchLabels:
+              devicechain.io/fleet-login-gateway: "true"
+          podSelector:
+            matchLabels:
+              devicechain.io/fleet-login-gateway: "true"
+        {{- end }}
+      ports:
+        - port: 9443
+{{- end }}

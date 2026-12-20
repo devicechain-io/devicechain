@@ -30,15 +30,7 @@ func (r *SchemaResolver) AlarmsById(ctx context.Context, args struct {
 		return nil, err
 	}
 
-	result := make([]*AlarmResolver, 0)
-	page := &alarmSuppressionPage{}
-	for _, a := range found {
-		page.alarms = append(page.alarms, *a)
-	}
-	for _, a := range found {
-		result = append(result, &AlarmResolver{M: *a, S: r, C: ctx, suppressionPage: page})
-	}
-	return result, nil
+	return alarmPageResolvers(alarmRows(found), r, ctx), nil
 }
 
 // Find alarms by unique token.
@@ -55,15 +47,7 @@ func (r *SchemaResolver) AlarmsByToken(ctx context.Context, args struct {
 		return nil, err
 	}
 
-	result := make([]*AlarmResolver, 0)
-	page := &alarmSuppressionPage{}
-	for _, a := range found {
-		page.alarms = append(page.alarms, *a)
-	}
-	for _, a := range found {
-		result = append(result, &AlarmResolver{M: *a, S: r, C: ctx, suppressionPage: page})
-	}
-	return result, nil
+	return alarmPageResolvers(alarmRows(found), r, ctx), nil
 }
 
 // Count the alarms matching the criteria per originating device type and severity.

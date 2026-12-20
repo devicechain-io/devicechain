@@ -39,6 +39,7 @@ import {
   type DashboardDefinition,
   type ExtensionWidgetInstance,
   type ExtensionWidgetType,
+  type FleetTargetKind,
   type FrameBorder,
   type GridLength,
   type KnownWidgetInstance,
@@ -72,6 +73,7 @@ import { isValidSpanSeconds } from './time-range';
 import { parseWidgetRef, unresolvedReason } from './widget-compat';
 import type { WidgetCatalog } from './widget-catalog';
 import { isRecord } from './is-record';
+import { parseBroadcastShow } from './broadcast';
 
 // The breakpoint every layout must define; a widget/viewport with no more specific placement
 // falls back to it.
@@ -165,6 +167,8 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   if (slots) def.slots = slots;
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
+  const broadcast = parseBroadcastShow(raw.broadcast);
+  if (broadcast) def.broadcast = broadcast;
   validatePlacements(def);
   // Only a conversion that changed something worth reviewing leaves a mark: a re-laid-out grid
   // (an empty board has no layout to review), or a chart that lost its sample-count window. A
@@ -479,6 +483,9 @@ function parseFrame(raw: unknown, where: string): WidgetFrameSpec | undefined {
   if (background) frame.background = background;
   const header = oneOf(FRAME_HEADERS, raw.header, `${where}.header`);
   if (header) frame.header = header;
+  if (raw.elevation === 'flat' || raw.elevation === 'raised' || raw.elevation === 'floating') {
+    frame.elevation = raw.elevation;
+  }
   return frame;
 }
 
@@ -520,6 +527,7 @@ function parseCanvas(raw: unknown): Canvas {
   // definition written by a newer release still renders.
   if (isCanvasDensity(rec.density)) canvas.density = rec.density;
   if (isCanvasPalette(rec.palette)) canvas.palette = rec.palette;
+  if (rec.depth === 'solid' || rec.depth === 'glass') canvas.depth = rec.depth;
   if (isRecord(rec.background)) {
     const { color, imageUrl } = rec.background;
     canvas.background = {
@@ -753,6 +761,17 @@ function parseDatasource(raw: unknown, index: number): WidgetInstance['datasourc
       { kind: 'slot' as const, slot: stringAt(raw, 'slot'), measurements: stringArrayAt(raw, 'measurements') },
       raw,
     );
+  }
+
+  if (kind === 'fleet') {
+    // A fleet total: one target (a group, device type or customer token) and the measurement. A
+    // hand-edited kind or empty token round-trips as written; the card says it is incomplete.
+    const target = isRecord(raw.target) ? raw.target : {};
+    return {
+      kind: 'fleet' as const,
+      target: { kind: stringAt(target, 'kind') as FleetTargetKind, token: stringAt(target, 'token') },
+      measurements: stringArrayAt(raw, 'measurements'),
+    };
   }
 
   // Reserved/other kinds: carry through opaquely (the hub rejects them).

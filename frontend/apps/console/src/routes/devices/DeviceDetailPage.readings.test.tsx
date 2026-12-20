@@ -23,7 +23,7 @@ vi.mock('@devicechain/client', async (importOriginal) => {
 });
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => vi.fn(), useParams: () => ({ token: params.token }) };
+  return { ...actual, useParams: () => ({ token: params.token }) };
 });
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: claims.value }) }));
 vi.mock('@/lib/updateAuthority', () => ({
@@ -95,7 +95,7 @@ describe('the latest readings on the device page', () => {
 
     const mode = valueCell('mode').querySelector('span') as HTMLElement;
     expect(mode.textContent).toBe('eco');
-    expect(mode.getAttribute('title')).toBe('eco');
+    expect(mode.hasAttribute('title')).toBe(false);
 
     const temp = valueCell('temp').querySelector('span') as HTMLElement;
     expect(temp.textContent).toBe('21.5');

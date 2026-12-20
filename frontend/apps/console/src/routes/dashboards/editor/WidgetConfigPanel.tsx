@@ -25,6 +25,8 @@ import {
   type ConcreteSelector,
   type DatasourceSelector,
   type DeviceSelector,
+  type FleetSelector,
+  type FleetTargetKind,
   type LocationSelection,
   type SlotCandidates,
   type SlotDefinition,
@@ -111,6 +113,15 @@ function kindOptions(t: TFunction): ComboboxOption[] {
   ];
 }
 
+// eslint-disable-next-line i18next/no-literal-string -- FleetTargetKind discriminants, not user text.
+function fleetTargetOptions(t: TFunction): ComboboxOption[] {
+  return [
+    { value: 'group', label: t('widgetFleetTargetGroup') },
+    { value: 'deviceType', label: t('widgetFleetTargetDeviceType') },
+    { value: 'customer', label: t('common:familyCustomer') },
+  ];
+}
+
 // eslint-disable-next-line i18next/no-literal-string -- target-type API values.
 function targetTypeOptions(t: TFunction): ComboboxOption[] {
   return [
@@ -142,6 +153,7 @@ export interface WidgetConfigPanelProps {
   // Only a widget some installed implementation resolved (a built-in or a registered
   // extension) is configurable here; a placeholder gets UnknownWidgetPanel instead.
   widget: ResolvedWidgetInstance;
+  depth?: boolean;
   // The widget's data source resolved to a slot-free entity view (device/anchor +
   // measurements), or undefined when unbound. The panel edits THIS; the workspace
   // maps changes back to slot storage (find-or-create slot, prune).
@@ -163,6 +175,10 @@ export interface WidgetConfigPanelProps {
   onChange: (next: ResolvedWidgetInstance) => void;
   // Data-source edits: the new entity view, or undefined for "None".
   onDatasource: (next: ConcreteSelector | undefined) => void;
+  // Edits of a fleet source (a fleet total's source over a group, device type or customer): the new
+  // selector. A fleet is not a slot binding, so it is stored as the widget's own datasource. Absent
+  // where the host stores no fleet, and the panel then offers none.
+  onFleet?: (next: FleetSelector) => void;
   // Set (or, with undefined, clear) the scope of the selected widget's slot — the scoped-slot
   // context authoring (ADR-039). Undefined when the widget has no slot to scope.
   onScope?: (scope: SlotScope | undefined) => void;
@@ -175,6 +191,7 @@ export interface WidgetConfigPanelProps {
 
 export function WidgetConfigPanel({
   widget,
+  depth,
   datasource,
   slotName,
   slotScoped,
@@ -183,6 +200,7 @@ export function WidgetConfigPanel({
   onBoardPicker,
   onChange,
   onDatasource,
+  onFleet,
   onScope,
   onClose,
   registry = defaultWidgetRegistry(),
@@ -267,6 +285,8 @@ export function WidgetConfigPanel({
   const isAlarm = channel === 'alarm';
   const isControl = channel === 'control';
   const isLocation = channel === 'location';
+  // A widget whose only source is a fleet (the fleet total) has no device or anchor to choose.
+  const fleetOnly = ((policy as { selectors?: readonly string[] }).selectors ?? []).join() === 'fleet';
 
   // Host CALLBACKS go only to an editor whose descriptor declared the control that needs them.
   // `slots` and `deviceToken` are not callbacks: they are read-only facts about the board and
@@ -306,6 +326,28 @@ export function WidgetConfigPanel({
       </div>
 
       <div className="space-y-4">
+        {depth && widget.frame?.variant !== 'none' && widget.frame?.background !== 'transparent' && (
+          <FormField label={t('widgetElevation')}>
+            <Combobox
+              options={[
+                // The values are stored elevations. The labels are translated.
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'flat', label: t('workspaceLookFlat') },
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'raised', label: t('widgetElevationRaised') },
+                // eslint-disable-next-line i18next/no-literal-string
+                { value: 'floating', label: t('widgetElevationFloating') },
+              ]}
+              value={widget.frame?.elevation ?? 'flat'}
+              onChange={(level) => {
+                if (level === 'flat' || level === 'raised' || level === 'floating') {
+                  onChange({ ...widget, frame: { ...widget.frame, elevation: level } });
+                }
+              }}
+              allowClear={false}
+            />
+          </FormField>
+        )}
         {versionDrift && (
           <p className="rounded-md border border-border bg-muted/50 p-2 text-xs text-muted-foreground" data-testid="widget-version-drift">
             {t('widgetVersionDrift', { authored: authoredVersion, installed: descriptor.version })}
@@ -402,14 +444,22 @@ export function WidgetConfigPanel({
                   // the measurements field for the same reason the alarm widgets do —
                   // measurement names on a map selector would be read by nothing. A presence
                   // widget, a host-read widget or an incident timeline reads a device without naming measurements.
-                  showMeasurements={(channel === 'measurement' && !('presence' in descriptor.binding) && !('hostRead' in descriptor.binding) && !('incidentHistory' in descriptor.binding)) || channel === 'aggregate'}
+                  showMeasurements={!fleetOnly && ((channel === 'measurement' && !('presence' in descriptor.binding) && !('hostRead' in descriptor.binding) && !('incidentHistory' in descriptor.binding)) || channel === 'aggregate')}
                   // The kinds the descriptor accepts: a widget that does not accept an
-                  // anchor offers only the device kind.
-                  deviceOnly={!(policy.selectors as readonly string[]).includes('anchor')}
+                  // anchor offers only the device kind. A fleet total names no device: it has a target
+                  // of its own (a group, device type or customer) and no kind to choose.
+                  allowAnchor={(policy.selectors as readonly string[]).includes('anchor')}
+                  fleet={fleetOnly ? (widget.datasource?.kind === 'fleet' ? widget.datasource : EMPTY_FLEET) : undefined}
+                  onFleet={fleetOnly ? onFleet : undefined}
                   onChange={(ds) =>
                     onDatasource(withLocationSeries(ds, isLocation) as ConcreteSelector | undefined)
                   }
                 />
+                {fleetOnly && (
+                  <p className="text-xs text-muted-foreground" data-testid="widget-fleet-notice">
+                    {t('widgetFleetNotice')}
+                  </p>
+                )}
                 {datasource && slotName && (
                   <p className="text-xs text-muted-foreground">
                     <Trans
@@ -438,6 +488,7 @@ export function WidgetConfigPanel({
 // ---- Datasource -------------------------------------------------------------
 
 const EMPTY_DEVICE: DeviceSelector = { kind: 'device', deviceToken: '', measurements: [] };
+const EMPTY_FLEET: FleetSelector = { kind: 'fleet', target: { kind: 'group', token: '' }, measurements: [] };
 const EMPTY_ANCHOR: AnchorSelector = {
   kind: 'anchor',
   anchor: { relationship: '', targetType: 'customer', targetToken: '' },
@@ -448,7 +499,9 @@ function DatasourceFields({
   datasource,
   label,
   showMeasurements = true,
-  deviceOnly = false,
+  allowAnchor = true,
+  fleet,
+  onFleet,
   onChange,
 }: {
   datasource: DatasourceSelector | undefined;
@@ -456,8 +509,12 @@ function DatasourceFields({
   // Alarm widgets scope by entity but carry no measurement names, so they hide the
   // measurements field.
   showMeasurements?: boolean;
-  // The command-button targets a single device, so it offers only the device kind.
-  deviceOnly?: boolean;
+  // Whether the anchor kind is offered: a widget that shows one device's readings (a command target,
+  // a stat card) offers only the device kind.
+  allowAnchor?: boolean;
+  // A fleet source in place of a device or anchor, and how to edit it; offered only with `onFleet`.
+  fleet?: FleetSelector;
+  onFleet?: (next: FleetSelector) => void;
   onChange: (next: DatasourceSelector | undefined) => void;
 }) {
   const { t } = useTranslation(['dashboards', 'common']);
@@ -468,7 +525,7 @@ function DatasourceFields({
   // (devices, slot, …) reads as unset here rather than being shown in a form that can't
   // edit it.
   const kind = datasource?.kind === 'anchor' ? 'anchor' : datasource?.kind === 'device' ? 'device' : '';
-  const options = deviceOnly ? kindOptions(t).filter((o) => o.value === 'device') : kindOptions(t);
+  const options = kindOptions(t).filter((o) => o.value === 'device' || (o.value === 'anchor' && allowAnchor));
 
   const onKind = (next: string) => {
     if (next === 'device') onChange(EMPTY_DEVICE);
@@ -481,9 +538,11 @@ function DatasourceFields({
       <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {resolvedLabel}
       </div>
-      <FormField label={t('widgetLabelKind')}>
-        <Combobox options={options} value={kind} onChange={onKind} placeholder={t('widgetPlaceholderNone')} />
-      </FormField>
+      {!fleet && (
+        <FormField label={t('widgetLabelKind')}>
+          <Combobox options={options} value={kind} onChange={onKind} placeholder={t('widgetPlaceholderNone')} />
+        </FormField>
+      )}
 
       {datasource?.kind === 'device' && (
         <DeviceFields selector={datasource} showMeasurements={showMeasurements} onChange={onChange} />
@@ -491,7 +550,34 @@ function DatasourceFields({
       {datasource?.kind === 'anchor' && (
         <AnchorFields selector={datasource} showMeasurements={showMeasurements} onChange={onChange} />
       )}
+      {fleet && onFleet && <FleetFields selector={fleet} onChange={onFleet} />}
     </div>
+  );
+}
+
+// The target of a fleet total: a device group, a device type or a customer. The measurement is the
+// card's own `measurement` option, so it is not asked for twice here.
+function FleetFields({ selector, onChange }: { selector: FleetSelector; onChange: (next: FleetSelector) => void }) {
+  const { t } = useTranslation(['dashboards', 'common']);
+  return (
+    <>
+      <FormField label={t('widgetLabelFleetTargetKind')}>
+        <Combobox
+          options={fleetTargetOptions(t)}
+          value={selector.target.kind}
+          // Changing the kind clears the now-mismatched token.
+          onChange={(v) => onChange({ ...selector, target: { kind: v as FleetTargetKind, token: '' } })}
+          allowClear={false}
+        />
+      </FormField>
+      <FormField label={t('widgetLabelTarget')}>
+        <EntityPicker
+          kind={selector.target.kind as EntityKind}
+          value={selector.target.token}
+          onChange={(token) => onChange({ ...selector, target: { ...selector.target, token } })}
+        />
+      </FormField>
+    </>
   );
 }
 

@@ -34,7 +34,7 @@ const { authorities, scope, area, access } = vi.hoisted(() => ({
 vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: access }));
 
 vi.mock('@/auth/AuthProvider', () => ({
-  useAuth: () => ({ claims: { authorities: authorities.value, scopeAnchors: scope.value } }),
+  useAuth: () => ({ claims: { typ: 'access', authorities: authorities.value, scopeAnchors: scope.value } }),
 }));
 vi.mock('@/auth/TenantProvider', () => ({
   useCurrentTenant: () => ({ token: 'acme', branding: null }),
@@ -47,7 +47,7 @@ vi.mock('@/lib/useBrandingLogo', () => ({ useBrandingLogoSrc: () => null }));
 vi.mock('@/routes/NavUser', () => ({ NavUser: () => null }));
 
 import { SidebarProvider } from '@/components/ui/sidebar';
-import { AppSidebar, NAV, navLeaves, isLeaf } from './AppSidebar';
+import { AppSidebar, NAV, navLeaves, isLeaf, useVisibleNav } from './AppSidebar';
 import { NAV_STATE_KEY } from '@/lib/navState';
 
 const ALL_IDS = [
@@ -72,12 +72,16 @@ beforeEach(() => {
 // only while expanded. It auto-expands the group owning the current route, so landing
 // on a route inside Settings is both how a deep link behaves and the only way to see
 // the children — which makes `at` a real part of the fixture rather than a detail.
+function SidebarUnderTest() {
+  return <AppSidebar nav={useVisibleNav()} />;
+}
+
 function renderWith(auths: string[], at = '/') {
   authorities.value = auths;
   render(
     <MemoryRouter initialEntries={[at]}>
       <SidebarProvider>
-        <AppSidebar />
+        <SidebarUnderTest />
       </SidebarProvider>
     </MemoryRouter>,
   );
@@ -102,7 +106,9 @@ describe('Bulk changes navigation', () => {
 
     scope.value = [];
     renderWith(['device:read'], '/devices');
-    expect(screen.getByRole('link', { name: /^Bulk changes/ }).getAttribute('href')).toBe('/bulk-changes');
+    const link = screen.getByRole('link', { name: /^Bulk changes$/ });
+    expect(link.getAttribute('href')).toBe('/bulk-changes');
+    expect(link.textContent).toBe('Bulk changes');
   });
 });
 
@@ -549,10 +555,25 @@ describe('section headers as accessible disclosure buttons', () => {
 });
 
 describe('Device Profiles', () => {
-  it('says what is inside a profile', () => {
+  it('says what is inside a profile', async () => {
     renderWith(['device:read'], '/');
-    expect(screen.getByText('rules, metrics, commands')).toBeTruthy();
-    expect(link(/^Device Profiles/)).toBeTruthy();
+    const profile = screen.getByRole('link', { name: 'Device Profiles', description: 'rules, metrics, commands' });
+    expect(profile.textContent).toBe('Device Profiles');
+    expect(profile.getAttribute('aria-describedby')).toBeTruthy();
+    expect(profile.hasAttribute('title')).toBe(false);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    fireEvent.pointerMove(profile, { pointerType: 'mouse' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect((await screen.findByRole('tooltip')).textContent).toBe('rules, metrics, commands');
+    fireEvent.pointerLeave(profile, { pointerType: 'mouse' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+
+    fireEvent.focus(profile);
+    expect(screen.getByRole('tooltip').textContent).toBe('rules, metrics, commands');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 });
 

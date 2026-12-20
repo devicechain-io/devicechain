@@ -48,6 +48,10 @@ const UnknownCallerLabel = "other"
 // the grant. That mint site is not the shared-secret endpoint, which refuses this subject and
 // its authority outright: every peer service holds that secret.
 //
+// "dispatch-reconciler" (DispatchReconcilerCaller) has no mint site yet. Like the fleet
+// manager it is a bound service caller, and the shared-secret endpoint refuses its subject and
+// its authority outright.
+//
 // "event-management" holds UsageRead one release ahead of its first mint site, for the same
 // reason: the daily usage report will pull registered-device and accepted-command totals from
 // device-management and command-delivery under it, and a user-management one release older
@@ -60,6 +64,7 @@ var serviceCallers = map[string][]Authority{
 	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify, ShareLinkRead},
 	"device-management":       {DeviceRead, TenantRead},
 	"device-state":            {DeviceRead, TenantRead},
+	"dispatch-reconciler":     {CommandReconcile},
 	"event-management":        {DeviceRead, TenantRead, UsageRead},
 	"event-processing":        {CommandWrite, TenantRead, DeviceRead, AIInfer},
 	"event-sources":           {DeviceRead, TenantRead, StateRead, CommandWake, CommandClaim},

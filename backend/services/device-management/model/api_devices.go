@@ -1301,6 +1301,9 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 			return nil, err
 		}
 	}
+	if !validESIMLabel(criteria.ESIMProvider) {
+		return nil, errESIMLabel
+	}
 	var aliasSearch *DeviceAliasInput
 	if criteria.Alias != nil {
 		normalized, err := normalizeAliasInputs([]DeviceAliasInput{*criteria.Alias})
@@ -1310,12 +1313,8 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 		aliasSearch = &normalized[0]
 	}
 	base := api.RDB.DB(ctx)
-	if hasExactESIMFilter || criteria.ESIMProvider != nil {
-		// Database errors can quote filter values, even when SQL tracing uses placeholders.
-		base = base.Session(&gorm.Session{Logger: logger.Discard})
-	}
 	results := make([]Device, 0)
-	db, pag := api.RDB.ListOfDB(base, &Device{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = whereNameContains(result, "devices", criteria.NameContains)
 		if criteria.HasESIM != nil {
 			if *criteria.HasESIM {
@@ -1356,13 +1355,28 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 				api.RDB.DB(ctx).Model(&ProvisioningProfile{}).Select("id").Where("token = ?", *criteria.ExpectedProvisioningProfile))
 		}
 		return result.Preload("DeviceType")
-	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		if hasExactESIMFilter || criteria.ESIMProvider != nil {
+	}
+	var pag rdb.SearchResultsPagination
+	read := func(tx *gorm.DB) error {
+		var query *gorm.DB
+		query, pag = api.RDB.ListOfDB(tx, &Device{}, filters, criteria.Pagination)
+		return query.Find(&results).Error
+	}
+	if hasExactESIMFilter {
+		if err := rdb.ReadSnapshotDB(ctx, base, rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
+			tx = tx.Session(&gorm.Session{Logger: logger.Discard})
+			if err := protectESIMSQL(tx); err != nil {
+				return err
+			}
+			return read(tx)
+		}); err != nil {
+			if errors.Is(err, errESIMSQLLogging) {
+				return nil, errESIMSQLLogging
+			}
 			return nil, errESIMRead
 		}
-		return nil, db.Error
+	} else if err := read(base); err != nil {
+		return nil, err
 	}
 
 	// Wrap as search results.

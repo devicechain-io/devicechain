@@ -14,11 +14,9 @@ backend/core/brokerprobe
 backend/core/bulkevidence
 backend/core/calcfield
 backend/core/changekind
-backend/core/cmddownlink
 backend/core/config
 backend/core/conflict
 backend/core/control
-backend/core/controljournal
 backend/core/credbinding
 backend/core/credential
 backend/core/credential/credentialtest

@@ -5,23 +5,20 @@ description: Ejecuta dcctl install en una interfaz de terminal a pantalla comple
 
 # Interfaz de terminal de la instalación {#install-terminal-ui}
 
-`dcctl install local --ui=tui` ejecuta la instalación del clúster en una interfaz de terminal a
-pantalla completa. Muestra lo que hará la instalación, ejecuta en pantalla las comprobaciones
+`dcctl install local` abre una interfaz a pantalla completa en un terminal interactivo.
+Muestra lo que hará la instalación, ejecuta en pantalla las comprobaciones
 previas de solo lectura, te permite cambiar las opciones del clúster y te pide que apruebes el
 plan exacto antes de instalar nada. Después muestra las etapas de la instalación mientras se
 ejecutan y termina con el resultado y el siguiente comando que debes ejecutar.
 
 ```bash
-dcctl install local --ui=tui
-dcctl install local --ui=tui --kube-context prod
+dcctl install local
+dcctl install local --kube-context prod
 ```
 
-La interfaz de terminal es **opcional** en esta versión: sin `--ui`, `dcctl install` imprime,
-pregunta y sale exactamente igual que siempre, en un terminal o fuera de él. Instala lo mismo en
-ambos casos, con las mismas opciones, las mismas comprobaciones y el mismo código de salida;
-consulta [Instalar el clúster](./bootstrap.md#install) para saber qué hace la instalación. Una
-instancia en el clúster tiene su propia interfaz de terminal: consulta
-[La instancia: `dcctl bootstrap --ui=tui`](#bootstrap-ui).
+Desde la v2.0, `dcctl install` usa `--ui=auto` de forma predeterminada. Ambos modos instalan
+los mismos componentes y aplican las mismas comprobaciones y opciones. Consulta
+[Instalar el clúster](./bootstrap.md#install).
 
 Las pantallas de esta página se generan a partir de los propios datos de prueba de la interfaz de
 terminal, así que los nombres, las versiones y las rutas que aparecen en ellas son ejemplos.
@@ -39,10 +36,8 @@ Usa la interfaz de terminal cuando instalas a mano y quieres ver el plan antes d
 - **Preparar el comando para un script.** La revisión muestra el comando no interactivo
   equivalente, que puedes copiar en un script o en un procedimiento operativo.
 
-Usa la salida de texto (la predeterminada, o `--ui=plain`) en scripts, trabajos de CI y cualquier
-otra cosa que se ejecute sin una persona delante del teclado, con un lector de pantalla, y cuando
-quieras la salida de la instalación en el historial de tu terminal o en un archivo de registro. Las
-dos instalan exactamente lo mismo.
+Usa `--ui=plain` en scripts, con un lector de pantalla o para conservar la salida de la
+instalación en el historial del terminal o en un archivo de registro.
 
 ## Cuándo se usa la interfaz de terminal {#when-used}
 
@@ -50,9 +45,9 @@ dos instalan exactamente lo mismo.
 
 | Valor | Qué obtienes |
 | --- | --- |
-| `plain` (el predeterminado) | La salida de texto que `dcctl install` ha impreso siempre. |
+| `plain` | La salida de texto, las preguntas y los códigos de salida que usan los scripts. |
 | `tui` | La interfaz de terminal cuando está disponible o la salida de texto con un aviso de una línea en stderr. |
-| `auto` | La interfaz de terminal en un terminal interactivo, y la salida de texto en todos los demás casos, incluidos `--yes` y `--dev`. |
+| `auto` (predeterminado en install) | La interfaz de terminal en un terminal interactivo, y la salida de texto en todos los demás casos, incluidos `--yes` y `--dev`. |
 
 Incluso con `--ui=tui`, obtienes la salida de texto, sin secuencias de escape ni preguntas nuevas,
 cuando:
@@ -72,7 +67,7 @@ instalación.
 
 `--ui=tui` no se puede combinar con `--output json`; se rechaza antes de que se ejecute nada.
 
-Cuando ejecutas `dcctl install` o `dcctl bootstrap` en un terminal interactivo sin `--ui`, dcctl
+Cuando ejecutas `dcctl bootstrap` en un terminal interactivo sin `--ui`, dcctl
 imprime una línea en stderr antes de empezar:
 
 ```text
@@ -317,9 +312,8 @@ columnas, un diseño compacto sin el borde exterior desde 60 columnas. En un ter
 ventana nunca cancela ni reinicia nada.
 
 **Con un lector de pantalla, usa `--ui=plain`.** La interfaz de terminal vuelve a dibujar toda la
-pantalla, algo que los lectores de pantalla no siguen bien, y no está diseñada para ellos.
-`--ui=plain`, el valor predeterminado, es la misma instalación como líneas de texto y preguntas
-normales, y es permanente: seguirá disponible sea cual sea el valor predeterminado.
+pantalla, algo que puede resultar difícil de seguir con un lector de pantalla. `--ui=plain`
+presenta la misma instalación con líneas de texto y preguntas.
 
 En Windows, la interfaz de terminal necesita una consola que procese secuencias de terminal
 virtual: Windows Terminal, o el host de consola de las versiones actuales de Windows 10 y 11, con
@@ -351,27 +345,25 @@ si falló, se rechazó o se detuvo. Salir de una pantalla nunca lo cambia.
 
 ## Scripts y CI {#scripts-and-ci}
 
-Sin `--ui`, o con `--ui=plain`, `dcctl install` y `dcctl bootstrap` se comportan exactamente como
-siempre: la misma salida, las mismas preguntas (una `y` enviada por una tubería a stdin sigue
-respondiendo a la pregunta de crear un clúster kind) y el mismo código de salida. Mantén los scripts
-en la salida de texto y pasa `--yes`:
+Pasa `--ui=plain` para conservar la salida, las preguntas y los códigos de salida de siempre
+incluso cuando un script se ejecuta en un terminal. Enviar una `y` a stdin por una tubería sigue
+respondiendo a la pregunta sobre la creación del clúster kind.
+Usa `--yes` para aprobar las preguntas en instalaciones desatendidas.
 
 ```bash
 dcctl install local --ui=plain --yes
 ```
 
-`--ui=auto` también es seguro en un script: elige la interfaz de terminal solo cuando stdin, stdout
-y stderr son todos un terminal interactivo, y nunca con `--yes` ni `--dev`. `--ui=tui` con `--yes`
+Con el valor predeterminado de la instalación, una tubería u otra redirección de stdin, stdout
+o stderr selecciona automáticamente la salida de texto. `--ui=tui` con `--yes`
 muestra la pantalla de progreso sin nada que responder, lo que resulta útil cuando sigues a mano una
 instalación desatendida. `dcctl setup local` no tiene forma de texto; automatiza sus dos pasos con
 `dcctl install` y `dcctl bootstrap`.
 
 ## La instancia: `dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
-`dcctl bootstrap` acepta la misma opción `--ui` que `dcctl install`, con los mismos tres valores,
-el mismo valor predeterminado (`plain`) y las mismas reglas sobre cuándo se usa la interfaz de
-terminal. Sin `--ui`, o fuera de un terminal interactivo, en CI, con `TERM=dumb` o con `--dry-run`,
-imprime, pregunta y sale exactamente igual que siempre. La frase de paso del depósito se toma de
+`dcctl bootstrap` usa `--ui=plain` de forma predeterminada. Acepta los mismos tres valores de
+`--ui` y aplica las mismas comprobaciones del terminal que `dcctl install`. La frase de paso del depósito se toma de
 las mismas fuentes y en el mismo orden: `--escrow-passphrase-file`, después
 `DCCTL_ESCROW_PASSPHRASE` y después tú.
 
@@ -426,11 +418,10 @@ indica qué Secret la guarda.
 El código de salida es el del bootstrap en texto: 0 cuando se creó la instancia y 1 cuando falló,
 se rechazó o se detuvo. Salir antes de la aprobación no crea nada y sale con 1.
 
-## Clúster y después instancia: `dcctl setup local` (Preview) {#setup-local}
+## Clúster y después instancia: `dcctl setup local` {#setup-local}
 
 `dcctl setup local` ejecuta la instalación del clúster y después el bootstrap de una primera
-instancia en una sola sesión guiada. Está en Preview. `dcctl install` y `dcctl bootstrap` no cambian
-y siguen siendo la forma de automatizar cada paso.
+instancia en una sola sesión guiada. Usa `dcctl install` y `dcctl bootstrap` para automatizar cada paso.
 
 Tiene dos etapas, cada una con su propia revisión y su propia aprobación:
 

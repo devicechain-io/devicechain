@@ -1,0 +1,119 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/identity"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
+	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAdminActivationWire(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	require.NoError(t, schema.NewControlActivationSchema().Migrate(db))
+	require.NoError(t, db.Exec(`CREATE TABLE iam_control_activation_requests (
+ tenant_id text,incarnation bigint,request_id text,request_hash blob,actor text,reason text,
+ phase text,epoch bigint,revision bigint,expected_revision bigint,expected_effective_revision bigint,
+ placement_group int,placement_epoch bigint,target text,proof_round bigint,lease_owner text,
+ lease_until datetime,lease_generation bigint,created_at datetime,updated_at datetime,finished_at datetime,
+ PRIMARY KEY(tenant_id,incarnation,request_id))`).Error)
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_receipts(tenant_id text,incarnation bigint,epoch bigint,proof_round bigint)").Error)
+	manager := &rdb.RdbManager{Database: db}
+	s := iam.NewStore(manager)
+	for _, tenant := range []string{"acme", "peer"} {
+		require.NoError(t, s.CreateTenant(t.Context(), &iam.Tenant{Token: tenant, Enabled: true}))
+	}
+	scans := 0
+	c := s.Coordinator(func(context.Context, string, string) cr.Census {
+		scans++
+		return cr.Census{Blockers: []cj.ReadinessBlocker{{Area: cj.CommandDelivery, Code: "LIVE_OLD_WRITER"}}}
+	}, nil, nil, "worker")
+	ctx := context.WithValue(t.Context(), ContextControlCoordinatorKey, c)
+	schema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
+	const input = `(request:{tenant:"acme",requestId:"change",expectedRevision:"0",expectedEffectiveRevision:"0",reason:"operator test"}) {requestId phase active epoch blockers{code}}}`
+	const activate = "mutation {requestTenantControlEnforcement" + input
+	const shadow = "mutation {returnTenantControlToShadow" + input
+	const query = `{tenantControlActivation(tenant:"acme"){phase requestedMode active revision}}`
+	permissions := []string{string(auth.TenantRead), string(auth.TenantWrite)}
+	for _, caller := range []*auth.Claims{
+		{TokenType: auth.TokenTypeIdentity, Username: "reader"},
+		{TokenType: auth.TokenTypeAccess, Username: "user", Authorities: permissions},
+		{TokenType: auth.TokenTypeService, Username: "service", Authorities: permissions},
+		{TokenType: auth.TokenTypeIdentity, Username: "agent", ClientId: "client", Authorities: permissions},
+	} {
+		for _, doc := range []string{activate, shadow, query} {
+			require.NotEmpty(t, schema.Exec(auth.WithClaims(ctx, caller), doc, "", nil).Errors)
+		}
+	}
+	// tenant:read lets an operator watch an activation but never start or return one.
+	reader := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "watcher",
+		Authorities: []string{string(auth.TenantRead)}})
+	for _, doc := range []string{activate, shadow} {
+		result := schema.Exec(reader, doc, "", nil)
+		require.NotEmpty(t, result.Errors)
+		require.JSONEq(t, `null`, string(result.Data))
+	}
+	watched := schema.Exec(reader, query, "", nil)
+	require.Empty(t, watched.Errors)
+	require.JSONEq(t, `{"tenantControlActivation":null}`, string(watched.Data))
+	require.Zero(t, scans)
+	ctx = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator", Authorities: permissions})
+	blocked := schema.Exec(ctx, activate, "", nil)
+	require.Empty(t, blocked.Errors)
+	require.Contains(t, string(blocked.Data), `"phase":"BLOCKED"`)
+	require.Contains(t, string(blocked.Data), "ENFORCEMENT_UNAVAILABLE")
+	require.Contains(t, string(blocked.Data), "LIVE_OLD_WRITER")
+	before := schema.Exec(ctx, query, "", nil)
+	require.Empty(t, before.Errors)
+	require.JSONEq(t, `{"tenantControlActivation":null}`, string(before.Data))
+	for range 2 {
+		result := schema.Exec(ctx, shadow, "", nil)
+		require.Empty(t, result.Errors)
+		require.JSONEq(t, `{"returnTenantControlToShadow":{"requestId":"change","phase":"COMPLETE","active":false,"epoch":"1","blockers":[]}}`, string(result.Data))
+	}
+	require.Equal(t, 1, scans)
+	result := schema.Exec(ctx, query, "", nil)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlActivation":{"phase":"COMPLETE","requestedMode":"SHADOW","active":false,"revision":"1"}}`, string(result.Data))
+	// Another build left this tenant enforcing. The wire names that, and nothing is scanned.
+	require.NoError(t, s.CreateTenant(t.Context(), &iam.Tenant{Token: "armed", Enabled: true}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(t.Context())).Create(&iam.ControlAdmissionPolicyRevision{TenantId: "armed", Revision: 1, Requested: control.ModeEnforce, Actor: "other", Reason: "armed build"}).Error)
+	const recovery = `"phase":"RECOVERY_REQUIRED","active":false,"epoch":null,"blockers":[{"code":"RECOVERY_REQUIRED"}]`
+	for field, doc := range map[string]string{"requestTenantControlEnforcement": activate, "returnTenantControlToShadow": shadow} {
+		result := schema.Exec(ctx, strings.Replace(doc, `"acme"`, `"armed"`, 1), "", nil)
+		require.Empty(t, result.Errors)
+		require.JSONEq(t, `{"`+field+`":{"requestId":"change",`+recovery+`}}`, string(result.Data))
+	}
+	ctx = context.WithValue(ctx, ContextAdminSsoKey, identity.NewManager(nil, manager, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil))
+	result = schema.Exec(ctx, `{tenantControlActivation(tenant:"armed"){phase fenced requestedMode revision}
+ tenantControlAdmissionReadiness(tenant:"armed"){prepared active effectiveMode blockers{code}}}`, "", nil)
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"tenantControlActivation":{"phase":"RECOVERY_REQUIRED","fenced":true,"requestedMode":"ENFORCE","revision":"1"},
+ "tenantControlAdmissionReadiness":{"prepared":false,"active":false,"effectiveMode":"SHADOW","blockers":[{"code":"RECOVERY_REQUIRED"}]}}`, string(result.Data))
+	require.Equal(t, 1, scans)
+	for _, tenant := range []string{"acme", "peer"} {
+		p, err := s.ControlAdmissionPolicy(ctx, tenant)
+		require.NoError(t, err)
+		if tenant == "acme" {
+			require.Equal(t, "operator", p.Actor)
+			require.EqualValues(t, 1, p.Revision)
+			require.Equal(t, control.ModeShadow, p.Requested)
+		} else {
+			require.Zero(t, p.Revision)
+		}
+	}
+}

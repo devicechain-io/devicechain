@@ -24,7 +24,16 @@ package rdbguard
 //   - metering: the usage rollup, which aggregates every tenant's events into per-tenant rows
 //     under a system context, grouping and keying by tenant_id at every step.
 //   - candidates: the automation reconciler's one cross-tenant READ, which returns hints only.
+//   - qualification: read-only, tenant-bound projections of the disposable handoff rig's owner databases.
 var rawSQLAllowList = []siteEntry{
+	// --- qualification ---
+	{
+		Path: "backend/core/test/handoffqual/durable.go", Func: "readProjection", Count: 1,
+		Why: "the offline and live handoff tests project owner-private rows independently of the serving code; " +
+			"the fixture controls the SQL, binds its test tenant and runs it in a read-only Postgres snapshot. " +
+			"The observer rejects projections with missing columns or rows belonging to another tenant",
+	},
+
 	// --- not-sql ---
 	{
 		Path: "backend/core/graphql/schema.go", Func: "Schema.Exec", Count: 1,
@@ -64,10 +73,9 @@ var rawSQLAllowList = []siteEntry{
 			"The subsequent SENT count uses Model(&Command{}) with the tenant predicate",
 	},
 	{
-		Path: "backend/services/device-management/model/api_attribute_control.go", Func: "attributeActivation", Count: 1,
-		Why: "a LOCK TABLE on control_activation_stages IN SHARE MODE NOWAIT, PostgreSQL only and only while " +
-			"attribute claims are enforced: it fences a concurrent prepare or commit before the stage and policy " +
-			"are read, and reads no row. Those reads go through gorm on the tenant's own context",
+		Path: "backend/cli/bootstrap/provider_database.go", Func: "providerConnection.migrate", Count: 1,
+		Why: "COMMENT ON DATABASE consumes the DBA's pending marker for an empty provider database. " +
+			"The database name uses QuoteIdentifier and the public marker is literal-escaped. No tenant row is read or written.",
 	},
 	{
 		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
@@ -236,13 +244,13 @@ var rawSQLAllowList = []siteEntry{
 
 	{
 		Path: "backend/core/controljournal/journal.go", Func: "Journal.EnforcingDispatchLocators", Count: 1,
-		Why: "system discovery on one evidence shard returns only tenant and command IDs. Both joins " +
-			"equate tenant IDs and the worker reloads each command under its own tenant context",
+		Why: "system discovery on one evidence shard returns only tenant and command IDs. Every join " +
+			"equates tenant IDs and the worker reloads each command under its own tenant context",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 1,
-		Why: "claims a bound page of enforcing tenant IDs on one shard. The freshness subquery joins " +
-			"on tenant_id and the optional PostgreSQL expression only takes a transaction advisory lock",
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
+		Why: "ranks the enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
+			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
@@ -646,9 +654,12 @@ var rawSQLAllowList = []siteEntry{
 			"constant owned by tenantpurge; system path",
 	},
 	{
-		Path: "backend/services/user-management/iam/control_activation.go", Func: "Store.advanceActivation", Count: 1,
-		Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It serializes activation with instance " +
-			"default inserts, including the first revision, which has no existing row to lock. Policy reads bind tenant_id.",
+		Path: "backend/services/user-management/identity/control_activation.go", Func: "ActivationSigner.writeKeyOnce", Count: 1,
+		Why: "LOCK TABLE on the instance's activation key registry. It reads and writes no rows, and the table's tenant_id is always NULL.",
+	},
+	{
+		Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "lockControlPolicies", Count: 1,
+		Why: "a fixed LOCK TABLE in SHARE ROW EXCLUSIVE mode reads and writes no rows. It serializes every reader of the revisions that goes on to append one, and waits out an append by an older pod, which takes no other lock.",
 	},
 	{
 		Path: "backend/services/user-management/iam/store.go", Func: "Store.DeleteRole", Count: 3,

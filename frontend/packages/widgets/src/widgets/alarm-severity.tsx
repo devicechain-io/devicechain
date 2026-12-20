@@ -21,6 +21,8 @@
 //
 // DOM text, so the readability gate sees it. Lives in the alarm chunk; nothing here is eager.
 
+import { DeviceDrill } from '../device-drill';
+
 import {
   css,
   fontVar,
@@ -79,12 +81,9 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
   const title = optString(widget.options, 'title');
   const deviceType = optString(widget.options, 'deviceType') || undefined;
 
+  if (data.error != null) return <Message title={title} text={strings.breakdown.failed} />;
   if (!data.severityCounts) {
-    const text = data.loading
-      ? strings.breakdown.loading
-      : data.error
-        ? strings.breakdown.failed
-        : strings.breakdown.unsupported;
+    const text = data.loading ? strings.breakdown.loading : strings.breakdown.unsupported;
     return <Message title={title} text={text} />;
   }
   const counts = severityCounts(data.severityCounts);
@@ -94,8 +93,9 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
   const caption = deviceType ? strings.breakdown.ofType(total, deviceType) : strings.breakdown.total(total);
   const listLabel = `${strings.breakdown.label}, ${caption}`;
 
-  return (
-    <WidgetFrame title={title}>
+  const level = counts.CRITICAL > 0 ? 'critical' : counts.MAJOR > 0 ? 'major' : undefined;
+  const frame = (
+    <WidgetFrame title={title} severity={level}>
       <div
         data-alarm-severity="breakdown"
         data-total={total}
@@ -183,4 +183,5 @@ export function AlarmSeverity({ widget, data }: WidgetProps<AlarmStreamState>) {
       </div>
     </WidgetFrame>
   );
+  return <DeviceDrill widget={widget}>{frame}</DeviceDrill>;
 }

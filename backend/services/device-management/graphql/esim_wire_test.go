@@ -186,3 +186,77 @@ func TestESIMWireIsWithheldFromAWriteOnlyCaller(t *testing.T) {
 		require.Equal(t, map[string]any{"token": "acme-pump", "esim": tc.want}, got.data["updateDevice"])
 	}
 }
+
+func TestESIMWireListAndMCPGrantMaskIdentifiers(t *testing.T) {
+	f := newScopeFixture(t)
+	setTestESIM(t, f, f.operator(), "acme-pump")
+	allowance, ok := auth.ScopeAllowance(auth.ScopeReadOnly)
+	require.True(t, ok)
+	require.NotContains(t, allowance, string(auth.DeviceESIMIdentifiersRead))
+	// Apply the MCP OAuth ceiling even when the member's role grants every tenant authority.
+	agent := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant,
+		Scope: auth.ScopeReadOnly, Authorities: auth.IntersectAuthorities([]string{"*"}, allowance)})
+	page := searchESIM(t, agent, map[string]any{"hasEsim": true})
+	assertESIMSearch(t, page, "acme-pump")
+	rows := page.data["devices"].(map[string]any)["results"].([]any)
+	require.Equal(t, map[string]any{"eid": "****1235", "iccid": "****6784"}, rows[0].(map[string]any)["esim"])
+
+	probe := "8947 0100 0012 3456 784"
+	got := searchESIM(t, f.caller(auth.DeviceRead), map[string]any{"esimProvider": probe})
+	require.NotEmpty(t, got.errs)
+	require.NotContains(t, got.errs[0].Message, probe)
+}
+
+func TestESIMWireReplacementClearsBothDeviceViews(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite, auth.DeviceESIMIdentifiersRead)
+	seedReplacementWireDevice(t, ctx)
+	api := (&SchemaResolver{}).GetApi(ctx)
+	devices, err := api.DevicesByToken(ctx, []string{"dozer-01"})
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	at := time.Now().Add(-time.Hour)
+	eid, iccid := esimEID, esimICCID
+	changed, err := api.RecordESIMObservation(ctx, devices[0].ID, model.ESIMInventory{
+		EID: &eid, ICCID: &iccid, ObservedAt: &at, Source: model.ESIMDeviceReport,
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+	const mutation = `mutation {
+		replaceDevice(request: {deviceToken: "dozer-01"}) {
+			device { token esim { eid iccid } }
+			replacement { device { token esim { eid iccid } } }
+		}
+	}`
+	got := serve(t, ctx, mutation, nil)
+	require.Empty(t, got.errs)
+	replacement := got.data["replaceDevice"].(map[string]any)
+	want := map[string]any{"token": "dozer-01", "esim": nil}
+	require.Equal(t, want, replacement["device"])
+	require.Equal(t, want, replacement["replacement"].(map[string]any)["device"])
+	got = serve(t, ctx, esimReadQuery, map[string]any{"tokens": []any{"dozer-01"}})
+	require.Empty(t, got.errs)
+	require.Equal(t, []any{want}, got.data["devicesByToken"])
+}
+
+func TestESIMWireIsObservationOnly(t *testing.T) {
+	f := newScopeFixture(t)
+	payload := map[string]any{"iccid": esimICCID}
+	for _, tc := range []struct {
+		document string
+		input    any
+	}{
+		{`mutation($input: DeviceCreateRequest!) { createDevice(request: $input) { token } }`,
+			map[string]any{"token": "new", "deviceTypeToken": "pump", "esim": payload}},
+		{`mutation($input: DeviceUpdateRequest!) { updateDevice(token: "acme-pump", request: $input) { token } }`,
+			map[string]any{"esim": payload}},
+		{`mutation($input: DeviceBulkCreateRequest!) { createDevices(request: $input) { token } }`,
+			map[string]any{"count": 2, "tokenTemplate": "pump-{n}", "deviceTypeToken": "pump", "esim": payload}},
+		{`mutation($input: [DeviceImportRow!]!) { importDevices(rows: $input, mode: NONE, dryRun: false) { rows { token } } }`,
+			[]any{map[string]any{"token": "new", "deviceTypeToken": "pump", "esim": payload}}},
+	} {
+		got := serve(t, f.operator(), tc.document, map[string]any{"input": tc.input})
+		require.NotEmpty(t, got.errs)
+		require.Contains(t, got.errs[0].Message, "esim")
+		require.NotContains(t, got.errs[0].Message, esimICCID)
+	}
+}

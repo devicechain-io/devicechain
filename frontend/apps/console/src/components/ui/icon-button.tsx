@@ -16,6 +16,7 @@
 
 import * as React from 'react';
 
+import { DisabledTooltip, TextTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 export interface IconButtonProps
@@ -23,10 +24,10 @@ export interface IconButtonProps
   /** The accessible name. Required — an icon has no text of its own. */
   label: string;
   /**
-   * Also expose `label` as a native tooltip. On by default: if a glyph needs a name for
-   * assistive tech, a sighted user generally needs it too.
+   * Show the label in a tooltip on hover and keyboard focus. Enabled by default.
    */
   tooltip?: boolean;
+  disabledReason?: string;
   size?: 'xs' | 'sm' | 'md';
   /**
    * 'ghost' — fills with the accent colour on hover; for a control sitting on its own.
@@ -48,22 +49,25 @@ const VARIANT = {
 } as const;
 
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
-  ({ label, tooltip = true, size = 'sm', variant = 'ghost', className, ...props }, ref) => (
-    <button
-      ref={ref}
-      type="button"
-      aria-label={label}
-      title={tooltip ? label : undefined}
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-md transition-colors',
-        'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        SIZE[size],
-        VARIANT[variant],
-        className,
-      )}
-      {...props}
-    />
-  ),
+  ({ label, tooltip = true, disabledReason, size = 'sm', variant = 'ghost', className, ...props }, ref) => {
+    const button = (
+      <button
+        ref={ref}
+        type="button"
+        aria-label={label}
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center rounded-md transition-colors',
+          'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+          'disabled:cursor-not-allowed disabled:opacity-50',
+          SIZE[size],
+          VARIANT[variant],
+          className,
+        )}
+        {...props}
+      />
+    );
+    if (props.disabled && disabledReason) return <DisabledTooltip reason={disabledReason}>{button}</DisabledTooltip>;
+    return tooltip ? <TextTooltip text={props.disabled ? undefined : label}>{button}</TextTooltip> : button;
+  },
 );
 IconButton.displayName = 'IconButton';

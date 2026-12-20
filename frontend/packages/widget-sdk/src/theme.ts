@@ -32,3 +32,13 @@ export function css(name: ThemeVar): string {
 // names these too, for a frame's border and background: one list, so a colour a widget can use
 // is exactly a colour a board may name.
 export type ThemeVar = ThemeColorToken;
+
+/** CSS references for extension surfaces on a Depth board. */
+export const depthTheme = {
+  flat: 'var(--dc-depth-flat, none)',
+  raised: 'var(--dc-depth-raised, none)',
+  floating: 'var(--dc-depth-floating, none)',
+  attention: 'var(--dc-depth-attention, none)',
+  light: 'var(--dc-depth-light, transparent)',
+  glass: 'var(--dc-depth-glass, 100%)',
+} as const;

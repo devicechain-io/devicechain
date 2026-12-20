@@ -1,7 +1,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Values for the Preview devicechain-fleet chart. The surface is deliberately
+# Values for the devicechain-fleet chart. The observer surface is deliberately
 # small: the workload's mode, arguments, replica count and permissions are FIXED
 # in the templates, because the fleet manager this chart runs is observation-only
 # and none of those is a setting an operator should be able to widen.
@@ -32,13 +32,42 @@ resources:
     cpu: 200m
     memory: 128Mi
 
-# Optional HTTPS provider inventory API. Uses image.registry, image.tag and
+# Optional Preview HTTPS provider inventory API. Uses image.registry, image.tag and
 # image.pullPolicy, with its own signed image digest. Secret names refer to
 # existing Secrets in the release namespace.
 provider:
   enabled: false
   imageDigest: ""
   issuer: ""
-  databaseSecretName: "" # dsn
+  databaseSecretName: "" # dsn, ca.crt
   authSecretName: "" # public.pem
   tlsSecretName: "" # tls.crt and tls.key
+
+  # Stage console first. Publish the TLSRoute only after all endpoints serve /auth/session.
+  # console:
+  #   replicasReady: false
+  #   origin: https://fleet.example.org
+  #   clientId: fleet
+  #   frontendDigest: sha256:...
+  #   keySecretName: fleet-browser
+  #   previousKeySecretName: fleet-browser-old
+  #   external:
+  #     issuer: https://external.example.org
+  #     clientId: external-console
+
+# Optional dedicated identity runtime. Use independent, pre-created Secrets.
+# The database and broker are never taken from a managed instance.
+providerIdentity:
+  enabled: false
+  imageDigest: ""
+  brokerImageDigest: ""
+  # For a seeded realm, copy Client and Callback from the bootstrap plan exactly.
+  # login:
+  #   clientId: fleet
+  #   callback: https://fleet.example.org/auth/callback/builtin
+  issuer: ""
+  databaseSecretName: "" # host, port, database, username, password, ca.crt
+  rootSecretName: "" # root-key (base64 text encoding 32 random bytes)
+  tlsSecretName: "" # tls.crt and tls.key for provider identity HTTPS
+  brokerSecretName: "" # app-password, identity-password, ca.crt
+  brokerTlsSecretName: "" # broker tls.crt and tls.key

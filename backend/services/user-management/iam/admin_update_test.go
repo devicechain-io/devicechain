@@ -132,22 +132,56 @@ func TestUpdateIdpConnectionWritesOnlyNamedFields(t *testing.T) {
 // snapshot after the approval's read must refuse the approval, never let it approve a
 // snapshot nobody reviewed.
 func TestApprovalRefusedAfterConcurrentSnapshotReplacement(t *testing.T) {
-	ctx := context.Background()
-	s := NewStore(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, &IdpConnection{})})
-	c := ssoConnection(t, s, "idp", IdpKindTenant)
-	approving, err := s.IdpConnectionByToken(ctx, "idp")
-	require.NoError(t, err)
-	refreshing, err := s.IdpConnectionByToken(ctx, "idp")
-	require.NoError(t, err)
-	refreshing.DiscoverySnapshot = &DiscoverySnapshot{Issuer: c.Issuer, AuthorizationEndpoint: "https://elsewhere.example/auth"}
-	require.NoError(t, s.UpdateIdpConnectionFields(ctx, refreshing, "DiscoverySnapshot", "DiscoveryApprovedAt", "DiscoveryApprovedBy"))
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "refresh"},
+		{name: "legacy refresh", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db := putest.NewSQLiteDB(t, &IdpConnection{})
+			frozen := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+			db.NowFunc = func() time.Time { return frozen }
+			s := NewStore(&rdb.RdbManager{Database: db})
+			c := &IdpConnection{Token: "idp", Name: "IdP", Kind: IdpKindTenant, Issuer: "https://idp.example",
+				DiscoverySnapshot: &DiscoverySnapshot{Issuer: "https://idp.example", AuthorizationEndpoint: "https://idp.example/auth"}}
+			require.NoError(t, s.CreateIdpConnection(ctx, c))
+			approving, err := s.IdpConnectionByToken(ctx, c.Token)
+			require.NoError(t, err)
+			refreshing, err := s.IdpConnectionByToken(ctx, c.Token)
+			require.NoError(t, err)
+			refreshing.DiscoverySnapshot = &DiscoverySnapshot{Issuer: c.Issuer, AuthorizationEndpoint: "https://elsewhere.example/auth"}
+			fields := []string{"DiscoverySnapshot", "DiscoveryApprovedAt", "DiscoveryApprovedBy"}
+			if tc.legacy {
+				// An old pod stamps the update from its clock, which can repeat the loaded version.
+				require.NoError(t, s.sys(ctx).Model(&IdpConnection{ID: c.ID}).Select(fields).Updates(refreshing).Error)
+			} else {
+				// A refresh loaded before an intervening edit must advance past that edit's version.
+				approving.Name = "renamed during refresh"
+				require.NoError(t, s.UpdateIdpConnection(ctx, approving, "Name"))
+				approving, err = s.IdpConnectionByToken(ctx, c.Token)
+				require.NoError(t, err)
+				require.NoError(t, s.UpdateIdpConnectionFields(ctx, refreshing, fields...))
+			}
 
-	now := approving.UpdatedAt.Add(time.Second)
-	approving.DiscoveryApprovedAt, approving.DiscoveryApprovedBy = &now, "admin"
-	err = s.UpdateIdpConnection(ctx, approving, "DiscoveryApprovedAt", "DiscoveryApprovedBy")
-	var conflict *rdb.StaleWriteError
-	require.ErrorAs(t, err, &conflict)
-	after, err := s.IdpConnectionByToken(ctx, "idp")
-	require.NoError(t, err)
-	require.Nil(t, after.DiscoveryApprovedAt, "an unreviewed snapshot was approved")
+			readVersion := approving.UpdatedAt
+			now := readVersion.Add(time.Second)
+			approving.DiscoveryApprovedAt, approving.DiscoveryApprovedBy = &now, "admin"
+			err = s.UpdateIdpConnection(ctx, approving, "DiscoveryApprovedAt", "DiscoveryApprovedBy")
+			var conflict *rdb.StaleWriteError
+			require.ErrorAs(t, err, &conflict)
+			after, err := s.IdpConnectionByToken(ctx, c.Token)
+			require.NoError(t, err)
+			require.Nil(t, after.DiscoveryApprovedAt, "an unreviewed snapshot was approved")
+			require.Equal(t, refreshing.DiscoverySnapshot, after.DiscoverySnapshot)
+			if tc.legacy {
+				require.True(t, after.UpdatedAt.Equal(readVersion), "the legacy writer must reproduce the version collision")
+			} else {
+				require.True(t, after.UpdatedAt.After(readVersion), "the refresh must advance beyond the latest version")
+				require.Equal(t, approving.Name, after.Name)
+			}
+		})
+	}
 }

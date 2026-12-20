@@ -20,8 +20,9 @@ whole device side of the protocol; see [Building an Updatable Device](../guides/
 The update path was validated against that reference device, not against production hardware; see
 [What has been validated](#validated).
 
-**Not in 1.0:** rollouts have no waves, canary promotion, schedules or maintenance windows; a rollout
-dispatches to its group a capped number of devices at a time and that is all. Managed updates are
+**Limits:** rollouts have no schedules or maintenance windows. Staged rollouts, with a manual approval
+between stages, are opt-in: an operator turns them on with
+`infrastructure.updateManagement.rolloutSafety` in the instance configuration. Managed updates are
 **MQTT-only**: only a device connected over MQTT can receive one, because assignments travel on its MQTT
 channel. Devices that speak only HTTP cannot. [LwM2M](./lwm2m.md) devices are not updated by the platform at all;
 they are updated with ordinary commands. [Sparkplug](./sparkplug.md) defines no firmware update, so a Sparkplug
@@ -226,7 +227,7 @@ and abort is recorded in the [audit journal](../user-guide/audit.md) under the p
 
 Rollouts keep running across restarts and with several replicas of the service: each replica advances
 the running rollouts every few seconds, and a rollout is advanced by one replica at a time, so the cap
-holds however many replicas there are. Waves, schedules and maintenance windows for rollouts are not
+holds however many replicas there are. Schedules and maintenance windows for rollouts are not
 available yet.
 
 ## How an attempt progresses {#states}

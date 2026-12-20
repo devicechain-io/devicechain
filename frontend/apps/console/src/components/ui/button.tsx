@@ -6,6 +6,7 @@ import { Slot } from "@radix-ui/react-slot"
 import { cva, type VariantProps } from "class-variance-authority"
 import { Loader2 } from "lucide-react"
 
+import { DisabledTooltip, TextTooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
@@ -13,7 +14,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/75",
+        default: "bg-primary-fill text-primary-foreground hover:bg-primary-fill-hover active:bg-primary-fill-hover",
         destructive:
           // A filled surface carrying white text, so it takes the FILL token rather than
           // the ink one — see the token block in index.css.
@@ -34,7 +35,7 @@ const buttonVariants = cva(
       },
       size: {
         default: "h-10 px-4 py-2",
-        sm: "h-9 rounded-md px-3",
+        sm: "h-10 rounded-md px-3 sm:h-9",
         lg: "h-11 rounded-md px-8",
         icon: "h-10 w-10",
         // For a button that sits IN a line of text rather than beside it: no height
@@ -52,45 +53,40 @@ const buttonVariants = cva(
 )
 
 export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'title'>,
     VariantProps<typeof buttonVariants> {
   asChild?: boolean
   loading?: boolean
+  tooltip?: string
+  tooltipOnTouch?: boolean
+  /** Pass null when the control has no disabled reason. */
+  disabledReason?: string | null
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, loading, children, disabled, ...props }, ref) => {
+  ({ className, variant, size, asChild = false, loading, children, disabled, tooltip, tooltipOnTouch, disabledReason, ...props }, ref) => {
     const Comp = asChild ? Slot : "button"
 
-    // When asChild, Slot requires exactly one child element.
-    // Extra expressions (even falsy ones) create an array in props.children,
-    // causing React.Children.only to throw.
-    if (asChild) {
-      return (
-        <Comp
-          className={cn(buttonVariants({ variant, size, className }))}
-          ref={ref}
-          disabled={disabled || loading}
-          {...props}
-        >
-          {children}
-        </Comp>
-      )
-    }
-
-    return (
+    // Slot expects the caller's single element, so only a native button gets a spinner.
+    const content = asChild ? children : (
+      <>
+        {loading && <Loader2 className="animate-spin -ml-0.5 size-4" />}
+        {children}
+      </>
+    )
+    const button = (
       <Comp
         className={cn(buttonVariants({ variant, size, className }))}
         ref={ref}
         disabled={disabled || loading}
         {...props}
       >
-        {loading && (
-          <Loader2 className="animate-spin -ml-0.5 size-4" />
-        )}
-        {children}
+        {content}
       </Comp>
     )
+    if (disabledReason !== undefined) return <DisabledTooltip reason={disabledReason}>{button}</DisabledTooltip>
+    if (!tooltip) return button
+    return <TextTooltip text={tooltip} showOnTouch={tooltipOnTouch}>{button}</TextTooltip>
   }
 )
 Button.displayName = "Button"

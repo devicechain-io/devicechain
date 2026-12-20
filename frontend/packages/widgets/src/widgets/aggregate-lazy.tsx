@@ -19,6 +19,11 @@ export const statCardWidget = defineWidget({
   implementation: { kind: 'trusted-react', component: chunk.component<AggregateStreamState>('StatCard') },
 });
 
+export const fleetTotalWidget = defineWidget({
+  descriptor: builtinWidgetDescriptors['fleet-total'],
+  implementation: { kind: 'trusted-react', component: chunk.component<AggregateStreamState>('FleetTotalWidget') },
+});
+
 export const barChartWidget = defineWidget({
   descriptor: builtinWidgetDescriptors['bar-chart'],
   implementation: { kind: 'trusted-react', component: chunk.component('BarChart') },

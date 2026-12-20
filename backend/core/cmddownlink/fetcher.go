@@ -11,6 +11,13 @@
 // it, publish it, wait for the device — is the adapter's. What must not differ between adapters is
 // how a command is CLAIMED and how a refusal is spelled, because a command is a physical actuation
 // and the claim is the only thing standing between a redelivery and a second one.
+//
+// Pattern: send and recover a reserved command handoff
+// Use: NewReservationClient, ReservedDispatch.Send, ReservationClient.ReplaySettlement
+// Replaces: a transport-specific begin, send and settlement retry sequence
+// Example: backend/services/command-delivery/processor/broker_handoff.go Reserve then Send with the prepared broker message
+// Not for: legacy SHADOW claims or independent reconciliation of an uncertain send
+// Tags: commands, dispatch, reservation, settlement, retry
 package cmddownlink
 
 import (

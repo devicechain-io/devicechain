@@ -11,7 +11,7 @@
 // lifecycle; widgets just hand it a datasource selector and a sink.
 
 import { windowCriteria, type EventWindow } from './event-window';
-import { gql, isForbiddenError, isScopeUnsupportedError, subscribe, type Area, type SubscriptionSink } from '@devicechain/client';
+import { getAuthSessionGeneration, gql, isForbiddenError, isScopeUnsupportedError, resolveAuthToken, subscribe, subscribeAuthSession, type Area, type SubscriptionSink } from '@devicechain/client';
 
 import { ConnectionTracker, type HubConnectionState } from './connection';
 import { BoardRefresh } from './board-refresh';
@@ -22,12 +22,12 @@ import {
   ALARM_DEVICE_TYPES,
   ALARM_SEVERITY_COUNTS,
   ALARM_TYPE_COUNTS,
-  ALARMS_QUERY,
   CLEAR_ALARM,
   type AlarmAnchorInput,
   type AlarmSearchCriteriaInput,
   type AlarmStreamResult,
 } from './internal/alarm-doc';
+import { readAlarmPage } from './internal/alarm-read';
 import {
   COMMANDS_QUERY,
   CREATE_COMMAND,
@@ -35,6 +35,8 @@ import {
 import { LATEST_LOCATIONS_QUERY } from './internal/location-doc';
 import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type PresenceTransition } from './internal/incident-reads';
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
+import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
+import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
 import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -134,6 +136,8 @@ export interface DeviceResolver {
   // widget availability check: a dashboard references a device by a stable token
   // (ADR-044), and a since-deleted device's token no longer resolves.
   deviceExists(deviceToken: string): Promise<boolean>;
+  /** Return a name from an already loaded device or roster read. */
+  loadedDeviceName?(deviceToken: string): string | undefined;
   // The anchor's members with their names, and the anchor's true size (which can exceed the page
   // the resolver reads). Optional: a resolver without it yields tokens only, and a fleet widget then
   // labels rows by token and cannot report a truncated anchor.
@@ -408,6 +412,8 @@ export interface WidgetDataSource {
   // OPEN (true) on an inconclusive check, so a device-management blip never falsely marks
   // a live device unavailable.
   isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
+  /** Return a display name from previously loaded data, without starting a request. */
+  loadedDeviceName?(deviceToken: string): string | undefined;
   // Whether the platform offers this binding to the viewer at all. False only when the server
   // refuses it as not available to a member limited to part of the tenant (a customer user):
   // an area or asset anchor, whose members are found through the relationship graph such a
@@ -437,6 +443,15 @@ export interface WidgetDataSource {
     name: string,
     bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>,
   ): Promise<{ values: number[]; truncated: boolean }>;
+  // One measurement totalled over the devices of a group, device type or customer the viewer may see
+  // (a fleet total). Never rejects: a refused or failed read is an outcome that says so and
+  // whether asking again can change it. A source asks the server once per question per refresh floor
+  // and one question at a time. Optional: a source with no fleet to read (the synthetic preview, a
+  // recorded run) omits it, and the card then says it cannot total a fleet instead of a number.
+  fleetLatest?(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
+  // Synchronous generation and change notification for sources that serve signed-in viewers.
+  // Change the generation at sign-in, sign-out and tenant switch, before any new viewer lookup.
+  fleetSession?: { getSnapshot: () => number; subscribe: (listener: () => void) => () => void };
   // A fleet widget's roster and live feed: the members the selector resolves to (delivered once),
   // then every member's samples, each tagged with its device. ONE subscription per widget, however
   // many members; the hub shares each member's upstream stream with every other widget on it.
@@ -720,6 +735,29 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // and span read on the same minute boundaries, so a board of them costs one read per question.
   private readonly bucketReads = new Map<string, Promise<MeasurementBucket[]>>();
 
+  // Every fleet total this hub asks goes through ONE reader: identical questions are answered once,
+  // different ones one after another, a request that hangs is aborted, a busy tenant is waited out,
+  // and what it holds belongs to the viewer who asked (fleet-latest.ts).
+  readonly fleetSession = {
+    getSnapshot: () => getAuthSessionGeneration(),
+    subscribe: (listener: () => void) => subscribeAuthSession(listener),
+  };
+
+  private readonly fleetReader = new FleetLatestReader({
+    generation: this.fleetSession.getSnapshot,
+    fetch: async (request, signal, wanted) => {
+      const { kind, token } = request.target;
+      const target = kind === 'group' ? { groupToken: token } : kind === 'deviceType' ? { deviceTypeToken: token } : { customerToken: token };
+      const data = await gql(STATE_AREA, FLEET_LATEST_MEASUREMENT_QUERY, { target, name: request.name, maxAgeSeconds: request.maxAgeSeconds }, { signal, ownsSession: wanted });
+      return data.fleetLatestMeasurement;
+    },
+    viewer: async () => fleetViewerKey(await resolveAuthToken()),
+  });
+
+  fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome> {
+    return this.fleetReader.read(request, options);
+  }
+
   latestMeasurements(
     deviceToken: string,
     measurements: readonly string[],
@@ -750,12 +788,23 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   private async readBuckets(datasource: DatasourceSelector, window: HistoryWindow): Promise<MeasurementBucket[]> {
     const groups = await this.resolveDevices(datasource);
-    const reads = groups.flatMap((g) =>
-      (g.names.size ? [...g.names] : [undefined]).map((name) =>
-        gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } }),
-      ),
-    );
-    return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const reads = groups.flatMap((g) =>
+        (g.names.size ? [...g.names] : [undefined]).map((name) =>
+          this.seedLimiter(
+            () => gql(EVENT_AREA, BUCKETED_MEASUREMENTS, { criteria: { deviceToken: g.deviceToken, name, ...window } }, { signal }),
+            () => signal.aborted,
+          ),
+        ),
+      );
+      return (await Promise.all(reads)).flatMap((r) => r.bucketedMeasurements);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
   }
 
   readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
@@ -941,7 +990,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       ...windowCriteria(sub.window, Date.now()),
     } satisfies Partial<AlarmSearchCriteriaInput>;
     const pages = await Promise.all(
-      originators.map((o) => gql(DEVICE_AREA, ALARMS_QUERY, { criteria: { ...base, ...o } })),
+      originators.map((o) => readAlarmPage({ ...base, ...o })),
     );
     const byToken = new Map<string, AlarmRow>();
     let total = 0;
@@ -953,7 +1002,15 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       .sort((a, b) => (b.raisedTime ?? '').localeCompare(a.raisedTime ?? ''))
       .slice(0, sub.pageSize);
     if (sub.enrichDeviceType === true) alarms = await this.withDeviceTypes(alarms);
-    return { alarms, total };
+    return {
+      alarms: alarms.map((row) => {
+        const name = row.originatorType === 'device' && row.originatorToken
+          ? row.originatorName ?? this.loadedDeviceName(row.originatorToken)
+          : undefined;
+        return name ? { ...row, originatorName: name } : row;
+      }),
+      total,
+    };
   }
 
   // Each device's type, for the lifetime of the hub: a device's type is fixed for a viewing session,
@@ -961,7 +1018,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // tokens (the server takes 1000), never one per alarm. A failed read leaves those rows with no
   // `deviceType` (unknown, so a grouping widget lists them under All only) instead of failing the
   // whole alarm table, and is retried on the next reconcile because a failure is not cached.
-  private readonly alarmDeviceTypes = new Map<string, AlarmDeviceType>();
+  private readonly alarmDeviceTypes = new Map<string, { deviceType: AlarmDeviceType; name?: string | null }>();
 
   private async withDeviceTypes(rows: AlarmRow[]): Promise<AlarmRow[]> {
     const missing = [
@@ -974,15 +1031,15 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     for (let i = 0; i < missing.length; i += DEVICE_LOOKUP_CHUNK) {
       try {
         const r = await gql(DEVICE_AREA, ALARM_DEVICE_TYPES, { tokens: missing.slice(i, i + DEVICE_LOOKUP_CHUNK) });
-        for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d.deviceType);
+        for (const d of r.devicesByToken) this.alarmDeviceTypes.set(d.token, d);
       } catch {
         // rows stay unresolved; see above
       }
     }
     return rows.map((r) => {
       if (r.originatorType !== 'device' || !r.originatorToken) return { ...r, deviceType: null };
-      const deviceType = this.alarmDeviceTypes.get(r.originatorToken);
-      return deviceType ? { ...r, deviceType } : r;
+      const device = this.alarmDeviceTypes.get(r.originatorToken);
+      return device ? { ...r, deviceType: device.deviceType } : r;
     });
   }
 
@@ -1411,6 +1468,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     } catch {
       return true;
     }
+  }
+
+  loadedDeviceName(deviceToken: string): string | undefined {
+    return this.resolver.loadedDeviceName?.(deviceToken) ?? this.alarmDeviceTypes.get(deviceToken)?.name ?? undefined;
   }
 
   // isDatasourceSupported reports whether the viewer is offered the binding at all: false only

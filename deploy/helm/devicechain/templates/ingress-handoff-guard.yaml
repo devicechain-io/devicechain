@@ -1,0 +1,39 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- /*
+This chart renders no Ingress objects. Helm prunes them from the previous release manifest
+even if their live ownership annotations have changed. If DNS still points at the controller
+that serves them, traffic stops. Refuse the upgrade unless ingress.removeLegacyRoutes says
+the routes may go. `dcctl upgrade --drop-legacy-ingress` sets it after its own checks.
+
+Only an upgrade that has not acknowledged the removal reads the cluster, so a fresh install and
+the checked drop need no permission to list Ingress objects there; the unacknowledged upgrade
+needs `list` on ingresses.networking.k8s.io in the instance namespace.
+
+A renderer with no cluster (`helm template`, a client dry run, a GitOps controller) sees no
+objects and renders. For a controller that prunes, the live check in NOTES.txt must run before
+the sync: a chart cannot refuse what it cannot see. This template emits no resources.
+*/ -}}
+{{- if and .Release.IsUpgrade (not .Values.ingress.removeLegacyRoutes) -}}
+{{- $namespace := include "devicechain.instanceNamespace" . -}}
+{{- $live := lookup "networking.k8s.io/v1" "Ingress" (include "devicechain.instanceNamespace" .) "" -}}
+{{- if $live -}}
+{{- /* v1.18.0 named these Ingresses in the instance namespace across all profiles. */ -}}
+{{- $legacyNames := list "devicechain-api" "devicechain-integrations" "devicechain-update-download" "devicechain-update-upload" "devicechain-web" "devicechain-wellknown" -}}
+{{- $legacy := list -}}
+{{- range ($live.items | default list) -}}
+{{- $a := (.metadata.annotations | default dict) -}}
+{{- if and (eq (get $a "meta.helm.sh/release-name") $.Release.Name) (eq (get $a "meta.helm.sh/release-namespace") $.Release.Namespace) -}}
+{{- $legacy = append $legacy .metadata.name -}}
+{{- else if has .metadata.name $legacyNames -}}
+{{- $legacy = append $legacy .metadata.name -}}
+{{- end -}}
+{{- end -}}
+{{- if $legacy -}}
+{{- fail (printf "Upgrading may delete Ingress objects %s in namespace %s and stop traffic to their hosts. To move the routes with v1.18 dcctl, run `dcctl install` and `dcctl upgrade --ingress-controller auto`. Verify that the hosts answer through the Gateway, point DNS at Traefik, then run `dcctl upgrade --drop-legacy-ingress`. To continue with Helm, set ingress.removeLegacyRoutes=true after traffic has moved or when you intend to retire these routes." (join ", " (sortAlpha $legacy)) $namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

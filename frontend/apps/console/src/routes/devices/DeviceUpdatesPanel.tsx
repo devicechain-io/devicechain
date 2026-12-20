@@ -43,6 +43,7 @@ import {
 import {
   getAssignmentSigner,
   listDeviceUpdateAssignments,
+  isFinishedUpdate,
   type DeviceUpdateAssignment,
 } from '@/lib/api/device-updates';
 
@@ -62,8 +63,6 @@ const CANCELLABLE: readonly UpdateState[] = ['QUEUED', 'INITIATED', 'DOWNLOADING
 // The failure codes an operator can act on. Anything else is shown as reported: the code and
 // the device's own detail.
 const EXPLAINED_FAILURE_CODES = ['SIGNATURE_INVALID', 'UNKNOWN_SIGNER', 'VERIFICATION_FAILED'] as const;
-
-const isFinished = (s: UpdateState) => s === 'UPDATED' || s === 'FAILED' || s === 'TIMED_OUT' || s === 'CANCELLED';
 
 export function stateVariant(
   state: UpdateState,
@@ -204,7 +203,7 @@ export function DeviceUpdatesPanel({
         <AssignForm
           deviceToken={deviceToken}
           deviceEnabled={deviceEnabled}
-          hasLiveUpdate={(current.data?.results ?? []).some((a) => !isFinished(a.attempt.state))}
+          hasLiveUpdate={(current.data?.results ?? []).some((a) => !isFinishedUpdate(a.attempt.state))}
           onAssigned={afterChange}
         />
       )}

@@ -56,6 +56,15 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 
 ## Forms & inputs
 
+- **Code outside a component library uses our components, never a browser-drawn
+  control.** If we have no component for the job, add one to the library and use
+  it. Inside the library, a semantic element (button, input) is fine as the base
+  of our component as long as the browser draws none of its visible interface,
+  including OS popups, calendars, spinner arrows and default sliders. Use
+  [`DatePicker`, `DateTimePicker` and `TimeField`](src/components/ui/date-time-field.tsx)
+  for wall-clock input. Keep time-zone conversion and range endpoint semantics
+  at the call site. The shared ESLint restrictions are enabled as each surface
+  completes its migration.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native
   `<select>`.** A native select renders an OS-drawn arrow that doesn't match the theme (a
   visible tell). Set `allowClear={false}` when the field is required. This applies even to
@@ -139,10 +148,8 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   (right-aligned buttons), and an optional decorative `banner`. Pages own their vertical
   rhythm with `space-y-*`.
 - **Pass bare buttons to `action`; the shell lays them out.** It right-aligns them, puts a
-  gap between them, and keeps them `shrink-0` so a long `description` can never crowd or
-  overlap them. Do **not** wrap your actions in your own `flex`/`gap` row — that was how a
-  page ended up with actions jammed against the edge. One button or several, just pass them
-  (a fragment is fine).
+  gap between them, and wraps them below the description when the header runs out of room.
+  One button or several, just pass them (a fragment is fine).
 - [`SectionPanel`](src/components/ui/section-panel.tsx) — the titled card. One per tab; it
   supplies its own border/heading, so don't wrap already-bordered content in it (that
   double-borders).
@@ -241,3 +248,18 @@ translated, so a text selector would break the `es` run). The attributes are ine
 - **`useQuery` keeps prior `data` through a refetch and even a refetch error.** Gate
   loading/error UI on `&& !data` (see Detail pages) so background refetches don't blank a
   populated screen.
+
+## Console review captures
+
+From `apps/console`, run the Playwright layout command for `e2e/console-review.e2e.ts`
+with `CONSOLE_REVIEW=before` or `CONSOLE_REVIEW=after`. The route matrix uses the real app,
+local GraphQL fixtures, and axe. The `comparison` mode captures the shorter list at 390,
+1024, and 1440 px; `headers` writes every page header's height and control rows at 1024 and 1440 px
+(JSON only); `checks` runs the few assertions. Without `CONSOLE_REVIEW` the file is not loaded, so the
+CI layout gate never runs it. Set `CONSOLE_REVIEW_PHASE` to name each comparison run.
+`CONSOLE_REVIEW_BATCH=1` reuses a browser page across each tenant or admin group.
+
+Captures and matching measurement JSON go to `review-evidence/` by default. Set
+`CONSOLE_REVIEW_DIR` to use another directory. Set `CONSOLE_REVIEW_PREVIEW=1` to capture
+the output of `npm run build` on Vite preview. For a targeted rerun, pass Playwright a
+`--grep` expression matching the route, state, width, theme, and language in the test title.

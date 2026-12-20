@@ -4,11 +4,11 @@ title: Running the automation area
 
 # Running the automation area
 
-**Preview.** The automation area holds [declared intents](../guides/intents.md): each one names a configuration value a published group of devices should hold. In this release an intent is observed and reported on, and the area does not write to devices. This page is for the person who runs the instance: how to turn the area on, what it needs, how to check its safety controls, what the bulk-change alert means, and how to turn the area off and on again.
+The automation area holds [declared intents](../guides/intents.md): each one names a configuration value a published group of devices should hold. In this release an intent is observed and reported on, and the area does not write to devices. This page is for the person who runs the instance: how to turn the area on, what it needs, how to check its safety controls, what the bulk-change alert means, and how to turn the area off and on again.
 
 Shadow drift counts compare the intent with DeviceChain's desired records. Use `dcctl intent counts TOKEN` or `intentConfigurationCounts` to see counts based on both desired records and the last accepted device reports. Use `dcctl intent status TOKEN --watch` or `intentEvents` to follow lifecycle and evaluation changes.
 
-`automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
+The Preview field `automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
 
 ## What the area does in this release {#what-it-does}
 
@@ -27,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-A `full` instance gains the area when it is upgraded, and with it one more connection pool on the shared relational store. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. For a `dcctl`-managed instance, raise the cluster's database connection budget by rerunning its original `dcctl install` command with a larger `--max-connections`, then retry `dcctl upgrade`. For a chart-only instance, you can instead clear `profile`, supply an explicit `enabledFunctionalAreas` list that omits `automation`, and run `helm upgrade`. See [Adding a functional area later](./bootstrap.md#enable-area).
+A v1.18 `full` instance already runs this area, so upgrading to v2.0 does not add it; count its connection pool on the shared relational store when you budget connections for the rollout. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. For a `dcctl`-managed instance, raise the cluster's database connection budget by rerunning its original `dcctl install` command with a larger `--max-connections`, then retry `dcctl upgrade`. For an existing Helm installation, see [the Helm upgrade procedure](./releases-and-upgrades.md#chart-only-upgrade). See [Adding a functional area later](./bootstrap.md#enable-area).
 
 Enabling the area deploys it; it does not give anyone access. Reading intents needs `intent:read` and changing them needs `intent:write`, and no role grants either by default. Grant them to a role in the tenant before expecting `dcctl intent` to work.
 

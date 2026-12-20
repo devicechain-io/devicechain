@@ -16,9 +16,12 @@
 
 import type { AggregateTrendPoint } from '@devicechain/dashboards';
 import { css } from '@devicechain/widget-sdk';
+import { useContext } from 'react';
 
 import type { AggregateStat } from './aggregate-strings';
+import { BroadcastMotionContext } from './broadcast-motion';
 
+/** One sample of a trend line: `at` is the time in epoch milliseconds, `value` the reading at that time. */
 export interface TrendPoint {
   at: number;
   value: number;
@@ -95,6 +98,7 @@ export function sparklineGeometry(points: readonly TrendPoint[], height: number,
   return { d, end: { left: (x(last.at) / VIEW_WIDTH) * 100, top: (y(last.value) / height) * 100 }, points: points.length };
 }
 
+/** A small, axis-free trend line for a list of samples; a single sample is drawn as a dot, and no samples draw nothing. */
 export function Sparkline({
   points,
   height,
@@ -106,6 +110,7 @@ export function Sparkline({
   bucketSeconds: number;
   label: string;
 }) {
+  const broadcastMotion = useContext(BroadcastMotionContext);
   const g = sparklineGeometry(points, height, bucketSeconds);
   if (g.points === 0) return null;
   return (
@@ -113,6 +118,10 @@ export function Sparkline({
       <svg viewBox={`0 0 ${VIEW_WIDTH} ${height}`} preserveAspectRatio="none" width="100%" height={height} style={{ display: 'block', overflow: 'visible' }} aria-hidden="true">
         {g.points > 1 ? (
           <path d={g.d} fill="none" stroke={css('muted-foreground')} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        ) : null}
+        {broadcastMotion && g.points > 1 ? (
+          <path data-broadcast-trace="" display="none" d={g.d} pathLength={1} fill="none"
+            strokeWidth={2} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
         ) : null}
       </svg>
       {g.end ? (

@@ -61,17 +61,21 @@ import {
   useMeasurementStream,
   useWidgetCandidates,
   useWidgetSelect,
+  useWidgetSubject,
+  WidgetSubjectProvider,
   WidgetFrame,
 } from '@devicechain/widget-sdk';
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
 import { newestActual, readingStrings, useChartBuckets, useExactSeed } from './reading-feeds';
-import { chartHistory, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
+import { readsPeriodHistory } from './period-history';
+import { chartHistory, chartPresentation, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
 import { usePeriodDelta } from './period-delta';
 import type { GroupedAlarmProps } from './widgets/alarm-grouped';
 import type { EventMarkersFeedProps } from './event-markers-feed';
 import type { FleetFeedProps } from './fleet-feed';
+import type { FleetTotalFeedProps } from './fleet-total-feed';
 import type { HistoryFeedProps } from './history-feed';
 import type { PresenceFeedProps } from './presence-feed';
 import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
@@ -136,6 +140,9 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
   const readsDatasource = descriptor !== undefined && descriptor.datasource.mode !== 'none';
   const availability = useDatasourceAvailability(hub, readsDatasource ? widget.datasource : undefined);
   const supported = useDatasourceSupported(hub, readsDatasource ? widget.datasource : undefined);
+  const subject = useWidgetSubject();
+  const deviceToken = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
+  const deviceName = readsDatasource && deviceToken ? hub.loadedDeviceName?.(deviceToken)?.trim() : undefined;
   if (!supported) {
     return <WidgetNotForCustomerUsersFrame widget={widget} />;
   }
@@ -174,11 +181,14 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
     </HostScope>
     </DeclaredScope>
   );
-  return (
+  const content = (
     <DeviceInfoSource.Provider value={hub}>
       {range?.absolute !== undefined && showsCurrentStateOnly(descriptor) ? <CurrentStateBadge>{body}</CurrentStateBadge> : body}
     </DeviceInfoSource.Provider>
   );
+  if (!readsDatasource || !deviceToken) return content;
+  const label = subject && subject !== deviceToken ? subject : deviceName || deviceToken;
+  return <WidgetSubjectProvider label={label} token={deviceToken}>{content}</WidgetSubjectProvider>;
 }
 
 // The widgets that read CURRENT state, with no history to read for a past window: alarms (the
@@ -187,7 +197,12 @@ function ConnectedWidgetBody({ widget, hub, registry, actions, initialSamples, i
 // a table of today's active alarms under "Fixed window: yesterday 02:00-04:00" would otherwise
 // read as the alarms that were active then.
 function showsCurrentStateOnly(descriptor: WidgetDescriptor): boolean {
-  return descriptor.channel === 'alarm' || descriptor.channel === 'location' || presenceMode(descriptor);
+  return descriptor.channel === 'alarm' || descriptor.channel === 'location' || presenceMode(descriptor) || readsFleetTotal(descriptor);
+}
+
+// A fleet total is the latest reading of each device now: it has no figure for a past window.
+function readsFleetTotal(descriptor: WidgetDescriptor): boolean {
+  return (descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet') === true;
 }
 
 function CurrentStateBadge({ children }: { children: ReactNode }) {
@@ -389,6 +404,9 @@ function MeasurementConnectedWidget(props: ChannelProps) {
   // reading member by member is refused in words (the fleet chunk says so), whatever brought it
   // here: a host binding, an older definition. The editor offers a group only to the fleet widgets.
   const { widget, hub, descriptor, Component, actions } = props;
+  if (readsPeriodHistory(descriptor) && chartPresentation(widget).bucketed) {
+    return <StaticConnectedWidget {...props} data={EMPTY_READINGS} />;
+  }
   const members = membersMode(descriptor, widget);
   if (members || widget.datasource?.kind === 'anchor') {
     return (
@@ -492,7 +510,14 @@ const EventMarkersFeed = lazyChunk<typeof import('./event-markers-feed')>(() => 
 // the widget's containment, which shows the failure, and its Reset fetches it again.
 const AggregateFeed = lazyChunk<typeof import('./aggregate-feed')>(() => import('./aggregate-feed')).component<never, AggregateFeedProps>('default');
 
+// The fleet total feed (fleet-total-feed.tsx): a board with no fleet total never downloads it.
+const FleetTotalFeed = lazyChunk<typeof import('./fleet-total-feed')>(() => import('./fleet-total-feed')).component<never, FleetTotalFeedProps>('default', undefined, ChunkLoadingFrame);
+
 function AggregateConnectedWidget(channel: ChannelProps) {
+  // A widget that declares a fleet datasource reads one total over a target's devices, not a stream.
+  if (channel.widget.datasource?.kind === 'fleet' && (channel.descriptor.datasource as { selectors?: readonly string[] }).selectors?.includes('fleet')) {
+    return <FleetTotalFeed hub={channel.hub} widget={channel.widget} descriptor={channel.descriptor} Component={channel.Component} actions={channel.actions} />;
+  }
   // An aggregate names one device's measurements, so a group is refused as above.
   const props = { ...channel, ErrorFrame: WidgetErrorFrame };
   return channel.widget.datasource?.kind === 'anchor' ? <FleetFeed {...props} refuse /> : <AggregateFeed {...props} />;
@@ -504,6 +529,10 @@ const GroupedAlarm = lazyChunk<typeof import('./widgets/alarm-widgets')>(() => i
   never,
   GroupedAlarmProps
 >('GroupedAlarm');
+
+// The unchosen-device sentence of an alarm widget: its words are fetched with the other explained
+// empty states, never in the first download.
+const UnboundEmpty = lazyChunk<typeof import('./no-reading')>(() => import('./no-reading')).component<never, Record<string, never>>('UnboundAlarmEmpty');
 
 function AlarmConnectedWidget(props: ChannelProps) {
   return groupsAlarmsByDeviceType(props.descriptor, props.widget) ? (
@@ -534,6 +563,10 @@ function PlainAlarmConnectedWidget({ widget, hub, descriptor, Component, actions
   // populated table on one blip is the exact blink the console page avoids.
   if (data.error && data.alarms.length === 0 && data.total === 0) {
     return <WidgetErrorFrame widget={widget} error={data.error} />;
+  }
+  // A missing device is unknown. Synthetic preview can still supply example alarms.
+  if (widget.datasource?.kind === 'unbound' && data.total === 0) {
+    return <WidgetFrame title={optString(widget.options, 'title')}><UnboundEmpty /></WidgetFrame>;
   }
   return <Component widget={widget} data={data} actions={actions} />;
 }

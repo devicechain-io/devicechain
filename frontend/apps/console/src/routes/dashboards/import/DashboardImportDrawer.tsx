@@ -13,6 +13,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Upload } from 'lucide-react';
+import { hasAuthority, isForbiddenError } from '@devicechain/client';
+import { useAuth } from '@/auth/AuthProvider';
 import { FormDrawer } from '@/components/registry';
 import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -79,6 +81,8 @@ interface Review {
 
 function ImportFlow({ source, onCreated }: { source: ImportSource; onCreated: (token: string) => void }) {
   const { t } = useTranslation('dashboards');
+  const { claims } = useAuth();
+  const canReadBindings = hasAuthority(claims, 'device:read');
   const [text, setText] = useState(source.text ?? '');
   const [review, setReview] = useState<Review | null>(null);
   const [choices, setChoices] = useState<BindingChoices>({});
@@ -116,7 +120,12 @@ function ImportFlow({ source, onCreated }: { source: ImportSource; onCreated: (t
     setBusy(true);
     try {
       const prepared = prepareImport(input, defaultWidgetRegistry().catalog);
-      const statuses = await checkBindingRefs(collectBindingRefs(prepared.definition), entityExists);
+      const statuses = canReadBindings
+        ? await checkBindingRefs(collectBindingRefs(prepared.definition), entityExists).catch((err: unknown) => {
+            if (isForbiddenError(err)) return [];
+            throw err;
+          })
+        : [];
       setChoices({});
       setName((current) => current || prepared.definition.title);
       setReview({ prepared, statuses });
@@ -229,7 +238,9 @@ function ImportFlow({ source, onCreated }: { source: ImportSource; onCreated: (t
           </FormField>
 
           <ReviewNotes prepared={review.prepared} />
-          <BindingRows statuses={review.statuses} choices={choices} onChoose={(slot, v) => setChoices((c) => ({ ...c, [slot]: v }))} />
+          {canReadBindings && (
+            <BindingRows statuses={review.statuses} choices={choices} onChoose={(slot, v) => setChoices((c) => ({ ...c, [slot]: v }))} />
+          )}
 
           <p className="text-sm text-muted-foreground">{t('importDraftNote')}</p>
           <div className="flex gap-2">

@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 # @devicechain/widgets
 
 React dashboard widgets for DeviceChain, plus the renderer that lays a board out.
-Thirty-two widgets — charts, gauges, tables, a fleet table, alarm views,
+Thirty-three widgets — charts, gauges, tables, a fleet table, fleet totals, alarm views,
 command controls, an entity selector and a map — all bound to live data through
 [`@devicechain/dashboards`](https://www.npmjs.com/package/@devicechain/dashboards).
 
@@ -36,7 +36,7 @@ board contains.
 
 A templated board takes its slot bindings on the renderer, not the hub:
 `<DashboardRenderer bindings={bindings} … />`. Keep one hub for the board
-(`useDashboardHub(resolver, authorities)` builds and disposes it); a new
+(`useDashboardHub(resolver, authorities)` from `@devicechain/widget-sdk` builds and disposes it); a new
 `bindings` map re-subscribes only the widgets whose slot moved.
 
 Several built-ins load their component code on first mount, so a board without
@@ -65,7 +65,7 @@ The `@devicechain/widgets/host-context` subpath exports `MapRuntimeProvider`,
 `useMapRuntime`, `MapRuntime`, `TenantBasemapProvider` and `useTenantBasemap`
 without importing the widget catalog. Use it for providers above lazy dashboard
 routes. `@devicechain/widgets/vite` exports only `viteMapRuntime`; the root stays
-bundler-independent. Chart helpers can also be imported directly from
+bundler-independent. Import chart helpers from
 `@devicechain/widget-sdk/echarts`.
 
 For offline preview, use `new SyntheticDataSource()` from `@devicechain/dashboards`
@@ -79,7 +79,7 @@ undeclared option keys. Supply your registry's catalog for extension widgets.
 | channel | widgets |
 | --- | --- |
 | measurement | `timeseries-chart`, `latest-card`, `gauge`, `linear-gauge`, `level-gauge`, `battery`, `status-light`, `signal-bars`, `compass`, `progress-ring`, `table`, `bar-chart`, `pie-chart`, `fleet-table`, `fleet-count`, `device-status`, `online-doughnut`, `history-table`, `status-grid`, `state-timeline`, `scada-symbol` |
-| aggregate | `stat-card` |
+| aggregate | `stat-card`, `fleet-total` |
 | none (static) | `label`, `image` |
 | alarm | `alarm-table`, `alarm-count`, `alarm-severity` |
 | control | `command-button`, `command-slider`, `command-toggle` |
@@ -90,6 +90,14 @@ undeclared option keys. Supply your registry's catalog for extension widgets.
 group member by member. The other measurement widgets, and `stat-card`, show one
 device and refuse a group. `stat-card` shows one figure (average, minimum, maximum, sum, count or
 latest) over the board's time range.
+
+`fleet-total` totals ONE measurement's latest reading across the devices of a group, device type or
+customer that the viewer may see (its datasource is `{ kind: 'fleet', target, measurements }`): the sum,
+average, minimum, maximum or the number of devices reporting, in the unit the server reports, with how
+many devices it covers and how old the reading is. It is a widget of its own and not a mode of
+`stat-card`, so a release that predates it shows it as an unsupported widget instead of drawing a
+reading for it. Its data source needs a `fleetLatest` (the live `DashboardHub` has one; the synthetic
+preview and a recording have none, and the card says so). A public share link cannot carry it.
 
 `device-status` and `online-doughnut` read the devices' connectivity (online or offline, and when
 each was last active) from device-state, not their readings. They ride the measurement channel's

@@ -9,6 +9,10 @@ ALTER TABLE ONLY automation.audit_events
 ALTER TABLE ONLY automation.audit_events ALTER COLUMN id SET DEFAULT nextval('automation.audit_events_id_seq'::regclass);
 ALTER TABLE ONLY automation.automation_migrations
  ADD CONSTRAINT automation_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY automation.intent_actuation_policies
+ ADD CONSTRAINT intent_actuation_policies_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY automation.intent_authorship
+ ADD CONSTRAINT intent_authorship_pkey PRIMARY KEY (tenant_id, intent_id, version);
 ALTER TABLE ONLY automation.intent_configuration_counts
  ADD CONSTRAINT intent_configuration_counts_pkey PRIMARY KEY (tenant_id, intent_id);
 ALTER TABLE ONLY automation.intent_evaluation_events
@@ -20,6 +24,8 @@ ALTER TABLE ONLY automation.intent_events ALTER COLUMN id SET DEFAULT nextval('a
 ALTER TABLE ONLY automation.intent_plans
  ADD CONSTRAINT intent_plans_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intent_plans ALTER COLUMN id SET DEFAULT nextval('automation.intent_plans_id_seq'::regclass);
+ALTER TABLE ONLY automation.intent_promotions
+ ADD CONSTRAINT intent_promotions_pkey PRIMARY KEY (tenant_id, digest);
 ALTER TABLE ONLY automation.intent_prune_queue
  ADD CONSTRAINT intent_prune_queue_pkey PRIMARY KEY (intent_id);
 ALTER TABLE ONLY automation.intent_runtime
@@ -32,6 +38,20 @@ ALTER TABLE ONLY automation.intents
 ALTER TABLE ONLY automation.intents ALTER COLUMN id SET DEFAULT nextval('automation.intents_id_seq'::regclass);
 ALTER TABLE ONLY automation.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+CREATE FUNCTION automation.invalidate_intent_draft_authors() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $_$
+ DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
+ BEGIN
+ IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest AND
+ (has_table_privilege(attribution, 'SELECT') OR
+ EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+ WHERE c.oid = attribution AND r.rolname = current_user)) THEN
+ EXECUTE format('UPDATE %s SET draft_authors = NULL WHERE tenant_id = $1 AND intent_id = $2 AND version = 0', attribution)
+ USING NEW.tenant_id, NEW.id;
+ END IF;
+ RETURN NEW;
+ END; $_$;
 CREATE FUNCTION automation.mark_intent_epoch_due() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -116,6 +136,21 @@ CREATE TABLE automation.audit_events (
 CREATE TABLE automation.automation_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TABLE automation.intent_actuation_policies (
+ tenant_id character varying(128) NOT NULL,
+ enabled boolean NOT NULL,
+ generation bigint NOT NULL,
+ installation character varying(64) NOT NULL,
+ changed_at timestamp with time zone NOT NULL,
+ changed_by character varying(320) NOT NULL
+);
+CREATE TABLE automation.intent_authorship (
+ tenant_id character varying(128) NOT NULL,
+ intent_id bigint NOT NULL,
+ version integer NOT NULL,
+ draft_authors text,
+ authors text
+);
 CREATE TABLE automation.intent_configuration_counts (
  tenant_id character varying(128) NOT NULL,
  intent_id bigint NOT NULL,
@@ -183,6 +218,14 @@ CREATE TABLE automation.intent_plans (
  bulk_change_ready boolean,
  bulk_change_eligible boolean,
  CONSTRAINT chk_intent_plans_mode CHECK (((mode)::text = ANY ((ARRAY['SHADOW'::character varying, 'ACTIVE'::character varying])::text[])))
+);
+CREATE TABLE automation.intent_promotions (
+ tenant_id character varying(128) NOT NULL,
+ digest character varying(71) NOT NULL,
+ evidence text NOT NULL,
+ reviews text NOT NULL,
+ revoked_at timestamp with time zone,
+ revoked_by character varying(320)
 );
 CREATE TABLE automation.intent_prune_queue (
  intent_id bigint NOT NULL,
@@ -262,6 +305,7 @@ CREATE TABLE automation.purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TRIGGER intent_draft_authors AFTER UPDATE OF draft_digest ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.invalidate_intent_draft_authors();
 CREATE TRIGGER intent_epoch_due BEFORE INSERT OR UPDATE OF epoch, lifecycle, deleted_at ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.mark_intent_epoch_due();
 CREATE UNIQUE INDEX uix_intent_plans_claim ON automation.intent_plans USING btree (intent_id, claim_gen);
 CREATE UNIQUE INDEX uix_intent_versions_version ON automation.intent_versions USING btree (intent_id, version);

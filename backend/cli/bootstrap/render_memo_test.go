@@ -249,7 +249,7 @@ func warmRenderMemo() {
 		}
 	}
 	for i, p := range renderProfiles {
-		for _, controller := range []string{"nginx", "gateway"} {
+		for _, controller := range []string{"gateway"} {
 			for _, tlsOn := range []bool{true, false} {
 				jobs <- func(ch *chart.Chart) {
 					vals, err := routingVariantValues(ctx, ch, p, profileInstance(i), controller, tlsOn, "")

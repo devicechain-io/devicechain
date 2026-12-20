@@ -1,10 +1,11 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SlotBinding, WidgetInstance } from '@devicechain/dashboards';
-import { describe, expect, it } from 'vitest';
+import type { DashboardDefinition, SlotBinding, WidgetDataSource, WidgetInstance } from '@devicechain/dashboards';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 
-import { gridCss, gridItemStyle, relativeBoxStyle, resolveWidgets, sizingStyle, widgetSubjectLabel } from './dashboard-renderer';
+import { DashboardRenderer, gridCss, gridItemStyle, relativeBoxStyle, resolveWidgets, sizingStyle, widgetSubjectLabel } from './dashboard-renderer';
 
 // A minimal widget carrying only the datasource the subject resolver reads.
 function widgetWith(datasource: WidgetInstance['datasource']): WidgetInstance {
@@ -150,4 +151,42 @@ describe('sizingStyle', () => {
     expect(style.backgroundImage).toBe('url(x.png)');
     expect(style.backgroundSize).toBe('cover');
   });
+});
+
+it('uses resolved anchor and device names without reading a separate name feed', async () => {
+  const device = { kind: 'device' as const, deviceToken: 'meter-1', measurements: [] };
+  const layout = { base: { mode: 'grid' as const, col: 0, row: 0, cols: 3, rows: 3 } };
+  const anchor = { relationship: 'assigned', targetType: 'area' as const, targetToken: 'floor-2' };
+  const definition: DashboardDefinition = {
+    schemaVersion: 3, title: 'Office',
+    canvas: { grid: { columns: 12, minCellSize: 56, gutter: 8, padding: 0 }, sizing: 'fill', breakpoints: { base: 0 } },
+    widgets: [
+      { id: 'meter', type: 'table', layout, datasource: device, options: { title: 'Daily use' } },
+      { id: 'rooms', type: 'fleet-count', layout, datasource: { kind: 'slot', slot: 'floor', measurements: [] },
+        options: { title: 'Rooms' } },
+    ],
+  };
+  let name: string | undefined;
+  const available = vi.fn(async (ds: WidgetInstance['datasource']) => {
+    if (ds?.kind === 'device') name = 'Electricity meter';
+    return true;
+  });
+  const source: WidgetDataSource = {
+    isDatasourceAvailable: available,
+    loadedDeviceName: () => name,
+    subscribeWidget: vi.fn(() => () => {}),
+    subscribeAlarms: () => () => {},
+    subscribeCommands: () => () => {},
+    subscribeLocations: () => () => {},
+  };
+  const view = render(<DashboardRenderer definition={definition} hub={source} seedHistory={false}
+    bindings={{ floor: { kind: 'anchor', anchor, displayName: 'Second floor' } }} />);
+  try {
+    expect((await screen.findByText('Electricity meter')).title).toContain('meter-1');
+    expect((await screen.findByText('Second floor')).title).toContain('floor-2');
+    expect(available).toHaveBeenCalledTimes(2);
+    expect(source.subscribeWidget).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
 });

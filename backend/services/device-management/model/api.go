@@ -86,6 +86,7 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	holds holdCoordinator
 	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
 	// older profile publishers have drained.
 	ProfileCapabilitiesEnabled bool
@@ -111,6 +112,8 @@ type Api struct {
 	stripeNewPlans bool
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
+	// refusedRepairs paces the attribute repairs a control claim refused.
+	refusedRepairs refusedRepairs
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.
 	controlClaimSweepCursor fleetExpiryCursor
 	// controlObs counts what control admission would have said about committed effects
@@ -735,7 +738,7 @@ type DeviceManagementApi interface {
 	// per edge) into the (device, alarmKey) alarm's contributor set and re-derives its state
 	// (max-tier severity over the active set; cleared when the set empties). The raise-alarm consumer
 	// routes both edges here.
-	ApplyAlarmContributorEdge(ctx context.Context, deviceId uint, alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool) error
+	ApplyRaiseAlarmRequest(ctx context.Context, deviceId uint, req *RaiseAlarmRequest, severity string) error
 
 	// Entity attributes (ADR-012).
 	SetEntityAttribute(ctx context.Context, request *EntityAttributeSetRequest) (*EntityAttribute, error)

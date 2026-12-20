@@ -32,5 +32,5 @@ func TestControlAdmissionReadinessProbeRequiresUserManagement(t *testing.T) {
 	allowed := probe(&auth.ReadinessBinding{Tenant: "acme", Area: controljournal.DeviceManagement, WriterUID: "writer-pod"})
 	require.Empty(t, allowed.Errors)
 	require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"writer-pod",
-		"writerProtocol":1,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
+		"writerProtocol":2,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
 }

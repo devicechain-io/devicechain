@@ -16,16 +16,35 @@ import (
 	"gorm.io/gorm"
 )
 
+// Exercise the predecessor CAS, pagination, and lock-failure fixtures in
+// isolation. No production writer can install this test participant.
+type predecessorClaim struct{}
+
+func (predecessorClaim) observe(*gorm.DB, Command) error                              { return nil }
+func (predecessorClaim) lock(*gorm.DB) error                                          { return nil }
+func (predecessorClaim) persist(*gorm.DB, Command, string, *controljournal.Row) error { return nil }
+
 func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	api := newCampaignTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
-		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}))
+		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}))
+	// ActivationBinding also supplies the composite release key. The
+	// identity has a stronger, tenant-only conflict key in PostgreSQL.
+	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)
 	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
-	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeShadow, Effective: control.ModeEnforce, Revision: 3}).Error)
+	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeEnforce, Effective: control.ModeEnforce, Revision: 3}).Error)
 	require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").UpdateColumn("activation_epoch", 17).Error)
+	// Some tests present SQLite as PostgreSQL. It has no database clock: any stored time does.
+	require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:clock", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SELECT clock_timestamp()" {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT synced_at FROM control_admission_policies LIMIT 1")
+		}
+	}))
+	installReleasedCommandOwner(t, db, 17, 3)
 	now := time.Now().UTC()
 	require.NoError(t, db.Create(&commandControlFloor{TenantId: "acme", Generation: 7, CoverageEpoch: 4,
 		Presence: control.FloorPresent, ObservedAt: now, SyncedAt: &now}).Error)
@@ -59,7 +78,7 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 		}
 		return ControlEvidenceAnswer{Decisions: decisions}, nil
 	})
-	return api, ctx
+	return api, context.WithValue(ctx, dispatchClaimKey{}, predecessorClaim{})
 }
 
 func TestControlBeforeEnqueue(t *testing.T) {
@@ -184,6 +203,9 @@ func TestCoverageLockPrecedesPeerRead(t *testing.T) {
 	db.Dialector = admissionDialect{db.Dialector}
 	locked := false
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == sharedOwnerFence {
+			return
+		}
 		require.Equal(t, "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", tx.Statement.SQL.String())
 		require.Equal(t, []any{"acme", "pump"}, tx.Statement.Vars)
 		locked = true
@@ -217,6 +239,7 @@ func TestDispatchNonceIsTransactionLocal(t *testing.T) {
 	var connection gorm.ConnPool
 	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 		switch tx.Statement.SQL.String() {
+		case sharedOwnerFence:
 		case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
 			connection = tx.Statement.ConnPool
 		case "SELECT set_config('dc.dispatch_nonce', ?, true)":
@@ -295,11 +318,13 @@ func TestStampedDispatchClaims(t *testing.T) {
 	require.NoError(t, db.Where("command_id = ?", peer.CommandId).Delete(&commandControlVerdict{}).Error)
 	policy := db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme")
 	require.NoError(t, policy.UpdateColumn("activation_epoch", 18).Error)
+	installReleasedCommandOwner(t, db, 18, 3)
 	_, won, err = api.MarkSent(ctx, cmd.ID)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, won)
 	refresh(18, 3)
 	require.NoError(t, policy.UpdateColumn("revision", 4).Error)
+	installReleasedCommandOwner(t, db, 18, 4)
 	_, won, err = api.MarkSentByToken(ctx, cmd.Token)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, won)
@@ -560,7 +585,7 @@ func TestPullReservesResponseTime(t *testing.T) {
 }
 
 func TestPullAdmissionFailure(t *testing.T) {
-	for _, failure := range []string{"policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
+	for _, failure := range []string{"fence", "policy", "stage", "floor", "verdict", "peers", "lock", "nonce"} {
 		t.Run(failure, func(t *testing.T) {
 			api, ctx, commands := admittedPullPair(t)
 			db := api.RDB.Database
@@ -592,6 +617,8 @@ func TestPullAdmissionFailure(t *testing.T) {
 			}))
 			require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
 				switch tx.Statement.SQL.String() {
+				case sharedOwnerFence:
+					inject(tx, "fence")
 				case "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))":
 					inject(tx, "lock")
 				case "SELECT set_config('dc.dispatch_nonce', ?, true)":
@@ -658,17 +685,17 @@ func TestPreparedCommandGrantsMustSettle(t *testing.T) {
 	require.True(t, won)
 	stamp := control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4}
 	require.NoError(t, api.RDB.DB(ctx).Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
-	clear, err := api.CommandGrantsClear(ctx, stamp)
+	_, clear, err := api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.False(t, clear)
 	_, won, err = api.ParkClaim(ctx, cmd.Token, nonce)
 	require.NoError(t, err)
 	require.True(t, won)
-	clear, err = api.CommandGrantsClear(ctx, stamp)
+	_, clear, err = api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.True(t, clear)
 	stamp.Epoch--
-	clear, err = api.CommandGrantsClear(ctx, stamp)
+	_, clear, err = api.CommandGrantsClear(ctx, stamp)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, clear)
 }
@@ -683,7 +710,7 @@ func TestCommandDrainRequiresTableLock(t *testing.T) {
 		require.Equal(t, `LOCK TABLE "command-delivery".commands IN SHARE MODE`, tx.Statement.SQL.String())
 		tx.AddError(context.DeadlineExceeded)
 	}))
-	clear, err := api.CommandGrantsClear(ctx, stamp)
+	_, clear, err := api.CommandGrantsClear(ctx, stamp)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, clear)
 }

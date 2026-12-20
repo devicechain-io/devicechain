@@ -5,8 +5,8 @@ title: 发布与升级
 
 # 发布与升级 {#releases--upgrades}
 
-DeviceChain 以预构建、带版本的容器镜像及 Helm chart 发布。
-运行时**不需要**构建任何内容：拉取已发布版本、安装 chart，即可通过滚动更新原地升级。
+按照[安装指南](./bootstrap.md)，使用 `dcctl install` 准备集群，再用 `dcctl bootstrap`
+创建实例。[终端安装器](./install-terminal-ui.md)会引导你完成相同的步骤。要将实例更新到新版本，请参阅[滚动升级](#rolling-upgrades)。
 
 :::warning 某些版本无法直接升级
 
@@ -24,9 +24,9 @@ DeviceChain 以预构建、带版本的容器镜像及 Helm chart 发布。
 
 每个次版本开启一条发布线，其补丁版本属于该发布线。最近三条发布线的完整说明在下方按从新到旧排列。较早的发布线在[较早版本](#older-releases)中保留简短条目。
 
+- **[v2.0](#v200-upgrade)**: [v2.0.0](#v200-upgrade)
+- **[v1.18](#v1180-upgrade)**: [v1.18.0](#v1180-upgrade)
 - **[v1.17](#v1170-upgrade)**: [v1.17.0](#v1170-upgrade)
-- **[v1.16](#v1160-upgrade)**: [v1.16.0](#v1160-upgrade)
-- **[v1.15](#v1150-upgrade)**: [v1.15.0](#v1150-upgrade)
 
 ## 版本模型 {#versioning-model}
 
@@ -84,53 +84,41 @@ GA 之前发布频繁，因此**次版本**表示里程碑，例如重要功能�
 
 ## 安装指定版本 {#installing-a-specific-version}
 
-将镜像标签固定为所需发布：
-
-下面的 `DC_ROOT_KEY` 是实例密钥存储的根密钥，每种 profile 都必需。
-用 `openssl rand -base64 32` 生成一次，在每次安装和升级中原样传入。
-原因参见[使用 Helm 部署](./kubernetes-operator.md#deploying-with-helm)。
-
-将 `<version>` 替换为真实发布标签，[发布页面](https://github.com/devicechain-io/devicechain/releases)提供清单。
-未发布值会在拉取时失败，而非安装时失败。
+在[发布页面](https://github.com/devicechain-io/devicechain/releases)下载所需版本的 `dcctl`。
+在两条命令中使用同一版本标签。以下示例创建本地实例。
 
 ```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
+dcctl install local --compact --version <version>
+dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 ```
 
-Helm chart 本身也以 OCI 制品发布，因此无需检出仓库即可安装。
-chart 版本是去掉前导 `v` 的发布版本：`--version 0.16.0` 安装 `v0.16.0`。
-无需查找另一套版本号；`helm show chart oci://ghcr.io/devicechain-io/charts/devicechain` 显示最新版本，
-`--version` 会拒绝从未发布的版本：
+`dcctl` 安装的 chart 也作为 OCI 制品发布。chart 标签省略发布和镜像标签开头的 `v`。
+[Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain)列出了已发布的 chart 版本、默认取值和模板。
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <chart-version> \
-  --set instance.id=devicechain \
-  --set instance.config.infrastructure.secrets.rootKey="$DC_ROOT_KEY" \
-  --set image.tag=<version>
-```
+## 升级现有的 Helm 安装 {#chart-only-upgrade}
 
-chart 也列在 [Artifact Hub](https://artifacthub.io/packages/helm/devicechain/devicechain)，
-展示每个发布版本、默认值和渲染后的模板。
+此流程仅适用于已直接使用 Helm 安装的实例。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
 
-### 升级仅用 chart 安装的实例 {#chart-only-upgrade}
+`dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
-通过 `helm install` 而非 `dcctl bootstrap` 安装的实例，使用 `helm upgrade` 升级，
-且仍有一个 `dcctl` 路径没有的陷阱。
-
-`dcctl upgrade` 不适用：它从集群读回实例声明和配置文档，而仅用 chart 的安装没有这两者。
+**实例仍在 v1.18 时，先把流量完全切换到 Gateway。** v2.0 chart 只接受
+`ingress.controller: gateway`，不再有 `ingress.legacy`、`ingress.className`、
+`ingress.annotations` 和 `ingress.uploadMaxBodySize`。设置了其中任何一项的值文件会被拒绝，
+仍拥有 Ingress 对象的 release 也会被拒绝。在 v1.18 上设置 `ingress.controller: gateway` 和
+`ingress.legacy.enabled: true`（如使用 TLS，请在 `ingress.gateway.tlsSecretName` 中为 Gateway
+指定独立的 TLS Secret），让两种入口同时提供该主机。确认主机能通过 Gateway 应答，再切换 DNS。
+之后才从你沿用的值中移除 `ingress.legacy`、`ingress.className`、`ingress.annotations` 和
+`ingress.uploadMaxBodySize`，并为升级设置 `ingress.removeLegacyRoutes: true`。步骤与检查见
+[迁移到 Traefik](./ingress-cutover.md)。
 
 运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
 每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。
 将这些连接加到所有可能同时运行的 Pod 的业务连接池容量中，包括滚动更新期间并行运行的新旧 Pod。
 开始升级前，请确认登录角色的连接上限和服务器的 `max_connections` 都能容纳这一峰值。
 
-下方 release 名为 `dc`，因为上面的 `helm install` 选择此名。
-通过 `dcctl bootstrap` 安装的实例，其 release 按实例命名：`devicechain` 安装为 `dc-devicechain`。
-针对这些实例执行任何 `helm` 命令时，应使用该名称。
+如果现有的 `full` release 没有足够的连接预算来启用 `automation`，请在沿用的取值中清空 `profile`，并提供一份不含 `automation` 的显式 `enabledFunctionalAreas` 列表。
+
+请使用目标版本的 chart。示例使用 `default` 命名空间中的 release `dc`。请替换为现有 Helm release 的名称和 release 所在的命名空间。
 
 ```bash
 helm get values dc -n default -o yaml > dc-values.yaml
@@ -140,7 +128,7 @@ helm upgrade dc deploy/helm/devicechain \
   -f dc-values.yaml \
   --set image.tag=<new-version>
 
-rm dc-values.yaml   # this file holds your instance's secrets
+rm dc-values.yaml   # 此文件包含实例机密
 ```
 
 :::warning 保留原值：只使用 `--set image.tag=…` 不会成功
@@ -160,7 +148,7 @@ Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config
 
 :::caution 实例配置来自你管理的 Secret 时
 通过 `instance.existingSecret` 挂载非 chart 写入的 Secret，即 External Secrets 和 sealed-secrets 常用形态，
-现在必须满足四项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
+现在必须满足五项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
 release 中不会发生任何变化；拒绝就是全部效果。
 
 - **Secret 必须命名为 `dci-<instance.id>-config`**，位于实例命名空间。
@@ -183,6 +171,10 @@ release 中不会发生任何变化；拒绝就是全部效果。
   代理位于实例命名空间时使用短 Service 名，位于其他位置时使用 `<service>.<namespace>`。
   它决定 PodMonitor 监视哪个命名空间；不一致的默认值会导致什么也不监视。
   也可设置 `metrics.natsPodMonitor=false`。
+- **必须设置 `instance.existingRootKeySecret`**：设为 `dci-<instance.id>-root-key`，即实例命名空间中的
+  Secret，其 `rootKey` 条目保存实例原始的 base64 256 位密钥。同一把原始密钥还须保留在
+  `dci-<instance.id>-config` Secret 的 `instance` 条目中；两者不一致或缺少任何一个，渲染都会被拒绝。
+  升级时切勿更换密钥。
 
 每个 `helm` 错误都会指出所需值和原因。
 chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，以及未部署 AI 功能区时移除
@@ -198,8 +190,11 @@ chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，�
 
 ## 滚动升级 {#rolling-upgrades}
 
-升级是**两个命令**：先升级集群，再升级其上每个实例。
-chart 和服务设计为逐个 Pod 滚动前进，因此多副本的功能区在滚动期间持续提供服务。下文记录五种例外：
+升级需要执行**两个命令**。第一个用于集群，第二个用于集群中的每个实例。
+如果逐个更新 Pod，拥有多个副本的功能区可以继续提供服务。
+通知管理服务会先停止所有旧 Pod，再启动新 Pod。即使有多个副本，通知投递和通知 API 也会在这段时间暂停。
+
+下文记录另外五种例外：
 持久接入切换仍是普通升级，但有可见副作用；**`v0.9.0`、`v0.10.0` 和任何由
 `v0.16.0` 或更早版本构建的实例完全无法直接升级**；
 以及 **`v0.19.0` 中事件存储超过 4,000,000 条尚未压缩行**，
@@ -218,7 +213,7 @@ dcctl upgrade local devicechain --version <new-version>
 :::note 已测量的内容
 升级曾在本地集群上手动演练：一个以 `--ha` 安装的实例在 MQTT 流量持续运行时被原地升级（四台设备以 QoS 1 发布，合计每秒 20 条消息，`infrastructure.nats.mqttFailClosed` 保持默认的关闭状态），其代理滚动两次，设备在每次滚动后重新连接。在一次演练中，代理已确认的每条消息之后仍被保存（11,009 条中的 11,009 条）。在另一次演练中，11,262 条已确认消息中丢失了 11 条，全部发生在某台代理服务器重启、MQTT 捕获流更换主节点期间。`mqttFailClosed` 关闭时，无论流量大小，每次代理滚动都应预期出现一个类似的短暂丢失窗口；见 [MQTT：平台代理](../reference/transport-matrix.md#mqtt--the-platform-broker)。这些演练是手动进行的。作为发布关卡的自动升级检查在没有流量的情况下运行。
 
-尚未在生产规模的集群上、持续生产负载下测量过升级，因此 DeviceChain 不承诺不中断的升级。请预期在替换 Pod 的位置出现短暂中断：只有一个副本的功能区，以及每台代理服务器。未使用 `--ha` 时，唯一的代理服务器会重启，期间代理不可用。在断开连接期间发送数据的设备必须重试。
+尚未在生产规模的集群上、持续生产负载下测量过升级，因此 DeviceChain 不承诺不中断的升级。只有一个副本的功能区和通知管理服务在更新时会短暂中断。每台代理服务器重启时也会短暂中断。未使用 `--ha` 时，唯一的代理服务器会重启，期间代理不可用。在断开连接期间发送数据的设备必须重试。
 :::
 
 一次发布中的服务镜像、chart、Operator 和 `dcctl` 使用同一版本。
@@ -532,6 +527,53 @@ dcctl bootstrap local devicechain
 
 最近三条发布线的完整说明按从新到旧排列。同一发布线内，补丁版本的说明位于其所修补版本的说明之前。
 
+### v2.0.0 — 开发中 {#v200-upgrade}
+
+这些说明针对开发中的版本，会持续补充直到发布。
+
+#### 升级到 v2.0.0 前 {#v200-before-upgrade}
+
+#### v2.0.0 新增内容 {#v200-whats-new}
+
+### v1.18.0 — 通往 v2.0 的过渡版本、控制台中的批量变更与更丰富的仪表板 {#v1180-upgrade}
+
+#### 升级到 v1.18.0 前 {#v1180-before-upgrade}
+
+- **使用 v1.18 自带的 `dcctl` 升级。** 下载你要升级到的 v1.18 版本的 `dcctl`，用它运行 `dcctl install`，然后运行 `dcctl upgrade <provider> <instance> --version <tag>`。v1.17 的 `dcctl` 会拒绝较新的目标版本。要验证该版本，请运行同一标签中的 `hack/verify-release-signatures.sh`：v1.17 附带的脚本只检查一个 chart，而 v1.18 发布了两个。参见[验证发布版本](./verifying-releases.md)。
+- **任何版本的 Helm 升级卡住时都应向前恢复。** 请关闭 `--atomic`。如果 release 一直处于待处理状态，请按 [v1.17 升级说明](#v1170-before-upgrade)中待处理 Helm release 的恢复流程操作。此流程取代 v1.16 说明中的回滚建议。
+- **执行器请求现在会阻止维护操作。** 执行器仍不会执行任何操作。即使执行器未注册，遇到冲突的操作时，`dcctl destroy`、升级、功能区变更以及手动释放或回收都会停止。`dcctl install` 现在会检查整个集群是否有未完成的操作或由目标端托管的基础设施状态，因此运行前请暂停提交执行器请求。请授予运维人员列出 InstanceOperation 资源和读取 Operator 命名空间中 `dcctl-infra-custody` ConfigMap 的权限。请授予安装人员列出 InstanceOperation 资源和读取 `dc-k8s-system/dcctl-infra-custody` 的权限。若执行器 API 不可用，请授予对相应 CustomResourceDefinition 的 `get` 权限，以便 dcctl 确认该定义不存在。如果目标端托管基础设施状态，请先使用对应版本交还控制权。若 API 版本或执行器协议较新，即使处理旧请求也请使用匹配的 dcctl 版本。托管记录中含有二进制数据时，维护操作也会停止。`dcctl executor unenroll --force` 只能拒绝尚未开始的协议 1 或 2 请求。如果执行器已不存在，请按照 `dcctl executor unenroll --help` 的说明确认所有工作均已停止，再安全恢复。
+- **指定 OAuth 资源时请同时指定作用域。** 从 v1.18 起，可以将 Helm 值 `functionalAreas.user-management.unscopedClientCredentials` 设为 `enforce`，拒绝指定了 `resource` 却未指定 `scope` 的 `client_credentials` 请求。可以在升级到 v1.18 时设置，也可以之后再设置。每个 user-management Pod 替换为 v1.18 Pod 后，该设置即在其上生效，因此只有当所有提供服务的 user-management 副本都启用后，拒绝才可靠。已签发的令牌在过期前一直有效。让 user-management 继续使用旧镜像或将其回滚，会恢复签发。该设置保存在集群内的实例上，因此恢复到新集群时请重新传入你的 values 文件。v2.0 计划默认采用 `enforce` 模式，请提前更新调用方。在默认的 `observe` 模式下，可通过 `devicechain_usermanagement_oauth_unscoped_client_credentials_total` 计数器跟踪此类请求的数量，并在警告日志中查找对应的 `client_id`。要恢复为不拒绝，请设置 `observe`，不要删除该值。
+- **检查 `extraSecrets` 中是否有功能区的配置 Secret。** 如果你直接使用 Helm chart 并启用了 `automation` 功能区，chart 现在会拒绝名为 `dci-<instance.id>-config-automation` 或 `dci-<instance.id>-config-automation-migrate` 的 `extraSecrets` 条目。请在升级前删除该条目。如果设置了 `instance.existingSecret`，这些 Secret 由你在 chart 之外写入。如果其中某个 Secret 是你的 release 根据该条目创建的，请先对它运行 `kubectl -n dci-<instance.id> annotate secret <name> helm.sh/resource-policy=keep`。否则 Helm 会在升级时删除该 Secret，下一个 automation Pod 将无法启动。
+- **尚未上报的设备的所有权。** 在设备首次上报之前到达实时设备状态的所有权变更，现在会与实时状态分开保存，直到该上报到达，因此在滚动升级期间，上一版本的 Pod 仍能正常处理首次上报。如果升级期间由上一版本的 Pod 处理了该所有权变更或设备的首次上报，该设备会先显示其上报中携带的所有者（可能是之前的所有者），直到下一次周期性对账（每十分钟一次）应用较新的所有权。在此之前，限定在之前所有者范围内的用户仍可读取该设备的实时状态和最新读数，而且对账无法撤销已经提供的读取，因此在新旧 device-state Pod 同时运行期间，请避免转移设备所有权。只有设置了 `infrastructure.serviceAuth.secret`，并配置了 device-management 和 user-management 的端点时，才会运行该对账，`dcctl` 会自动设置它们。如果你自行安装 chart，请在升级前确认已设置这些值：未设置时，device-state 会记录 `Orphan sweep disabled`，此类设备可能会一直保留之前的所有者，直到再次上报。
+- **使用显式设备列表的批量变更。** 创建 `config.set` 变更时，请传入可精确表示的 `LONG` 值。过去会对该值进行舍入的新请求现在会返回 `INVALID_REQUEST`。升级前创建的批量变更仍按原记录重放。设置 `fleetSnapshotScalePreview.enabled` 后，启用预览的副本会暂停执行所有批量变更，包括显式设备列表的变更，直到其 Pod 清点允许启动快照变更。启用预览后，请检查 `bulkChangeSnapshotCapabilities.startActivated`。
+- **基于快照的批量变更默认不启用分片计数器。** 在**所有 device-management 副本均运行此版本**且旧版进程均无法访问数据库之前，请勿设置 `DC_FLEET_STRIPED_ACCOUNTING`。此后，如果已启用 10 万设备快照预览功能，可将该变量设为 `true`。Pod 清点结果稳定后，新建的快照计划将使用分片计数器。每次新建快照计划时都会再次检查正在运行的 Pod，只要其中有其他版本，就会拒绝该计划，且不会创建任何内容。该检查无法发现在其之后才启动的旧版 Pod，也无法发现在集群之外运行的旧版进程，而旧版进程读取分片操作时得到的计数为零。一旦启用过该选项，切勿再让旧版本连接此数据库。即使稍后关闭该选项，已有操作也会保留原来的计数器。显式设备列表始终使用原有的计数器。
+- **舰队提供方（计划随 v2.0 预览版提供）。** 部署 v2.0 预览版提供方时，应用舰队数据库迁移并更新提供方的数据库权限，然后为每个项目配置一个纳管密钥。等所有正在处理请求的提供方 Pod 都使用新镜像并获得密钥后，再启用 PostgreSQL 行级安全。如果你为 Helm Chart 预先创建的 PostgreSQL 登录角色仅有 SELECT 权限，请在升级提供方前运行舰队数据库迁移，并按照 Chart 的 README 授予权限：该角色需要这些权限才能签发和接受仅观察模式的纳管回执。请参阅[舰队 Helm Chart 安装说明](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)。
+
+#### v1.18.0 新增内容 {#v1180-whats-new}
+
+- **为升级到 v2.0 做准备。** 在 v1.18 中，如果实例仍在使用 ingress-nginx、user-management 观测到指定了资源但未指定作用域的 `client_credentials` 请求，或无法确认 Instance 存储已迁移到 v1，`dcctl upgrade`（包括使用 `--dry-run` 时）会发出警告。请在升级到 v2.0 之前按提示操作。这些警告不会阻止升级。
+- **更安全地重试 `dcctl install` 和 `dcctl upgrade`。** 如果 DeviceChain 的 Helm release 处于待处理状态，安装会停止并说明如何向前恢复。升级会在获得集群锁后再次检查，然后才写入本地基础设施文件。试运行会在临时目录中生成计划。如果规划失败，提示会指出哪些文件可能已更改，并说明是否已删除保存的计划。
+- **中断的 `dcctl upgrade` 会保留你指定的设置。** `dcctl upgrade` 现在通过一次写入，在实例上同时记录版本、`--values` 覆盖值、`--dev-allow-egress` 和 `--ingress-controller`。以前，如果运行在这些写入之间中断，可能只记录了新版本而没有记录新设置，此后不带选项重新运行时会部署旧设置。
+- **安装检查不再卡住。** 如果 Docker 或 Kubernetes 集群停止响应，`dcctl install` 会指出哪项检查超时，继续完成其余检查并显示汇总结果。使用 `--dry-run` 时也是如此。在 Windows 和 macOS 上，如果主机卷在查询可用磁盘空间时停止响应，安装预检会发出警告并继续执行。
+- **明确批量变更的兼容性保障。** 最初提供的批量变更 GraphQL 操作和 `dcctl bulk-change` 命令自 v1.12 起受兼容性策略保障。就绪检查自 v1.11 起、设备群目标快照自 v1.13 起、设备群状态汇总自 v1.14 起、签名证据自 v1.16 起受兼容性保障。快照能力发现自 v1.18 起受兼容性保障。针对快照执行 `config.set` 仍是需要显式启用的预览功能。`facets.set`、`devices.setEnabled` 和 `groups.membership` 也仍处于预览阶段。
+- **控制台中的批量变更。** 拥有整个租户访问范围和设备读取权限的成员可以浏览和筛选批量变更，并查看执行状态、证据状态、执行约定、操作总计及各条目的结果。如果变更具有已封存的分批计划，控制台会显示各批次的计划目标数。
+- **基于快照的批量变更。** 在已选择启用 10 万设备快照批量变更且 Pod 清点已收敛的安装中，各副本现在按目标范围分担首次尝试和重试，并接手已离开副本的工作。该选择启用项及其激活要求保持不变，也无需新增配置。
+- **声明激活就绪检查。** 写入能力探测超时后会重试一次。已识别为另一服务写入者的 Pod 如果共用数据库凭据，仍会阻止就绪。
+- **身份提供商发现审批。** 如果管理员审批期间的刷新替换了发现端点，即使刷新复用了已保存的时间戳，系统也会拒绝该审批。
+- **失败事件重放预检（预览版）。** `dcctl replay preflight` 是一个隐藏的诊断命令，用于报告阻止启用重放的问题。v1.18 中的失败事件重放仍处于禁用状态。
+- **舰队管理器 Chart（预览版）。** v1.18 发布 `devicechain-fleet` Helm Chart，用于部署舰队管理器观察器。已签名的 `fleet-provider` 镜像及其 HTTPS API 计划随 v2.0 预览版提供。
+- **舰队提供方纳管（计划随 v2.0 预览版提供）。** 获得项目权限 `adoption:accept` 后，将可通过 `POST /instance-adoptions` 接受尚未过期的计划。实例会以 `observeOnly` 模式保留在清单中。纳管不会授予执行操作的权限。
+- **仪表板导航。** 作者可以添加按设备类型筛选的选择器，并将表格行、地图标记和最新值卡片链接到已发布的详情仪表板。在控制台和仪表板查看器中打开详情时，会保留所选设备和时间范围，也可以返回上一仪表板。
+- **仪表板：精确读数和时段变化。** 作者可以使用精确读数初始化图表和指标组件，可以选择图表历史数据的统计量和分辨率，也可以在最新值卡片和统计卡片上显示与上一时段相比的变化。这些选项需要主动启用。对比图表现在会显示精确读数查询错误，并在历史搜索达到页数上限时标明结果不完整。启用这些选项的组件会提示数据源是否无法提供精确读数或用于比较的历史数据。最新值卡片和统计卡片会使用正确的上一时段边界。
+- **仪表板：命令复核。** 作者可以要求在命令按钮、滑块、步进器和开关发送命令前进行确认，也可以绑定遥测指标，在命令投递状态旁显示设备最近一次观测到的状态。
+- **仪表板：车队表格和设备详情。** 车队表格可显示连接状态、最后活动时间、设备类型、安装位置、区域和选定的元数据，并按这些字段排序。现有仪表板保留当前列。仪表板宿主可注册 `devicechain/entity-info` 卡片来显示单台设备的这些详细信息。
+- **仪表板分布视图。** 可为设备的单个测量项添加原始读数直方图或按日显示的日历热力图。仪表板时间范围内的记录数超过扫描上限时，直方图会标明结果不完整。日历按 UTC 标记日期，并区分零值和缺失读数。
+- **仪表板：事件复盘。** 作者可以在跟随仪表板时间范围的单设备图表上启用键盘时间选取。将所选范围应用到仪表板后，可通过固定时间范围链接分享事件。事件日志组件按页显示所选设备和时间范围内记录的事件。
+- **仪表板：事件历史。** 可添加告警时间线查看每条告警的最新周期，也可添加连接状态变化条查看已记录的连接和断开事件。两个组件均跟随所选设备和仪表板时间范围，并提示读取不完整的情况。
+- **仪表板：地图。** 地图可按测量值区间、当前告警严重程度或在线状态为设备标记着色。你还可以按需启用航向箭头和测量值标签，并添加图层，在有权查看的资产位置和区域边界上显示标记。
+- **实时平面图和 Markdown。** 在仪表板图片上放置热点，即可查看设备读数并突出显示告警值。使用 Markdown 组件添加包含 HTTPS 链接的操作说明。
+- **大屏看板。** 可从查看器下载 ZIP 文件，其中包含可见组件的 CSV 数据和图表图片。查看器会显示数据上次更新时间，并在刷新失败时发出提示。轮播在连接中断期间启动时可以自动恢复。
+
 ### v1.17.0 — 批量变更可启用设备并编辑组成员关系 {#v1170-upgrade}
 
 #### 升级到 v1.17.0 前 {#v1170-before-upgrade}
@@ -703,128 +745,21 @@ dcctl bootstrap local devicechain
 - **本地 kind 集群可选的 Docker Hub 镜像源。** 将 `DCCTL_KIND_DOCKERIO_MIRROR` 设置为某个镜像仓库主机（例如 `mirror.gcr.io`）后，`dcctl` 创建的 kind 集群会先通过该主机拉取 `docker.io` 镜像，失败时回退到 Docker Hub。默认不设置，此时不会有任何变化。该值必须是纯主机名（不含协议和路径），可带端口；`dcctl` 会拒绝其他任何值，并在已设置该变量时打印所使用的镜像源。
 - **为租户强制启用 MFA 或单点登录，要么全部生效，要么完全不生效。** 更改以及随后对租户的重新读取现在在同一个事务中完成。如果写入后无法重新读取该租户（例如它恰好在同一时刻被清除），更改会被回滚且请求失败，而不会对一项实际已保存的更改报告失败。
 
-### v1.16.0 — Instance 存储在受保护的滚动升级下切换到 v1 {#v1160-upgrade}
-
-#### 升级到 v1.16.0 前 {#v1160-before-upgrade}
-
-- **重新获取集群锁之前，请先停止旧版 `dcctl` 进程。** 旧进程恢复后仍可能继续删除功能区的数据库登录角色、替换新持锁者创建的凭据或覆盖告警路由。新版命令行工具在每次执行这些写入操作前都会检查集群锁，仅在功能区凭据不存在时才创建凭据，并拒绝与其他写入冲突的 Alertmanager Secret 或 Instance 路由注解更新。已发出的请求仍可能完成。
-- 如果已部署支持 `facets.set` 的预发布构建，请先升级 `dcctl` 并完成 device-management 滚动升级，再规划或创建新的批量分面变更。较早版本的服务可能会舍入 LONG 输入，较早版本的客户端可能会在发送前去掉分面键的首尾空白。升级后可以使用原始令牌重试已有的创建请求。
-- **Helm 写入进程清点。** `claimReadinessCensus.enabled` 默认为 `false`。启用后，Helm 会为 user-management 创建专用 ServiceAccount `dc-<instance.id>-claim-readiness`，并授予它列出实例命名空间中 Pod 的权限。如果 chart 还会创建共享 ServiceAccount，请为 `serviceAccount.name` 选择不同的名称。启用清点前，请从 `functionalAreas.user-management.extraEnv` 中删除 `DC_CLAIM_READINESS_CONFIG_SECRET` 条目（如果存在）。Helm 会将该变量设为实例配置 Secret 的名称，并拒绝覆盖该值。
-- **`dcctl upgrade` 现在会在写入任何内容之前获取集群锁，`dcctl install` 和 `dcctl upgrade` 在失去该锁后会停止。** 升级在无法获取集群锁时会拒绝开始，并说明尚未做任何更改。如果另一个 `dcctl` 进程仍在运行，请先停止它：运行中的进程会持续续期，无法被接管。如果某次运行被中止并遗留了锁，请运行 `dcctl instances reclaim`：它会先要求您重新输入持有者名称，再等待一个租约时长以确认持有者已不再续期，然后获取该锁并立即释放。之后请重新运行被中断的命令。两个命令都会在每批集群写入之前再次确认仍持有该锁，因此被其他操作员接管的运行会在下一次写入前停止。已在进行中的写入不会被取消。试运行不会获取该锁。
-
-- **`dcctl upgrade` 会重新检查安装记录并记录升级结果。** 获取集群锁后，命令会重新读取安装记录。如果自制定升级计划以来记录发生了变化，命令就会停止。请重试升级，以便根据新的记录制定计划。如果 Instance 已标记为 `Upgrading` 后升级失败，`dcctl` 会在仍持有锁时尝试记录 `Failed`。如果在记录最终结果前失去了锁，即使滚动部署已经成功，`dcctl upgrade` 也会以非零状态码退出。
-- **当 `instance.configMountSecret` 指向不存在的 Secret 时，`helm upgrade` 会拒绝。** 当 chart 能从集群读取实例配置 Secret，但 `instance.configMountSecret` 指向的副本不存在时，升级现在会停止并给出指明该副本的消息，而不再部署等待一个并不存在的 Secret 的 Pod。离线渲染（`helm template`）不受影响。升级前，请从 `instance.existingSecret` 指定的 Secret 创建该副本，或删除该值。运行时配置的根密钥检查现在也能识别经 Unicode 大小写折叠后相匹配的键名。
-- **`instance.configMountSecret` 副本的检查与实例配置 Secret 相同。** 当 `instance.configMountSecret` 指向实例配置 Secret 的副本时，`helm upgrade` 现在会拒绝该副本，除非其 `instance-runtime` 条目不包含根密钥，且其 `instance` 条目包含已部署的根密钥。规范 Secret 本来就要接受这两项检查。升级前，请确认该副本与 `instance.existingSecret` 指定的 Secret 含有相同的两个条目。
-- **多平台发行镜像。** 对于使用格式版本 2 清单的发行版，`dcctl` 使用多平台索引摘要固定已发布的镜像。v1.18 桥接检查要求固定这些索引摘要，并接受运行时报告的索引摘要或与节点平台对应的子清单摘要。不带参数的升级会保留实例所声明版本的固定摘要，即使由更新的 `dcctl` 执行也是如此，因此在共享的 Operator 已升级后，仍可在实例的固定版本上修复该实例。在以下情况下，升级将停止，而不会用标签替换固定的摘要：实例的 Helm 发布固定的是另一个版本的镜像（例如未完成的升级，包括留下失败 Helm 修订版本的升级），或者消息代理已固定而实例的 Helm 发布缺失，或者消息代理仍在运行另一个版本的摘要（在使用 `--skip-infrastructure` 升级之后）。要保留声明的版本，请使用该版本的 `dcctl`。要升级，请使用目标版本的 `dcctl`，并用 `--version` 指定该版本；`--version` 必须与运行它的 `dcctl` 一致。
-- **`dcctl destroy` 现在必须先取得集群锁。** 如果无法访问集群或其他操作持有锁，删除操作就会停止。请恢复集群访问或等待其他操作完成，然后重新运行 `dcctl destroy`。回收遗留的锁之前，请先停止所有仍可能写入集群的旧版 `dcctl` 进程。
-- **Operator 使用 v1 版 Instance API。** 对于由 `dcctl` 管理的升级，请在升级实例前运行本版本的 `dcctl install`。Operator 现在通过 `core.devicechain.io/v1` 监视 Instance 并写入其状态。两个 API 版本均继续提供服务；同一次 `dcctl install` 会将 Instance 的新写入切换到 `v1` 存储。
-- **升级期间并发修改 Instance。** 发生冲突时，`dcctl upgrade` 会重新读取 Instance 声明后重试写入，并保留与本次升级无关的编辑。如果冲突持续，Instance 被删除或替换，或者其镜像来源、配置档或额外区域发生变化，该命令会停止。请重新运行升级，以便从重新读取声明开始。
-- **`dcctl install` 会将 Instance 的新写入切换到 `v1` 存储。** Instance CRD 仍以完全相同的模式同时提供 `v1` 和 `v1beta1`，因此在滚动升级重叠期间，上一版本的 Operator 和执行器可以继续通过 `v1beta1` 工作。现有 Instance 不会被改写：每个 Instance 会在下一次写入时以 `v1` 存储；在已升级的集群上，Kubernetes 会在 CRD 的 `status.storedVersions` 中保留 `v1beta1`。
-- **在现有集群上运行的 `dcctl install` 以及 `dcctl upgrade` 会在获取集群锁之后、应用发行版之前，检查当前的 Instance CRD。** 当 CRD 缺失、尚未就绪、正在删除、未使用 `None` 转换，或者提供的版本不恰好是 `v1` 和 `v1beta1`；当存储版本不恰好为一个；或者 `status.storedVersions` 与该存储版本不符（`v1beta1` 存储时为 `v1beta1`，可附带 `v1`；`v1` 存储时为 `v1`，可附带 `v1beta1`）时，它们会拒绝执行，并在消息中给出修复方法。这两个命令都不会要求存储改写所需的权限：它们都不写入 CRD 的状态，升级不写入存储检查点，安装唯一写入的是一条记录，说明它在新集群上创建的 CRD 从一开始就以 `v1` 存储。如果安装在准备期间所检查的 Instance CRD 被删除或替换，安装也会在应用任何内容之前拒绝执行。试运行的升级会在不获取集群锁的情况下检查 CRD，启用或停用区域的升级不会检查 CRD；没有已完成安装记录的安装允许 CRD 缺失。
-- **运行 `dcctl install` 之前，请记录已验证的控制平面快照。** 如果 `dcctl install` 发现现有 Instance CRD 仍使用 `v1beta1` 存储，则在存在已验证的快照凭据之前，它会拒绝将存储切换到 `v1`。全新安装、试运行，以及在已存储 `v1` 的 CRD 上重新安装都不需要该凭据。请让快照负责人确认可以从集群外保存的快照恢复集群的控制平面，然后在 Operator 命名空间（通常为 `dc-k8s-system`）中创建 ConfigMap `dc-instance-storage-snapshot`：将 `snapshotRef` 设为恢复制品的标识符，将 `restoreVerified` 设为字符串 `true`，并将 `crdUID` 设为 `kubectl get crd instances.core.devicechain.io -o jsonpath='{.metadata.uid}'` 的输出。
-- **即使 MQTT 5 预览处于关闭状态，`dcctl upgrade` 也会检查预览状态。** 在应用变更之前，它会检查预览登录凭据的 Secret、代理配置和 Helm 发布历史。如果 Helm 和代理都没有显示预览曾激活，它还会检查 Job、Deployment 和 Pod。如果必需的读取失败，升级会停止，并给出以 "Nothing has been changed" 结尾的消息。请恢复访问权限或修复提示中指明的对象，然后重试。
-- **单点登录账户关联。** 如果你仍持有在 v1.15 之前生成的账户关联链接，请在将用于完成关联的浏览器中重新发起关联。在 v1.15 中发起的关联，可在 v1.16 滚动升级期间于同一浏览器中完成，有效期仍为十分钟。
-- **单点登录代码兑换。** 登录代码如果只包含账户关联和会话纪元两项绑定中的一项，就会被拒绝。签发令牌前，user-management 会检查当前身份状态及其系统角色。已撤销的系统角色不会出现在新令牌中。如果该身份当前拥有系统角色，就无法通过租户的单点登录连接兑换代码。
-- **并发编辑 Instance 资源可能需要重新制定升级计划。** 如果 `dcctl upgrade`、`dcctl enable-area` 或 `dcctl disable-area` 正在准备更新，而声明中的镜像仓库、标签、配置档或额外功能区域发生变化，命令会在应用计划前停止。请核对并发修改，然后重新运行命令，以检查并应用更新后的声明。
-- **`dcctl upgrade` 会在做出任何更改之前拒绝处于挂起状态的 Helm 发布。** 如果之前的某次运行在 Helm 应用实例发布期间中止（`pending-upgrade`、`pending-install` 或 `pending-rollback`），升级现在会在开始时拒绝执行。此前，Helm 只会在提交发布时拒绝，而那时升级已经改写了凭据和基础设施。拒绝信息建议使用 `helm rollback`，但这只在部分情况下正确。请先确认没有其他 `dcctl` 运行正在应用该发布，再查看 `helm history <release> -n <namespace>`。如果其中有与实例声明相同 DeviceChain 版本的较早修订，请用 `helm rollback <release> <revision> -n <namespace>` 回滚到该修订，然后重新运行升级。切勿回滚到较早 DeviceChain 版本的修订：不支持降级。如果没有这样的修订，例如处于修订 1 的 `pending-install`，请不要回滚，而是按照[灾难恢复](./disaster-recovery.md)处理。
-- **并发修改升级设置后需要重新制定计划。** 如果值覆盖、分片组、开发出站许可、前端选项或信封记录在计划制定后发生变化，`dcctl upgrade` 会在应用计划前停止，并提示你重新运行命令。
-- **升级期间会在更多环节检查集群锁。** 在提交 Helm 发布之前、每次重试声明注解写入之前，以及获取数据库准入锁之后，都会检查集群锁。
-- **`dcctl instances reclaim` 只从你确认的持有者手中接管锁。** 如果在你输入持有者之后锁已转到其他持有者手中，回收会拒绝执行并提示你重新运行。如果回收的锁随后无法释放，该命令现在会报告错误，而不是显示锁已释放。
-- **用量回执的 PostgreSQL 连接。** 对于 AI 推理和出站连接器，`dcctl` 现在会为每个 Pod 的用量回执额外计入一个 PostgreSQL 连接，包括滚动更新期间临时增加的 Pod。每个 Pod 会按需为其写入回执的每个 PostgreSQL 分片组各打开一个回执连接，并使用该分片组的数据库登录角色，因此分片部署需要为每个分片组各预留一个连接。如果托管升级预检报告容量不足，请先在同一集群上通过 `dcctl install <provider> --max-connections <count>` 提高集群的连接预算，再重试升级。如果实例仅用 chart 安装，请在运行 `helm upgrade` 前检查数据库登录角色的连接上限和服务器的 `max_connections` 是否都有足够余量。有关应计入的连接，请参阅[升级仅用 chart 安装的实例](#chart-only-upgrade)。
-- **设备状态和通知策略的滚动升级。** 请按常规滚动升级流程从 v1.15 原地升级。迁移会安装双向同步机制，并将已有的设备不活动告警时间戳和通知策略的设备类型令牌复制到替代列。设备状态回填按 v1.15 写入方的顺序加锁，遇到锁冲突时最多执行 12 轮，每轮间隔五秒。如果争用持续，请等正在进行的写入完成后重试升级。设备状态迁移还会为触发器添加判断条件，在更新未改变两个时间戳中的任何一个时跳过同步。滚动升级期间，两个版本都能看到已提交的写入和清空操作。已弃用的 `DeviceState.inactivityAlarmTime` 和 `NotificationPolicy.deviceTypeToken` 字段以及策略搜索过滤条件 `deviceTypeToken` 均保持原有行为。策略架构现在说明了该字段可能返回的已存储值。`DeviceState.inactivityTimeout` 仍返回 600 秒。请保留旧列和同步触发器。
-- **滚动升级期间读取设备群操作。** 设备管理迁移会添加用于设备群快照规划的可空列。数据库连接首次复用迁移前准备好的设备群操作读取语句时，v1.15 的设备管理 Pod 可能返回 `cached plan must not change result type`。请重试读取，或将请求发给已升级的副本。同一迁移随后会添加设备群计数器、一个索引并回填数据。这些步骤运行期间，设备群读取可以继续，但批量操作的写入需要等待；因此在繁忙的安装中，请将升级安排在批量操作较少的时段。
-- **为现有安装将来升级到 v2.0 做准备。** 在集群上运行 v2.0 的 `dcctl install` 之前，请完成每个 v1.x Instance 的获准 v1.18 滚动部署。首次运行 `dcctl upgrade` 升级到 v2.0 时，会检查目标 Instance 是否已完成获准的 v1.18 滚动部署，包括检查仍在终止的 Pod。两个命令都要求 Instance CRD 使用 `v1` 存储并报告 `status.storedVersions: [v1]`，且具有已完成的改写记录，或证明 CRD 创建时即使用 `v1` 存储的有效记录。如果集群曾使用 `v1beta1` 存储，请在升级前运行 `dcctl instances rewrite-storage --kube-context <context>`。试运行也会执行这些检查，实际运行时会在持有集群锁后再次检查。`--allow-skipped-minor` 无法跳过这些检查。重试升级时，如果进入 v2 的记录与本次升级匹配，命令会重新验证存储证据，并接受运行获准 v1.18 镜像或目标镜像的 Pod。
-- **出站连接器。** 请等所有出站连接器 Pod 升级完成后再更改目标地址。旧版 Pod 仍可能将凭据发送到错误的目标。升级后，请及时发布目标变更。如果草稿和已发布版本的凭据接收方不同，系统会重试投递，消息最终可能进入死信队列。升级期间仍在运行的旧版 Pod 可能留下与目标地址不匹配的凭据。如果在升级过程中编辑过某个连接器，请在升级完成后重新保存该连接器。
-- **升级期间可能会收到暂缓发送的通知。** 如果将 `escalationSweepSeconds` 设为负数，升级后的 Pod 会每分钟检查一次因静默时段或抑制窗口而暂缓发送的通知，以及待发送的告警解除通知。升级前已排队且仍符合发送条件的通知可能会在升级期间发出。定时升级告警的功能仍处于关闭状态。
-- **请复查升级推出期间进行的成员资格编辑。** 在新旧 user-management Pod 同时运行期间，运维人员与租户管理员对同一成员资格的编辑在两个方向上都不会相互串行：
-  - 运维人员在旧 Pod 上收窄某成员的范围，同时租户管理员在已升级的 Pod 上再次保存该成员此前较宽的范围，较宽的范围可能被保留下来。
-  - 运维人员在已升级的 Pod 上编辑或移除某成员资格，同时租户管理员在旧 Pod 上修改该成员资格，运维人员的编辑可能依据管理员修改之前的成员资格进行判断。
-
-  所有 Pod 都运行新版本后，这两类编辑都会串行执行，运维人员的编辑也会依据其实际修改的成员资格进行判断。如果您在升级推出期间更改过成员的范围或角色，请在升级完成后确认。
-- **从 v1.15 升级期间的租户清除。** 在实例从 v1.15 升级到 v1.16 的过程中运行的租户清除，可能会因数据库死锁错误而失败一次。清除要么全部完成，要么不做任何更改，并且清除协调器会自动重试，因此无需任何操作。如需完全避免该错误，请等滚动升级完成后再启动租户清除。
-- **所有 event-management Pod 升级后，跨租户事件信封的报告将不再包含其内容。** 租户与其主题不符的事件信封会被拒绝存储，并在主题所属租户的失败事件列表中报告。已升级的 Pod 现在报告此类拒绝时不附带负载，错误信息也不会提及任何租户。仍运行上一版本的 Pod 在推出完成前仍会在报告中保留信封内容。此类信封本不应出现。如果日志显示升级期间有信封因租户不符而被拒绝，请检查该租户在推出期间的失败事件。
-
-#### v1.16.0 新增内容 {#v1160-whats-new}
-
-- **智能体提案。** 现在，`agentProposals` 每次查询都从同一快照读取总数和当前页的数据，即使查询期间有新提案提交，两者也能保持一致。滚动升级期间，旧版 Pod 返回的页面数据仍可能与总数不一致。
-- **批量分面变更会在创建操作之前拒绝无效输入。** 分面键的首尾不得包含空白字符，较大的 LONG 值应直接写成有符号 64 位整数。包含实际 NUL 字符的键或值会被拒绝。分面变更不计入证据未结行数限制，因为服务器在写入每一行时即完成结算。如果目标设备的活动配置使用该分面，系统还会检查变更后配置的类型兼容性和大小，包括 JSON 数字是否在双精度有限范围内。仅作为属性使用的 JSON 分面会保留原始文本。在滚动升级期间，`dcctl bulk-change status` 会在计数可用时显示服务器已应用的数量，并在查看分面证据计数需要已升级端点时给出提示。
-- **批量变更可以设置设备分面。** 使用 `facets.set` 为明确指定的设备列表设置一个已声明的共享分面。现有值相同时会跳过。服务器提交写入后会立即记录 `SERVER_APPLIED`。此批量变更要求强制执行写入协议，并确认孤立记录数为零。在滚动升级期间，请通过已升级的端点查看分面变更的进度。
-- **批量变更就绪状态。** `bulkChangeReadiness` 报告响应服务的驱动协议，以及各已知类型是否可用于显式设备列表。可执行的类型为 `config.set` 和 `facets.set`。
-- **快照批量变更能力发现。** `bulkChangeSnapshotCapabilities` 报告响应服务的快照规划协议、支持的类型及有效限制。启动快照批量变更仍不可用。
-- **移除密码现在要求有可用的单点登录连接。** 如果身份唯一符合条件的单点登录连接已禁用或没有获批的发现文档，更新后的 Pod 会拒绝 `clearPassword`。滚动升级期间，如果该连接已启用但未获批准，旧版 Pod 仍可能移除密码，导致该身份无法登录。请在升级期间移除密码前，确认关联的连接可以发起登录。
-- **组合变更缩小成员访问范围时遵循与单独变更范围相同的规则。** 如果角色集合不变，`setMemberAccess` 可以按照与 `setMemberScope` 相同的规则保持或缩小成员的访问范围。更改角色集合仍需要分配所请求角色的权限。在保留委托告警确认权限的情况下扩大访问范围，仍然需要 `alarm:write` 和 `role:write`。
-- **第二因素重新验证的指标。** 如果登录会话在检查代码之前就已结束，导致重新验证中止，这次检查现在计入 `credential_checks_total`，结果为 `error`。以前计为 `success`。
-- 当其他操作员接管集群锁时，dcctl 现在会停止更多写入操作，包括 `dcctl destroy` 中的数据库删除、发布栅栏的数据库设置，以及在共享数据库上等待其他实例准入的引导过程。升级失败后在写入最终状态时若锁被接管，现在会与发布错误一并报告。在读取实例与记录结果之间，如果操作员进行了例行状态更新，成功的升级不会再停留在“升级中”状态：结果会重新读取并记录。当凭据 Secret 因已发生变化而无法删除时，警告现在只给出需要重新运行的 dcctl 命令，不再建议按名称删除。
-- **更安全的集群锁接管。** `dcctl install` 和 `dcctl upgrade` 会在重试数据库设置时以及每次发布告警路由前重新确认集群锁。清理操作会核对待删除对象的身份和版本，升级收尾也会保留并发销毁的状态。清理已保存的计划失败时会发出警告，同时保留升级结果。
-- **命令下发回执。** 审计记录写入遇到租户的日志容量锁时，命令交付服务会重试。每个重试组都有自己的期限，即使命令下发流量持续不断，到期的重试也会得到执行。每个进程最多保留 64 个待重试组。超出上限的审计记录不再重试，并逐条计入 `queue_full`；命令本身不受影响。
-- **控制日志容量。** 只有新增的日志行才会占用额外容量。回执键重复的行不会额外占用容量。容量锁的重试期限结束后，日志可能在短暂的宽限期内再尝试写入一次。
-- **设备退出客户或群组后的事件访问。** 新事件在实时订阅和历史查询中的可见性取决于当前的客户分配和访问群组成员关系。旧版本的设备管理 Pod 全部停止后，移除分配或成员关系会从变更后解析的首个事件起生效。变更提交时正在解析、且设备查询发生在变更之前的事件，仍可能带有变更前的访问权限。现有的设备查询会校验缓存中的访问数据，缓存有效时无需额外查询数据库。已记录的事件保留原有的访问权限。
-- **`dcctl` 帮助。** `dcctl --help` 现在说明脚本应如何匹配 HTTP 状态码或 GraphQL 错误代码。升级帮助说明仅用 chart 安装时的升级方法，以及 MQTT 5 预览的升级预检。用量导出帮助说明租户清除期间拒绝导出的原因。
-- 设备管理现已接入用户管理服务对委托确认告警的权限核验。每个提案都使用提议者本人的登录会话进行核验；只要用户管理服务未确认其当前权限，提案即被拒绝。用户管理服务还新增了预览查询 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority`：前者检查提议者对某个客户的当前成员资格，后者检查审核者本人的登录会话、当前第二因素以及双方的当前成员资格。这仅是基础工作：目前尚无已发布的 API 可提交此类提案，且用户管理服务默认关闭此核验。将来可以提交提案时，提案只会记录回执，不会更改任何告警。
-- **批准执行器版本时的提示更加精确。** 当 Kubernetes 返回 BadRequest 且诊断信息包含 `unknown field "spec.approvedReleases"` 时，`dcctl` 会建议运行本版本的 `dcctl install`。
-- **执行器根据 Kubernetes API 中的最新数据作出决定。** 如果操作需要查看目标 `Instance`，执行器会直接从 API 服务器读取它。记录决定前，执行器还会直接查询 `InstanceOperation`。如果从 API 读取的操作已有最终结果，执行器会保留已记录的状态，也不会在 `dc_executor_decisions_total` 中重复计数。
-- **FleetManager（预览）：Operator 中可选启用的观察器。** Operator 二进制新增 `--fleet-manager` 模式，以及 `core.devicechain.io/v1alpha1` 中集群范围的 `FleetManager` 类型。在此模式下，Operator 仅监视 `FleetManager` 资源并记录观察到的每个资源，不执行任何操作。该模式不能与 `--executor` 同时使用。默认的 Operator 清单既不安装该 CRD，也不启用该模式，因此除非您自行部署，否则您安装或升级的实例不受影响。
-- **发布构建工具链。** 本版本使用 Go 1.27.5 和 `golang.org/x/net` v0.64.0 构建。
-- **MFA 变更与接受邀请。** 在开始注册 MFA、更换恢复代码或停用 MFA 之前，user-management 会重新检查身份状态。如果身份已不存在、已停用，或会话纪元已变化，就会拒绝变更。接受邀请或由运维人员授予系统角色、添加租户成员时，系统现在会在同一把锁的保护下检查当前身份状态，再写入变更。如果并发的邀请接受操作先设置了账户密码，运维人员授予系统角色或添加成员的操作就会被拒绝。更多并发请求现在也能正确处理：移除密码和解除单点登录连接的关联会依次检查，因此不会同时成功而使账户无法登录；移除成员与该成员接受邀请不再冲突；两个租户同时邀请对方的成员时都能成功；接受邀请也不会再覆盖另一请求刚刚设置的密码。
-- **`dcctl install` 只按检查时的状态写入 Instance CRD。** 现在，只有当 Instance CRD 的 UID 和 `resourceVersion` 均与存储复查时一致时，Operator 应用才会写入它。如果检查时没有 CRD，应用只会创建一个。如果 CRD 在检查后被替换或编辑，或者在此期间有人创建了 CRD，安装会在应用其他任何内容之前停止，并提示你重新运行安装，重新运行时会再次检查 CRD。安装还会在 Operator 应用的每个对象之前确认自己仍持有集群租约，而不只是在开始前确认一次。
-- **`dcctl instances rewrite-storage --kube-context <context>` 用于完成 Instance 存储迁移。** 在 `dcctl install` 将 Instance 的新写入切换到 `v1` 之后，该命令会通过 `v1` 端点改写切换前存储的每个 Instance，重新列出全部 Instance 进行核对，然后才从 Instance CRD 的 `status.storedVersions` 中移除 `v1beta1`。它需要与安装时相同的已验证 `dc-instance-storage-snapshot` 凭据，运行期间持有集群锁，并在首次看到 `v1` 存储后等待一分钟再开始改写，为所有 API 服务器采用这一切换留出时间；Kubernetes 不报告每个服务器的存储版本，因此这段等待只是余量，而非证明。如果两次运行之间 CRD 的 generation 发生变化，等待会重新开始。如果改写中断，重新运行即可继续，包括在移除 `v1beta1` 之后中断的情况。由 `dcctl install` 在新集群上创建的 CRD 从一开始就以 `v1` 存储，并会被记录为无需改写。Instance API 的两个版本均继续提供服务。只要 `v1beta1` 仍在 `status.storedVersions` 中，命令就会在执行迁移写入前检查改写所需的权限，包括更新 Instance、访问检查点 ConfigMap 和更新 CRD 状态所需的权限。集群锁页面列出了这些权限。
-- **MQTT 5 预览版。** 如果消息代理拒绝订阅会话断开通知或监听器专属的控制主题，监听器将拒绝启动。如果权限在运行期间被拒绝，监听器将关闭现有连接并保持未就绪状态。请恢复这两项权限并重启监听器。预览功能仍默认关闭。
-- **user-management 的 `tenantGovernance` 新增 `incarnation` 字段。** 它是租户的创建时间，因此在租户令牌被重新使用时会改变。device-management 读取它，用于标记今后可能提供 QoS 1 上行的 MQTT 5 预览会话。在所有已发布的配置中，QoS 1 仍然关闭。在上一版本的 user-management Pod 仍在运行期间，该字段可能缺失；受影响的设备只能以 QoS 0 连接。只要 user-management 无法给出完整答复，情况都相同：会话以 QoS 0 接入，不带该标记，并照常进行身份验证检查。经 user-management 确认不存在或已删除的租户会被拒绝。
-- **MQTT 5 预览进程配置。** `dc-mqtt5-frontend` 监听进程通过 `DC_MQTT5_PREVIEW_GENERATION` 和 `DC_MQTT5_LISTENER_PASSWORD` 配置 QoS 1。event-sources 的消息转交功能读取同一个代次值，以及各自用途的密码 `DC_MQTT5_WORKER_PASSWORD` 和 `DC_MQTT5_HANDOFF_APP_PASSWORD`。只要为某个进程设置了其中任意一项，就必须设置该进程所需的全部变量，且代次值必须是不带前导零的正整数，否则该进程会拒绝启动。将这些变量留空，监听进程就只使用 QoS 0，消息转交功能也会保持关闭。
-- **多平台镜像的发布状态。** 当 `dcctl` 将功能区镜像固定到某一索引时，无论容器运行时报告的是该索引的摘要，还是该索引为节点自身操作系统和架构列出的平台清单摘要，Operator 都能识别正在运行的版本。如果摘要无关、属于其他平台的清单，或运行时未报告镜像 ID，升级将保持进行中状态。为读取各节点的平台，Operator 的 ClusterRole 新增对 `nodes` 的 `get` 权限。
-- **设备更新。** 所有 update-management Pod 升级完成后，延迟到达的分配请求不再覆盖替换设备的当前更新任务。如果数据库错误中断了金丝雀设备的任务下发，该任务会保持待处理状态，等待重试，后续批次也会暂停推进。
-- **更安静的回执失败日志与共享的事件访问缓存重新加载。** 当一批用量回执无法写入时，AI 推理和出站连接器仍会在回执指标中统计每一条未能写入的回执，但每个服务进程最多每分钟记录一次警告，而不是每个失败批次记录一次。另外，设备管理现在会让针对同一键和图版本的并发事件访问缓存重新加载共享一次数据库加载，从而降低重新加载高峰期间的数据库负载。
-- **发布镜像索引验证。** `dcctl` 可以读取支持验证的发布清单，无需连接镜像仓库即可校验已发布的镜像索引摘要及其 Linux amd64 和 arm64 条目。已有发布清单仍可读取。
-- **失败事件重放验证。** 如果只需要 `instance-runtime` 的工作负载可以通过卷或环境变量读取专用 Secret `dci-<id>-root-key` 中的 `rootKey`，`dcctl replay preflight` 就会报告阻塞项。验证重放清单时，如果已签名的批准声明包含重复的 JSON 键，也会被拒绝。按 Unicode 大小写折叠规则处理后相同的键也视为重复。
-- **服务令牌权限上限。** 此上限现在允许 `event-management` 请求 `usage:read`，为将来的用量报告做准备。
-- **服务领域令牌指标。** `devicechain_usermanagement_area_mint_requests_total` 现在包含带有 `area="fleet-manager"` 的时间序列。这些序列的初始值为零，在实例部署中保持为零。
-- **租户控制声明就绪查询（仅供参考）。** 管理 GraphQL API 上的 `tenantControlAdmissionReadiness`（需要 `tenant:read`）按租户报告会阻止声明生效的阻塞项：旧版写入进程、缺失观测、过期的策略或命令分发证据，以及数据库防护。它是只读的参考信息。其依赖的写入进程清点默认关闭：在 `claimReadinessCensus.enabled: false` 时，user-management 没有列出 Pod 的凭据，因此每个租户都会针对 device-management 和 command-delivery 报告 `WRITER_INVENTORY_UNAVAILABLE` 和 `STORE_EVIDENCE_UNAVAILABLE`，查询无法识别旧版写入进程。在 Helm chart 中设置 `claimReadinessCensus.enabled: true` 后，只有 user-management 获得一个专用 ServiceAccount，可列出实例命名空间中的 Pod。查询使用绑定到租户、功能区和 Pod 的短期凭据探测可访问的写入进程，并为每个功能区最多采用一份经过验证的完整存储证据。无论标签如何，查询也会纳入引用已知共享凭据 Secret 且尚未终止的 Pod，并将无法验证的写入进程报告为阻塞项。在 v1.16 中没有任何租户会显示为就绪，因为声明生效需要本版本未包含的账本支持。请不要等待阻塞项消失。整个 v1.16 期间，控制声明继续以 SHADOW 模式运行，即使某项控制保留原本会拒绝命令或共享属性写入。
-- **更安全地重试 `dcctl upgrade`。** 只有所有代理报告的证书到期时间都与 Secret 中的证书一致时，升级才会发布该到期时间。如果上次运行跳过了重启，代理仍在提供旧证书，请重启代理的 StatefulSet，然后重试升级。Helm 发布失败后，`dcctl` 会在为恢复而重启每个服务 Deployment 前确认自己仍持有集群租约。
-- **用量回执指标。** 部署后，AI 推理和出站连接器会在后台尽力记录用量回执。每项服务都会按原因统计未能写入的回执。回执写入有时间预算，由各租户共享。在租户擦除完成前进入队列的回执不会写入，并计入 `tenant_purged`。`dcctl usage export` 仍报告事件用量。
-- **用量回执队列容量。** 推理和出站连接器 Pod 将每个租户可占用的待处理回执队列限制为一半，并将最后 256 个位置留给没有待处理回执的租户，以便在写入积压时为其他租户留出空间。升级后的 Pod 通过新的 `ai_inference_usage_receipts_lost_by_tenant_total` 和 `connector_usage_receipts_lost_by_tenant_total` 计数器，按 `tenant` 和 `reason` 统计未能写入的回执。最先出现此类回执的 256 个租户各有自己的 `tenant` 标签，之后的租户共用 `tenant="__overflow__"`。原有的按原因计数器继续报告所有租户的合计值。
-- **复用仪表板令牌。** 删除仪表板并复用其令牌后，尚未完成的查看请求不会再显示新仪表板的历史版本，尚未完成的删除操作也不会删除新仪表板。如果发布操作已锁定仪表板，删除操作会等待发布完成。滚动升级期间，这些保护措施适用于由新版 Pod 处理的读取和删除请求。
-- **事件处理。** 租户清除期间被拦截的迟到规则发布消息不会再重新启用检测。如果修复时已保存规则，但无法重新加载当前生效的配置文件版本，系统会在下次对账时重试安装规则，无需重启服务。
-- **自动化配置计数。** 当某个非活跃租户有大量待处理的请求，或系统无法读取已发布的意图时，其他租户的配置计数仍会继续刷新。
-- **AI 提供商。** 如果因并发编辑或数据库写入错误而无法更改目标地址，提供商会保留原有的 API 密钥。推理服务现在使用同一个数据库快照检查模型分配和访问授权。
-- **确认之后实例若有变化，`dcctl destroy` 会停止。** destroy 在取得集群锁之前请求确认。如果在此期间另一位运维人员销毁或重建了该实例，destroy 现在会在删除任何内容之前停止，并提示你重新运行。因其他操作持有锁而停止的 destroy 不再留下本地标记，此前该标记会导致 `dcctl bootstrap` 和 `dcctl upgrade` 拒绝该实例。
-
-### v1.15.0 — 权限检查跟随登录会话，Instance API 的基础工作以预览版提供 {#v1150-upgrade}
-
-#### 升级到 v1.15.0 前 {#v1150-before-upgrade}
-
-- **先升级集群，并使用本版本的 dcctl。** 对于由 `dcctl` 管理的实例，请使用 v1.15.0 的 `dcctl` 按集群设置运行 `dcctl install`，再对每个实例运行 `dcctl upgrade`，详见[滚动升级](#rolling-upgrades)。对于仅用 chart 安装的实例，请按[升级仅用 chart 安装的实例](#chart-only-upgrade)操作。
-- **dcctl 错误输出更安全。** 在登录或发出 GraphQL 请求时，dcctl 不再重复服务器返回的错误文本，因为这些文本可能回显请求内容（例如凭据）。HTTP 失败会报告端点和 HTTP 状态。GraphQL 拒绝会报告 DeviceChain 提供的错误代码，并为 dcctl 可识别的代码显示固定说明；对于未知或缺失的代码，则显示通用的拒绝说明。在 dcctl 输出中匹配服务器消息的脚本应改为匹配错误代码或 HTTP 状态。
-- **执行器（Preview）：已批准的版本与执行器协议 2。** 集群内执行器现在会以 `ReleaseNotAllowed` 拒绝 Bootstrap 或 Upgrade 请求，除非请求在新的 `spec.release` 字段中指明其版本，且该版本已在注册上获批。`dcctl executor releases allow` 批准你所运行的 `dcctl` 自身的版本，并把该版本 chart 与镜像的摘要记录在 `ExecutorEnrollment/cluster` 新的 `spec.approvedReleases` 字段下。批准不可编辑或删除。正式发布的 `dcctl` 现在会在 `dcctl version` 新增的 `manifest:` 行显示其版本制品列表的摘要。本版本的 `dcctl executor enroll` 声明执行器协议 2，因此请用它注册本版本的执行器镜像：较早版本的执行器镜像会把该注册报告为 `ProtocolUnsupported`，且不对任何请求作出裁决。注册的协议版本只升不降，且批准要求协议 2，因此集群会拒绝上一版本的 `dcctl executor enroll`。该命令通常会在做出任何更改之前停止，因为集群的 operator 不是它所预期的那个；如果 operator 不带身份标识，它可能在集群拒绝注册之前就已把执行器指向自己的镜像，再次运行本版本的 `dcctl executor enroll` 即可恢复。在本 Preview 中，执行器仍不执行任何操作。
-- **使用 `instance.existingSecret` 的实例：`dcctl upgrade` 不会替您准备配置 Secret 的挂载副本。** 本版本新增可选的 Chart 值 `instance.configMountSecret`（见下文），但 `dcctl upgrade` 只会读取外部的 `dci-<id>-config` Secret，并在 `instance` 条目无法解析或 `instance-runtime` 条目无效时拒绝升级；它不会为其创建版本化挂载副本，也不会设置该值。请像以前一样保持该 Secret 为最新：它需要 `instance` 和 `instance-runtime` 两个条目，且 `instance.existingSecretChecksum` 必须是 `instance-runtime` 的 sha256，即 64 个小写十六进制字符。除非您已自行创建了副本，否则请让 `instance.configMountSecret` 保持为空。
-- **设置 `spec.recovery` 之前。** 请安装更新后的 Instance CRD，并使用随本版本发布的 `dcctl`。为保留恢复策略，上一版本的 `dcctl` 会拒绝写入包含恢复字段的声明，包括引导和升级期间的写入。
-
-- **升级期间的设备状态和通知策略。** 在滚动升级期间，v1.14 的 device-state 或 notification-management 副本在复用迁移前预编译的语句读取设备状态或通知策略时，可能报告 `cached plan must not change result type`；每条这样的语句在每个数据库连接上失败一次，之后会被重新预编译。请重试该请求，或将其发送到已升级的副本。
-- **为升级到 v2.0 做准备。** 如果实例由 ingress-nginx 提供入口服务，请按 [Gateway 切换指南](./ingress-cutover.md) 操作，并在移除控制器前验证现有主机名可通过 Gateway 访问。如果客户端凭据请求发送 `resource`，请更新客户端，显式发送其所需权限的 `scope`。请将备份凭据从 `endpointUrl` 迁移到提供方的独立凭据设置中，并使用不含用户信息、查询参数或片段的端点 URL。在升级到 v2.0 前，请用更新后的设置验证备份和恢复。
-- **首次安装时如有多个 device-management 副本，启动不再挂起。** 在 v1.14 及更早版本中，同时启动的两个服务 pod 可能永远互相等待：一个 pod 持有模式迁移锁并以不阻塞写入的方式构建索引，而该构建会等待数据库中所有更早的未结束语句，其中包括另一个 pod 对同一把锁的等待。随后这些 pod 会因启动探针反复重启，全新的 v1.14 高可用安装可能出现 device-management pod 持续崩溃重启。现在 pod 以不保持任何未结束语句的重试方式等待迁移锁，因此索引构建等待它的时间不会超过一次短暂的加锁尝试。持有该锁的本版本 pod 还会取消以这种方式拖住索引构建的旧版本 pod；该旧 pod 会重启（在索引构建期间可能不止一次），迁移完成后即可正常启动。仍在等待该锁的本版本 pod 也会这样做。取消其他会话取决于服务所用数据库角色的权限：PostgreSQL 允许超级用户取消任何会话，其他角色只能取消自己所属的非超级用户角色的会话（或通过 `pg_signal_backend` 角色）。如果该角色没有此权限，pod 会记录无法取消等待者并继续运行，在两个 v1.14 pod 以这种方式卡住时开始的升级不会自行恢复：请使用下面的单副本变通办法。如果持有迁移锁的数据库会话在迁移运行期间结束（例如数据库故障切换），pod 现在会在几秒内取消迁移，启动失败并重试，而不会与下一个获得该锁的 pod 同时继续运行。**在 v1.14 上**，如果首次安装时 device-management pod 持续崩溃重启，请将 device-management 缩容到 1 个副本，直到其迁移完成且 pod 就绪，然后再扩容回去。
-- **MQTT 5 预览版的代理登录哈希必须使用 04 至 31（含）的 bcrypt 成本因子。** MQTT 5 监听器是本版本不会部署的预览版代码，仅用于设置代理拓扑的 Chart 值 `brokerAdmin.mqtt5Preview` 默认关闭；保持其关闭的安装或升级不受影响。设备继续使用平台代理端点。如果您自行设置 OpenTofu 输入 `nats_mqtt5_preview`，且其中某个登录哈希使用超出此范围的成本因子，运行会停止。dcctl 生成的哈希已符合此要求。如果您提供的哈希使用了不受支持的成本因子，请在再次设置该输入前使用 04 至 31 的成本因子对现有登录密码重新计算哈希。仅将哈希替换为另一个密码的哈希，会使仍使用当前密码的 Pod 无法登录。
-- **格式错误的代理登录哈希会在安装或升级时被拒绝。** 各区域的代理登录哈希现在按完整的 bcrypt 哈希进行校验（`$2a$`、`$2b$` 或 `$2y$`，04 至 31 的成本因子，后接 53 个字符），而不再只检查 `$2` 前缀，因为代理无法用不是可用 bcrypt 哈希的存储值完成登录认证。`dcctl` 写入的哈希已满足要求，因此有效的实例无需任何操作；手工提供且不是完整 bcrypt 哈希的 `nats_login_password_bcrypts` 值现在会因校验错误而中止运行。请改用 `dcctl` 的输出。
-- **现在有两个环境变量名称只由 Chart 设置。** 功能区的 `extraEnv` 不能再设置 `DC_POD_UID`（任何功能区）或 `DC_REPLAY_WRITER_ROLLOUT`（`event-management`）。Chart 会自行设置这两个变量，分别取自 Pod 自身的 UID 和 Deployment 的更新策略，而同名的后续条目会替换它们。设置了其中任何一个的版本将无法渲染，并会指出该条目：请在升级前删除它。此前没有任何版本设置 `DC_POD_UID`，因此 `dcctl upgrade` 会从其沿用的 `lwm2m-ingest` 和 `sparkplug-ingest` 值中丢弃该名称的条目，并打印被丢弃的条目。但如果某个 LwM2M 身份的 `pskEnv`、某个 Sparkplug 源的 `passwordEnv` 或另一个 `extraEnv` 条目（通过 `$(DC_POD_UID)`）读取 `DC_POD_UID`，`dcctl upgrade` 会在做出任何更改之前拒绝升级，因为该身份或源届时得到的将是 Pod 的 UID，而不是其凭据。如果 `--sparkplug-source` 文件中的 `broker.passwordSecretRef` 读取实例根密钥（根密钥 Secret，或实例配置 Secret 及名称形如其副本的 Secret 中的 `instance` 条目），也会在做出任何更改之前被拒绝，`--dry-run` 下同样如此：请将其指向保存代理密码的 Secret。要完成升级，请使用 `--lwm2m-identities` 重新提供身份，或使用 `--sparkplug-source` 重新提供源，也可以用 `--withdraw-lwm2m-identities` 或 `--withdraw-sparkplug-sources` 将其撤回。名称形如版本化挂载副本（`dci-<id>-config-mount-` 加 16 个小写十六进制字符）的 `extraSecrets` 条目仍然被接受，除非该名称的 Secret 是 `dcctl` 准备的副本，或是 `instance.configMountSecret` 所选的副本。对这类名称的 Secret 中 `instance` 条目的 `extraEnv` 引用在任何渲染中都会被拒绝，因为无法访问集群的渲染（如 `helm template` 或 Argo CD）无法将该 Secret 与包含实例根密钥的已准备副本区分开。在 `dcctl upgrade` 中，如果该引用沿用自 `lwm2m-ingest` 或 `sparkplug-ingest`，请重新提供身份或源（或将其撤回）：`dcctl` 随后会自行写入该功能区的 `extraEnv`。
-- **自动化审查的批准现在与给出批准的账户绑定。** 有人批准自动化审查时，DeviceChain 会记录是哪个账户批准的，受保护的发布会检查同一账户是否仍然符合条件。批准人退出登录后，批准仍然有效。当该账户的所有会话被终止时，批准不再有效：邮箱被删除后重新创建、密码或第二因素被设置或重置、账户被禁用，或管理员将其从所有位置注销。如果在其批准的审查仍在等待其他批准时发生这种情况，此人可以再次批准，新的批准将取代之前的批准。升级前给出的批准仍按以前的方式检查。在升级期间，批准审查可能会被拒绝并提示不可用，直到所有 user-management Pod 都运行新版本；部署完成后请重新批准。出于同样的原因，当已升级的 device-management 仍连接到 v1.14 的 user-management Pod 时，使用本版本给出的批准发布受保护的配置文件可能会被拒绝并返回 `REVIEW_UNAVAILABLE`；不会发布任何内容，审查也不会被消耗，请在所有 user-management Pod 都运行新版本后重试发布。
-- **关联单点登录账户现在与发起关联的浏览器绑定，且通过邀请设置的密码必须先重新登录。** `beginSsoLink` 现在会在其响应中设置一个短时有效的 HttpOnly Cookie，身份提供方返回时只在持有该 Cookie 的浏览器中关联账户：在一个浏览器中发起、在另一个浏览器中打开的地址会以 `error=link_browser_mismatch` 被拒绝，不会关联任何账户。请从将要访问其返回地址的浏览器中调用 `beginSsoLink`；从其他位置调用再把地址交给浏览器的客户端将无法再完成关联。密码是通过接受邀请设置的账户，还必须再次提供密码才能关联，如果启用了第二因素，还需要身份验证器中的验证码或一个恢复码：`beginSsoLink` 接受新的可选参数 `password` 和 `mfaCode`，缺少时以 `SSO_LINK_STEP_UP_REQUIRED` 或 `SSO_LINK_MFA_REQUIRED` 拒绝（密码或验证码错误时为 `SSO_LINK_STEP_UP_FAILED`）。当服务器要求时，控制台会提示输入两者。一个浏览器同时只能有一个进行中的关联：发起第二个会替换第一个的绑定，第一个返回时会得到 `error=link_browser_mismatch`。**滚动升级期间：** 旧版本 Pod 既不绑定浏览器，也不要求重新验证，因此在旧版本 Pod 上发起并返回的关联会像以前一样完成，密码来自邀请的账户也是如此：当不再有旧版本 Pod 提供 API 时，重新验证规则即完全生效，浏览器绑定规则最多在此后 10 分钟完全生效，详见下文。在旧版本 Pod 上发起、返回到已升级 Pod 的关联会在没有浏览器绑定的情况下完成，除非该账户的密码来自邀请，此时会以 `error=link_step_up_required` 被拒绝，需要重新发起；这种情况最多持续到最后一个旧版本 Pod 停止后 10 分钟。在已升级 Pod 上发起、返回到旧版本 Pod 的关联不会关联任何账户：旧版本 Pod 无法识别它，需要重新发起。当控制台携带密码发起关联的请求到达旧版本 Pod 时，会显示“服务正在升级。请稍后重新尝试关联。”。在错误浏览器中返回到旧版本 Pod 的关联仍会被消耗，无论送达哪个地址，而已升级的 Pod 会将其保留给正确的浏览器；需要重新发起。计划在下一个次要版本中拒绝任何未绑定浏览器的关联。
-- **滚动升级期间的单点登录。** 上一版本的 Pod 与已升级的 Pod 共用登录码存储，但不会写入或检查新增的链接和会话纪元字段。因此，由这类 Pod 写入或兑换的登录码不会绑定到其解析时所经过的确切身份链接，兑换前一分钟内发生的会话撤销也不会使其失效。该窗口在最后一个上一版本 Pod 停止后 60 秒（另加 10 秒宽限）关闭，此后不再能兑换缺少这些字段的登录码。连接管理在整个滚动升级期间保持可用，因此如果在两个版本的 Pod 同时运行期间删除了某个连接或更改了其租户列表，请在升级完成后检查该连接的受管成员关系，并更正有误的项。确认第二因素注册时，上一版本的 Pod 与已升级的 Pod 之间也可能发生死锁；PostgreSQL 会中止其中一方，用户会看到一次失败。请再次确认；如果仍然失败，请在升级完成后再确认。
-
-#### v1.15.0 新增内容 {#v1150-whats-new}
-
-- **使用 `dcctl usage export` 导出租户每日事件用量。** 选择最长 366 天的 UTC 日期范围，将所有已注册租户或与指定令牌完全匹配的单个租户的用量导出为 CSV 或 JSON。如果某个选中租户的清除已经开始（无论在导出前还是导出期间），导出会失败且不写出任何内容。导出结果包含各租户当前的套餐等级。`complete=true` 的记录表示其 24 个小时汇总均已定稿；在某小时定稿之后才存储的事件不会被计入，因此该数字对汇总而言是最终值，但不保证包含每一个已存储的事件。请在清除租户前导出计费历史。
-- **批量变更证据下载与其来源的登录会话绑定。** 现在，下载在发送任何内容之前，除了检查调用者的成员资格和权限外，还会检查调用者令牌所属的登录会话是否仍然有效。一旦用户退出登录，或其账户的会话被终止，使用该登录会话的令牌进行的证据下载或导出检查都会被拒绝，即使令牌尚未过期。重新登录即可恢复访问。
-- **执行器（Preview）：Bootstrap 请求会声明它将安装的内容。** Bootstrap 的 `InstanceOperation` 现在带有一个封闭的 `spec.bootstrap` 块：一个 profile、一个 size 以及可选的额外功能区域，除此之外别无其他。在版本检查通过之后，对于没有该块或包含执行器不认识的选项的 Bootstrap，执行器会以 `BootstrapInputInvalid` 拒绝；若该块的 profile 和额外区域解析出的某个区域在登记中已批准的版本里没有镜像，则以 `BootstrapInputInvalid` 拒绝；它会把所接受选项的摘要记录在新的 `status.inputDigest` 中，该字段与裁决一同固定，之后不能更改；若请求可选的 `spec.bootstrapDigest` 对应的是其他选项，执行器会以 `BootstrapDigestMismatch` 拒绝。该块要求执行器协议 2，请求创建后不可更改。在本 Preview 中，执行器仍不执行任何操作。
-- **本版本中失败事件重放仍处于锁定状态。** 本版本会发布后续版本用于激活重放的重放清单制品，但发布这些制品并不会开启重放。重放仍不可用：`dcctl` 和 Chart 拒绝启用它，服务会忽略实例配置中的 `infrastructure.messaging.failedEventReplay` 设置（值为 `true` 时 `dcctl` 会拒绝安装和升级，Chart 值 `failedEventReplayEnabled` 为保留项，必须保持 `false`），GraphQL 变更 `replayFailedEvents` 也会被拒绝；查询 `failedEventReplay` 仍可读取已有重放任务的状态。请让这两项设置保持关闭或不设置；无需任何操作。失败事件的来源信息（`dcctl events failed --provenance`）不受影响。
-- **提供方的登录状态查询（预览）。** 实例管理 API 新增 `identitySessionStanding`，用于报告某个身份令牌所属的登录是否仍然可用：该登录未被登出或过期，且此后该身份未被删除、禁用或全部登出。只有舰队管理器自身的服务令牌可以调用它，且只能使用为其提供的确切查询。该令牌无法调用任何其他管理操作。其他任何调用方都会被拒绝，包括超级用户。
-- **用于外部提供的实例配置 Secret 的版本化挂载的 Chart 值。** Chart 新增了一个可选值 `instance.configMountSecret`，仅与 `instance.existingSecret` 一起使用。它指定 `dci-<id>-config` Secret 的一个版本化副本，名称为 `dci-<id>-config-mount-` 加 16 个小写十六进制字符，Pod 挂载该副本而不是原始 Secret。副本需要您自行创建并设置该值；本版本中 `dcctl upgrade` 不会准备它。原始 Secret 保留其名称、两个条目和原始根密钥，`dcctl` 仍通过读取它来查找实例。留空则不做任何更改。
-- **Instance API 预览。** 两个 Instance API 版本都支持在 `spec.recovery` 中填写可选的带版本备份策略和密钥托管策略引用。提供方 API 预览支持查看实例清单和审核仅观察模式的纳管计划。它以独立的 `fleet-provider` 命令运行，该命令不在本版本的发布产物之中，尚未打包供安装；如需试用，请从源码树构建，并参照其旁的 README。清单中的每个实例都会显示就绪状态观测是否对应当前声明；已有观测时，还会显示观测时间及其距今时长。预览版不提供可执行操作。纳管计划可解析记录为本版本或 v1.14.0 的实例。提供方请求携带的身份令牌除身份的当前化身外，还必须指明其登录会话（`sid` 声明）；缺少登录会话 ID 的令牌会被以 HTTP 401 拒绝，自定义验证器给出的、缺少该 ID 的执行者同样会被拒绝。user-management 签发的每个身份令牌都带有该声明，因此其已签发的令牌不会因此被新拒绝。提供方授权除登录名外还绑定身份的当前化身，因此当身份被删除后重新创建、被禁用、被全部登出，或其密码或第二因素被设置或重置后，该授权对此后签发的令牌不再生效。变更前签发的令牌在过期前仍然有效。出现上述任一情况后，请重新授权。
-- **在复制的消息层上，退出登录立即生效。** 当消息层以多个副本运行时，退出登录现在会在下一次令牌刷新、租户选择或会话检查时立即生效，无需等待所有副本应用该操作。此前，这些检查中的某一次可能由尚未应用退出登录的副本作答，因此已结束会话的凭据可能在短时间内仍被接受。现在，会话检查从主导会话存储的副本读取。每次检查在该副本上进行一次小读取；无需任何配置。
-- **为重新验证而使用的恢复码会被记录，在错误浏览器中被拒绝的关联会记下其账户。** 当用户在会话内再次提供密码和验证码（用于关联单点登录账户、替换恢复码或移除身份验证器）且恢复码被接受时，现在会写入一条标签为 `reauth` 的 `mfa_recovery_code_used` 审计记录，与登录时使用恢复码已有的记录（无标签）一致。当单点登录关联的返回到达并非发起它的浏览器时写入的 `sso_refused` 记录，现在会记下该关联所属的账户。在已升级的 Pod 上，在错误浏览器中到达的关联返回，无论送达哪个地址，都不会再消耗该关联；无法从数据库读取其连接的回调会以 503 响应，并保留登录或关联以便重试，而不是将其作为无效状态消耗掉。
-- **重新关联单点登录账户不再恢复因解除关联而结束的会话。** 解除某人与身份提供方的关联，一直会结束通过该关联进行的登录。此前，如果在同一连接上再次关联此人（无论是同一外部账户还是另一个），解除关联之前的登录会话在其令牌尚未过期时仍可刷新，并再次被视为有效会话。现在，单点登录会话与其所使用的具体关联绑定，因此解除关联后，此人必须通过新的关联重新登录。升级前建立的登录会话同样会因重新关联而结束。所有 Pod 都升级完成后还会出现另外两个效果。单点登录在更新此人的受管成员关系期间，如果其关联被移除，或其连接被删除或变得不可用，会被以需要关联或连接不可用为由拒绝，正在更新的租户的成员关系更改会回滚，但已更新的其他租户会保留更改；待连接恢复可用后，此人重新登录即可。此外，已结束的登录会话不能再确认第二因素注册；此人需要先重新登录。
-- **租户事件用量现在以一致的快照读取。** 用量总数与标记某一天已完成的标志现在一起读取，因此与当天最后一次按小时汇总同时发生的请求，不会再显示标记为已完成的旧总数。无需更改任何设置，升级时也无需任何操作。
-
 ## 较早版本 {#older-releases}
 
 新增次版本发布线时，最早一条完整记录的发布线会以简短条目移到此处。在网站仍发布该版本期间，每个条目链接到该版本文档中的完整说明（保持其发布时的内容）；网站保留最近的四个版本，指向更早版本的链接会改为打开本页中该版本的条目。每个条目还链接到其 GitHub 发布页面。所有版本都列在 [GitHub Releases](https://github.com/devicechain-io/devicechain/releases) 上。
+
+### v1.16.0 — Instance 存储在受保护的滚动升级下切换到 v1 {#v1160-upgrade}
+
+<ReleaseNoteAnchor id="v1160-before-upgrade" /><ReleaseNoteAnchor id="v1160-whats-new" />
+
+完整说明：[v1.16 文档](/1.16/deployment/releases-and-upgrades#v1160-upgrade)。GitHub 发布：[v1.16.0](https://github.com/devicechain-io/devicechain/releases/tag/v1.16.0)。
+
+### v1.15.0 — 权限检查跟随登录会话，Instance API 的基础工作以预览版提供 {#v1150-upgrade}
+
+<ReleaseNoteAnchor id="v1150-before-upgrade" /><ReleaseNoteAnchor id="v1150-whats-new" />
+
+完整说明：[v1.15 文档](/1.15/deployment/releases-and-upgrades#v1150-upgrade)。GitHub 发布：[v1.15.0](https://github.com/devicechain-io/devicechain/releases/tag/v1.15.0)。
 
 ### v1.14.0 — 批量变更证据经过签名供审计人员离线核验，仪表板可以通过链接共享 {#v1140-upgrade}
 

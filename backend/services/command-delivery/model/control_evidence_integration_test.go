@@ -169,12 +169,12 @@ func testDispatchReverdictReceipts(t *testing.T, database string, dropDrainRecei
 		require.NoError(t, err)
 		require.True(t, won)
 		if label == "shadow" {
-			var after string
+			var after controlFloorScan
 			_, _, ok := first.syncControlFloors(context.Background(), 0, &after)
 			require.True(t, ok)
-			var cursor uint
+			var cursor dispatchScan
 			first.syncDispatchEvidence(context.Background(), 0, &cursor)
-			cursor = 0
+			cursor.after = 0
 			second.syncDispatchEvidence(context.Background(), 0, &cursor)
 			waitForReceipt(sweep.Token + "/" + claim)
 		}
@@ -441,13 +441,13 @@ func TestLegacyEnqueueScanCannotRecreateErasedEvidenceOnPostgres(t *testing.T) {
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
 	tenant := fmt.Sprintf("legacy-race-%d", time.Now().UnixNano())
-	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string) {
-		epoch := time.Now().UTC().Truncate(time.Microsecond)
+	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string, completed time.Time) {
+		epoch := completed
 		_, err := tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
 		require.NoError(t, err)
 		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
 		require.NoError(t, err)
-		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
+		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, completed, nil))
 	})
 }
 
@@ -691,17 +691,10 @@ func TestPostgresFloorSyncSkipsBusyTenant(t *testing.T) {
 	api := newPostgresApiOn(t, "dcdispatchfloorscale")
 	ctx := context.Background()
 	db := api.RDB.DB(core.WithSystemContext(ctx))
-	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors;
-ALTER TABLE control_admission_policies DROP CONSTRAINT IF EXISTS control_guard_shadow_only,
-DROP CONSTRAINT IF EXISTS control_admission_policies_effective_check`).Error)
-	t.Cleanup(func() {
-		require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors;
-ALTER TABLE control_admission_policies ADD CONSTRAINT control_guard_shadow_only CHECK (activation_epoch IS NULL),
-ADD CONSTRAINT control_admission_policies_effective_check CHECK (effective = 'SHADOW')`).Error)
-	})
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch)
-VALUES ('busy', 'SHADOW', 'ENFORCE', 3, 17), ('other', 'SHADOW', 'ENFORCE', 3, 17)`).Error)
+VALUES ('busy', 'ENFORCE', 'ENFORCE', 3, 17), ('other', 'ENFORCE', 'ENFORCE', 3, 17)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO command_control_floors
 (tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
 SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM control_admission_policies`).Error)
@@ -715,7 +708,7 @@ SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM con
 	require.NoError(t, lock.Error)
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec("SELECT 1 FROM command_control_floors WHERE tenant_id = 'busy' FOR SHARE").Error)
-	var cursor string
+	var cursor controlFloorScan
 	api.syncControlFloors(ctx, 0, &cursor)
 	var synced []string
 	require.NoError(t, db.Model(&commandControlFloor{}).Where("synced_at IS NOT NULL").Pluck("tenant_id", &synced).Error)
@@ -725,4 +718,361 @@ SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM con
 	var busy commandControlFloor
 	require.NoError(t, db.Where("tenant_id = 'busy'").Take(&busy).Error)
 	require.True(t, readinessFloorCurrent(busy, now))
+}
+
+// A floor that another replica has claimed is left to it, and is due again once released.
+func TestPostgresFloorClaimBelongsToOneReplica(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchfloorclaim")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies
+		(tenant_id, requested, effective, revision, activation_epoch)
+		VALUES ('claimed', 'ENFORCE', 'ENFORCE', 3, 17), ('free', 'ENFORCE', 'ENFORCE', 3, 17)`).Error)
+	scaleJournal(t, api)
+	now := time.Now().UTC()
+	api.ControlEvidence = heldClockReader{clock: &now}
+	pass := func() []string {
+		t.Helper()
+		var scan controlFloorScan
+		require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
+		require.Empty(t, scan.failed.at)
+		var synced []string
+		require.NoError(t, db.Model(&commandControlFloor{}).Where("synced_at IS NOT NULL").Order("tenant_id").Pluck("tenant_id", &synced).Error)
+		return synced
+	}
+	peer := db.Begin()
+	require.NoError(t, peer.Error)
+	defer peer.Rollback()
+	require.NoError(t, peer.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dispatch-floor/claimed', 0))").Error)
+	require.Equal(t, []string{"free"}, pass())
+	require.NoError(t, peer.Rollback().Error)
+	require.Equal(t, []string{"claimed", "free"}, pass())
+}
+
+func TestPostgresReplicaVerdictClaimsPartitionWork(t *testing.T) {
+	first := newPostgresApiOn(t, "dcdispatchverdictclaims")
+	second := NewApi(first.RDB)
+	cmds := scaleCommands(t, first, "acme", 3, CommandQueued)
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "acme"), time.Second)
+	defer cancel()
+	prepared, release := make(chan []uint, 1), make(chan struct{})
+	var stop sync.Once
+	finish := func() { stop.Do(func() { close(release) }) }
+	defer finish()
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- first.withVerdictClaims(ctx, 0, []uint{cmds[0].ID}, func(ids []uint) {
+			prepared <- ids
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	select {
+	case got := <-prepared:
+		require.Equal(t, []uint{cmds[0].ID}, got)
+	case err := <-firstDone:
+		t.Fatalf("first replica did not claim its command: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var other []uint
+	require.NoError(t, second.withVerdictClaims(ctx, 0, []uint{cmds[2].ID, cmds[0].ID, cmds[1].ID}, func(ids []uint) {
+		other = ids
+	}))
+	require.Equal(t, []uint{cmds[2].ID, cmds[1].ID}, other)
+	finish()
+	require.NoError(t, <-firstDone)
+	require.NoError(t, second.withVerdictClaims(ctx, 0, []uint{cmds[0].ID}, func(ids []uint) {
+		other = ids
+	}))
+	require.Equal(t, []uint{cmds[0].ID}, other, "a completed transaction releases the replica work claim")
+}
+
+// Two replicas run the priority pass over the same tenants at the same moment. The first
+// question of each waits for the other's, so the passes do overlap. A command that one
+// replica is asking about is never asked about by the other, and none is left out.
+func TestPostgresReplicasNeverAskTogether(t *testing.T) {
+	first := newPostgresApiOn(t, "dcdispatchverdictrace")
+	peer := &rdb.RdbManager{Microservice: first.RDB.Microservice, InstanceConfig: first.RDB.InstanceConfig, Migrations: Migrations}
+	require.NoError(t, peer.ExecuteInitialize(t.Context()))
+	replicas := []*Api{first, NewApi(peer)}
+	db := first.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, control_activation_identities, control_activation_releases,
+		command_control_floors, command_control_verdicts`).Error)
+	const tenants, each = 4, 3
+	for i := range tenants {
+		// Enqueued before the tenant is enforced, so no admission is needed.
+		scaleCommands(t, first, fmt.Sprintf("race-%d", i), each, CommandQueued)
+	}
+	require.NoError(t, db.Exec(`INSERT INTO control_activation_identities
+		SELECT DISTINCT tenant_id,1,0,0,0,17,3,'a','ENFORCE',sha256('binding'),'RELEASED',now(),now(),now() FROM commands;
+		INSERT INTO control_activation_releases
+		SELECT DISTINCT tenant_id,1,0,0,0,17,3,'a','ENFORCE',sha256('binding'),sha256('release'),'release'::bytea,now() FROM commands;
+		INSERT INTO control_admission_policies SELECT DISTINCT tenant_id,'ENFORCE','ENFORCE',3,now(),17 FROM commands;
+		INSERT INTO command_control_floors SELECT DISTINCT tenant_id,0,0,'PRESENT',7,4,0,now(),now() FROM commands`).Error)
+
+	var mu sync.Mutex
+	asking := make(map[string]bool)
+	var together []string
+	arrived := make(chan struct{}, len(replicas))
+	both := make(chan struct{})
+	go func() {
+		for range replicas {
+			<-arrived
+		}
+		close(both)
+	}()
+	for _, api := range replicas {
+		scaleJournal(t, api)
+		api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+			return control.ActionDefer
+		}
+		var once sync.Once
+		api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
+			tenant, _ := core.TenantFromContext(ctx)
+			mu.Lock()
+			for _, device := range devices {
+				key := tenant + "/" + device
+				if asking[key] {
+					together = append(together, key)
+				}
+				asking[key] = true
+			}
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, device := range devices {
+					delete(asking, tenant+"/"+device)
+				}
+			}()
+			once.Do(func() { arrived <- struct{}{} })
+			select {
+			case <-both:
+			case <-ctx.Done(): // The turn ended first. The next pass asks again.
+				return ControlEvidenceAnswer{}, ctx.Err()
+			}
+			answer := ControlEvidenceAnswer{Decisions: make(map[string]control.Decision)}
+			for _, device := range devices {
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				v := commandControlVerdict{ReadAt: now, RefreshAfter: now.Add(time.Minute), Generation: 7, CoverageEpoch: 4,
+					Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
+				stampReadinessDecision(&v)
+				answer.Decisions[device] = v.Decision
+			}
+			return answer, nil
+		})
+	}
+	require.Eventually(t, func() bool {
+		var passes sync.WaitGroup
+		for _, api := range replicas {
+			var scan dispatchScan
+			passes.Go(func() { api.syncEnforcingVerdicts(t.Context(), 0, &scan, []string{CommandQueued.String()}) })
+		}
+		passes.Wait()
+		var stored int64
+		err := db.Model(&commandControlVerdict{}).
+			Where("activation_epoch = 17 AND policy_revision = 3 AND decision::jsonb->>'Result' = 'ADMITTED'").Count(&stored).Error
+		return err == nil && stored == tenants*each
+	}, 30*time.Second, 50*time.Millisecond, "a replica skipped work that its peer did not do")
+	select {
+	case <-both:
+	default:
+		t.Fatal("the replicas never overlapped")
+	}
+	require.Empty(t, together, "two replicas asked about one command at the same time")
+
+	// A failed read leaves a verdict that still holds, and replaces one that has lapsed.
+	// This replica's clock stands still, and it has no turn to keep.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	first.dispatchNow = func() time.Time { return now }
+	first.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+		return ControlEvidenceAnswer{}, errors.New("unavailable")
+	})
+	var ids []uint
+	require.NoError(t, db.Model(&Command{}).Where("tenant_id = 'race-0'").Pluck("id", &ids).Error)
+	for _, c := range []struct {
+		expiry  time.Time
+		unknown int64
+	}{{now.Add(time.Microsecond), 0}, {now, each}} {
+		require.NoError(t, db.Exec(`UPDATE command_control_verdicts SET decision = jsonb_set(decision::jsonb, '{Result}', '"ADMITTED"'),
+			read_at = ?, refresh_after = ? WHERE tenant_id = 'race-0'`, now.Add(-time.Second), c.expiry).Error)
+		asked, _ := first.syncDispatchTenant(core.WithTenant(t.Context(), "race-0"), 0, ids, now, &failedTurns{})
+		require.Len(t, asked, 1)
+		var unknown int64
+		require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id = 'race-0' AND decision::jsonb->>'Result' = 'UNKNOWN'").Count(&unknown).Error)
+		require.Equal(t, c.unknown, unknown, "verdicts that lapse at %s, read at %s", c.expiry, now)
+	}
+}
+
+// floorReplicas are two pools on one database with n enforcing tenants and no floors.
+func floorReplicas(t *testing.T, instance string, n int) (first, second *Api, db *gorm.DB) {
+	t.Helper()
+	first = newPostgresApiOn(t, instance)
+	peer := &rdb.RdbManager{Microservice: first.RDB.Microservice, InstanceConfig: first.RDB.InstanceConfig, Migrations: Migrations}
+	require.NoError(t, peer.ExecuteInitialize(t.Context()))
+	second = NewApi(peer)
+	scaleJournal(t, first)
+	scaleJournal(t, second)
+	db = first.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, activation_epoch)
+		SELECT 'floor-' || lpad(n::text, 3, '0'), 'ENFORCE', 'ENFORCE', 3, 17 FROM generate_series(1, ?) n`, n).Error)
+	return first, second, db
+}
+
+// floorCounter counts the reads of each tenant. The hook runs inside every read.
+func floorCounter(reads *sync.Map, hook func(context.Context)) floorScaleReader {
+	return floorScaleReader{nil, func(ctx context.Context) (control.ClaimFloor, error) {
+		tenant, _ := core.TenantFromContext(ctx)
+		count, _ := reads.LoadOrStore(tenant, new(atomic.Int32))
+		count.(*atomic.Int32).Add(1)
+		if hook != nil {
+			hook(ctx)
+		}
+		if err := ctx.Err(); err != nil {
+			return control.ClaimFloor{}, err
+		}
+		return control.ClaimFloor{Tenant: tenant, Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now()}, nil
+	}}
+}
+
+func requireEachFloorReadOnce(t *testing.T, db *gorm.DB, reads *sync.Map, n int) {
+	t.Helper()
+	var stored int64
+	require.NoError(t, db.Model(&commandControlFloor{}).Where("synced_at IS NOT NULL").Count(&stored).Error)
+	require.EqualValues(t, n, stored)
+	reads.Range(func(tenant, count any) bool {
+		require.EqualValues(t, 1, count.(*atomic.Int32).Load(), "reads of %s", tenant)
+		return true
+	})
+}
+
+// Two replicas run the floor pass at once, and no floor is read twice.
+func TestPostgresFloorReplicasRace(t *testing.T) {
+	t.Run("a peer passes while one replica reads", func(t *testing.T) {
+		const n = 6
+		first, second, db := floorReplicas(t, "dcdispatchfloorrace", n)
+		// On a slow machine the peer's pass can outlast the read. Then start again.
+		for attempt := 0; ; attempt++ {
+			require.Less(t, attempt, 20, "the peer's pass always outlasted one read")
+			require.NoError(t, db.Exec("TRUNCATE command_control_floors").Error)
+			var reads sync.Map
+			var once sync.Once
+			var peerErr error
+			second.ControlEvidence = floorCounter(&reads, nil)
+			first.ControlEvidence = floorCounter(&reads, func(context.Context) {
+				// The whole pass of the peer happens inside this replica's first read.
+				once.Do(func() {
+					var scan controlFloorScan
+					peerErr = second.syncEnforcingFloors(t.Context(), 0, &scan)
+				})
+			})
+			var scan controlFloorScan
+			err := first.syncEnforcingFloors(t.Context(), 0, &scan)
+			require.NoError(t, peerErr)
+			if err != nil || len(scan.failed.at) != 0 {
+				continue
+			}
+			requireEachFloorReadOnce(t, db, &reads, n)
+			return
+		}
+	})
+	t.Run("a replica claims what its peer has just done", func(t *testing.T) {
+		const n = 6
+		first, second, db := floorReplicas(t, "dcdispatchfloorrace", n)
+		var reads sync.Map
+		first.ControlEvidence, second.ControlEvidence = floorCounter(&reads, nil), floorCounter(&reads, nil)
+		// The second replica has ranked its work. The first does all of it before the
+		// second asks for its claims, so those succeed.
+		ranked, done := false, false
+		store := func(tx *gorm.DB) {
+			sql := tx.Statement.SQL.String()
+			if strings.Contains(sql, "control_admission_policies") {
+				ranked = true
+			}
+			if ranked && !done && strings.Contains(sql, "pg_try_advisory_xact_lock") {
+				done = true
+				var scan controlFloorScan
+				require.NoError(t, first.syncEnforcingFloors(t.Context(), 0, &scan))
+			}
+		}
+		require.NoError(t, second.ControlJournal.WithFloorRefresh(t.Context(), 0, func(tx *gorm.DB) error {
+			return tx.Callback().Row().Before("gorm:row").Register("test:peer_first", store)
+		}))
+		var scan controlFloorScan
+		require.NoError(t, second.syncEnforcingFloors(t.Context(), 0, &scan))
+		require.True(t, done, "the replicas never met")
+		requireEachFloorReadOnce(t, db, &reads, n)
+	})
+	t.Run("free running", func(t *testing.T) {
+		const n = 3 * dispatchFloorPage
+		first, second, db := floorReplicas(t, "dcdispatchfloorrace", n)
+		var reads sync.Map
+		var passes sync.WaitGroup
+		start := make(chan struct{})
+		for _, api := range []*Api{first, second} {
+			api.ControlEvidence = floorCounter(&reads, nil)
+			passes.Go(func() {
+				<-start
+				var scan controlFloorScan
+				_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
+			})
+		}
+		close(start)
+		passes.Wait()
+		reads.Range(func(tenant, count any) bool {
+			require.EqualValues(t, 1, count.(*atomic.Int32).Load(), "reads of %s", tenant)
+			return true
+		})
+		require.Eventually(t, func() bool {
+			var scan controlFloorScan
+			_ = first.syncEnforcingFloors(t.Context(), 0, &scan)
+			var stored int64
+			err := db.Model(&commandControlFloor{}).Where("synced_at IS NOT NULL").Count(&stored).Error
+			return err == nil && stored == n
+		}, 30*time.Second, 10*time.Millisecond)
+	})
+}
+
+// A claim covers one page, so that a peer can take the next.
+func TestPostgresFloorClaimCoversOnlyItsPage(t *testing.T) {
+	first, _, db := floorReplicas(t, "dcdispatchfloorpage", dispatchFloorPage+40)
+	var reads sync.Map
+	var once sync.Once
+	var claims int64
+	first.ControlEvidence = floorCounter(&reads, func(context.Context) {
+		once.Do(func() {
+			require.NoError(t, db.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
+				AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&claims).Error)
+		})
+	})
+	var scan controlFloorScan
+	_ = first.syncEnforcingFloors(t.Context(), 0, &scan)
+	require.EqualValues(t, dispatchFloorPage, claims)
+}
+
+// A frozen replica neither works nor ends its transaction. PostgreSQL ends it after one tick.
+func TestPostgresFrozenReplicaLosesItsClaims(t *testing.T) {
+	first := newPostgresApiOn(t, "dcdispatchverdictclaims")
+	second := NewApi(first.RDB)
+	cmd := scaleCommands(t, first, "acme", 1, CommandQueued)[0]
+	ctx := core.WithTenant(t.Context(), "acme")
+	claimed, thaw, ended := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		ended <- first.withVerdictClaims(ctx, 0, []uint{cmd.ID}, func([]uint) {
+			close(claimed)
+			<-thaw
+		})
+	}()
+	<-claimed
+	require.Eventually(t, func() bool {
+		var got []uint
+		err := second.withVerdictClaims(ctx, 0, []uint{cmd.ID}, func(ids []uint) { got = ids })
+		return err == nil && len(got) == 1
+	}, 15*time.Second, 50*time.Millisecond)
+	close(thaw)
+	require.Error(t, <-ended, "its transaction was ended under it")
 }

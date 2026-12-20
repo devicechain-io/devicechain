@@ -46,8 +46,12 @@ afterEach(cleanup);
 const LEGACY_LABEL: Record<string, string> = {
   exactSeed: 'widgetLabelExactSeed',
   previousPeriodDelta: 'widgetLabelPreviousPeriod',
+  deltaPolarity: 'widgetLabelDeltaPolarity',
   bucketStatistic: 'widgetLabelBucketStatistic',
+  seriesType: 'widgetLabelTimeSeriesType',
+  compareTo: 'widgetLabelCompareTo',
   bucketResolution: 'widgetLabelBucketResolution',
+  fleetMaxAgeSeconds: 'widgetLabelFleetMaxAge',
   timeBrush: 'widgetLabelTimeBrush',
   title: 'widgetLabelTitle',
   text: 'widgetLabelText',
@@ -112,6 +116,9 @@ const LEGACY_LABEL: Record<string, string> = {
   oldestFirst: 'widgetLabelOldestFirst',
   // Appended with the process symbol.
   symbol: 'widgetLabelScadaSymbol',
+  energySymbol: 'widgetLabelEnergySymbol',
+  showBandLabel: 'widgetLabelShowBandLabel',
+  viewerFilters: 'widgetLabelViewerFilters',
   // Appended with the status grid.
   worstFirst: 'widgetLabelWorstFirst',
   openBoard: 'widgetLabelOpenBoard',
@@ -126,8 +133,12 @@ const LEGACY_HINT: Record<string, string | null> = {
   confirmBeforeSend: 'widgetHintCommandConfirmation',
   actualMeasurement: 'widgetHintCommandActualMeasurement',
   previousPeriodDelta: 'widgetHintPreviousPeriod',
+  deltaPolarity: 'widgetHintDeltaPolarity',
   bucketStatistic: 'widgetHintBucketStatistic',
+  seriesType: 'widgetHintTimeSeriesType',
+  compareTo: 'widgetHintCompareTo',
   bucketResolution: 'widgetHintBucketResolution',
+  fleetMaxAgeSeconds: 'widgetHintFleetMaxAge',
   timeBrush: 'widgetHintTimeBrush',
   title: null,
   text: null,
@@ -181,6 +192,8 @@ const LEGACY_HINT: Record<string, string | null> = {
   maxSeries: 'widgetHintMaxSeries',
   oldestFirst: null,
   symbol: 'widgetHintScadaSymbol',
+  energySymbol: 'widgetHintEnergySymbol',
+  viewerFilters: 'widgetHintViewerFilters',
   worstFirst: 'widgetHintWorstFirst',
 };
 
@@ -196,10 +209,19 @@ const LEGACY_HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>>
 };
 
 const LEGACY_ENUM_VALUE: Record<string, string> = {
+  'deltaPolarity:higherIsBetter': 'widgetDeltaHigherIsBetter',
+  'deltaPolarity:lowerIsBetter': 'widgetDeltaLowerIsBetter',
+  'deltaPolarity:neutral': 'widgetDeltaNeutral',
   'bucketStatistic:avg': 'widgetStatAvg',
   'bucketStatistic:min': 'widgetStatMin',
   'bucketStatistic:max': 'widgetStatMax',
   'bucketStatistic:sum': 'widgetStatSum',
+  'seriesType:line': 'widgetTimeSeriesLine',
+  'seriesType:bar': 'widgetTimeSeriesBar',
+  'seriesType:area': 'widgetTimeSeriesArea',
+  'compareTo:previousPeriod': 'widgetComparePreviousPeriod',
+  'compareTo:dayAgo': 'widgetCompareDayAgo',
+  'compareTo:weekAgo': 'widgetCompareWeekAgo',
   'bucketStatistic:count': 'widgetStatCount',
   'bucketResolution:60': 'widgetBucketOneMinute',
   'bucketResolution:300': 'widgetBucketFiveMinutes',
@@ -239,6 +261,15 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
   'symbol:sensor': 'widgetScadaSensor',
   'symbol:breaker': 'widgetScadaBreaker',
   'symbol:light': 'widgetScadaLight',
+  'energySymbol:solar-panel': 'widgetScadaSolarPanel',
+  'energySymbol:wind-turbine': 'widgetScadaWindTurbine',
+  'energySymbol:generator': 'widgetScadaGenerator',
+  'energySymbol:transformer': 'widgetScadaTransformer',
+  'energySymbol:inverter': 'widgetScadaInverter',
+  'energySymbol:grid': 'widgetScadaGrid',
+  'energySymbol:meter': 'widgetScadaMeter',
+  'energySymbol:heat-pump': 'widgetScadaHeatPump',
+  'energySymbol:filter': 'widgetScadaFilter',
   'readout:value': 'widgetReadoutValue',
   'readout:percent': 'widgetReadoutPercent',
   'stat:avg': 'widgetStatAvg',
@@ -261,7 +292,10 @@ const LEGACY_ENUM_VALUE: Record<string, string> = {
 };
 
 const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
+  deltaPolarity: 'widgetPlaceholderDefault',
   bucketStatistic: 'widgetPlaceholderDefault',
+  seriesType: 'widgetPlaceholderDefault',
+  compareTo: 'widgetPlaceholderNone',
   bucketResolution: 'widgetBucketAuto',
   colorBy: 'widgetPlaceholderDefault',
   state: 'widgetPlaceholderAny',
@@ -272,6 +306,7 @@ const LEGACY_ENUM_PLACEHOLDER: Record<string, string> = {
   style: 'widgetPlaceholderDefault',
   orientation: 'widgetPlaceholderDefault',
   symbol: 'widgetPlaceholderDefault',
+  energySymbol: 'widgetPlaceholderDefault',
   readout: 'widgetPlaceholderDefault',
   stat: 'widgetPlaceholderDefault',
   sort: 'widgetPlaceholderDefault',
@@ -298,6 +333,8 @@ const HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'timeseries-chart': { groupBy: 'widgetHintSeriesBy' },
   // The process symbol's "on" covers a pump, a valve, a breaker and a light, not only a light.
   'scada-symbol': { onAt: 'widgetHintScadaOnAt' },
+  // A fleet total's statistic is a total over devices, not a figure of a time span.
+  'fleet-total': { stat: 'widgetHintFleetStat' },
 };
 const ENUM_VALUE_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'alarm-table': { 'groupBy:none': 'widgetAlarmGroupByNone', 'groupBy:deviceType': 'widgetAlarmGroupByDeviceType' },
@@ -402,8 +439,10 @@ describe.each([...WIDGET_TYPES])('the %s settings panel matches the pre-registry
     }
   });
 
-  // The datasource block follows the built-in descriptor's binding mode and channel.
-  it('offers the same data-source block', () => {
+  // The datasource block follows the built-in descriptor's binding mode and channel. (A fleet total
+  // is newer than the pre-registry editor: it has no device kind to choose and names no measurements
+  // on its source, which WidgetConfigPanel.fleet.test.tsx pins.)
+  it.skipIf(type === 'fleet-total')('offers the same data-source block', () => {
     const { channel, datasource } = builtinWidgetDescriptors[type];
     renderPanel(type, { kind: 'device', deviceToken: '', measurements: [] });
     if (datasource.mode === 'none') {

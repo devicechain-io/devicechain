@@ -154,6 +154,8 @@ describe('viewport preview', () => {
     fireEvent.click(screen.getByRole('button', { name: /^preview$/i }));
     const synthetic = h.renderer?.hub;
     expect(synthetic).not.toBe(h.hub);
+    expect(h.renderer?.select).toBeUndefined();
+    expect(h.renderer?.openBoard).toBeUndefined();
     pick('390 px');
     expect(h.renderer?.hub).toBe(synthetic);
     pick('Container');

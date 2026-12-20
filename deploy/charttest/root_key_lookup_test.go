@@ -289,10 +289,16 @@ func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, err
 	switch req.URL.Path {
 	case "/api/v1":
 		body = `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"secrets","kind":"Secret","namespaced":true}]}`
+	case "/apis/networking.k8s.io/v1":
+		// The chart looks for live Ingress objects before it renders; this cluster has none.
+		body = `{"kind":"APIResourceList","groupVersion":"networking.k8s.io/v1","resources":[{"name":"ingresses","kind":"Ingress","namespaced":true}]}`
+	case "/apis/networking.k8s.io/v1/namespaces/dci-devicechain/ingresses":
+		body = `{"apiVersion":"networking.k8s.io/v1","kind":"IngressList","items":[]}`
 	case prefix:
 		body = `{"apiVersion":"v1","kind":"SecretList","items":[]}`
 	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config",
-		prefix + "/dci-devicechain-config-automation", prefix + "/dci-devicechain-config-automation-migrate":
+		prefix + "/dci-devicechain-config-automation", prefix + "/dci-devicechain-config-automation-migrate",
+		prefix + "/dc-devicechain-owner-tls":
 		name := strings.TrimPrefix(req.URL.Path, prefix+"/")
 		if data, ok := s.secrets[name]; ok {
 			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain"},"data":%s}`, name, data)

@@ -4,7 +4,12 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Badge } from '@/components/ui/badge';
+import { Plus } from 'lucide-react';
+import { useAuth } from '@/auth/AuthProvider';
+import { Button } from '@/components/ui/button';
+import { bulkAccess } from './access';
+import { StartChange } from './StartChange';
+import { Badge, badgeVariants } from '@/components/ui/badge';
 import {
   DataTable,
   DataTableBody,
@@ -25,14 +30,18 @@ import { useQuery } from '@/lib/hooks/use-query';
 
 const PAGE_SIZE = 20;
 const COLUMNS = ['name', 'kind', 'dispatch', 'evidence', 'targetCount', 'createdAt'] as const;
+const PREVIEW_KINDS = ['facets.set', 'devices.setEnabled', 'groups.membership'];
 const FILTERS = [
   { field: 'dispatch', values: ['DRAFT', 'PLANNING', 'READY', 'RUNNING', 'PAUSED', 'DISPATCHED', 'ABORTED'] },
   { field: 'evidence', values: ['OPEN', 'CLOSED'] },
-  { field: 'kind', values: ['config.set', 'facets.set', 'devices.setEnabled', 'groups.membership'] },
+  { field: 'kind', values: ['config.set', ...PREVIEW_KINDS] },
 ] as const;
 
 export default function BulkChangesPage() {
   const { t } = useTranslation('bulkChanges');
+  const { claims } = useAuth();
+  const [starting, setStarting] = useState(false);
+  const operate = bulkAccess(claims).operate;
   const [criteria, setCriteria] = useState({ pageNumber: 1, dispatch: '', evidence: '', kind: '' });
   const { pageNumber, dispatch, evidence, kind } = criteria;
   const { data, loading, error, refetch } = useQuery(
@@ -47,9 +56,13 @@ export default function BulkChangesPage() {
     [pageNumber, dispatch, evidence, kind],
   );
 
+  if (operate && starting) {
+    return <PageShell title={t('title')} banner="devices"><StartChange cancel={() => setStarting(false)} /></PageShell>;
+  }
   return (
-    <PageShell title={t('title')} banner="devices" titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}>
+    <PageShell title={t('title')} banner="devices">
       <div className="space-y-4">
+        {operate && <Button onClick={() => setStarting(true)}><Plus />{t('newChange')}</Button>}
         <div className="grid gap-3 sm:grid-cols-3 sm:max-w-3xl">
           {FILTERS.map(({ field, values }) => (
             <Select
@@ -59,9 +72,18 @@ export default function BulkChangesPage() {
               ariaLabel={t(field)}
             >
               <SelectItem value="">{t(`all_${field}`)}</SelectItem>
-              {values.map((value) => (
-                <SelectItem key={value} value={value}>{t(`${field}_${value}`)}</SelectItem>
-              ))}
+              {values.map((value) => {
+                const label = t(`${field}_${value}`);
+                const preview = field === 'kind' && PREVIEW_KINDS.includes(value);
+                return (
+                  <SelectItem key={value} value={value} textValue={label}>
+                    {label}
+                    {preview && <> <span className={badgeVariants({ variant: 'secondary', className: 'ml-1' })}>
+                      {t('kindPreview')}
+                    </span></>}
+                  </SelectItem>
+                );
+              })}
             </Select>
           ))}
         </div>

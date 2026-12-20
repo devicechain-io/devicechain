@@ -55,11 +55,39 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
-	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {Probe: "frontend/apps/console/src/lib/api/device-management.ts", Symbol: "listDevices", Why: esimFilterSkew},
-	"frontend/packages/dashboards/src/queries.ts#DashboardListDevices":   {Probe: "frontend/packages/dashboards/src/queries.ts", Symbol: "LIST_DEVICES", Why: esimFilterSkew},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "listDevices",
+		Why:    esimFilterSkew,
+	},
+	"frontend/packages/dashboards/src/queries.ts#DashboardListDevices": {
+		Probe:  "frontend/packages/dashboards/src/queries.ts",
+		Symbol: "LIST_DEVICES",
+		Why:    esimFilterSkew,
+	},
+	"frontend/packages/dashboards/src/internal/fleet-latest-doc.ts#DashboardFleetLatestMeasurement": {
+		Probe:  "frontend/packages/dashboards/src/fleet-latest.ts",
+		Symbol: "fleetRefusalCode",
+		Why:    "Older Device State pods lack the query and its target input type. The reader recognises these validation errors or a schema negotiation refusal and the card shows an unsupported status without retrying or displaying a number.",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
+		Probe:  "frontend/packages/dashboards/src/internal/alarm-read.ts",
+		Symbol: "refusesDisplayFields",
+		Why:    "DashboardAlarms asks for alarmName, lastValueMetricKey, unit and originatorName. On an older pod's refusal of exactly those fields, readAlarmPage sends DashboardAlarmsBase (the same page without them) and remembers; the widgets then show the alarm key, the device token and a bare number.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
+		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
+		Symbol: "ALARM_NAME_REFUSALS",
+		Why:    "listAlarmsWithNames asks for alarmName and originatorName, and on an older pod's refusal of exactly those fields repeats the read as Alarms and remembers; the home page then shows the alarm key and the device token",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChange": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "RETRY_DIAGNOSTICS_REFUSALS",
+		Why:    "getBulkChange asks for lastErrorAt and progress.retrying, and on an older pod's refusal of exactly those fields sends BulkChangeWithoutRetryDiagnostics; the page then shows the error unlabelled",
+	},
 }
 
-const esimFilterSkew = "DeviceSearchCriteria grew the eSIM filters, which this operation's caller never sends; a caller that starts to must fall back for an older device-management"
+const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

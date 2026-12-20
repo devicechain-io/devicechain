@@ -8,7 +8,7 @@
 // cell-snapped canvas + the widget config panel. Editing is gated on dashboard:write
 // (the server enforces it too — this just hides a button the caller can't use).
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -64,6 +64,7 @@ import {
   type CanvasPalette,
   type CanvasSizing,
   type ConcreteSelector,
+  type FleetSelector,
   type DashboardDefinition,
   type DeviceResolver,
   type SlotBinding,
@@ -117,6 +118,8 @@ import { useEditHistory, type EditAction, type EditLabel } from './useEditHistor
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
+
+const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
 
 type SaveState = { kind: 'clean' } | { kind: 'saving' } | { kind: 'error'; message: string };
 
@@ -263,6 +266,30 @@ function CanvasSettings({
           className="h-9 w-36"
         />
       </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor="board-look" className="text-sm text-muted-foreground">{t('workspaceLook')}</label>
+        <Combobox
+          id="board-look"
+          options={[
+            // The values are stored look settings. The labels are translated.
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'flat', label: t('workspaceLookFlat') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'solid', label: t('workspaceLookDepth') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'glass', label: t('workspaceLookGlass') },
+          ]}
+          value={definition.canvas.depth ?? 'flat'}
+          onChange={(value) => {
+            const canvas = { ...definition.canvas };
+            if (value === 'solid' || value === 'glass') canvas.depth = value;
+            else delete canvas.depth;
+            commit({ ...definition, canvas }, 'look');
+          }}
+          allowClear={false}
+          className="h-9 w-40"
+        />
+      </div>
     </div>
   );
 }
@@ -357,6 +384,16 @@ function applyDatasource(
   // into the slot selector with the measurement names: slotting moves the ENTITY onto a
   // slot, and must not change WHAT the widget reads from it.
   return pruneSlots(bindWidgetSlot(def, widgetId, binding, ds.measurements, ds.location));
+}
+
+// applyFleet stores a fleet source as the widget's own datasource. A fleet names no device and is no
+// slot binding, so it leaves no slot behind: the widget's slot (if it had one) is released and pruned.
+function applyFleet(def: DashboardDefinition, widgetId: string, ds: FleetSelector): DashboardDefinition {
+  const cleared = clearWidgetDatasource(def, widgetId);
+  const widgets = cleared.widgets.map((w) =>
+    w.id === widgetId && w.type !== UNKNOWN_WIDGET_TYPE ? { ...w, datasource: ds } : w,
+  );
+  return pruneSlots({ ...cleared, widgets });
 }
 
 // The custom-window strings for the shared time-range bar.
@@ -525,6 +562,7 @@ export function DashboardWorkspace({
   // can validate layout/scales/thresholds before any device reports. It's a view
   // concern only — it never touches the definition, so it can't affect dirty/save.
   const [preview, setPreview] = useState(false);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
   // Local display state: changing the preview never enters the definition or undo history.
   const [viewportWidth, setViewportWidth] = useState<number | undefined>();
   const viewportFindings = useMemo(
@@ -981,7 +1019,8 @@ export function DashboardWorkspace({
         aria-pressed={preview}
         data-shot="dashboard-preview"
         onClick={() => setPreview((p) => !p)}
-        title={t('workspacePreviewHint')}
+        tooltip={t('workspacePreviewHint')}
+        tooltipOnTouch
       >
         <FlaskConical size={14} /> {t('workspacePreview')}
       </Button>
@@ -1042,7 +1081,7 @@ export function DashboardWorkspace({
           onClick={undo}
           disabled={!history.canUndo}
           aria-label={t('workspaceUndo')}
-          title={t('workspaceUndoHint')}
+          tooltip={t('workspaceUndoHint')}
           data-testid="undo"
         >
           <Undo2 size={14} />
@@ -1053,14 +1092,15 @@ export function DashboardWorkspace({
           onClick={redo}
           disabled={!history.canRedo}
           aria-label={t('workspaceRedo')}
-          title={t('workspaceRedoHint')}
+          tooltip={t('workspaceRedoHint')}
           data-testid="redo"
         >
           <Redo2 size={14} />
         </Button>
       </div>
       <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} />
-      <Button variant="outline" size="sm" onClick={pasteFromToolbar} title={t('workspacePasteHint')} data-testid="paste">
+      <Button variant="outline" size="sm" onClick={() => setBroadcastOpen(true)}>{t('broadcastEdit')}</Button>
+      <Button variant="outline" size="sm" onClick={pasteFromToolbar} tooltip={t('workspacePasteHint')} tooltipOnTouch data-testid="paste">
         <ClipboardPaste size={14} /> {t('workspacePaste')}
       </Button>
       {layoutBlocked && (
@@ -1068,7 +1108,8 @@ export function DashboardWorkspace({
           variant="outline"
           size="sm"
           onClick={fitLimits}
-          title={t('layoutFitToLimitsHint')}
+          tooltip={t('layoutFitToLimitsHint')}
+          tooltipOnTouch
           data-testid="fit-to-limits"
         >
           {t('layoutFitToLimits')}
@@ -1093,7 +1134,7 @@ export function DashboardWorkspace({
   }
 
   return (
-    <>
+    <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
       titleAdornment={displayName ? <CopyToken value={token} /> : undefined}
@@ -1224,6 +1265,7 @@ export function DashboardWorkspace({
               // onto the next when both take the same datasource branch.
               key={selected.id}
               widget={selected}
+              depth={working.canvas.depth !== undefined}
               registry={registry}
               datasource={resolveConcrete(working, selected)}
               slotName={widgetSlotName(selected)}
@@ -1239,6 +1281,13 @@ export function DashboardWorkspace({
               onDatasource={(ds) =>
                 history.commit(
                   applyDatasource(working, selected.id, ds),
+                  { action: 'datasource', name: widgetName(selected) },
+                  `datasource:${selected.id}`,
+                )
+              }
+              onFleet={(ds) =>
+                history.commit(
+                  applyFleet(working, selected.id, ds),
                   { action: 'datasource', name: widgetName(selected) },
                   `datasource:${selected.id}`,
                 )
@@ -1325,6 +1374,19 @@ export function DashboardWorkspace({
         </div>
       )}
     </PageShell>
+    {mode === 'edit' && broadcastOpen && (
+      <Suspense fallback={<p role="status">{t('broadcastLoading')}</p>}>
+        <BroadcastEditor
+          renderer={{ definition: working, bindings: editBindings, hub: synthetic, registry, seedHistory: false }}
+          close={() => setBroadcastOpen(false)}
+          apply={(broadcast) => {
+            const { broadcast: _previous, ...board } = working;
+            history.commit(broadcast ? { ...board, broadcast } : board, { action: 'broadcast' });
+            setBroadcastOpen(false);
+          }}
+        />
+      </Suspense>
+    )}
     {cloneOpen && (
       <DashboardImportDrawer
         open
@@ -1356,6 +1418,6 @@ export function DashboardWorkspace({
       onFitToLimits={fitLimits}
       registry={registry}
     />
-    </>
+    </div>
   );
 }

@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -45,10 +47,9 @@ func TestRecordESIMObservation(t *testing.T) {
 	eid := "89049032123451234512345678901235"
 	seedAt := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	reportAt := seedAt.Add(time.Second)
-	afterReport := reportAt.Add(time.Second)
 	seed := ESIMInventory{EID: &eid, ICCID: strp("8947010000123456784F"), ActiveProfile: strp("old profile"),
 		ConnectivityProvider: strp("old provider"), Source: ESIMOperatorSeed, ObservedAt: &seedAt}
-	report := ESIMInventory{EID: &eid, ICCID: strp("89470100001234567850"), Source: ESIMDeviceReport, ObservedAt: &reportAt}
+	report := ESIMInventory{EID: &eid, ICCID: strp("89470100001234567853"), Source: ESIMDeviceReport, ObservedAt: &reportAt}
 	apply := func(ctx context.Context, in ESIMInventory, want bool) {
 		t.Helper()
 		changed, err := api.RecordESIMObservation(ctx, old.ID, in)
@@ -92,8 +93,6 @@ func TestRecordESIMObservation(t *testing.T) {
 	apply(ctx, staleReport, false)
 	staleReport.ObservedAt = &reportAt
 	apply(ctx, staleReport, false)
-	seed.ObservedAt = &afterReport
-	apply(operator, seed, false)
 
 	// The old pod saves its old shape. A new pod can also save a stale Device
 	// loaded before inventory was written.
@@ -134,6 +133,7 @@ func TestESIMValidation(t *testing.T) {
 		"ICCID with a letter":          {ICCID: strp("894701000012345678X")},
 		"17 digit ICCID":               {ICCID: strp("89470100001234567")},
 		"21 digit ICCID":               {ICCID: strp("894701000012345678412")},
+		"bad ICCID check digit":        {ICCID: strp("8947010000123456785")},
 		"empty ICCID":                  {ICCID: strp("")},
 		"identifier in profile":        {ICCID: iccid, ActiveProfile: strp("profile 8947010000123456784")},
 		"identifier in provider":       {ICCID: iccid, ConnectivityProvider: strp("8947010000123456784")},
@@ -161,13 +161,12 @@ func TestESIMValidation(t *testing.T) {
 
 	// Cards are issued and reported in every one of these forms.
 	for given, stored := range map[string]string{
-		"894701000012345678":   "894701000012345678",  // no check digit
-		"894701000012345678FF": "894701000012345678",  // as read from the card
+		"894701000012345672":   "894701000012345672",
+		"894701000012345672FF": "894701000012345672",
 		"8947010000123456784":  "8947010000123456784", // with its check digit
 		"8947010000123456784F": "8947010000123456784",
 		"8947010000123456784f": "8947010000123456784",
-		"8947010000123456785":  "8947010000123456785",  // fails the check digit, and is accepted
-		"89470100001234567850": "89470100001234567850", // 20 digits
+		"89470100001234567853": "89470100001234567853", // 20 digits
 	} {
 		got, err := canonicalESIMIdentifiers(nil, &given)
 		require.NoError(t, err, given)
@@ -255,7 +254,7 @@ func TestESIMSnapshotDropsOmittedValues(t *testing.T) {
 	_, err := api.RecordESIMObservation(ctx, a.ID, ESIMInventory{EID: strp("89049032123451234512345678901235"),
 		ICCID: strp("8947010000123456784"), ActiveProfile: strp("metering"), Source: ESIMDeviceReport, ObservedAt: &at})
 	require.NoError(t, err)
-	next := ESIMInventory{ICCID: strp("8947010000123456792"), Source: ESIMDeviceReport, ObservedAt: &later}
+	next := ESIMInventory{ICCID: strp("8947010000123456792"), Source: ESIMOperatorSeed, ObservedAt: &later}
 	_, err = api.RecordESIMObservation(ctx, a.ID, next)
 	require.NoError(t, err)
 	require.Equal(t, next, storedESIM(t, api, ctx, a.ID))
@@ -290,4 +289,70 @@ func TestReplaceDeviceForgetsTheOutgoingUnitsESIM(t *testing.T) {
 	changed, err = api.RecordESIMObservation(ctx, b.ID, ESIMInventory{EID: eid, ICCID: iccid, Source: ESIMDeviceReport, ObservedAt: &after})
 	require.NoError(t, err)
 	require.True(t, changed)
+}
+
+func TestESIMSQLLoggingGuardRefusesUnredactedParameters(t *testing.T) {
+	conn, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer conn.Close()
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: conn}), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	for _, safe := range []bool{false, true} {
+		mock.ExpectBegin()
+		mock.ExpectExec("SET LOCAL log_parameter_max_length_on_error = 0").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery("SELECT current_setting").WillReturnRows(sqlmock.NewRows([]string{"safe"}).AddRow(safe))
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		err := protectESIMSQL(tx)
+		if safe {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, errESIMSQLLogging)
+		}
+		mock.ExpectRollback()
+		require.NoError(t, tx.Rollback().Error)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestESIMModelFiltersSelectRowsAndTotals(t *testing.T) {
+	api, ctx, a, b := esimFixture(t)
+	unobserved, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "no-esim", DeviceTypeToken: "modem"})
+	require.NoError(t, err)
+	ctx = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess,
+		Authorities: []string{string(auth.DeviceRead), string(auth.DeviceESIMIdentifiersRead)}})
+	at := time.Now().Add(-time.Hour)
+	first := ESIMInventory{EID: strp("89049032123451234512345678901235"), ICCID: strp("8947010000123456784"),
+		ConnectivityProvider: strp("first carrier"), Source: ESIMDeviceReport, ObservedAt: &at}
+	second := ESIMInventory{EID: strp("89049032000000000000000000001230"), ICCID: strp("8947010000123456792"),
+		ConnectivityProvider: strp("second carrier"), Source: ESIMDeviceReport, ObservedAt: &at}
+	for _, item := range []struct {
+		device    *Device
+		inventory ESIMInventory
+	}{{a, first}, {b, second}} {
+		changed, err := api.RecordESIMObservation(ctx, item.device.ID, item.inventory)
+		require.NoError(t, err)
+		require.True(t, changed)
+	}
+	yes, no := true, false
+	for _, tc := range []struct {
+		criteria DeviceSearchCriteria
+		want     []uint
+	}{
+		{DeviceSearchCriteria{HasESIM: &yes}, []uint{a.ID, b.ID}},
+		{DeviceSearchCriteria{HasESIM: &no}, []uint{unobserved.ID}},
+		{DeviceSearchCriteria{ESIMProvider: second.ConnectivityProvider}, []uint{b.ID}},
+		{DeviceSearchCriteria{EID: first.EID}, []uint{a.ID}},
+		{DeviceSearchCriteria{ICCID: strp(*second.ICCID + "F")}, []uint{b.ID}},
+		{DeviceSearchCriteria{EID: first.EID, ICCID: second.ICCID}, nil},
+	} {
+		page, err := api.Devices(ctx, tc.criteria)
+		require.NoError(t, err)
+		require.EqualValues(t, len(tc.want), page.Pagination.TotalRecords)
+		var got []uint
+		for _, row := range page.Results {
+			got = append(got, row.ID)
+		}
+		require.ElementsMatch(t, tc.want, got)
+	}
 }

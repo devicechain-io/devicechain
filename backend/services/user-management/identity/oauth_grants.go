@@ -69,11 +69,13 @@ type AuthorizationCode struct {
 	Tenant        string            `json:"tenant"`         // the tenant pinned at authorize time
 	Scope         string            `json:"scope"`          // granted scope (space-delimited)
 	Audience      []string          `json:"audience,omitempty"`
+	Nonce         string            `json:"nonce,omitempty"`
 }
 
 // OAuthTokens is the result of a successful OAuth grant — the RFC 6749 §5.1 token
 // response fields the endpoint renders.
 type OAuthTokens struct {
+	IDToken      string
 	AccessToken  string
 	RefreshToken string
 	Scope        string
@@ -223,10 +225,14 @@ func verifyClientAuth(client *iam.OAuthClient, presented bool) (checkSecret bool
 // rather than silently overwriting a live code. The bucket TTL bounds redeemability.
 // Called by the authorize endpoint (Slice C).
 func (m *Manager) SaveAuthorizationCode(code string, rec AuthorizationCode) error {
+	rec.Kind = authCodeKind
+	return m.saveCode(code, rec)
+}
+
+func (m *Manager) saveCode(code string, rec AuthorizationCode) error {
 	if m.codesKV == nil {
 		return errors.New("authorization-code store not configured")
 	}
-	rec.Kind = authCodeKind
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -235,35 +241,50 @@ func (m *Manager) SaveAuthorizationCode(code string, rec AuthorizationCode) erro
 	return err
 }
 
-// RedeemAuthorizationCode implements the authorization_code grant (ADR-047 / RFC
-// 6749 §4.1.3 + RFC 7636). It atomically claims the one-shot code, re-checks the
-// client + redirect_uri + PKCE verifier against what the code was issued for,
-// re-resolves the tenant grant, caps it to the granted scope, and mints an OAuth
-// access + refresh pair. Every failure is a generic invalid_grant (no oracle about
-// which check failed) — including a client mismatch, which stays invalid_grant so a
-// leaked code gives an attacker no distinguishable "that code is live" signal (the
-// inline comment below explains why it is not invalid_client).
+// claimKV takes a single-use record out of the code bucket, so exactly one caller holds it;
+// ok is false when there is no such record or another caller took it first.
 //
-// resources are the `resource` values of the token request (RFC 8707 section 2.2). They are
-// only ever CHECKED against the audience the code is bound to, never added to it.
-func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, redirectURI, codeVerifier string, resources []string) (*OAuthTokens, error) {
+// It reads from the bucket's leader. The browser or client comes back within milliseconds of
+// the write, and a follower that has not applied it yet would answer that it does not exist.
+func claimKV(kv nats.KeyValue, key string) (data []byte, ok bool, err error) {
+	store, ok := kv.(leaderReader)
+	if !ok {
+		return nil, false, errNoLeaderRead
+	}
+	entry, err := store.LeaderGet(key)
+	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrInvalidKey) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if ok, err := consumeEntry(kv, entry); err != nil || !ok {
+		return nil, false, err
+	}
+	return entry.Value(), true, nil
+}
+
+// Both issuers consume before checking the bindings. Each accepts only its
+// own kind, even if a code from another grant reaches the same bucket.
+func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, codeVerifier string) (*AuthorizationCode, error) {
 	if m.codesKV == nil {
 		return nil, errServer("authorization-code store not configured")
 	}
-	entry, err := m.codesKV.Get(code)
+	// A revision-checked delete means only one redemption of a given code wins, so a code
+	// cannot be replayed or raced.
+	data, claimed, err := claimKV(m.codesKV, code)
 	if err != nil {
-		return nil, errInvalidGrant("authorization code is invalid or expired")
+		// No answer is not a verdict on the code, and the client may try it again.
+		return nil, errServer(errGrantUnavailable)
 	}
-	// Atomically claim the code: a revision-checked delete means only one redemption
-	// of a given code wins, so a code cannot be replayed or raced.
-	if err := m.codesKV.Delete(code, nats.LastRevision(entry.Revision())); err != nil {
+	if !claimed {
 		return nil, errInvalidGrant("authorization code is invalid or expired")
 	}
 	var rec AuthorizationCode
-	if err := json.Unmarshal(entry.Value(), &rec); err != nil {
+	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, errServer("corrupt authorization code")
 	}
-	if rec.Kind != authCodeKind {
+	if rec.Kind != kind {
 		return nil, errInvalidGrant("authorization code is invalid or expired")
 	}
 
@@ -282,6 +303,28 @@ func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, r
 	}
 	if !verifyPKCE(codeVerifier, rec.CodeChallenge) {
 		return nil, errInvalidGrant("PKCE verification failed")
+	}
+	return &rec, nil
+}
+
+// RedeemAuthorizationCode implements the authorization_code grant (ADR-047 / RFC
+// 6749 §4.1.3 + RFC 7636). It atomically claims the one-shot code, re-checks the
+// client + redirect_uri + PKCE verifier against what the code was issued for,
+// re-resolves the tenant grant, caps it to the granted scope, and mints an OAuth
+// access + refresh pair. Every refusal is a generic invalid_grant (no oracle about
+// which check failed) — including a client mismatch, which stays invalid_grant so a
+// leaked code gives an attacker no distinguishable "that code is live" signal (the
+// inline comment below explains why it is not invalid_client).
+//
+// resources are the `resource` values of the token request (RFC 8707 section 2.2). They are
+// only ever CHECKED against the audience the code is bound to, never added to it.
+func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, redirectURI, codeVerifier string, resources []string) (*OAuthTokens, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
+	rec, err := m.claimAuthorizationCode(authCodeKind, code, clientId, redirectURI, codeVerifier)
+	if err != nil {
+		return nil, err
 	}
 
 	// The holder has now proved itself (client, redirect URI, PKCE), so what follows may be
@@ -331,6 +374,9 @@ func (m *Manager) RedeemAuthorizationCode(ctx context.Context, code, clientId, r
 // token is bound to, never added to it. The BOUND audience is also re-checked against the
 // current allowlist, before the token is claimed (see below).
 func (m *Manager) RefreshOAuth(ctx context.Context, refreshToken, requestedScope, requestClientID string, resources []string) (*OAuthTokens, error) {
+	if m.providerOnly {
+		return nil, errInstanceOnly
+	}
 	claims, err := m.validator.ValidateRefresh(refreshToken)
 	if err != nil {
 		return nil, errInvalidGrant("refresh token is invalid or expired")

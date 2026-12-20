@@ -4,11 +4,11 @@ title: Operar el área de automatización
 
 # Operar el área de automatización
 
-**Preview.** El área de automatización contiene las [intenciones declaradas](../guides/intents.md): cada una nombra un valor de configuración que debe mantener un grupo publicado de dispositivos. En esta entrega una intención se observa y se informa sobre ella, y el área no escribe en los dispositivos. Esta página es para quien opera la instancia: cómo activar el área, qué necesita, cómo comprobar sus controles de seguridad, qué significa la alerta de cambios masivos y cómo apagar y volver a encender el área.
+El área de automatización contiene las [intenciones declaradas](../guides/intents.md): cada una nombra un valor de configuración que debe mantener un grupo publicado de dispositivos. En esta entrega una intención se observa y se informa sobre ella, y el área no escribe en los dispositivos. Esta página es para quien opera la instancia: cómo activar el área, qué necesita, cómo comprobar sus controles de seguridad, qué significa la alerta de cambios masivos y cómo apagar y volver a encender el área.
 
 Los recuentos de deriva en sombra comparan la intención con los registros deseados de DeviceChain. Usa `dcctl intent counts TOKEN` o `intentConfigurationCounts` para ver recuentos basados tanto en los registros deseados como en los últimos informes aceptados de los dispositivos. Usa `dcctl intent status TOKEN --watch` o `intentEvents` para seguir los cambios del ciclo de vida y de la evaluación.
 
-`automationInfo.limits.maxDevicesPerIntent` indica el límite de admisión. La versión 1.12 lo mantiene en 10 000 dispositivos por intención durante y después del despliegue. Una versión posterior podrá elevar el límite una vez que todos los pods de automatización y gestión de dispositivos puedan leer intenciones de mayor alcance.
+El campo en vista previa `automationInfo.limits.maxDevicesPerIntent` indica el límite de admisión. La versión 1.12 lo mantiene en 10 000 dispositivos por intención durante y después del despliegue. Una versión posterior podrá elevar el límite una vez que todos los pods de automatización y gestión de dispositivos puedan leer intenciones de mayor alcance.
 
 ## Qué hace el área en esta entrega {#what-it-does}
 
@@ -27,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-Una instancia `full` recibe el área al actualizarse, y con ella un grupo de conexiones más en el almacén relacional compartido. La actualización comprueba el presupuesto de conexiones del almacén antes de cambiar nada, y se rechaza, nombrando el área, si no hay espacio. En una instancia gestionada con `dcctl`, aumenta el presupuesto de conexiones de la base de datos del clúster volviendo a ejecutar su comando `dcctl install` original con un `--max-connections` mayor, y reintenta `dcctl upgrade`. En una instancia que solo usa el chart, puedes en su lugar vaciar `profile`, indicar una lista `enabledFunctionalAreas` explícita sin `automation` y ejecutar `helm upgrade`. Consulta [Añadir un área funcional más adelante](./bootstrap.md#enable-area).
+Una instancia `full` de v1.18 ya ejecuta esta área, así que actualizar a v2.0 no la añade; cuenta su grupo de conexiones en el almacén relacional compartido al planificar las conexiones del despliegue. La actualización comprueba el presupuesto de conexiones del almacén antes de cambiar nada, y se rechaza, nombrando el área, si no hay espacio. En una instancia gestionada con `dcctl`, aumenta el presupuesto de conexiones de la base de datos del clúster volviendo a ejecutar su comando `dcctl install` original con un `--max-connections` mayor, y reintenta `dcctl upgrade`. Para una instalación existente de Helm, consulta [el procedimiento de actualización con Helm](./releases-and-upgrades.md#chart-only-upgrade). Consulta [Añadir un área funcional más adelante](./bootstrap.md#enable-area).
 
 Activar el área la despliega; no da acceso a nadie. Consultar intenciones requiere `intent:read` y cambiarlas requiere `intent:write`, y ningún rol concede ninguno por defecto. Concédelos a un rol del tenant antes de esperar que `dcctl intent` funcione.
 

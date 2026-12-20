@@ -25,6 +25,7 @@ import {
   decodeToken,
   gql,
   setAuthTokenGetter,
+  invalidateAuthSession,
   setUnauthorizedHandler,
   type TokenPair,
 } from '@devicechain/client';
@@ -33,6 +34,7 @@ import {
   createEntityLister,
   boardSpanFromSearch,
   effectiveBindings,
+  fleetViewerKey,
   withBindParams,
   type AbsoluteLinkRejection,
   type AbsoluteRange,
@@ -55,7 +57,7 @@ import {
   useBoundDevices,
   type AbsoluteLabels,
 } from '@devicechain/widgets';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
@@ -85,6 +87,8 @@ import {
 } from './sso';
 import { useTheme } from './theme';
 import { useBoardNavigation } from './useBoardNavigation';
+
+const BroadcastView = lazy(() => import('./BroadcastView'));
 
 // The provider-side failure classes the server names on a refused return.
 const SSO_PROVIDER_ERROR_KEYS: Record<string, string> = {
@@ -134,7 +138,9 @@ export default function App() {
       createSessionTokens({
         read: () => pairRef.current,
         apply: (pair) => {
+          const previous = pairRef.current?.accessToken ?? null;
           pairRef.current = pair;
+          if (fleetViewerKey(previous) !== fleetViewerKey(pair.accessToken)) invalidateAuthSession();
         },
         refresh: async (refreshToken) =>
           (await gql('user-management', REFRESH, { refreshToken }, { anonymous: true })).refresh,
@@ -150,6 +156,7 @@ export default function App() {
         onEnd: (err) => {
           console.warn('/dash: the session ended and could not be refreshed', err);
           pairRef.current = null;
+          invalidateAuthSession();
           setToken(null);
           setLoaded(null);
           setSessionEnded(true);
@@ -167,6 +174,7 @@ export default function App() {
       onEnd: (_err, token, identity) => {
         if (identity || pairRef.current?.accessToken !== token) return;
         pairRef.current = null;
+        invalidateAuthSession();
         session.reset();
         setToken(null);
         setLoaded(null);
@@ -189,6 +197,7 @@ export default function App() {
   const signOut = () => {
     const refreshToken = pairRef.current?.refreshToken ?? null;
     pairRef.current = null;
+    invalidateAuthSession();
     session.reset();
     forgetSsoSession();
     // Local state clears at once so the viewer is out whatever the network does; the
@@ -208,6 +217,7 @@ export default function App() {
       setParams(parseDashParams(search));
     }
     pairRef.current = { accessToken, refreshToken };
+    invalidateAuthSession();
     deepLinkUsed.current = false;
     setSignOutFailed(false);
     setSessionEnded(false);
@@ -237,7 +247,7 @@ export default function App() {
           load={(boardToken) => loadPublishedDashboard(boardToken, '')}
           search={window.location.search}
           chrome={params.kioskChrome}
-          renderBoard={({ loaded: board, search }) => (
+          renderBoard={({ loaded: board, search, onCutChange }) => (
             <View
               loaded={board}
               authorities={authorities}
@@ -245,6 +255,7 @@ export default function App() {
               onSignOut={signOut}
               kiosk
               kioskChrome={params.kioskChrome}
+              onCutChange={onCutChange}
               density={params.density}
               palette={params.palette}
               range={params.range}
@@ -1057,6 +1068,7 @@ export function View({
   onBoardBack,
   kiosk = false,
   kioskChrome = true,
+  onCutChange,
   density = null,
   palette = null,
   range = null,
@@ -1080,6 +1092,7 @@ export function View({
    * and stale indicators when those states apply.
    */
   kioskChrome?: boolean;
+  onCutChange?: (cut: boolean) => void;
   /**
    * The viewer's ?density= override, validated. It is handed to the renderer, where it wins over
    * the definition's own `canvas.density`; `data-density` on this root stays as the hook for
@@ -1178,6 +1191,31 @@ export function View({
 
   const title = definition.title || t('view:untitled');
   const basemap = useTenantBasemapQuery();
+  if (kiosk && definition.broadcast && bound.phase !== 'checking' && bound.phase !== 'refused') {
+    return (
+      <TenantBasemapProvider basemap={basemap}>
+        <MapRuntimeProvider runtime={MAP_RUNTIME}>
+          <Suspense fallback={<p role="status">{t('load:loading')}</p>}>
+            <BroadcastView
+              show={definition.broadcast}
+              renderer={{ definition, hub, registry, bindings, timeRange, density: density ?? undefined, palette: palette ?? undefined }}
+              chrome={kioskChrome}
+              initiallyPaused={paused || Boolean(absolute)}
+              onCutChange={onCutChange}
+              utility={
+                <>
+                  {timeRange.absolute ? <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
+                    : timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />}
+                  {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
+                  {kioskChrome && <FullscreenButton inline />}
+                </>
+              }
+            />
+          </Suspense>
+        </MapRuntimeProvider>
+      </TenantBasemapProvider>
+    );
+  }
 
   return (
     <div
@@ -1333,7 +1371,7 @@ function useTenantBasemapQuery(): Basemap | null {
  * fullscreen (or the page is not allowed to), since a button that does nothing is worse than
  * none. It floats over the board's corner at low opacity so it does not take a row from it.
  */
-function FullscreenButton() {
+function FullscreenButton({ inline = false }: { inline?: boolean }) {
   const { t } = useTranslation();
   const [on, setOn] = useState(() => document.fullscreenElement != null);
   useEffect(() => {
@@ -1355,7 +1393,7 @@ function FullscreenButton() {
     }
   };
   return (
-    <div data-shot="dash-fullscreen" style={{ position: 'fixed', top: 8, right: 8, zIndex: 10, opacity: 0.7 }}>
+    <div data-shot="dash-fullscreen" style={inline ? undefined : { position: 'fixed', top: 8, right: 8, zIndex: 10, opacity: 0.7 }}>
       <HeaderButton onClick={toggle}>
         {on ? t('view:exitFullscreen') : t('view:enterFullscreen')}
       </HeaderButton>

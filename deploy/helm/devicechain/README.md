@@ -1,5 +1,7 @@
 # DeviceChain Helm chart
 
+This is the instance chart that `dcctl bootstrap` installs and `dcctl upgrade` updates.
+
 [DeviceChain](https://devicechain.io) is an open-source, self-hosted IoT platform,
 ready for AI agents: device management, MQTT / Sparkplug / LwM2M and LoRaWAN ingest,
 TimescaleDB telemetry, a CEL rule engine with alarms and outbound connectors,
@@ -13,80 +15,50 @@ functional area**, plus the instance and per-service config ConfigMaps.
 
 ## Install
 
-```bash
-helm install dc oci://ghcr.io/devicechain-io/charts/devicechain \
-  --version <X.Y.Z> \
-  --set instance.id=devicechain \
-  --set image.tag=v<X.Y.Z> \
-  --set instance.config.infrastructure.secrets.rootKey=$(openssl rand -base64 32)
-```
-
-**Keep that root key.** It is required in every profile — `user-management` seals the
-instance's token-signing key under it, so the chart fails the render without one rather
-than shipping a pod that cannot form its key. The **same** value has to be passed on
-every later install and upgrade of this instance: a new key orphans every secret
-already stored, and stops everyone signing in. Generating it on the command line as above is fine for a first look;
-for anything you intend to keep, let `dcctl bootstrap` mint and store it for you. It
-creates the instance config and dedicated root-key Secrets and reuses the key on upgrade.
-
-If you are driving Helm yourself rather than using `dcctl`, supply the document from a
-Secret you manage with `instance.existingSecret` (see below) and supply the key in
-`dci-<id>-root-key` with `instance.existingRootKeySecret`.
-
-**Create the superuser's password Secret too.** There is no default superuser password.
-user-management creates the instance's superuser (`superuser@devicechain.local`) the first
-time it starts with an empty identity table, and takes the password from key `password` of
-the Secret `dci-<instance.id>-superuser` in the instance's namespace. Set
-`instance.superuserSecret` to use a Secret with a different name. `dcctl bootstrap` generates
-that Secret. With plain Helm you create it yourself, once the chart has created the namespace
-(or beforehand, in a namespace you manage with `instance.createNamespace=false`):
+Follow the [installation guide](https://docs.devicechain.io/deployment/bootstrap) to get
+`dcctl` and prepare your cluster. For a local instance:
 
 ```bash
-kubectl -n dci-devicechain create secret generic dci-devicechain-superuser \
-  --from-literal=password="$(openssl rand -base64 32)"
+dcctl install local --compact
+dcctl bootstrap local devicechain --host localhost --no-tls
 ```
 
-Until the Secret exists, user-management refuses to create the superuser and restarts, and it
-picks the Secret up on its next start. The password is read only for that first creation.
-After that, change it in the console; changing the Secret does nothing.
+On an interactive terminal, `dcctl install` opens the
+[terminal installer](https://docs.devicechain.io/deployment/install-terminal-ui). You can
+also pass `--ui=tui` to `dcctl bootstrap` for the instance step.
 
-Take `<X.Y.Z>` from the [Releases
-page](https://github.com/devicechain-io/devicechain/releases) — the chart's OCI tag is
-the release version without the leading `v`, and `image.tag` keeps the `v`.
+To upgrade, use the `dcctl` from the target release and follow
+[Rolling upgrades](https://docs.devicechain.io/deployment/releases-and-upgrades#rolling-upgrades).
+If your instance was originally installed directly with Helm, see
+[Upgrading an existing Helm installation](https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade).
 
-**`instance.id` picks the namespace, but is not the namespace.** The instance is
-deployed into `dci-` plus the id — the install above lands entirely in
-`dci-devicechain` — and the chart creates that namespace itself, so no `--namespace`
-flag is needed. The prefix keeps instance namespaces disjoint from the cluster's own
-(`monitoring`, `dc-system`, `cert-manager`, `cnpg-system`, `ingress-nginx`), so an
-instance can never be installed into a namespace a cluster component owns: without it,
-an instance named `monitoring` would write its root key, its broker TLS private key and
-every database credential into the monitoring stack's namespace. The id keeps all its
-other jobs — it still names the release, the database and its login, the config objects,
-the ServiceAccount, the `devicechain.io/instance` label and every messaging subject.
+## Chart reference
 
-Infrastructure (NATS, TimescaleDB, ingress, TLS) is provisioned separately by the
-OpenTofu modules in
-[`deploy/opentofu`](https://github.com/devicechain-io/devicechain/tree/main/deploy/opentofu);
-this chart assumes it exists and points at it via
-`instance.config.infrastructure` / `.persistence`. The instance's own broker and event
-store run in the instance's namespace, beside the services this chart deploys; the
-relational database, ingress controller and cert-manager are shared by every instance on
-the cluster.
+The chart deploys into `dci-<instance.id>`. The namespace prefix keeps instance
+Secrets and workloads separate from cluster components. The instance ID also names
+the database and its login, config objects, the ServiceAccount, the
+`devicechain.io/instance` label and messaging subjects.
 
-Every release is one semver tag (`vX.Y.Z`) covering all images, the operator, the
-chart, and the `dcctl` CLI together. Images are public on `ghcr.io/devicechain-io`
-(multi-arch, distroless nonroot), so nothing is built locally. The chart's OCI tag
-is that same version without the leading `v`; `image.tag` keeps it.
+`dcctl` provisions infrastructure using OpenTofu. The chart consumes it through
+`instance.config.infrastructure` and the persistence configuration. The broker and
+event store run in the instance namespace. The relational database, ingress
+controller and cert-manager are shared by instances on the cluster.
 
-### Installing from a checkout
+One release tag (`vX.Y.Z`) covers the CLI, operator, chart and public multi-arch images.
+The chart is published at `oci://ghcr.io/devicechain-io/charts/devicechain`. Its OCI
+tag omits the leading `v`, while `image.tag` retains it. See
+[Verifying releases](https://docs.devicechain.io/deployment/verifying-releases) for
+signature and provenance checks.
 
-```bash
-helm install dc deploy/helm/devicechain \
-  --set instance.id=devicechain \
-  --set image.tag=v<X.Y.Z> \
-  --set instance.config.infrastructure.secrets.rootKey=$ROOT_KEY
-```
+### Superuser Secret
+
+There is no default superuser password. `dcctl bootstrap` generates the password and
+writes it under `password` in the Secret `dci-<instance.id>-superuser` in the instance
+namespace. The chart value `instance.superuserSecret` selects a different Secret name.
+
+User management reads this Secret when it creates `superuser@devicechain.local` in
+an empty identity table. If the Secret is missing, user management restarts and tries
+again. After the account exists, change the password in the console.
 
 ## Choosing what to deploy
 
@@ -100,16 +72,9 @@ list (not both). An empty selection resolves to `default`.
 | `telemetry` | user-management, device-management, event-sources, event-management, device-state, dashboard-management |
 | `ingest-only` | user-management, device-management, event-sources |
 
-```bash
-# Every profile needs the instance root key (see above), the smallest ones included.
-helm install dc deploy/helm/devicechain --set profile=telemetry \
-  --set instance.config.infrastructure.secrets.rootKey=$ROOT_KEY
-# or an explicit set:
-helm install dc deploy/helm/devicechain \
-  --set profile= \
-  --set 'enabledFunctionalAreas={user-management,device-management,event-sources}' \
-  --set instance.config.infrastructure.secrets.rootKey=$ROOT_KEY
-```
+Choose a profile with `dcctl bootstrap --profile`. See the
+[bootstrap options](https://docs.devicechain.io/deployment/bootstrap#useful-flags)
+for selecting functional areas.
 
 The chart **fails the render** if the selection omits a required core area
 (`user-management`, `device-management`) or an enabled area's hard dependency.
@@ -120,38 +85,41 @@ which requires `event-processing`; the rest can be enabled or left out independe
 (`values.schema.json` carries the authoritative area names; the dependency catalog
 mirrors `backend/k8s/functionalarea`, the Go source of truth.)
 
-Every profile requires a base64-encoded 256-bit root key (`openssl rand -base64 32`).
-The chart creates `dci-<id>-root-key` from `instance.config.infrastructure.secrets.rootKey`
-when you supply inline config. To manage the key yourself, create that Secret in
-`dci-<id>` with the encoded key under `rootKey` and set
-`instance.existingRootKeySecret=dci-<id>-root-key`. Each enabled area that opens
-the secret store or derives credential keys mounts this Secret.
+### Secret-store root key
 
-Cluster-connected Helm installs and upgrades compare the supplied key with the dedicated
+Every profile requires a base64-encoded 256-bit root key. User management uses it to
+seal the token-signing key, and other areas use it to seal stored credentials.
+On a fresh install, `dcctl bootstrap` generates the key and escrows it by default (`--no-escrow` turns that off), and `dcctl upgrade` reuses it.
+Changing the key makes existing sealed secrets unreadable.
+
+The dedicated Secret `dci-<id>-root-key` stores the key under `rootKey`. The chart
+creates it from `instance.config.infrastructure.secrets.rootKey` for inline config,
+or references it through `instance.existingRootKeySecret` if it is externally
+managed. Each enabled area that opens the secret store or derives credential keys
+mounts this Secret.
+
+Cluster-connected chart renders compare the supplied key with the dedicated
 Secret and the legacy `instance` entry. Keep the same key in both places. If you switch to
 `instance.existingRootKeySecret` while Helm still writes the instance config, retain the
 original inline key so older pods can restart during the rollout. The Helm identity needs
 permission to read the two Secrets. If the named external key Secret is missing, Helm may
 also need to list Secrets in the instance namespace to detect that it is rendering online.
 
-Offline `helm template` cannot read the cluster and skips the live comparison. Use a
-cluster-connected Helm install or upgrade to apply changes. `dcctl` checks the deployed
-key against the cluster before submitting its release.
+Offline `helm template` cannot read the cluster and skips the live comparison.
+`dcctl` checks the deployed key against the cluster before submitting its release.
 
 ### Supplying the instance config from a Secret the chart does not write
 
-`instance.existingSecret` mounts a Secret you manage (External Secrets, a sealed
-secret) instead of the one the chart renders. It is for driving the chart **without**
-`dcctl`: on a `dcctl`-managed instance this is already how the chart runs, because
-`dcctl` writes that Secret itself and sets these values for you — so on such an
-instance, change the config through `dcctl` and not through the Secret.
+`instance.existingSecret` tells the chart which configuration Secret to mount.
+`dcctl` writes this Secret and sets the associated values on the release. Change
+instance configuration through `dcctl` so the pods pick it up.
 
 That is not a style preference. The annotation that rolls the workloads hashes the
 document Helm was given, not the one in the cluster, so a Secret edited by any other
 route updates the file the pods have mounted and restarts nothing: every process goes
 on serving the config it started with while `kubectl get secret` shows the new one.
 
-Supply the following values and Secrets with external config.
+The following checks apply to external configuration.
 
 The self-managed `instance-runtime` document must be key-free. Omit
 `infrastructure.secrets.rootKey` before creating it and computing its digest.
@@ -170,9 +138,8 @@ in the dedicated Secret. In v1.12 keep the `instance` entry too, with the same k
 In a document you write yourself, use each JSON key only once per object: the chart's checks read the
 last copy, while the services may combine both.
 
-The chart reads the live Secrets to check them, so it needs the cluster. `helm upgrade` and
-`helm upgrade --dry-run=server` run those checks. Plain `helm template` and `--dry-run=client`
-cannot, and render without a complaint.
+These checks read the live Secrets and require a cluster connection. Server-side
+dry runs run the checks. Offline `helm template` and client-side dry runs skip them.
 
 The chart also stops applying two transforms it normally performs while writing the
 document: it injects `infrastructure.shutdown` from the top-level
@@ -273,7 +240,7 @@ The documentation's observability page, under "Profiling a service", explains ho
 capture a profile.
 
 `values.schema.json` validates the deployment-selection envelope (profile enum,
-area names, image/instance shape) at `helm install`/`upgrade` time.
+area names, image/instance shape) when the chart renders.
 
 ### Device client certificates
 
@@ -585,23 +552,17 @@ re-opens every private address for every tenant.
 - Optional (`networkPolicy.enabled=true`): an egress `NetworkPolicy` for
   `outbound-connectors`, and one for `automation` when it is enabled. Requires a policy-enforcing CNI to do anything; see
   "Bounding tenant egress" above.
-- Optional (`ingress.enabled=true`): the instance's routing on one host, in one of two forms
-  chosen by `ingress.controller`. `gateway` (the default) renders a Gateway API `Gateway` and
-  `HTTPRoute`s for any conformant controller; the deprecated `nginx` renders `Ingress` objects: the API
-  ingress routes `https://<host>/api/<area>/graphql` to each enabled area (stripping the
-  `/api/<area>` prefix), and the web ingress serves the console at `https://<host>/`, plus
-  the OAuth discovery route and the update-artifact upload and download routes. `gateway`
-  serves exactly the same hosts, paths and backends (the OpenTofu install registers Traefik's
-  `GatewayClass`). `nginx` is deprecated, because the Kubernetes project has retired
-  ingress-nginx, and is kept for one more minor so an existing instance can be moved. Exactly one form is rendered, except during a cutover from `nginx` to `gateway`, when
-  `ingress.legacy.enabled` renders the `Ingress` objects beside the `Gateway` (the Ingress
-  objects keep `ingress.tls.secretName`, which is what DNS still reaches, and the Gateway names
-  `ingress.gateway.tlsSecretName`, so the two never issue into one Secret and the serving side
-  never waits for a new certificate). Either way a cert-manager TLS `Issuer`
+- Optional (`ingress.enabled=true`): the instance's routing on one host, as a Gateway API `Gateway`
+  and `HTTPRoute`s for any conformant controller (the OpenTofu install registers Traefik's
+  `GatewayClass`): `https://<host>/api/<area>/graphql` reaches each enabled area (the
+  `/api/<area>` prefix is stripped), the console is served at `https://<host>/`, and the OAuth
+  discovery route and the update-artifact upload and download routes are included. The `Ingress`
+  objects for ingress-nginx are gone: an instance still served by them must finish its cutover to
+  the Gateway with a v1.18 `dcctl` before it takes this chart. A cert-manager TLS `Issuer`
   (self-signed by default) is rendered. Requires the controller + cert-manager from
   [`deploy/opentofu`](https://github.com/devicechain-io/devicechain/tree/main/deploy/opentofu).
 
-  With `gateway`, what the nginx annotations did is the controller installation's job, not
+  What the nginx annotations used to do is the controller installation's job, not
   the chart's. For a controller you bring yourself, it must:
   - stream request bodies without buffering or capping them below the update-management
     artifact ceiling, and keep each request open long enough for the largest upload (the
@@ -626,7 +587,7 @@ re-opens every private address for every tenant.
   case-sensitive and ends on a path-element boundary, so `/API/<area>` and `/api/<area>X`
   fall through to the console instead of reaching the area.
 
-  With `gateway` and a real certificate (`ingress.tls.selfSigned: false`), an ACME
+  With a real certificate (`ingress.tls.selfSigned: false`), an ACME
   `ClusterIssuer` must solve HTTP-01 through the Gateway API, not an Ingress: set
   `gatewayHTTPRoute` in its solver with a `parentRef` to the `http` listener of the Gateway
   named `devicechain` in the instance's namespace (`kind: Gateway`, `sectionName: http`). The
@@ -687,7 +648,7 @@ generated from the schema; do not edit it by hand.
 | `instance.config.infrastructure.mcp.commandProposals` | boolean | - | FIXED, default off. Turns on agent command proposals (Preview). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key. While it is off, command-delivery refuses command proposals and approvals; rejecting, reading, expiry and the kill path keep working, and MCP offers propose_command only while it is on. |
 | `instance.config.infrastructure.tokenAudience` | object | - | Which resource a token must be bound to. Every API plane checks the audience of the access token it is shown against the area it serves (or a registered MCP resource), and the authorization server checks the resource a client asks a token for. The chart derives areaBaseUrl and mcpResources itself and refuses a hand-set value for either; the other three keys are the operator's. |
 | `instance.config.infrastructure.tokenAudience.enforcement` | string | - | Token audiences are always enforced. Leave unset or set to enforce. Governs the authorization-server resource check and the plane audience check together. |
-| `instance.config.infrastructure.tokenAudience.unscopedClientCredentials` | string | - | Accepts observe only and has no effect. To refuse client_credentials requests that name a resource without a scope, set functionalAreas.user-management.unscopedClientCredentials to enforce. |
+| `instance.config.infrastructure.tokenAudience.unscopedClientCredentials` | string | - | Accepts observe only for shared-document compatibility. |
 | `instance.config.infrastructure.tokenAudience.externalResources` | array | - | Resource servers outside the platform that validate DeviceChain tokens through the authorization server's JWKS endpoint. The authorization server may issue tokens bound to them; no DeviceChain plane accepts those tokens. Each entry is an https URL (http only for a loopback host) with a lowercase scheme and host, no query, fragment, percent-escape or trailing slash, that does not sit under the platform's own API address. |
 | `instance.config.infrastructure.tokenAudience.areaBaseUrl` | string | - | Derived by the chart: the ingress origin plus /api, set only when the origin is https or a loopback host. Refused if set by hand. |
 | `instance.config.infrastructure.tokenAudience.mcpResources` | array | - | Derived by the chart: the MCP area's resolved resource URL when that area is deployed. Refused if set by hand. |
@@ -739,7 +700,8 @@ generated from the schema; do not edit it by hand.
 | `resources.limits` | object | `{"cpu":"500m","memory":"256Mi"}` | Default resource limits (cpu, memory). |
 | `useMeasuredRequests` | boolean | `true` | Apply each area's functionalAreas.&lt;area&gt;.measuredRequests (its CPU use at 6,000 events/s; event-processing's at 6,800) over the top-level resources.requests. dcctl install --compact sets false, so the top-level requests reach every area. |
 | `claimReadinessCensus` | object | - | Opt-in writer census for control-admission readiness. Uses a dedicated user-management ServiceAccount. |
-| `claimReadinessCensus.enabled` | boolean | `false` | Grant only user-management permission to list pods in the instance namespace for control-admission readiness. |
+| `claimReadinessCensus.enabled` | boolean | `false` | Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods in the instance namespace and create TokenReviews for owner enrolment. |
+| `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |
@@ -773,23 +735,19 @@ generated from the schema; do not edit it by hand.
 | `mqttExposure.loadBalancer` | object | - | Settings for loadbalancer mode. |
 | `mqttExposure.loadBalancer.annotations` | object | `{}` | Annotations on the LoadBalancer Service (cloud-specific, for example an internal balancer). |
 | `mqttExposure.loadBalancer.sourceRanges` | array | `[]` | CIDRs allowed to reach the balancer. Empty allows any source. |
-| `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: Ingress objects (controller nginx) or a Gateway API Gateway with HTTPRoutes (controller gateway). Requires the OpenTofu controller + cert-manager. |
+| `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager. |
 | `ingress.enabled` | boolean | `false` | Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://&lt;host&gt;/api/&lt;area&gt;/graphql and the console at https://&lt;host&gt;/. |
-| `ingress.controller` | string | `"gateway"` | Which front end serves the host: gateway (the default) renders a Gateway API Gateway and HTTPRoutes for any conformant controller, nginx renders Ingress objects for the ingress-nginx controller. nginx is deprecated: the Kubernetes project has retired ingress-nginx, and the value stays for one more minor so an existing instance can be moved off it. Exactly one is rendered, and both serve the same hosts, paths and backends. |
-| `ingress.className` | string | `"nginx"` | IngressClass the controller registered (the OpenTofu ingress_class). Used when controller is nginx (deprecated). |
-| `ingress.gateway` | object | - | The Gateway API front end, used when controller is gateway. |
+| `ingress.removeLegacyRoutes` | boolean | `false` | Allow this release to delete the Ingress objects an earlier release created. Without it the render fails while any of them still exists, so an upgrade cannot stop the host answering. `dcctl upgrade --drop-legacy-ingress` sets it after checking the Gateway; set it by hand only once the host answers through the Gateway. |
+| `ingress.controller` | string | `"gateway"` | The front end that serves the host: gateway renders a Gateway API Gateway and HTTPRoutes for any conformant controller. It is the only front end; the Ingress objects for ingress-nginx were removed in v2.0. |
+| `ingress.gateway` | object | - | The Gateway API front end. |
 | `ingress.gateway.className` | string | `"traefik"` | GatewayClass the controller registered (the OpenTofu gateway_class). |
 | `ingress.gateway.annotations` | object | `{}` | Annotations merged onto the Gateway, after the cert-manager issuer annotation. |
-| `ingress.gateway.tlsSecretName` | string | `""` | The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName. It must differ from ingress.tls.secretName while ingress.legacy.enabled, so two cert-manager shims never issue into one Secret. |
-| `ingress.legacy` | object | - | The cutover window from the Ingress front end to the Gateway one: with controller gateway and enabled true, the Ingress objects are rendered beside the Gateway so a cluster still running ingress-nginx keeps serving the host there. dcctl computes it; it is not set by hand. |
-| `ingress.legacy.enabled` | boolean | `false` | Also render the Ingress objects (class ingress.className). Needs controller gateway. |
-| `ingress.host` | string | `"devicechain.local"` | Host name the Ingress objects route. The chart renders up to three: the API (https://&lt;host&gt;/api/&lt;area&gt;/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://&lt;host&gt;/). |
-| `ingress.annotations` | object | `{}` | Extra annotations merged onto the Ingress objects (body size, timeouts and so on). Used when controller is nginx; with gateway they must be empty and the render refuses them. |
-| `ingress.uploadMaxBodySize` | string | `"1g"` | Largest request body the update-artifact upload route accepts at the edge, as an nginx size (for example 1g). That route is rendered on its own Ingress with this limit and request buffering off. Keep it at or above the update-management artifact ceiling. Used by the nginx front end and by the legacy Ingress set of a cutover window; a Gateway API controller of the shipped kind caps no request body. |
-| `ingress.tls` | object | - | TLS for the Ingress, using cert-manager. |
-| `ingress.tls.enabled` | boolean | `true` | Terminate TLS at the Ingress or the Gateway. |
+| `ingress.gateway.tlsSecretName` | string | `""` | The certificate Secret the Gateway's https listener names; empty is ingress.tls.secretName. |
+| `ingress.host` | string | `"devicechain.local"` | Host name the routes serve. The chart renders the API (https://&lt;host&gt;/api/&lt;area&gt;/graphql), the well-known discovery route for OAuth and MCP, and the web console (https://&lt;host&gt;/). |
+| `ingress.tls` | object | - | TLS for the Gateway, using cert-manager. |
+| `ingress.tls.enabled` | boolean | `true` | Terminate TLS at the Gateway. |
 | `ingress.tls.selfSigned` | boolean | `true` | Render a self-signed certificate authority (a cert-manager Issuer chain) in the instance namespace: browsers do not trust it, but clients can trust its CA, which is ca.crt in the certificate's Secret. For development. For real certificates set false and name a ClusterIssuer in clusterIssuer. |
-| `ingress.tls.issuerName` | string | `"devicechain-selfsigned"` | Base name of the Issuers the chart renders when selfSigned is true. The Issuer named &lt;issuerName&gt;-signer signs the host certificate, and the Ingress and Gateway name it for issuance. |
+| `ingress.tls.issuerName` | string | `"devicechain-selfsigned"` | Base name of the Issuers the chart renders when selfSigned is true. The Issuer named &lt;issuerName&gt;-signer signs the host certificate, and the Gateway names it for issuance. |
 | `ingress.tls.clusterIssuer` | string | `""` | Name of an existing cert-manager ClusterIssuer (for example a Let's Encrypt ACME issuer) to request certificates from. Used when selfSigned is false. |
 | `ingress.tls.secretName` | string | `"devicechain-tls"` | Name of the Secret that holds the TLS certificate. |
 | `brokerAdmin` | object | - | The broker administrator: the pre-install/pre-upgrade hook Job that alone creates and reconciles the platform's JetStream streams and KV buckets. Services only verify them. |
@@ -827,7 +785,7 @@ generated from the schema; do not edit it by hand.
 | `blobStorage.mountAreas` | array | `["user-management","update-management"]` | Functional areas that mount the blob volume at the store directory (default: user-management and update-management). |
 | `functionalAreas` | object | see values.yaml | Per-functional-area settings, keyed by area name (user-management, device-management, event-sources and so on). Only enabled areas are rendered. Every key an area may set is listed under functionalAreas.&lt;area&gt;. |
 | `functionalAreas.<area>.serviceTokenCeilingMode` | string | - | user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing. |
-| `functionalAreas.<area>.unscopedClientCredentials` | string | - | user-management only, from v1.18. For client_credentials requests that name a resource without a scope, observe counts and logs them, and enforce refuses them with invalid_scope. In v2.0, refusal becomes the default. |
+| `functionalAreas.<area>.unscopedClientCredentials` | string | - | Bridge setting for v1.18 user-management pods. Set enforce and finish the v1.18 rollout before upgrading to v2.0. v2.0 pods always refuse resource-bound client_credentials requests without a scope with invalid_scope. |
 | `functionalAreas.<area>.evidenceSpoolMiB` | integer | - | device-management only. Size, in MiB, of the disk-backed emptyDir that a signed bulk-change evidence download is staged in before its first byte is sent (the root filesystem stays read-only). The 288 MiB minimum covers two 128 MiB downloads plus 32 MiB for filesystem overhead. Quota accounting counts unlinked files while they are open, and exceeding the emptyDir size limit can evict the pod. |
 | `functionalAreas.<area>.shareLinks` | object | - | dashboard-management only. Opt-in settings for public dashboard share links. |
 | `functionalAreas.<area>.shareLinks.tenants` | array | - | Tenant tokens allowed to use public dashboard share links. An empty list leaves them off. If extraEnv already sets DC_DASHBOARD_SHARE_LINK_TENANTS, that entry takes precedence. |

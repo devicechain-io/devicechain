@@ -4,11 +4,11 @@ title: 运行自动化区域
 
 # 运行自动化区域
 
-**Preview.** 自动化区域保存[声明式意图](../guides/intents.md)：每个意图指明一个已发布设备组应当保持的配置值。在此版本中，意图只会被观察并据此报告，该区域不会写入设备。本页面向运维实例的人员：如何启用该区域、它需要什么、如何检查它的安全控制、批量变更告警意味着什么，以及如何关闭并重新开启该区域。
+自动化区域保存[声明式意图](../guides/intents.md)：每个意图指明一个已发布设备组应当保持的配置值。在此版本中，意图只会被观察并据此报告，该区域不会写入设备。本页面向运维实例的人员：如何启用该区域、它需要什么、如何检查它的安全控制、批量变更告警意味着什么，以及如何关闭并重新开启该区域。
 
 影子偏差计数将意图与 DeviceChain 的期望记录进行比较。使用 `dcctl intent counts TOKEN` 或 `intentConfigurationCounts` 可以查看同时基于期望记录和设备最近一次被接受的上报的计数。使用 `dcctl intent status TOKEN --watch` 或 `intentEvents` 可以跟踪生命周期和评估的变化。
 
-`automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
+预览字段 `automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
 
 ## 该区域在此版本中做什么 {#what-it-does}
 
@@ -27,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-`full` 实例在升级时会获得该区域，并因此在共享关系存储上多占用一个连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。对于仅使用 chart 的实例，也可以清除 `profile`，提供一份不含 `automation` 的显式 `enabledFunctionalAreas` 列表，然后运行 `helm upgrade`。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
+v1.18 的 `full` 实例已经运行该区域，因此升级到 v2.0 不会再添加它；为滚动升级规划连接预算时，请计入它在共享关系存储上的连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。对于现有的 Helm 安装，请参阅 [Helm 升级流程](./releases-and-upgrades.md#chart-only-upgrade)。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
 
 启用该区域只是部署它，并不会授予任何人访问权限。读取意图需要 `intent:read`，更改意图需要 `intent:write`，默认没有任何角色授予这两项权限。请先把它们授予租户中的某个角色，再期望 `dcctl intent` 可用。
 

@@ -1,15 +1,15 @@
 ---
-title: 舰队管理器（预览）
+title: 舰队管理器
 ---
 
-# 舰队管理器（预览） {#fleet-manager}
+# 舰队管理器 {#fleet-manager}
 
 舰队管理器运行在一个**管理集群**上，与运行 DeviceChain 实例的集群分开。在本版本中它**只做观察**：
 它记录集群上存在一个舰队管理器，并运行一个观察该记录的观察者。它不持有任何凭据，不写入任何内容，
 也不会创建、更改或删除任何实例。注册实例集群以及在其上执行操作将在后续版本中提供。
 
-舰队管理器、它的 chart 以及 `dcctl fleet-manager` 命令均为**预览**：它们可能在次要版本中发生变化，
-发生变化时版本说明会写明（参见[版本策略](./versioning-policy.md#preview-interfaces)）。
+[版本策略](./versioning-policy.md#compatibility-surfaces)涵盖观察者、其 chart 的配置值，以及
+`dcctl fleet-manager install` 和 `uninstall` 命令。可选的舰队提供方及其设置和命令仍处于预览阶段。
 
 ## 安装的内容 {#what-is-installed}
 
@@ -90,6 +90,23 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 - 本版本无法使用的现有 `fleetmanagers.core.devicechain.io` 定义。
 
 一个集群上只能运行一个舰队管理器。
+
+## 发布提供商控制台 {#provider-console}
+
+浏览器登录是可选功能。请使用 Helm 部署提供商服务。准备好专用身份服务、已注册的客户端、
+信任和会话 Secret 以及已签名前端镜像的摘要。配置期间必须能访问签发方。
+在发布所在的命名空间中，为 Gateway `fleet-login-gateway` 配置名为 `fleet-console`
+的 TLS 透传监听器。请勿通过其他路由发布控制台域名。
+
+1. 在 `provider.console` 中设置 `origin`、`clientId` 和 `frontendDigest`，将
+   `replicasReady` 保持为 `false`。等待身份服务和提供商服务完成滚动更新。
+   确认提供商服务的每个副本都对匿名请求 `GET /auth/session` 返回 HTTP 204。
+2. 在第二次升级时将 `provider.console.replicasReady` 设为 `true`，发布 TLSRoute。
+   确认 Gateway 已接受该路由，然后登录。
+
+如果使用外部身份提供商，请将控制台的完整源地址加上 `/auth/callback/external`
+注册为回调地址。启动时无法验证远端注册信息。请先实际测试外部登录，再投入使用。
+如果外部身份提供商拒绝客户端，请根据登录页显示的错误代码检查客户端 ID 和重定向 URI。
 
 ## 卸载 {#uninstall}
 

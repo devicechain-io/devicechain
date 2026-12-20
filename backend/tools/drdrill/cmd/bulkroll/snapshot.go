@@ -48,7 +48,17 @@ func validHexDigest(s string, bytes int) bool {
 func (r snapshotRelease) complete() bool {
 	return validHexDigest(r.Commit, 20) && validHexDigest(r.CLIArchive, 32) &&
 		validHexDigest(r.CLIBinary, 32) && validHexDigest(r.Chart, 32) &&
-		r.Image != "" && strings.HasPrefix(r.ImageDigest, "sha256:") && validHexDigest(strings.TrimPrefix(r.ImageDigest, "sha256:"), 32)
+		strings.HasSuffix(r.Image, "/device-management:"+r.Tag) && !strings.Contains(r.Image, "@") &&
+		strings.HasPrefix(r.ImageDigest, "sha256:") && validHexDigest(strings.TrimPrefix(r.ImageDigest, "sha256:"), 32)
+}
+
+func (r snapshotRelease) matchesWriter(w snapshotWriter) bool {
+	ref, pin, pinned := strings.Cut(w.Image, "@")
+	if ref != r.Image || w.ImageDigest != r.ImageDigest {
+		return false
+	}
+	digest, sha256 := strings.CutPrefix(pin, "sha256:")
+	return !pinned || sha256 && validHexDigest(strings.ToLower(digest), 32)
 }
 
 func (r snapshotRun) matches(want snapshotRun) bool {
@@ -326,8 +336,8 @@ func (p snapshotPoll) inventory(r snapshotRun, phase string) (map[string]snapsho
 	writers := make(map[string]snapshotWriter, len(p.Writers))
 	old, next := false, false
 	for _, w := range p.Writers {
-		baseline := w.Image == r.Baseline.Image && w.ImageDigest == r.Baseline.ImageDigest
-		candidate := w.Image == r.Candidate.Image && w.ImageDigest == r.Candidate.ImageDigest
+		baseline := r.Baseline.matchesWriter(w)
+		candidate := r.Candidate.matchesWriter(w)
 		if w.UID == "" || w.Container == "" || w.ResponderUID != w.UID || !w.Ready || !w.OptIn || *w.Terminating ||
 			w.Restarts < 0 || w.HTTPStatus != http.StatusOK || *w.GraphQLErrors != 0 ||
 			*w.DriverPasses < 0 || (!baseline && !candidate) {
@@ -395,7 +405,7 @@ func (b snapshotBundle) withdrawal(size snapshotSize) bool {
 			return false
 		}
 		retained, ok := writers[b.RetainedUID]
-		if !ok || retained.Image != b.Run.Baseline.Image {
+		if !ok || !b.Run.Baseline.matchesWriter(retained) {
 			return false
 		}
 		for _, pod := range writers {

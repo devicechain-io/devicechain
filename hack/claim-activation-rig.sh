@@ -289,6 +289,19 @@ return .resumedHandoffs=0
 CASES
 }
 
+selftest_candidate() (
+  local DC_CLAIMS_TARGET_REGISTRY=reg DC_CLAIMS_TARGET_TAG=rc ref=reg/device-management:rc digest
+  printf -v digest '%064d' 1
+  k() {
+    jq -n --arg ref "$ref@sha256:$digest" --arg id "containerd://sha256:$digest" '
+      {items:[{metadata:{name:"rc"},spec:{containers:[{name:"device-management",image:$ref}]},
+        status:{conditions:[{type:"Ready",status:"True"}],
+        containerStatuses:[{name:"device-management",ready:true,imageID:$id}]}}]}'
+  }
+  [[ "$(candidate device-management)" == rc ]] || die "pinned candidate refused"
+  if ref=reg/device-management:old candidate device-management; then die "pinned old claims writer admitted as candidate"; fi
+)
+
 selftest() {
   selftest_evidence
   selftest_overlap
@@ -585,11 +598,43 @@ selftest_stale() {
     esac
     [[ "$rc:$got" == "$want" ]] || die "$scenario: expected $want, got $rc:$got"
   done
+  selftest_pin_blockers
   selftest_undo
   selftest_pin_exit
   selftest_activation_exit
+  selftest_candidate
   echo "Stale controls passed: pinned, held through every read, and red when the blocker is absent"
 }
+
+# Only a pin on a table the v2.0 guard inspects adds the guard's blocker, only
+# where that guard is installed, and an unreadable store is never "not there".
+selftest_pin_blockers() (
+  local dm_db=dm cd_db="cd" installed area code want got rc
+  sql() {
+    [[ "$1 $2" == "dm SELECT to_regclass('\"$dm\".control_activation_identities') IS NOT NULL" ||
+       "$1 $2" == "cd SELECT to_regclass('\"$cd_area\".control_activation_identities') IS NOT NULL" ]] || return 1
+    [[ "$installed" != unreadable ]] || return 1
+    echo "$installed"
+  }
+  for installed in t f unreadable; do
+    while read -r area code; do
+      want='0:[]'
+      case "$code $installed" in
+        CLAIM_FLOOR_STALE*|DATABASE_GUARD_MISSING*|*" f") ;;
+        *" t") want="0:[{\"area\":\"$area\",\"code\":\"DATABASE_GUARD_INCORRECT\",\"subject\":\"\"}]" ;;
+        *) want="1:claim rig: could not read the $area guard version" ;;
+      esac
+      rc=0
+      got="$(pin_blockers "$area" "$code" 2>&1)" || rc=$?
+      [[ "$rc:$got" == "$want" ]] || die "pin on $area $code, guard $installed: expected $want, got $rc:$got"
+    done <<EOF
+$dm POLICY_FLOOR_STALE
+$cd_area COMMAND_VERDICT_STALE
+$cd_area CLAIM_FLOOR_STALE
+$dm DATABASE_GUARD_MISSING
+EOF
+  done
+)
 
 # Disconnect at each non-stale plant. The pending cleanup must already
 # point at the right database and be safe before or after a committed undo.
@@ -863,15 +908,24 @@ census() {
       jq --arg run "$run" '.metadata.labels["claim-rig"]=$run' | k create -f -
   done
   clone "$um" census
+  [[ "$(candidate "$um" "claim-copy=$name")" == "$pod" ]] || die "census pod has no candidate image evidence"
   forward "$pod"
   um_url="$url"
   admin_url="${url%/graphql}/admin/graphql"
 }
 
 candidate() {
-  k get pods -l "devicechain.io/functional-area=$1,!claim-rig" -o json |
-    jq -er '[.items[] | select(.metadata.deletionTimestamp==null and
-      any(.status.conditions[]; .type=="Ready" and .status=="True"))][0].metadata.name'
+  local selector="${2:-devicechain.io/functional-area=$1,!claim-rig}"
+  k get pods -l "$selector" -o json |
+    jq -er -L "$(dirname "${BASH_SOURCE[0]}")/lib" \
+      --arg ref "${DC_CLAIMS_TARGET_REGISTRY:?}/$1:${DC_CLAIMS_TARGET_TAG:?}" '
+      include "upgrade-image";
+      [.items[] | select(.metadata.deletionTimestamp==null and
+        any(.status.conditions[]; .type=="Ready" and .status=="True"))
+      | .spec.containers[0] as $app
+      | if ($app.image|release_image($ref)) and
+          any(.status.containerStatuses[]?; .name==$app.name and .ready and (.imageID|runtime_digest)!=null)
+        then .metadata.name else error("unexpected candidate image: " + $app.image) end] | first' | tr -d '\r'
 }
 
 clone() {
@@ -1283,8 +1337,29 @@ mixed() {
   done
 }
 
+# pin_blockers <area> <code> prints the blockers a stale control's own pin adds.
+# The v2.0 guard accepts only its exact trigger set on the tables it inspects,
+# and a pin is a trigger: on one of those tables the guard must report it too.
+# Earlier guards do not, and this rig also judges v1.18, so the store is asked:
+# the owner's identity table arrives with its v2.0 guard.
+pin_blockers() {
+  local area="$1" db="$cd_db" successor
+  if [[ "$area" == "$dm" ]]; then db="$dm_db"; fi
+  case "$area $2" in
+    "$dm POLICY_FLOOR_STALE"|"$cd_area COMMAND_VERDICT_STALE") ;;
+    *) echo '[]'; return ;;
+  esac
+  successor="$(sql "$db" "SELECT to_regclass('\"$area\".control_activation_identities') IS NOT NULL")" ||
+    die "could not read the $area guard version"
+  case "$successor" in
+    t) jq -nc --arg a "$area" '[{area:$a,code:"DATABASE_GUARD_INCORRECT",subject:""}]' ;;
+    f) echo '[]' ;;
+    *) die "unexpected $area guard version: $successor" ;;
+  esac
+}
+
 defect() {
-  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected
+  local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected pinned
   begin_phase defect "$code" "$area"
   restore_db="$dm_db"
   if [[ "$area" == "$cd_area" ]]; then restore_db="$cd_db"; fi
@@ -1294,8 +1369,9 @@ defect() {
   # before the first read to after the last: retrying until one read happens
   # to land before the refresher does is a race, not a control.
   [[ "$code" != *_STALE || -n "$held" ]] || die "the planted $code is not pinned against its refresher"
-  expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" \
-    '.+[{area:$a,code:$c,subject:$s}]' <<<"$base")"
+  pinned="$(pin_blockers "$area" "$code")" || die "could not tell what the $code pin adds"
+  expected="$(jq -c --arg a "$area" --arg c "$code" --arg s "$subject" --argjson pin "$pinned" \
+    '.+[{area:$a,code:$c,subject:$s}]+$pin' <<<"$base")"
   local blocker
   blocker="$(jq -nc --arg a "$area" --arg c "$code" --arg s "$subject" '{area:$a,code:$c,subject:$s}')"
   if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then

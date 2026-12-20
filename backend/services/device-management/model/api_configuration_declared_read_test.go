@@ -42,7 +42,7 @@ func TestDeclaredReconcilePropagatesAttributeReadFailure(t *testing.T) {
 		defer func() { failing = false }()
 		var err error
 		minted, err = reconcileDeclaredConfiguration(ctx, tx, dev.ID,
-			&configurationDeclaration{keys: keys, version: version}, []string{"k"}, true)
+			&configurationDeclaration{keys: keys, version: version}, []string{"k"}, true, nil)
 		return err
 	})
 	require.ErrorIs(t, err, boom)

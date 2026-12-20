@@ -201,6 +201,12 @@ export type GetCapabilitiesResponse = {
 export const getReleaseProfiles = { method: 'GET', path: '/releases/{release}/profiles' } as const;
 export type GetReleaseProfilesResponse = Record<"default" | "full" | "telemetry" | "ingest-only", Array<string>>;
 
+export const acceptAdoption = { method: 'POST', path: '/instance-adoptions' } as const;
+export type AcceptAdoptionRequest = {
+  digest: string;
+};
+export type AcceptAdoptionResponse = void;
+
 export const planAdoption = { method: 'POST', path: '/instance-plans' } as const;
 export type PlanAdoptionRequest = {
   action: "adopt";

@@ -53,6 +53,7 @@ import {
   optThresholds,
   useSeverityColors,
   useWidgetSelect,
+  useWidgetThemeRoot,
   viewerLocale,
   WidgetFrame,
   type WidgetProps,
@@ -66,6 +67,7 @@ import {
   placeable,
   projectToPanel,
   rasterStyleFor,
+  themeLandStyle,
 } from './map-geometry';
 import { useMapEntityLocations, useMarkerSignals, type MapColour } from './map-data';
 import { alarmStrings } from '../alarm-strings';
@@ -460,6 +462,9 @@ function LiveMap({
   cameraKey: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const themeRoot = useWidgetThemeRoot();
+  const themeRootRef = useRef(themeRoot);
+  themeRootRef.current = themeRoot;
   const mapRef = useRef<{ map: MapLibreMap; renderer: MapLibreRuntime } | null>(null);
   const markersRef = useRef(new Map<string, {
     marker: MapLibreMarker;
@@ -486,16 +491,16 @@ function LiveMap({
   const attribution = basemap?.attribution ?? null;
   const landAttribution = sharedStrings().naturalEarth;
 
-  // Init + teardown for this basemap. Re-runs when the source changes, which is the
-  // only thing that invalidates the style.
+  // Source changes rebuild the map. Theme changes repaint the existing layers.
   useEffect(() => {
     let cancelled = false;
+    let stopWatchingTheme: (() => void) | undefined;
     setStatus('loading');
 
     // 🔴 The bundled style is FETCHED, not built inline: its geometry sits behind a
     // dynamic import so a configured viewer never downloads a world map they will
     // not look at. Resolved alongside the renderer so the Map is still constructed
-    // once, with its final style — nothing re-styles after mount.
+    // once, with the palette in scope when those imports finish.
     Promise.all([
       loadMapLibre(runtime),
       tileUrl ? rasterStyleFor(tileUrl, attribution ?? undefined) : loadLandStyle(landAttribution),
@@ -503,13 +508,17 @@ function LiveMap({
       .then(([maplibre, style]) => {
         const el = containerRef.current;
         if (cancelled || !el) return;
+        const root = themeRootRef.current;
+        const scope = root && !root.contains(el) ? root : el.parentElement ?? el;
+        const theme = tileUrl ? undefined : themeLandStyle(style, scope);
         const map = new maplibre.Map({
           container: el,
-          style: style as never,
+          style: theme?.style ?? (style as never),
           center: [0, 0],
           zoom: 1,
         });
         mapRef.current = { map, renderer: maplibre };
+        stopWatchingTheme = theme?.watch(map);
         setStatus('ready');
       })
       .catch(() => {
@@ -522,6 +531,7 @@ function LiveMap({
 
     return () => {
       cancelled = true;
+      stopWatchingTheme?.();
       for (const { marker } of markersRef.current.values()) marker.remove();
       markersRef.current.clear();
       fitted.current = undefined;
@@ -653,7 +663,8 @@ const MARKER_DOT_STYLE = {
   borderRadius: '50%',
   background: css('primary'),
   border: `2px solid ${css('card')}`,
-  boxShadow: '0 0 0 1px rgba(0,0,0,0.25)',
+  // A two-tone edge keeps the shape visible over either surface and any signal colour.
+  boxShadow: '0 0 0 1px #17212d, 0 0 0 2px #fff',
   cursor: 'default',
 } as const;
 
@@ -695,7 +706,8 @@ function drawMarker(el: HTMLElement, point: MapPoint, selectable: boolean, selec
     arrow.setAttribute('aria-hidden', 'true');
     Object.assign(arrow.style, {
       position: 'absolute', top: '-2px', left: '6px', width: '12px', height: '9px',
-      background: color, clipPath: 'polygon(50% 0, 100% 100%, 0 100%)',
+      background: `color-mix(in srgb, ${color}, ${css('foreground')} 20%)`,
+      clipPath: 'polygon(50% 0, 100% 100%, 0 100%)',
       transform: `rotate(calc(${point.pointing}deg - var(--dc-map-bearing, 0deg)))`,
       transformOrigin: '6px 14px', pointerEvents: 'none',
     });

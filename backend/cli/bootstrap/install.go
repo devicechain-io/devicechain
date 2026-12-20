@@ -133,6 +133,10 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 			return err
 		}
 	}
+	catalogue, err := claimReadinessCatalogue(opts.ImageRegistry, pins)
+	if err != nil {
+		return err
+	}
 	run := runFrom(ctx)
 	opts.CreateCluster = true
 	run.enter(installflow.StepInstallCluster)
@@ -142,7 +146,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 
 	st := installState(binding, provider.Name(), opts)
-	st.releaseImagePins = pins
+	st.releaseImagePins, st.releaseCatalogue = pins, catalogue
 	settings := installSettingsFor(st)
 
 	// 🔴 CHECKED BEFORE THE FIRST LINE IS PRINTED, INCLUDING UNDER --dry-run. The
@@ -184,6 +188,13 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	// The cluster stage may have written new credentials (kind's client key).
 	if err := run.refreshKubeconfigSecrets(ctx); err != nil {
 		return err
+	}
+	// The claim itself can create a namespace and writes a Lease. Check the cutover
+	// before taking it, then check again under the claim with the other v2 prerequisites.
+	if !st.DryRun && isV2Build(st.DcctlVersion) {
+		if err := precheckCutoverBeforeInstallClaim(ctx, st.KubeContext); err != nil {
+			return err
+		}
 	}
 	run.enter(installflow.StepInstallClaim)
 	if err := claimForInstall(ctx, st); err != nil {
@@ -287,15 +298,6 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	run.recordIs(installflow.RecordUnchanged)
 	run.enter(installflow.StepInstallCredentials)
-	// After the refusals, so a refused install (an older dcctl over a newer cluster) does not
-	// restamp this machine's record of the cluster with the dcctl it refused.
-	if err := WriteClusterRecord(ClusterRecord{
-		UID: uid, Cluster: binding.Cluster, KubeContext: binding.KubeContext, Managed: binding.Managed,
-		FirstSeenAt: time.Now().UTC(), DcctlVersion: opts.DcctlVersion,
-	}); err != nil {
-		c.println(color.YellowString("warning: could not record what is known about cluster %s (%v).",
-			binding.Describe(), err))
-	}
 
 	c.doing("settling the cluster's credentials")
 	live, err := clusterArchivePath(ctx, dyn, infraNamespace, RdbClusterName)
@@ -322,6 +324,19 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := checkRelationalStoreOwner(ctx, st.KubeContext); err != nil {
 		return err
 	}
+	tf, err := prepareClusterPrereqs(ctx, st, clusterVars)
+	if err != nil {
+		return err
+	}
+	// After the refusals, so a refused install (an older dcctl over a newer cluster) does not
+	// restamp this machine's record of the cluster with the dcctl it refused.
+	if err := WriteClusterRecord(ClusterRecord{
+		UID: uid, Cluster: binding.Cluster, KubeContext: binding.KubeContext, Managed: binding.Managed,
+		FirstSeenAt: time.Now().UTC(), DcctlVersion: opts.DcctlVersion,
+	}); err != nil {
+		c.println(color.YellowString("warning: could not record what is known about cluster %s (%v).",
+			binding.Describe(), err))
+	}
 	// 🔴 BUILT BEFORE THE INSTALL RECORD IS OPENED, not inside it. On --build this
 	// is a ko build measured in minutes, and the preflight treats `ko` as OPTIONAL
 	// — so a developer without it fails here. Inside the applying→installed bracket
@@ -340,20 +355,20 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
 		return err
 	}
-	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
-		return err
-	}
-	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
-		return err
-	}
 	// A move to v2 repeats its whole entry gate once the preparation (an image build, minutes
-	// on --build) is done, and BEFORE the credentials and the alert routing are written: a gate
+	// on --build) is done, and BEFORE the namespace, credentials and alert routing are written: a gate
 	// refusing after those would leave the cluster changed by a run that was refused. The
 	// storage recheck below still holds the apply to the CRD judged here.
 	if isV2Build(st.DcctlVersion) {
 		if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall); err != nil {
 			return err
 		}
+	}
+	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
+		return err
+	}
+	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
+		return err
 	}
 	run.enter(installflow.StepInstallWriteIntent)
 	if err := stillHoldsTheCluster(ctx, st, "writing this cluster's credentials"); err != nil {
@@ -439,7 +454,7 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	var outputs InstallOutputs
 	if err := c.runStreamed("applying cluster prerequisites (OpenTofu)", "cluster prerequisites", func() error {
-		outputs, err = applyClusterPrereqs(ctx, st, st.ClusterUID, clusterVars, infraNamespace)
+		outputs, err = applyClusterPrereqs(ctx, st, tf, clusterVars, infraNamespace)
 		return err
 	}); err != nil {
 		return err

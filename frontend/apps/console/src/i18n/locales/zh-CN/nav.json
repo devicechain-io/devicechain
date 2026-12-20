@@ -1,4 +1,7 @@
 {
+  "search": "搜索",
+  "searchKey": "Ctrl K",
+  "searchMacKey": "⌘ K",
   "approvals": "审批",
   "home": "首页",
   "dashboards": "仪表板",

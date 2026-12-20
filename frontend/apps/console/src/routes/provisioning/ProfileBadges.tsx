@@ -25,7 +25,7 @@ export function ProfileBadges({
       {profile.trustAnchor && <Badge variant="secondary">{t('trustAnchors:certificateBadge')}</Badge>}
       {/* A certificate profile never has a secret, so "rotate required" would be a false alarm. */}
       {!profile.secretIssued && !profile.trustAnchor && (
-        <Badge variant="destructive" title={t('rotateRequiredHint')}>
+        <Badge variant="destructive" tooltip={t('rotateRequiredHint')}>
           {t('rotateRequiredBadge')}
         </Badge>
       )}

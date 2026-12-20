@@ -408,7 +408,7 @@ function CanvasEditorInner({
   const graphWarnings = (result?.diagnostics ?? []).filter((d) => !d.nodeId && d.severity === 'warning');
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" data-console-shortcuts="editor">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       <FidelityNotice fidelity={fidelity} onRetry={onRetry} />
 
@@ -496,7 +496,7 @@ function CanvasEditorInner({
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold">{t(NODE_CATALOG[(selected.data as CanvasNodeData).nodeType].labelKey)}</h4>
                 {(selected.data as CanvasNodeData).nodeType !== 'source' && (
-                  <Button variant="ghost" size="sm" onClick={removeSelected} title={t('canvasRemoveNodeTitle')}>
+                  <Button variant="ghost" size="sm" onClick={removeSelected} aria-label={t('canvasRemoveNodeTitle')} tooltip={t('canvasRemoveNodeTitle')}>
                     <Trash2 size={14} />
                   </Button>
                 )}

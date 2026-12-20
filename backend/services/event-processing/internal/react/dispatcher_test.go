@@ -304,11 +304,19 @@ func TestDispatchRaiseAlarmCarriesValue(t *testing.T) {
 	v := 42.5
 	ev := evt()
 	ev.Value = &v
+	ev.TriggeredAt = ev.OccurredTime
 	alarms := &fakeAlarmSink{}
-	d := NewDispatcher(fakeResolver{rule: raiseAlarmRule(""), found: true}, nil, alarms, nil, nil, newFakeMetrics())
+	rule := raiseAlarmRule("")
+	rule.Type = rules.TypeThreshold
+	rule.When.Metric = "temperature"
+	d := NewDispatcher(fakeResolver{rule: rule, found: true}, nil, alarms, nil, nil, newFakeMetrics())
 	d.Dispatch(context.Background(), ev)
 	if alarms.raised[0].Value == nil || *alarms.raised[0].Value != 42.5 {
 		t.Fatalf("value must flow to the alarm request; got %v", alarms.raised[0].Value)
+	}
+	if got := alarms.raised[0].DisplaySource; got == nil || got.ProfileVersionToken != "p@1" ||
+		got.ValueMetricKey != "temperature" || !got.UsesMetricUnit || !got.TriggeredAt.Equal(ev.TriggeredAt) {
+		t.Fatalf("wrong display source for the crossing sample: %+v", got)
 	}
 
 	// A value-less event carries a nil value through (an absence/duration fire has none).

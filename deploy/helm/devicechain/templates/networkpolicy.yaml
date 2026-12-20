@@ -410,6 +410,17 @@ spec:
       ports:
         - protocol: TCP
           port: {{ include "devicechain.authInternalPort" $root }}
+    {{- if include "devicechain.claimReadinessReleaseName" $root }}
+    - from:
+        {{- range $area := list "device-management" "command-delivery" }}
+        - podSelector:
+            matchLabels:
+              {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8444
+    {{- end }}
 {{- /*
   The share-link readers (Preview): who may reach them.
 

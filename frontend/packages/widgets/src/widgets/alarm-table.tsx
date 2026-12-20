@@ -21,6 +21,7 @@ import {
   optBoolean,
   optNumber,
   optString,
+  spaceVar,
   useElementSize,
   useSeverityColors,
   useWidgetSelect,
@@ -31,7 +32,7 @@ import {
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { AlarmTypeTabsStrip, panelDomId, tabDomId } from './alarm-type-tabs';
-import { severityColor, severityLabel } from './severity';
+import { activeAlarmSeverity, severityColor, severityLabel } from './severity';
 
 const cell: CSSProperties = { padding: '6px 10px', textAlign: 'left', whiteSpace: 'nowrap' };
 const headCell: CSSProperties = {
@@ -111,9 +112,12 @@ function rowDemandKey(alarm: AlarmRow): string {
     alarm.acknowledged,
     alarm.originatorType,
     alarm.originatorToken,
+    alarm.originatorName,
     alarm.deviceType ? (alarm.deviceType.name ?? alarm.deviceType.token) : '',
     alarm.alarmKey,
+    alarm.alarmName,
     alarm.lastValue,
+    alarm.unit,
     alarm.raisedTime,
   ].join('\u0001');
 }
@@ -193,10 +197,50 @@ function statusLabel(alarm: AlarmRow, strings: AlarmStrings['rows']): string {
   return alarm.acknowledged ? strings.acknowledged : strings.active;
 }
 
+function FilterChips({ label, choices, selected, setSelected }: {
+  label: string;
+  choices: Record<string, string>;
+  selected: string | undefined;
+  setSelected: (value: string | undefined) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1), alignItems: 'center' }}>
+      <span style={{ fontSize: fontVar('sm') }}>{label}</span>
+      {Object.entries(choices).map(([key, word]) => (
+        <button
+          key={key}
+          type="button"
+          aria-pressed={selected === key}
+          onClick={() => setSelected(selected === key ? undefined : key)}
+          style={{
+            fontSize: fontVar('sm'), color: css('foreground'), background: css(selected === key ? 'muted' : 'card'),
+            border: '1px solid ' + css(selected === key ? 'foreground' : 'border'), borderRadius: spaceVar(3),
+            fontWeight: selected === key ? 700 : 400, padding: spaceVar(1) + ' ' + spaceVar(2),
+          }}
+        >
+          {word}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamState>) {
-  const { alarms, total, loading } = data;
+  const { total, loading } = data;
   const strings = alarmStrings();
   const rowStrings = strings.rows;
+  const viewerFilters = optBoolean(widget.options, 'viewerFilters');
+  const [filterSeverity, setFilterSeverity] = useState<string>();
+  const [filterState, setFilterState] = useState<string>();
+  const filtering = viewerFilters && (filterSeverity !== undefined || filterState !== undefined);
+  const failed = data.error != null;
+  // Narrow the authorized, authored page already in view. Keep the server total to identify caps.
+  // Once its read fails, a filterable table cannot make previously hidden rows visible.
+  const visiblePage = viewerFilters && failed ? [] : data.alarms;
+  const alarms = filtering ? visiblePage.filter((alarm) =>
+    (filterSeverity === undefined || alarm.severity === filterSeverity) &&
+    (filterState === undefined || alarm.state === filterState)) : visiblePage;
+  const capped = total > data.alarms.length;
   // Actions render only when the runtime supplies a seam AND the viewer may write.
   const canAct = actions?.can('alarm:write') ?? false;
   const [sizeRef, size] = useElementSize<HTMLDivElement>();
@@ -270,6 +314,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   const typeColumn = typeWanted && shows('type');
   const columns = 5 + (statusColumn ? 1 : 0) + (raisedColumn ? 1 : 0) + (typeColumn ? 1 : 0) + (canAct ? 1 : 0);
   const text = narrow ? narrowCell : cell;
+  const compactHead = narrow ? { ...headCell, padding: narrowCell.padding, whiteSpace: narrowCell.whiteSpace } : headCell;
   // Opt-in directional flash on the triggering value, per row (keyed by alarm token).
   const flash = optBoolean(widget.options, 'flashOnChange');
   // Drill: when a `selectionTarget` slot is configured AND the renderer wired a selection
@@ -286,7 +331,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   const tab = tabs.find(({ token }) => token === selectedType);
 
   return (
-    <WidgetFrame title={title} flush boardExportRows={loading || dropped ? undefined : async () => {
+    <WidgetFrame title={title} severity={failed ? undefined : activeAlarmSeverity(alarms)} flush boardExportRows={loading || dropped || failed || (filtering && capped) ? undefined : async () => {
       const { roundTo } = await import('../history-model');
       return {
         name: [title || widget.id, tab?.name ?? tab?.token].filter(Boolean).join('-'),
@@ -321,6 +366,12 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             ? { role: 'tabpanel', id: panelDomId(idBase), 'aria-labelledby': tabDomId(idBase, dropped ? null : selectedType) }
             : { role: 'region', 'aria-label': rowStrings.scrollLabel })}
         >
+          {viewerFilters ? (
+            <div style={{ display: 'grid', gap: spaceVar(1), padding: spaceVar(2), color: css('foreground') }}>
+              <FilterChips label={rowStrings.severity} choices={strings.severity} selected={filterSeverity} setSelected={setFilterSeverity} />
+              <FilterChips label={rowStrings.status} choices={{ ACTIVE: rowStrings.active, CLEARED: rowStrings.cleared }} selected={filterState} setSelected={setFilterState} />
+            </div>
+          ) : null}
           <table
             ref={tableRef}
             style={{
@@ -334,7 +385,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             <thead>
               <tr>
                 <th style={{ ...headCell, width: 4, padding: 0 }} aria-hidden="true" />
-                <th scope="col" style={headCell}>
+                <th scope="col" style={compactHead}>
                   {rowStrings.severity}
                 </th>
                 {statusColumn ? (
@@ -342,7 +393,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                     {rowStrings.status}
                   </th>
                 ) : null}
-                <th scope="col" style={headCell}>
+                <th scope="col" style={compactHead}>
                   {rowStrings.originator}
                 </th>
                 {typeColumn ? (
@@ -350,10 +401,10 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                     {strings.deviceType}
                   </th>
                 ) : null}
-                <th scope="col" style={headCell}>
+                <th scope="col" style={compactHead}>
                   {rowStrings.alarm}
                 </th>
-                <th scope="col" style={{ ...headCell, textAlign: 'right' }}>
+                <th scope="col" style={{ ...compactHead, textAlign: 'right' }}>
                   {rowStrings.value}
                 </th>
                 {raisedColumn ? (
@@ -372,7 +423,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
               {alarms.length === 0 ? (
                 <tr>
                   <td colSpan={columns} style={{ ...cell, textAlign: 'center', color: css('muted-foreground') }}>
-                    {loading ? rowStrings.loading : rowStrings.empty}
+                    {failed ? rowStrings.readFailed : loading ? rowStrings.loading
+                      : filtering ? capped ? rowStrings.noLoadedMatches : rowStrings.noMatches
+                      : capped ? rowStrings.noLoadedMatches : rowStrings.empty}
                   </td>
                 </tr>
               ) : (
@@ -381,7 +434,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                   return (
                     <tr key={alarm.token} style={{ borderBottom: `1px solid ${css('border')}` }}>
                       <td aria-hidden="true" style={{ padding: 0, width: 4, background: color }} />
-                      <td style={cell}>
+                      <td style={text}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           <span
                             aria-hidden="true"
@@ -399,13 +452,14 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                           {alarm.deviceType ? (alarm.deviceType.name ?? alarm.deviceType.token) : '—'}
                         </td>
                       ) : null}
-                      <td style={text}>
-                        {hyphenBreaks(alarm.alarmKey)}
+                      <td style={text} title={alarm.alarmKey}>
+                        {hyphenBreaks(alarm.alarmName?.trim() || alarm.alarmKey)}
                       </td>
-                      <td style={{ ...cell, textAlign: 'right' }}>
+                      <td style={{ ...text, textAlign: 'right' }}>
                         <FlashValue
                           value={alarm.lastValue}
                           precision={precision}
+                          unit={alarm.unit ?? undefined}
                           enabled={flash}
                           identity={alarm.token}
                         />
@@ -428,8 +482,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             </tbody>
           </table>
         </div>
-        {total > alarms.length ? (
+        {failed || (viewerFilters && !loading) || capped ? (
           <div
+            role={viewerFilters || failed ? 'status' : undefined}
             style={{
               padding: '4px 10px',
               fontSize: fontVar('xs'),
@@ -437,7 +492,10 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
               borderTop: `1px solid ${css('border')}`,
             }}
           >
-            {rowStrings.shown(alarms.length, total)}
+            {failed ? rowStrings.readFailed
+              : filtering && capped ? rowStrings.filteredPage(alarms.length, data.alarms.length, total)
+              : capped ? rowStrings.shown(alarms.length, total)
+              : strings.breakdown.total(alarms.length)}
           </div>
         ) : null}
       </div>
@@ -461,13 +519,14 @@ function OriginatorCell({
   openBoard: boolean;
   strings: AlarmStrings['rows'];
 }) {
+  const token = alarm.originatorToken ?? alarm.originatorType;
+  const label = alarm.originatorName?.trim() || token;
   if (drillTo && alarm.originatorType === 'device' && alarm.originatorToken) {
-    const token = alarm.originatorToken;
     return (
       <button
         type="button"
         onClick={() => drillTo(token)}
-        title={openBoard ? openBoardLabel() : strings.drill(token)}
+        title={openBoard ? `${openBoardLabel()} · ${token}` : strings.drill(token)}
         style={{
           padding: 0,
           border: 'none',
@@ -479,11 +538,11 @@ function OriginatorCell({
           textUnderlineOffset: 2,
         }}
       >
-        {hyphenBreaks(token)}
+        {hyphenBreaks(label)}
       </button>
     );
   }
-  return <>{hyphenBreaks(alarm.originatorToken ?? alarm.originatorType)}</>;
+  return <span title={token}>{hyphenBreaks(label)}</span>;
 }
 
 const actionButton: CSSProperties = {

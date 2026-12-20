@@ -65,18 +65,16 @@ var (
 	// division by 97 (GSMA SGP.29 v1.1, EID.R01 and section 10). Every EID is issued with
 	// them, so one that fails was mistyped or truncated.
 	eidDigits = regexp.MustCompile(`^[0-9]{32}$`)
-	// An ICCID is 18 to 20 digits, and its check digit is deliberately NOT verified. ITU-T
-	// E.118 ends a card number of at most 19 digits with a Luhn digit, but cards are also
-	// issued with 20 digits and printed or reported without the check digit, and nothing in
-	// the value says which form it is. Refusing a working card is worse than keeping a typo.
+	// ICCID observations must include the Luhn check digit (ITU-T E.118, section 4.1).
 	iccidDigits = regexp.MustCompile(`^[0-9]{18,20}$`)
 
 	// The messages never quote the value: it would reach logs and API responses.
-	errESIMEID   = integrity.NewRefusal(integrity.ClassInvalid, "an EID must be 32 decimal digits with valid check digits")
-	errESIMICCID = integrity.NewRefusal(integrity.ClassInvalid, "an ICCID must be 18 to 20 decimal digits, optionally padded to 20 characters with F")
-	errESIMLabel = integrity.NewRefusal(integrity.ClassInvalid, "an eSIM profile or provider label must be 1 to 128 characters without surrounding spaces, and may not contain an identifier")
-	errESIMRead  = errors.New("could not read eSIM inventory")
-	errESIMWrite = errors.New("could not record eSIM inventory")
+	errESIMEID        = integrity.NewRefusal(integrity.ClassInvalid, "an EID must be 32 decimal digits with valid check digits")
+	errESIMICCID      = integrity.NewRefusal(integrity.ClassInvalid, "an ICCID must be 18 to 20 decimal digits with a valid check digit, optionally padded to 20 characters with F")
+	errESIMLabel      = integrity.NewRefusal(integrity.ClassInvalid, "an eSIM profile or provider label must be 1 to 128 characters without surrounding spaces, and may not contain an identifier")
+	errESIMRead       = errors.New("could not read eSIM inventory")
+	errESIMWrite      = errors.New("could not record eSIM inventory")
+	errESIMSQLLogging = errors.New("eSIM identifier access requires PostgreSQL bind parameter redaction")
 
 	// ErrESIMIdentifierInUse refuses an observation whose EID or ICCID another live device of
 	// the tenant already holds. It carries CONFLICT and does not say which device holds it.
@@ -96,7 +94,7 @@ func canonicalESIMIdentifiers(eid, iccid *string) (*string, error) {
 	if len(digits) == 20 {
 		digits = strings.TrimRight(digits, "Ff")
 	}
-	if !iccidDigits.MatchString(digits) {
+	if !iccidDigits.MatchString(digits) || !validICCIDCheckDigit(digits) {
 		return nil, errESIMICCID
 	}
 	return &digits, nil
@@ -108,6 +106,45 @@ func validEIDCheckDigits(eid string) bool {
 		remainder = (remainder*10 + int(digit-'0')) % 97
 	}
 	return remainder == 1
+}
+
+func validICCIDCheckDigit(iccid string) bool {
+	sum := 0
+	for i := range len(iccid) {
+		digit := int(iccid[i] - '0')
+		if (len(iccid)-i)%2 == 0 {
+			digit *= 2
+			if digit > 9 {
+				digit -= 9
+			}
+		}
+		sum += digit
+	}
+	return sum%10 == 0
+}
+
+// protectESIMSQL runs on the transaction that binds identifiers. A restricted role
+// can suppress parameters on errors. If the server logs successful statements, its
+// operator must suppress bind parameters there too before we send any identifiers.
+func protectESIMSQL(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if err := tx.Exec(`SET LOCAL log_parameter_max_length_on_error = 0`).Error; err != nil {
+		return err
+	}
+	var safe bool
+	if err := tx.Raw(`SELECT current_setting('log_parameter_max_length')::integer = 0 OR (
+		current_setting('log_statement') IN ('none', 'ddl') AND
+		current_setting('log_min_duration_statement') = '-1' AND
+		current_setting('log_min_duration_sample') = '-1' AND
+		current_setting('log_transaction_sample_rate')::numeric = 0)`).Scan(&safe).Error; err != nil {
+		return err
+	}
+	if !safe {
+		return errESIMSQLLogging
+	}
+	return nil
 }
 
 // validESIMLabel keeps identifiers out of the labels, which readers without the identifier
@@ -135,17 +172,19 @@ func validESIMLabel(label *string) bool {
 
 // RecordESIMObservation is for authenticated ingest paths. The caller derives the source
 // and tenant from the authenticated sender and supplies the resolved device's internal ID.
+// Create, update, bulk, import and self-registration do not write inventory.
 //
 // Each newer observation replaces the whole snapshot (see ESIMInventory): a nil field clears
 // the stored value, and an empty string is refused, so a caller maps "not reported" to nil.
-// An operator seed is a fallback until the first device report.
+// The observation time alone determines which source wins.
 //
 // False with no error means the observation changed nothing: it is stale or a duplicate, it is
-// a seed for a device that has reported, it predates the unit now in the field (ReplaceDevice),
+// it predates the unit now in the field (ReplaceDevice),
 // or the tenant has no such device. An identifier another device holds is
 // ErrESIMIdentifierInUse, but only for an observation that would otherwise be recorded.
 func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory) (bool, error) {
-	if _, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) {
 		return false, auth.ErrForbidden
 	}
 	if err := refuseScopedWrite(ctx); err != nil {
@@ -182,17 +221,14 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 	err = db.Transaction(func(tx *gorm.DB) error {
 		// The row lock orders this with ReplaceDevice and with other observations of the same
 		// device: everything read below is what the write at the end applies to.
-		var current Device
-		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
-			Where("id = ?", deviceID).First(&current).Error; err != nil {
+		current, err := rdb.LockPinned[Device](tx, deviceID, "NO KEY UPDATE")
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
 			return err
 		}
-		if stored := current.ESIM; stored.ObservedAt != nil &&
-			(!observedAt.After(*stored.ObservedAt) ||
-				(observation.Source == ESIMOperatorSeed && stored.Source == ESIMDeviceReport)) {
+		if stored := current.ESIM; stored.ObservedAt != nil && !observedAt.After(*stored.ObservedAt) {
 			return nil
 		}
 		var replaced []DeviceReplacement
@@ -203,8 +239,18 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 		if len(replaced) > 0 && !observedAt.After(replaced[0].OccurredTime) {
 			return nil
 		}
-		// Ask before writing. The unique indexes decide a race, but the database logs the
-		// value of a key it refuses, so the ordinary duplicate must not reach them.
+		if err := protectESIMSQL(tx); err != nil {
+			return err
+		}
+		// Serialise claims within the tenant before checking for duplicates. This keeps
+		// expected conflicts out of PostgreSQL's unique-violation DETAIL, which can
+		// include the key even when bind parameters are redacted.
+		if tx.Dialector.Name() == "postgres" {
+			key := rdb.AdvisoryLockKey(tenant + "\x00esim-claim\x00")
+			if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, key).Error; err != nil {
+				return err
+			}
+		}
 		for column, id := range map[string]*string{"esim_eid": observation.EID, "esim_iccid": iccid} {
 			if id == nil {
 				continue
@@ -231,8 +277,10 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 	switch {
 	case err == nil:
 		return recorded, nil
-	case conflict.Is(err):
+	case conflict.Is(err), rdb.IsUniqueViolation(err):
 		return false, ErrESIMIdentifierInUse
+	case errors.Is(err, errESIMSQLLogging):
+		return false, errESIMSQLLogging
 	case ctx.Err() != nil:
 		return false, ctx.Err()
 	default:

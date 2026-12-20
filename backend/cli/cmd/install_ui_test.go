@@ -16,7 +16,6 @@ import (
 	"github.com/devicechain-io/dcctl/internal/installplain"
 	"github.com/devicechain-io/dcctl/internal/installtui"
 	"github.com/devicechain-io/dcctl/internal/installtui/terminal"
-	"github.com/spf13/cobra"
 )
 
 // installUIPairs are characterised runs repeated with a --ui flag. The child's streams are
@@ -328,80 +327,58 @@ func probeOf(mut func(*terminal.Inputs), asked *int) func() terminal.Inputs {
 	}
 }
 
-// 🔴 --ui DEFAULTS TO plain, ON install AND ON bootstrap (v1.11): the flag's own default.
-// The default flips to auto in v2.0 and not before.
-func TestUIDefaultsToPlain(t *testing.T) {
-	if defaultInstallUI != terminal.Plain {
-		t.Fatalf("defaultInstallUI is %q, want plain", defaultInstallUI)
-	}
-	for _, c := range []*cobra.Command{installCmd, bootstrapCmd} {
-		f := c.Flags().Lookup("ui")
-		if f == nil || f.DefValue != string(terminal.Plain) {
-			t.Errorf("dcctl %s: --ui defaults to %v, want plain", c.Name(), f)
-		}
-	}
-}
-
-// 🔴 WITHOUT --ui, install IS PLAIN ON EVERY TERMINAL and never even looks at it.
-func TestInstallWithoutUIIsPlainEverywhere(t *testing.T) {
+func TestInstallDefaultAndAutoPresenter(t *testing.T) {
 	saveUI, saveSplash, saveDev, saveProbe, saveNew := installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI
 	t.Cleanup(func() {
 		installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveSplash, saveDev, saveProbe, saveNew
 	})
 	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
-	installUI, installNoSplash = installCmd.Flags().Lookup("ui").DefValue, false
-	for _, mut := range append(unattendedRunsTerminals(), attendedRunsTerminals()...) {
-		asked := 0
-		probeInstallTerminal, installDev = probeOf(mut, &asked), false
-		p, err := installPresenterFor(bootstrap.InstallOptions{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, plain := p.(installplain.Presenter); !plain || asked != 0 {
-			t.Errorf("an install without --ui got %T after %d probe(s), want the plain presenter, unprobed", p, asked)
-		}
+	installNoSplash = false
+	for _, mode := range []struct{ name, value string }{
+		{"default", installCmd.Flags().Lookup("ui").DefValue},
+		{"explicit auto", "auto"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			installUI = mode.value
+			for _, c := range unattendedRuns {
+				t.Run(c.name, func(t *testing.T) {
+					asked := 0
+					probeInstallTerminal, installDev = probeOf(c.terminal, &asked), c.dev
+					p, err := installPresenterFor(bootstrap.InstallOptions{Options: bootstrap.Options{AssumeYes: c.yes, DryRun: c.dryRun}}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, plain := p.(installplain.Presenter); !plain {
+						t.Errorf("presenter = %T, want plain", p)
+					}
+					wantProbes := 0
+					if c.probes {
+						wantProbes = 1
+					}
+					if asked != wantProbes {
+						t.Errorf("terminal probed %d time(s), want %d", asked, wantProbes)
+					}
+				})
+			}
+			for _, c := range attendedRuns {
+				t.Run(c.name, func(t *testing.T) {
+					asked := 0
+					probeInstallTerminal, installDev = probeOf(c.terminal, &asked), false
+					p, err := installPresenterFor(bootstrap.InstallOptions{}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f, isTUI := p.(fakeTUI)
+					if !isTUI || !f.caps.TUI || f.caps.ProgressOnly || asked != 1 {
+						t.Errorf("presenter = %T, capabilities = %+v after %d probe(s), want the guided terminal UI after one probe", p, f.caps, asked)
+					}
+				})
+			}
+		})
 	}
 }
 
-// 🔴 --ui=auto STILL RESOLVES TO PLAIN ON EVERY UNATTENDED PATH, and to the terminal UI
-// only for a person at an interactive terminal.
-func TestExplicitAutoIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T) {
-	saveUI, saveSplash, saveDev, saveProbe, saveNew := installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI
-	t.Cleanup(func() {
-		installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveSplash, saveDev, saveProbe, saveNew
-	})
-	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
-	installUI, installNoSplash = "auto", false
-
-	for _, c := range unattendedRuns {
-		asked := 0
-		probeInstallTerminal, installDev = probeOf(c.terminal, &asked), c.dev
-		p, err := installPresenterFor(bootstrap.InstallOptions{Options: bootstrap.Options{AssumeYes: c.yes, DryRun: c.dryRun}}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, plain := p.(installplain.Presenter); !plain {
-			t.Errorf("%s: an unattended install with --ui=auto got %T, want the plain presenter", c.name, p)
-		}
-		if (asked > 0) != c.probes {
-			t.Errorf("%s: the terminal was probed %d time(s), want probed %t", c.name, asked, c.probes)
-		}
-	}
-	for _, c := range attendedRuns {
-		asked := 0
-		probeInstallTerminal, installDev = probeOf(c.terminal, &asked), false
-		p, err := installPresenterFor(bootstrap.InstallOptions{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f, isTUI := p.(fakeTUI)
-		if !isTUI || !f.caps.TUI || f.caps.ProgressOnly {
-			t.Errorf("%s: --ui=auto at an interactive terminal got %T %+v, want the full terminal UI", c.name, p, f.caps)
-		}
-	}
-}
-
-// 🔴 THE HINT IS PRINTED ONLY ON AN INTERACTIVE RUN THAT TOOK THE DEFAULT --ui, and on
+// 🔴 BOOTSTRAP PRINTS THE HINT ONLY ON AN INTERACTIVE RUN THAT TOOK THE DEFAULT --ui, and on
 // stderr: never with --ui given (any value), --yes, --dev, --dry-run, --output json, a
 // redirected stream, CI, or TERM empty or dumb.
 func TestSuggestTerminalUI(t *testing.T) {

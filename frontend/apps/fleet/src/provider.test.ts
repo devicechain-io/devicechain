@@ -77,3 +77,10 @@ it.each([
   const client = new ProviderClient(session, 'north', async () => Response.json({ code }, { status }));
   await expect(client.planAdoption(binding)).rejects.toMatchObject({ key });
 });
+
+it('distinguishes a candidate mismatch from an unknown release', async () => {
+  const client = new ProviderClient(session, 'north', async () => Response.json({
+    code: 'ReleaseCatalogUnavailable', reason: 'PrereleaseCatalogMismatch', release: 'v2.0.0',
+  }, { status: 422 }));
+  await expect(client.planAdoption(binding)).rejects.toMatchObject({ key: 'candidate' });
+});

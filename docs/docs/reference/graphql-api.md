@@ -67,7 +67,7 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `notification-management` | notification channels and policies |
 | `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts. The `default` and `full` profiles include the area; deployments using `telemetry` or `ingest-only` must opt in (see below) |
 | `ai-inference` | a single call, `inferRuleCandidate`, backing natural-language rule authoring — present only when the optional inference service is enabled |
-| `automation` | Preview. When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
+| `automation` | When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
 
 In Preview, `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
@@ -80,12 +80,12 @@ are authorized for the superuser or operator:
 |---|---|
 | `/api/user-management/admin/graphql` | the instance admin API — identity directory, memberships, role catalog, tenant registry and tiers |
 | `/api/user-management/settings/graphql` | instance settings |
-| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`, Preview) |
-| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`, Preview) |
+| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`) |
+| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`) |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
 | `/api/device-management/admin/graphql` | initialization of the bulk-change evidence issuer and publication of its public trust document |
 
-Both Preview usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
+Both usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a whole-number lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
 Each `tenantEventUsage` request reads the daily totals and `complete` from the same database snapshot. `complete=true` means all 24 hourly rollups are final; an event stored after its hour was finalized is not counted.
 
@@ -133,22 +133,14 @@ as `CANCELLED` with your reason recorded, journals the change under your name, a
 find out what the device runs, which may be either version, so check its inventory before relying on either.
 [Over-the-air updates](../concepts/over-the-air-updates.md) describes the lifecycle and the settings. The artifact content itself is not sent
 through GraphQL: it is uploaded with `PUT /api/update-management/updates/artifacts/{token}/content`,
-authenticated with a tenant access token that holds `artifact:write`. The chart gives that route an Ingress of its own, with the request-body limit set by
-`ingress.uploadMaxBodySize` (default `1g`) and request buffering turned off. On the Gateway front end, which a
-new install uses, the controller's own installation does this instead: Traefik streams the body uncapped and the
-service enforces its ceiling. Behind any other ingress
-controller set the same two things on that path: for ingress-nginx, `nginx.ingress.kubernetes.io/proxy-body-size`
-at or above your largest artifact, and `nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`. Without the
-second, nginx reads the whole body to disk before the service sees the request, so the token is not checked
-until the entire image has arrived.
+authenticated with a tenant access token that holds `artifact:write`. The Gateway serves that route with no body cap and no buffering: Traefik streams the body and the service enforces its ceiling, so the token is checked before the image is read. If you route the API through a controller of your own, make sure it does not buffer the request body to disk before the service sees it, and that its body limit is at or above your largest artifact.
 
 A device fetches an assigned artifact from `GET /api/update-management/updates/download/{artifact}?cap=...`.
 The request carries no tenant credential: `cap` is a capability the platform sent the device over its
 authenticated MQTT session, naming one artifact for one device under one assignment, and it expires within
 fifteen minutes. A device that needs longer asks again and is given a new capability for the same artifact.
-Because `cap` is in the query string, the chart renders this route on an Ingress of its own with the
-ingress-nginx access log turned off; behind any other ingress controller, make sure the query string of
-`/api/update-management/updates/download/` is not written to an access log.
+Because `cap` is in the query string, it must not reach an access log. Traefik's access log is off by default; if you turn it on, or put another proxy in front, make sure the query string of
+`/api/update-management/updates/download/` is not written to it.
 The endpoint answers `Range` requests with `206`, so an interrupted download resumes where it stopped, and it
 refuses a forged, expired or no-longer-current capability before it reads any of the artifact. The public
 URL a device is sent to is `updates.downloadBaseUrl`. Unless you set it, the chart derives it from the

@@ -152,6 +152,10 @@ var tableSweepExemptions = map[string]string{
 	"dashboard-management.dashboard_share_link_audits": "written only when a public share link is created or revoked, " +
 		"which a seeded tenant cannot reach while share links are off for it (DC_DASHBOARD_SHARE_LINK_TENANTS is a " +
 		"deployment setting); the table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_actuation_policies": "created only by changing the tenant's opt-in. The probe leaves actuation " +
+		"disabled and sweeps the default through intentActuationPolicy. The purge drill seeds the tenant row.",
+	"automation.intent_promotions": "requires an opted-in tenant and a published intent with 24 hours of shadow evidence. " +
+		"The probe seeds only a draft. The promotion workflow tests cover reviews and the purge drill seeds the tenant row.",
 	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
 		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
 		"table's tenant column is proved by the purge coverage gate.",
@@ -416,15 +420,28 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 
+	"command-delivery.control_activation_identities": "command activation is not served. The owner migration and purge drill cover this private tenant fence.",
+	"command-delivery.command_dispatch_gates":        "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.command_dispatch_reservations": "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.control_handoff_receipts":      "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
+
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
+	"device-management.control_activation_identities": "DM activation identity is written only by the unserved signed coordinator. Ordinary configuration writes cannot stage a tenant.",
+	"device-management.control_activation_releases":   "DM release proofs require signed coordinator authorization. Ordinary configuration writes cannot release a tenant.",
+	"device-management.control_hold_intents": "a control hold waiting for commands already being sent to finish. " +
+		"A row exists only while a tenant is enforced, and this release enforces nothing.",
 	"device-management.control_activation_stages": "a tenant's prepared activation stamp in device-management. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
 
-	"user-management.iam_control_activation_events": "the tenant activation audit trail. Only isolated " +
-		"fixtures drive the coordinator. No served policy change can prepare or acknowledge an epoch.",
+	"user-management.iam_control_activation_events":       "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
+	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
+	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
+	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

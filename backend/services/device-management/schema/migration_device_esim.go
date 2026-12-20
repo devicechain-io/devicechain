@@ -44,15 +44,28 @@ var esimIdentifierIndexes = []struct{ name, column string }{
 // NewBoundedProbeIndexesSchema does.
 func NewDeviceESIMSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270405000111",
+		ID: "20270406000002",
 		Migrate: func(tx *gorm.DB) error {
-			if err := tx.Exec(`ALTER TABLE "device-management"."devices"
+			// Bound the exclusive lock wait so a busy old pod cannot leave device traffic
+			// queued behind this ALTER. Commit before the concurrent index builds.
+			if err := tx.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Exec(`SET LOCAL lock_timeout = '500ms'`).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`ALTER TABLE "device-management"."devices"
 			ADD COLUMN IF NOT EXISTS esim_eid text,
 			ADD COLUMN IF NOT EXISTS esim_iccid text,
 			ADD COLUMN IF NOT EXISTS esim_active_profile text,
 			ADD COLUMN IF NOT EXISTS esim_connectivity_provider text,
 			ADD COLUMN IF NOT EXISTS esim_source text,
 			ADD COLUMN IF NOT EXISTS esim_observed_at timestamptz;`).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(clearESIMAfterReplacement).Error; err != nil {
+					return err
+				}
+				return tx.Exec(installESIMReplacementTrigger).Error
+			}); err != nil {
 				return err
 			}
 			for _, index := range esimIdentifierIndexes {
@@ -84,3 +97,21 @@ func buildESIMIdentifierIndex(tx *gorm.DB, name, column string) error {
 		` ON "device-management"."devices" (tenant_id, ` + column + `) ` +
 		`WHERE deleted_at IS NULL AND ` + column + ` IS NOT NULL`).Error
 }
+
+// Old pods journal a physical replacement without knowing about inventory. The
+// trigger keeps their journal insert and inventory invalidation atomic as well.
+const clearESIMAfterReplacement = `CREATE OR REPLACE FUNCTION "device-management".clear_esim_after_replacement() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    UPDATE "device-management".devices
+       SET esim_eid = NULL, esim_iccid = NULL, esim_active_profile = NULL,
+           esim_connectivity_provider = NULL, esim_source = NULL, esim_observed_at = NULL
+     WHERE id = NEW.device_id AND tenant_id = NEW.tenant_id AND esim_observed_at IS NOT NULL;
+    RETURN NEW;
+END;
+$$;`
+
+const installESIMReplacementTrigger = `CREATE OR REPLACE TRIGGER clear_esim_after_replacement
+    AFTER INSERT ON "device-management".device_replacements
+    FOR EACH ROW EXECUTE FUNCTION "device-management".clear_esim_after_replacement();`

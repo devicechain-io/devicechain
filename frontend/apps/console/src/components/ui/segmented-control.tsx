@@ -33,6 +33,7 @@
 // `data-state`, so that badge restyles itself on selection through
 // `group-data-[state=checked]:…` rather than needing a render prop.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import * as React from 'react';
 import * as RadioGroupPrimitive from '@radix-ui/react-radio-group';
 
@@ -49,8 +50,8 @@ export interface SegmentedOption<T extends string> {
    * algorithm), but only this one states the intent.
    */
   ariaLabel?: string;
-  /** Native tooltip. Usually the same text as `ariaLabel` on an icon-only segment. */
-  title?: string;
+  /** Hover and keyboard hint, usually the name of an icon-only segment. */
+  tooltip?: string;
   disabled?: boolean;
   /** Per-segment styling, appended last. The only way to style a `bare` segment. */
   className?: string;
@@ -92,14 +93,14 @@ const TONE: Record<
   inset: {
     track: 'items-center gap-1 rounded-md border border-border bg-background p-0.5',
     segment: 'rounded-sm',
-    checked: 'bg-primary text-primary-foreground',
+    checked: 'bg-primary-fill text-primary-foreground',
     unchecked: 'text-muted-foreground hover:text-foreground',
     sized: true,
   },
   joined: {
     track: 'overflow-hidden rounded-md border border-border',
     segment: '',
-    checked: 'bg-primary text-primary-foreground',
+    checked: 'bg-primary-fill text-primary-foreground',
     unchecked: 'text-muted-foreground hover:bg-muted hover:text-foreground',
     sized: true,
   },
@@ -151,26 +152,26 @@ export function SegmentedControl<T extends string>({
     >
       {leading}
       {options.map((opt) => (
-        <RadioGroupPrimitive.Item
-          key={opt.value}
-          value={opt.value}
-          data-shot-option={opt.value}
-          disabled={opt.disabled}
-          aria-label={opt.ariaLabel}
-          title={opt.title}
-          className={cn(
-            'group flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            'disabled:cursor-not-allowed disabled:opacity-50',
-            look.sized && SIZE[size],
-            look.segment,
-            value === opt.value ? look.checked : look.unchecked,
-            fill && 'flex-1',
-            opt.className,
-          )}
-        >
-          {opt.label}
-        </RadioGroupPrimitive.Item>
+        <TextTooltip key={opt.value} text={opt.tooltip}>
+          <RadioGroupPrimitive.Item
+            value={opt.value}
+            data-shot-option={opt.value}
+            disabled={opt.disabled}
+            aria-label={opt.ariaLabel}
+            className={cn(
+              'group flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              'disabled:cursor-not-allowed disabled:opacity-50',
+              look.sized && SIZE[size],
+              look.segment,
+              value === opt.value ? look.checked : look.unchecked,
+              fill && 'flex-1',
+              opt.className,
+            )}
+          >
+            {opt.label}
+          </RadioGroupPrimitive.Item>
+        </TextTooltip>
       ))}
     </RadioGroupPrimitive.Root>
   );

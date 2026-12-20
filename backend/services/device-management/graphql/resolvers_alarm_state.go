@@ -45,6 +45,8 @@ type AlarmResolver struct {
 	// it in hand (setAlarmDisposition), so the field is answered without a read. dispositionKnown
 	// says the value is authoritative; otherwise Disposition reads it.
 	suppressionPage *alarmSuppressionPage
+	displayOnce     sync.Once
+	displayPage     *alarmDisplayPage
 
 	disposition      *model.AlarmDisposition
 	dispositionKnown bool
@@ -145,11 +147,12 @@ type AlarmDispositionResolver struct {
 // time any label on the page asks for its alarm, and shares the answer with the rest. The read is
 // the caller's own, so an alarm the caller cannot see is absent and its labels answer null.
 type dispositionPageAlarms struct {
-	ids   []uint
-	once  sync.Once
-	byId  map[uint]*model.Alarm
-	err   error
-	reads int // AlarmsById calls made, for the test that pins one per page
+	ids     []uint
+	once    sync.Once
+	byId    map[uint]*model.Alarm
+	err     error
+	reads   int // AlarmsById calls made, for the test that pins one per page
+	display *alarmDisplayPage
 }
 
 func (p *dispositionPageAlarms) get(ctx context.Context, s *SchemaResolver, id uint) (*model.Alarm, error) {
@@ -161,6 +164,7 @@ func (p *dispositionPageAlarms) get(ctx context.Context, s *SchemaResolver, id u
 			return
 		}
 		p.byId = make(map[uint]*model.Alarm, len(found))
+		p.display = &alarmDisplayPage{alarms: alarmRows(found)}
 		for _, a := range found {
 			p.byId[a.ID] = a
 		}
@@ -184,7 +188,7 @@ func (r *AlarmDispositionResolver) Alarm(ctx context.Context) (*AlarmResolver, e
 	if err != nil || alarm == nil {
 		return nil, err
 	}
-	return &AlarmResolver{M: *alarm, S: r.S, C: ctx}, nil
+	return &AlarmResolver{M: *alarm, S: r.S, C: ctx, displayPage: page.display}, nil
 }
 
 func (r *AlarmDispositionResolver) RaisedTime() string {
@@ -245,15 +249,14 @@ type AlarmSearchResultsResolver struct {
 	M model.AlarmSearchResults
 	S *SchemaResolver
 	C context.Context
+
+	once      sync.Once
+	resolvers []*AlarmResolver
 }
 
 func (r *AlarmSearchResultsResolver) Results() []*AlarmResolver {
-	resolvers := make([]*AlarmResolver, 0)
-	page := &alarmSuppressionPage{alarms: r.M.Results}
-	for _, current := range r.M.Results {
-		resolvers = append(resolvers, &AlarmResolver{M: current, S: r.S, C: r.C, suppressionPage: page})
-	}
-	return resolvers
+	r.once.Do(func() { r.resolvers = alarmPageResolvers(r.M.Results, r.S, r.C) })
+	return r.resolvers
 }
 
 func (r *AlarmSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {

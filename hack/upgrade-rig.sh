@@ -109,6 +109,20 @@
 #                                 the real bundle (truncated, re-signed, wrong tenant/issuer, too few
 #                                 targets, success after interruption, an OPEN download as a purge); a
 #                                 missing sample fails the phase. STANDALONE: 'all' does not run it.
+#   hack/upgrade-rig.sh upgrade v20-continuity
+#                                 with the verified v1.18/v2 RC CLI pair, carry held MQTT commands,
+#                                 a signed export and a published automation intent through one roll.
+#   hack/upgrade-rig.sh upgrade v20-interrupt
+#                                 on a separate fresh fixture, kill the CLI after declaration and
+#                                 during pending Helm apply. The unchanged rerun must be REFUSED (from
+#                                 v1.18 dcctl refuses a pending Helm revision on purpose, and a killed run
+#                                 also leaves the cluster lock); the drill takes only the steps dcctl
+#                                 prints (`instances reclaim`, deleting the stuck revision's record), never
+#                                 a Helm rollback, then reruns the same command, which must succeed.
+#   hack/upgrade-rig.sh v20-report continuity|interrupt
+#                                 replay the appropriate verdicts and controls for this session.
+#   hack/upgrade-rig.sh selftest v20
+#                                 feed all four judges recorded evidence and check interruption wiring.
 #   hack/upgrade-rig.sh automation the automation area is enabled on the upgraded instance while BASELINE pods
 #                                 still serve: its migration finishes before its first pod exists, the
 #                                 baseline pods carry on, a baseline user-management with no credential for
@@ -228,6 +242,17 @@
 
 # shellcheck disable=SC2030,SC2031 # the self-tests set globals inside their own subshell on purpose
 set -euo pipefail
+
+if [[ "${1:-}" == --self-test ]]; then set -- selftest "${@:2}"; fi
+# The self-tests are offline, and their cases set what they need themselves. A DC_* setting left over
+# from a real drill must not reach them: with DC_V118_TARGET_DCCTL exported, `selftest bulkroll`
+# replaced its stub with that binary and ran a real `dcctl install`. Cleared here, before anything
+# below reads one. selftest_environment proves it.
+case "${1:-}" in
+selftest | --self-test)
+  while IFS= read -r inherited; do unset "$inherited"; done < <(compgen -e DC_)
+  ;;
+esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -542,9 +567,11 @@ esac
 
 work="${DC_UPGRADE_WORK:-$HOME/.devicechain-upgrade-rig}"
 baseline_src="$work/src"
+release_target_cli=0
 # Every phase is a separate process. Select both paths before dispatch,
 # including for phases that call the CLI without first building it.
 select_drill_clis() {
+  release_target_cli=0
   case "${DC_UPGRADE_CANDIDATE:-0}" in
   1)
     [[ "$upgrade_images" == pull && "$upgrade_tag" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ &&
@@ -554,12 +581,29 @@ select_drill_clis() {
     target_dcctl="${DC_TARGET_CLI:-}"
     [[ -f "$baseline_dcctl" && -x "$baseline_dcctl" && -f "$target_dcctl" && -x "$target_dcctl" &&
        ! "$baseline_dcctl" -ef "$target_dcctl" ]] || fail "both verified dcctl binaries are required"
+    [[ -z "${DC_V118_TARGET_DCCTL:-}" ]] || fail "unexpected v1.18 CLI with the v2 candidate pair"
+    release_target_cli=1
     ;;
   0)
     [[ -z "${DC_BASELINE_CLI:-}${DC_TARGET_CLI:-}" ]] || fail "unexpected partial candidate handoff"
     goexe="$(go env GOEXE)"
     baseline_dcctl="$baseline_src/backend/cli/build/dcctl$goexe"
     target_dcctl="$repo_root/backend/cli/build/dcctl$goexe"
+    if [[ -n "${DC_V118_TARGET_DCCTL:-}" ]]; then
+      resolve_baseline_tag
+      [[ "$upgrade_images" == pull && "$baseline_tag" == v1.17.0 &&
+         "$upgrade_tag" =~ ^v1\.18\.0-rc\.(0|[1-9][0-9]*)$ &&
+         "$DC_V118_TARGET_DCCTL" == /* && -f "$DC_V118_TARGET_DCCTL" && -x "$DC_V118_TARGET_DCCTL" ]] ||
+        fail "DC_V118_TARGET_DCCTL requires an absolute executable path for the v1.18 pull rehearsal"
+      local stamped
+      stamped="$("$DC_V118_TARGET_DCCTL" version --short)" || fail "cannot read the release dcctl version"
+      [[ "${stamped#v}" == "${upgrade_tag#v}" ]] || fail "stamped dcctl version disagrees with $upgrade_tag"
+      stamped="$("$DC_V118_TARGET_DCCTL" version)" || fail "cannot read the release dcctl manifest"
+      grep -Eq '^[[:space:]]*manifest:[[:space:]]+sha256:[[:xdigit:]]{64}[[:space:]]' <<<"$stamped" ||
+        fail "the v1.18 dcctl needs a release manifest stamp"
+      target_dcctl="$DC_V118_TARGET_DCCTL"
+      release_target_cli=1
+    fi
     ;;
   *) fail "invalid candidate mode" ;;
   esac
@@ -856,6 +900,10 @@ DC_BASELINE_TAG to the release being upgraded FROM."
 chart it is about to deploy belongs to the same release as the images. Fetch the tag
 (the release pipeline checks it out), or drill the build path instead."
 
+    # The release CLI supplies its own embedded chart. The checkout comparison
+    # below guards the CLI built from this checkout.
+    [[ "$release_target_cli" != 1 ]] || return 0
+
     # Compared as the CHART's tree, not as the commit. A commit test would refuse a
     # branch that has not touched the chart at all, whose deployment of it is
     # byte-for-byte what the release ships — a legitimate drill, and the only way
@@ -1062,9 +1110,8 @@ build_baseline_dcctl() {
 # the OLD overlay, which is a subtler version of the defect this whole check
 # exists to catch: an operator that looks upgraded and a CRD set that is not.
 #
-# Only the verified candidate path uses the stamped release archive.
 build_target_dcctl() {
-  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+  if [[ "$release_target_cli" == 1 ]]; then
     [[ -x "$target_dcctl" ]] || fail "verified target CLI disappeared"
     return
   fi
@@ -1157,6 +1204,16 @@ tofu_default_any() {
     [[ -n "$out" ]] && { printf '%s\n' "$out"; return 0; }
   done
   return 0
+}
+
+# baseline_knows_unscoped_setting says whether the baseline chart (the directory given) renders
+# DC_UNSCOPED_CLIENT_CREDENTIALS, that is, knows functionalAreas.user-management.unscopedClientCredentials.
+# v1.17 does not. v2.0 refuses a resource-bound client_credentials request without a scope whatever
+# the setting says, and dcctl refuses to enter v2.0 while a v1.18 user-management pod is not
+# enforcing, so such a baseline is installed with it set to enforce.
+baseline_knows_unscoped_setting() {
+  local chart="${1:?}"
+  grep -qs 'DC_UNSCOPED_CLIENT_CREDENTIALS' "$chart/templates/deployment.yaml"
 }
 
 pin_baseline_charts() {
@@ -1526,17 +1583,19 @@ cmd_images() {
 }
 
 image_census() {
-  k get pods -A -o json | jq -cer --arg reg "$1/" --arg tag "$2" '
+  k get pods -A -o json | jq -cer -L "$repo_root/hack/lib" --arg reg "$1/" --arg tag "$2" '
+    include "upgrade-image";
     [.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running") as $pod
      | $pod.spec.containers[] as $c | ($c.image | split("@")[0]) as $ref
+     | (($ref | startswith($reg) and endswith(":" + $tag)) and ($c.image | release_image($ref))) as $matches
      | if $pod.metadata.labels["devicechain.io/functional-area"] == $c.name or
           ($ref | test("/(operator|frontend):"))
-       then if (($ref | startswith($reg)) and ($ref | endswith(":" + $tag))) then .
-            else error("unexpected release image " + $ref) end
-       else select(($ref | startswith($reg)) and ($ref | endswith(":" + $tag))) end
+       then if $matches then . else error("unexpected release image " + $c.image) end
+       else select($matches) end
      | ([$pod.status.containerStatuses[]? | select(.name == $c.name)][0]) as $status
-     | if ($status.ready and ($status.imageID | test("sha256:[0-9a-f]{64}$")))
-       then [$ref, ($status.imageID | match("sha256:[0-9a-f]{64}$").string)]
+     | ($status.imageID | runtime_digest) as $digest
+     | if ($status.ready and $digest != null)
+       then [$ref, $digest]
        else error("no ready image digest for " + $ref) end] | unique
     | if (group_by(.[0]) | any(length != 1)) then error("mixed image digests") else . end
     | . as $rows | select(all("device-management","command-delivery","user-management","operator";
@@ -1567,7 +1626,7 @@ cmd_up() {
     chmod 700 "$work"
     # The marker from a previous session must not certify this one. See ran_file. The
     # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
-    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran" \
+    rm -f "$ran_file" "$target_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran" \
       "$work/claims-ran" "$work/claims-session" "$work/claims.jsonl" "$work/prebuilt-tag"
     # Fresh even for two local drills of the same baseline in the same work directory.
     openssl rand -hex 16 >"$work/claims-session"
@@ -1576,7 +1635,7 @@ cmd_up() {
     extract_baseline
     build_baseline_dcctl
     create_cluster
-    ensure_registry
+    if [[ "$release_target_cli" == 0 ]]; then ensure_registry; fi
     if [[ "$upgrade_images" == build && -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
       # A separate process group lets baseline failure stop the whole build.
       REGISTRY="$registry" TAG="$DC_UPGRADE_PREBUILD" \
@@ -1617,6 +1676,13 @@ cmd_up() {
       fail "DC_V118_SNAPSHOT=1 requires a separate v1.17.0 run with the explicit-list phase off"
     printf 'fleetSnapshotScalePreview:\n  enabled: true\nfunctionalAreas:\n  device-management:\n    replicas: 2\n' >"$work/v118-snapshot-values.yaml"
     area_args+=(--values "$work/v118-snapshot-values.yaml")
+  fi
+  if baseline_knows_unscoped_setting "$baseline_src/deploy/helm/devicechain"; then
+    printf 'functionalAreas:\n  user-management:\n    unscopedClientCredentials: enforce\n' >"$work/unscoped-enforce-values.yaml"
+    area_args+=(--values "$work/unscoped-enforce-values.yaml")
+    note "$baseline_tag knows unscopedClientCredentials: installing it enforcing, so the v2.0 entry check admits the rollout"
+  else
+    note "$baseline_tag predates unscopedClientCredentials; nothing to enforce"
   fi
   if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
     [[ "$baseline_tag" == v1.18.0 && "$bulkroll" == 0 && "$mode" != --tokceil &&
@@ -1771,6 +1837,7 @@ resolve_upgrade_target() {
 }
 
 cmd_upgrade() {
+  local v20_mode="${1:-}" v20_dir="$work/v20-${1:-}"
   need_all
   [[ -s "$receipt" ]] || fail "$receipt is missing or empty; run 'up' first"
   load_cluster_target
@@ -1791,8 +1858,14 @@ recreate-only), so performing the upgrade here would fail for a reason the polic
 already states. Run 'recreate' instead — it drills the refusal an operator on
 $baseline_tag will actually meet."
 
+  # The upgrade writes its target file only when it has finished, so one that exists is a completed
+  # upgrade's receipt. A second run would delete it and the receipts that hang from it, leaving the
+  # instance looking as if no upgrade had run. A failed upgrade writes none and may be re-run.
+  [[ ! -s "$target_file" ]] || fail "an upgrade already finished on this instance: $target_file exists
+(it names the upgrade's target, and a second 'upgrade' would delete it with the receipts after it).
+Run 'up' to build a fresh instance, or 'down' first."
+  rm -f "$ran_file" "$work/claims-ran" "$work/bulkroll/passed" "$work/v118/"*.passed
   resolve_upgrade_target
-  printf '%s\n%s\n' "$target_registry" "$target_tag" >"$target_file"
 
   # 🔴 THE TARGET'S EVENT-STORE OPERAND MAY NOT BE PUBLISHED YET. An operand bump is
   # published by operand-image.yml only AFTER its PR merges, but its own PR must pass
@@ -1800,8 +1873,10 @@ $baseline_tag will actually meet."
   # that does not exist, on every PostgreSQL minor. When the tag is published this is
   # one manifest probe and the cluster pulls it as an operator would; when it is not,
   # the image is built from the tree and loaded into the cluster's nodes. Prints which.
-  "$repo_root/hack/ensure-operand-image.sh" "$cluster" ||
-    fail "could not make the operand image available to the cluster (see above)"
+  if [[ "$release_target_cli" == 0 ]]; then
+    "$repo_root/hack/ensure-operand-image.sh" "$cluster" ||
+      fail "could not make the operand image available to the cluster (see above)"
+  fi
 
   # THE DOCUMENTED PROCEDURE, AND ALL OF IT — WHICH IS NOW TWO COMMANDS.
   #
@@ -1833,21 +1908,13 @@ $baseline_tag will actually meet."
   # same instrument-reporting-on-itself shape this rig has already been bitten by.
   # Keeping the actions in `upgrade` and the assertion in `operator` is what makes the
   # assertion capable of failing.
-  if [[ -n "${DC_V118_TARGET_DCCTL:-}" ]]; then
-    [[ "$baseline_tag" == v1.17.0 && "$target_tag" =~ ^v1\.18\.0-rc\.[0-9]+$ && -x "$DC_V118_TARGET_DCCTL" ]] ||
-      fail "DC_V118_TARGET_DCCTL requires an executable for the v1.18 candidate drill"
-    local stamped_version
-    stamped_version="$("$DC_V118_TARGET_DCCTL" version --short)"
-    [[ "${stamped_version#v}" == "${target_tag#v}" ]] || fail "stamped dcctl version disagrees with $target_tag"
-    target_dcctl="$DC_V118_TARGET_DCCTL"
-  else
-    build_target_dcctl
-  fi
+  build_target_dcctl
 
   # What the broker and event store carry BEFORE anything moves, so `infra` can say
   # whether this run exercised their convergence or found them already there.
   record_infra_before
   record_logins_before
+  if [[ -n "$v20_mode" ]]; then v20_prepare "$v20_mode"; fi
   if [[ "$bulkroll" == 1 ]]; then
     local bc_copy=bulkroll-baseline bc_dir="$work/bulkroll" bc_pids=() bc_api=() bc_nats_tls=()
     local bc_new_url bc_old_url="http://127.0.0.1:$bc_port_old/graphql" bc_hold_app bc_tenant bc_pg bc_prefix rdb_db
@@ -1894,10 +1961,16 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
   *) fail "DC_UPGRADE_ALLOW_SKIPPED_MINOR is '${DC_UPGRADE_ALLOW_SKIPPED_MINOR}'; it must be empty, 0 or 1" ;;
   esac
   say "dcctl upgrade → instance configuration and services to $target_tag"
-  "$target_dcctl" upgrade local "$instance" \
-    ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
-    --registry "$target_registry" --version "$target_tag" ||
-    fail "the upgrade itself FAILED. This is a finding: an operator on $baseline_tag
+  if [[ "$v20_mode" == interrupt ]]; then
+    v20_interrupt "$target_dcctl" upgrade local "$instance" \
+      ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
+      --registry "$target_registry" --version "$target_tag"
+  else
+    if [[ "$v20_mode" == continuity ]]; then v20_held_before; fi
+    "$target_dcctl" upgrade local "$instance" \
+      ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
+      --registry "$target_registry" --version "$target_tag" ||
+      fail "the upgrade itself FAILED. This is a finding: an operator on $baseline_tag
 running the documented procedure would see exactly this. Read the output above — it
 names the phase it stopped in. A render error names the value this release's chart
 requires and the composition did not supply; a rollout timeout means a workload never
@@ -1908,6 +1981,7 @@ image that cannot be pulled leaves a workload in ImagePullBackOff on the new tag
 above rather than this command: the upgrade checks that the cluster carries the
 operator this release needs, and the install that just reported success is what puts
 it there. Read the two together before reading either as an upgrade defect."
+  fi
 
   if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then snapshot_roll_receipt upgrade; fi
   # The upgrade's exit status is not evidence that the API is serving again: it
@@ -1920,7 +1994,9 @@ it there. Read the two together before reading either as an upgrade defect."
   fi
 
   record_drill_ran data
+  printf '%s\n%s\n' "$target_registry" "$target_tag" >"$target_file"
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
+  if [[ "$v20_mode" == continuity ]]; then v20_finish; fi
 }
 
 install_with_instance_storage_overlap() (
@@ -3150,11 +3226,12 @@ operator_namespace() {
 # from the operator's pushed record), the reference must carry exactly that digest:
 # a different digest, or none, is SKEW.
 operator_in_step() {
-  local last="${1##*/}" want="$2" want_digest="${3:-}" digest=""
-  [[ "$last" == *@* ]] && digest="${last#*@}"
-  last="${last%%@*}"
+  local last="${1%%@*}" want="$2" want_digest="${3:-}" digest=""
+  if [[ "$1" == *@* ]]; then digest="${1#*@}"; fi
+  last="${last##*/}"
   [[ "$last" == *:* ]] || return 2
   [[ "${last##*:}" == "$want" ]] || return 1
+  [[ "$1" != *@* || "$digest" =~ ^sha256:[[:xdigit:]]{64}$ ]] || return 1
   [[ -z "$want_digest" || "$digest" == "$want_digest" ]] || return 1
   return 0
 }
@@ -3169,10 +3246,9 @@ would report skew or agreement at random."
   local want ns listing want_digest=""
   want="$(sed -n 2p "$target_file")"
   [[ -n "$want" ]] || fail "$target_file names no tag; the upgrade did not finish writing it"
-  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
-    want_digest="${DC_UPGRADE_OPERATOR_DIGEST:-}"
-    [[ "$want_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the stamped drill needs the operator's pushed index
-digest in DC_UPGRADE_OPERATOR_DIGEST; without it a stale digest under the right tag would pass"
+  want_digest="${DC_UPGRADE_OPERATOR_DIGEST:-}"
+  if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 || -n "$want_digest" ]]; then
+    [[ "$want_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "DC_UPGRADE_OPERATOR_DIGEST must be the operator's pushed index digest"
   fi
   ns="$(operator_namespace)"
   [[ -n "$ns" ]] || fail "backend/k8s/config/default/kustomization.yaml declares no namespace, so
@@ -3643,15 +3719,20 @@ and analytics_reconcile_newer_surface_skips_total reads $count. It reconciled a 
 }
 
 # oldpod_image <live image> <tag> prints the baseline's published image of the same service:
-# the live image's last path segment, under the published registry, at <tag>. A digest or a tag
-# on the live reference is dropped; the service name is what carries over.
+# Keep an existing pin for that exact reference. When changing releases,
+# carry over only the service name, never the other release's digest.
 oldpod_image() {
-  local live="$1" tag="$2" name
+  local live="$1" tag="$2" name expected
   name="${live##*/}"
   name="${name%%@*}"
   name="${name%%:*}"
   [[ -n "$name" && -n "$tag" ]] || return 1
-  printf '%s/%s:%s' "$published_registry" "$name" "$tag"
+  expected="$published_registry/$name:$tag"
+  if [[ "${live%%@*}" == "$expected" ]] && operator_in_step "$live" "$tag"; then
+    printf '%s' "$live"
+  else
+    printf '%s' "$expected"
+  fi
 }
 
 # oldpod_manifest <deployment JSON> <new name> <image> [<ConfigMap name to mount instead>]
@@ -4588,8 +4669,12 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 
 # Run after the coverage seed. Only the disposable second tenant is written.
 cmd_claims() {
-  local pod dm_db cd_db um_db admin_pw binding
+  local pod dm_db cd_db um_db admin_pw binding reg tag
   resolve_baseline_tag
+  [[ -s "$target_file" ]] || fail "claims needs a completed upgrade"
+  reg="$(sed -n '1p' "$target_file")"
+  tag="$(sed -n '2p' "$target_file")"
+  [[ -n "$reg" && -n "$tag" ]] || fail "claims needs the upgraded release identity"
   rm -f "${work:?}/claims-ran"
   binding="$(claims_binding)" || fail "cannot identify this claims session"
   [[ -s "$sweep_receipt" && -s "$receipt" ]] || fail "claims needs the baseline and tablesweep receipts"
@@ -4600,6 +4685,7 @@ cmd_claims() {
   admin_pw="$(superuser_password)" || fail "could not read the bootstrap password"
   DC_CLAIMS_MARKER="$work/claims-ran" DC_CLAIMS_BINDING="$binding" \
     DC_CLAIMS_EVIDENCE="${DC_CLAIMS_EVIDENCE:-$work/claims.jsonl}" \
+    DC_CLAIMS_TARGET_REGISTRY="$reg" DC_CLAIMS_TARGET_TAG="$tag" \
     bash "$repo_root/hack/claim-activation-rig.sh" shadow "$kube_context" "$(instance_namespace)" \
     "$pod" "$dm_db" "$cd_db" "$um_db" "$sweep_receipt" "$receipt" "$published_registry" <<<"$admin_pw"
 }
@@ -5263,9 +5349,11 @@ redacted ($([[ "$erasure" == redacts ]] && echo "by the $baseline_tag delete its
 bulkroll_pods() {
   kubectl --context "$kube_context" -n "$(instance_namespace)" get pods \
     -l devicechain.io/functional-area=device-management -o json |
-    jq -ce --arg label "$oldpod_label" '[.items[] | {
+    jq -ce -L "$repo_root/hack/lib" --arg label "$oldpod_label" '
+    include "upgrade-image";
+    [.items[] | .spec.containers[0] as $app | {
       name:.metadata.name, uid:.metadata.uid, copy:.metadata.labels[$label],
-      image:.spec.containers[0].image, id:.status.containerStatuses[0].imageID,
+      image:$app.image, id:([.status.containerStatuses[]? | select(.name==$app.name) | .imageID | runtime_digest][0]),
       scale:[.spec.containers[].env[]? | select(.name=="DC_FLEET_SNAPSHOT_SCALE_PREVIEW") | .value],
       ready:(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type=="Ready" and .status=="True"))
     }] | sort_by(.name)' | tr -d '\r'
@@ -5274,16 +5362,17 @@ bulkroll_pods() {
 # Require the same retained pod before and during the roll. After its deletion
 # even a terminating old pod disqualifies the candidate-only checkpoint.
 bulkroll_topology() {
-  jq -se --arg old "$published_registry/device-management:$baseline_tag" \
+  jq -se -L "$repo_root/hack/lib" --arg old "$published_registry/device-management:$baseline_tag" \
     --arg new "$target_registry/device-management:$target_tag" --arg copy "$bc_copy" \
     --arg phase "$1" --arg uid "$2" --arg id "$3" '
+    include "upgrade-image";
     def valid: type=="string" and length>0;
-    def retained: .copy==$copy and .image==$old and .uid==$uid and .id==$id;
-    def candidate: .copy==null and .image==$new and .uid!=$uid and .id!=$id;
+    def retained: .copy==$copy and (.image|release_image($old)) and .uid==$uid and .id==$id;
+    def candidate: .copy==null and (.image|release_image($new)) and .uid!=$uid and .id!=$id;
     if length != 1 then false else .[0] |
     type=="array" and length>0 and ($uid|valid) and ($id|valid) and
     all(.[]; .ready==true and .scale==[] and (.name|valid) and (.uid|valid) and (.id|valid)) and
-    (if $phase=="base" then any(.[]; retained) and all(.[]; .image==$old and .id==$id)
+    (if $phase=="base" then any(.[]; retained) and all(.[]; (.image|release_image($old)) and .id==$id)
      elif $phase=="mixed" then any(.[]; retained) and any(.[]; candidate) and all(.[]; retained or candidate)
      elif $phase=="candidate" then all(.[]; candidate)
      else false end) end' >/dev/null
@@ -5365,13 +5454,15 @@ bulkroll_journal() {
         'planDigest',o.plan_digest,'contractDigest',o.contract_digest,'contractVersion',o.contract_version),
       'dispatch',o.dispatch,'evidence',o.evidence,'epoch',o.execution_epoch,'targets',o.target_count,
       'creates',e.creates,'starts',e.starts,'resumes',e.resumes,
+      'lastErrorAt',(SELECT last_error_at FROM fleet_operation_runtime WHERE operation_id=o.id),
       $fields
       'rows',(SELECT json_agg(json_build_object(
         $posted
         'ordinal',l.ordinal,'targetToken',l.target_key,'posting',l.posting,'settlement',l.settlement,
         'code',l.code,'prior',l.prior,'postedValue',l.posted_value,'postedRevision',l.posted_revision,
         'redacted',l.redacted_at IS NOT NULL,'postedEpoch',l.posted_epoch,'evidenceBasis',l.evidence_basis,
-        'evidenceRevision',l.evidence_revision,'device',dev.state) ORDER BY l.ordinal)
+        'evidenceRevision',l.evidence_revision,'attempts',l.attempts,'lastErrorCode',l.last_error_code,
+        'device',dev.state) ORDER BY l.ordinal)
         FROM fleet_operation_lines l LEFT JOIN ($br_devices) dev ON dev.id=l.target_id
         WHERE l.operation_id=o.id AND l.tenant_id=o.tenant_id $row_filter))
     FROM fleet_operations o CROSS JOIN LATERAL (
@@ -5543,7 +5634,22 @@ selftest_bulkroll() (
   )
   local old='{"name":"old","uid":"a","id":"sha1","copy":"held","ready":true,"scale":[],"image":"reg/device-management:v1.17.0"}'
   local new='{"name":"new","uid":"b","id":"sha2","ready":true,"scale":[],"image":"reg/device-management:v1.18.0-rc.1"}'
-  local mixed="[$old,$new]" bad
+  local mixed="[$old,$new]" bad pin pinned_old pinned_new
+  printf -v pin '@sha256:%064d' 1
+  pinned_old="${old/$baseline_tag/$baseline_tag$pin}"
+  pinned_new="${new/$target_tag/$target_tag$pin}"
+  bulkroll_topology base a sha1 <<<"[$pinned_old]" || fail "bulkroll rejected a pinned baseline"
+  bulkroll_topology mixed a sha1 <<<"[$pinned_old,$pinned_new]" || fail "bulkroll rejected pinned overlap"
+  bulkroll_topology candidate a sha1 <<<"[$pinned_new]" || fail "bulkroll rejected pinned convergence"
+  if bulkroll_topology mixed a sha1 <<<"[$pinned_old,${pinned_new/$target_tag/$baseline_tag}]"; then
+    fail "bulkroll accepted the baseline tag with a digest as candidate"
+  fi
+  if bulkroll_topology candidate a sha1 <<<"[${pinned_new/$pin/@sha256:short}]"; then
+    fail "bulkroll accepted an invalid digest"
+  fi
+  [[ "$(oldpod_image "reg/device-management:$baseline_tag$pin" "$baseline_tag")" == "reg/device-management:$baseline_tag$pin" &&
+     "$(oldpod_image "reg/device-management:$target_tag$pin" "$baseline_tag")" == "reg/device-management:$baseline_tag" ]] ||
+    fail "old pod copied a different release's pin or discarded its own"
   bulkroll_topology base a sha1 <<<"[$old]" || fail "bulkroll rejected baseline"
   bulkroll_topology mixed a sha1 <<<"$mixed" || fail "bulkroll rejected overlap"
   bulkroll_topology candidate a sha1 <<<"[$new]" || fail "bulkroll rejected convergence"
@@ -5611,10 +5717,11 @@ selftest_bulkroll() (
   )
 
   # Exercise the real ordering and both sides of the opt-in without dcctl.
-  local repo_root="$work" receipt="$ran_file" target_file="$work/target" target_dcctl=br_cli
+  local repo_root="$work" receipt="$work/seed" target_file="$work/target" target_dcctl=br_cli
   local install_target=() DC_UPGRADE_ALLOW_SKIPPED_MINOR=0 sequence=""
+  printf '{}\n' >"$receipt"
   mkdir "$work/hack"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$work/hack/ensure-operand-image.sh"
+  printf '#!/usr/bin/env bash\n[[ ${FIXTURE_RELEASE_ONLY:-0} == 0 ]]\n' >"$work/hack/ensure-operand-image.sh"
   chmod +x "$work/hack/ensure-operand-image.sh"
   need_all() { :; }
   load_cluster_target() { :; }
@@ -5627,16 +5734,35 @@ selftest_bulkroll() (
   bulkroll_begin() { sequence+=" held"; }
   install_with_instance_storage_overlap() { "$@"; }
   # shellcheck disable=SC2329 # invoked via target_dcctl in cmd_upgrade
-  br_cli() { sequence+=" $1"; }
+  br_cli() {
+    [[ ! -e "$target_file" && "${FIXTURE_BAD_INSTALL:-0}" == 0 ]] || return 1
+    sequence+=" $1"
+  }
   wait_for_every_api() { sequence+=" ready"; }
   assert_rollout_fence_dormant() { :; }
   bulkroll_finish() { sequence+=" judged"; }
   record_drill_ran() { sequence+=" recorded"; }
-  cmd_upgrade >/dev/null
-  [[ "$sequence" == " held install upgrade ready judged recorded" ]] || fail "bulkroll order: $sequence"
+  DC_V118_TARGET_DCCTL=/fixture/unused cmd_upgrade >/dev/null
+  [[ "$sequence" == " held install upgrade ready judged recorded" && -s "$target_file" ]] ||
+    fail "bulkroll order: $sequence"
+  # PLANTED: a second upgrade on an instance that finished must refuse, name the receipt it found,
+  # and leave every receipt as it was.
+  printf 'ran\n' >"$ran_file"
+  local before_refusal refusal
+  before_refusal="$(cat "$target_file" "$ran_file")"
   sequence=""
-  bulkroll=0 cmd_upgrade >/dev/null
+  if refusal="$(cmd_upgrade 2>&1)"; then fail "a second upgrade ran over a finished one"; fi
+  [[ "$refusal" == *"$target_file"* ]] || fail "the refusal does not name the receipt it found: $refusal"
+  [[ -z "$sequence" && "$(cat "$target_file" "$ran_file")" == "$before_refusal" ]] ||
+    fail "a refused second upgrade still ran or deleted a receipt (sequence: $sequence)"
+  rm -f "$ran_file" "$target_file"
+  sequence=""
+  FIXTURE_RELEASE_ONLY=1 release_target_cli=1 bulkroll=0 cmd_upgrade >/dev/null
   [[ "$sequence" == " install upgrade ready recorded" ]] || fail "bulkroll ran without opt-in: $sequence"
+  rm -f "$target_file"
+  if (FIXTURE_BAD_INSTALL=1 cmd_upgrade) >/dev/null 2>&1 || [[ -e "$target_file" ]]; then
+    fail "failed upgrade retained completed target evidence"
+  fi
 )
 
 # Signed evidence qualification on the throwaway v1.13.0 upgrade rig.
@@ -9518,6 +9644,34 @@ selftest_drill_clis() (
   in_fixture build_target_dcctl
   [[ "$(< "$tmp/made")" == "$tmp/from/backend/cli"$'\n'"$tmp/target/backend/cli" ]] ||
     fail "ordinary drill did not build both CLIs"
+
+  cat >"$tmp/stamped" <<'STUB'
+#!/usr/bin/env bash
+if [[ $2 == --short ]]; then
+  printf '%s\n' "${FIXTURE_VERSION:-1.18.0-rc.1}"
+else
+  printf '  manifest: sha256:%064d (images + chart)\n' 1
+fi
+STUB
+  chmod +x "$tmp/stamped"
+  local upgrade_images=pull upgrade_tag=v1.18.0-rc.1 baseline_tag=v1.17.0
+  local DC_V118_TARGET_DCCTL="$tmp/stamped"
+  in_fixture select_drill_clis
+  in_fixture build_target_dcctl
+  [[ "$release_target_cli" == 1 && "$target_dcctl" == "$tmp/stamped" &&
+     "$(< "$tmp/made")" == "$tmp/from/backend/cli"$'\n'"$tmp/target/backend/cli" ]] ||
+    fail "v1.18 did not retain the stamped executable"
+  (
+    git() { [[ "$*" == "-C $repo_root rev-parse --verify $upgrade_tag^{commit}" ]]; }
+    validate_upgrade_mode
+    if (release_target_cli=0; validate_upgrade_mode) 2>/dev/null; then fail "source build skipped chart guard"; fi
+  )
+  if (FIXTURE_VERSION=1.18.0-rc.2 select_drill_clis) 2>/dev/null ||
+     (upgrade_images=build select_drill_clis) 2>/dev/null; then
+    fail "accepted a mismatched release CLI or a release CLI in build mode"
+  fi
+  DC_V118_TARGET_DCCTL=/missing DC_UPGRADE_CANDIDATE=invalid DC_UPGRADE_RIG_BULKROLL=invalid \
+    bash "$repo_root/hack/upgrade-rig.sh" --self-test unscoped
 )
 
 # Exercise the same Kubernetes-status census and Actions output used by both jobs.
@@ -9539,15 +9693,32 @@ selftest_images() (
   local first change
   first="$(cat "$GITHUB_OUTPUT")"
   : >"$GITHUB_OUTPUT"
-  pods="$(jq '.items |= reverse' <<<"$pods")"
+  pods="$(jq '.items |= (reverse | map(.spec.containers[0].image += ("@sha256:" + ("a"*64))))' <<<"$pods")"
   cmd_images target
   [[ "$(<"$GITHUB_OUTPUT")" == "$first" ]] || fail "image census depended on pod order"
   for change in '.items=[]' '.items |= .[1:]' '.items[0].status.containerStatuses[0].imageID="missing"' \
-    '.items[0].spec.containers[0].image="other/frontend:stale"'; do
+    '.items[0].spec.containers[0].image |= sub("head-1";"stale")' \
+    '.items[0].spec.containers[0].image |= sub("@sha256:.*";"@sha256:short")'; do
     if (pods="$(jq "$change" <<<"$pods")"; cmd_images target) >/dev/null 2>&1; then
       fail "invalid image census accepted: $change"
     fi
   done
+)
+
+selftest_unscoped() (
+  local work
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work/new/templates" "$work/old/templates"
+  printf '            - name: DC_UNSCOPED_CLIENT_CREDENTIALS\n' >"$work/new/templates/deployment.yaml"
+  printf '            - name: DC_SERVICE_TOKEN_CEILING_MODE\n' >"$work/old/templates/deployment.yaml"
+  baseline_knows_unscoped_setting "$work/new" ||
+    fail "SELF-TEST FAILED: a chart that renders the setting was read as not knowing it"
+  baseline_knows_unscoped_setting "$work/old" &&
+    fail "SELF-TEST FAILED: a chart without the setting was read as knowing it"
+  baseline_knows_unscoped_setting "$work/missing" &&
+    fail "SELF-TEST FAILED: a missing chart was read as knowing the setting"
+  note "the enforce overlay is applied to a baseline that knows the setting and to no other ✓"
 )
 
 selftest_claims() (
@@ -9585,7 +9756,7 @@ selftest_prebuild() (
   trap 'rm -rf "$tmp"' EXIT
   local work="$tmp/run" repo_root="$tmp" baseline_src="$tmp/from" baseline_dcctl=true
   local receipt="$tmp/seeded" ran_file="$tmp/ran" infra_before_file="$tmp/infra"
-  local infra_inventory_before="$tmp/inventory" cluster_target_file="$tmp/cluster"
+  local infra_inventory_before="$tmp/inventory" cluster_target_file="$tmp/cluster" target_file="$tmp/target"
   local upgrade_images=build DC_UPGRADE_PREBUILD=head-1 apiprobe=seed_stub
   mkdir -p "$tmp/deploy/local" "$tmp/backend/services/test"
   touch "$tmp/backend/services/test/main.go"
@@ -9647,8 +9818,37 @@ BUILD
   [[ -e "$tmp/stopped" ]] || fail "seed failure left the build running"
 )
 
+# Run a self-test as its own process with a real drill's settings exported, every dcctl among them a
+# program that records being called. It must pass, and the record must stay empty.
+selftest_environment() (
+  local tmp program
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  program="$tmp/dcctl"
+  cat >"$program" <<'DCCTL'
+#!/usr/bin/env bash
+echo "$*" >>"${0%/*}/called"
+if [[ "$1" == version ]]; then echo 1.18.0-rc.1; fi
+DCCTL
+  chmod +x "$program"
+  "$program" version --short >/dev/null
+  [[ -s "$tmp/called" ]] || fail "the recording dcctl does not record, so this control proves nothing"
+  rm "$tmp/called"
+  local rc=0
+  DC_V118_TARGET_DCCTL="$program" DC_BASELINE_CLI="$program" DC_TARGET_CLI="$program" \
+    DC_BASELINE_TAG=v1.17.0 DC_UPGRADE_IMAGES=pull DC_UPGRADE_TAG=v1.18.0-rc.1 DC_UPGRADE_RIG_BULKROLL=1 \
+    DC_UPGRADE_WORK="$tmp/work" bash "$repo_root/hack/upgrade-rig.sh" selftest bulkroll >"$tmp/log" 2>&1 || rc=$?
+  [[ ! -e "$tmp/called" ]] || fail "SELF-TEST FAILED: an offline self-test ran the exported dcctl: $(<"$tmp/called")"
+  if [[ "$rc" != 0 ]]; then
+    cat "$tmp/log" >&2
+    fail "SELF-TEST FAILED: a drill's exported settings changed an offline self-test (above)"
+  fi
+  note "self-tests ignore a drill's exported settings and never run its dcctl"
+)
+
 selftest() {
   local bulkroll=0 # Each recorded scenario chooses its own opt-ins.
+  selftest_environment
   selftest_images
   selftest_prebuild
   selftest_drill_clis
@@ -9971,12 +10171,16 @@ a direct call runs THE DRILL with no auth window"
   expect_step "localhost:5000/operator:head-20260819" "head-20260819" 0 "a registry PORT is not read as a tag"
   expect_step "localhost:5000/operator" "head-20260819" 2 "an untagged reference cannot tell, and says so"
   expect_step "ghcr.io/devicechain-io/operator@sha256:abc123" "v0.12.0" 2 "a bare digest pin cannot tell, and says so"
-  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "a released dcctl's tag-and-index pin is IN STEP"
-  expect_step "ghcr.io/devicechain-io/operator:v1.18.3@sha256:abc123" "v2.0.0-rc.1" 1 "the bridge's tag-and-index pin is SKEW"
-  expect_step "localhost:5000/operator@sha256:abc123" "head-20260819" 2 "a registry PORT before a bare digest still cannot tell"
-  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:abc123" "v2.0.0-rc.1" 0 "the wanted index digest under the wanted tag is IN STEP" "sha256:abc123"
-  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:def456" "v2.0.0-rc.1" 1 "the wanted tag over another digest is SKEW" "sha256:abc123"
-  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1" "v2.0.0-rc.1" 1 "the wanted tag with no digest is SKEW when a digest is wanted" "sha256:abc123"
+  local index_pin other_pin
+  printf -v index_pin 'sha256:%064d' 1
+  printf -v other_pin 'sha256:%064d' 2
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@$index_pin" "v2.0.0-rc.1" 0 "the released tag and pin are IN STEP"
+  expect_step "ghcr.io/devicechain-io/operator:v1.18.3@$index_pin" "v2.0.0-rc.1" 1 "the pinned bridge tag is SKEW"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@sha256:short" "v2.0.0-rc.1" 1 "a malformed index pin is refused"
+  expect_step "localhost:5000/operator@$index_pin" "head-20260819" 2 "a registry PORT before a bare digest still cannot tell"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@$index_pin" "v2.0.0-rc.1" 0 "the wanted index digest is IN STEP" "$index_pin"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1@$other_pin" "v2.0.0-rc.1" 1 "a different index digest is SKEW" "$index_pin"
+  expect_step "ghcr.io/devicechain-io/operator:v2.0.0-rc.1" "v2.0.0-rc.1" 1 "a required digest is missing" "$index_pin"
 
   # LOCKSTEP, not a restatement. apiprobe owns the exit codes this rig imports and
   # branches on; the operator finding needs one of its own, and the two vocabularies
@@ -10157,10 +10361,12 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_v19
   selftest_bulkchange
   selftest_claims
+  selftest_unscoped
   selftest_automation
   selftest_reviewroll
   selftest_bulkroll
   selftest_v118
+  selftest_v20
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -10618,13 +10824,13 @@ cmd_down() {
 
 # shellcheck source=hack/lib/upgrade-v118.sh
 source "$repo_root/hack/lib/upgrade-v118.sh"
+# shellcheck source=hack/lib/upgrade-v20.sh
+source "$repo_root/hack/lib/upgrade-v20.sh"
 # shellcheck source=hack/lib/bulk-change-roll.sh
 source "$repo_root/hack/lib/bulk-change-roll.sh"
 
-if [[ "${1:-}" == --self-test ]]; then
-  set -- selftest "${@:2}"
-fi
-if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 ) ]]; then
+if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
+  "${2:-}" != v20 && "${2:-}" != v20-shell ) ]]; then
   select_drill_clis
 fi
 case "${1:-all}" in
@@ -10643,7 +10849,20 @@ up)
     cmd_up
   fi
   ;;
-upgrade) cmd_upgrade ;;
+upgrade)
+  case "${2:-}" in
+    "") cmd_upgrade ;;
+    v20-continuity | v20-interrupt)
+      (
+        umask 077
+        trap v20_stop_watch EXIT
+        cmd_upgrade "${2#v20-}"
+      )
+      ;;
+    *) fail "use 'upgrade', 'upgrade v20-continuity' or 'upgrade v20-interrupt'" ;;
+  esac
+  ;;
+v20-report) cmd_v20_report "${2:-}" ;;
 snapshot-roll) cmd_snapshot_roll ;;
 snapshot-roll-config-control) snapshot_roll_config_control ;;
 logins) cmd_logins ;;
@@ -10686,6 +10905,7 @@ selftest)
   clis) selftest_drill_clis ;;
   prebuild) selftest_prebuild ;;
   claims) selftest_claims ;;
+  unscoped) selftest_unscoped ;;
   automation)
     selftest_automation
     say "SELF-TEST PASSED (the automation stage only)"
@@ -10698,11 +10918,19 @@ selftest)
     selftest_v118
     say "SELF-TEST PASSED (v1.18 evidence)"
     ;;
+  v20)
+    selftest_v20
+    say "SELF-TEST PASSED (v2.0 gap stages)"
+    ;;
+  v20-shell)
+    selftest_v20_shell
+    say "SELF-TEST PASSED (v2.0 shell evidence)"
+    ;;
   bulkroll)
     selftest_bulkroll
     say "SELF-TEST PASSED (the bulkroll phase only)"
     ;;
-  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll' or 'selftest bulkroll'" ;;
+  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll', 'selftest bulkroll' or 'selftest v20'" ;;
   esac
   ;;
 down) cmd_down ;;
@@ -10788,6 +11016,7 @@ and event history belongs to the DR drill, not this one."
   # having skipped it.
   cmd_automation
   cmd_automation_ranwhat
+  v118_ranwhat
   say "$(drill_complete_banner "$baseline_tag" "$(controls_not_run_file)")"
   ;;
 *) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;

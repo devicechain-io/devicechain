@@ -240,6 +240,20 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if line.OperationId != int64(opID) {
 			return errors.New("the line does not belong to the operation")
 		}
+		if attributeClaimsEnabled && fleetRequiresControlClaims(&op) {
+			state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+			state.barrier.request.Line = lineID
+			if line.Posting != FleetPostingPlanned {
+				row, err := outstandingHold(tx.WithContext(controlFactContext(postCtx)))
+				if err != nil {
+					return err
+				}
+				var req holdRequest
+				if row.Phase == "COMMITTED" && json.Unmarshal(row.Request, &req) == nil && req.Operation == holdJoin && req.Line == lineID {
+					state.barrier.delivery = &row
+				}
+			}
+		}
 		if line.Posting != FleetPostingPlanned || line.RedactedAt.Valid {
 			return abandon(FleetPostLostRace)
 		}
@@ -438,7 +452,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		var refusal *ConfigurationRefusal
 		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp,
-			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op)})
+			attributeControlAttempt{kind: control.KindBulk, read: read, requireClaims: fleetRequiresControlClaims(&op), facet: facetPost})
 		if err != nil {
 			if errors.Is(err, errControlDeferred) {
 				return err
@@ -462,7 +476,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
-		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared)
+		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared, control.Effect{Stamp: stamp, Kind: control.KindBulk})
 		if errors.As(err, &refusal) {
 			decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
 			return errPostDecided
@@ -845,10 +859,10 @@ type fleetLineRetryStamp struct {
 // tried again (a jittered backoff). It never changes the line's posting, and its predicate keeps it from
 // touching a line that was cancelled, refused or redacted meanwhile.
 // The operation's runtime row carries the same code and when it was met: the last error the engine met
-// on this operation, which BulkChange.lastErrorCode serves. Each is its own autocommit statement, so the
-// runtime row stays outside every lock order. The time is the one the line's statement read, after its
-// row lock, so a replica that stalls between the two statements cannot overwrite a newer error with its
-// older one: the runtime row only moves forward.
+// on this operation, which BulkChange serves as lastErrorCode and lastErrorAt. Each write is its own
+// autocommit statement, so the runtime row stays outside every lock order. The line's statement reads
+// the time after its row lock, so a replica that stalls between the two statements cannot overwrite a
+// newer error with its older one: the runtime row only moves forward.
 // now is a SQLite fixture input only; PostgreSQL schedules and stamps from its own clock.
 func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code string, now time.Time) error {
 	db := api.RDB.DB(ctx)

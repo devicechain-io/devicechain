@@ -5,14 +5,14 @@ description: 在全屏终端界面中运行 dcctl install，在安装任何内�
 
 # 安装终端界面 {#install-terminal-ui}
 
-`dcctl install local --ui=tui` 在全屏终端界面中运行集群安装。它会显示安装将要做什么，在屏幕上运行只读的预检，让你更改集群选项，并在安装任何内容之前请你批准确切的计划。随后它会显示正在运行的各个安装阶段，最后显示结果以及接下来要运行的命令。
+`dcctl install local` 在交互式终端上打开全屏界面。它会显示安装将要做什么，在屏幕上运行只读的预检，让你更改集群选项，并在安装任何内容之前请你批准确切的计划。随后它会显示正在运行的各个安装阶段，最后显示结果以及接下来要运行的命令。
 
 ```bash
-dcctl install local --ui=tui
-dcctl install local --ui=tui --kube-context prod
+dcctl install local
+dcctl install local --kube-context prod
 ```
 
-在此版本中，终端界面是**可选的**：不加 `--ui` 时，无论是否在终端中运行，`dcctl install` 的输出、提示和退出方式都与以往完全相同。两种方式安装的内容相同，使用相同的参数、相同的检查和相同的退出状态；安装具体做什么，请参见[安装集群](./bootstrap.md#install)。集群上的实例有自己的终端界面：请参见[实例：`dcctl bootstrap --ui=tui`](#bootstrap-ui)。
+从 v2.0 起，`dcctl install` 默认使用 `--ui=auto`。两种显示方式安装相同的组件，执行相同的检查，并使用相同的参数。详情参见[安装集群](./bootstrap.md#install)。
 
 本页中的屏幕截图由终端界面自身的测试数据生成，因此其中的名称、版本和路径都只是示例。
 
@@ -24,7 +24,7 @@ dcctl install local --ui=tui --kube-context prod
 - **以前没有运行过的安装**，例如新的现有集群、HA 或很长的参数列表。审核屏幕会在任何更改发生之前，列出将要创建或复用的内容、你传入的每个参数以及各项警告。
 - **为脚本准备命令。** 审核屏幕会显示等效的非交互式命令，你可以把它复制到脚本或运维手册中。
 
-在脚本、CI 作业以及其他无人值守运行的场景中，使用屏幕阅读器时，以及希望把安装输出保留在终端回滚历史或日志文件中时，请使用纯文本输出（默认值，或 `--ui=plain`）。两种方式安装的内容完全相同。
+在脚本中、使用屏幕阅读器时，或需要将安装输出保留在终端滚动历史或日志文件中时，请使用 `--ui=plain`。
 
 ## 何时使用终端界面 {#when-used}
 
@@ -32,9 +32,9 @@ dcctl install local --ui=tui --kube-context prod
 
 | 值 | 效果 |
 | --- | --- |
-| `plain`（默认） | `dcctl install` 一直以来输出的文本。 |
+| `plain` | 脚本使用的纯文本输出、提示和退出状态。 |
 | `tui` | 终端界面可用时使用该界面，否则使用纯文本输出，并在 stderr 中打印一行说明。 |
-| `auto` | 在交互式终端上使用终端界面，在其他所有情况下（包括使用 `--yes` 或 `--dev` 时）使用纯文本输出。 |
+| `auto`（install 默认值） | 在交互式终端上使用终端界面，在其他所有情况下（包括使用 `--yes` 或 `--dev` 时）使用纯文本输出。 |
 
 即使使用 `--ui=tui`，在以下情况下也会得到纯文本输出，不含转义序列，也不会出现新的提示：
 
@@ -50,7 +50,7 @@ dcctl install local --ui=tui --kube-context prod
 
 `--ui=tui` 不能与 `--output json` 同时使用；这种组合会在任何操作开始之前被拒绝。
 
-在交互式终端上不加 `--ui` 运行 `dcctl install` 或 `dcctl bootstrap` 时，dcctl 会在开始之前向 stderr 输出一行：
+在交互式终端上不加 `--ui` 运行 `dcctl bootstrap` 时，dcctl 会在开始之前向 stderr 输出一行：
 
 ```text
 hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and silences this hint)
@@ -180,7 +180,7 @@ dcctl 退出时会恢复终端并输出简短摘要，其中包括运行结果�
 
 `NO_COLOR` 优先于 `CLICOLOR_FORCE`。通过 SSH 时启动画面为静态。布局会随终端尺寸变化：100×30 及以上为完整布局，80 列及以上为单列布局，60 列及以上为不带外边框的紧凑布局。终端小于 60×16 时，安装之前的屏幕会请你放大窗口或使用 `--ui=plain`；安装期间则显示一个最简状态块。调整窗口大小从不会取消或重新开始任何操作。
 
-**使用屏幕阅读器时，请使用 `--ui=plain`。** 终端界面会重绘整个屏幕，屏幕阅读器难以跟随，它也不是为屏幕阅读器设计的。`--ui=plain`（默认值）以普通文本行和提示的形式执行相同的安装，并且会一直保留：无论以后默认值如何变化，它都可以使用。
+**使用屏幕阅读器时，请使用 `--ui=plain`。** 终端界面会重绘整个屏幕，屏幕阅读器可能难以跟随。`--ui=plain` 以普通文本和提示呈现相同的安装过程。
 
 在 Windows 上，终端界面需要能处理虚拟终端序列的控制台：Windows Terminal，或当前 Windows 10 和 11 的控制台主机，配合 PowerShell 或 `cmd` 使用。它不需要 Bash、WSL 或其他工具。在旧版控制台上使用 `--ui=tui` 时，dcctl 会在 stderr 中打印一行，说明控制台不支持虚拟终端序列，然后继续使用纯文本输出。每次退出时（包括按 Ctrl+C 和出错时），控制台的模式都会恢复原样。
 
@@ -196,17 +196,17 @@ dcctl 退出时会恢复终端并输出简短摘要，其中包括运行结果�
 
 ## 脚本和 CI {#scripts-and-ci}
 
-不加 `--ui` 或使用 `--ui=plain` 时，`dcctl install` 和 `dcctl bootstrap` 的行为与以往完全相同：相同的输出、相同的提示（通过管道向 stdin 输入的 `y` 仍会回答是否创建 kind 集群的问题），以及相同的退出状态。请让脚本使用纯文本输出，并传入 `--yes`：
+传入 `--ui=plain` 可保留原有的输出、提示和退出状态，即使脚本在终端中运行也是如此。通过管道向 stdin 输入 `y` 仍可回答是否创建 kind 集群的问题。无人值守安装可传入 `--yes` 确认提示。
 
 ```bash
 dcctl install local --ui=plain --yes
 ```
 
-在脚本中使用 `--ui=auto` 也是安全的：只有当 stdin、stdout 和 stderr 都是交互式终端时它才会选择终端界面，并且在使用 `--yes` 或 `--dev` 时从不选择。`--ui=tui` 与 `--yes` 一起使用时会显示没有任何需要回答的进度屏幕，适合手动观察无人值守的安装。`dcctl setup local` 没有纯文本形式；请改用 `dcctl install` 和 `dcctl bootstrap` 以脚本方式执行它的两个步骤。
+使用安装命令的默认设置时，只要通过管道或其他方式重定向 stdin、stdout 或 stderr，就会自动使用纯文本输出。`--ui=tui` 与 `--yes` 一起使用时会显示无需回答提示的进度屏幕，适合手动观察无人值守的安装。要通过脚本执行 `dcctl setup local` 的两个步骤，请分别运行 `dcctl install` 和 `dcctl bootstrap`。
 
 ## 实例：`dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
-`dcctl bootstrap` 接受与 `dcctl install` 相同的 `--ui` 标志，取值相同（三个值）、默认值相同（`plain`），何时使用终端界面的规则也相同。不加 `--ui`，或者不在交互式终端中、在 CI 中、`TERM=dumb` 或使用 `--dry-run` 时，它的输出、提示和退出方式与以往完全相同。托管口令的来源和顺序也相同：先是 `--escrow-passphrase-file`，然后是 `DCCTL_ESCROW_PASSPHRASE`，最后是你本人。
+`dcctl bootstrap` 默认使用 `--ui=plain`。它接受与 `dcctl install` 相同的三个 `--ui` 取值，并执行相同的终端检查。托管口令依次从 `--escrow-passphrase-file`、`DCCTL_ESCROW_PASSPHRASE` 和交互输入获取。
 
 ```bash
 dcctl bootstrap local my-instance --ui=tui
@@ -235,9 +235,9 @@ dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 
 退出状态与纯文本 bootstrap 相同：实例创建成功时为 0，失败、被拒绝或被停止时为 1。在批准之前退出不会创建任何内容，并以 1 退出。
 
-## 先集群，后实例：`dcctl setup local`（Preview） {#setup-local}
+## 先集群，后实例：`dcctl setup local` {#setup-local}
 
-`dcctl setup local` 在一次引导式会话中先安装集群，再为第一个实例执行 bootstrap。它处于 Preview 阶段。`dcctl install` 和 `dcctl bootstrap` 不受影响，仍是以脚本方式执行各个步骤的方式。
+`dcctl setup local` 在一次引导式会话中先安装集群，再为第一个实例执行 bootstrap。使用 `dcctl install` 和 `dcctl bootstrap` 可以通过脚本分别执行这两个步骤。
 
 它分为两个阶段，每个阶段都有自己的审核和自己的批准：
 

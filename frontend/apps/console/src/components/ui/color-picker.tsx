@@ -21,6 +21,7 @@
 // was handed. A picker that only supports dragging cannot accept "#0b3d2e" at all —
 // which is the common case in a console where colours arrive from a brand guide.
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { useState } from 'react';
 import { HexColorInput, HexColorPicker } from 'react-colorful';
 import { cn } from '@/lib/utils';
@@ -73,38 +74,40 @@ export function ColorPicker({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          id={triggerId}
-          type="button"
-          disabled={disabled}
-          aria-label={ariaLabel}
-          title={empty ? emptyLabel : undefined}
-          data-empty={empty ? 'true' : undefined}
-          className={cn(
-            'size-9 shrink-0 cursor-pointer rounded border border-input p-0.5',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            'disabled:cursor-not-allowed disabled:opacity-50',
-            className,
-          )}
-        >
-          {/* The swatch itself. An inline style because the colour is DATA — a
-              Tailwind class cannot express a value chosen at runtime. */}
-          {empty ? (
-            // No colour of its own: a muted tile struck through, never a colour.
-            <span
-              data-testid="color-swatch-empty"
-              className="block size-full rounded-sm bg-muted text-muted-foreground"
-              style={{
-                backgroundImage:
-                  'linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px))',
-              }}
-            />
-          ) : (
-            <span className="block size-full rounded-sm" style={{ backgroundColor: shown }} />
-          )}
-        </button>
-      </PopoverTrigger>
+      <TextTooltip text={empty ? emptyLabel : undefined} canOpen={() => !open && !disabled} showOnTouch>
+        <PopoverTrigger asChild>
+          <button
+            id={triggerId}
+            type="button"
+            disabled={disabled}
+            data-state={open ? 'open' : 'closed'}
+            aria-label={ariaLabel}
+            data-empty={empty ? 'true' : undefined}
+            className={cn(
+              'size-9 shrink-0 cursor-pointer rounded border border-input p-0.5',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              'disabled:cursor-not-allowed disabled:opacity-50',
+              className,
+            )}
+          >
+            {/* The swatch itself. An inline style because the colour is DATA — a
+                Tailwind class cannot express a value chosen at runtime. */}
+            {empty ? (
+              // No colour of its own: a muted tile struck through, never a colour.
+              <span
+                data-testid="color-swatch-empty"
+                className="block size-full rounded-sm bg-muted text-muted-foreground"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px))',
+                }}
+              />
+            ) : (
+              <span className="block size-full rounded-sm" style={{ backgroundColor: shown }} />
+            )}
+          </button>
+        </PopoverTrigger>
+      </TextTooltip>
       <PopoverContent className="w-auto p-3" align="start">
         <div className="flex flex-col gap-2">
           {/* react-colorful is styled through its own class names; `dc-color-picker`

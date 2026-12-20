@@ -224,7 +224,7 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 	for _, deploy := range deployments.Items {
 		area := deploy.Labels[areaLabel]
 		if hasIndex {
-			image := areaImage(deploy.Spec.Template.Spec.Containers, area)
+			image := areaContainer(deploy.Spec.Template.Spec.Containers, area).Image
 			if !slices.ContainsFunc(approved, func(r v2ReleaseImages) bool { return r.matchesSpec(area, image) }) {
 				return bridgeEntryRefusal(instance, fmt.Errorf("Deployment %s in area %q must pin an approved multi-platform index digest; image is %q", deploy.Name, area, image))
 			}
@@ -274,13 +274,13 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 	return nil
 }
 
-func areaImage(containers []corev1.Container, area string) string {
-	for _, container := range containers {
-		if container.Name == area {
-			return container.Image
+func areaContainer(containers []corev1.Container, area string) corev1.Container {
+	for i := range containers {
+		if containers[i].Name == area {
+			return containers[i]
 		}
 	}
-	return ""
+	return corev1.Container{}
 }
 
 type v2ReleaseImages struct {
@@ -312,7 +312,8 @@ func (r v2ReleaseImages) matchesSpec(area, image string) bool {
 func checkV2PodImage(ctx context.Context, typed kubernetes.Interface, pod *corev1.Pod, area, digest string,
 	approved []v2ReleaseImages, platforms map[string]string,
 ) error {
-	image := areaImage(pod.Spec.Containers, area)
+	container := areaContainer(pod.Spec.Containers, area)
+	image := container.Image
 	specRefusal := fmt.Errorf("has an unknown or unapproved running image")
 	for _, r := range approved {
 		if !r.matchesSpec(area, image) {
@@ -323,14 +324,29 @@ func checkV2PodImage(ctx context.Context, typed kubernetes.Interface, pod *corev
 		}
 		artifact := r.images[area]
 		if r.schema == releasemanifest.Schema {
-			if digest == artifact.Digest {
-				return nil
+			if digest != artifact.Digest {
+				continue
 			}
-			continue
+		} else if err := checkRunningIndex(ctx, typed, pod.Spec.NodeName, platforms, artifact, digest); err != nil {
+			return err
 		}
-		return checkRunningIndex(ctx, typed, pod.Spec.NodeName, platforms, artifact, digest)
+		// v2.0 always refuses the grant. A surviving v1.18 pod must already enforce
+		// the same rule, including when an admitted rollout is being retried.
+		if area == "user-management" && isBridgeRelease(r.version) && !bridgeScopeEnforced(container.Env) {
+			return fmt.Errorf("must enforce the OAuth scope rule. Set functionalAreas.user-management.unscopedClientCredentials to enforce with v1.18 dcctl and wait for every user-management replica to roll out before upgrading to v2.0")
+		}
+		return nil
 	}
 	return specRefusal
+}
+
+func bridgeScopeEnforced(env []corev1.EnvVar) bool {
+	for _, entry := range slices.Backward(env) {
+		if entry.Name == "DC_UNSCOPED_CLIENT_CREDENTIALS" {
+			return entry.Value == "enforce" && entry.ValueFrom == nil
+		}
+	}
+	return false
 }
 
 // Runtimes may report the pulled index or the selected manifest. Even an
@@ -357,6 +373,27 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 	}
 	if digest != child && digest != artifact.Digest {
 		return fmt.Errorf("has running image digest %q; expected index %s or child %s for node platform %s", digest, artifact.Digest, child, platform)
+	}
+	return nil
+}
+
+func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) error {
+	dyn, typed, err := installClients(kubeContext)
+	if err != nil {
+		return fmt.Errorf("connecting to check the Gateway cutover: %w", err)
+	}
+	cfg, err := helmActionConfigFor(kubeContext)
+	if err != nil {
+		return err
+	}
+	instances, err := deviceChainReleases(cfg)
+	if err != nil {
+		return err
+	}
+	for _, instance := range instances {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, instance); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -410,6 +447,9 @@ func precheckV2Install(ctx context.Context, dyn dynamic.Interface, typed kuberne
 		}
 		source := &State{Instance: inst.Name, InstanceUID: string(inst.UID), ImageRegistry: st.ImageRegistry, ImageVersion: st.ImageVersion}
 		if _, err := checkV2Entry(ctx, typed, st.OperatorNamespace, cfg, crd, storage, source, areas, true); err != nil {
+			return err
+		}
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, inst.Name); err != nil {
 			return err
 		}
 		checked[inst.Name] = true

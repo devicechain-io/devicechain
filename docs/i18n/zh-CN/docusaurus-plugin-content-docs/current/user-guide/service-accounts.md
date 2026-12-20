@@ -98,10 +98,13 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-指定了 `resource` 却没有 `scope` 的请求已被**弃用**。如何处理取决于实例的 `functionalAreas.user-management.unscopedClientCredentials` 设置。在默认的 `observe` 下，请求仍然成功，令牌带有该账号可用的权限，即其各角色的权限，但不含机器账号不得持有的权限。代理账户的令牌只带有其各角色的读取权限。平台把该请求以 `would_reject` 计入 `devicechain_usermanagement_oauth_unscoped_client_credentials_total`，并写一条指明你的客户端的警告。从 `v1.18` 起，运维人员可以设置 `enforce`，此时请求会以 `invalid_scope` 被拒绝，并计为 `rejected`。下一个主版本将默认拒绝此类请求。带 scope 的令牌只带有该 scope 的读取权限。需要写入的集成应省略 `resource`，改用未绑定的令牌。
+指定 `resource` 的 `client_credentials` 请求必须显式提供 `scope`。缺少作用域或作用域为空时，令牌端点会返回 `invalid_scope`。平台在 `devicechain_usermanagement_oauth_unscoped_client_credentials_total` 中将这类拒绝记为 `rejected`。带作用域的令牌只拥有该作用域允许的权限。需要直接写入权限的集成应省略 `resource`，以获取未绑定的令牌。
 
-:::note 运维人员须知：何时才会全面拒绝
-设置 `enforce` 后，每个 user-management Pod 在被替换时才会改变行为，而请求会分散到所有 Pod。只有当**所有**正在提供服务的 user-management 副本都运行 `v1.18` 或更高版本并启用 `enforce` 后，拒绝才可靠。在此之前，仍处于 `observe` 的副本可能会签发令牌。已签发的令牌在过期前一直有效。把 user-management 固定到旧镜像或将其回滚，会恢复签发。若要主动停止拒绝，请设置 `observe`，而不是删除该设置。恢复到新集群后，需要重新设置该值，参见[恢复实例](../deployment/disaster-recovery.md#recover)。
+:::note 从 v1.18 升级的运维人员须知
+升级到 v2.0 之前，请使用 v1.18 的 `dcctl upgrade` 和取值文件，将
+`functionalAreas.user-management.unscopedClientCredentials` 设置为 `enforce`，并等待所有
+user-management 副本完成滚动更新。v2.0 的 `dcctl` 会检查每个仍在运行的 v1.18 副本的模式，
+确保所有副本在升级期间返回相同的拒绝响应。已经签发的令牌在过期前仍然有效。
 :::
 
 `resource` 为实例不提供的资源的请求，从 `v1.3` 起以 `invalid_target` 拒绝。`v1.4` 拒绝 `enforcement: observe`，而 `v1.2` 和 `v1.3` 曾把它作为可选退出方式。在令牌端点，带有多个 `resource` 或其中之一不是绝对 `https` URL 的请求（仅 `localhost`、`127.0.0.1` 和 `::1` 允许 `http`），现在就会被拒绝。

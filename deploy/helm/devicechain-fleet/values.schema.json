@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "DeviceChain fleet manager Helm values",
-  "description": "Values for the Preview devicechain-fleet chart. Every object is closed: an unknown or misspelled key is refused at install rather than ignored.",
+  "description": "Values for the devicechain-fleet chart. Every object is closed: an unknown or misspelled key is refused at install rather than ignored.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -62,7 +62,29 @@
         "issuer": { "type": "string", "pattern": "^$|^[^\\s]+$" },
         "databaseSecretName": { "$ref": "#/definitions/optionalSecretName" },
         "authSecretName": { "$ref": "#/definitions/optionalSecretName" },
-        "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" }
+        "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "console": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["origin", "clientId", "frontendDigest"],
+          "properties": {
+            "replicasReady": { "type": "boolean" },
+            "keySecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
+            "previousKeySecretName": { "$ref": "#/definitions/optionalSecretName", "minLength": 1 },
+            "origin": { "type": "string", "pattern": "^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$", "not": { "pattern": ":443$" } },
+            "external": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["issuer", "clientId"],
+              "properties": {
+                "issuer": { "type": "string", "pattern": "^https://[^\\s/?#@]+(/[^\\s?#]*)?$" },
+                "clientId": { "type": "string", "pattern": "^[^\\s]+$" }
+              }
+            },
+            "clientId": { "type": "string", "pattern": "^[^\\s]+$" },
+            "frontendDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+          }
+        }
       },
       "if": { "properties": { "enabled": { "const": true } } },
       "then": {
@@ -73,6 +95,45 @@
           "databaseSecretName": { "minLength": 1 },
           "authSecretName": { "minLength": 1 },
           "tlsSecretName": { "minLength": 1 }
+        }
+      }
+    },
+    "providerIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "imageDigest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
+        "login": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["clientId", "callback"],
+          "properties": {
+            "clientId": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,128}$", "not": { "pattern": "^[dD][cC][sS][aA]_" } },
+            "callback": { "type": "string", "pattern": "^https://[a-z0-9.-]+(:[0-9]+)?/[^?#]*$" }
+          }
+        },
+        "brokerImageDigest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
+        "issuer": { "type": "string", "pattern": "^$|^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$", "not": { "pattern": ":443$" } },
+        "databaseSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "rootSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "brokerSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "brokerTlsSecretName": { "$ref": "#/definitions/optionalSecretName" }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": {
+        "required": ["imageDigest", "brokerImageDigest", "issuer", "databaseSecretName", "rootSecretName", "tlsSecretName", "brokerSecretName", "brokerTlsSecretName"],
+        "properties": {
+          "imageDigest": { "minLength": 1 },
+          "brokerImageDigest": { "minLength": 1 },
+          "issuer": { "minLength": 1 },
+          "databaseSecretName": { "minLength": 1 },
+          "rootSecretName": { "minLength": 1 },
+          "tlsSecretName": { "minLength": 1 },
+          "brokerSecretName": { "minLength": 1 },
+          "brokerTlsSecretName": { "minLength": 1 }
         }
       }
     },

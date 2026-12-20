@@ -4,7 +4,8 @@
 import { Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
-import { AppSidebar } from '@/routes/AppSidebar';
+import { AppSidebar, navLeaves, useVisibleNav } from '@/routes/AppSidebar';
+import { SearchButton } from '@/components/console-search/SearchButton';
 import { TenantChip } from '@/routes/TenantChip';
 import { TenantProvider } from '@/auth/TenantProvider';
 import { useAuth } from '@/auth/AuthProvider';
@@ -12,6 +13,7 @@ import { CurrentUserProvider } from '@/auth/CurrentUserProvider';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { BackLink } from '@/routes/common';
+import { cn } from '@/lib/utils';
 
 // Title-case a route segment: "device-types" -> "Device Types". Fallback for a
 // route not in NAV_SECTION_KEY below (a new page whose nav catalog entry hasn't
@@ -93,28 +95,42 @@ export default function AppLayout() {
   return (
     <TenantProvider key={`${claims?.tenant ?? ''}:${claims?.username ?? ''}`}>
       <CurrentUserProvider>
-        <SidebarProvider>
-          <AppSidebar />
-          <SidebarInset className="min-w-0">
-            <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-4">
-              <SidebarTrigger className="-ml-1 h-9 w-9" />
-              <span className="text-base font-semibold text-foreground">{title}</span>
-              <div className="ml-auto flex items-center gap-3">
-                {back && <BackLink to={back.to}>{back.label}</BackLink>}
-                <TenantChip />
-              </div>
-            </header>
-            <div data-shot="page" className="app-gradient flex min-h-0 flex-1 flex-col">
-              {/* Key the boundary by route so a page crash auto-clears on navigation. */}
-              <ErrorBoundary key={pathname}>
-                <RouteSuspense>
-                  <Outlet />
-                </RouteSuspense>
-              </ErrorBoundary>
-            </div>
-          </SidebarInset>
-        </SidebarProvider>
+        <TenantShell title={title} back={back} />
       </CurrentUserProvider>
     </TenantProvider>
+  );
+}
+
+function TenantShell({ title, back }: { title: string; back: { to: string; label: string } | null }) {
+  const { pathname } = useLocation();
+  const nav = useVisibleNav();
+  return (
+    <SidebarProvider>
+      <AppSidebar nav={nav} />
+      <SidebarInset className="min-w-0">
+        <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-3 sm:px-4">
+          <SidebarTrigger className="-ml-1 h-9 w-9" />
+          {/* On a phone a detail page shows its back link, which names the same section, instead. */}
+          <span className={cn('min-w-0 truncate text-sm font-semibold text-foreground sm:text-base', back && 'max-sm:hidden')}>{title}</span>
+          <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
+            {back && (
+              <div className="shrink-0 [&>a]:min-h-8 [&>a]:min-w-7 [&>a]:justify-center">
+                <BackLink to={back.to}>{back.label}</BackLink>
+              </div>
+            )}
+            <SearchButton pages={navLeaves(nav)} tenant />
+            <TenantChip />
+          </div>
+        </header>
+        <div data-shot="page" className="app-gradient flex min-h-0 flex-1 flex-col">
+          {/* Key the boundary by route so a page crash auto-clears on navigation. */}
+          <ErrorBoundary key={pathname}>
+            <RouteSuspense>
+              <Outlet />
+            </RouteSuspense>
+          </ErrorBoundary>
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }

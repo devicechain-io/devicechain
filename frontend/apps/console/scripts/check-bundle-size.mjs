@@ -114,6 +114,7 @@ export function lazyBoundaries() {
   return [
     { what: 'the optional alarm maintenance API', chunk: 'alarm-maintenance', markers: ['alarmSuppressionStatus'] },
     { what: 'the start maintenance dialog', chunk: 'StartMaintenanceDialog', markers: ['am-custom'] },
+    { what: 'the calendar and time picker', chunk: 'date-time-picker-panel', markers: ['date-time-picker-panel'] },
     // The chart engine: ECharts and zrender, fetched by the first chart to mount.
     { what: 'the chart engine (ECharts + zrender)', chunk: 'echart-engine', markers: ['_echarts_instance_', 'data-zr-dom-id'] },
     // The registry families (device types, assets, areas...) with their forms, and the automation
@@ -122,6 +123,8 @@ export function lazyBoundaries() {
     // The API explorer: its editor, completion engine and local document checks. graphql-js
     // itself is shared with the client's schema negotiation, which loads it lazily too.
     { what: 'the API explorer', chunk: 'ExplorerPage', markers: ['explorer-editor', 'multipleOperations'] },
+    { what: 'the console search palette', chunk: 'SearchPalette', markers: ['new-dashboard', 'resultsReady'] },
+    { what: 'console resource search', chunk: 'searchSources', markers: ['refusedSearchPaths'] },
   ];
 }
 

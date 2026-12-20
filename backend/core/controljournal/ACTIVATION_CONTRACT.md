@@ -1,0 +1,135 @@
+# Claims activation proof and migration contract
+
+This is the frozen contract the owner slices build against: device-management (2B),
+command-delivery (2C) and, in v2.1, update-management (2D). Use
+`github.com/devicechain-io/dc-microservice/controljournal` (this package). The executable
+contract is `activation_proof.go`, `activation_bridge.go` and `activation_proof_test.go`; this
+file explains it. user-management stores these receipts directly. Storage stays private to each
+area. Enforcement and the served policy setter are unchanged by slice 2A.
+
+Scope for v2.0: claims enforce configuration writes (device-management) and commands
+(command-delivery). OTA enforcement moves to v2.1, so the update-management vocabulary below is
+reserved now (the receipt table's producer check already admits it) but nothing in v2.0 produces
+it. command-delivery never gets authority to write device-management's permits; the final handoff
+between the two is a later slice (4), not part of 2B or 2C.
+
+## Migration allocation
+
+The highest migration ID on `main` when this was frozen is `20270404000000` (fleet). The claims
+block is `202704050001xx`. Recheck `main` before each owner slice merges: every ID must sort after
+every ID already on `main`.
+
+| IDs | Owner | Work |
+| --- | --- | --- |
+| 20270405000101-103 | user-management (2A) | requests, receipts, policy check |
+| 20270405000104-105 | device-management (2B) | owner identities and releases, then policy and staged SHARED guard |
+| 20270405000106-107 | command-delivery (2C) | owner identities and releases, then policy and enqueue, dispatch and coverage guards |
+| 20270405000108 | update-management (2D, v2.1) | issuer fences and issuer receipts |
+| 20270405000109 | user-management | queued returns |
+| 20270405000140 | user-management | activation signing key registry |
+
+Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
+types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
+verify the final catalog, and rerun individually after a lost marker. Preserve warm legacy
+`SELECT *` shapes and old SHADOW writes. Use tenant-first keys with nonempty `tenant_id
+varchar(128)`, ClassDirect hard deletion, purge drill seeds for both tenants, counts and justified
+dormant API sweep entries. No inter-service FKs or migration ordering dependencies.
+
+## Identity and proofs
+
+`ActivationBinding` carries tenant, positive UM incarnation, known nonnegative placement group and epoch, local erasure epoch, positive operation epoch and revision, request ID and SHADOW or ENFORCE target. The UM incarnation is the tenant row ID. Erasure is the owner's last completed purge in Unix microseconds, zero initially and NULL only on UM receipts. Recheck both after asynchronous work. Verify lifecycle, placement and signed binding before applying an operation.
+
+`ActivationProof` adds a positive round and 32-byte SHA-256 census hash. UM locks tenant then request. The first receipt fixes the hash for (tenant, incarnation, epoch, round) regardless of producer. Changed census or expired precommit evidence requires advancing the round. Retain old receipts but exclude them from decisions. A lease requires both the current worker and generation and uses database time. A takeover preserves the operation.
+
+`ActivationReceipt` adds owner, kind, subject, signed evidence (1-65536 bytes), nonzero observed time and optional expiry after observation. Use database timestamps at PostgreSQL microsecond precision. UM derives SHA-256 of the envelope and stamps local creation. Replay must match every other column. A single UM RELEASE or ABORT is allowed per epoch across rounds. ValidShape checks structure only. Signature verification, phase eligibility, complete fresh evidence and release authorization belong to the coordinator.
+
+| Owner | Allowed kinds |
+| --- | --- |
+| user-management | CENSUS, RELEASE, ABORT |
+| device-management | STAGED, WRITERS_IDLE, ACK, RELEASED |
+| command-delivery | STAGED, WRITERS_IDLE, GRANTS_CLEAR, HANDOFFS_CLEAR, ACK, RELEASED |
+| update-management | STAGED, ISSUER_IDLE, GRANTS_CLEAR, RELEASED |
+
+Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `store`. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
+
+## Stored evidence and its keys
+
+`SignActivationEvidence` and `VerifyActivationEvidence` define the stored envelope: version, key ID, Ed25519 signature, then the signed payload. The signature covers the purpose, so evidence made for one purpose never verifies for another. Persist it verbatim and verify those exact bytes. The purposes are fixed:
+
+| Purpose | Signed by | Use |
+| --- | --- | --- |
+| `stored-receipt` | user-management | every receipt in the journal except a release |
+| `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
+| `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
+| `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
+| `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
+
+user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
+
+A start only reads the key. A missing or unreadable key blocks activation (`ACTIVATION_KEY_MISSING`, `ACTIVATION_KEY_UNREADABLE`) and never stops user-management. Nothing creates another key in its place. The private half is sealed under the instance root key and exists only while the key is active. The public half is committed to `iam_control_activation_signing_keys` in the same transaction, before its first signature. A database trigger refuses to delete or change it, because an owner database can hold a release that names it. A replacement instance root key needs the matching escrow restore, as for the JWT keys.
+
+The signature does not name the instance. A database restored under another name must still verify its own receipts, so a copied database is the same trust domain as its original. Owner enrolment binds the instance on its own channel.
+
+`iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
+
+## Owner enrolment
+
+Each device-management and command-delivery process makes an Ed25519 key at start and keeps it only in memory. No table holds it. With the optional census and a release catalogue, the process enrols that key every 30 seconds over TLS 1.3 on port 8444. Where a NetworkPolicy is enabled and enforced, only those two areas can reach it. Everywhere else any pod can dial it, so the listener limits connections and requests per source address and in total, and refuses what it can before it reads the registry or asks Kubernetes. Its projected token has an audience of its own.
+
+user-management asks Kubernetes to review the token, then reads the live pod: namespace, account, UIDs, labels, one container, and an image digest that the catalogue gives to that area. It answers a challenge that is good once, for 15 seconds, on that replica, for that token. After the proof of possession it reviews the workload again. The registry key then signs a statement that names the instance and the running container (`OwnerBoot`). It lasts two minutes at most and never outlives the token.
+
+Enrolment never creates the registry key. Until the first activation makes one, the endpoint answers 503 before it reviews anything, and the owner treats that as normal. Nothing gates on enrolment. A verifier supplies the boot it expects from its own reading of the cluster, never from the statement.
+
+## Owner operations
+
+user-management asks for each receipt with a signed `OwnerOperation`. It names the round, the receipt, the one process that must answer (`OwnerBoot`) and a deadline at most 15 minutes ahead. `OwnerProcess.Answer` opens it with the registry key of the last enrolment, hands it to the service to apply, and signs an `OwnerReceipt` over the exact request with the process key. After a key rotation an owner refuses until it has enrolled again. `OwnerOperation.VerifyReceipt` is the collector's side.
+
+Each caller has one registry lookup for each kind of evidence:
+
+| Caller | Evidence | Lookup |
+| --- | --- | --- |
+| enrolment | its own endorsement, before it answers | `ActivationSigner.ActiveKey`: the active key. A key retired since the signature is refused and the owner enrols again |
+| owner, `Answer` | the request | only the key of its last enrolment |
+| collector, `VerifyReceipt` | the request and the owner's endorsement | `CollectorKeys.Live`: the active key. A retired key is refused, so after a rotation the collector signs a new request and waits for the owner to enrol again |
+| collector, `VerifyReceipt` | the RELEASE inside a RELEASED request | `CollectorKeys.Stored`: retired keys too |
+| coordinator and journal | stored receipts | `ActivationSigner.Verify`: retired keys too |
+
+The signature makes a request authentic, not applicable. The owner still compares tenant, placement, erasure floor, deadline and its own state under its exclusive lock, and returns the database time of that transaction. A receipt given before COMMIT expires at the deadline. ACK and RELEASED do not expire.
+
+| Receipt | device-management | command-delivery |
+| --- | --- | --- |
+| STAGED | stage and identity written together | the same, and no open attempt |
+| WRITERS_IDLE | stage read back under the exclusive lock | the same. It never creates a stage |
+| GRANTS_CLEAR | never | no SENT command behind the stage, dated by the transaction that checked |
+| HANDOFFS_CLEAR | never | **refused**: while a tenant is in SHADOW no table accounts for a handoff in progress |
+| ACK | commit, then read back | the same, with the dispatch gate bound to device-management's purge floor |
+| RELEASED | release stored, stage removed | the same |
+
+A RELEASED request carries user-management's stored RELEASE evidence, and the owner stores those bytes. Its signer may be a rotated key that the owner cannot look up, so the signature on the request vouches for it. The owner checks that it states this operation, round and census.
+
+**A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
+
+No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
+
+## Owner state
+
+* DM and CD use `control_activation_identities` keyed by tenant and `control_activation_releases` keyed by tenant, incarnation and epoch with unique tenant, incarnation and request ID. PREPARED installs the matching stage and binding hash atomically. COMMITTED installs policy and invalidates stale decisions while retaining the stage. ACK requires readback of identity, projection and exact final catalog. RELEASED requires verified UM authorization, immutable release proof and removal of that exact stage together. Missing or mismatched proof defers. Return through a fresh epoch, retaining the released high-water mark.
+* SHADOW requires requested INHERIT or SHADOW, NULL activation epoch and revision >= 0. ENFORCE requires requested ENFORCE, explicit non-NULL positive epoch and positive revision. Check both images on tenant changes.
+* OTA uses `control_issuer_fences` and `control_issuer_receipts`. FENCED -> QUIESCED -> COMMITTED -> RELEASED. Key idle evidence by tenant, incarnation, epoch, round and issuer UID. Wait at least 15 minutes from verified complete issuer quiescence. Changed membership invalidates that round. Require signed release before opening.
+
+## Bridge qualification
+
+`BridgeTriggersV20(owner)` pins raw pg_proc.prosrc SHA-256, relation, function, mask, enablement and usage exceptions. The v1.17.0 migration sources match `main`. **v1.18.0 is not published yet: compare its published catalog on PG16 and PG17 before qualification.** Stop on drift for review. Never broaden the allowlist automatically.
+
+Under migration locks, compare the entire predecessor or the entire owner-specific final catalog. Require the existing GuardContract.Inspect ARMED checks plus all companions, settings, validated checks, keys and side table shapes described in the core package. Refuse dormant, partial or mixed catalogs and marker defaults. Keep ArmGuardV118 and old readiness frozen.
+
+* DM requires ALWAYS mask 31 on control, protocol and origin triggers.
+* CD requires ALWAYS mask 23 on both dispatch v2 and coverage with the armed body, the disabled mask 23 legacy companion, and the existing statement usage trigger. The historical dispatchWriterSource is never an installed predecessor.
+* OTA has no predecessor claims guard. Unknown owner names fail closed.
+
+Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
+
+Also before enforcement is switched on:
+
+* Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
+* Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.
