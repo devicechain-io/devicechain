@@ -80,6 +80,7 @@
   "workspaceRollbackParseError": "Se revirtió, pero no se pudo analizar la versión devuelta. Recarga la página.",
   "workspaceClipboardUnavailable": "El portapapeles no está disponible aquí; usa Descargar en su lugar.",
   "workspaceTemplateCopied": "Plantilla (sin vincular) copiada",
+  "workspaceTemplateCopiedOmittingUnknown": "Plantilla copiada. Se omitieron ajustes o widgets desconocidos porque podrían contener vínculos con dispositivos.",
   "workspaceDefinitionCopied": "Definición copiada",
   "workspaceUnsavedChanges": "Cambios sin guardar",
   "workspaceConnectionLabel": "Conexión de datos en vivo",

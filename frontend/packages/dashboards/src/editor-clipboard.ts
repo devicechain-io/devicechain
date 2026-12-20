@@ -33,7 +33,7 @@
 //     it was bound to), and the board stamp is ignored: board tokens are per tenant too.
 
 import { CURRENT_SCHEMA_VERSION } from './types';
-import { BASE_BREAKPOINT, generateWidgetId, parseDashboardDefinition, storedDefinition, type ParseDefinitionOptions } from './definition';
+import { BASE_BREAKPOINT, cloneWithRawFields, generateWidgetId, parseDashboardDefinition, storedDefinition, type ParseDefinitionOptions } from './definition';
 import { basePlacement, hostSpan, resolveEverywhere } from './editor-model';
 import { firstFreeSlot } from './grid';
 import { nextSlotName, sameBinding } from './slots';
@@ -110,13 +110,14 @@ export function copyWidget(def: DashboardDefinition, id: string, origin: Clipboa
   const p = basePlacement(w);
   const size = p.mode === 'grid' ? { cols: p.cols, rows: p.rows } : 'fill' in p.size ? hostSpan(p, def, BASE_BREAKPOINT) : p.size;
   const placement: GridPlacement = { mode: 'grid', col: 0, row: 0, ...size };
-  const widget = structuredClone({ ...w, layout: { [BASE_BREAKPOINT]: placement } }) as ResolvedWidgetInstance;
+  const widget = cloneWithRawFields({ ...w, layout: { [BASE_BREAKPOINT]: placement } });
+  if (w.widget) widget.widget = cloneWithRawFields(w.widget);
   const slots: Record<string, SlotDefinition> = {};
   for (const name of slotReferences(w)) {
     const slot = own(def.slots, name);
     if (slot) slots[name] = structuredClone(slot);
   }
-  return { tenant: origin.tenant, board: origin.board, canvas: structuredClone(def.canvas), widgets: [widget], slots };
+  return { tenant: origin.tenant, board: origin.board, canvas: cloneWithRawFields(def.canvas), widgets: [widget], slots };
 }
 
 // serializeWidgetClipboard is the text a copy puts on the system clipboard.
@@ -232,7 +233,9 @@ export function pasteWidgets(def: DashboardDefinition, clip: WidgetClipboard, at
     const slot = firstFreeSlot(occupied, cols, span.rows, columns);
     const placement: GridPlacement = { mode: 'grid', col: slot.col, row: slot.row, cols, rows: span.rows };
     occupied.push(placement);
-    const w = structuredClone(source) as ResolvedWidgetInstance;
+    // Opaque fields may carry entity references, so only a same-tenant paste keeps them.
+    const w = sameTenant ? cloneWithRawFields(source) : structuredClone(source);
+    if (sameTenant && source.widget) w.widget = cloneWithRawFields(source.widget);
     w.id = id;
     w.layout = { [BASE_BREAKPOINT]: placement };
     for (const from of slotReferences(source)) {

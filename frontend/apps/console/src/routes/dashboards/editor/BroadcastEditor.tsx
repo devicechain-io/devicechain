@@ -58,7 +58,11 @@ export default function BroadcastEditor({ renderer, close, apply }: {
   const [preview, setPreview] = useState(false);
   const [previewFeed] = useState(createPreviewFeed);
   const scene = show.scenes[selected];
-  const valid = parseBroadcastShow(show);
+  const parsed = parseBroadcastShow(show);
+  // Keep the show envelope through normalization, including its opaque stored fields.
+  // Parsed optional fields may be absent after the author clears them.
+  const { site: _site, alarm: _alarm, ...envelope } = show;
+  const valid = parsed && { ...envelope, ...parsed };
   const previewScope = preview && valid?.alarm ? broadcastAlarmScopes(definition, valid, renderer.bindings)[0] : undefined;
   const fieldClass = 'grid gap-1 text-sm font-medium';
 
