@@ -167,12 +167,31 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if err := row.key().request(db).Where("lease_owner = ? AND lease_generation = ?", c.worker, generation).Take(&row).Error; err != nil {
 		return err
 	}
+	// A pre-upgrade append can already have invalidated the leased round.
+	// Check before collecting or signing anything, then release the locks
+	// for network I/O. advance checks again in the transition transaction.
+	if err := c.store.advanceActivation(ctx, row.key(), func(_ *gorm.DB, p ControlAdmissionPolicyRevision, _ rdb.EvidencePlacement) error {
+		if !row.onPolicy(p) {
+			return ErrControlAdmissionPolicyRevision
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	pre := row.beforeCommit()
 	revision := row.Revision
 	if pre {
 		revision = row.ExpectedEffectiveRevision
 	}
 	census := c.census(ctx, row.TenantId, revision)
+	// A takeover, SHADOW return and post-COMMIT release all need current
+	// writers, even with a key and every receipt already on disk.
+	if len(census.RecoveryBlockers()) != 0 {
+		if len(census.IssuerBlockers()) != 0 {
+			return cr.ErrOldIssuer
+		}
+		return errActivationFenced
+	}
 	hash := census.Hash()
 	set, old, err := c.proofs(db, row)
 	if err != nil {
@@ -354,10 +373,12 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
 					return errActivationFenced
 				}
-				if _, err := appendControlAdmissionPolicy(tx, p, row.Target, p.Revision, row.Actor, row.Reason); err != nil {
+				// The policy trigger requires this transaction's matching COMMIT.
+				// Both writes roll back together if the append fails.
+				if err := row.event(tx, commitActivation, now); err != nil {
 					return err
 				}
-				if err := row.event(tx, commitActivation, now); err != nil {
+				if _, err := appendControlAdmissionPolicy(tx, p, row.Target, p.Revision, row.Actor, row.Reason); err != nil {
 					return err
 				}
 				changes["phase"] = commitActivation

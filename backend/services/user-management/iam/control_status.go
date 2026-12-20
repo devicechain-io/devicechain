@@ -68,10 +68,7 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			return err
 		}
 		// Such an operation cannot finish, and neither can a return that waits behind it.
-		var stopped []cj.ReadinessBlocker
-		if row.FinishedAt == nil && !row.onPolicy(policy) {
-			stopped = []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "POLICY_CHANGED"}}
-		}
+		stopped := row.policyBlockers(policy)
 		if (key.id == "" || row.RequestID != key.id) && row.Target == control.ModeEnforce && row.FinishedAt == nil {
 			pending, err := row.pending(db)
 			if err != nil {
@@ -156,5 +153,16 @@ func (c *Coordinator) recoveryStatus(ctx context.Context, db *gorm.DB, t *Tenant
 		target, revision = policy.Requested, policy.Revision+policy.InstanceRevision
 	}
 	return &ControlStatus{Tenant: t.Token, RequestID: last.RequestID, Phase: recoveryRequired, Target: target, Effective: control.ModeShadow,
-		Epoch: last.Epoch, Revision: revision, Fenced: true, Blockers: recoveryBlockers()}, nil
+		Epoch: last.Epoch, Revision: revision, Fenced: true, Blockers: last.recoveryBlockers(policy)}, nil
+}
+
+func (r journalRequest) policyBlockers(p ControlAdmissionPolicyRevision) []cj.ReadinessBlocker {
+	if r.Epoch == 0 || r.FinishedAt != nil || r.onPolicy(p) {
+		return nil
+	}
+	return []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "POLICY_CHANGED"}}
+}
+
+func (r journalRequest) recoveryBlockers(p ControlAdmissionPolicyRevision) []cj.ReadinessBlocker {
+	return append([]cj.ReadinessBlocker{{Area: cj.UserManagement, Code: recoveryRequired}}, r.policyBlockers(p)...)
 }
