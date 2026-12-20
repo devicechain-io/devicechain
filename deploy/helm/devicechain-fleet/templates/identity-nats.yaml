@@ -15,6 +15,7 @@ automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ConfigMap
+immutable: true
 metadata:
   name: {{ $broker }}
   namespace: {{ .Release.Namespace }}

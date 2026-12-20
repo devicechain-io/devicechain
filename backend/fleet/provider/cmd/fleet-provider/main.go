@@ -6,11 +6,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -109,6 +112,33 @@ func serve(runtime serverRuntime) error {
 	server := &http.Server{
 		Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
+	}
+	if pin, ok := os.LookupEnv("DC_PROVIDER_SERVING_PIN"); ok {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return errors.New("provider serving key pair unavailable")
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		origin, e := url.Parse(os.Getenv("DC_PROVIDER_ORIGIN"))
+		if err != nil || e != nil || leaf.VerifyHostname(origin.Hostname()) != nil {
+			return errors.New("provider serving hostname mismatch")
+		}
+		_, external := os.LookupEnv("DC_PROVIDER_EXTERNAL_ISSUER")
+		if err = verifyServingPin(issuer, leaf.Raw, runtime.trust, external, pin); err != nil {
+			return err
+		}
+		// Serve the checked pair from memory. Passing paths to ServeTLS
+		// would open them a second time after verification.
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			now := time.Now()
+			if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
+		cert, key = "", ""
 	}
 	return runtime.listen(server, cert, key)
 }

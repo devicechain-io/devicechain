@@ -1,0 +1,534 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/release"
+	apps "k8s.io/api/apps/v1"
+	auth "k8s.io/api/authentication/v1"
+	v1 "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	kt "k8s.io/client-go/testing"
+	certutil "k8s.io/client-go/util/cert"
+)
+
+type rolloutFixture struct {
+	t            *testing.T
+	r            *providerRollout
+	k            *fake.Clientset
+	d            *dynamicfake.FakeDynamicClient
+	writes       []string
+	cut          int
+	bad          string
+	checked      map[string]bool
+	final, https bool
+	afterProbe   func()
+	afterOpen    func()
+}
+
+func testCondition(name string) map[string]any {
+	return map[string]any{"type": name, "status": "True", "observedGeneration": int64(1)}
+}
+
+func rolloutGateway() *unstructured.Unstructured {
+	gw := providerInstallTestGateway()
+	gw.SetUID("gateway")
+	spec := gw.Object["spec"].(map[string]any)
+	spec["gatewayClassName"] = "customer"
+	spec["listeners"] = append(spec["listeners"].([]any), map[string]any{"name": "fleet-issuer", "protocol": "HTTPS", "hostname": "login.example.org", "port": int64(443), "tls": map[string]any{"mode": "Terminate", "certificateRefs": []any{map[string]any{"name": "fleet-identity-tls"}}}})
+	status := gw.Object["status"].(map[string]any)
+	status["addresses"] = []any{map[string]any{"value": "192.0.2.1"}}
+	status["listeners"] = append(status["listeners"].([]any), map[string]any{"name": "fleet-issuer", "supportedKinds": []any{map[string]any{"kind": "HTTPRoute"}}, "conditions": []any{testCondition("Accepted"), testCondition("ResolvedRefs"), testCondition("Programmed")}})
+	return gw
+}
+
+func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
+	t.Helper()
+	ctx := t.Context()
+	c := providerInstallReady(t, false)
+	k := c.typed.(*fake.Clientset)
+	backend := gatewayGVR.GroupVersion().WithResource("backendtlspolicies")
+	d := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		httpRouteGVR: "HTTPRouteList", tlsRouteGVR: "TLSRouteList", backend: "BackendTLSPolicyList", gatewayGVR.GroupVersion().WithResource("grpcroutes"): "GRPCRouteList", {Group: gatewayGVR.Group, Version: "v1alpha2", Resource: "tcproutes"}: "TCPRouteList"})
+	fm, err := c.dyn.Resource(fleetManagerGVR).Get(ctx, "cluster", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NoError(t, d.Tracker().Create(fleetManagerGVR, fm, ""))
+	require.NoError(t, d.Tracker().Create(gatewayGVR, rolloutGateway(), "fleet"))
+	put := func(gvr schema.GroupVersionResource, name, kind, ns string, spec, status map[string]any) {
+		obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": gvr.GroupVersion().String(), "kind": kind, "metadata": map[string]any{"name": name, "namespace": ns, "generation": int64(1)}, "spec": spec, "status": status}}
+		require.NoError(t, d.Tracker().Create(gvr, obj, ns))
+	}
+	put(gatewayClassGVR, "customer", "GatewayClass", "", map[string]any{"controllerName": "example.org/controller"}, nil)
+	put(backend, "identity", "BackendTLSPolicy", "fleet", map[string]any{"targetRefs": []any{map[string]any{"group": "", "kind": "Service", "name": identityService}}, "validation": map[string]any{"hostname": "login.example.org", "caCertificateRefs": []any{map[string]any{"group": "", "kind": "ConfigMap", "name": "issuer-ca"}}}}, map[string]any{"ancestors": []any{map[string]any{"controllerName": "example.org/controller", "ancestorRef": map[string]any{"name": providerGateway, "sectionName": "fleet-issuer"}, "conditions": []any{testCondition("Accepted")}}}})
+	c.dyn = d
+	yes := true
+	for _, name := range []string{"fleet-tls", "fleet-identity-tls", "fleet-provider-intent", "fleet-provider-operator", "fleet-identity-db", providerRoot, "fleet-identity-broker", "fleet-identity-broker-tls", "fleet-db", "fleet-auth", "fleet-browser", "fleet-standing", consoleTrust} {
+		obj := h.secret(t, name)
+		obj.Immutable = &yes
+		obj.UID = types.UID(name)
+		obj.ResourceVersion = "1"
+		require.NoError(t, k.Tracker().Add(obj))
+	}
+	raw, err := os.ReadFile(h.o.BuiltinCA)
+	require.NoError(t, err)
+	require.NoError(t, k.Tracker().Add(&v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "issuer-ca", Namespace: "fleet", UID: "ca", ResourceVersion: "1"}, Immutable: &yes, Data: map[string]string{"ca.crt": string(raw)}}))
+	k.PrependReactor("create", "selfsubjectreviews", func(a kt.Action) (bool, runtime.Object, error) {
+		obj, err := h.k.AuthenticationV1().SelfSubjectReviews().Create(ctx, a.(kt.CreateAction).GetObject().(*auth.SelfSubjectReview), metav1.CreateOptions{})
+		return true, obj, err
+	})
+	img, issues := providerInstallImages(StampedReleaseManifest())
+	require.Empty(t, issues)
+	r, err := newProviderRollout(h.o, h.p, c, img)
+	require.NoError(t, err)
+	f := &rolloutFixture{t: t, r: r, k: k, d: d}
+	f.workloads()
+	require.NoError(t, r.fence.acquire(ctx, r.o.Context))
+	t.Cleanup(func() { r.fence.claim.Release(context.Background()) })
+	k.PrependReactor("create", "secrets", f.record)
+	k.PrependReactor("update", "secrets", f.record)
+	for _, verb := range []string{"create", "update", "delete"} {
+		d.PrependReactor(verb, "*", f.record)
+	}
+	observer := r.phases[0]
+	require.NoError(t, r.history(ctx, nil).Create(&release.Release{Name: FleetManagerReleaseName, Namespace: "fleet", Version: 1, Chart: r.chart, Config: observer.values, Manifest: observer.manifest, Info: &release.Info{Status: release.StatusDeployed}}))
+	f.writes = nil
+	return f
+}
+
+func (f *rolloutFixture) workloads() {
+	t, r := f.t, f.r
+	add := func(obj runtime.Object) { require.NoError(t, f.k.Tracker().Add(obj)) }
+	meta := func(name string) metav1.ObjectMeta {
+		obj := &unstructured.Unstructured{}
+		r.stamp(obj, 0)
+		return metav1.ObjectMeta{Name: name, Namespace: "fleet", UID: types.UID(name), Generation: 1, ResourceVersion: "1", Labels: obj.GetLabels(), Annotations: obj.GetAnnotations()}
+	}
+	yes := true
+	owner := func(kind, name string) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{Kind: kind, APIVersion: "apps/v1", UID: types.UID(name), Name: name, Controller: &yes}}
+	}
+	data, _, _ := unstructured.NestedStringMap(r.phases[providerPrivatePhase].objects["ConfigMap/"+brokerService].Object, "data")
+	add(&v1.ConfigMap{ObjectMeta: meta(brokerService), Immutable: &yes, Data: data})
+	add(&apps.StatefulSet{ObjectMeta: meta(brokerService), Status: apps.StatefulSetStatus{ObservedGeneration: 1, ReadyReplicas: 1, UpdatedReplicas: 1, CurrentRevision: "v1", UpdateRevision: "v1"}})
+	for _, service := range []string{providerService, identityService} {
+		name, digest := "provider", r.img.provider
+		if service == identityService {
+			name, digest = "user-management", r.img.identity
+		}
+		n := int32(2)
+		add(&apps.Deployment{ObjectMeta: meta(service), Spec: apps.DeploymentSpec{Replicas: &n}, Status: apps.DeploymentStatus{ObservedGeneration: 1, Replicas: n, UpdatedReplicas: n, AvailableReplicas: n, ReadyReplicas: n}})
+		label := map[string]string{"app.kubernetes.io/name": service}
+		add(&v1.Service{ObjectMeta: meta(service), Spec: v1.ServiceSpec{Type: v1.ServiceTypeClusterIP, Selector: label, Ports: []v1.ServicePort{{Name: "https", Port: 9443, Protocol: v1.ProtocolTCP, TargetPort: intstr.FromString("https")}}}})
+		rs := meta(service + "-rs")
+		rs.Labels = label
+		rs.OwnerReferences = owner("Deployment", service)
+		add(&apps.ReplicaSet{ObjectMeta: rs})
+		port, https, tcp := int32(9443), "https", v1.ProtocolTCP
+		es := &discovery.EndpointSlice{ObjectMeta: meta(service + "-slice"), Ports: []discovery.EndpointPort{{Name: &https, Port: &port, Protocol: &tcp}}}
+		es.Labels = map[string]string{discovery.LabelServiceName: service}
+		es.OwnerReferences = owner("Service", service)
+		for i := range 2 {
+			m := meta(fmt.Sprintf("%s-%d", name, i))
+			m.Labels = label
+			m.OwnerReferences = owner("ReplicaSet", rs.Name)
+			ip := fmt.Sprintf("10.1.1.%d", i+1)
+			if service == identityService {
+				ip = fmt.Sprintf("10.1.2.%d", i+1)
+			}
+			pod := &v1.Pod{ObjectMeta: m, Status: v1.PodStatus{PodIP: ip, Phase: v1.PodRunning, Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionTrue}}, ContainerStatuses: []v1.ContainerStatus{{Name: name, ImageID: digest, ContainerID: m.Name, Ready: true, State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}}}}
+			if service == providerService {
+				pod.Status.InitContainerStatuses = []v1.ContainerStatus{{Name: "fleet-console", ImageID: r.img.ui, ContainerID: "frontend", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{}}}}
+			}
+			add(pod)
+			es.Endpoints = append(es.Endpoints, discovery.Endpoint{TargetRef: &v1.ObjectReference{Kind: "Pod", Name: m.Name, Namespace: "fleet", UID: m.UID}, Addresses: []string{ip}, Conditions: discovery.EndpointConditions{Ready: &yes}})
+		}
+		add(es)
+	}
+}
+
+// Simulate the Deployment controller rolling out the actual submitted template.
+func (f *rolloutFixture) installTemplate(o *unstructured.Unstructured) {
+	t, k, name := f.t, f.k, o.GetName()
+	ctx := t.Context()
+	raw, _, _ := unstructured.NestedMap(o.Object, "spec", "template")
+	var template v1.PodTemplateSpec
+	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &template))
+	deps := k.AppsV1().Deployments("fleet")
+	dep, e := deps.Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, e)
+	dep.Spec.Template = template
+	_, e = deps.Update(ctx, dep, metav1.UpdateOptions{})
+	require.NoError(t, e)
+	template.Labels[apps.DefaultDeploymentUniqueLabelKey] = "verified"
+	sets := k.AppsV1().ReplicaSets("fleet")
+	rs, e := sets.Get(ctx, name+"-rs", metav1.GetOptions{})
+	require.NoError(t, e)
+	rs.Labels = template.Labels
+	rs.Spec.Template = template
+	_, e = sets.Update(ctx, rs, metav1.UpdateOptions{})
+	require.NoError(t, e)
+	pods := k.CoreV1().Pods("fleet")
+	list, e := pods.List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + name})
+	require.NoError(t, e)
+	for _, pod := range list.Items {
+		pod.Labels, pod.Annotations, pod.Spec = template.Labels, template.Annotations, template.Spec
+		_, e = pods.Update(ctx, &pod, metav1.UpdateOptions{})
+		require.NoError(t, e)
+	}
+}
+
+func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
+	t, r := f.t, f.r
+	gvr := a.GetResource()
+	tracker := f.d.Tracker()
+	var obj runtime.Object
+	var err error
+	var name string
+	if a.GetVerb() == "delete" {
+		name = a.(kt.DeleteAction).GetName()
+		require.Contains(t, []string{issuerRoute, consoleRoute}, name)
+		live, e := tracker.Get(gvr, "fleet", name)
+		if e != nil {
+			return true, nil, e
+		}
+		obj := live.(*unstructured.Unstructured)
+		pre := a.(kt.DeleteAction).GetDeleteOptions().Preconditions
+		require.NotNil(t, pre)
+		require.NotNil(t, pre.UID)
+		require.NotNil(t, pre.ResourceVersion)
+		if *pre.UID != obj.GetUID() || *pre.ResourceVersion != obj.GetResourceVersion() {
+			return true, nil, apierrors.NewConflict(gvr.GroupResource(), name, errors.New("delete precondition failed"))
+		}
+		// The stored release must already say the pair is closing.
+		stored, e := r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+		require.NoError(t, e)
+		require.Equal(t, release.StatusPendingUpgrade, stored.Info.Status)
+		err = tracker.Delete(gvr, "fleet", name)
+	} else {
+		obj = a.(kt.CreateAction).GetObject()
+		switch o := obj.(type) {
+		case *v1.Secret:
+			tracker = f.k.Tracker()
+			name = o.Name
+			require.True(t, strings.HasPrefix(name, "sh.helm.release.v1."))
+			o.UID = types.UID(name)
+			o.ResourceVersion = "1"
+		case *unstructured.Unstructured:
+			name = o.GetName()
+			o.SetUID(types.UID(name))
+			o.SetResourceVersion("1")
+			o.SetGeneration(1)
+			if o.GetKind() == "Deployment" {
+				f.installTemplate(o)
+			}
+			if name == issuerRoute || name == consoleRoute {
+				if r.phase != providerPublishPhase {
+					return true, o, nil
+				}
+				require.NotEmpty(t, o.GetAnnotations()[operationKey])
+				require.Equal(t, r.record.Operation, o.GetAnnotations()[operationKey])
+				require.Equal(t, r.record.notes(), r.last.Info.Notes)
+				require.True(t, f.final && f.checked["provider-0"] && f.checked["provider-1"] && f.checked["user-management-0"] && f.checked["user-management-1"], "early exposure")
+				switch f.bad {
+				case "replace", "drift", "one", "receipt", "policy":
+					t.Fatalf("route creation attempted after failed private check %s", f.bad)
+				}
+				accepted, resolved := testCondition("Accepted"), testCondition("ResolvedRefs")
+				controller, section := "example.org/controller", "fleet-issuer"
+				if name == consoleRoute {
+					section = "fleet-console"
+					switch f.bad {
+					case "rejected":
+						accepted["status"] = "False"
+					case "stale":
+						accepted["observedGeneration"] = int64(0)
+					case "refs":
+						resolved["status"] = "False"
+					case "controller":
+						controller = "other"
+					case "section":
+						section = "other"
+					}
+				}
+				o.Object["status"] = map[string]any{"parents": []any{map[string]any{"controllerName": controller, "parentRef": map[string]any{"name": providerGateway, "sectionName": section}, "conditions": []any{accepted, resolved}}}}
+			}
+		}
+		if a.GetVerb() == "create" {
+			err = tracker.Create(gvr, obj, "fleet")
+		} else {
+			err = tracker.Update(gvr, obj, "fleet")
+		}
+	}
+	require.NoError(t, err)
+	f.writes = append(f.writes, a.GetVerb()+" "+name)
+	if f.cut == len(f.writes) || (f.bad == "interrupt" && name == consoleRoute && a.GetVerb() == "create") {
+		panic("interrupted after write")
+	}
+	if name == consoleRoute && a.GetVerb() == "create" && f.bad == "lost" {
+		return true, nil, errors.New(providerDryRunCanary)
+	}
+	return true, obj, nil
+}
+
+func (f *rolloutFixture) run() error { return f.runFor(300 * time.Millisecond) }
+
+func (f *rolloutFixture) runFor(timeout time.Duration) error {
+	r := f.r
+	f.checked = map[string]bool{}
+	f.final, f.https = false, false
+	r.certs = [2]servingCertificate{}
+	r.proof = gatewayProof{}
+	r.record = publicationRecord{}
+	r.policyCA = ""
+	r.timeout = timeout
+	r.verify = func(_ context.Context, final bool) error {
+		if f.bad == "adoption" {
+			return errors.New("adoption verification refused")
+		}
+		if final && f.bad == "receipt" {
+			return errors.New("finalization receipt missing")
+		}
+		f.final = final
+		return nil
+	}
+	r.external = func(ctx context.Context, g gatewayProof, open int) error {
+		if open == 2 {
+			if f.afterOpen != nil {
+				f.afterOpen()
+				f.afterOpen = nil
+			}
+			if f.bad == "last" && f.https {
+				require.Equal(f.t, release.StatusPendingUpgrade, r.last.Info.Status)
+				return errors.New("final check failed")
+			}
+			if f.bad == "https" {
+				return errors.New("Gateway HTTPS failed")
+			}
+			f.https = true
+		}
+		return nil
+	}
+	r.probe = func(ctx context.Context, ep providerEndpoint) error {
+		require.True(f.t, f.final)
+		f.checked[ep.name] = true
+		if len(f.checked) == 4 && f.afterProbe != nil {
+			f.afterProbe()
+			f.afterProbe = nil
+		}
+		require.Equal(f.t, strings.HasPrefix(ep.name, "user-management"), ep.issuer)
+		if f.bad == "issuer" && ep.name == "user-management-1" {
+			return errors.New("issuer endpoint refused")
+		}
+		if ep.name == "provider-1" {
+			switch f.bad {
+			case "one":
+				return fmt.Errorf("failed endpoint %s", ep.name)
+			case "replace":
+				pods := f.k.CoreV1().Pods("fleet")
+				p, err := pods.Get(ctx, ep.name, metav1.GetOptions{})
+				require.NoError(f.t, err)
+				p.UID = "new"
+				_, err = pods.Update(ctx, p, metav1.UpdateOptions{})
+				require.NoError(f.t, err)
+			case "drift":
+				api := f.k.CoreV1().Secrets("fleet")
+				s, err := api.Get(ctx, "fleet-tls", metav1.GetOptions{})
+				require.NoError(f.t, err)
+				s.ResourceVersion = "2"
+				err = f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), s, "fleet")
+				require.NoError(f.t, err)
+			}
+		}
+		return nil
+	}
+	return r.run(f.t.Context())
+}
+
+func (f *rolloutFixture) judge(want string) {
+	t, r := f.t, f.r
+	var out strings.Builder
+	err := r.report(&out, f.run())
+	if want == "" {
+		require.NoError(t, err)
+		require.True(t, f.https)
+		require.Equal(t, "Provider sign-in: https://fleet.example.org\n", out.String())
+		require.Equal(t, providerPublishPhase, r.phase)
+		require.Equal(t, release.StatusDeployed, r.last.Info.Status)
+		require.NoError(t, r.exposure(t.Context(), 2))
+		deployed, e := r.history(t.Context(), nil).DeployedAll(FleetManagerReleaseName)
+		require.NoError(t, e)
+		require.Len(t, deployed, 1)
+	} else {
+		require.Empty(t, out.String())
+		switch f.bad {
+		case "adoption", "foreign", "direct", "wrong host", "wrong CA", "wrong SAN", "unprogrammed", "stale gateway", "overlap":
+			require.Empty(t, f.writes)
+		case "lost", "rejected", "stale", "refs", "controller", "section", "https":
+			require.Equal(t, providerPrivatePhase, r.phase)
+			require.Equal(t, release.StatusDeployed, r.last.Info.Status)
+		}
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), providerDryRunCanary)
+		require.NotContains(t, err.Error(), "https://")
+		for i, target := range r.routes {
+			live, e := f.d.Resource(target.gvr).Namespace("fleet").Get(t.Context(), target.name, metav1.GetOptions{})
+			if f.bad == "foreign" && i == 1 {
+				require.NoError(t, e)
+				require.Equal(t, types.UID("customer"), live.GetUID())
+			} else {
+				require.True(t, apierrors.IsNotFound(e), target.name)
+			}
+		}
+	}
+	require.NotContains(t, fmt.Sprint(r.last.Config), providerDryRunCanary)
+	gw, e := f.d.Resource(gatewayGVR).Namespace("fleet").Get(t.Context(), providerGateway, metav1.GetOptions{})
+	require.NoError(t, e)
+	require.Equal(t, types.UID("gateway"), gw.GetUID())
+}
+
+func TestProviderPublicationInterruptions(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	clean := newRolloutFixture(t, h)
+	clean.judge("")
+	count := len(clean.writes)
+	require.Greater(t, count, 20)
+	clean.judge("")
+	require.Len(t, clean.writes, count)
+	for i, write := range clean.writes {
+		t.Run(fmt.Sprintf("cut-%02d-%s", i, write), func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.cut = i + 1
+			require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
+			f.cut = 0
+			f.judge("")
+		})
+	}
+	failed := newRolloutFixture(t, h)
+	failed.bad = "https"
+	failed.judge("Gateway HTTPS")
+	for i, write := range failed.writes {
+		if strings.HasPrefix(write, "delete ") || i >= count-2 {
+			t.Run(fmt.Sprintf("cleanup-%02d-%s", i, write), func(t *testing.T) {
+				f := newRolloutFixture(t, h)
+				f.bad = "https"
+				f.cut = i + 1
+				require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
+				f.cut = 0
+				f.bad = ""
+				f.judge("")
+			})
+		}
+	}
+}
+
+func TestProviderPublication(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	newRolloutFixture(t, h).judge("")
+	for bad, want := range map[string]string{
+		"last": "final check failed", "issuer": "issuer endpoint refused", "adoption": "adoption", "receipt": "finalization", "one": "provider-1", "replace": "EndpointSlice",
+		"drift": "fleet-tls changed", "rejected": "Accepted", "stale": "Accepted", "refs": "ResolvedRefs",
+		"controller": "controller", "section": "listener", "lost": "acknowledgement", "https": "Gateway HTTPS",
+		"foreign": "foreign", "direct": "Service", "wrong host": "hostname", "stale gateway": "Programmed",
+		"unprogrammed": "Programmed", "wrong CA": "--console-ca", "wrong SAN": "hostname",
+		"empty": "EndpointSlice", "incomplete": "EndpointSlice", "port": "EndpointSlice", "unready": "EndpointSlice",
+		"frontend": "stamped image", "image": "stamped image", "overlap": "overlapping", "policy": "BackendTLSPolicy",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.bad = bad
+			switch bad {
+			case "policy":
+				require.NoError(t, f.d.Tracker().Delete(gatewayGVR.GroupVersion().WithResource("backendtlspolicies"), "fleet", "identity"))
+			case "overlap":
+				obj := f.r.route(1)
+				obj.SetName("other")
+				require.NoError(t, unstructured.SetNestedStringSlice(obj.Object, []string{"*.example.org"}, "spec", "hostnames"))
+				require.NoError(t, f.d.Tracker().Create(tlsRouteGVR, obj, "fleet"))
+			case "frontend", "image":
+				api := f.k.CoreV1().Pods("fleet")
+				p, err := api.Get(t.Context(), "provider-1", metav1.GetOptions{})
+				require.NoError(t, err)
+				if bad == "frontend" {
+					p.Status.InitContainerStatuses[0].ImageID = "old"
+				} else {
+					p.Status.ContainerStatuses[0].ImageID = "old"
+				}
+				_, err = api.Update(t.Context(), p, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			case "empty", "incomplete", "port", "unready":
+				api := f.k.DiscoveryV1().EndpointSlices("fleet")
+				s, err := api.Get(t.Context(), providerService+"-slice", metav1.GetOptions{})
+				require.NoError(t, err)
+				switch bad {
+				case "empty":
+					s.Endpoints = nil
+				case "incomplete":
+					s.Endpoints = s.Endpoints[:1]
+				case "unready":
+					s.Endpoints[1].Conditions.Ready = nil
+				case "port":
+					*s.Ports[0].Port = 443
+				}
+				_, err = api.Update(t.Context(), s, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			case "wrong CA", "wrong SAN":
+				host := "fleet.example.org"
+				if bad == "wrong SAN" {
+					host = "other.example.org"
+				}
+				crt, key, err := certutil.GenerateSelfSignedCertKey(host, nil, nil)
+				require.NoError(t, err)
+				s := h.secret(t, "fleet-tls")
+				immutable := true
+				s.Immutable = &immutable
+				s.UID = "tls"
+				s.ResourceVersion = "1"
+				s.Data = map[string][]byte{"tls.crt": crt, "tls.key": key}
+				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), s, "fleet"))
+				if bad == "wrong SAN" {
+					f.r.o.ConsoleCA = t.TempDir() + "/ca"
+					require.NoError(t, os.WriteFile(f.r.o.ConsoleCA, crt, 0600))
+				}
+			case "foreign":
+				obj := f.r.route(1)
+				obj.SetUID("customer")
+				require.NoError(t, f.d.Tracker().Create(tlsRouteGVR, obj, "fleet"))
+			case "direct":
+				require.NoError(t, f.k.Tracker().Add(&v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "fleet"}, Spec: v1.ServiceSpec{Type: v1.ServiceTypeLoadBalancer, Selector: map[string]string{"app.kubernetes.io/name": providerService}}}))
+			case "wrong host", "stale gateway", "unprogrammed":
+				gw := rolloutGateway()
+				switch bad {
+				case "wrong host":
+					gw.Object["spec"].(map[string]any)["listeners"].([]any)[0].(map[string]any)["hostname"] = "*.example.org"
+				case "stale gateway":
+					gw.Object["status"].(map[string]any)["conditions"].([]any)[0].(map[string]any)["observedGeneration"] = int64(0)
+				case "unprogrammed":
+					gw.Object["status"].(map[string]any)["conditions"].([]any)[0].(map[string]any)["status"] = "False"
+				}
+				require.NoError(t, f.d.Tracker().Update(gatewayGVR, gw, "fleet"))
+			}
+			f.judge(want)
+		})
+	}
+}

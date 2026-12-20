@@ -5,11 +5,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
 	"time"
 
@@ -17,6 +22,7 @@ import (
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/httptransport"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -189,6 +195,11 @@ func (p *providerRuntime) initializeIdentity(ctx context.Context, db *rdb.RdbMan
 		_, err := sessions.Status()
 		return err
 	})
+	if pin, ok := os.LookupEnv("DC_PROVIDER_SERVING_PIN"); ok {
+		p.ms.AddReadinessCondition("provider issuer", func() error {
+			return issuerReady(p.issuer, p.inputs.cert, pin, "127.0.0.1:9443")
+		})
+	}
 	p.ms.RegisterProbes(p.ms.Readiness)
 	p.ops = p.ms.NewOpsServer()
 	p.https = &http.Server{
@@ -257,4 +268,43 @@ func (p *providerRuntime) terminate(ctx context.Context) error {
 		err = errors.Join(err, component.Terminate(ctx))
 	}
 	return err
+}
+
+// The installer verified this exact leaf against the operator CA. Exercise
+// the actual listener with issuer SNI, including on every replacement pod.
+func issuerReady(issuer string, cert tls.Certificate, pin, addr string) error {
+	fail := errors.New("provider issuer HTTPS verification failed")
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" || len(cert.Certificate) == 0 {
+		return fail
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return fail
+	}
+	raw, _ := json.Marshal([]any{issuer, leaf.Raw})
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != pin {
+		return fail
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	tr := httptransport.New()
+	tr.DisableKeepAlives = true
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	client := http.Client{Timeout: 800 * time.Millisecond, Transport: httptransport.PresentHost(tr, u.Host),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get("https://" + addr + identity.OpenIDPath)
+	if err != nil {
+		return fail
+	}
+	defer resp.Body.Close()
+	var doc struct {
+		Issuer string
+		JWKS   string `json:"jwks_uri"`
+	}
+	if resp.StatusCode != 200 || !resp.TLS.PeerCertificates[0].Equal(leaf) ||
+		json.NewDecoder(resp.Body).Decode(&doc) != nil || doc.Issuer != issuer || doc.JWKS != issuer+identity.OAuthJwksPath {
+		return fail
+	}
+	return nil
 }

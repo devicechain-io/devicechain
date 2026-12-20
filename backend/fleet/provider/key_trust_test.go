@@ -26,6 +26,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPrivateIssuerResolution(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
+			w.WriteHeader(400)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer s.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(s.Certificate())
+	const host = "https://example.com"
+	pins := IssuerPins{Issuer: host, DiscoveryURL: host, JWKSURL: host, AuthorizationURL: host, TokenURL: host, ClientID: "fleet", Roots: roots, PrivateAddress: s.Listener.Addr().String()}
+	c, err := newIssuerKeyTrust(pins, IdentityIssuerBuiltin)
+	require.NoError(t, err)
+	c.client.Timeout = time.Second
+	resp, err := c.client.Get(host)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, 204, resp.StatusCode)
+	_, err = newIssuerKeyTrust(pins, IdentityIssuerExternal)
+	require.Error(t, err)
+}
+
 type trustReply struct {
 	metadata issuerMetadata
 	body     []byte
@@ -432,10 +456,13 @@ func TestKeyTrustFailedFetchKeepsOriginalExpiry(t *testing.T) {
 			cache, advance := newFixtureTrust(t, KeyTrustConfig{Builtin: &builtin.pins, External: &external.pins, Managed: noManagedKeys})
 			ctx, mode := t.Context(), IdentityIssuerBuiltin
 			token := builtin.token(t, key)
+			require.False(t, cache.Ready())
 			require.NoError(t, cache.Refresh(ctx, mode), "a valid 200 needs no freshness header")
+			require.True(t, cache.Ready(), "an external outage leaves built-in sign-in available")
 			advance(4*time.Minute + 30*time.Second)
 			require.NoError(t, cache.Refresh(ctx, IdentityIssuerExternal))
 
+			require.True(t, cache.Ready())
 			initial := *builtin.reply.Load()
 			builtin.change(tc.change)
 			require.Error(t, cache.Refresh(ctx, mode))
@@ -443,6 +470,7 @@ func TestKeyTrustFailedFetchKeepsOriginalExpiry(t *testing.T) {
 			advance(30*time.Second - time.Nanosecond)
 			require.NoError(t, cache.verifyFixture(ctx, mode, token), "the last good keys still work")
 			advance(time.Nanosecond)
+			require.False(t, cache.Ready())
 			require.Error(t, cache.verifyFixture(ctx, mode, token), "a failed fetch cannot renew cache age")
 			require.NoError(t, cache.verifyFixture(ctx, IdentityIssuerExternal, external.token(t, other)))
 
@@ -459,6 +487,7 @@ func TestKeyTrustFetchDeadline(t *testing.T) {
 	cache, advance := newFixtureTrust(t, KeyTrustConfig{Builtin: &f.pins, Managed: noManagedKeys})
 	mode, token := IdentityIssuerBuiltin, f.token(t, key)
 	require.NoError(t, cache.Refresh(t.Context(), mode))
+	require.True(t, cache.Ready())
 	advance(4*time.Minute + 30*time.Second)
 	f.change(func(r *trustReply) { r.wait = make(chan struct{}) })
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

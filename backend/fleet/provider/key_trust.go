@@ -224,6 +224,15 @@ func shareKey(a, b map[string]struct{}) bool {
 	return false
 }
 
+// Ready requires usable, fresh keys for the built-in issuer. An outage of the external issuer
+// refuses external sign-in only: it must not take the console away from built-in accounts.
+func (t *KeyTrust) Ready() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	issuer := t.issuers[IdentityIssuerBuiltin]
+	return issuer != nil && issuer.blocked == nil && issuer.snapshot != nil && t.now().Sub(issuer.freshAt) < keyHardAge
+}
+
 func (t *KeyTrust) lookup(issuer *issuerKeyTrust, kid string) (*keySnapshot, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
