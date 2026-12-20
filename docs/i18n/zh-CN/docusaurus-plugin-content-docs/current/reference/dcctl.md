@@ -2491,6 +2491,7 @@ Preview. The observer workload is observation-only. These commands prepare provi
 * [dcctl fleet-manager provider bootstrap](#dcctl-fleet-manager-provider-bootstrap)	 - Preview. Seed the provider client and a disabled first account
 * [dcctl fleet-manager provider create](#dcctl-fleet-manager-provider-create)	 - Preview. Create a provider account pending enrollment
 * [dcctl fleet-manager provider disable](#dcctl-fleet-manager-provider-disable)	 - Preview. Disable a provider account and invalidate its sessions and grants
+* [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
 * [dcctl fleet-manager provider finalize](#dcctl-fleet-manager-provider-finalize)	 - Preview. Grant the first enrolled administrator project access once
 * [dcctl fleet-manager provider grant](#dcctl-fleet-manager-provider-grant)	 - Preview. Grant one project permission to an exact identity
 * [dcctl fleet-manager provider plan](#dcctl-fleet-manager-provider-plan)	 - Preview. Validate the public plan and show its target and realm digests
@@ -2583,6 +2584,49 @@ dcctl fleet-manager provider disable [flags]
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider enroll {#dcctl-fleet-manager-provider-enroll}
+
+Preview. Enroll a provider account with a new password and TOTP
+
+### Synopsis
+
+预览。通过专用端口转发连接到已就绪的提供方身份服务 Pod，完成注册。
+请使用公开计划和客户提供的签发方 CA。你需要读取集群 UID、列出 Pod 和转发端口的权限，无需操作员的 Secret。
+
+请使用不录制会话的私密终端。输入密码和验证码时不会回显。
+除非指定私密目录中的新文件，否则 TOTP 密钥和恢复码只在终端显示一次。Windows 仅支持终端模式。
+
+临时密码的有效期为 15 分钟。在确认前重新开始会替换待确认的密钥。请使用新的输出路径。
+如果确认中断，请保留验证器，待登录可用时用新密码和新的验证码尝试登录。
+请操作员比较注册前后 provider resolve 返回的身份实例标识，或安排执行 provider recover。授权需单独进行。
+
+```
+dcctl fleet-manager provider enroll [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string       Preview. Customer CA bundle for the issuer (PEM)
+  -h, --help[=true|false]       help for enroll
+      --plan string             Preview. Path to the public provider JSON plan
+      --recovery-file string    Preview. New private file for recovery codes (0600)
+      --seed-file string        Preview. New private file for the TOTP key (0600)
+      --subject string          Preview. Exact provider email
+      --temporary-file string   Preview. Private temporary password file (0400 or 0600)
 ```
 
 ### Options inherited from parent commands
