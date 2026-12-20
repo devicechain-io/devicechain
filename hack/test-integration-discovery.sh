@@ -55,7 +55,9 @@ go() {
     'list -deps '*) echo "$m|[]" ;;
     'list -test '*) echo "$m.test|" ;;
     'list ./...') echo "$m" ;;
-    'test '*) printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nok  %s\n' "$m" ;;
+    'test '*)
+      if [ "$FAULT" = empty ]; then printf 'testing: warning: no tests to run\nok  %s\n' "$m"
+      else printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nok  %s\n' "$m"; fi ;;
     *) echo "unexpected go $*" >&2; return 1 ;;
   esac
 }
@@ -86,8 +88,40 @@ run false 'a b' exit 'a b' || fail "assigned leg"
 [ "$(grep '^download ' "$tmp/log")" = 'download a b' ] || fail "wrong prefetch"
 if grep -q '^c ' "$tmp/log"; then fail "unassigned probe"; fi
 
-# Check the actual fan-out wiring, then plant each regression independently.
+# The required check must reject a missing matrix child even if the aggregate job
+# reported success. Use the runner's actual receipts and the workflow's actual verifier.
 workflow=.github/workflows/ci.yml
+verdict=$(python3 -I - "$workflow" <<'PY'
+import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as f:
+    steps = yaml.safe_load(f)["jobs"]["ci-complete"]["steps"]
+step, = [s for s in steps if s.get("name") == "Verify integration coverage"]
+print(step["run"])
+PY
+)
+export RUNNER_TEMP="$tmp" GITHUB_JOB=integration INTEGRATION_PG17_PLAN='[]'
+# Windows MSYS paths do not reach native Python correctly through environment variables.
+if command -v cygpath >/dev/null; then RUNNER_TEMP=$(cygpath -am "$tmp"); fi
+export INTEGRATION_PLAN='[{"name":"a","modules":"a"},{"name":"b","modules":"b"}]'
+mkdir -p "$tmp/integration-evidence"/{a,b}
+for leg in a b; do
+  export DC_IT_LEG="$leg" DC_IT_RECEIPT="$tmp/integration-evidence/$leg/integration-receipt.json"
+  run false 'a b' ok "$leg" || fail "receipt for $leg"
+done
+bash -c "$verdict" || fail 'complete receipts'
+jq '.tests = 0' "$DC_IT_RECEIPT" > "$tmp/empty.json"
+rm "$DC_IT_RECEIPT"
+if bash -c "$verdict" > "$tmp/out" 2>&1; then fail 'missing leg was accepted'; fi
+grep -Fq "missing=[('integration', 'b', 'b', '')]" "$tmp/out" || fail 'wrong missing-leg verdict'
+echo 'required check rejected a missing leg'
+reject false 'a b' empty b 'b ran NO tests'
+[ ! -e "$DC_IT_RECEIPT" ] || fail 'empty runner emitted a receipt'
+mv "$tmp/empty.json" "$DC_IT_RECEIPT"
+if bash -c "$verdict" > "$tmp/out" 2>&1; then fail 'receipt for the empty leg was accepted'; fi
+grep -Fq 'integration receipt ran no tests' "$tmp/out" || fail 'wrong empty-leg verdict'
+echo 'required check rejected a zero-test leg'
+
+# Check the actual fan-out wiring, then plant each regression independently.
 check_scope() {
   python3 -I - "$1" <<'PY'
 import sys, yaml
@@ -99,6 +133,8 @@ for job, audit in [("integration", "${{ strategy.job-index == 0 }}"), ("integrat
     env = runner["env"]
     if (env["DC_IT_AUDIT"] != audit or env["DC_IT_PLAN"] != "${{ needs.discover.outputs.integration_all }}"
             or env["DC_IT_SHARD"] != "${{ matrix.leg.shard }}"
+            or env["DC_IT_LEG"] != "${{ matrix.leg.name }}"
+            or env["DC_IT_RECEIPT"] != "${{ runner.temp }}/integration-receipt.json"
             or env["LEG_MODULES"] != "${{ matrix.leg.modules }}" or '--modules "$LEG_MODULES"' not in runner["run"]):
         sys.exit("wrong audit or assignment in " + job)
     for step in steps:

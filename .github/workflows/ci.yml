@@ -2101,8 +2101,8 @@ jobs:
   # because sqlite cannot answer the questions they ask: row locking under real concurrency,
   # chunks, columnar compression, a real catalog, a real second database.
   #
-  # The critical path was one 51-minute job. Now each heavy module has its own leg and all
-  # small modules share one leg, so the slowest leg sets the integration critical path. Within a
+  # The critical path was one 51-minute job. Command-delivery now shares event-processing's leg,
+  # leaving the other small modules in their own batch. Within a
   # module a leg runs only the packages whose test binary the tag changes: every other package
   # builds the same binary without it, which the go job already runs (hack/integration-tests.sh
   # tag_changed; it took integration (core) from ~21 min, the last job of the run, to a few).
@@ -2150,8 +2150,18 @@ jobs:
           DC_IT_AUDIT: ${{ strategy.job-index == 0 }}
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
           DC_IT_SHARD: ${{ matrix.leg.shard }}
+          DC_IT_LEG: ${{ matrix.leg.name }}
+          DC_IT_RECEIPT: ${{ runner.temp }}/integration-receipt.json
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: hack/integration-tests.sh --modules "$LEG_MODULES"
+
+      - &upload-integration-receipt
+        name: Upload integration receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: integration-receipt-${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-receipt.json
+          if-no-files-found: error
 
       # The compiled inventory covers all shard packages before the tests run.
       # A single PG16 shard can seed the shared cache after its tests pass.
@@ -2170,9 +2180,6 @@ jobs:
     timeout-minutes: 60
     env:
       DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG || needs.discover.outputs.baseline_tag }}
-    # Already in ci-complete.needs. Remove this override and the check-ci-gate-complete.sh
-    # exception after 10 consecutive green runs of the PG17 service integration job.
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -2194,6 +2201,8 @@ jobs:
           DC_IT_AUDIT: 'false'
           DC_IT_PLAN: ${{ needs.discover.outputs.integration_all }}
           DC_IT_SHARD: ${{ matrix.leg.shard }}
+          DC_IT_LEG: ${{ matrix.leg.name }}
+          DC_IT_RECEIPT: ${{ runner.temp }}/integration-receipt.json
           LEG_MODULES: ${{ matrix.leg.modules }}
         run: |
           source deploy/images/timescaledb/standalone.sh
@@ -2202,6 +2211,8 @@ jobs:
           DC_IT_PGPORT="$(dc_operand_start operand:ci "$container" '127.0.0.1::5432')"
           export DC_IT_PGPORT
           hack/integration-tests.sh --no-container --modules "$LEG_MODULES"
+
+      - *upload-integration-receipt
 
   license:
     runs-on: ubuntu-latest
@@ -4911,8 +4922,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          if ! jq -e 'has("go") and has("go-race")' <<<"$NEEDS" >/dev/null; then
-            echo "::error::the plain and race Go job results must both be reported"
+          if ! jq -e 'has("go") and has("go-race") and has("integration") and has("integration-pg17")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::the plain Go, race Go, and both integration job results must be reported"
             exit 1
           fi
           results="$(mktemp)"
@@ -4970,7 +4981,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: >-
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-          needs.discover.outputs.go_race_legs != '[]'
+          needs.discover.outputs.go_race_legs != '[]' ||
+          needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'
+      - name: Download integration receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'
+        with:
+          pattern: integration-receipt-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/integration-evidence
+
+      - name: Verify integration coverage
+        env:
+          INTEGRATION_PLAN: ${{ needs.discover.outputs.integration }}
+          INTEGRATION_PG17_PLAN: ${{ needs.discover.outputs.integration_device_pg17 }}
+        run: python3 -I hack/ci-test-inventory.py verify-integration "$RUNNER_TEMP/integration-evidence"
+        if: needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: >-
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||

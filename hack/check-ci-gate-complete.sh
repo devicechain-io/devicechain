@@ -42,11 +42,6 @@ path, bash, mode = sys.argv[1:]
 with open(path, encoding="utf-8") as fh:
     jobs = yaml.safe_load(fh)["jobs"]
 
-# Reviewed job-level overrides only. Remove this exception and the override
-# after 10 consecutive green runs of the PG17 service integration job.
-advisory = {"integration-pg17"}
-
-
 def fleet_tests():
     """Every top-level Test function in the two packages the legs cover, read from the sources."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(path)))
@@ -168,9 +163,7 @@ def inspect(jobs):
     # including expressions, before trusting any result.
     for name, job in jobs.items():
         if job.get("continue-on-error", False) is not False:
-            if name not in advisory:
-                raise ValueError(f"unreviewed continue-on-error: {name}")
-            print(f"::warning::{name} is advisory. A tolerated failure may appear successful.")
+            raise ValueError(f"unreviewed continue-on-error: {name}")
     # A tolerated step could hide a failed integration test or workspace audit.
     for name in ("integration", "integration-pg17"):
         for step in jobs[name].get("steps", []):
@@ -207,9 +200,16 @@ def inspect(jobs):
         raise ValueError("migration verdict must check the completed stages from all needs")
     steps = gate.get("steps") or []
     verdicts = [step for step in steps if "run" in step]
-    if [step.get("name") for step in verdicts] != ["every job succeeded", "Verify split Go coverage", "Verify full race coverage"]:
-        raise ValueError("expected ci-complete job, split Go and full-race verdicts")
-    step, split, race = verdicts
+    if [step.get("name") for step in verdicts] != ["every job succeeded", "Verify integration coverage",
+                                                  "Verify split Go coverage", "Verify full race coverage"]:
+        raise ValueError("expected ci-complete job, integration, split Go and full-race verdicts")
+    step, integration, split, race = verdicts
+    integration_if = "needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'"
+    if (integration.get("if") != integration_if or integration.get("continue-on-error", False) is not False
+            or integration.get("env") != {"INTEGRATION_PLAN": "${{ needs.discover.outputs.integration }}",
+                                          "INTEGRATION_PG17_PLAN": "${{ needs.discover.outputs.integration_device_pg17 }}"}
+            or integration["run"] != 'python3 -I hack/ci-test-inventory.py verify-integration "$RUNNER_TEMP/integration-evidence"'):
+        raise ValueError("ci-complete must verify every planned integration leg's receipt")
     if (split.get("if") != "github.event_name == 'pull_request' && needs.discover.outputs.go_race_legs != '[]'"
             or split.get("continue-on-error", False) is not False
             or split.get("env") != {"GO_RACE_LEGS": "${{ needs.discover.outputs.go_race_legs }}"}
@@ -258,6 +258,10 @@ def exercise(script):
         ("SDK required", "csharp", "skipped", {"draft": "false", "demo_checks": "false"}, False),
         ("missing draft verdict", "go", "success", {}, False),
         ("draft", "go", "success", {"draft": "true"}, False),
+        ("integration result missing", "integration", None, {"draft": "false"}, False),
+        ("PG17 result missing", "integration-pg17", None, {"draft": "false"}, False),
+        ("integration planned skip", "integration", "skipped", {"draft": "false", "integration": "[]"}, True),
+        ("integration unexpected skip", "integration", "skipped", {"draft": "false", "integration": "[{}]"}, False),
         ("reported PG17 failure", "integration-pg17", "failure", {"draft": "false"}, False),
         ("missing migration receipts", "migrations-complete", "failure", {"draft": "false", "migrations": "true"}, False),
         ("migration receipts cancelled", "migrations-complete", "cancelled", {"draft": "false", "migrations": "true"}, False),
@@ -340,6 +344,9 @@ def self_test():
         ("tolerated upstream failure", lambda j, g: j["go"].update({"continue-on-error": True})),
         ("conditional tolerance", lambda j, g: j["go"].update({"continue-on-error": "${{ matrix.experimental }}"})),
         ("unguarded PostgreSQL 17 integration shards", lambda j, g: g["needs"].remove("integration-pg17")),
+        ("tolerated PostgreSQL 17 integration job", lambda j, g: j["integration-pg17"].update({"continue-on-error": True})),
+        ("no-op integration verification", lambda j, g: next(
+            s for s in g["steps"] if s.get("name") == "Verify integration coverage").update(run="true")),
         ("tolerated PostgreSQL 17 integration step", lambda j, g: next(
             s for s in j["integration-pg17"]["steps"] if "hack/integration-tests.sh" in s.get("run", "")
         ).update({"continue-on-error": True})),

@@ -4,6 +4,7 @@
 """Compare package-qualified test inventories from the actual Go test binaries."""
 
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -134,6 +135,31 @@ def dm_shard(shard, packages, required):
         print(pkg, name)
 
 
+def verify_integration(root, pg16, pg17):
+    """Require evidence for each planned assignment, even if the matrix reports success."""
+    # Both majors run the same device-management assignments. Compare them even when
+    # the PG17 plan is empty, so dropping the whole PG17 matrix cannot look intentional.
+    if pg17 != [leg for leg in pg16 if leg["modules"] == "backend/services/device-management"]:
+        raise ValueError("PostgreSQL 17 integration plan differs from the device-management plan")
+    expected = [(job, leg["name"], leg["modules"], leg.get("shard", ""))
+                for job, plan in (("integration", pg16), ("integration-pg17", pg17)) for leg in plan]
+    if not expected or len(expected) != len(set(expected)):
+        raise ValueError("empty or duplicate integration assignments")
+    found = set()
+    for path in root.glob("*/integration-receipt.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        key = tuple(data[field] for field in ("job", "name", "modules", "shard"))
+        if type(data["tests"]) is not int or data["tests"] < 1:
+            raise ValueError(f"integration receipt ran no tests: {key}")
+        # A successful earlier attempt can supply the receipt for a job not re-run.
+        found.add(key)
+    missing = sorted(set(expected) - found)
+    extra = sorted(found - set(expected))
+    if missing or extra:
+        raise ValueError(f"integration receipts: missing={missing}, unexpected={extra}")
+    print(f"ok: all {len(expected)} planned integration legs ran tests and passed")
+
+
 def perf(package, base, expected):
     # Compare the same package with and without perf. No unrelated package or
     # same-named unit test can stand in for a perf-only test.
@@ -183,7 +209,13 @@ if __name__ == "__main__":
         integration(sys.argv[2:], {tuple(line.split()) for line in sys.stdin})
     elif sys.argv[1] == "dm-shard":
         dm_shard(sys.argv[2], sys.argv[3:], {tuple(line.split()) for line in sys.stdin})
+    elif sys.argv[1] == "verify-integration":
+        try:
+            verify_integration(Path(sys.argv[2]), json.loads(os.environ["INTEGRATION_PLAN"]),
+                               json.loads(os.environ["INTEGRATION_PG17_PLAN"]))
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            sys.exit(f"::error::{error}")
     elif sys.argv[1] == "perf":
         perf(sys.argv[2], sys.argv[3], sys.argv[4:])
     else:
-        sys.exit("expected integration, dm-shard, perf, passes or routes")
+        sys.exit("expected integration, dm-shard, verify-integration, perf, passes or routes")
