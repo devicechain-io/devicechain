@@ -173,6 +173,39 @@ test.describe('wallboard range controls', () => {
     }
   }
 
+  test('keeps an open picker clickable when the header enters fullscreen and text reflows', async ({ page }) => {
+    await openWallboard(page, 'dark', 'standard', { width: 390 });
+    await page.locator('[data-time-range-custom]').click();
+    const from = page.getByRole('textbox', { name: 'From' });
+    await from.fill('2026-12-08 07:15');
+
+    // Let the picker mount before requesting fullscreen. In the same-click path either can win.
+    const title = page.getByText('Pump wallboard', { exact: true });
+    await title.evaluate((node) => {
+      node.addEventListener('click', () => void node.closest('header')?.requestFullscreen(), { once: true });
+    });
+    await title.click();
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.tagName)).toBe('HEADER');
+
+    // Swap text metrics after the transition, as a late font can do. This resizes the picker.
+    await page.addStyleTag({ content: 'header, [data-absolute-picker] { font-family: monospace; line-height: 1.5; }' });
+    const calendar = page.getByRole('button', { name: 'Open calendar' }).first();
+    const hitTarget = await calendar.evaluate(async (button) => {
+      // Let the popup's ResizeObserver place it using the new measurements.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const { x, y, width, height } = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      if (button.contains(hit)) return 'calendar button';
+      return hit?.closest('[data-time-range-absolute]') ? 'fixed-window label' : hit?.tagName;
+    });
+    expect(hitTarget).toBe('calendar button');
+    await expect(from).toHaveValue('2026-12-08 07:15');
+    await calendar.click();
+    const grid = page.getByRole('grid');
+    await expect(grid).toBeVisible();
+    expect(await grid.evaluate((node) => document.fullscreenElement?.contains(node))).toBe(true);
+  });
+
   test('keeps popups inside the fullscreen element and kiosk chrome available', async ({ page }) => {
     await openWallboard(page, 'dark', 'standard', { width: 390, kiosk: true });
     const fullscreen = page.locator('[data-shot="dash-fullscreen"] button');

@@ -92,6 +92,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        if: inputs.artifact_session != ''
+        with:
+          version: 1.4.0
       - name: Measure previous-release overlap and converged dispatch
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -113,6 +117,14 @@ jobs:
           [[ "$F6L_IMAGE" == *":$GITHUB_SHA" ]]
           if [[ -n "$ARTIFACT_SESSION" ]]; then
             export F6L_WRITER_REF="${WRITER_REF:?}" F6L_BRIDGE_WRITER_REF="${BRIDGE_WRITER_REF:?}"
+            f6l_dir="$HOME/.devicechain/f6l"
+            bash hack/f6l-candidate-fixture.sh check "$GITHUB_SHA" "$PLATFORM" "$f6l_dir"
+            fixture="$f6l_dir/$PLATFORM/$GITHUB_SHA"
+            set -a
+            # shellcheck source=/dev/null
+            source "$fixture/tenant.env"
+            set +a
+            export F6L_RECEIPT="$fixture/receipt.json"
           fi
           export F6L_COMMIT="$GITHUB_SHA"
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh "$PLATFORM" evidence

@@ -32,7 +32,7 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 | **npm 包** | `@devicechain/client`、`@devicechain/dashboards`、`@devicechain/widgets`、`@devicechain/widget-sdk` 和 `@devicechain/brand` 的公开导出。控件 SDK 还有自己的 `sdkApiVersion`，决定已保存的控件是否仍能渲染；参见[控件版本与兼容性](../guides/widget-versions-and-compatibility.md)。 |
 | **C# SDK** | NuGet 包 `DeviceChain.Sdk` 的公开 API，Unity 包基于它构建。 |
 | **`dcctl`** | 其命令、子命令和标志。次版本不会移除标志，也不会改变标志的含义。 |
-| **Instance API（从 v2.0 起）** | `core.devicechain.io/v1 Instance`：spec 和 status 字段、条件类型和原因，以及已记录的注解和终结器。从 v2.0 起纳入保障；v1 目前为预览，详见下文。 |
+| **Instance API（从 v2.0 起）** | `core.devicechain.io/v1 Instance`：spec 和 status 字段、条件类型和原因，以及已记录的注解和终结器。 |
 
 次版本可以添加的内容适用两条规则，请把客户端写成能容忍它们：
 
@@ -58,7 +58,7 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 
 #### Instance API 兼容性 {#instance-api-compatibility}
 
-**Instance v1 在 v1.10 中为预览；从 v2.0 起受保障。** 这是一项面向未来的承诺。
+**Instance `v1` 从 v2.0 起受兼容性保障。** `v1` 是存储版本。
 现有的 status 承诺继续有效：所有 status 字段均可选，只允许添加内容，读取方将未知的条件类型和原因视为 Unknown。
 Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供服务。请在 Instance 清单中使用 `core.devicechain.io/v1`。
 v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration` 类型。
