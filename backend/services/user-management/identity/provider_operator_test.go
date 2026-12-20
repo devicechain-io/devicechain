@@ -505,4 +505,8 @@ func TestProviderResumeEnrollment(t *testing.T) {
 	next := rand.Text()
 	require.NoError(t, p.Account(ctx, "recovery", "recover", p.First, inc, next, ""))
 	require.NoError(t, p.Seed(ctx, "run", next, true))
+	// An enabled account is already in use. The password still matching, with its
+	// enrollment row left behind, does not make it resumable.
+	require.NoError(t, p.DB.Model(&iam.Identity{}).Where("email = ?", p.First).Update("enabled", true).Error)
+	require.ErrorIs(t, p.Seed(ctx, "run", next, true), ErrProviderEnrollment)
 }
