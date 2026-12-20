@@ -73,6 +73,9 @@ func (l *providerLifecycle) withdrawOperation(ctx context.Context, dyn dynamic.I
 	closing.f = &providerInstallFence{k: l.f.k, uid: l.f.uid, claim: l.f.claim, lifecycle: &closing}
 	next := l.state
 	next.Operation = op
+	if op.Request != l.state.Operation.Request || op.Kind != l.state.Operation.Kind {
+		next = l.state.begin(op)
+	}
 	if saved := next.Operation.Withdrawal; saved != nil {
 		if saved.Operation != w.Operation {
 			return errReceipt

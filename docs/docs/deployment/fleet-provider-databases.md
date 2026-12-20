@@ -158,8 +158,13 @@ Supply the current CA files and, for external login, `--external-ca` and
 
 - `identity-db` and `fleet-db` change the respective runtime login's own password.
   Use 24 or more independent random printable ASCII characters without spaces.
-  Disable SQL parameter logging on success and failure and stop other runtime connections.
-  Owner passwords remain under DBA control.
+  Disable SQL parameter logging on success and failure. dcctl ends every other
+  session of the runtime login when it changes the password and again after the
+  change commits. Owner passwords remain under DBA control.
+- A failed password change can still write the password's SCRAM verifier to the
+  PostgreSQL log in a statement `CONTEXT` line, or to an audit extension such as
+  pgaudit. Exclude the runtime login from statement auditing for the rotation and
+  treat any such log entry as a credential.
 - `adoption` takes the same single-project JSON as `adoption-keys.json`, with a
   fresh 32-byte random key encoded as hex. Preserve the exact file for recovery.
 - For these three choices use a private Unix file (0400 or 0600), or replace
@@ -181,6 +186,28 @@ signer and browser key, ends sessions, invalidates pending enrollment and change
 built-in account incarnations. Require fresh sign-in. Review permissions and
 use `resolve` and `grant` for approved accounts. Keep the external block until
 replacement is verified. Permit dcctl's Gateway probes from the operator host.
+
+A compromised rotation cannot be held back by the holder of a leaked
+credential. If you already deleted the console's routes, dcctl accepts their
+absence, but any route of the same name it did not create still stops it. If a
+database administrator already set the runtime login's password to the
+candidate, dcctl accepts that and uses it. If the database refuses both the
+current and the candidate password, for example because the holder changed it
+first, dcctl stops before any change. Have a database administrator set the
+runtime login's password to the candidate and end that login's sessions, then
+retry the same request. The Gateway must stay programmed: dcctl proves the
+console is closed through it before switching.
+
+Rotation and upgrade share one record of the installation, so either may
+follow the other. Every request ID either one has used stays used.
+
+Keep the candidate file or Secret unchanged until dcctl reports completion. A
+retry is bound to it, and until the switch the console stays offline unless the
+same candidate is supplied again. There is no abort. If a database password
+candidate is lost after staging, the staged replacement Secret named in the
+lifecycle receipt holds the same password. Recreate the candidate from it on
+the operator host, never in shell history or a log. After success, delete the
+candidate Secret or file. The staged Secret now holds the credential.
 
 dcctl withdraws both routes, stages immutable Secrets, stops both workloads
 and verifies the replacement before retiring the old generation and reopening.

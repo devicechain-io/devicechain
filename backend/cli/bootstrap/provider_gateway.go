@@ -292,6 +292,13 @@ func overlaps(pattern, host string) bool {
 }
 
 func (r *providerRollout) exposure(ctx context.Context, open int) error {
+	return r.exposureOf(ctx, open, false)
+}
+
+// With absentOK, any of the first open routes may already be gone: the
+// operator may have closed traffic before a compromised rotation. A route
+// that is present must still be the one this install owns.
+func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK bool) error {
 	services, err := r.c.typed.CoreV1().Services(r.p.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil || services.Continue != "" {
 		return errors.New("Service exposure inventory incomplete")
@@ -389,7 +396,7 @@ func (r *providerRollout) exposure(ctx context.Context, open int) error {
 		}
 	}
 	for i := 0; i < open; i++ {
-		if !seen[i] {
+		if !seen[i] && !absentOK {
 			return fmt.Errorf("missing route %s", r.routes[i].name)
 		}
 	}

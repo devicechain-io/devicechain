@@ -47,6 +47,8 @@ type providerReceipt struct {
 	Generations                                           providerGenerations `json:",omitempty"`
 	Rotation                                              *providerRotation   `json:",omitempty"`
 	UsedRequests                                          []string            `json:",omitempty"`
+	// The last completed upgrade, carried through later rotations.
+	Lineage *providerUpgradeLineage `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -149,10 +151,10 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 			request, kind, version = s.Operation.Request, s.Operation.Kind, s.Version
 		}
 		op := s.Operation
-		// Rotation starts only from a completed install or rotation. A
-		// completed upgrade is refused here until the two share one record of
-		// the install request that stamps the release's Secrets.
-		starting := kind == "rotate" && op.Phase == completedPhase && (op.Kind == "install" || op.Kind == "rotate") && op.Request != request
+		// Rotation starts only from a completed install, upgrade or rotation.
+		// The receipt carries the install request and the upgrade lineage
+		// that stamp the release across both.
+		starting := kind == "rotate" && op.Phase == completedPhase && (op.Kind == "install" || op.Kind == "upgrade" || op.Kind == "rotate") && op.Request != request
 		if op.Target != expected.Operation.Target || !starting && (op.Request != request || op.Kind != kind) {
 			if op.Phase != completedPhase {
 				return op.conflict()

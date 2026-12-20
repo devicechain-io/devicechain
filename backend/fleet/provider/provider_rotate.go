@@ -38,15 +38,46 @@ func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool,
 
 var errRotation = errors.New("provider runtime password state unverified")
 
+// ErrRuntimePasswordUnknown means the server refused both the current and the
+// candidate password, so dcctl cannot log in as the role to change it. Only a
+// database administrator can recover: set the role's password to the
+// candidate, end the role's sessions, and retry with the same request.
+var ErrRuntimePasswordUnknown = errors.New("the database refuses both the current and the candidate runtime password. A database administrator must set the runtime role's password to the candidate and end the role's sessions, then retry with the same request")
+
 func passwordState(oldOK, newOK bool, oldErr, newErr error) (bool, error) {
-	if oldErr != nil || newErr != nil || oldOK == newOK {
+	if oldErr != nil || newErr != nil || oldOK && newOK {
 		return false, errRotation
+	}
+	if !oldOK && !newOK {
+		return false, ErrRuntimePasswordUnknown
 	}
 	return newOK, nil
 }
 
+// endOtherSessions ends every other backend of the connection's role and
+// proves none remains. Changing a password does not end existing sessions,
+// so a holder of the old one would otherwise keep its connection.
+func endOtherSessions(ctx context.Context, conn *pgx.Conn) error {
+	var left int
+	if conn.QueryRow(ctx, `SELECT count(*) FILTER (WHERE NOT pg_terminate_backend(pid, 5000))
+FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil || left != 0 {
+		return errRotation
+	}
+	// Activity statistics are a snapshot for the rest of a transaction.
+	if _, err := conn.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+		return errRotation
+	}
+	if conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil || left != 0 {
+		return errRotation
+	}
+	return nil
+}
+
 // RotateRuntimePassword returns true only when the new password alone works.
 // Passing a verifier generator and an offline fence permits one cutover.
+// With the offline fence, a candidate that already works (an earlier cutover
+// whose reply was lost, or an administrator's change) is accepted only after
+// every other session of the role has been ended.
 // An ordinary role can change its own password. No owner privilege is added.
 func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, area, candidate string, verifier func(string) (string, error), fence func(context.Context) error) (bool, error) {
 	roots := x509.NewCertPool()
@@ -62,8 +93,14 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		defer next.Close(ctx)
 	}
 	changed, err := passwordState(old != nil, next != nil, e1, e2)
-	if err != nil || changed || fence == nil {
+	if err != nil || fence == nil {
 		return changed, err
+	}
+	if changed {
+		if fence(ctx) != nil || endOtherSessions(ctx, next) != nil {
+			return false, errRotation
+		}
+		return true, nil
 	}
 	if verifier == nil || fence(ctx) != nil {
 		return false, errRotation
@@ -75,9 +112,10 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 	// Bind even the SCRAM verifier. Utility statements cannot take a
 	// parameter directly. The setting lasts only until this transaction ends.
 	err = pgx.BeginFunc(ctx, old, func(tx pgx.Tx) error {
+		// Another session of the role cannot block the change: every one is
+		// ended after it, and again once it has committed.
 		var exclusive bool
-		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1) AND NOT EXISTS (
- SELECT FROM pg_stat_activity WHERE usename=current_user AND pid<>pg_backend_pid()) AND
+		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1) AND
  current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`,
 			rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&exclusive) != nil || !exclusive || fence(ctx) != nil {
 			return errRotation
@@ -88,12 +126,19 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		if _, err := tx.Exec(ctx, `DO $rotate$ BEGIN EXECUTE format('ALTER ROLE CURRENT_USER PASSWORD %L',current_setting('devicechain.rotation')); END $rotate$`); err != nil {
 			return errRotation
 		}
+		if endOtherSessions(ctx, tx.Conn()) != nil {
+			return errRotation
+		}
 		return fence(ctx)
 	})
 	if err != nil {
 		return false, errRotation
 	}
-	return d.RotateRuntimePassword(ctx, ca, area, candidate, nil, nil)
+	// A login that raced the commit with the old password is still open.
+	if endOtherSessions(ctx, old) != nil {
+		return false, errRotation
+	}
+	return d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
 }
 
 // RotateAdoption binds exactly one project verifier under the same project

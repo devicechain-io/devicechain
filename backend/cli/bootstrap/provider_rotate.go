@@ -96,6 +96,14 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 		return errReceipt
 	}
 	r.o.Request = s.installID()
+	// After an upgrade the release carries that upgrade's scope and keeps
+	// the observer image it pinned.
+	if last := s.lastUpgrade(); last != nil {
+		r.upgradeRequest = last.Request
+		if last.Observer != r.img.operator {
+			r.img.observer = last.Observer
+		}
+	}
 	x.fresh = s.Operation.Request != o.Request
 	if !x.fresh && (s.Rotation == nil || s.Rotation.Credential != o.Credential || s.Rotation.Compromised != o.Compromised) {
 		return errReceipt
@@ -130,7 +138,10 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = l.compare(live); err != nil {
+	// A route the operator already closed is absent, never foreign. A
+	// compromised rotation accepts that, as recovery does. Every object that
+	// is present must still carry its recorded UID.
+	if err = l.compareInventory(live, x.fresh && o.Compromised); err != nil {
 		return err
 	}
 	r.before = live
@@ -184,7 +195,9 @@ func (x *rotationRun) validate(ctx context.Context) error {
 				return ownershipError("Secret/" + next.name(name))
 			}
 		}
-		if err := r.exposure(ctx, 2); err != nil {
+		// A compromised rotation must not be blockable by traffic the
+		// operator already closed. Foreign and alternate exposure still stop it.
+		if err := r.exposureOf(ctx, 2, x.o.Compromised); err != nil {
 			return err
 		}
 	} else {

@@ -257,3 +257,85 @@ func TestProviderRotateSurvivingSignerPod(t *testing.T) {
 	require.NoError(t, k.CoreV1().Pods("fleet").Delete(ctx, "old", metav1.DeleteOptions{}))
 	require.NoError(t, r.rotationConsumers(ctx, nil))
 }
+
+// A compromised rotation may find the candidate password already set by an
+// administrator who locked out the holder of the leaked one. An ordinary
+// rotation still refuses a database it did not change.
+func TestProviderRotateAcceptsAnAdministratorSetCandidate(t *testing.T) {
+	run := func(compromised, fresh bool, step string) *rotationRun {
+		r := &providerRollout{fence: &providerInstallFence{lifecycle: &providerLifecycle{}}}
+		r.fence.lifecycle.state.Rotation = &providerRotation{Step: step}
+		return &rotationRun{o: ProviderRotateOptions{Credential: "fleet-db", Compromised: compromised}, r: r, fresh: fresh}
+	}
+	for _, apply := range []bool{false, true} {
+		require.False(t, run(false, true, "").acceptsPassword(true, apply))
+		require.True(t, run(true, true, "").acceptsPassword(true, apply))
+		require.True(t, run(true, true, "").acceptsPassword(false, apply))
+		require.False(t, run(false, false, "staging").acceptsPassword(true, false))
+		require.True(t, run(true, false, "staging").acceptsPassword(true, false))
+	}
+	// After the switch the candidate must be the one that works, compromised or not.
+	require.False(t, run(true, false, "switching").acceptsPassword(false, false))
+	require.False(t, run(true, false, "staging").acceptsPassword(false, true))
+}
+
+// An operator who suspects a leak may close traffic before rotating. That
+// must not block a compromised rotation, while an ordinary rotation still
+// needs the published install it found.
+func TestProviderRotateCompromisedAfterTrafficClosed(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	rotationController(t, f)
+	ctx := t.Context()
+	// Closed outside dcctl, as the ambiguous-route advice tells the operator to.
+	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+	run := func(compromised bool) (*rotationRun, error) {
+		o := ProviderRotateOptions{ProviderInstallOptions: h.o, Credential: "signing", Compromised: compromised}
+		o.Request, o.Operation = "rotate-closed", "rotate"
+		r := f.r
+		r.previous, r.versions, r.retiredPods = nil, nil, nil
+		r.o = o.ProviderInstallOptions
+		x := &rotationRun{o: o, r: r}
+		committed := false
+		x.checkDB = func(ctx context.Context, apply bool) error {
+			if apply && !committed {
+				require.NoError(t, x.offline(ctx))
+				committed = true
+			}
+			r.signer = "old"
+			if committed {
+				r.signer = "new"
+			}
+			return nil
+		}
+		if err := x.inspect(ctx); err != nil {
+			return x, err
+		}
+		return x, x.held(ctx)
+	}
+	writes := len(f.writes)
+	_, err := run(false)
+	require.ErrorContains(t, err, "TLSRoute/"+consoleRoute)
+	require.Len(t, f.writes, writes)
+	// A route of the same name that this install did not create is foreign,
+	// compromised or not.
+	foreign := &unstructured.Unstructured{}
+	foreign.SetAPIVersion(tlsRouteGVR.GroupVersion().String())
+	foreign.SetKind("TLSRoute")
+	foreign.SetName(consoleRoute)
+	foreign.SetNamespace("fleet")
+	foreign.SetUID("foreign-route")
+	require.NoError(t, f.d.Tracker().Add(foreign))
+	_, err = run(true)
+	require.ErrorContains(t, err, consoleRoute)
+	require.Len(t, f.writes, writes)
+	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+	_, err = run(true)
+	require.NoError(t, err)
+	s := f.r.fence.lifecycle.state
+	require.Equal(t, "rotate-closed", s.Operation.Request)
+	require.Equal(t, completedPhase, s.Operation.Phase)
+	require.NoError(t, f.r.exposure(ctx, 2))
+}
