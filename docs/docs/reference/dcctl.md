@@ -2468,7 +2468,7 @@ Preview. Manage provider identities and project grants
 
 ### Synopsis
 
-Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in remains unavailable. Managed instances are unchanged.
+Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. To enable it, stage the provider console with the Fleet chart, verify every provider endpoint, then publish the console route. Managed instances are unchanged.
 
 ### Options
 
