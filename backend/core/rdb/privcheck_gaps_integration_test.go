@@ -55,7 +55,8 @@ func TestVerifyOnlyWaitIsBoundedWhileAQueryIsBlocked(t *testing.T) {
 		elapsed := time.Since(began)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, rdb.ErrChainNotApplied, "%v", err)
-		assert.Contains(t, err.Error(), "still blocked")
+		assert.ErrorContains(t, err, "database schema verification timed out")
+		assert.ErrorContains(t, err, `reading the "fx-area" migration table`)
 		assert.GreaterOrEqual(t, elapsed, budget-100*time.Millisecond, "the start gave up before its budget")
 	case <-time.After(budget + 15*time.Second):
 		t.Fatal("a blocked polling query held the start far past its budget")
