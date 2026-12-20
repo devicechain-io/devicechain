@@ -68,6 +68,7 @@ const REPLACE_DEVICE = graphql(`
         credentialId
       }
       retiredCredentialTokens
+      sessionsEnded
     }
   }
 `);

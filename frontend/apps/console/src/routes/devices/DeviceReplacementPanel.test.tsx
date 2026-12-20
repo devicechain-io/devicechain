@@ -69,6 +69,7 @@ const replaceResult = {
       credentialId: BEARER,
     },
     retiredCredentialTokens: ['cred-old'],
+    sessionsEnded: true,
   },
 };
 
@@ -98,6 +99,22 @@ describe('DeviceReplacementPanel', () => {
     // be the same defect as never rendering it, one tick later.
     await waitFor(() => expect(toastMock).toHaveBeenCalledWith('Unit replaced'));
     expect(screen.getByText(BEARER)).toBeTruthy();
+  });
+
+  it('keeps the credential and warns when the old unit could not be disconnected', async () => {
+    routeGql({ replaceDevice: { ...replaceResult.replaceDevice, sessionsEnded: false } });
+    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+
+    await waitFor(() => expect(screen.getByText('This device has never been replaced.')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
+
+    // The replacement is committed: the one-time credential must still be shown, and the
+    // operator told not to replace again, which would mint another one.
+    await waitFor(() => expect(screen.getByText(BEARER)).toBeTruthy());
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('Do not replace again'), 'error'),
+    );
+    expect(toastMock).not.toHaveBeenCalledWith('Unit replaced');
   });
 
   it('sends the operator annotations and no identity fields at all', async () => {

@@ -347,6 +347,7 @@
   "replaceDeviceAction": "Replace unit",
   "replaceDeviceHint": "Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.",
   "replaceDeviceDone": "Unit replaced",
+  "replaceDeviceSessionsNotEnded": "Unit replaced and its new credential is below, but the outgoing unit's open connection could not be confirmed closed. It closes no later than when its session token expires. Do not replace again: that mints another credential.",
   "replacementReasonLabel": "Reason",
   "replacementReasonHint": "Why the unit was replaced. Recorded on the maintenance history.",
   "replacementReasonPlaceholder": "Water ingress",

@@ -4031,7 +4031,7 @@ export type ReplaceDeviceMutationVariables = Exact<{
 }>;
 
 
-export type ReplaceDeviceMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
+export type ReplaceDeviceMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, sessionsEnded: boolean, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
 
 export type DeviceTrustAnchorsQueryVariables = Exact<{
   criteria: DeviceTrustAnchorSearchCriteria;
@@ -7609,6 +7609,7 @@ export const ReplaceDeviceDocument = new TypedDocumentString(`
       credentialId
     }
     retiredCredentialTokens
+    sessionsEnded
   }
 }
     `) as unknown as TypedDocumentString<ReplaceDeviceMutation, ReplaceDeviceMutationVariables>;
