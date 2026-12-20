@@ -74,6 +74,7 @@ func TestShadowRegistrationLostAnswer(t *testing.T) {
 	require.NoError(t, api.RDB.Database.Callback().Create().After("gorm:commit_or_rollback_transaction").Register("test:lost_answer", func(tx *gorm.DB) {
 		if fail && tx.Statement.Table == "command_shadow_boots" {
 			require.NoError(t, tx.Error)
+			fail = false // the undo uses another connection
 			_ = tx.AddError(errors.New("connection reset"))
 		}
 	}))
@@ -86,7 +87,6 @@ func TestShadowRegistrationLostAnswer(t *testing.T) {
 	boots, err := api.shadowBoots(ctx)
 	require.NoError(t, err)
 	require.Empty(t, boots)
-	fail = false
 	require.NoError(t, register(), "the next start recovers without help")
 }
 

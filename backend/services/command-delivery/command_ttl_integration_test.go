@@ -119,6 +119,19 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 				require.Error(t, afterMicroserviceStarted(starting))
 				require.Equal(t, 1, inserted)
 				require.Zero(t, registered(id))
+				// This start never returns to core, so a shutdown that waits for it spends its budget.
+				Microservice.InstanceConfiguration.Infrastructure.Shutdown.TerminationGracePeriodSeconds = 1
+				exited := make(chan struct{})
+				go func() {
+					Microservice.ShutDownNow()
+					close(exited)
+				}()
+				select {
+				case <-exited:
+					t.Error("a shutdown during startup would exit before this cleanup")
+				case <-time.After(200 * time.Millisecond):
+					<-exited
+				}
 			})
 		})
 	}

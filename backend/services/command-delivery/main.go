@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -702,21 +703,42 @@ var DispatchFloorMetrics *model.DispatchFloorMetrics
 // retireShadowBoot removes this process's registration once every broker send is accounted
 // for, and leaves it otherwise. Call it only when nothing can claim any more: after the
 // processor and the GraphQL server have stopped, or when startup failed and the process exits.
-func retireShadowBoot(ctx context.Context) {
+//
+// A row kept for an unproven send is right, and is only logged. A row that should have gone is
+// an error, because it blocks a later activation. What ctx has left bounds the attempts, less
+// shadowBootReserve for the broker, the database and the journal, which stop after this.
+func retireShadowBoot(ctx context.Context) error {
 	if Api == nil {
-		return
+		return nil
 	}
-	if err := Api.StopShadowSends(context.WithoutCancel(ctx)); err != nil {
+	wait := shadowBootReserve
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = max(time.Until(deadline)-shadowBootReserve, time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	err := Api.StopShadowSends(ctx)
+	if errors.Is(err, model.ErrShadowBootRemains) {
+		return err
+	}
+	if err != nil {
 		log.Warn().Err(err).Msg("Unable to drain SHADOW broker senders")
 	}
+	return nil
 }
+
+const shadowBootReserve = 5 * time.Second
 
 func afterMicroserviceStarted(ctx context.Context) (err error) {
 	// The last step before anything can claim a command: the broker consumers, the processor
 	// and the GraphQL server all start below. A process that fails earlier leaves no row, so a
 	// crash loop during initialization adds none. A start that fails exits without the stop
-	// callbacks, so it takes its own row back here. Only a process killed after this point
-	// leaves one, and nothing may remove that one by age: it could have claimed.
+	// callbacks, so it takes its own row back here, also when the failure is a shutdown that
+	// arrived during startup. A process killed after this point leaves its row, and so does one
+	// that cannot reach the database again. Nothing may remove those by age: it could have claimed.
+	if err := Microservice.FinishStartupBeforeExit(); err != nil {
+		return err
+	}
 	if err := Api.RegisterShadowBoot(ctx, Microservice, ownerProcess); err != nil {
 		return err
 	}
@@ -730,7 +752,9 @@ func afterMicroserviceStarted(ctx context.Context) (err error) {
 				log.Warn().Err(stopErr).Msg("Unable to join requests after a failed start")
 				return
 			}
-			retireShadowBoot(stop)
+			if bootErr := retireShadowBoot(context.WithoutCancel(ctx)); bootErr != nil {
+				err = errors.Join(err, core.ErrStartupNotUndone, bootErr)
+			}
 		}
 	}()
 	if err := ownerProcess.Start(ctx); err != nil {
@@ -847,8 +871,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	// GraphQL and pull requests can still be claiming until the server has joined them, so the
 	// registration goes after that and before the broker connection and the database close.
-	Svc.OnGraphQLStopped(retireShadowBoot)
-	err = Svc.Stop(ctx)
+	var remains error
+	Svc.OnGraphQLStopped(func(ctx context.Context) { remains = retireShadowBoot(ctx) })
+	err = errors.Join(Svc.Stop(ctx), remains)
 	if Api != nil {
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()

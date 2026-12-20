@@ -285,6 +285,14 @@ type Microservice struct {
 	// path's CAS observes them. CI runs this module's tests under -race (hack/go-race.sh).
 	phase atomic.Int32
 
+	// startupHeld says that startup has done something its failure path must undo, so a
+	// shutdown that arrives during startup waits for it. See FinishStartupBeforeExit.
+	// startupErr is how startup ended; it may be read only after startupEnd is closed.
+	startupHeld atomic.Bool
+	startupOnce sync.Once
+	startupEnd  chan struct{}
+	startupErr  error
+
 	// rootCtx is the cancelable context handed to Initialize/Start; cancel is
 	// invoked at the start of shutdown so long-running loops (NATS consumers, the
 	// background auth gate) observe cancellation and unwind instead of running on
@@ -454,18 +462,28 @@ func (ms *Microservice) Run() error {
 
 	go func() {
 		ms.Banner()
-		if err := ms.InitializeAndStart(); err != nil {
-			ms.finished(err)
-			return
-		}
-		// Losing this means a shutdown claimed the process while startup was on its
-		// last instructions. It has already reported the outcome and is not waiting
-		// for us; the process is going away, and every resource this goroutine
-		// acquired goes with it.
-		ms.phase.CompareAndSwap(phaseStarting, phaseRunning)
+		ms.endStartup(ms.InitializeAndStart())
 	}()
 
 	return ms.reportOutcome(ms.waitForShutdown())
+}
+
+// endStartup records how startup ended and hands the process to whichever shutdown comes next.
+//
+// Losing the swap means a shutdown claimed the process while startup was still running, and
+// that shutdown reports the outcome. It waits for this call only if startup asked it to
+// (FinishStartupBeforeExit). Otherwise the process is going away, and every resource startup
+// acquired goes with it.
+func (ms *Microservice) endStartup(err error) {
+	next := phaseRunning
+	if err != nil {
+		next = phaseStopping
+	}
+	if ms.phase.CompareAndSwap(phaseStarting, next) && err != nil {
+		ms.finished(err)
+	}
+	ms.startupErr = err
+	close(ms.startupEnded())
 }
 
 // finished records how the process ended. The first caller wins; later ones are
@@ -496,6 +514,67 @@ func (ms *Microservice) finished(err error) {
 func (ms *Microservice) outcomeCh() chan error {
 	ms.outcomeOnce.Do(func() { ms.outcome = make(chan error, 1) })
 	return ms.outcome
+}
+
+// ErrStartupNotUndone marks a startup error as one whose cleanup failed too. A shutdown that
+// waited for it then exits non-zero.
+var ErrStartupNotUndone = errors.New("startup could not undo what it began")
+
+// startupEnded is closed once startup has returned, its deferred cleanup included. It is
+// created on first use for the reason outcomeCh is.
+func (ms *Microservice) startupEnded() chan struct{} {
+	ms.startupOnce.Do(func() { ms.startupEnd = make(chan struct{}) })
+	return ms.startupEnd
+}
+
+// FinishStartupBeforeExit makes a shutdown that arrives during startup wait for startup to
+// return, within the teardown budget. Without it the process exits at once, and no deferred
+// cleanup in a start callback runs.
+//
+// Call it from a start callback before the first step that leaves something outside this
+// process for its failure path to undo. It is opt-in because most startups leave nothing, and
+// one that ignores its context would otherwise make every such exit wait out the budget.
+//
+// An error means that a shutdown may have passed already. The step must not run then. The
+// order makes this sound: a shutdown cancels the root context and then looks for the hold.
+func (ms *Microservice) FinishStartupBeforeExit() error {
+	ms.startupHeld.Store(true)
+	if ms.rootCtx == nil {
+		return nil
+	}
+	return ms.rootCtx.Err()
+}
+
+// finishStartup is the rest of a shutdown that arrived during a startup which asked to be
+// waited for. The wait and any teardown share one budget.
+func (ms *Microservice) finishStartup(fatal error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ms.teardownBudget())
+	defer cancel()
+	select {
+	case <-ms.startupEnded():
+	case <-ctx.Done():
+		ms.finished(errors.Join(fatal, fmt.Errorf("core: startup did not unwind within %s of a shutdown", ms.teardownBudget())))
+		return
+	}
+	if ms.startupErr != nil {
+		// Cancelling it is why it failed, and the stop was asked for, so that is orderly.
+		// Being unable to undo what it began is not.
+		log.Warn().Err(ms.startupErr).Msg("Startup ended after the shutdown began.")
+		if errors.Is(ms.startupErr, ErrStartupNotUndone) {
+			fatal = errors.Join(fatal, ms.startupErr)
+		}
+		ms.finished(fatal)
+		return
+	}
+	// Startup finished in spite of the cancellation, so there is a whole service to stop.
+	if ms.Readiness != nil {
+		ms.Readiness.BeginDrain()
+	}
+	if err := ms.teardown(ctx); err != nil {
+		ms.finished(err)
+		return
+	}
+	ms.finished(fatal)
 }
 
 // cancelRoot cancels the root context if this Microservice has one.
@@ -781,8 +860,13 @@ func (ms *Microservice) runShutdown(prev int32, fatal error) {
 		// removal propagate before the pod stops serving, and a service that never
 		// became ready was never in a Service's endpoints. There is nothing to drain,
 		// and no reason to sleep the window before exiting.
-		log.Warn().Msg("Asked to shut down before startup completed; nothing to tear down.")
 		ms.cancelRoot()
+		if ms.startupHeld.Load() {
+			log.Warn().Msg("Asked to shut down before startup completed; waiting for it to undo what it began.")
+			ms.finishStartup(fatal)
+			return
+		}
+		log.Warn().Msg("Asked to shut down before startup completed; nothing to tear down.")
 		// nil for a signal-driven stop, which is not this process's verdict on itself;
 		// non-nil when a component called FailNow, which is.
 		ms.finished(fatal)
