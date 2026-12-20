@@ -4,15 +4,23 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/devicechain-io/dc-device-state/graphql"
 	"github.com/devicechain-io/dc-device-state/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/glebarez/sqlite"
+	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestFleetMembershipForwardsCallerBearer(t *testing.T) {
@@ -68,4 +76,27 @@ func TestFleetMembershipRefusesPartialOrUnverifiableAnswer(t *testing.T) {
 			require.Equal(t, "FLEET_MEMBERSHIP_UNVERIFIED", refusal.Code)
 		})
 	}
+}
+
+func TestFleetTotalRosterForbidden(t *testing.T) {
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":null,"errors":[{"message":"private roster detail","extensions":{"code":"FORBIDDEN"}}]}`)
+	}))
+	defer peer.Close()
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	api.FleetMembership = newFleetMembershipReader(peer.URL)
+	ctx := context.WithValue(core.WithTenant(t.Context(), "acme"), gqlcore.ContextApiKey, api)
+	ctx = auth.WithClaims(auth.WithBearer(ctx, "viewer"), &auth.Claims{
+		Authorities: []string{string(auth.StateRead), string(auth.DeviceRead)},
+	})
+	schema := gql.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{})
+	resp := schema.Exec(ctx, `{ fleetLatestMeasurement(target:{groupToken:"private"}, name:"power", maxAgeSeconds:60) { sum } }`, "", nil)
+	require.Len(t, resp.Errors, 1)
+	require.Equal(t, "FORBIDDEN", resp.Errors[0].Extensions["code"])
+	require.NotContains(t, resp.Errors[0].Message, "private roster detail")
 }

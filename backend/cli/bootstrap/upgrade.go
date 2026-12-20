@@ -380,6 +380,17 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		v2Attempt = attempt
 	}
 
+	// The bridge migrates on pod startup. Refuse before planning, provisioning,
+	// recording an attempt or touching the declaration or workloads.
+	if st.bridgeWriters != nil {
+		if opts.DryRun {
+			wouldDo("check that device-management can restart safely and its logins default to read committed, then restart it before starting v2")
+		} else if err := st.bridgeWriters.check(ctx, st); err != nil {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return err
+		}
+	}
+
 	// Opening the root rewrites local configuration and can move state. Only plan
 	// after the claim's rechecks. A rehearsal uses a private copy of the inputs.
 	var infra *upgradeInfraPlan
@@ -416,7 +427,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 
 	// 🔴 THE CONNECTION BUDGET IS ASKED BEFORE THE FIRST WRITE TO THE INSTANCE, UNDER THE LOCK. The
-	// only session dcctl can open converges the provisioner role first (CREATE or ALTER ROLE as the
+	// budget session converges the provisioner role first (CREATE or ALTER ROLE as the
 	// database superuser: its password and connection limit), a write to a store the lock's holder
 	// may be using, so it is not made until the lock is held. A refusal here still means nothing of
 	// the instance has moved, and the lock is given back. See upgradeconnlimit.go. A dry run opens
