@@ -460,6 +460,9 @@ def sql(query, db="rig-provider-fleet", ns="dc-system", cluster="dc-rdb"):
 RETRIES = 0
 
 
+DIAL_SECONDS = 10
+
+
 def pump(a, b):
     def run(src, dst):
         with contextlib.suppress(OSError):
@@ -493,7 +496,11 @@ def redial(address, ns, resource, remote):
                 started = False
                 try:
                     with forward(ns, resource, remote, watch=False) as port, \
-                            socket.create_connection(("127.0.0.1", port), 10) as upstream:
+                            socket.create_connection(("127.0.0.1", port), DIAL_SECONDS) as upstream:
+                        # The timeout bounds the dial only. A pooled connection is idle between its
+                        # uses, and a read that timed out would end the pump with the server's
+                        # answer unread, leaving the client waiting for ever.
+                        upstream.settimeout(None)
                         started = True
                         pump(client, upstream)
                         return

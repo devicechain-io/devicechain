@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -130,6 +131,37 @@ class Collectors(unittest.TestCase):
         up.close()
         self.assertEqual(len(calls), 4)  # one forward per connection, plus the one that was not ready
         self.assertEqual(rig.RETRIES - before, 1)
+
+    def test_redial_keeps_an_idle_connection_alive(self):
+        # A pooled database connection is idle between uses, for longer than the dial timeout.
+        # The answer to its next request must still arrive.
+        import socket
+        import threading
+        up = socket.socket()
+        up.bind(("127.0.0.1", 0))
+        up.listen()
+        def late_echo():
+            conn = up.accept()[0]
+            with conn:
+                conn.sendall(conn.recv(16).upper())
+                data = conn.recv(16)  # the second request, after the idle gap
+                conn.sendall(data.upper())
+        threading.Thread(target=late_echo, daemon=True).start()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        @contextlib.contextmanager
+        def forward(*args, **kwargs):
+            yield up.getsockname()[1]
+        with patch.object(rig, "forward", forward), patch.object(rig, "DIAL_SECONDS", 0.3), \
+                rig.redial("127.0.0.1", "ns", "svc/x", port):
+            with socket.create_connection(("127.0.0.1", port), 5) as c:
+                c.sendall(b"one")
+                self.assertEqual(c.recv(16), b"ONE")
+                time.sleep(1.2)
+                c.sendall(b"two")
+                self.assertEqual(c.recv(16), b"TWO")
+        up.close()
 
     def test_routes(self):
         def resource(kind, name, **spec):
