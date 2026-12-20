@@ -104,16 +104,13 @@ it('carries an open popup into and out of fullscreen with its typed value, focus
   }
 });
 
-it('replaces a frame title attribute with the board tooltip on hover and on keyboard focus', () => {
+it('reads frame tooltip text on keyboard focus and dismisses it with Escape', () => {
   const view = render(<TooltipScope attribute="data-widget-frame-tooltip"><div>
-    <span tabIndex={0} title="Boiler 3" data-widget-frame-tooltip="Boiler 3">Boiler</span>
-    <span tabIndex={0} title="Pump" data-widget-frame-tooltip="Pump">Pump</span>
+    <span tabIndex={0} data-widget-frame-tooltip="Boiler 3">Boiler</span>
   </div></TooltipScope>);
-  const [boiler, pump] = Array.from(view.container.querySelectorAll('span'));
-  fireEvent.pointerOver(boiler, { pointerType: 'mouse' });
-  expect(boiler.hasAttribute('title')).toBe(false);
-  expect(pump.getAttribute('title')).toBe('Pump');
-  fireEvent.focus(pump);
-  expect(pump.hasAttribute('title')).toBe(false);
-  expect(document.body.textContent).toContain('Pump');
+  const trigger = view.getByText('Boiler');
+  fireEvent.focus(trigger);
+  expect(view.getByRole('tooltip', { hidden: true }).textContent).toBe('Boiler 3');
+  fireEvent.keyDown(trigger, { key: 'Escape' });
+  expect(view.queryByRole('tooltip', { hidden: true })).toBeNull();
 });

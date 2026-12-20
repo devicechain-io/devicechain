@@ -54,9 +54,11 @@
 #           the public API's 404 after revocation on the target. The upgrade carries the allowlist
 #           forward. A fresh link reads the board, latest values and history with real
 #           device-management and event-management answers (readings a device published over MQTT).
-#           Last, with sharing on and the old pod serving, a link is issued and the unchanged audience
+#           With sharing on and the old pod serving, a link is issued and the unchanged audience
 #           is re-saved through the old pod: the link must still open the board, since a customer kept
-#           in the audience keeps the share instant the link pinned.
+#           in the audience keeps the share instant the link pinned. In a v1.18 overlap, both versions
+#           also try to issue a link for the same published sum chart. v1.18 issues it, and the target
+#           refuses it with a message naming the chart and its bucket statistic.
 #             N5  a key the old release does not know is put in the shared instance config document
 #                 (dashboardShareLinks, which no release reads from there: the opt-in is an environment
 #                 setting for exactly this reason): the restarted old pod must crash-loop, and the
@@ -118,7 +120,7 @@
 # Go toolchain and npm-free docker builds (for the planted images; build mode also builds every image).
 # The headless browser runs in the Playwright image (DC_SHARELINK_RIG_BROWSER_IMAGE) and installs the
 # matching playwright package from npm. NOT RUN IN CI. `selftest` needs bash, awk, grep, sed, perl,
-# base64, od and git.
+# base64, od, jq and git.
 
 # GraphQL documents are single-quoted on purpose: their $variables are GraphQL's, not the shell's.
 # shellcheck disable=SC2016
@@ -175,7 +177,7 @@ declare -A CONTROL_EXPECT=(
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
 JUDGES=(j_rc j_http j_same j_count_eq j_count_ge j_text_has j_headers j_no_credential j_log_coverage
-  j_pod_ready j_marks_current j_verdict)
+  j_pod_ready j_marks_current j_verdict j_chart_link)
 
 # The header policies. A requirement is <Name><op><value>: '=' every instance of the header is exactly
 # the value (and there is one), '~' some instance contains it, '?' present and non-empty, '!' absent.
@@ -222,6 +224,26 @@ j_same() {
   [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "$1: a reading is empty; nothing was measured"; return 1; }
   [[ "$2" == "$3" ]] || { echo "$1: '$2', wanted '$3'"; return 1; }
   echo "$1: '$2'"
+}
+
+# Judge only the result. A successful response contains a credential that must stay out of logs.
+j_chart_link() {
+  local expected="$1" response="$2"
+  if ! jq -e --arg expected "$expected" '
+    if $expected == "issued" then
+      ((.errors // []) | length == 0) and
+      (.data.createDashboardShareLink.link.id | strings | length > 0) and
+      (.data.createDashboardShareLink.credential | strings | test("^dcsl1_[A-Za-z0-9_-]{43}$"))
+    else
+      (.data.createDashboardShareLink == null) and
+      (.errors | length == 1) and
+      (.errors[0].message == "this version cannot be published as a public link: widget \"w-chart\" (\"Readings\") uses a bucket statistic that a public link cannot show")
+    end
+  ' >/dev/null 2>&1 <<<"$response"; then
+    echo "sum chart: expected $expected"
+    return 1
+  fi
+  echo "sum chart: $expected"
 }
 
 j_count_eq() {
@@ -705,6 +727,15 @@ selftest_judges() {
   st_fail "baseline link survived revocation" j_http "after revocation" 200 404
   st_pass "dashboard-management refused the revoked credential" j_same "public error" "this link is not available" "this link is not available"
   st_fail "Gateway route missing" j_same "public error" "404 page not found" "this link is not available"
+
+  local issued refused
+  issued='{"data":{"createDashboardShareLink":{"link":{"id":"1"},"credential":"dcsl1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}}'
+  refused='{"data":null,"errors":[{"message":"this version cannot be published as a public link: widget \"w-chart\" (\"Readings\") uses a bucket statistic that a public link cannot show"}]}'
+  st_pass "old pod issued the sum chart link" j_chart_link issued "$issued"
+  st_pass "new pod refused the sum chart" j_chart_link refused "$refused"
+  st_fail "new pod ignored the bucket statistic" j_chart_link refused "$issued"
+  st_fail "old pod refused to issue a link" j_chart_link issued "$refused"
+  st_fail "unrelated GraphQL refusal" j_chart_link refused '{"errors":[{"message":"forbidden"}]}'
 
   st_pass "same" j_same "old pod saves" "200 sl-board" "200 sl-board"
   st_fail "graphql error" j_same "old pod saves" "200 graphql-error" "200 sl-board"
@@ -1397,6 +1428,16 @@ board_definition() {
     ]}'
 }
 
+publish_shared_board() {
+  local token="$1" definition="$2"
+  dmq 'mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}' \
+    "$(jq -n --arg t "$token" --arg n "$board_title" --arg d "$definition" '{r:{token:$t,name:$n,definition:$d}}')" >/dev/null || fail "createDashboard $token"
+  dmq 'mutation($t:String!){publishDashboard(token:$t){version{version}}}' \
+    "$(jq -n --arg t "$token" '{t:$t}')" >/dev/null || fail "publishDashboard $token"
+  dmq 'mutation($t:String!,$a:[ScopeAnchorInput!]!){shareDashboard(token:$t,anchors:$a){token}}' \
+    "$(jq -n --arg t "$token" --arg c "$customer" '{t:$t,a:[{kind:"CUSTOMER",token:$c}]}')" >/dev/null || fail "shareDashboard $token"
+}
+
 # seed (on the baseline): the tenant, a member who administers it, customer acme, a TRACKED relationship
 # type, a device the customer owns (with an MQTT credential), and the dashboard, published and shared
 # with acme. Once per instance.
@@ -1439,11 +1480,7 @@ seed() {
     fail "createEntityRelationships ($device owned by $customer)"
   date -u +%s >"$state_dir/edge-at"
 
-  dmq 'mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}' \
-    "$(jq -n --arg t "$board" --arg n "$board_title" --arg d "$(board_definition)" '{r:{token:$t,name:$n,definition:$d}}')" >/dev/null || fail "createDashboard"
-  dmq 'mutation($t:String!){publishDashboard(token:$t){version{version}}}' "$(jq -n --arg t "$board" '{t:$t}')" >/dev/null || fail "publishDashboard"
-  dmq 'mutation($t:String!,$a:[ScopeAnchorInput!]!){shareDashboard(token:$t,anchors:$a){token}}' \
-    "$(jq -n --arg t "$board" --arg c "$customer" '{t:$t,a:[{kind:"CUSTOMER",token:$c}]}')" >/dev/null || fail "shareDashboard"
+  publish_shared_board "$board" "$(board_definition)"
   # -s, not -f, is what run and S-ROLL test: the marker holds the time the seed finished.
   date -u +%FT%TZ >"$state_dir/seeded"
   pass "seeded at $baseline"
@@ -1613,6 +1650,18 @@ issue_link() {
 revoke_link() {
   dmq 'mutation($id:ID!){revokeDashboardShareLink(id:$id){revokedAt}}' "$(jq -n --arg id "$(cat "$creds/$1.id")" '{id:$id}')" >/dev/null ||
     fail "revokeDashboardShareLink ($1)"
+}
+
+# Send the same issuance request directly to each version. Run in the main shell so the rig
+# can close the port-forward on failure and keep the credentials out of its evidence.
+check_chart_link() {
+  local workload="$1" expected="$2" body="$3" response failed=0
+  pf_open "$workload" 8080
+  response="$(curl -fsS --max-time 20 -X POST "http://127.0.0.1:$pf_port_now/graphql" \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $tenant_token" --data-binary @- <<<"$body")" || failed=1
+  pf_close
+  ((failed == 0)) || fail "$workload did not answer the sum chart link request"
+  green "$workload public link" j_chart_link "$expected" "$response"
 }
 
 # The bodies the public endpoint is sent. Series ids are the link's own (each link has its manifest).
@@ -2008,6 +2057,16 @@ s_roll() {
   code="$(pub carried-after-resave POST carried "$(body_for dashboard)")"
   green "the baseline link survives the unchanged audience save" j_http "after-resave" "$code" 200
   green "the link still serves the same board after the save" j_same "after-resave title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-after-resave.b")" "$board_title"
+  if [[ "$baseline" == v1.18.* ]]; then
+    local sum_board="${board}-sum" sum_definition sum_request
+    sum_definition="$(board_definition | jq -c '(.widgets[] | select(.id == "w-chart").options.bucketStatistic) = "sum"')"
+    publish_shared_board "$sum_board" "$sum_definition"
+    sum_request="$(jq -n --arg b "$sum_board" --arg c "$customer" \
+      '{query: "mutation($i:DashboardShareLinkInput!){createDashboardShareLink(input:$i){link{id} credential}}",
+        variables: {i:{dashboardToken:$b,customerToken:$c,version:1,expiresInSeconds:3600}}}')"
+    check_chart_link "pod/$old_pod" issued "$sum_request"
+    check_chart_link deployment/dashboard-management refused "$sum_request"
+  fi
   revoke_link carried
   code="$(pub carried-revoked POST carried "$(body_for dashboard)")"
   green "revoking the baseline link closes it" j_http "after revocation" "$code" 404

@@ -113,6 +113,8 @@ Las superficies con mapa recurren entonces a un **mapa base mundial incorporado*
 
 Es esquemático, y lo es con honestidad: continentes y fronteras, nada con detalle de calle. Por eso se lee como «configura un proveedor» y no como «esto está roto». Todo lo demás funciona exactamente igual que sobre mosaicos. Puedes seguir dibujando una geocerca, y las coordenadas que colocas siguen siendo exactas, porque la proyección es la misma que usa un mapa con mosaicos.
 
+El mapa mundial integrado sigue el tema claro u oscuro en los widgets de mapa y el editor de geocercas. Cambiar de tema conserva la vista actual, los marcadores y la edición de la cerca. Una fuente de teselas configurada sigue proporcionando sus propias teselas.
+
 ## La clave de API de la URL de mosaicos no es un secreto {#the-api-key-is-not-a-secret}
 
 :::warning Es visible para cualquiera que use el inquilino

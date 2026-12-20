@@ -182,8 +182,8 @@ it('uses resolved anchor and device names without reading a separate name feed',
   const view = render(<DashboardRenderer definition={definition} hub={source} seedHistory={false}
     bindings={{ floor: { kind: 'anchor', anchor, displayName: 'Second floor' } }} />);
   try {
-    expect((await screen.findByText('Electricity meter')).title).toContain('meter-1');
-    expect((await screen.findByText('Second floor')).title).toContain('floor-2');
+    expect((await screen.findByText('Electricity meter')).getAttribute('data-widget-frame-tooltip')).toBe('Electricity meter (meter-1)');
+    expect((await screen.findByText('Second floor')).getAttribute('data-widget-frame-tooltip')).toBe('Second floor (floor-2)');
     expect(available).toHaveBeenCalledTimes(2);
     expect(source.subscribeWidget).toHaveBeenCalledTimes(1);
   } finally {

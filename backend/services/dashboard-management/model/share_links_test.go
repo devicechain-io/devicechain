@@ -128,6 +128,39 @@ const shareDefinition = `{
   ]
 }`
 
+func TestCompileSharePayloadDepth(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "absent"},
+		{name: "solid", raw: `"solid"`, want: "solid"},
+		{name: "glass", raw: `"glass"`, want: "glass"},
+		{name: "flat", raw: `"flat"`},
+		{name: "null", raw: `null`},
+		{name: "invalid type", raw: `{"value":"glass"}`},
+		{name: "unknown", raw: `"future-look"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := shareDefinition
+			if tc.raw != "" {
+				def = strings.Replace(def, `"canvas": {`, `"canvas": {"depth":`+tc.raw+`,`, 1)
+			}
+			body, _, err := compileSharePayload([]byte(def))
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(body, &fields))
+			require.Equal(t, float64(1), fields["schemaVersion"])
+			if tc.want == "" {
+				require.NotContains(t, fields, "depth")
+			} else {
+				require.Equal(t, tc.want, fields["depth"])
+			}
+		})
+	}
+}
+
 func newShareEnv(t *testing.T) *shareEnv {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
