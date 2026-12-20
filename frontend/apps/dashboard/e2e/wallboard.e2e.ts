@@ -123,7 +123,8 @@ test.describe('wallboard range controls', () => {
       const fixed = page.locator('[data-time-range-absolute]');
       await expect(fixed).toHaveAttribute('aria-description', `${from} – ${to} (UTC)`);
 
-      await page.getByRole('button', { name: 'Select time range' }).click();
+      // The keyboard opens it: a short chart cell lets the chart canvas cover the button, so a click depends on the font.
+      await page.getByRole('button', { name: 'Select time range' }).press('Enter');
       await page.getByRole('slider', { name: 'Selection start' }).press('ArrowRight');
       await page.getByRole('slider', { name: 'Selection end' }).press('ArrowLeft');
       await page.getByRole('button', { name: 'Apply to board' }).click();

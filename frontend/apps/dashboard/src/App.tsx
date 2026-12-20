@@ -1432,7 +1432,7 @@ function LocaleSwitcher() {
     <div
       role="group"
       aria-label={t('common:languagePicker')}
-      style={{ display: 'flex', gap: 4, flex: '0 0 auto' }}
+      style={{ display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto', maxWidth: '100%' }}
     >
       {SUPPORTED_LOCALES.map(({ code, label, badge }) => {
         const current = code === active;
