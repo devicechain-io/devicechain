@@ -360,11 +360,9 @@ type Device struct {
 	// return, never stored (gorm:"-"), never serialized (the device-by-token bucket holds this
 	// struct as JSON), and zero on every other read. A session must not outlive the credential
 	// that opened it, and the callout is the only place that mints the session's lifetime.
-	// ConnectReplacementID is the device's latest hardware replacement as that credential sees it
-	// (Api.connectReplacement), zero when there was none or the credential belongs to earlier
-	// hardware. It names the physical unit the session belongs to (natsauth.WithReplacement),
-	// under the same rules as the expiry.
-	ConnectReplacementID       uint         `gorm:"-" json:"-"`
+	// ConnectCredentialID is the id of that credential, by which the callout reads the device's
+	// latest hardware replacement once the connect is authenticated (Api.ConnectReplacement).
+	ConnectCredentialID        uint         `gorm:"-" json:"-"`
 	ConnectCredentialExpiresAt sql.NullTime `gorm:"-" json:"-"`
 }
 

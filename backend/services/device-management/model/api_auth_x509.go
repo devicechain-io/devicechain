@@ -115,7 +115,7 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if err != nil {
 		return nil, err
 	}
-	out := &X509Connect{Device: withConnectExpiry(dev, cred, api.connectReplacement(ctx, cred)), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
+	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
 		RenewalPending: cred.CertificateRenewalPending, RenewalIssued: cred.CertificateRenewalPending}
 	if !out.RenewalIssued && cred.Token == "pc-renew-"+fingerprint {
 		var issued int64

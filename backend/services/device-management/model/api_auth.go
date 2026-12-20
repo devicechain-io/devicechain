@@ -204,7 +204,7 @@ func (api *Api) AuthenticateDeviceConnect(ctx context.Context, presented *Presen
 	if err != nil {
 		return nil, err
 	}
-	return withConnectExpiry(device, cred, api.connectReplacement(ctx, cred)), nil
+	return withConnectExpiry(device, cred), nil
 }
 
 // authenticateCredential is AuthenticateDevice returning the verified row as well, for
@@ -235,13 +235,12 @@ func (api *Api) authenticateCredential(ctx context.Context, presented *Presented
 }
 
 // withConnectExpiry returns a COPY of device carrying the expiry of the credential that
-// authenticated a connect (Device.ConnectCredentialExpiresAt) and the device's latest hardware
-// replacement as that credential sees it (Device.ConnectReplacementID, see connectReplacement).
-// A copy, because the device a
+// authenticated a connect (Device.ConnectCredentialExpiresAt) and that credential's id
+// (Device.ConnectCredentialID, which ConnectReplacement reads by). A copy, because the device a
 // lookup returns can be shared with a cached credential row.
-func withConnectExpiry(device *Device, cred *DeviceCredential, replacementID uint) *Device {
+func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 	d := *device
-	d.ConnectReplacementID = replacementID
+	d.ConnectCredentialID = cred.ID
 	d.ConnectCredentialExpiresAt = cred.ExpiresAt
 	return &d
 }
@@ -287,7 +286,7 @@ func (api *Api) ResolveDeviceCredential(ctx context.Context, presented *Presente
 	if err != nil {
 		return nil, "", err
 	}
-	return withConnectExpiry(device, cred, api.connectReplacement(ctx, cred)), stored, nil
+	return withConnectExpiry(device, cred), stored, nil
 }
 
 // lookupPresentedCredential validates what was presented and finds the enabled

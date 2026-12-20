@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -836,9 +837,15 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
 
-// connectReplacement is the id of the latest hardware replacement of the device cred
-// authenticates, for the grant of the session it opens (natsauth.WithReplacement): zero for a
-// device never replaced, for a credential of earlier hardware, and when the read fails.
+// ConnectReplacement is the id of the latest hardware replacement of the device, as the
+// credential that authenticated its connect sees it (Device.ConnectCredentialID), for the grant
+// of the session it opens (natsauth.WithReplacement): zero for a device never replaced, for a
+// credential of earlier hardware, for a device no connect lookup returned, and when the read fails.
+//
+// 🔴 THE CALLOUT CALLS IT ONLY AFTER AUTHENTICATION SUCCEEDED, just before it signs. A lookup does
+// not run it, so a refused connect (a wrong password above all) costs the same single statement
+// whether or not the username exists, and the event and decoder paths that share the lookups
+// never pay for it.
 //
 // 🔑 ONE SNAPSHOT DECIDES. The statement reads the credential's own PriorUnit and the journal
 // together, and the trigger that marks a replaced unit's credentials (PriorUnit) runs in the
@@ -860,21 +867,29 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 // A failure is zero, never a refusal: the session is granted as if no replacement happened, which
 // is everything a device never replaced needs, and a replaced unit is still accepted on its
 // ordinary topic once outgoingSessionLimit has passed. It is logged so it is not silent.
-func (api *Api) connectReplacement(ctx context.Context, cred *DeviceCredential) uint {
+func (api *Api) ConnectReplacement(ctx context.Context, device *Device) uint {
+	if device == nil || device.ConnectCredentialID == 0 {
+		return 0
+	}
 	column, err := connectReplacementColumn(api.RDB.Database)
 	var id uint
 	if err == nil {
 		err = api.RDB.DB(ctx).Model(&DeviceCredential{}).Select(column).
-			Where("device_credentials.id = ? AND device_credentials.device_id = ?", cred.ID, cred.DeviceId).
+			Where("device_credentials.id = ? AND device_credentials.device_id = ?", device.ConnectCredentialID, device.ID).
 			Scan(&id).Error
 	}
 	if err != nil {
-		log.Warn().Err(err).Str("tenant", cred.TenantId).
+		// Sampled: in a reconnect storm against a sick database this would otherwise log once
+		// per connect.
+		connectReplacementLog.Warn().Err(err).Str("tenant", device.TenantId).
 			Msg("Device connect could not read the device's latest hardware replacement; the session is granted without a replacement id.")
 		return 0
 	}
 	return id
 }
+
+// connectReplacementLog keeps at most one ConnectReplacement failure line a minute.
+var connectReplacementLog = log.Sample(&zerolog.BurstSampler{Burst: 1, Period: time.Minute})
 
 // connectReplacementColumn is what connectReplacement selects from the credential's row. The
 // journal is matched on the credential's own tenant, which the tenant-scope callback has bound.

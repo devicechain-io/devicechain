@@ -305,7 +305,7 @@ func TestESIMReplacementSession(t *testing.T) {
 		t.Helper()
 		connected, err := api.AuthenticateDeviceConnect(ctx, accessToken(cred.IssuedCredentialId), time.Now())
 		require.NoError(t, err)
-		return connected.ConnectReplacementID
+		return api.ConnectReplacement(ctx, connected)
 	}
 	require.Zero(t, connect(old), "a device that was never replaced")
 	at := time.Now().UTC().Add(-20 * time.Hour).Truncate(time.Microsecond)
@@ -322,10 +322,11 @@ func TestESIMReplacementSession(t *testing.T) {
 	_, err = api.AuthenticateDeviceConnect(ctx, accessToken(old.IssuedCredentialId), time.Now())
 	require.ErrorIs(t, err, ErrCredentialNotResolved)
 	require.Equal(t, first.Replacement.ID, connect(first.NewCredential))
-	// The per-event check reads the same credential without the lookup.
+	// The per-event check reads the same credential and never names it for the read.
 	event, err := api.AuthenticateDevice(ctx, accessToken(first.NewCredential.IssuedCredentialId), time.Now())
 	require.NoError(t, err)
-	require.Zero(t, event.ConnectReplacementID)
+	require.Zero(t, event.ConnectCredentialID)
+	require.Zero(t, api.ConnectReplacement(ctx, event))
 	incoming := messaging.DeviceReportSegment(device.Token, first.Replacement.ID)
 	// No kick, and a broker clock ahead of the journal's.
 	fast := at.Add(4 * time.Minute)

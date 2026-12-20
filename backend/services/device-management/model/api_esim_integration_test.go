@@ -289,12 +289,12 @@ func TestESIMReplacementIntervalPostgres(t *testing.T) {
 	require.Empty(t, storedESIM(t, api, ctx, a.ID))
 	incoming, err := api.AuthenticateDeviceConnect(ctx, accessToken(res.swap.NewCredential.IssuedCredentialId), time.Now())
 	require.NoError(t, err)
-	require.Equal(t, res.swap.Replacement.ID, incoming.ConnectReplacementID)
+	require.Equal(t, res.swap.Replacement.ID, api.ConnectReplacement(ctx, incoming))
 	// Entered straight after the swap, under the clock that stamped it.
 	seeded, err := api.SeedDeviceESIM(ctx, a.Token, ESIMInventory{ICCID: strp("8947010000123456792")})
 	require.NoError(t, err)
 	require.True(t, seeded)
-	require.NoError(t, apply(fmt.Sprintf("%s~%d", a.Token, incoming.ConnectReplacementID), during.Add(-time.Minute)))
+	require.NoError(t, apply(fmt.Sprintf("%s~%d", a.Token, api.ConnectReplacement(ctx, incoming)), during.Add(-time.Minute)))
 	require.Equal(t, report.ICCID, storedESIM(t, api, ctx, a.ID).ICCID)
 }
 
@@ -471,7 +471,7 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 				t.Helper()
 				d, err := api.AuthenticateDeviceConnect(ctx, accessToken(presented), time.Now())
 				require.NoError(t, err)
-				return d.ConnectReplacementID
+				return api.ConnectReplacement(ctx, d)
 			}
 			healed := res.Replacement.OccurredTime.Add(outgoingSessionLimit + time.Minute)
 			ordinary := func() error {
@@ -535,7 +535,7 @@ func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 	require.NoError(t, swap.err)
 	connected, err := api.AuthenticateDeviceConnect(ctx, accessToken("old-credential-"+a.TenantId), time.Now())
 	require.NoError(t, err, "the race left the credential enabled, as it always could")
-	require.Zero(t, connected.ConnectReplacementID)
+	require.Zero(t, api.ConnectReplacement(ctx, connected))
 	var stored DeviceReplacement
 	require.NoError(t, api.RDB.DB(ctx).Take(&stored, swap.res.Replacement.ID).Error)
 	require.True(t, stored.PriorUnitEnabled)
