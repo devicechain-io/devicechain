@@ -643,3 +643,25 @@ func TestESIMFirstReportOfANamedUnitIgnoresClocks(t *testing.T) {
 		})
 	}
 }
+
+// The ordinary topic counts from the later of the swap and the moment the last re-enabled
+// credential of the outgoing unit went, and never while one is enabled.
+func TestESIMOrdinaryTopicCountsFromTheRelease(t *testing.T) {
+	swap := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	released := swap.Add(5 * time.Hour)
+	latest := DeviceReplacement{OccurredTime: swap}
+	latest.ID = 7
+	proof := func(published time.Time) esimReportProof { return esimReportProof{publishedAt: published} }
+
+	require.True(t, proof(swap.Add(outgoingSessionLimit+time.Second)).fromUnitAfter(latest))
+	latest.PriorUnitEnabled = true
+	require.False(t, proof(swap.Add(100*time.Hour)).fromUnitAfter(latest), "never while one is enabled")
+	latest.PriorUnitEnabled = false
+	latest.PriorUnitReleasedAt = &released
+	require.False(t, proof(swap.Add(outgoingSessionLimit+time.Second)).fromUnitAfter(latest))
+	require.True(t, proof(released.Add(outgoingSessionLimit+time.Second)).fromUnitAfter(latest))
+	require.False(t, esimReportProof{}.fromUnitAfter(latest), "no proof of publish time is never enough")
+	early := swap.Add(-time.Hour)
+	latest.PriorUnitReleasedAt = &early
+	require.False(t, proof(swap.Add(outgoingSessionLimit-time.Second)).fromUnitAfter(latest), "a release before the swap moves nothing")
+}

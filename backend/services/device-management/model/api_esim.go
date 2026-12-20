@@ -244,9 +244,18 @@ func (p esimReportProof) fromUnitAfter(latest DeviceReplacement) bool {
 	if p.replacementID != 0 || latest.ID == 0 {
 		return p.replacementID == latest.ID
 	}
-	// Once a credential of earlier hardware has been enabled again, a session that uses this topic
-	// may be that unit's, so only the topic with the id tells them apart.
-	return !latest.PriorUnitEnabled && p.publishedAt.After(latest.OccurredTime.Add(outgoingSessionLimit))
+	// While a credential of earlier hardware is enabled, a session that uses this topic may be that
+	// unit's, so only the topic with the id tells them apart. Once the last one is disabled, deleted
+	// or moved, a session it opened lasts at most as long as one from before the swap: count from
+	// the later of the two.
+	if latest.PriorUnitEnabled {
+		return false
+	}
+	since := latest.OccurredTime
+	if latest.PriorUnitReleasedAt != nil && latest.PriorUnitReleasedAt.After(since) {
+		since = *latest.PriorUnitReleasedAt
+	}
+	return p.publishedAt.After(since.Add(outgoingSessionLimit))
 }
 
 // ApplyDeviceESIMReport takes the last segment of the subject the broker let the device publish
@@ -384,7 +393,7 @@ func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observ
 		// Read the journal only after the lock wait. Older writers insert here
 		// too, and their insert trigger clears inventory in the same transaction.
 		var latest DeviceReplacement
-		if err := tx.Select("id", "occurred_time", "prior_unit_enabled").Where("device_id = ?", deviceID).
+		if err := tx.Select("id", "occurred_time", "prior_unit_enabled", "prior_unit_released_at").Where("device_id = ?", deviceID).
 			Order("id DESC").Limit(1).Find(&latest).Error; err != nil {
 			return err
 		}

@@ -18,9 +18,14 @@ var _ = MigrationChain.Register(NewDeviceCredentialPriorUnitSchema())
 //   - device_credentials.prior_unit: the credential existed when the device's hardware was
 //     replaced. An operator may enable such a credential again, and the unit holding it then
 //     connects as it always could, but it is never taken for the unit now in the field.
-//   - device_replacements.prior_unit_enabled: since this replacement, a credential of earlier
-//     hardware has been enabled on the device. It is sticky, because the credential can be deleted
-//     while a session it opened is still running.
+//   - device_replacements.prior_unit_enabled: a credential of earlier hardware is enabled on the
+//     device now, so a session of the outgoing unit can still be opened.
+//   - device_replacements.prior_unit_released_at: when the last such credential stopped being
+//     usable (disabled, deleted or moved to another device). A session it opened can outlive that
+//     by its grant, so the ordinary report topic counts from this time as it does from the swap's.
+//
+// A credential moved to another device loses its mark, and moved back it does not regain it: the
+// operator moving it says whose it is now, and a move back is a second such statement.
 //
 // 🔑 TRIGGERS, NOT CODE, MAINTAIN BOTH, so a replacement or an edit made by a pod of the previous
 // release during the rollout is recorded too. Both columns have constant defaults, so adding them
@@ -58,6 +63,8 @@ var priorUnitDDL = []string{
 		ADD COLUMN IF NOT EXISTS prior_unit boolean NOT NULL DEFAULT false`,
 	`ALTER TABLE "device-management".device_replacements
 		ADD COLUMN IF NOT EXISTS prior_unit_enabled boolean NOT NULL DEFAULT false`,
+	`ALTER TABLE "device-management".device_replacements
+		ADD COLUMN IF NOT EXISTS prior_unit_released_at timestamptz`,
 
 	// A replacement: every other credential of the device belongs to earlier hardware. All of them
 	// are locked first, in one order, to wait for an edit that is still uncommitted: if it turns out
@@ -97,14 +104,15 @@ $$;`,
     FOR EACH ROW WHEN (OLD.device_id IS DISTINCT FROM NEW.device_id)
     EXECUTE FUNCTION "device-management".move_prior_unit_credential();`,
 
+	// Enabling one: the row is updated even when the flag is already set, so the enable holds the
+	// replacement's lock and a release that runs beside it waits and then sees it.
 	`CREATE OR REPLACE FUNCTION "device-management".flag_prior_unit_enabled() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
     UPDATE "device-management".device_replacements SET prior_unit_enabled = true
      WHERE id = (SELECT max(id) FROM "device-management".device_replacements
-                  WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id)
-       AND NOT prior_unit_enabled;
+                  WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id);
     RETURN NULL;
 END;
 $$;`,
@@ -112,6 +120,42 @@ $$;`,
     AFTER UPDATE OF enabled ON "device-management".device_credentials
     FOR EACH ROW WHEN (NEW.prior_unit AND NEW.enabled AND NOT OLD.enabled)
     EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();`,
+
+	// The last enabled credential of earlier hardware stops being usable: disabled, deleted (soft or
+	// hard) or moved to another device. The replacement is locked first, then the device's other
+	// credentials are read, so an enable running beside this either committed before (and is seen)
+	// or waits for this and sets the flag again.
+	`CREATE OR REPLACE FUNCTION "device-management".release_prior_unit() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    latest bigint;
+BEGIN
+    SELECT max(id) INTO latest FROM "device-management".device_replacements
+     WHERE tenant_id = OLD.tenant_id AND device_id = OLD.device_id;
+    IF latest IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM 1 FROM "device-management".device_replacements WHERE id = latest FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM "device-management".device_credentials
+                    WHERE tenant_id = OLD.tenant_id AND device_id = OLD.device_id
+                      AND prior_unit AND enabled AND deleted_at IS NULL) THEN
+        UPDATE "device-management".device_replacements
+           SET prior_unit_enabled = false, prior_unit_released_at = clock_timestamp()
+         WHERE id = latest AND prior_unit_enabled;
+    END IF;
+    RETURN NULL;
+END;
+$$;`,
+	`CREATE OR REPLACE TRIGGER release_prior_unit
+    AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials
+    FOR EACH ROW WHEN (OLD.prior_unit AND OLD.enabled AND OLD.deleted_at IS NULL
+                       AND (NOT NEW.enabled OR NEW.deleted_at IS NOT NULL OR NEW.device_id IS DISTINCT FROM OLD.device_id))
+    EXECUTE FUNCTION "device-management".release_prior_unit();`,
+	`CREATE OR REPLACE TRIGGER release_deleted_prior_unit
+    AFTER DELETE ON "device-management".device_credentials
+    FOR EACH ROW WHEN (OLD.prior_unit AND OLD.enabled AND OLD.deleted_at IS NULL)
+    EXECUTE FUNCTION "device-management".release_prior_unit();`,
 
 	// A certificate renewal hands the same unit a new credential, so it carries the mark over.
 	`CREATE OR REPLACE FUNCTION "device-management".inherit_prior_unit() RETURNS trigger

@@ -1040,8 +1040,7 @@ CREATE FUNCTION "device-management".flag_prior_unit_enabled() RETURNS trigger
 BEGIN
  UPDATE "device-management".device_replacements SET prior_unit_enabled = true
  WHERE id = (SELECT max(id) FROM "device-management".device_replacements
- WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id)
- AND NOT prior_unit_enabled;
+ WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id);
  RETURN NULL;
 END;
 $$;
@@ -1090,6 +1089,28 @@ BEGIN
  SET opened_at = clock_timestamp()
  WHERE tenant_id = NEW.tenant_id AND token = NEW.token AND generation = NEW.generation
  AND device_id = NEW.device_id AND opened_at IS NULL;
+ RETURN NULL;
+END;
+$$;
+CREATE FUNCTION "device-management".release_prior_unit() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ latest bigint;
+BEGIN
+ SELECT max(id) INTO latest FROM "device-management".device_replacements
+ WHERE tenant_id = OLD.tenant_id AND device_id = OLD.device_id;
+ IF latest IS NULL THEN
+ RETURN NULL;
+ END IF;
+ PERFORM 1 FROM "device-management".device_replacements WHERE id = latest FOR UPDATE;
+ IF NOT EXISTS (SELECT 1 FROM "device-management".device_credentials
+ WHERE tenant_id = OLD.tenant_id AND device_id = OLD.device_id
+ AND prior_unit AND enabled AND deleted_at IS NULL) THEN
+ UPDATE "device-management".device_replacements
+ SET prior_unit_enabled = false, prior_unit_released_at = clock_timestamp()
+ WHERE id = latest AND prior_unit_enabled;
+ END IF;
  RETURN NULL;
 END;
 $$;
@@ -2543,7 +2564,8 @@ CREATE TABLE "device-management".device_replacements (
  retired_credential_tokens jsonb NOT NULL,
  new_credential_token character varying(128) NOT NULL,
  new_credential_type character varying(32) NOT NULL,
- prior_unit_enabled boolean DEFAULT false NOT NULL
+ prior_unit_enabled boolean DEFAULT false NOT NULL,
+ prior_unit_released_at timestamp with time zone
 );
 CREATE TABLE "device-management".device_revocation_issuers (
  id bigint NOT NULL,
@@ -3391,6 +3413,8 @@ CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-manage
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();
 CREATE TRIGGER mark_prior_unit_credentials AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".mark_prior_unit_credentials();
 CREATE TRIGGER move_prior_unit_credential BEFORE UPDATE OF device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.device_id IS DISTINCT FROM new.device_id)) EXECUTE FUNCTION "device-management".move_prior_unit_credential();
+CREATE TRIGGER release_deleted_prior_unit AFTER DELETE ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL))) EXECUTE FUNCTION "device-management".release_prior_unit();
+CREATE TRIGGER release_prior_unit AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL) AND ((NOT new.enabled) OR (new.deleted_at IS NOT NULL) OR (new.device_id IS DISTINCT FROM old.device_id)))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents USING btree (tenant_id) WHERE (NOT reopened);
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);

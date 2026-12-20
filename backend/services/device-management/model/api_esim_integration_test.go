@@ -438,7 +438,8 @@ func TestESIMDisableRacingAReportPostgres(t *testing.T) {
 
 // An operator may enable a credential of replaced hardware again, and v1.18 allowed it, so it stays
 // possible. Its unit must still never be taken for the one in the field: not by the topic its
-// session is granted, and not on the ordinary topic however late, even once the credential is gone.
+// session is granted, and not on the ordinary topic while it is enabled or within a session's
+// lifetime of its going. After that the ordinary topic is the incoming unit's again.
 func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
@@ -487,7 +488,17 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 			require.Equal(t, ReportRejectedReplacedUnit, refusalReason(ordinary()))
 			_, err = api.DeleteDeviceCredential(ctx, old.Token)
 			require.NoError(t, err)
-			require.Equal(t, ReportRejectedReplacedUnit, refusalReason(ordinary()), "its session can outlive the credential")
+			var released DeviceReplacement
+			require.NoError(t, api.RDB.DB(ctx).Take(&released, res.Replacement.ID).Error)
+			require.False(t, released.PriorUnitEnabled)
+			require.NotNil(t, released.PriorUnitReleasedAt)
+			after := released.PriorUnitReleasedAt.Add(outgoingSessionLimit)
+			at := func(published time.Time) error {
+				return api.ApplyDeviceESIMReport(WithDeviceReportPublishTime(WithDeviceReportAppendTime(ctx, time.Now()), published), a.Token, report)
+			}
+			require.Equal(t, ReportRejectedReplacedUnit, refusalReason(at(after.Add(-time.Minute))), "its session can outlive the credential")
+			require.NoError(t, at(after.Add(time.Minute)), "a session's lifetime after the credential went, the topic heals")
+			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&DeviceESIM{}).Error)
 			require.NoError(t, api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, time.Now()),
 				messaging.DeviceReportSegment(a.Token, res.Replacement.ID), report))
 
@@ -543,6 +554,94 @@ func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 
 // The migration marks what earlier releases replaced, a renewal carries the mark over, moving the
 // credential to another device drops it, and every step can run again.
+// Every way the last enabled credential of earlier hardware stops being usable releases the
+// replacement, at the database's time; another one still enabled keeps it held.
+func TestESIMPriorUnitReleasePostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	api.DeviceSecretKey = testSecretKey
+	for name, release := range map[string]func(t *testing.T, ctx context.Context, cred *DeviceCredential, other *Device){
+		"disabled": func(t *testing.T, ctx context.Context, cred *DeviceCredential, _ *Device) {
+			_, err := api.UpdateDeviceCredential(ctx, cred.Token, &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+			require.NoError(t, err)
+		},
+		"deleted": func(t *testing.T, ctx context.Context, cred *DeviceCredential, _ *Device) {
+			_, err := api.DeleteDeviceCredential(ctx, cred.Token)
+			require.NoError(t, err)
+		},
+		"deleted by hand": func(t *testing.T, ctx context.Context, cred *DeviceCredential, _ *Device) {
+			require.NoError(t, api.RDB.DB(ctx).Exec(`DELETE FROM "device-management".device_credentials WHERE id = ?`, cred.ID).Error)
+		},
+		"moved to another device": func(t *testing.T, ctx context.Context, cred *DeviceCredential, other *Device) {
+			_, err := api.UpdateDeviceCredential(ctx, cred.Token, &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(other.Token)})
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := core.WithTenant(t.Context(), fmt.Sprintf("release-%d", time.Now().UnixNano()))
+			a, b := esimPostgresDevices(t, api, ctx)
+			first := seedCredential(t, api, ctx, a.Token, "first", "first-credential-"+a.TenantId, true, nil)
+			second := seedCredential(t, api, ctx, a.Token, "second", "second-credential-"+a.TenantId, true, nil)
+			res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", time.Now())
+			require.NoError(t, err)
+			stored := func() DeviceReplacement {
+				var r DeviceReplacement
+				require.NoError(t, api.RDB.DB(ctx).Take(&r, res.Replacement.ID).Error)
+				return r
+			}
+			enable := &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)}
+			for _, c := range []*DeviceCredential{first, second} {
+				_, err := api.UpdateDeviceCredential(ctx, c.Token, enable)
+				require.NoError(t, err)
+			}
+			require.True(t, stored().PriorUnitEnabled)
+			release(t, ctx, first, b)
+			require.True(t, stored().PriorUnitEnabled, "the other one is still enabled")
+			require.Nil(t, stored().PriorUnitReleasedAt)
+			before, err := rdb.WallNow(api.RDB.DB(ctx), time.Now)
+			require.NoError(t, err)
+			release(t, ctx, second, b)
+			got := stored()
+			require.False(t, got.PriorUnitEnabled)
+			require.NotNil(t, got.PriorUnitReleasedAt)
+			require.False(t, got.PriorUnitReleasedAt.Before(before))
+		})
+	}
+}
+
+// An enable and a release side by side: the release waits for the enable's lock and then sees it,
+// so the replacement is never left released while a credential of earlier hardware is enabled.
+func TestESIMPriorUnitEnableRacingAReleasePostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	api.DeviceSecretKey = testSecretKey
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("release-race-%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	a, _ := esimPostgresDevices(t, api, ctx)
+	held := seedCredential(t, api, ctx, a.Token, "held", "held-credential-"+a.TenantId, true, nil)
+	late := seedCredential(t, api, ctx, a.Token, "late", "late-credential-"+a.TenantId, false, nil)
+	res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", time.Now())
+	require.NoError(t, err)
+	_, err = api.UpdateDeviceCredential(ctx, held.Token, &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)})
+	require.NoError(t, err)
+	tx := api.RDB.DB(ctx).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`UPDATE "device-management".device_credentials SET enabled = true WHERE id = ?`, late.ID).Error)
+	done := make(chan error, 1)
+	go func() {
+		done <- api.RDB.DB(ctx).Exec(`UPDATE "device-management".device_credentials SET enabled = false WHERE id = ?`, held.ID).Error
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		return tx.Raw("SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))").
+			Scan(&waiting).Error == nil && waiting != 0
+	}, 10*time.Second, 10*time.Millisecond, "the release did not wait for the enable")
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
+	var stored DeviceReplacement
+	require.NoError(t, api.RDB.DB(ctx).Take(&stored, res.Replacement.ID).Error)
+	require.True(t, stored.PriorUnitEnabled, "released while a credential of earlier hardware is enabled")
+}
+
 func TestESIMPriorUnitMigrationPostgres(t *testing.T) {
 	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcpriorunit%d", time.Now().UnixNano()), schema.Migrations)
 	api := NewApi(mgr)

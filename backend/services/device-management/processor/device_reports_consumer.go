@@ -217,6 +217,14 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 		done(core.ResultInvalid)
 		return
 	}
+	// A report on the topic a hardware replacement adds (token~replacementId) is the device's own:
+	// only a session of the unit that replacement put in the field is granted it. The eSIM report
+	// is the one that needs to know which unit sent it, so it alone takes the whole segment; every
+	// other kind, and every log line and letter, names the device.
+	segment := token
+	if device, _, ok := messaging.ParseDeviceReportSegment(segment); ok {
+		token = device
+	}
 
 	rep, err := ota.DecodeDeviceReport(msg.Value)
 	if err != nil {
@@ -240,10 +248,6 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 		// on the final delivery). Ack and origin live on the message copy.
 		msg.Value = nil
 		s := rep.ESIM
-		segment := token
-		if device, _, ok := messaging.ParseDeviceReportSegment(segment); ok {
-			token = device // what logs and letters name; the segment also says which unit
-		}
 		err := rc.held(msgctx, msg, func(c context.Context) error {
 			return rc.Api.ApplyDeviceESIMReport(c, segment, model.ESIMInventory{
 				EID: s.EID, ICCID: s.ICCID, ActiveProfile: s.ActiveProfile, ConnectivityProvider: s.ConnectivityProvider,
@@ -351,8 +355,8 @@ func (rc *DeviceReportsConsumer) refused(ctx context.Context, msg messaging.Mess
 		log.Warn().Str("device", token).
 			Msg("eSIM inventory report refused: the device's hardware was replaced, and this report may be from the outgoing unit.")
 		rc.deadLetter(ctx, msg, token, "eSIM inventory refused after a hardware replacement: it may be from the outgoing unit. "+
-			"The device's ordinary topic is accepted again about 13 hours after the replacement; "+
-			"the topic with the replacement id is accepted at once", nil)
+			"The device's ordinary topic is accepted again 13 hours after the replacement (or after the last re-enabled "+
+			"credential of the outgoing unit went), at QoS 0 or 1 only; the topic with the replacement id is accepted at once", nil)
 	case model.ReportRejectedDeviceDisabled:
 		// Discarded, as update-management and event resolution discard a disabled device's traffic.
 		log.Debug().Str("device", token).Msg("Discarding a report from a disabled device.")
