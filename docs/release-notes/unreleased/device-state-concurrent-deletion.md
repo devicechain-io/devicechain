@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- Device state retries immediately when a concurrent deletion would otherwise delay an ownership change or deletion until the message is redelivered.
+- **Faster device-state updates when a deletion overlaps.** If a concurrent deletion interrupts an ownership update or removal of a device's live state, device state retries the change immediately.
 
 ## es
 
-- Si una eliminación simultánea interfiere con un cambio de propietario o con otra eliminación, el servicio de estado de dispositivos vuelve a intentarlo de inmediato, sin esperar a que se vuelva a entregar el mensaje.
+- **Actualizaciones de estado más rápidas cuando coinciden con una eliminación.** Si una eliminación simultánea interrumpe un cambio de propietario o la retirada del estado en directo de un dispositivo, el servicio de estado reintenta el cambio de inmediato.
 
 ## zh-CN
 
-- 如果同时发生的删除操作影响设备归属变更或另一项删除操作，设备状态服务会立即重试，无需等到消息重新投递。
+- **并发删除时更快更新设备状态。** 如果并发删除打断归属变更或设备实时状态的移除，设备状态服务会立即重试该变更。
