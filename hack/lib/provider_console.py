@@ -562,12 +562,14 @@ def dc(op, request, *args, stop=False):
     with redial("127.0.0.2", "dc-system", "svc/dc-rdb-rw", 5432):
         result = sp.run([*private, "./dcctl", *provider, op, "--plan", "clean.json", "--request", request,
                          "--escrow", "provider.escrow", "--passphrase-file", "passphrase", *args],
-                        stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+                        stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+    # The product logs on stderr and answers on stdout: only stdout is a value.
+    said = result.stdout + (result.stderr or "")
     if stop:
-        ok = result.returncode == 1 and "private rollout ready. Complete provider enroll" in result.stdout
+        ok = result.returncode == 1 and "private rollout ready. Complete provider enroll" in said
         if not ok:
             # The product's own refusal (it prints no credential) goes to the private log only.
-            print("provider "+op+" refused: "+" | ".join(result.stdout.strip().splitlines()[-6:])[:1200],
+            print("provider "+op+" refused: "+" | ".join(said.strip().splitlines()[-6:])[:1200],
                   file=sys.stderr, flush=True)
         require(ok)
     else:
