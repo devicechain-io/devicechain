@@ -246,6 +246,7 @@
   "widgetListMoveUp": "Move row {{n}} up",
   "widgetListMoveDown": "Move row {{n}} down",
   "widgetClosePanel": "Close panel",
+  "widgetNumberDiscarded": "An invalid number was discarded. The previous value was kept.",
   "widgetUnknownTitle": "Unsupported widget",
   "widgetUnknownType": "Type: {{type}}",
   "widgetUnknownBody": "This widget was added in a newer release, so this console cannot show or configure it. It is saved back unchanged, and you can still move, resize or delete it.",

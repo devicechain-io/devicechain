@@ -102,6 +102,28 @@ func TestDeviceUnknownPrincipalPaysDummyCompare(t *testing.T) {
 	assert.Equal(t, []string{"get:not-found", "create:ok"}, store.Ops(), "the attempt must be charged")
 }
 
+func TestRefusedIdentityPasswordUsesBudgetAndLeavesAttemptStoreAlone(t *testing.T) {
+	store := credentialtest.NewStore()
+	c := newCheckerFor(t, store, map[credential.Kind]credential.Policy{credential.KindIdentity: testPolicy})
+	var seen [][]byte
+	credential.ObserveCompares(c, func(hash []byte) { seen = append(seen, hash) })
+	ctx := credential.WithRequestBudget(t.Context(), 1)
+	c.CompareDummyIdentityPassword(ctx, "any password")
+	c.CompareDummyIdentityPassword(ctx, "another password")
+	require.Equal(t, [][]byte{credential.Dummy(c, credential.KindIdentity)}, seen)
+	require.Empty(t, store.Ops())
+}
+
+func TestDummyAfterThrottleComparesTheDummyOnceAndTouchesNoStore(t *testing.T) {
+	store := credentialtest.NewStore()
+	c := newCheckerFor(t, store, map[credential.Kind]credential.Policy{credential.KindIdentity: testPolicy})
+	var seen [][]byte
+	credential.ObserveCompares(c, func(hash []byte) { seen = append(seen, hash) })
+	c.CompareDummyIdentityPasswordAfterThrottle("any password")
+	require.Equal(t, [][]byte{credential.Dummy(c, credential.KindIdentity)}, seen)
+	require.Empty(t, store.Ops())
+}
+
 // A stored empty secret never matches, not even an empty presented one.
 func TestDeviceEmptyStoredNeverMatchesEmpty(t *testing.T) {
 	c := newCheckerFor(t, credentialtest.NewStore(), allKinds(testPolicy))

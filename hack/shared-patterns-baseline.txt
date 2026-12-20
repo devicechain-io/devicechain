@@ -18,7 +18,6 @@ backend/core/config
 backend/core/conflict
 backend/core/control
 backend/core/credbinding
-backend/core/credential
 backend/core/credential/credentialtest
 backend/core/deadletter
 backend/core/devicealias

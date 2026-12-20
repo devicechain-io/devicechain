@@ -95,12 +95,11 @@ var attributeWriterFrozenMigrations = map[string]bool{
 // each with its reason. TestAttributeWritersGoThroughPrimitive fails on an entry that names no
 // function the scan saw, so the list cannot go stale silently.
 var attributeWriterAllowList = map[string]string{
-	"model/api_attribute_owner.go:applyAttributePatchTx":                "the locked attribute patch primitive",
-	"model/api_attribute_owner.go:upsertAttributeOnTx":                  "the primitive's single-row upsert",
-	"model/api_attribute_generation.go:bumpAttributeGenerationTx":       "the primitive's monotone head bump",
-	"model/api_delete.go:deleteEntityAttributesOnTx":                    "locked entity deletion, including its generation cascade",
-	"model/api_attribute_orphans.go:deleteAttributeOrphanBatch":         "bounded marked deletion of rows with no surviving owner",
-	"schema/migration_control_guard_v20.go:requireReadCommittedDefault": "catalog read: names INSERT, UPDATE and DELETE only as privileges to look up, and writes no row",
+	"model/api_attribute_owner.go:applyAttributePatchTx":          "the locked attribute patch primitive",
+	"model/api_attribute_owner.go:upsertAttributeOnTx":            "the primitive's single-row upsert",
+	"model/api_attribute_generation.go:bumpAttributeGenerationTx": "the primitive's monotone head bump",
+	"model/api_delete.go:deleteEntityAttributesOnTx":              "locked entity deletion, including its generation cascade",
+	"model/api_attribute_orphans.go:deleteAttributeOrphanBatch":   "bounded marked deletion of rows with no surviving owner",
 }
 
 func attributeWriterAllowed(file, function string) bool {

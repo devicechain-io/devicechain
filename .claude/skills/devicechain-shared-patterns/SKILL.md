@@ -33,12 +33,14 @@ How to choose:
 
 | Need | Use | Package |
 | --- | --- | --- |
+| check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
+| pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
 | prove a failed device publish has left the NATS reconnect buffer | `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` | `backend/core/messaging` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
@@ -77,6 +79,14 @@ How to choose:
 - **Not for:** JWTs, tenant-facing signing, deciding whether an authenticated statement authorizes a phase, or authenticating the public-key source
 - **Tags:** control activation, journal, signature, purpose, exact bytes
 
+### check the isolation defaults of device attribute writers before upgrading
+
+- **Use:** `controljournal.CheckWriterIsolation` (`backend/core/controljournal`)
+- **Replaces:** checking only the migrator or only logins with explicit settings
+- **Example:** backend/services/device-management/schema/migration_control_guard_v20.go requireReadCommittedDefault
+- **Not for:** checking transactions already open in a connection pool
+- **Tags:** PostgreSQL, isolation, role membership, upgrade
+
 ### run a pass over every tenant, one tenant's failure not stopping the rest
 
 - **Use:** `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` (`backend/core/core`)
@@ -84,6 +94,13 @@ How to choose:
 - **Example:** backend/services/dashboard-management/processor/share_sweep.go core.ForEachTenant(ctx, tenants, ...) after RDB.TenantsWith
 - **Not for:** work that must stop at the first error or must run under one transaction across tenants; ForEachTenant refuses a system context and an empty tenant token rather than visiting them
 - **Tags:** tenant sweep, per-tenant pass, tenant context, outbox drain, reconciler
+
+### pay for one bcrypt compare after an identity password attempt has already been refused
+
+- **Use:** `credential.Checker.CompareDummyIdentityPassword` (`backend/core/credential`)
+- **Replaces:** returning early from provider enrolment before doing the password-checking work
+- **Example:** backend/services/user-management/identity/provider_enrollment.go equalizes refusals before the temporary password check
+- **Not for:** authenticating an identity or changing its attempt-store state (use Checker.Check for authentication)
 
 ### read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read
 

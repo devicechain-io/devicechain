@@ -18,6 +18,7 @@ import {
   fontVar,
   optString,
   spaceVar,
+  useElementSize,
   useSeverityColors,
   useStickyChars,
   useWidgetScale,
@@ -36,7 +37,8 @@ export const ALARM_COUNT_CAPTION_ROOM_PX = 20;
 // Rendered INSIDE the frame: the widget scale is the frame's content column, which is only in
 // context below the frame.
 function AlarmCountBody({ data }: { data: AlarmStreamState }) {
-  const { size, scale } = useWidgetScale();
+  const { size, scale, px } = useWidgetScale();
+  const [captionRef, captionSize] = useElementSize<HTMLDivElement>();
   const severity = useSeverityColors();
   const { total, alarms, loading } = data;
   const partial = total > alarms.length;
@@ -51,9 +53,10 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
   const chars = useStickyChars(display.length);
   const floor = Math.round(FIT_MIN_FONT_PX * scale);
   const measured = size.width > 0 && size.height > 0;
+  const captionRoom = Math.max(ALARM_COUNT_CAPTION_ROOM_PX * scale, captionSize.height + px('space-1'));
   const valueFont = measured
     ? fitValueFont(
-        { width: size.width, height: Math.max(1, size.height - ALARM_COUNT_CAPTION_ROOM_PX * scale * (partial && alerting ? 2 : 1)) },
+        { width: size.width, height: Math.max(1, size.height - captionRoom) },
         chars,
         { floor },
       )
@@ -77,7 +80,7 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         alignItems: 'center',
         height: '100%',
         boxSizing: 'border-box',
-        overflow: partial && alerting ? 'auto' : 'hidden',
+        overflow: measured && size.height < captionRoom + floor ? 'auto' : 'hidden',
         textAlign: 'center',
       }}
     >
@@ -95,7 +98,12 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
         {display}
       </div>
       <div
+        ref={captionRef}
+        data-alarm-count-caption=""
         style={{
+          maxWidth: '100%',
+          flexShrink: 0,
+          overflowWrap: 'anywhere',
           fontSize: fontVar('xs'),
           color: css('muted-foreground'),
           marginTop: spaceVar(1),

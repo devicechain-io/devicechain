@@ -6,12 +6,12 @@ section: whats-new
 
 ## en
 
-- **Event rollup backfill.** Backfill and rollup refreshes no longer leave a changed statement timeout on pooled database connections. This prevents unrelated queries from inheriting the backfill timeout.
+- **Event rollup backfill leaves other query timeouts intact.** Backfills and rollup refreshes restore the database session's statement timeout so unrelated queries use their usual limit.
 
 ## es
 
-- **Relleno histórico de agregados de eventos.** El relleno histórico y la actualización de agregados ya no dejan un tiempo de espera de sentencia modificado en las conexiones del grupo. Así se evita que otras consultas hereden el tiempo de espera del relleno histórico.
+- **El relleno de agregados de eventos conserva los plazos de otras consultas.** El relleno y la actualización de agregados restauran el tiempo de espera de las sentencias de la sesión de base de datos para que las demás consultas usen su límite habitual.
 
 ## zh-CN
 
-- **事件汇总回填。** 回填和汇总刷新不再将修改后的语句超时设置留在数据库连接池中，避免其他查询继承回填操作的超时时间。
+- **事件汇总回填保留其他查询的超时设置。** 回填和刷新汇总会恢复数据库会话的语句超时设置，让无关查询继续使用正常的时限。

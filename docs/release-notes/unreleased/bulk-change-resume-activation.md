@@ -6,12 +6,12 @@ section: before-upgrade
 
 ## en
 
-- **Resuming snapshot bulk changes during a rollout.** A resume request for a supported snapshot contract now returns `BULK_CHANGES_NOT_ACTIVATED` while activation is closed. An older replica may still return `OPERATION_NEWER_THAN_SERVER` for the same request during a rolling upgrade. Retry once all device-management replicas have converged.
+- **Resuming snapshot bulk changes during a rollout.** A resume request for a supported snapshot contract returns `BULK_CHANGES_NOT_ACTIVATED` while snapshot starts are inactive. An older replica may return `OPERATION_NEWER_THAN_SERVER` for the same request. Retry after every device-management replica has upgraded and snapshot starts are active.
 
 ## es
 
-- **Reanudación de cambios masivos sobre instantáneas durante un despliegue.** Una solicitud para reanudar un cambio con un contrato de instantánea compatible ahora devuelve `BULK_CHANGES_NOT_ACTIVATED` mientras la activación esté cerrada. Durante una actualización gradual, una réplica anterior aún puede devolver `OPERATION_NEWER_THAN_SERVER` para la misma solicitud. Vuelve a intentarlo cuando todas las réplicas de device-management hayan convergido.
+- **Reanudar cambios masivos con instantánea durante un despliegue.** Una solicitud de reanudación para un contrato de instantánea compatible devuelve `BULK_CHANGES_NOT_ACTIVATED` mientras el inicio de cambios con instantánea siga desactivado. Una réplica antigua puede devolver `OPERATION_NEWER_THAN_SERVER` para la misma solicitud. Vuelve a intentarlo cuando todas las réplicas de device-management se hayan actualizado y el inicio de cambios con instantánea esté activo.
 
 ## zh-CN
 
-- **滚动部署期间恢复基于快照的批量变更。** 在激活条件尚未满足时，恢复受支持的快照契约现在会返回 `BULK_CHANGES_NOT_ACTIVATED`。滚动升级期间，旧版副本仍可能对同一请求返回 `OPERATION_NEWER_THAN_SERVER`。请在所有 device-management 副本收敛后重试。
+- **在滚动部署期间恢复基于快照的批量变更。** 基于快照的变更启动功能未启用时，恢复受支持的快照合约会返回 `BULK_CHANGES_NOT_ACTIVATED`。旧副本收到同一请求时可能返回 `OPERATION_NEWER_THAN_SERVER`。请在所有 device-management 副本完成升级且基于快照的变更启动功能启用后重试。

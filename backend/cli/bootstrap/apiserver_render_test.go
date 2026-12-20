@@ -55,17 +55,17 @@ const envtestVersionHint = `cd backend/k8s && make envtest && ` +
 //
 // It FAILS, never skips, when the binaries are missing: a skip would turn every run
 // without them green while checking nothing, which is the gap this exists to close.
-func renderAPIServer(t *testing.T) (client.Client, string) {
+func renderAPIServer(t *testing.T, extraCRDPaths ...string) (client.Client, string) {
 	t.Helper()
 	env := &envtest.Environment{
 		// The stubs, and the REAL Gateway API CRDs the OpenTofu install applies (v1.6.3, standard
 		// channel), so the Gateway and HTTPRoutes the chart renders are validated against the
 		// schema a cluster enforces: the 16-rule limit, hostname format, redirect status codes and
 		// the rewrite-filter pairing. The other kinds' stubs preserve unknown fields instead.
-		CRDDirectoryPaths: []string{
+		CRDDirectoryPaths: append([]string{
 			filepath.Join("testdata", "apiserver-crds"),
 			filepath.Join("..", "..", "..", "deploy", "opentofu", "modules", "gateway-api-crds", "chart", "templates"),
-		},
+		}, extraCRDPaths...),
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := env.Start()

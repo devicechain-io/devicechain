@@ -249,7 +249,7 @@ function SliderBody({
         flexDirection: 'column',
         justifyContent: 'safe center',
         gap: spaceVar(1),
-        overflow: 'hidden',
+        overflow: 'auto',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: spaceVar(2), minHeight: TOUCH_TARGET_PX }}>
@@ -298,8 +298,7 @@ function SliderBody({
           ) : null}
         </output>
       </div>
-      {/* One row, so the short read-only caption costs no height at a two-row widget's minimum span. */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2) }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2), overflowWrap: 'anywhere' }}>
         {caption}
         <ControlNotes sender={sender} captionId={captionId} />
       </div>

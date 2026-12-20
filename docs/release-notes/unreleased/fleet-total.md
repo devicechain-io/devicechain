@@ -4,15 +4,15 @@ section: whats-new
 
 ## en
 
-- **Fleet total widget.** Summarize the latest readings of one measurement across a device group, device type or customer. Choose the sum, average, minimum, maximum or count of reporting devices. The card covers devices the viewer has access to and shows when it calculated the result. For example, 48 of 50 devices contributed and the other two had stale readings. With no usable readings, the card shows “No data.” Older viewers show the widget as unsupported. A board with this widget cannot be published as a public link.
-- **Add a `case 'fleet'` to exhaustive TypeScript switches.** In `@devicechain/dashboards` v2.0, `DatasourceSelector['kind']` and `DatasourceSelectorKind` include `'fleet'`. Handle `fleet-total` in `WidgetType` as well.
+- **Fleet total widget and latest-reading API.** Summarize the latest readings for one measurement across a device group, device type or customer. In the widget, choose sum, average, minimum, maximum or count of reporting devices. The card covers devices the viewer can access and shows when it calculated the result. For example, 48 of 50 devices contributed and two had stale readings. With no usable readings, the card shows “No data.” Older viewers show the widget as unsupported. Public links cannot show fleet totals.
+  - The device-state API's `fleetLatestMeasurement` returns statistics for the caller's visible devices and counts readings that contributed, were stale or were missing. During rollout, old pods reject the query. A newer pod that cannot verify the full roster returns a stable error code instead of a partial result.
 
 ## es
 
-- **Widget Total de flota.** Resume las últimas lecturas de una medición para un grupo de dispositivos, un tipo de dispositivo o un cliente. Puedes mostrar la suma, el promedio, el mínimo, el máximo o el número de dispositivos con lecturas. La tarjeta solo incluye dispositivos a los que el usuario puede acceder e indica cuándo se calculó el resultado. Por ejemplo, de 50 dispositivos se incluyeron 48 y las lecturas de los otros dos estaban desactualizadas. Si no hay lecturas válidas, la tarjeta muestra «Sin datos». Los visores anteriores indican que el widget no es compatible. Los paneles que lo incluyan no se pueden publicar mediante un enlace público.
-- **Añade un `case 'fleet'` a los `switch` exhaustivos de TypeScript.** En la versión v2.0 de `@devicechain/dashboards`, `DatasourceSelector['kind']` y `DatasourceSelectorKind` incluyen `'fleet'`. Contempla también `fleet-total` en `WidgetType`.
+- **Widget de totales de flota y API de últimas lecturas.** Resume las últimas lecturas de una medición por grupo de dispositivos, tipo de dispositivo o cliente. En el widget puedes elegir la suma, el promedio, el mínimo, el máximo o el número de dispositivos que informan. La tarjeta abarca los dispositivos a los que puede acceder el usuario e indica cuándo se calculó el resultado. Por ejemplo, pueden contribuir 48 de 50 dispositivos y quedar dos con lecturas antiguas. Si no hay lecturas utilizables, la tarjeta muestra «Sin datos». Los visores antiguos indican que el widget no es compatible. Los enlaces públicos no admiten totales de flota.
+  - `fleetLatestMeasurement`, en la API de estado de dispositivos, devuelve estadísticas de los dispositivos visibles para quien realiza la consulta y cuenta las lecturas incluidas, antiguas y ausentes. Durante el despliegue, los pods antiguos rechazan la consulta. Si un pod nuevo no puede verificar la lista completa de dispositivos, devuelve un código de error estable en vez de un resultado parcial.
 
 ## zh-CN
 
-- **设备群总计组件。** 按设备组、设备类型或客户，汇总某一测量项的最新读数。可以查看总和、平均值、最小值、最大值，或有读数的设备数。卡片仅统计查看者有权访问的设备，并显示计算时间。例如，50 台设备中有 48 台计入汇总，另外 2 台设备的读数过旧。没有可用读数时，卡片会显示“暂无数据”。旧版查看端会提示不支持该组件。含有该组件的仪表板无法通过公开链接发布。
-- **在需要穷尽所有情况的 TypeScript `switch` 中添加 `case 'fleet'`。** `@devicechain/dashboards` v2.0 的 `DatasourceSelector['kind']` 和 `DatasourceSelectorKind` 都包含 `'fleet'`。也请在处理 `WidgetType` 时涵盖 `fleet-total`。
+- **设备群汇总组件和最新读数 API。** 汇总某一测量项在一个设备组、设备类型或客户范围内的最新读数。组件可显示总和、平均值、最小值、最大值或上报设备数。卡片仅涵盖查看者可访问的设备，并显示结果的计算时间。例如，50 台设备中有 48 台的读数参与计算，另外两台的读数已过时。没有可用读数时，卡片显示“无数据”。旧版查看器会显示该组件不受支持。公开链接无法显示设备群汇总。
+  - 设备状态 API 的 `fleetLatestMeasurement` 返回调用者可见设备的统计数据，并统计参与计算、已过时和缺失的读数。滚动部署期间，旧 Pod 会拒绝该查询。如果较新的 Pod 无法验证完整的设备清单，则会返回稳定的错误代码，不会返回部分结果。

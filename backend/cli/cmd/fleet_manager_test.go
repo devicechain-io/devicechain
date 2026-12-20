@@ -47,6 +47,36 @@ func TestFleetManagerCommandIsRegistered(t *testing.T) {
 	}
 }
 
+func TestFleetProviderInstallCommand(t *testing.T) {
+	c, _, err := rootCmd.Find([]string{"fleet-manager", "provider", "install"})
+	if err != nil || c.CommandPath() != "dcctl fleet-manager provider install" {
+		t.Fatalf("provider install not registered: %v", err)
+	}
+	if err := runFleetManager(fleetManagerUnderTest(&recordedFleetRun{}, nil), "provider", "install"); err == nil ||
+		!strings.Contains(err.Error(), "this build cannot install the fleet provider yet") {
+		t.Fatalf("provider install without --dry-run: %v", err)
+	}
+	contextName, namespace := "management", "fleet"
+	var got bootstrap.ProviderInstallOptions
+	sub := providerInstallCommand(&contextName, &namespace, func(_ context.Context, o bootstrap.ProviderInstallOptions, _ io.Writer) error {
+		got = o
+		return nil
+	})
+	err = runFleetManager(sub, "--plan", "plan.json", "--request", "initial-1", "--escrow", "escrow",
+		"--passphrase-file", "pass", "--temporary-file", "temp", "--builtin-ca", "builtin.crt",
+		"--external-pins", "external.json", "--external-ca", "external.crt", "--dry-run")
+	want := bootstrap.ProviderInstallOptions{
+		ProviderOptions: bootstrap.ProviderOptions{
+			Context: "management", Namespace: "fleet", Plan: "plan.json", Request: "initial-1",
+			Escrow: "escrow", PassphraseFile: "pass", TemporaryFile: "temp",
+		},
+		BuiltinCA: "builtin.crt", ExternalPins: "external.json", ExternalCA: "external.crt", DryRun: true,
+	}
+	if err != nil || got != want {
+		t.Fatalf("provider install got %+v, want %+v (err %v)", got, want, err)
+	}
+}
+
 func TestFleetManagerHelpDistinguishesObserverAndProvider(t *testing.T) {
 	group := fleetManagerUnderTest(&recordedFleetRun{}, nil)
 	for _, path := range [][]string{nil, {"install"}, {"uninstall"}, {"provider"}} {
