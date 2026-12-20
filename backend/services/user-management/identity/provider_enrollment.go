@@ -90,6 +90,7 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 	var refused bool
 	// Until the temporary password has matched, failures here are reported as refusals.
 	var verified bool
+	var passwordCheckStarted bool
 	err = m.db.DB(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
 		live, err := rdb.LockPinned[iam.Identity](tx, id.ID, "UPDATE")
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -120,6 +121,7 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		}
 		store := iam.NewStore(&rdb.RdbManager{Database: tx})
 		if begin {
+			passwordCheckStarted = true
 			if err = m.checkPassword(ctx, live, temp); err != nil {
 				return err
 			}
@@ -139,6 +141,7 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		if err != nil {
 			return err
 		}
+		passwordCheckStarted = true
 		err = m.reauthenticate(ctx, live, temp, func(ctx context.Context, ot credential.OneTime) error {
 			verified = true // reauthenticate checks the password first
 			confirmation := store.ConfirmMfaEnrollment(ctx, m.secrets, id.ID, func(seed []byte) (int64, bool, error) {
@@ -177,17 +180,17 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		reply.Recovery = codes
 		return nil
 	})
-	if !verified && errors.Is(err, errRealm) {
-		return refuseBeforePasswordCheck()
-	}
-	// A throttled account was refused before any compare. Only an account that exists can be throttled,
-	// so without this the refusal would be the one answer that skips the work and tells the caller so.
-	var throttled *credential.ThrottledError
-	if !verified && errors.As(err, &throttled) && m.credentials != nil {
-		m.credentials.CompareDummyIdentityPasswordAfterThrottle(temp)
-	}
-	if err != nil && !verified && !enrollmentRefused(err) {
-		log.Error().Err(err).Msg("Provider enrollment failed before the temporary password was checked. The caller was refused.")
+	if err != nil && !verified {
+		if !enrollmentRefused(err) {
+			log.Error().Err(err).Msg("Provider enrollment failed before the temporary password was checked. The caller was refused.")
+		}
+		if !passwordCheckStarted {
+			return refuseBeforePasswordCheck()
+		}
+		var throttled *credential.ThrottledError
+		if m.credentials != nil && (errors.As(err, &throttled) || errors.Is(err, credential.ErrUnavailable)) {
+			m.credentials.CompareDummyIdentityPasswordAfterAdmissionRefusal(temp)
+		}
 		return enrollmentReply{}, errRealm
 	}
 	if err != nil {

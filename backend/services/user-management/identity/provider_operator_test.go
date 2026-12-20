@@ -157,22 +157,47 @@ func testProviderEnrollmentCompares(t *testing.T, confirm bool) {
 }
 
 func TestProviderEnrollmentStorageFailure(t *testing.T) {
+	t.Run("begin", func(t *testing.T) { testProviderEnrollmentStorageFailure(t, false) })
+	t.Run("confirm", func(t *testing.T) { testProviderEnrollmentStorageFailure(t, true) })
+}
+
+func testProviderEnrollmentStorageFailure(t *testing.T, confirm bool) {
+	t.Helper()
 	p, m, temp := realmFixture(t)
 	require.NoError(t, p.Seed(t.Context(), "run", temp, false))
+	if confirm {
+		_, err := m.providerEnroll(t.Context(), p.First, temp, "", "")
+		require.NoError(t, err)
+	}
+	attempts := credentialtest.NewStore()
+	var compares int
+	var err error
+	m.credentials, err = credential.NewChecker(attempts, map[credential.Kind]credential.Policy{
+		credential.KindIdentity: CredentialPolicies[credential.KindIdentity],
+		credential.KindTotp:     CredentialPolicies[credential.KindTotp],
+	}, credential.WithCompareObserver(func([]byte) { compares++ }))
+	require.NoError(t, err)
 	mux := http.NewServeMux()
 	require.NoError(t, m.RegisterProviderEnrollment(mux))
-	post := func(t *testing.T, email, password string, status int) {
+	post := func(t *testing.T, email, temporary string, status, wantCompares int) {
 		t.Helper()
-		body := strings.NewReader(`{"email":"` + email + `","temporary":"` + password + `"}`)
-		r := httptest.NewRequest(http.MethodPost, "https://login.example.org/provider/enroll", body)
+		form := map[string]string{"email": email, "temporary": temporary}
+		if confirm {
+			form["password"], form["code"] = "new-permanent-password", "123456"
+		}
+		body, err := json.Marshal(form)
+		require.NoError(t, err)
+		r := httptest.NewRequest(http.MethodPost, "https://login.example.org/provider/enroll", strings.NewReader(string(body)))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
+		compares = 0
 		mux.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code)
 		require.Empty(t, w.Body.String())
+		require.Equal(t, wantCompares, compares)
 	}
-	post(t, "missing@example.org", temp, http.StatusForbidden)
-	post(t, p.First, rand.Text(), http.StatusForbidden)
+	post(t, "missing@example.org", temp, http.StatusForbidden, 1)
+	post(t, p.First, rand.Text(), http.StatusForbidden, 1)
 	var fails func(tx *gorm.DB) bool
 	require.NoError(t, p.DB.Callback().Query().Before("gorm:query").Register("test:storage", func(tx *gorm.DB) {
 		if fails(tx) {
@@ -181,39 +206,60 @@ func TestProviderEnrollmentStorageFailure(t *testing.T) {
 	}))
 	// Whatever fails, an address that exists and one that does not get the same answer.
 	for name, c := range map[string]struct {
-		fails  func(tx *gorm.DB) bool
-		status int
+		fails    func(tx *gorm.DB) bool
+		status   int
+		compares int
 	}{
-		"identity lookup": {func(*gorm.DB) bool { return true }, http.StatusServiceUnavailable},
+		"identity lookup": {func(*gorm.DB) bool { return true }, http.StatusServiceUnavailable, 0},
 		"identity lock": {func(tx *gorm.DB) bool {
 			_, locking := tx.Statement.Clauses["FOR"]
 			return locking
-		}, http.StatusForbidden},
+		}, http.StatusForbidden, 1},
 		"pending enrollment": {func(tx *gorm.DB) bool {
 			_, pending := tx.Statement.Dest.(*providerEnrollment)
 			return pending
-		}, http.StatusForbidden},
+		}, http.StatusForbidden, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reached := false
 			fails = func(tx *gorm.DB) bool { reached = c.fails(tx) || reached; return c.fails(tx) }
-			post(t, p.First, temp, c.status)
+			post(t, p.First, temp, c.status, c.compares)
 			require.True(t, reached)
-			post(t, "missing@example.org", temp, c.status)
+			post(t, "missing@example.org", temp, c.status, c.compares)
 		})
 	}
 	// The attempt store fails before it can say whether the password matches.
 	fails = func(*gorm.DB) bool { return false }
-	working := m.credentials
-	m.credentials = nil
-	post(t, p.First, temp, http.StatusForbidden)
-	m.credentials = working
-	post(t, "missing@example.org", temp, http.StatusForbidden)
+	t.Run("attempt store", func(t *testing.T) {
+		attempts.Fail = errors.New("attempt store unavailable")
+		defer func() { attempts.Fail = nil }()
+		post(t, p.First, temp, http.StatusForbidden, 1)
+		post(t, "missing@example.org", temp, http.StatusForbidden, 1)
+	})
+	t.Run("one compare per budget unit", func(t *testing.T) {
+		password, code := "", ""
+		if confirm {
+			password, code = "new-permanent-password", "123456"
+		}
+		for _, unavailable := range []error{nil, errors.New("attempt store unavailable")} {
+			attempts.Fail = unavailable
+			for _, email := range []string{p.First, "missing@example.org"} {
+				ctx := credential.WithRequestBudget(t.Context(), 1)
+				compares = 0
+				for range 3 {
+					_, err := m.providerEnroll(ctx, email, strings.Repeat("x", 24), password, code)
+					require.ErrorIs(t, err, errRealm)
+				}
+				require.Equal(t, 1, compares)
+			}
+		}
+		attempts.Fail = nil
+	})
 	// Once the password has matched, the caller is told of a failure.
 	fails = func(tx *gorm.DB) bool {
 		return tx.Statement.Schema != nil && strings.Contains(tx.Statement.Schema.Table, "mfa")
 	}
-	post(t, p.First, temp, http.StatusServiceUnavailable)
+	post(t, p.First, temp, http.StatusServiceUnavailable, 1)
 }
 
 func TestProviderSeedAndRefusals(t *testing.T) {
