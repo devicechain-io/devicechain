@@ -1,0 +1,275 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"time"
+
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	shadowLookWait   = time.Minute
+	shadowLookBudget = 30 * time.Second
+)
+
+// One row per boot. OBSERVED is the terminal audit record, retained
+// independently of the registration. A failed look consumes its ID.
+type shadowObservation struct {
+	BootID                      string `gorm:"primaryKey"`
+	Registration, State, LookID string
+	BeganAt                     time.Time
+	FirstAt                     *time.Time
+	FirstLook                   string
+	ObservedAt                  *time.Time
+	SecondLook                  string
+}
+
+func (shadowObservation) TableName() string { return "command_shadow_observations" }
+func (shadowObservation) AuditExempt() bool { return true }
+
+// The command owner exposes neither operation to a tenant. Only an
+// authenticated operator census may drive these two short transactions.
+// No transaction or lock spans a Kubernetes or broker call.
+type shadowReview struct {
+	db           *gorm.DB         // primary, never routed
+	fixtureClock func() time.Time // SQLite only
+}
+
+var (
+	errReviewChanged = errors.New("boot or observation changed, start a fresh census")
+	errReviewGone    = errors.New("this boot is no longer registered, so there is nothing to clear")
+)
+
+// Serialize replicas on the registration itself, including the first
+// concurrent insert into the observation table. LockPinned takes uint IDs.
+func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB, shadowBoot, *shadowObservation, time.Time) error) error {
+	if _, nested := s.db.Statement.ConnPool.(gorm.TxCommitter); nested || id == "" {
+		return errReviewChanged
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var boot shadowBoot
+		row := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("boot_id = ?", id).Limit(1).Find(&boot)
+		if row.Error != nil {
+			return row.Error
+		}
+		var record shadowObservation
+		if err := tx.Where("boot_id = ?", id).Limit(1).Find(&record).Error; err != nil {
+			return err
+		}
+		if row.RowsAffected == 0 {
+			if record.State == "OBSERVED" {
+				return nil // lost final answer
+			}
+			return errReviewGone
+		}
+		boot.StartedAt = boot.StartedAt.UTC()
+		raw, err := json.Marshal(boot)
+		if err != nil {
+			return err
+		}
+		fresh := record.BootID == ""
+		switch {
+		case fresh:
+			record.BootID, record.Registration = id, string(raw)
+		case record.State == "OBSERVED":
+			return errReviewChanged
+		case record.Registration != string(raw):
+			// Another release can describe the same row differently, so this must
+			// not be final. Start again: begin opens a new pair, finish refuses.
+			record.Registration, record.State, record.LookID = string(raw), "RETRY", ""
+			record.FirstAt, record.FirstLook = nil, ""
+		}
+		now, err := rdb.WallNow(tx, s.fixtureClock)
+		if err != nil {
+			return err
+		}
+		if err := apply(tx, boot, &record, now.UTC()); err != nil {
+			return err
+		}
+		var write *gorm.DB
+		if fresh {
+			write = tx.Create(&record)
+		} else {
+			write = tx.Model(&record).Select("*").Updates(&record)
+		}
+		if write.Error != nil {
+			return write.Error
+		}
+		if write.RowsAffected != 1 {
+			return errReviewChanged
+		}
+		return nil
+	})
+}
+
+func (s shadowReview) begin(ctx context.Context, id string) (cj.ShadowLook, error) {
+	var look cj.ShadowLook
+	err := s.locked(ctx, id, func(tx *gorm.DB, b shadowBoot, r *shadowObservation, now time.Time) error {
+		if b.PodUID == "" || b.PodName == "" || b.NodeName == "" || b.ProcessKeyID != id || b.StartedAt.IsZero() {
+			return errors.New("incomplete registration, check the command pod's identity and node settings")
+		}
+		if r.State == "CHECKING" {
+			if now.Before(r.BeganAt.Add(shadowLookBudget)) {
+				return errors.New("another census is in progress, retry after 30 seconds")
+			}
+			// Its answer was lost, possibly after a reconnect was seen.
+			r.FirstAt, r.FirstLook = nil, ""
+		}
+		r.State, r.LookID, r.BeganAt = "CHECKING", uuid.NewString(), now
+		// Only clearance leaves an audit. A reviewed process that removed its own
+		// registration needs none, and nothing else would drop its record.
+		gone := tx.Where("state <> ?", "OBSERVED").
+			Where("boot_id NOT IN (?)", tx.Model(&shadowBoot{}).Select("boot_id")).Delete(&shadowObservation{})
+		if gone.Error != nil {
+			return gone.Error
+		}
+		look = cj.ShadowLook{ShadowBoot: b.ShadowBoot, NodeName: b.NodeName, LookID: r.LookID}
+		return nil
+	})
+	if err != nil {
+		return cj.ShadowLook{}, err
+	}
+	return look, nil // empty after an already recorded clearance
+}
+
+func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
+	if e.ShadowLook != look {
+		return errors.New("missing or stale pod inventory, check census permissions and repeat")
+	}
+	if !e.NodeReady || e.NodeUID == "" {
+		return fmt.Errorf("confirm node %s is reachable and Ready and the census can read it", look.NodeName)
+	}
+	switch e.PodState {
+	case "UID_ABSENT":
+		if e.ContainerID != "" || e.LiveKeyID != "" {
+			return errors.New("pod absence conflicts with a reported container or process, repeat the pod census")
+		}
+	case "POD_TERMINATED":
+		if e.ContainerID == "" || e.LiveKeyID != "" {
+			return errors.New("verify termination of the command container and repeat the pod census")
+		}
+	case "RESTARTED":
+		if e.Restarts < 1 || e.ContainerID == "" || e.LiveKeyID == "" || e.LiveKeyID == look.BootID {
+			return errors.New("verify a different process key in the restarted container or wait for pod termination")
+		}
+	default:
+		return fmt.Errorf("pod %s may still be publishing, wait for termination or a verified restart", look.PodName)
+	}
+	if e.Replicas < 1 || len(e.BrokerPods) != e.Replicas {
+		return errors.New("check access to the dc-nats StatefulSet and wait for all expected pods")
+	}
+	if e.Broker.BootID != look.BootID || e.Broker.LookID != look.LookID || len(e.Broker.Servers) != e.Replicas {
+		return errors.New("restore replies from every expected broker and repeat the census")
+	}
+	pods, servers := map[string]bool{}, map[string]bool{}
+	for i := range e.Replicas {
+		name := fmt.Sprintf("dc-nats-%d", i)
+		uid, answer := e.BrokerPods[name], e.Broker.Servers[name]
+		if uid == "" || pods[uid] || answer.ID == "" || servers[answer.ID] || answer.Connections < 0 {
+			return fmt.Errorf("verify the pod and server identity for %s and retry after the rollout", name)
+		}
+		pods[uid], servers[answer.ID] = true, true
+		if !answer.Absent {
+			return fmt.Errorf("wait for command-delivery/%s to disconnect from %s and repeat both looks", look.BootID, name)
+		}
+	}
+	return nil
+}
+
+func sameShadowServers(a, b cj.ShadowCensusObservation) bool {
+	return a.NodeUID == b.NodeUID && maps.Equal(a.BrokerPods, b.BrokerPods) &&
+		maps.EqualFunc(a.Broker.Servers, b.Broker.Servers, func(x, y cj.ShadowServerObservation) bool { return x.ID == y.ID })
+}
+
+// Supply an empty observation on read failure. A timeout or crash before
+// finish leaves CHECKING, which also invalidates the first look on retry.
+func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.ShadowCensusObservation) error {
+	var blocked error
+	err := s.locked(ctx, look.BootID, func(tx *gorm.DB, b shadowBoot, r *shadowObservation, _ time.Time) error {
+		if r.State != "CHECKING" || r.LookID != look.LookID || look.ShadowBoot != b.ShadowBoot || look.NodeName != b.NodeName {
+			return errReviewChanged
+		}
+		blocked = checkShadowLook(look, e)
+		if blocked == nil && e.PodState == "RESTARTED" {
+			// A verified current process must itself have registered on
+			// this pod. An old row from a different UID cannot stand in.
+			var matches int64
+			if err := tx.Model(&shadowBoot{}).
+				Where("boot_id = ? AND process_key_id = ? AND pod_uid = ? AND pod_name = ? AND node_name = ?",
+					e.LiveKeyID, e.LiveKeyID, b.PodUID, b.PodName, b.NodeName).Count(&matches).Error; err != nil {
+				return err
+			}
+			if matches != 1 {
+				blocked = errors.New("live key has no matching registration, verify the restarted pod or wait for its termination")
+			}
+		}
+		// The checks above can have taken a while, so read the clock again.
+		now, err := rdb.WallNow(tx, s.fixtureClock)
+		if err != nil {
+			return err
+		}
+		now = now.UTC()
+		if now.Before(r.BeganAt) || !now.Before(r.BeganAt.Add(shadowLookBudget)) {
+			blocked = errors.New("observation expired, retry the census with healthy connections")
+		}
+		if blocked != nil {
+			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
+			return nil // commit the reset before reporting the blocker
+		}
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		r.State = "WAITING"
+		if r.FirstAt == nil {
+			r.FirstAt, r.FirstLook = &now, string(raw)
+			blocked = errors.New("first observation recorded, repeat the census after one minute")
+			return nil
+		}
+		var first cj.ShadowCensusObservation
+		if json.Unmarshal([]byte(r.FirstLook), &first) != nil || first.LookID == "" || first.LookID == look.LookID ||
+			first.ShadowBoot != b.ShadowBoot || first.NodeName != b.NodeName || checkShadowLook(first.ShadowLook, first) != nil {
+			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
+			blocked = errors.New("stored observation is incomplete or mismatched, repeat both looks")
+			return nil
+		}
+		if !sameShadowServers(first, e) {
+			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
+			blocked = errors.New("node or broker membership changed, repeat both looks after the rollout")
+			return nil
+		}
+		// Measure from completion of the first to START of the second.
+		// A slow response or lock wait cannot satisfy the interval.
+		if r.BeganAt.Before(r.FirstAt.Add(shadowLookWait)) {
+			blocked = fmt.Errorf("repeat the census at or after %s", r.FirstAt.Add(shadowLookWait).Format(time.RFC3339Nano))
+			return nil
+		}
+		r.State, r.ObservedAt, r.SecondLook = "OBSERVED", &now, string(raw)
+		// Ask the clock again in the statement that matters. This worker may have
+		// stalled since the check above.
+		deleted := tx.Where("boot_id = ? AND process_key_id = ? AND pod_uid = ? AND started_at = ?", b.BootID, b.ProcessKeyID, b.PodUID, b.StartedAt).
+			Where("? < ?", rdb.WallNowExpr(tx, s.fixtureClock), r.BeganAt.Add(shadowLookBudget)).Delete(&shadowBoot{})
+		if deleted.Error != nil {
+			return deleted.Error
+		}
+		if deleted.RowsAffected != 1 {
+			return errReviewChanged
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return blocked
+}

@@ -148,6 +148,7 @@ var purgeSeedExemptions = map[string]string{
 	"automation.automation_migrations":                           migrationTable,
 	"automation.purged_tenants":                                  purgeTombstone,
 	"command-delivery.command_shadow_boots":                      "Instance-wide boot identity seeded once and checked after purge in the shared-row assertions.",
+	"command-delivery.command_shadow_observations":               "Instance-wide boot observations seeded once and checked after purge in the shared-row assertions.",
 	"command-delivery.audit_events":                              sharedJournal,
 	"command-delivery.agent_actuation_fences":                    representedTenantPredicate,
 	"command-delivery.agent_proposals":                           representedTenantPredicate,
