@@ -139,6 +139,8 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		VALUES (?, ?, 0, 0, 1, 1, 'drill', 'SHADOW', 1, 'user-management', 'RELEASE', 'store',
 		        sha256('census'), sha256('decision'), 'decision', now(), now())`, tenant, base)
 
+	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_boots
+        VALUES (?, 'drill-boot', now())`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_gates
         VALUES (?, ?, 0, 0, 0, 0, 1, 1, 1, 'OPEN', '', 0, 0, 0, NULL)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_reservations

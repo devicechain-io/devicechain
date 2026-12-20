@@ -80,11 +80,13 @@ func required(phase string, census cr.Census) []cr.Requirement {
 	case prepareActivation:
 		return append([]cr.Requirement{storeProof(cj.UserManagement, cj.ReceiptCensus)}, both(cj.ReceiptStaged)...)
 	case drainActivation:
-		needs := append(both(cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
+		needs := both(cj.ReceiptWritersIdle)
 		for _, pod := range census.Writers[cj.CommandDelivery] {
 			needs = append(needs, cr.Requirement{Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: pod.UID})
 		}
-		return needs
+		// The store may always answer through the same pod. Every boot
+		// must withdraw its own registration before we ask for global zero.
+		return append(needs, storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
 	case commitActivation:
 		return both(cj.ReceiptAck)
 	case ackActivation:

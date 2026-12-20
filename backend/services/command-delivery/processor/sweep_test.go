@@ -355,6 +355,10 @@ func (f *fakeApi) MarkSent(_ context.Context, id uint) (string, bool, error) {
 	return fmt.Sprintf("nonce-%d-%d", id, len(f.markedSent)), true, nil
 }
 
+func (*fakeApi) EnterShadowSend(ctx context.Context) (context.Context, func(), error) {
+	return ctx, func() {}, nil
+}
+
 func (f *fakeApi) DeferClaim(ctx context.Context, id uint, nonce string) error {
 	_, _, err := f.ReleaseClaim(ctx, id, nonce)
 	return err

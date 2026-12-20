@@ -797,6 +797,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if Api != nil {
+		if err := Api.StopShadowSends(ctx); err != nil {
+			log.Warn().Err(err).Msg("Unable to drain SHADOW broker senders")
+		}
+	}
 
 	// GraphQL, then NATS, then Rdb, so that the last mutation of a rolling restart finishes
 	// against a broker connection that is still whole rather than one that is already

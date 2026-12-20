@@ -46,7 +46,6 @@ backend/core/ledger/waves
 backend/core/limit
 backend/core/lwm2mpath
 backend/core/maintwindow
-backend/core/messaging
 backend/core/natsauth
 backend/core/natsauth/permtest
 backend/core/occupancy

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -30,7 +31,7 @@ import (
 // fake answers each of them from a field a test set, so it would agree with any predicate
 // at all, including none. Only a real row moving through real statuses can show that the
 // response finds the command in a state it cannot settle.
-func realApi(t *testing.T) *model.Api {
+func realApi(t testing.TB) *model.Api {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -46,9 +47,10 @@ func realApi(t *testing.T) *model.Api {
 	// whether a failed publish returns the command to the queue or retires it as cancelled.
 	// Without the table the release fails on "no such table" and the premise of this test
 	// collapses in a way that looks unrelated.
-	if err := db.AutoMigrate(&model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}); err != nil {
+	if err := db.AutoMigrate(&model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}, &controljournal.ActivationStage{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	require.NoError(t, model.NewShadowHandoffsSchema().Migrate(db))
 	if err := rdb.CreateTenantTokenIndex(db, &model.Command{}); err != nil {
 		t.Fatalf("create tenant token index: %v", err)
 	}

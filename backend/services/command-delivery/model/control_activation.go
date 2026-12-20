@@ -235,6 +235,9 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 				return err
 			}
 		}
+		if err := shadowClear(tx, tenant); err != nil {
+			return err
+		}
 		idle, err := dispatchIdle(tx, tenant)
 		if err != nil || !idle {
 			count = 1

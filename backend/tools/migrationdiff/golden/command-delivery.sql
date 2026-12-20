@@ -48,6 +48,8 @@ ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_reservation_id UNIQUE (tenant_id, incarnation, reservation_id);
 ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce);
+ALTER TABLE ONLY "command-delivery".command_shadow_boots
+ ADD CONSTRAINT command_shadow_boots_pkey PRIMARY KEY (tenant_id, boot_id);
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
@@ -779,6 +781,11 @@ CREATE TABLE "command-delivery".command_dispatch_reservations (
  CONSTRAINT command_dispatch_reservations_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
  CONSTRAINT command_dispatch_reservations_winning_nonce_check CHECK ((winning_nonce <> ''::text)),
  CONSTRAINT dispatch_rejected_send CHECK (((NOT rejected) OR ((state = 'NOT_SENT'::text) AND (send_hash IS NOT NULL))))
+);
+CREATE TABLE "command-delivery".command_shadow_boots (
+ tenant_id character varying(128) NOT NULL,
+ boot_id text NOT NULL,
+ created_at timestamp with time zone NOT NULL
 );
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,

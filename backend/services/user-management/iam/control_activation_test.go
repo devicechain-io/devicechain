@@ -351,6 +351,41 @@ func TestCoordinatorWithoutOwnersIsClosed(t *testing.T) {
 	require.ErrorIs(t, c.Resume(t.Context()), errActivationFenced)
 }
 
+func TestDrainWithdrawsBothBootsBeforeStoreCheck(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx)) // PREPARE
+	registered := map[string]bool{"cd1": true, "cd2": true}
+	var calls []string
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		switch w.Kind {
+		case cj.ReceiptHandoffsClear:
+			calls = append(calls, w.Subject)
+			delete(registered, w.Subject)
+			if len(calls) == 1 {
+				return cj.ActivationReceipt{}, errors.New("first pod's reply lost")
+			}
+		case cj.ReceiptGrantsClear:
+			// Store requests always land on cd1, even after a retry.
+			calls = append(calls, "store@cd1")
+			if len(registered) != 0 {
+				return cj.ActivationReceipt{}, errActivationFenced
+			}
+		}
+		return ownerFixture(ctx, v, p, w, d)
+	}
+	require.Error(t, c.Resume(ctx))
+	require.NoError(t, c.store.sys(ctx).Model(&journalRequest{}).Where("tenant_id = ?", in.Tenant).
+		UpdateColumn("lease_until", time.Now().Add(-time.Minute)).Error)
+	require.NoError(t, c.Resume(ctx))
+	require.Equal(t, []string{"cd1", "cd1", "cd2", "store@cd1"}, calls)
+	got, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, quiesceActivation, got.Phase)
+}
+
 func TestActivationRejectsIncompleteAndForeignReceipts(t *testing.T) {
 	for _, bad := range []cr.Requirement{
 		storeProof(cj.DeviceManagement, cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptWritersIdle),

@@ -281,7 +281,7 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			require.NoError(t, db.Model(&Command{}).Where("id = ?", cmd.ID).UpdateColumn("status", CommandTimeout.String()).Error)
 			require.NoError(t, apply(controljournal.ReceiptGrantsClear, nil))
 			require.ErrorIs(t, apply(controljournal.ReceiptGrantsClear, func(r *controljournal.OwnerOperation) { r.RequestID = "other" }), errControlDeferred, "another operation's stage")
-			require.ErrorIs(t, apply(controljournal.ReceiptHandoffsClear, func(r *controljournal.OwnerOperation) { r.Subject = r.Boot.PodUID }), errHandoffsUnproven)
+			require.NoError(t, apply(controljournal.ReceiptHandoffsClear, func(r *controljournal.OwnerOperation) { r.Subject = r.Boot.PodUID }))
 
 			op.ProofRound++ // a later round of the same operation finds the same stage
 			require.NoError(t, apply(controljournal.ReceiptStaged, nil))

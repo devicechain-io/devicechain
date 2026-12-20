@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -108,11 +107,6 @@ func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjecti
 	return api.currentBinding(tx, i.ActivationBinding, now)
 }
 
-// errHandoffsUnproven refuses HANDOFFS_CLEAR for every tenant. Reservations account for the
-// sends of an enforced tenant only, so nothing here can prove that a send made in SHADOW has
-// left this pod.
-var errHandoffsUnproven = fmt.Errorf("%w: handoffs made before activation are not accounted for", errControlDeferred)
-
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
 // the database time of the state it left or read. UM's signature covers the tenant's
 // lifecycle and incarnation and the authority for the phase, with both ACKs for RELEASED.
@@ -131,6 +125,8 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 	case controljournal.ReceiptStaged:
 	case controljournal.ReceiptWritersIdle:
 		command.ReadBack = true
+	case controljournal.ReceiptHandoffsClear:
+		command.ReadBack, command.RetireShadow = true, true
 	case controljournal.ReceiptGrantsClear:
 		// The stage keeps it clear. One transaction cannot also take the activation lock: a
 		// writer holds that lock shared while it waits for the table this check locks. The
@@ -144,8 +140,6 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 			return time.Time{}, err
 		}
 		return observed, nil
-	case controljournal.ReceiptHandoffsClear:
-		return time.Time{}, errHandoffsUnproven
 	case controljournal.ReceiptAck:
 		command.Phase = controljournal.OwnerCommitted
 		if _, err := api.applyCommandOperation(ctx, command); err != nil {
@@ -183,6 +177,8 @@ type commandOperation struct {
 	Deadline       time.Time
 	// ReadBack refuses to create a stage that is not already there.
 	ReadBack bool
+	// RetireShadow withdraws only the answering boot under the verified stage.
+	RetireShadow bool
 }
 
 // applyCommandOperation takes one phase of an authenticated operation. A separate
@@ -202,6 +198,20 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 	db := api.RDB.DB(ctx)
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return observed, errControlDeferred
+	}
+	if op.Phase == controljournal.OwnerPrepared && (!op.ReadBack || op.RetireShadow) {
+		if api.shadow == nil {
+			return observed, errControlDeferred
+		}
+		// Close local admission before publishing the stage. Other boots
+		// must each close and withdraw their own registration at drain.
+		c := api.shadow.count(tenant)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.registered = false
+		if op.RetireShadow && !c.drained(ctx) {
+			return observed, unresolvedBoot(api.shadow.boot)
+		}
 	}
 	var opts *sql.TxOptions
 	if db.Dialector.Name() == "postgres" {
@@ -247,6 +257,9 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 				}
 			}
 			if same && staged && i.State == op.Phase {
+				if op.RetireShadow {
+					return api.shadow.withdraw(tx, tenant)
+				}
 				return nil
 			}
 			if op.ReadBack || s.TenantId != "" || b.Epoch <= i.Epoch || b.Revision <= p.Revision ||
@@ -293,6 +306,9 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			return errControlDeferred
 		}
 		if i.State == controljournal.OwnerPrepared && op.Phase == controljournal.OwnerCommitted {
+			if err := shadowClear(tx, tenant); err != nil {
+				return err
+			}
 			idle, err := dispatchIdle(tx, tenant)
 			if err != nil || !idle {
 				return errors.Join(errControlDeferred, err)

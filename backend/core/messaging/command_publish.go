@@ -1,6 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package messaging provides the broker clients for DeviceChain services.
+//
+// Pattern: prove a failed device publish has left the NATS reconnect buffer
+// Use: DevicePublishBarrier, PublishBarrier.Clear
+// Replaces: treating a publish timeout or reconnect notification as proof of wire exit
+// Example: backend/services/command-delivery/processor/CommandDeliveryProcessor.go capture the writer connection before the SHADOW send
+// Not for: proving delivery, settlement, or the outcome of a reserved send
+// Tags: NATS, reconnect, SHADOW, flush
 package messaging
 
 import (
@@ -24,6 +32,28 @@ import (
 type CommandSendWriter interface {
 	PrepareDeviceSend(context.Context, string, Message) (handoff.Digest,
 		func(time.Duration) (handoff.Outcome, handoff.Digest, error), error)
+}
+
+// PublishBarrier pins the connection used by a synchronous device writer.
+// A replacement manager's connection cannot speak for its predecessor.
+type PublishBarrier struct{ conn *nats.Conn }
+
+// DevicePublishBarrier captures the writer before WriteToDevice. A writer
+// without a known connection yields a barrier that can never clear.
+func DevicePublishBarrier(writer MessageWriter) PublishBarrier {
+	if w, ok := writer.(*natsWriter); ok {
+		return PublishBarrier{w.nmgr.nc}
+	}
+	return PublishBarrier{}
+}
+
+// Clear requires a round trip after the failed publish. In nats.go v1.56
+// doReconnect holds the connection lock through flushReconnectPendingItems
+// and doneWithPending. FlushWithContext takes that lock to append its PING
+// to the same writer, so the PONG cannot precede the buffered publication.
+// Avoid adding pings to an already disconnected client's reconnect buffer.
+func (b PublishBarrier) Clear(ctx context.Context) bool {
+	return b.conn != nil && b.conn.IsConnected() && b.conn.FlushWithContext(ctx) == nil
 }
 
 func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, msg Message) (handoff.Digest,

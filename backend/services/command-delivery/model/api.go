@@ -188,6 +188,7 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
+	shadow *shadowSender
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
 	dispatchScanRotation *scanRotation
 	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's
@@ -353,12 +354,14 @@ type Api struct {
 func NewApi(rdb *rdb.RdbManager) *Api {
 	api := &Api{neverHeld: &neverHeldTenants{}, dispatchFloor: &dispatchFloor{}, dispatchScanRotation: &scanRotation{}}
 	api.RDB = rdb
+	api.shadow = newShadowSender()
 	return api
 }
 
 // CommandDeliveryApi is the interface for the command delivery API (used for
 // mocking and dependency injection into the processor).
 type CommandDeliveryApi interface {
+	EnterShadowSend(context.Context) (context.Context, func(), error)
 	CreateCommand(ctx context.Context, request *CommandCreateRequest) (*Command, error)
 
 	// MarkSent claims a command for dispatch, reporting whether THIS caller won it and
@@ -1315,35 +1318,51 @@ func drainableStatusStrings() []string {
 // Command.DispatchNonce and ParkClaim. On a lost claim there is no dispatch, so there is no
 // nonce, and the caller must not publish.
 func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
-	nonce := newDispatchNonce()
-	// Expiry and the dispatch window share one claim instant; the sweep settles refusals.
-	now := time.Now()
-	liveSQL, liveArgs := liveWhere(now)
-	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, capture := api.beginDispatchCapture(ctx, now)
-	var cmd Command
-	cmd.ID = id
-	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
-		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
-		Where(liveSQL, liveArgs...).
-		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
-		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
-		Where(heldSQL, heldArgs...).
-		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
-	won, err := api.applyDispatch(claim, map[string]any{
-		"status":         CommandSent.String(),
-		"sent_time":      sql.NullTime{Time: now, Valid: true},
-		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
-	}, &capture)
-	if err != nil || !won {
+	attempt := func() (string, bool, error) {
+		nonce := newDispatchNonce()
+		// Expiry and the dispatch window share one claim instant; the sweep settles refusals.
+		now := time.Now()
+		liveSQL, liveArgs := liveWhere(now)
+		heldSQL, heldArgs := dispatchableNowWhere(now)
+		ctx, capture := api.beginDispatchCapture(ctx, now)
+		var cmd Command
+		cmd.ID = id
+		claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+			Where("id = ? AND status IN ?", id, claimableStatusStrings()).
+			Where(liveSQL, liveArgs...).
+			Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
+			Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
+			Where(heldSQL, heldArgs...).
+			Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+		won, err := api.applyDispatch(api.shadowClaim(ctx, claim), map[string]any{
+			"status":         CommandSent.String(),
+			"sent_time":      sql.NullTime{Time: now, Valid: true},
+			"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
+		}, &capture)
+		if err != nil || !won {
+			return "", false, err
+		}
+		route, _ := ctx.Value(dispatchRouteKey{}).(string)
+		if route == "" {
+			route = "MARK_SENT"
+		}
+		api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, route, capture)
+		return nonce, true, nil
+	}
+	nonce, won, err := attempt()
+	if err != nil || won {
+		return nonce, won, err
+	}
+	c, ok := ctx.Value(shadowClaimKey{}).(*shadowCount)
+	if !ok {
+		return "", false, nil
+	}
+	repaired, err := api.repairShadowRegistration(ctx, c)
+	if err != nil || !repaired {
 		return "", false, err
 	}
-	route, _ := ctx.Value(dispatchRouteKey{}).(string)
-	if route == "" {
-		route = "MARK_SENT"
-	}
-	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, route, capture)
-	return nonce, true, nil
+	// Rebuild the complete CAS with a fresh expiry/window check, once.
+	return attempt()
 }
 
 // newDispatchNonce mints the identifier for ONE dispatch attempt.
