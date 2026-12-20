@@ -708,10 +708,12 @@ func TestAbortQueuedRevision(t *testing.T) {
 	queued, err = c.Request(ctx, back)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, queued.Revision)
-	require.False(t, queued.RevisionProvisional)
+	// A v1.18 policy write can still move it until promotion inserts the successor.
+	require.True(t, queued.RevisionProvisional)
 	require.Equal(t, "QUEUED", queued.Phase)
 	require.NoError(t, c.Resume(ctx))
 	got, err = c.Request(ctx, back)
 	require.NoError(t, err)
 	require.Equal(t, queued.Revision, got.Revision)
+	require.False(t, got.RevisionProvisional, "the promoted request has its revision")
 }

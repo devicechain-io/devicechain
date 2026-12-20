@@ -104,15 +104,16 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 				return err
 			}
 			if pending.AfterEpoch != 0 && (key.id == "" || pending.RequestID == key.id) {
-				provisional := row.beforeCommit() && !aborting
+				// Only an estimate until promotion inserts the successor: a v1.18
+				// policy write can still move it, even once the earlier decision is known.
 				base := row.Revision
-				if !provisional {
+				if !row.beforeCommit() || aborting {
 					if policy.InstanceRevision >= math.MaxInt64-policy.Revision {
 						return errActivationFenced
 					}
 					base = policy.InstanceRevision + policy.Revision
 				}
-				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: base + 1, RevisionProvisional: provisional, Fenced: true, Blockers: stopped}
+				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: base + 1, RevisionProvisional: true, Fenced: true, Blockers: stopped}
 				if recovery != nil {
 					out.Phase, out.Blockers = recoveryRequired, recovery.Blockers
 				}
