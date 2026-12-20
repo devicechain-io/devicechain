@@ -133,7 +133,10 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 // A compromised rotation also accepts a database where only the candidate
 // password works: an administrator may have set it to lock out a holder of
 // the leaked password before dcctl could run. dcctl still ends every other
-// session of the role before it uses the candidate.
+// session of the role before it uses the candidate. A read-only pass
+// (apply=false) runs with no fence and changes nothing; acceptance there
+// only lets the run reach the apply=true pass, which always follows and
+// fences, settles and proves the sessions before the switch is recorded.
 func (x *rotationRun) acceptsPassword(changed, apply bool) bool {
 	return x.o.Compromised && changed || x.acceptsState(changed, apply)
 }

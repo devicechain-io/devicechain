@@ -159,8 +159,10 @@ Supply the current CA files and, for external login, `--external-ca` and
 - `identity-db` and `fleet-db` change the respective runtime login's own password.
   Use 24 or more independent random printable ASCII characters without spaces.
   Disable SQL parameter logging on success and failure. dcctl ends every other
-  session of the runtime login when it changes the password and again after the
-  change commits. Owner passwords remain under DBA control.
+  session of the runtime login when it changes the password. After the change
+  commits it keeps ending them for the server's `authentication_timeout` (one
+  minute by default) plus a margin, so a login begun with the old password
+  cannot complete, then proves none remains. Owner passwords remain under DBA control.
 - A failed password change can still write the password's SCRAM verifier to the
   PostgreSQL log in a statement `CONTEXT` line, or to an audit extension such as
   pgaudit. Exclude the runtime login from statement auditing for the rotation and
