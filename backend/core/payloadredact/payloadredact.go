@@ -81,7 +81,7 @@ func Redact(raw []byte, max int) []byte {
 	if err := dec.Decode(&v); err != nil || trailing(dec) {
 		return opaque(raw)
 	}
-	out, err := encode(scrub(v))
+	out, err := encode(scrub(inventoryReport(v)))
 	if err != nil {
 		return opaque(raw)
 	}
@@ -96,6 +96,30 @@ func Redact(raw []byte, max int) []byte {
 func trailing(dec *json.Decoder) bool {
 	_, err := dec.Token()
 	return err != io.EOF
+}
+
+// esimInventoryKind is the device-report kind that carries a SIM's hardware identifiers.
+const esimInventoryKind = "esim.inventory"
+
+// inventoryReport replaces every value of an eSIM inventory report but its kind and version.
+// The report names its identifiers under a known key, which scrub already redacts; this covers a
+// layout that is NOT the known one (an identifier as a value under any other key, at any depth),
+// where no key name gives it away. The identifiers are not needed to diagnose a refused report.
+func inventoryReport(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	kind, _ := m["kind"].(string)
+	if !strings.EqualFold(kind, esimInventoryKind) {
+		return v
+	}
+	for k := range m {
+		if k != "kind" && k != "v" {
+			m[k] = Marker
+		}
+	}
+	return m
 }
 
 func scrub(v any) any {

@@ -39,6 +39,7 @@ const (
 	reportRejectedMalformed        = "malformed"
 	reportRejectedUnattributable   = "unattributable"
 	reportRejectedThrottled        = "throttled"
+	reportRejectedClockSkew        = "clock_skew"
 	maxDeadLetterReportPayloadByte = 4096
 )
 
@@ -107,7 +108,7 @@ type DeviceReportsMetrics struct {
 // deviceReportRejectionReasons are every rejection label value, so each series exists at zero
 // from startup and an alert on the rate sees a series rather than none.
 var deviceReportRejectionReasons = []string{
-	reportRejectedMalformed, reportRejectedUnattributable, reportRejectedThrottled,
+	reportRejectedMalformed, reportRejectedUnattributable, reportRejectedThrottled, reportRejectedClockSkew,
 	model.ReportRejectedUnknownDevice, model.ReportRejectedUnknownRevision,
 	model.ReportRejectedDigestMismatch, model.ReportRejectedStale, model.ReportRejectedDeviceDisabled,
 }
@@ -119,7 +120,7 @@ func NewDeviceReportsMetrics(ms *core.Microservice) DeviceReportsMetrics {
 		metrics: ms.NewProcessorMetrics("device_reports"),
 		rejected: ms.NewCounterVec("config_reports_rejected_total",
 			"Device messages on the device-reports channel that were refused, by reason: malformed "+
-				"(did not decode), throttled (a sync inside the per-device cooldown), unattributable (no tenant or device in the "+
+				"(did not decode), throttled (a sync inside the per-device cooldown), clock_skew (an eSIM inventory report stamped more than five minutes ahead of this service, so the broker clock and the service clock disagree), unattributable (no tenant or device in the "+
 				"subject), unknown_device, unknown_revision, digest_mismatch (the device named a "+
 				"revision it was not sent), stale (older than what is recorded), and device_disabled (an operator has disabled the "+
 				"device; its syncs and reports are discarded until it is enabled again).",
@@ -247,6 +248,15 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 			return
 		case errors.As(err, &refusal):
 			rc.refused(msgctx, msg, token, refusal, done)
+			return
+		case errors.Is(err, model.ErrESIMObservationInFuture):
+			// Every report fails this way while the clocks disagree, so it is counted under its own
+			// reason and logged without the device or the body.
+			log.Warn().Msg("eSIM inventory report refused: its broker append time is more than five minutes ahead of this service; check the clocks.")
+			rc.rejected.WithLabelValues(reportRejectedClockSkew).Inc()
+			rc.deadLetter(msgctx, msg, token, "eSIM inventory refused: broker clock ahead of the service", nil)
+			msg.Ack()
+			done(core.ResultInvalid)
 			return
 		case errors.Is(err, model.ErrESIMIdentifierInUse), errors.As(err, &invalid):
 			rc.rejected.WithLabelValues(reportRejectedMalformed).Inc()

@@ -473,3 +473,52 @@ func TestESIMReportIncarnation(t *testing.T) {
 	require.Equal(t, ReportRejectedDeviceDisabled, refusalReason(apply(at.Add(time.Second))))
 	require.Equal(t, saved, storedESIM(t, api, ctx, device.ID))
 }
+
+// 🔴 A disable can commit between the report's own check and the device row lock, so the write
+// re-checks under the lock. Calling the writer directly skips the earlier check: this fails the
+// moment the re-check is removed.
+func TestESIMReportWriterRechecksDisabledUnderTheLock(t *testing.T) {
+	api, ctx, device, _ := esimFixture(t)
+	db := api.RDB.DB(ctx)
+	at := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Model(device).Update("disabled_at", at).Error)
+	observed := at.Add(time.Second)
+	recorded, err := api.RecordESIMObservation(ctx, device.ID, ESIMInventory{
+		ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &observed,
+	})
+	require.Equal(t, ReportRejectedDeviceDisabled, refusalReason(err))
+	require.False(t, recorded)
+	require.Nil(t, storedESIM(t, api, ctx, device.ID).ObservedAt)
+
+	// An operator's seed is not a device report and is still recorded for a disabled device.
+	recorded, err = api.RecordESIMObservation(ctx, device.ID, ESIMInventory{
+		ICCID: strp("8947010000123456784"), Source: ESIMOperatorSeed, ObservedAt: &observed,
+	})
+	require.NoError(t, err)
+	require.True(t, recorded)
+}
+
+// The real erasure fence, not a fake: a report for a tenant being erased is refused with
+// ErrTenantPurged and writes nothing, and the same report is applied once the fence is released.
+func TestESIMReportRefusedByTheErasureFenceThenAppliedWhenReleased(t *testing.T) {
+	api, ctx, device, _ := esimFixture(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
+	in := ESIMInventory{ICCID: strp("8947010000123456784")}
+	apply := func(at time.Time) error {
+		return api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, at), device.Token, in)
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	now := time.Now().UTC()
+	fence := rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now}
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, sys.Create(&fence).Error)
+
+	require.ErrorIs(t, apply(now.Add(-time.Second)), rdb.ErrTenantPurged)
+	require.Nil(t, storedESIM(t, api, ctx, device.ID).ObservedAt, "a fenced report wrote inventory")
+
+	done := now.Add(time.Minute)
+	require.NoError(t, sys.Model(&rdb.PurgedTenant{}).Where("token = ?", tenant).Update("completed_at", done).Error)
+	require.NoError(t, apply(now.Add(-time.Second)), "counterweight: a released fence lets the report through")
+	require.NotNil(t, storedESIM(t, api, ctx, device.ID).ObservedAt)
+}

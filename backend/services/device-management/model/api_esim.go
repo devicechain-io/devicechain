@@ -125,6 +125,11 @@ var (
 	// ErrESIMIdentifierInUse refuses an observation whose EID or ICCID another live device of
 	// the tenant already holds. It carries CONFLICT and does not say which device holds it.
 	ErrESIMIdentifierInUse = conflict.New("the EID or ICCID is already recorded for another device")
+
+	// ErrESIMObservationInFuture refuses an observation dated more than maxESIMClockSkew ahead of
+	// this server. For a device report the observation time is the broker's append time, so it
+	// means the broker's clock and this service's disagree, and every report is refused until they agree.
+	ErrESIMObservationInFuture = integrity.NewRefusal(integrity.ClassInvalid, "the eSIM observation time is in the future")
 )
 
 // canonicalESIMIdentifiers validates both identifiers and returns the ICCID as stored. A SIM
@@ -281,7 +286,7 @@ func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observ
 		return false, errors.New("eSIM inventory requires an observation time")
 	}
 	if observedAt.After(time.Now().Add(maxESIMClockSkew)) {
-		return false, integrity.NewRefusal(integrity.ClassInvalid, "the eSIM observation time is in the future")
+		return false, ErrESIMObservationInFuture
 	}
 	if observation.EID == nil && observation.ICCID == nil {
 		return false, integrity.NewRefusal(integrity.ClassInvalid, "eSIM inventory requires an EID or ICCID")

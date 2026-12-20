@@ -98,9 +98,9 @@ After all replicas have upgraded, an enabled device can publish a snapshot to `{
 
 Send one JSON object of at most 4096 bytes. Use the exact keys and case shown, with no duplicates or extra fields. The `credentials` object holds inventory only. Never include a password, activation code or device token.
 
-- Include at least one identifier as a string. An EID has 32 decimal digits including its check digits. An ICCID has 18–20 decimal digits including the Luhn check digit. A shorter ICCID may be padded on the right with `F` or `f` to 20 characters. The platform removes the padding.
-- Both labels are optional strings of 1–128 characters without surrounding whitespace, NUL or 18 or more digits. Omit unknown fields instead of sending empty strings or `null`.
-- The broker append time orders snapshots. Only a newer snapshot replaces the previous one, clearing omitted fields. An identifier already held by another device in the tenant is refused. Reporting inventory never changes the active profile.
+- Include at least one identifier as a string. An EID has 32 decimal digits whose last two are check digits (the whole number leaves 1 when divided by 97). An ICCID has 18–20 decimal digits including the Luhn check digit. A shorter ICCID may be padded on the right with `F` or `f` to 20 characters. The platform removes the padding.
+- Both labels are optional strings of 1–128 characters without surrounding whitespace or NUL, and with fewer than 18 numeric characters of any script (Arabic-Indic digits count, not only 0–9). Omit unknown fields instead of sending empty strings or `null`.
+- The broker append time orders snapshots. Only a strictly newer snapshot replaces the previous one, clearing omitted fields; one stamped at the same microsecond as the stored snapshot loses, so the first to arrive is kept. A snapshot stamped more than five minutes ahead of the platform's clock is refused and dead-lettered, so keep the broker and the platform on the same time source. An identifier already held by another device in the tenant is refused. Reporting inventory never changes the active profile.
 
 ## Device event {#device-event}
 
