@@ -17,6 +17,7 @@
   "overflowRow": "Weitere Einträge für diesen Grund",
   "payloadExpired": "Das ursprüngliche Ereignis wird nicht mehr vorgehalten; nur diese Zusammenfassung ist übrig.",
   "payloadNotRetained": "Das Original wurde nicht aufbewahrt.",
+  "rangeLabel": "Zeitraum",
   "range1h": "Letzte Stunde",
   "range24h": "Letzte 24 Stunden",
   "range7d": "Letzte 7 Tage",

@@ -60,7 +60,7 @@ const disabledTestDevice = "sensor-001"
 func newPresenceChain(t *testing.T, producer presenceProducer) *presenceChain {
 	t.Helper()
 	ctx := core.WithTenant(context.Background(), "acme")
-	db := putest.NewSQLiteDB(t, &dmmodel.Device{}, &dmmodel.DeviceType{}, &dmmodel.DeviceProfile{},
+	db := putest.NewSQLiteDB(t, &dmmodel.Device{}, &dmmodel.DeviceESIM{}, &dmmodel.DeviceType{}, &dmmodel.DeviceProfile{},
 		&dmmodel.DeviceProfileVersion{}, &dmmodel.AutomationReviewPolicy{}, &dmmodel.AutomationReviewPolicyChange{}, &dmmodel.AutomationReviewBreakGlass{}, &dmmodel.MetricDefinition{}, &dmmodel.CommandDefinition{},
 		&dmmodel.DetectionRule{}, &dmmodel.DetectionRuleScopeRef{}, &dmmodel.EntityRelationship{},
 		&dmmodel.EntityRelationshipType{}, &dmmodel.GeoFenceSetVersion{}, &dmmodel.EntityGroupFacetRef{},

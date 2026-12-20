@@ -63,6 +63,7 @@ const Trigger = React.forwardRef<
         'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
         'disabled:cursor-not-allowed disabled:opacity-50',
         '[&>span]:line-clamp-1 [&>span]:text-left',
+        'max-sm:min-h-10',
         className,
       )}
       {...props}

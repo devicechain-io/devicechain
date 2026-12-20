@@ -201,6 +201,18 @@ export async function reviewResponse(area: string, body: { query: string; operat
 
 export const publicRoutes = new Set(['/login', '/login/sso/complete', '/invitation']);
 
+export async function navigateReview(page: Page, requested: string, inApp: boolean) {
+  if (inApp) {
+    // Use the router's Back/Forward entry point while retaining the current mocked session.
+    await page.evaluate((url) => {
+      history.pushState({ idx: (history.state?.idx ?? 0) + 1, key: url }, '', url);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+    }, requested);
+  } else {
+    await page.goto(requested, { waitUntil: 'domcontentloaded' });
+  }
+}
+
 export async function prepareReview(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string) {
   let route = initialRoute;
   const api: { operation: string; errors: string[] }[] = [];

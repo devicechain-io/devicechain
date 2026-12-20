@@ -87,6 +87,7 @@ export function ColorPicker({
               'size-9 shrink-0 cursor-pointer rounded border border-input p-0.5',
               'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
               'disabled:cursor-not-allowed disabled:opacity-50',
+              'max-sm:min-h-10 max-sm:min-w-10',
               className,
             )}
           >

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/bulkChanges';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -21,6 +22,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Pagination } from '@/components/ui/pagination';
 import { Select, SelectItem } from '@/components/ui/select';
@@ -63,30 +65,32 @@ export default function BulkChangesPage() {
     <PageShell title={t('title')} banner="devices">
       <div className="space-y-4">
         {operate && <Button onClick={() => setStarting(true)}><Plus />{t('newChange')}</Button>}
-        <div className="grid gap-3 sm:grid-cols-3 sm:max-w-3xl">
-          {FILTERS.map(({ field, values }) => (
-            <Select
-              key={field}
-              value={criteria[field]}
-              onChange={(value) => setCriteria({ ...criteria, [field]: value, pageNumber: 1 })}
-              ariaLabel={t(field)}
-            >
-              <SelectItem value="">{t(`all_${field}`)}</SelectItem>
-              {values.map((value) => {
-                const label = t(`${field}_${value}`);
-                const preview = field === 'kind' && PREVIEW_KINDS.includes(value);
-                return (
-                  <SelectItem key={value} value={value} textValue={label}>
-                    {label}
-                    {preview && <> <span className={badgeVariants({ variant: 'secondary', className: 'ml-1' })}>
-                      {t('kindPreview')}
-                    </span></>}
-                  </SelectItem>
-                );
-              })}
-            </Select>
-          ))}
-        </div>
+        <ListFilters values={[criteria.dispatch, criteria.evidence, criteria.kind]}>
+          <div className="grid gap-3 sm:grid-cols-3 sm:max-w-3xl">
+            {FILTERS.map(({ field, values }) => (
+              <Select
+                key={field}
+                value={criteria[field]}
+                onChange={(value) => setCriteria({ ...criteria, [field]: value, pageNumber: 1 })}
+                ariaLabel={t(field)}
+              >
+                <SelectItem value="">{t(`all_${field}`)}</SelectItem>
+                {values.map((value) => {
+                  const label = t(`${field}_${value}`);
+                  const preview = field === 'kind' && PREVIEW_KINDS.includes(value);
+                  return (
+                    <SelectItem key={value} value={value} textValue={label}>
+                      {label}
+                      {preview && <> <span className={badgeVariants({ variant: 'secondary', className: 'ml-1' })}>
+                        {t('kindPreview')}
+                      </span></>}
+                    </SelectItem>
+                  );
+                })}
+              </Select>
+            ))}
+          </div>
+        </ListFilters>
         {error ? (
           <ErrorState description={t('listError')} onRetry={refetch} />
         ) : loading ? (

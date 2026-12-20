@@ -52,8 +52,11 @@ type journalRequest struct {
 func (journalRequest) TableName() string { return "iam_control_activation_requests" }
 
 func (k journalKey) request(db *gorm.DB) *gorm.DB {
-	return db.Model(&journalRequest{}).
-		Where("tenant_id = ? AND incarnation = ? AND request_id = ?", k.tenant, k.incarnation, k.id)
+	return k.byID(db).Model(&journalRequest{})
+}
+
+func (k journalKey) byID(db *gorm.DB) *gorm.DB {
+	return db.Where("tenant_id = ? AND incarnation = ? AND request_id = ?", k.tenant, k.incarnation, k.id)
 }
 
 // A savepoint rollback releases the fence lock but leaves the outer transaction's
@@ -85,18 +88,34 @@ func (k journalKey) transaction(db *gorm.DB, fn func(*gorm.DB) error) error {
 // Look up the original epoch before comparing the caller's expected
 // revision, which may have been advanced by this very operation.
 func replayJournalRequest(db *gorm.DB, key journalKey, hash []byte) (int64, error) {
-	var row journalRequest
+	var epoch int64
 	err := key.transaction(db, func(tx *gorm.DB) error {
-		if err := key.request(tx).Select("epoch, request_hash").Take(&row).Error; err != nil {
-			return err
-		}
-		if len(hash) != sha256.Size || !bytes.Equal(row.RequestHash, hash) {
-			return errActivationFenced
-		}
-		return nil
+		var err error
+		epoch, err = key.replay(tx, hash)
+		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	return epoch, nil
+}
+
+// All three records share a request ID namespace under the tenant lock.
+// Promotion retains the queue row, so prefer the epoch once it exists.
+func (k journalKey) replay(tx *gorm.DB, hash []byte) (int64, error) {
+	var row journalRequest
+	err := k.request(tx).Select("epoch, request_hash").Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = k.byID(tx).Model(&shadowReceipt{}).Select("request_hash").Take(&row).Error
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = k.byID(tx).Model(&pendingReturn{}).Select("request_hash").Take(&row).Error
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(hash) != sha256.Size || !bytes.Equal(row.RequestHash, hash) {
+		return 0, errActivationFenced
 	}
 	return row.Epoch, nil
 }

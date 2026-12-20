@@ -148,7 +148,7 @@ export function SegmentedControl<T extends string>({
       loop
       disabled={disabled}
       aria-label={ariaLabel}
-      className={cn(fill ? 'flex' : 'inline-flex', look.track, className)}
+      className={cn(fill ? 'flex' : 'inline-flex', look.track, 'max-sm:max-w-full max-sm:flex-wrap', className)}
     >
       {leading}
       {options.map((opt) => (
@@ -162,6 +162,7 @@ export function SegmentedControl<T extends string>({
               'group flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors',
               'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
               'disabled:cursor-not-allowed disabled:opacity-50',
+              'max-sm:min-h-10 max-sm:min-w-10',
               look.sized && SIZE[size],
               look.segment,
               value === opt.value ? look.checked : look.unchecked,

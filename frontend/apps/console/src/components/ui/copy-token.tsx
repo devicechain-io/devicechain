@@ -52,7 +52,7 @@ export function CopyToken({
         onClick={copy}
         aria-label={t('copyAria', { value })}
         className={cn(
-          'inline-flex min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5',
+          'inline-flex min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 max-sm:min-h-10 max-sm:min-w-10 max-sm:max-w-full',
           'font-mono text-xs text-muted-foreground transition-colors hover:text-foreground',
           'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
           className,

@@ -31,7 +31,11 @@ export const DialogContent = React.forwardRef<
       <DialogPrimitive.Content
         {...props}
         ref={ref}
-        className={cn('fixed left-1/2 top-1/2 z-50 grid max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg', className)}
+        className={cn(
+          'fixed left-1/2 top-1/2 z-50 grid max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg',
+          'max-sm:max-h-[calc(100dvh-2rem)] max-sm:grid-cols-[minmax(0,1fr)] max-sm:overscroll-y-contain',
+          className,
+        )}
         onEscapeKeyDown={(event) => {
           onEscapeKeyDown?.(event);
           if (!dismissible) event.preventDefault();
@@ -43,7 +47,7 @@ export const DialogContent = React.forwardRef<
       >
         {children}
         {dismissible && (
-          <DialogPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring">
+          <DialogPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring max-sm:right-2 max-sm:top-2 max-sm:grid max-sm:min-h-10 max-sm:min-w-10 max-sm:place-items-center">
             <X className="h-4 w-4" />
             <span className="sr-only">{t('close')}</span>
           </DialogPrimitive.Close>

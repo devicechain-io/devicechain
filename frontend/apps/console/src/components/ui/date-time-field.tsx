@@ -81,7 +81,7 @@ function DateTimeField({
   return (
     <Popover open={open} onOpenChange={setOpen} modal>
       <PopoverAnchor asChild>
-        <div className={cn('relative h-10 min-w-0 max-w-full', className)}>
+        <div className={cn('relative h-10 min-w-0 max-w-full max-sm:min-h-10', className)}>
           <Input
             {...props}
             ref={input}
@@ -92,7 +92,10 @@ function DateTimeField({
             required={required}
             aria-invalid={invalid || externalInvalid || undefined}
             aria-describedby={[describedBy, hintId].filter(Boolean).join(' ')}
-            className={cn('h-full min-h-9 min-w-0 tabular-nums', shown && !disabled && !required ? 'pr-[4.25rem]' : 'pr-10')}
+            className={cn(
+              'h-full min-h-9 min-w-0 tabular-nums max-sm:min-h-10',
+              shown && !disabled && !required ? 'pr-[4.25rem] max-sm:pr-[5.5rem]' : 'pr-10 max-sm:pr-12',
+            )}
             placeholder={example}
             value={shown}
             onChange={event => changeText(event.target.value)}

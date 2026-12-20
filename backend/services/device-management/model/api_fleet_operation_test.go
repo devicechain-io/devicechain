@@ -23,7 +23,7 @@ func fleetFixture(t *testing.T, devices int) (*Api, context.Context) {
 	t.Helper()
 	db := sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceType{}, &FleetOperation{}, &FleetOperationFormat{}, &FleetOperationRuntime{},
+	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceType{}, &FleetOperation{}, &FleetOperationFormat{}, &FleetOperationRuntime{},
 		&FleetOperationContract{}, &FleetOperationLine{}, &FleetOperationEvent{}, &DeviceConfigurationReport{}, &EntityAttribute{}, &AttributeGeneration{}))
 	api := NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "acme")

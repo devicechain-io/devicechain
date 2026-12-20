@@ -292,6 +292,54 @@
   --text-label: 10px;
   --text-label-lg: 11px;
 }
+
+@media (width < 40rem) {
+  :root {
+    --text-xs: 0.8125rem;
+    --text-micro: var(--text-xs);
+    --text-label: var(--text-xs);
+    --text-label-lg: var(--text-xs);
+  }
+
+  [data-section-actions],
+  [data-section-actions] > div {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  @layer utilities {
+    /* Older call sites still use these literal sizes instead of the text tokens. */
+    .text-\[9px\], .text-\[10px\], .text-\[11px\], .text-\[0\.625rem\] {
+      font-size: var(--text-xs);
+    }
+  }
+
+  /* Keep the checkmark compact inside a full-sized touch target. */
+  [data-slot='checkbox'] {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  [data-slot='checkbox']::before {
+    content: '';
+    width: 1rem;
+    height: 1rem;
+    border: 1px solid var(--color-primary);
+    border-radius: var(--radius-sm);
+  }
+  [data-slot='checkbox']::before,
+  [data-slot='checkbox'] > span {
+    grid-area: 1 / 1;
+  }
+  [data-slot='checkbox'][data-state='checked']::before {
+    background: var(--color-primary-fill);
+  }
+}
 /* react-colorful, inside the kit's ColorPicker popover.
  *
  * The library ships its own class names and a fixed 200x200 default. These rules

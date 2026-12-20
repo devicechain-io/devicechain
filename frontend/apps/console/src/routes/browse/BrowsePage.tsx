@@ -23,6 +23,7 @@ import {
   type GroupMember,
 } from '@/lib/api/browse';
 import { buildSelector, type FacetCondition, type FacetOperator } from '@/lib/selector';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -168,30 +169,32 @@ export default function BrowsePage() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Axes */}
-        <section>
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-foreground">
-            <Filter size={15} /> {t('facetAxes')}
-          </h2>
-          {facetsQ.loading ? (
-            <LoadingState description={t('loadingFacets')} />
-          ) : facetsQ.error ? (
-            <ErrorState description={facetsQ.error} />
-          ) : facets.length === 0 ? (
-            <EmptyState description={t('noFacetsForFamily')} />
-          ) : (
-            <div className="space-y-3">
-              {facets.map((f) => (
-                <FacetAxis
-                  key={f.id}
-                  facet={f}
-                  state={conditions[f.key] ?? OFF_CONDITION}
-                  onChange={(next) => setCondition(f.key, next)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+        <ListFilters values={facets.map((facet) => (conditions[facet.key] ?? OFF_CONDITION).operator !== 'off')}>
+          <section>
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-foreground">
+              <Filter size={15} /> {t('facetAxes')}
+            </h2>
+            {facetsQ.loading ? (
+              <LoadingState description={t('loadingFacets')} />
+            ) : facetsQ.error ? (
+              <ErrorState description={facetsQ.error} />
+            ) : facets.length === 0 ? (
+              <EmptyState description={t('noFacetsForFamily')} />
+            ) : (
+              <div className="space-y-3">
+                {facets.map((f) => (
+                  <FacetAxis
+                    key={f.id}
+                    facet={f}
+                    state={conditions[f.key] ?? OFF_CONDITION}
+                    onChange={(next) => setCondition(f.key, next)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
 
+        </ListFilters>
         {/* Preview */}
         <section>
           <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-foreground">

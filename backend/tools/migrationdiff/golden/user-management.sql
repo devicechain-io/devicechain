@@ -52,6 +52,8 @@ ALTER TABLE ONLY "user-management".iam_control_activation_signing_keys
  ADD CONSTRAINT iam_control_activation_signing_keys_pkey PRIMARY KEY (key_id);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
+ALTER TABLE ONLY "user-management".iam_control_shadow_receipts
+ ADD CONSTRAINT iam_control_shadow_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
 ALTER TABLE ONLY "user-management".iam_identities
  ADD CONSTRAINT iam_identities_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_identities ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_identities_id_seq'::regclass);
@@ -585,6 +587,18 @@ CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  created_at timestamp with time zone NOT NULL,
  CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((((tenant_id)::text = ''::text) AND ((requested)::text = 'SHADOW'::text)) OR (((tenant_id)::text <> ''::text) AND ((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))))),
  CONSTRAINT iam_control_admission_policy_revisions_revision_check CHECK ((revision > 0))
+);
+CREATE TABLE "user-management".iam_control_shadow_receipts (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ request_hash bytea NOT NULL,
+ revision bigint NOT NULL,
+ CONSTRAINT iam_control_shadow_receipts_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_shadow_receipts_request_hash_check CHECK ((octet_length(request_hash) = 32)),
+ CONSTRAINT iam_control_shadow_receipts_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_shadow_receipts_revision_check CHECK ((revision > 0)),
+ CONSTRAINT iam_control_shadow_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
 CREATE TABLE "user-management".iam_identities (
  id bigint NOT NULL,

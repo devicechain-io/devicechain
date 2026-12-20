@@ -204,6 +204,13 @@ var tableSweepExemptions = map[string]string{
 		"Both approveDelegatedAlarmAck and rejectDelegatedAlarmAck require a receipt and the staged " +
 		"alarm:review-delegated-ack grant, neither available to the probe. The purge coverage gate " +
 		"proves the table's tenant column.",
+	"device-management.device_esim": "the eSIM inventory, written only by Api.RecordESIMObservation " +
+		"(backend/services/device-management/model/api_esim.go), which is for authenticated ingest paths " +
+		"and has no caller in this build: no GraphQL mutation and no ingest route reaches it, so a seeded " +
+		"tenant cannot create a row. Rows are written and read back by the device-management model, GraphQL " +
+		"and PostgreSQL integration tests (ESIM*), and the purge drill seeds the table. REMOVE THIS ENTRY, " +
+		"and seed a row through the API, in the change that adds the first ingest path or mutation that " +
+		"records an observation; the stale-exemption check then fails the day it holds a row.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
 	// Presence alone can populate device_states even without measurements. The rig
@@ -442,6 +449,7 @@ var tableSweepExemptions = map[string]string{
 	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
 	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
 	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
+	"user-management.iam_control_shadow_receipts":         "operator-only receipts for explicit SHADOW no-ops. The purge drill seeds both tenants.",
 
 	// ---- written only by the instance operator ----------------------------------
 	"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +

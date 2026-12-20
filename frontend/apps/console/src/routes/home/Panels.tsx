@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/bulkChanges';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { type ReactNode } from 'react';
 import { ChevronRight, LayoutDashboard } from 'lucide-react';

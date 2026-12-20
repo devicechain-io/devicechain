@@ -55,6 +55,7 @@ func tenantRowCounts() []seededLocation {
 		{"device-management.control_activation_identities", `"device-management".control_activation_identities`, "tenant_id = ?", 1},
 		{"device-management.control_activation_releases", `"device-management".control_activation_releases`, "tenant_id = ?", 1},
 		{"device-management.control_hold_intents", `"device-management".control_hold_intents`, "tenant_id = ?", 1},
+		{"user-management.iam_control_shadow_receipts", `"user-management".iam_control_shadow_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_returns", `"user-management".iam_control_activation_returns`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_requests", `"user-management".iam_control_activation_requests`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_receipts", `"user-management".iam_control_activation_receipts`, "tenant_id = ?", 1},
@@ -62,6 +63,7 @@ func tenantRowCounts() []seededLocation {
 
 		{"device-management.area_types", `"device-management".area_types`, "tenant_id = ?", 1},
 		{"device-management.areas", `"device-management".areas`, "tenant_id = ?", 1},
+		{"device-management.device_esim", `"device-management".device_esim`, "tenant_id = ?", 1},
 		{"device-management.devices", `"device-management".devices`, "tenant_id = ?", 1},
 		{"device-management.effect_permits", `"device-management".effect_permits`, "tenant_id = ?", 1},
 		{"device-management.device_token_tombstones", `"device-management".device_token_tombstones`, "tenant_id = ?", 1},

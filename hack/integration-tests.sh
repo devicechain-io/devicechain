@@ -37,9 +37,11 @@
 # an untested file. Tagged Benchmarks are measurement rigs and are listed, not run.
 set -uo pipefail
 
-# These modules each take minutes, so each gets its own CI leg; everything else shares one
-# "small" leg. This list decides GROUPING, never coverage: an unlisted module still runs there.
+# Heavy modules have their own legs. Batch command-delivery with the shorter event-processing
+# leg so its three suites run off small's serial path, sharing Go and PostgreSQL setup.
+# An unlisted module still runs in small.
 HEAVY=(backend/core backend/services/device-management backend/services/event-management backend/services/user-management backend/services/event-processing)
+REBALANCED=backend/services/command-delivery
 DM_MODULE=backend/services/device-management
 DM_SHARDS=(rest processor model-1 model-2 model-3)
 
@@ -58,14 +60,18 @@ check_plan_covers() {
 # Pure grouping of discovered workspace-relative modules; coverage is checked before JSON leaves.
 build_plan() {
   local h m found heavy name shard cache plan planned discovered
-  local legs=() small=()
+  local legs=() small=() batch=()
   [ $# -gt 0 ] || { echo "no discovered integration modules; refusing an empty plan" >&2; return 1; }
   discovered=$(printf '%s\n' "$@")
   for h in "${HEAVY[@]}"; do
     found=0
     for m in "$@"; do [ "$m" != "$h" ] || found=1; done
     [ "$found" = 1 ] || { echo "stale HEAVY entry: $h lost its tagged tests or moved; edit HEAVY" >&2; return 1; }
-    cache=$(printf '%s/go.mod\n%s/go.sum' "$h" "$h")
+    batch=("$h")
+    if [ "$h" = backend/services/event-processing ]; then
+      for m in "$@"; do [ "$m" != "$REBALANCED" ] || batch+=("$m"); done
+    fi
+    cache=$(for m in "${batch[@]}"; do printf '%s/go.mod\n%s/go.sum\n' "$m" "$m"; done)
     if [ "$h" = "$DM_MODULE" ]; then
       for shard in "${DM_SHARDS[@]}"; do
         name=device-management
@@ -74,10 +80,11 @@ build_plan() {
         legs+=("$(jq -cn --arg name "$name" --arg modules "$h" --arg cache "$cache" --arg shard "$shard" '{ $name, $modules, $cache, $shard }')") || return 1
       done
     else
-      legs+=("$(jq -cn --arg name "${h##*/}" --arg modules "$h" --arg cache "$cache" '{name:$name,modules:$modules,cache:$cache}')") || return 1
+      legs+=("$(jq -cn --arg name "${h##*/}" --arg modules "${batch[*]}" --arg cache "$cache" '{ $name, $modules, $cache }')") || return 1
     fi
   done
   for m in "$@"; do
+    [ "$m" != "$REBALANCED" ] || continue
     heavy=0
     for h in "${HEAVY[@]}"; do [ "$m" != "$h" ] || heavy=1; done
     [ "$heavy" = 1 ] || small+=("$m")
@@ -87,6 +94,11 @@ build_plan() {
     legs+=("$(jq -cn --arg modules "${small[*]}" --arg cache "$cache" '{name:"small",modules:$modules,cache:$cache}')") || return 1
   fi
   plan=$(printf '%s\n' "${legs[@]}" | jq -cs '.') || return 1
+  jq -e --arg dm "$DM_MODULE" --args '
+    (map(.name) | length == (unique | length))
+    and ([.[] | select(.modules == $dm) | .shard] == $ARGS.positional)
+    and ([.[] | select(.modules != $dm) | .modules | split(" ")[]] | length == (unique | length))
+  ' "${DM_SHARDS[@]}" <<<"$plan" >/dev/null || { echo "duplicate or missing integration assignments" >&2; return 1; }
   planned=$(jq -r '.[].modules | split(" ")[]' <<<"$plan") || return 1
   check_plan_covers "${planned//$'\r'/}" "$discovered" >&2 || return 1
   printf '%s\n' "$plan"
@@ -673,10 +685,13 @@ if [ "$MODE" = "self-test" ]; then
     if grep -qE "$TAG_RE" <<<"$no"; then echo "self-test FAILED: tag matcher accepted [$no]"; exit 1; fi
   done
   # Plan counterweights prove grouping, ordering and cache inputs, not merely rejection.
-  plan=$(build_plan "${HEAVY[@]}" backend/other-one backend/other-two) || exit 1
+  plan=$(build_plan "${HEAVY[@]}" "$REBALANCED" backend/other-one backend/other-two) || exit 1
   jq -e 'length == 10
     and (map(select(.shard) | .shard) == ["rest","processor","model-1","model-2","model-3"])
     and .[1].name == "device-management" and .[-1].name == "small"
+    and .[-2].name == "event-processing"
+    and .[-2].modules == "backend/services/event-processing backend/services/command-delivery"
+    and .[-2].cache == "backend/services/event-processing/go.mod\nbackend/services/event-processing/go.sum\nbackend/services/command-delivery/go.mod\nbackend/services/command-delivery/go.sum"
     and .[-1].modules == "backend/other-one backend/other-two"
     and .[-1].cache == "backend/other-one/go.mod\nbackend/other-one/go.sum\nbackend/other-two/go.mod\nbackend/other-two/go.sum"
   ' <<<"$plan" >/dev/null || { echo "self-test FAILED: mixed plan"; exit 1; }
@@ -1056,9 +1071,12 @@ export DC_IT_PGHOST="${DC_IT_PGHOST:-127.0.0.1}"
 export DC_IT_PGUSER="${DC_IT_PGUSER:-postgres}"
 export DC_IT_PGPASSWORD="${DC_IT_PGPASSWORD:-postgres}"
 echo "postgres on ${DC_IT_PGHOST}:${DC_IT_PGPORT}"
+echo "  integration runner setup=${SECONDS}s"
 
 rc=0
+total_ran=0
 for m in "${modules[@]}"; do
+  module_start=$SECONDS
   name=$m
   m="$root/$m"
   echo "=== $name ==="
@@ -1115,6 +1133,7 @@ for m in "${modules[@]}"; do
   # package builds tables of hundreds of chunks to test the chunk ceiling of its startup
   # migrations, which takes several minutes on its own. A package that hits the default dies
   # with a panic naming whichever test happened to be running, which reads as that test's fault.
+  test_start=$SECONDS
   if [ -n "$runre" ]; then
     out=$(cd "$m" && go test -tags integration -count=1 -p 2 -timeout 30m -v -run "$runre" "${pkgs[@]}" 2>&1)
   else
@@ -1122,6 +1141,8 @@ for m in "${modules[@]}"; do
   fi
   status=$?
   ran=$(printf '%s\n' "$out" | ran_count)
+  total_ran=$((total_ran + ran))
+  echo "  inventory=$((test_start - module_start))s go_test=$((SECONDS - test_start))s"
   # Summaries always; PASS lines are not summaries — core alone emits 1131 of them and they
   # bury everything worth reading.
   printf '%s\n' "$out" | grep -E '^(ok|FAIL|panic)' | sed -n '1,40p'
@@ -1130,6 +1151,11 @@ for m in "${modules[@]}"; do
     printf '%s\n' "$out" | by_package | awk -F '\t' '
       $1 == "github.com/devicechain-io/dc-device-management/model" &&
       $2 ~ /^--- PASS: Test[[:alnum:]_]+ \([0-9]+\.[0-9]+s\)$/ { print $2 }'
+  else
+    printf '%s\n' "$out" | by_package | awk -F '\t' '
+      $2 ~ /^--- PASS: Test[[:alnum:]_]+ \([0-9]+\.[0-9]+s\)$/ {
+        split($2, fields, " "); print substr(fields[4], 2) + 0, $1, fields[3]
+      }' | sort -nr | sed -n '1,5{s/^/  test seconds: /;p;}'
   fi
   echo "  rc=$status tests_run=$ran"
   # 🔴 ON FAILURE, PRINT THE EVIDENCE. The first version showed a filtered head -40 and nothing
@@ -1176,5 +1202,11 @@ for m in "${modules[@]}"; do
   benches=$(cd "$m" && grep -hoE '^func Benchmark[A-Za-z0-9_]*' "${files[@]}" 2>/dev/null | sed 's/^func //' | sort -u | tr '\n' ' ')
   if [ -n "${benches// /}" ]; then echo "  note: tagged benchmarks, measurement rigs this script does not run: $benches"; fi
 done
+if [ "$rc" = 0 ] && [ -n "${DC_IT_RECEIPT:-}" ]; then
+  [ "$total_ran" -gt 0 ] || { echo "no integration tests ran" >&2; exit 1; }
+  jq -cn --arg job "$GITHUB_JOB" --arg name "$DC_IT_LEG" --arg modules "${modules[*]}" \
+    --arg shard "$shard" --argjson tests "$total_ran" \
+    '{ $job, $name, $modules, $shard, $tests }' > "$DC_IT_RECEIPT" || exit 1
+fi
 echo "INTEGRATION_OVERALL_RC=$rc"
 exit "$rc"

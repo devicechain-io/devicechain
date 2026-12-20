@@ -1,0 +1,23 @@
+/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+@media (width < 40rem) {
+  [data-testid='fence-map'] .maplibregl-ctrl-group button {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  /* The credit stays readable during map gestures without a disclosure to reopen it. */
+  [data-testid='fence-map'] .maplibregl-ctrl-attrib.maplibregl-compact {
+    padding: 2px 8px;
+    font-size: var(--text-xs);
+  }
+
+  [data-testid='fence-map'] .maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-inner {
+    display: block;
+  }
+
+  [data-testid='fence-map'] .maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-button {
+    display: none;
+  }
+}

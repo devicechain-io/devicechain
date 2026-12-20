@@ -27,32 +27,63 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			return errActivationFenced
 		}
 		db := c.store.sys(ctx)
+		var recovery *ControlStatus
 		if !c.armed() {
-			if out, err = c.recoveryStatus(ctx, db, t); err != nil || out != nil {
+			recovery, err = c.recoveryStatus(ctx, db, t)
+			if err != nil || recovery != nil && key.id == "" {
+				out = recovery
 				return err
 			}
 		}
 		var row journalRequest
 		q := db.Where("tenant_id = ? AND incarnation = ?", key.tenant, t.ID)
-		if key.id != "" {
-			q = q.Where("request_id = ?", key.id)
-		}
-		err = q.Order("epoch DESC").Take(&row).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) && key.id == "" {
-			return nil
+		if key.id == "" {
+			err = q.Order("epoch DESC").Take(&row).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+		} else {
+			err = key.request(db).Take(&row).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				var receipt shadowReceipt
+				err = key.byID(db).Take(&receipt).Error
+				if err == nil {
+					out = &ControlStatus{Tenant: key.tenant, RequestID: key.id, Phase: completeActivation,
+						Target: control.ModeShadow, Effective: control.ModeShadow, Revision: receipt.Revision}
+					return nil
+				}
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				// Promotion creates the next epoch atomically. In this snapshot
+				// only the open activation can still have our queued return.
+				err = q.Where("finished_at IS NULL AND target = ?", control.ModeEnforce).Take(&row).Error
+			}
 		}
 		if err != nil {
 			return err
 		}
-		if key.id == "" && row.Target == control.ModeEnforce && row.FinishedAt == nil {
+		if (key.id == "" || row.RequestID != key.id) && row.Target == control.ModeEnforce && row.FinishedAt == nil {
 			pending, err := row.pending(db)
 			if err != nil {
 				return err
 			}
-			if pending.AfterEpoch != 0 {
+			if pending.AfterEpoch != 0 && (key.id == "" || pending.RequestID == key.id) {
 				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: row.Revision + 1, Fenced: true}
+				if recovery != nil {
+					out.Phase, out.Blockers = recoveryRequired, recovery.Blockers
+				}
 				return nil
 			}
+		}
+		if key.id != "" && row.RequestID != key.id {
+			return gorm.ErrRecordNotFound
+		}
+		if recovery != nil {
+			recovery.RequestID, recovery.Target = row.RequestID, row.Target
+			recovery.Epoch, recovery.Revision = row.Epoch, row.Revision
+			out = recovery
+			return nil
 		}
 		policy, err := c.store.ControlAdmissionPolicy(ctx, key.tenant)
 		if err != nil {

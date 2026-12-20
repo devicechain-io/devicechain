@@ -14,6 +14,7 @@ import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
 import { getDeviceStates } from '@/lib/api/device-state';
 import { presenceKind, type PresenceFacts } from '@/lib/presence';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -279,8 +280,8 @@ export default function DevicesPage() {
           }}
         />
       </FormDrawer>
-      <div className="mb-4 flex flex-wrap items-end gap-4" data-shot="device-filters">
-        <div className="w-64">
+      <div className="mb-4 flex flex-wrap items-end gap-4 max-sm:gap-2" data-shot="device-filters">
+        <div className="w-64 max-sm:min-w-0 max-sm:flex-[1_1_9rem]">
           <label htmlFor="dev-search" className="mb-1 block text-xs font-medium text-muted-foreground">
             {t('searchLabel')}
           </label>
@@ -296,60 +297,62 @@ export default function DevicesPage() {
             />
           </div>
         </div>
-        <div className="w-64">
-          <label htmlFor="dev-filter-type" className="mb-1 block text-xs font-medium text-muted-foreground">
-            {t('filterDeviceType')}
-          </label>
-          <AsyncCombobox
-            id="dev-filter-type"
-            value={deviceType}
-            onChange={(v) => setFilter(TYPE_PARAM, v)}
-            search={searchDeviceTypes}
-            resolve={resolveDeviceType}
-            placeholder={t('filterAnyType')}
-          />
-        </div>
+        <ListFilters values={[deviceType, provisioningProfile, expectedProvisioningProfile]}>
+          <div className="w-64">
+            <label htmlFor="dev-filter-type" className="mb-1 block text-xs font-medium text-muted-foreground">
+              {t('filterDeviceType')}
+            </label>
+            <AsyncCombobox
+              id="dev-filter-type"
+              value={deviceType}
+              onChange={(v) => setFilter(TYPE_PARAM, v)}
+              search={searchDeviceTypes}
+              resolve={resolveDeviceType}
+              placeholder={t('filterAnyType')}
+            />
+          </div>
           {!scoped && profilesError && <p role="alert" className="text-sm text-destructive">{profilesError}</p>}
           {!scoped && profileOptions.length > 0 && (
-          <>
-          <div className="w-64">
-            <label htmlFor="dev-filter-registered" className="mb-1 block text-xs font-medium text-muted-foreground">
-              {t('filterRegisteredBy')}
-            </label>
-            <Combobox
-              id="dev-filter-registered"
-              value={provisioningProfile}
-              onChange={(v) => setFilter(REGISTERED_PARAM, v)}
-              options={profileOptions}
-              placeholder={t('filterAnyProfile')}
-            />
-          </div>
-          <div className="w-64">
-            <label htmlFor="dev-filter-expected" className="mb-1 block text-xs font-medium text-muted-foreground">
-              {t('filterExpectedProfile')}
-            </label>
-            <Combobox
-              id="dev-filter-expected"
-              value={expectedProvisioningProfile}
-              onChange={(v) => setFilter(EXPECTED_PARAM, v)}
-              options={profileOptions}
-              placeholder={t('filterAnyProfile')}
-            />
-          </div>
-          </>
-        )}
-        {filtered && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setParams(new URLSearchParams(), { replace: true });
-              setPageNumber(1);
-            }}
-          >
-            <X size={14} /> {t('filterClear')}
-          </Button>
-        )}
+            <>
+              <div className="w-64">
+                <label htmlFor="dev-filter-registered" className="mb-1 block text-xs font-medium text-muted-foreground">
+                  {t('filterRegisteredBy')}
+                </label>
+                <Combobox
+                  id="dev-filter-registered"
+                  value={provisioningProfile}
+                  onChange={(v) => setFilter(REGISTERED_PARAM, v)}
+                  options={profileOptions}
+                  placeholder={t('filterAnyProfile')}
+                />
+              </div>
+              <div className="w-64">
+                <label htmlFor="dev-filter-expected" className="mb-1 block text-xs font-medium text-muted-foreground">
+                  {t('filterExpectedProfile')}
+                </label>
+                <Combobox
+                  id="dev-filter-expected"
+                  value={expectedProvisioningProfile}
+                  onChange={(v) => setFilter(EXPECTED_PARAM, v)}
+                  options={profileOptions}
+                  placeholder={t('filterAnyProfile')}
+                />
+              </div>
+            </>
+          )}
+          {filtered && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setParams(new URLSearchParams(), { replace: true });
+                setPageNumber(1);
+              }}
+            >
+              <X size={14} /> {t('filterClear')}
+            </Button>
+          )}
+        </ListFilters>
       </div>
       {loading ? (
         <LoadingState description={t('loading')} />

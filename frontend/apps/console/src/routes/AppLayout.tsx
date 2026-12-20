@@ -13,7 +13,6 @@ import { CurrentUserProvider } from '@/auth/CurrentUserProvider';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { BackLink } from '@/routes/common';
-import { cn } from '@/lib/utils';
 
 // Title-case a route segment: "device-types" -> "Device Types". Fallback for a
 // route not in NAV_SECTION_KEY below (a new page whose nav catalog entry hasn't
@@ -110,11 +109,10 @@ function TenantShell({ title, back }: { title: string; back: { to: string; label
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-3 sm:px-4">
           <SidebarTrigger className="-ml-1 h-9 w-9" />
-          {/* On a phone a detail page shows its back link, which names the same section, instead. */}
-          <span className={cn('min-w-0 truncate text-sm font-semibold text-foreground sm:text-base', back && 'max-sm:hidden')}>{title}</span>
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{title}</span>
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
             {back && (
-              <div className="shrink-0 [&>a]:min-h-8 [&>a]:min-w-7 [&>a]:justify-center">
+              <div className="shrink-0">
                 <BackLink to={back.to}>{back.label}</BackLink>
               </div>
             )}

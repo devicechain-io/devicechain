@@ -103,7 +103,7 @@ export function PageShell({
                   {description && (
                     typeof description === 'string'
                       ? <p className="mt-1 max-w-prose wrap-anywhere text-sm text-muted-foreground lg:max-w-none">{description}</p>
-                      : <div className="mt-1 min-w-0">{description}</div>
+                      : <div className="mt-1 min-w-0 max-sm:[&>div.flex]:flex-wrap">{description}</div>
                   )}
                 </div>
                 {action && (
@@ -130,7 +130,7 @@ export function PageShell({
         {fullBleed ? (
           children
         ) : (
-          <div className={cn('mx-auto p-4 sm:p-6', bodyClassName)}>{children}</div>
+          <div className={cn('mx-auto p-4 max-sm:w-full sm:p-6', bodyClassName)}>{children}</div>
         )}
       </div>
     </div>

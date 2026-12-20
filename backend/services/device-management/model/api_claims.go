@@ -433,5 +433,8 @@ func (api *Api) deviceClaimByDeviceId(ctx context.Context, deviceId uint) (*Devi
 	if len(found) == 0 {
 		return nil, nil
 	}
+	if err := loadESIM(api.RDB.DB(ctx), found[0].Device); err != nil {
+		return nil, err
+	}
 	return found[0], nil
 }

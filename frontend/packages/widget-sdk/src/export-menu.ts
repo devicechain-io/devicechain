@@ -166,13 +166,16 @@ export function mountExportButton(host: HTMLElement, size: number, source: () =>
   const button = document.createElement('button');
   button.type = 'button';
   button.setAttribute('aria-label', words.button);
+  // A board's tooltip scope reads the data attribute and drops the native title as it takes over.
+  button.dataset.widgetFrameTooltip = words.button;
   button.title = words.button;
   button.setAttribute('aria-haspopup', 'menu');
   button.innerHTML = ICON;
+  const side = `var(--dc-widget-export-size,${size}px)`;
   const look = (open: boolean): void => {
     button.setAttribute('aria-expanded', String(open));
     button.style.cssText =
-      `width:${size}px;height:${size}px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:none;` +
+      `width:${side};height:${side};padding:0;display:inline-flex;align-items:center;justify-content:center;border:none;` +
       `border-radius:4px;color:hsl(var(--muted-foreground));cursor:pointer;background:${open ? 'hsl(var(--muted))' : 'transparent'}`;
   };
   look(false);

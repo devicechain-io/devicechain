@@ -26,7 +26,7 @@ export function DataTable({ children, className }: { children: React.ReactNode; 
   return (
     <div
       ref={frame}
-      className={cn('max-w-full overflow-x-auto rounded-lg border border-border bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)}
+      className={cn('max-w-full overflow-x-auto rounded-lg border border-border bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-sm:min-w-0 max-sm:overscroll-x-contain', className)}
       tabIndex={scrollable ? 0 : undefined}
       role={scrollable ? 'region' : undefined}
       aria-label={scrollable ? t('scrollableTable') : undefined}

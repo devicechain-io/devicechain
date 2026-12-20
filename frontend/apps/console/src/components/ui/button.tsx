@@ -76,7 +76,11 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     )
     const button = (
       <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={cn(
+          buttonVariants({ variant, size }),
+          'max-sm:min-h-10 max-sm:min-w-10',
+          className,
+        )}
         ref={ref}
         disabled={disabled || loading}
         {...props}

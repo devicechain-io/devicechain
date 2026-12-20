@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/partition"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -89,6 +91,64 @@ func TestLocalReturnsOverlapOnPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 1, policy.Revision)
 		require.Equal(t, control.ModeShadow, policy.Requested)
+	}
+}
+
+// Two replicas handle the same request at once. Both pass the replay check that runs before
+// the census, and neither goes on until the other has, so only the check repeated under the
+// tenant lock lets the second one answer with the receipt the first one wrote.
+func TestShadowNoOpOnTwoReplicasOnPostgres(t *testing.T) {
+	s := localReturnFixture(t, "same", "reworded")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for tenant, reasons := range map[string][2]string{
+		"same":     {"operator return", "operator return"},
+		"reworded": {"operator return", "another reason"},
+	} {
+		_, err := localReturn(ctx, s, tenant)
+		require.NoError(t, err)
+		var arrived atomic.Int32
+		both := make(chan struct{})
+		scan := func(ctx context.Context, _, _ string) claimreadiness.Census {
+			if arrived.Add(1) == 2 {
+				close(both)
+			}
+			select {
+			case <-both:
+			case <-ctx.Done():
+			}
+			return claimreadiness.Census{Writers: map[string][]claimreadiness.Writer{
+				controljournal.UserManagement: {{Name: "um", UID: "um", ExpectedArea: true, Trusted: true}}}}
+		}
+		type answer struct {
+			status *ControlStatus
+			err    error
+		}
+		answers := make(chan answer, 2)
+		for _, reason := range reasons {
+			go func() {
+				status, err := NewStore(s.db).Coordinator(scan, nil, nil, "").Request(ctx, ControlRequest{Tenant: tenant,
+					Target: control.ModeShadow, RequestID: "again", Reason: reason, Actor: "operator",
+					ExpectedRevision: 1, ExpectedEffectiveRevision: 1})
+				answers <- answer{status, err}
+			}()
+		}
+		first, second := <-answers, <-answers
+		require.EqualValues(t, 2, arrived.Load(), "both replicas must pass the first check")
+		if first.err != nil {
+			first, second = second, first
+		}
+		require.NoError(t, first.err)
+		require.Equal(t, completeActivation, first.status.Phase)
+		if reasons[0] == reasons[1] {
+			require.NoError(t, second.err)
+			require.Equal(t, first.status, second.status)
+		} else {
+			require.ErrorIs(t, second.err, errActivationFenced)
+		}
+		var kept int64
+		require.NoError(t, s.sys(ctx).Model(&shadowReceipt{}).Where("tenant_id = ?", tenant).Count(&kept).Error)
+		require.EqualValues(t, 1, kept)
 	}
 }
 

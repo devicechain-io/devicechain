@@ -62,7 +62,7 @@ export default function AdminLayout() {
               entity's own actions. */}
           <div className="ml-auto flex items-center gap-3">
             {section?.isDetail && (
-              <div className="shrink-0 [&>a]:min-h-8 [&>a]:min-w-7 [&>a]:justify-center">
+              <div className="shrink-0">
                 <BackLink to={section.base}><span className="sr-only lg:not-sr-only">{t(section.key)}</span></BackLink>
               </div>
             )}

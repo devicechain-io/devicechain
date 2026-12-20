@@ -35,7 +35,7 @@ func TestValidateCommandEnqueueExposesTheCodeOnTheWire(t *testing.T) {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceType{}); err != nil {
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	ctx := core.WithTenant(context.Background(), "acme")

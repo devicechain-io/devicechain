@@ -66,23 +66,31 @@ export function Tooltip({ children, text, clipped }: {
 function Bubble({ anchor, text }: { anchor: Element; text: string }) {
   return <Popup anchor={anchor} tooltip style={{
     padding: '5px 8px', width: 'max-content', maxWidth: 'min(20rem, calc(100vw - 16px))',
-    whiteSpace: 'pre-line', overflowWrap: 'anywhere', fontSize: 12, pointerEvents: 'none',
+    whiteSpace: 'pre-line', overflowWrap: 'anywhere', fontSize: 'max(12px, var(--dc-font-floor, 0px))', pointerEvents: 'none',
   }}><span role="tooltip" aria-hidden="true">{text}</span></Popup>;
 }
 
-// Dense tables share one interactive tooltip for their already-focusable buttons.
-export function TooltipScope({ children }: { children: ReactElement<Trigger> }) {
+// Boards and dense tables share one tooltip for each group of controls.
+export function TooltipScope({ children, attribute = 'data-widget-tooltip' }: {
+  children: ReactElement<Trigger>;
+  attribute?: 'data-widget-tooltip' | 'data-widget-frame-tooltip';
+}) {
   const [anchor, setAnchor] = useState<Element | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const trigger = (target: EventTarget | null) =>
-    target instanceof Element ? target.closest('[data-widget-tooltip]') : null;
+  // A frame carries its text as a native title too, for a host that embeds the SDK without this
+  // scope. Under the scope the tooltip is ours, so the title is dropped before the browser shows it.
+  const trigger = (target: EventTarget | null) => {
+    const found = target instanceof Element ? target.closest(`[${attribute}]`) : null;
+    if (found && attribute === 'data-widget-frame-tooltip') found.removeAttribute('title');
+    return found;
+  };
   const clear = () => {
     clearTimeout(timer.current);
     setAnchor(null);
   };
-  const text = anchor?.getAttribute('aria-description');
+  const text = anchor?.getAttribute(attribute) || anchor?.getAttribute('aria-description');
   return <>
     {cloneElement(children, {
       onPointerOver: (event) => {

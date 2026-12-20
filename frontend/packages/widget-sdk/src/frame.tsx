@@ -152,6 +152,8 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
   const widgetScale = useMemo(() => makeWidgetScale(columnSize, scale), [columnSize, scale]);
   // The export button lives in the title bar, so it goes with the title bar.
   const exportable = Boolean(shownTitle || sub) && (exportRows !== undefined || image !== undefined);
+  const exportSize = `var(--dc-widget-export-size, ${EXPORT_BUTTON_SIZE}px)`;
+  const subjectTooltip = subtitle === undefined && token && token !== sub ? `${sub} (${token})` : sub;
   const compact = size.width > 0 && (size.width < FRESHNESS_MIN_WIDTH || size.height < FRESHNESS_MIN_HEIGHT);
   const stale = reading?.stale === true;
 
@@ -184,13 +186,17 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
             position: 'relative',
             padding: `${spaceVar(2)} ${spaceVar(3)}`,
             // Room for the export button, which sits at the bar's right edge.
-            ...(exportable ? { paddingRight: `calc(${spaceVar(3)} + ${EXPORT_BUTTON_SIZE}px)` } : null),
+            ...(exportable ? {
+              paddingRight: `calc(${spaceVar(3)} + ${exportSize})`,
+              minHeight: 'var(--dc-widget-export-size, auto)',
+            } : null),
             borderBottom: rule,
           }}
         >
           {shownTitle ? (
             <div
               title={shownTitle}
+              data-widget-frame-tooltip={shownTitle}
               style={{
                 fontSize: fontVar('sm'),
                 fontWeight: 600,
@@ -205,7 +211,8 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
           ) : null}
           {sub ? (
             <div
-              title={subtitle === undefined && token && token !== sub ? `${sub} (${token})` : sub}
+              title={subjectTooltip}
+              data-widget-frame-tooltip={subjectTooltip}
               style={{
                 fontSize: fontVar('xs'),
                 fontWeight: 400,

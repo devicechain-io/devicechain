@@ -20,9 +20,15 @@ func TestControlJournalV20Keys(t *testing.T) {
 	require.NoError(t, db.Exec("PRAGMA foreign_keys = ON").Error)
 	portable := strings.NewReplacer("btrim(", "trim(", "octet_length(", "length(",
 		"isfinite(", "length(", " NULLS FIRST", "")
-	for _, ddl := range []string{requestTableV20, requestOpenV20, requestResumeV20, receiptTableV20, receiptDecisionV20} {
+	for _, ddl := range []string{requestTableV20, requestOpenV20, requestResumeV20, receiptTableV20, receiptDecisionV20, shadowReceiptTable} {
 		require.NoError(t, db.Exec(portable.Replace(ddl)).Error)
 	}
+	const noop = "INSERT INTO iam_control_shadow_receipts VALUES (?, ?, 'noop', zeroblob(?), 2)"
+	require.NoError(t, db.Exec(noop, "a", 1, 32).Error)
+	require.NoError(t, db.Exec(noop, "b", 1, 32).Error)
+	require.NoError(t, db.Exec(noop, "a", 2, 32).Error)
+	require.ErrorContains(t, db.Exec(noop, "a", 1, 32).Error, "UNIQUE")
+	require.ErrorContains(t, db.Exec(noop, "a", 3, 31).Error, "CHECK")
 	const request = `INSERT INTO iam_control_activation_requests
 		(tenant_id,incarnation,placement_group,placement_epoch,epoch,revision,request_id,target,
 		 expected_revision,expected_effective_revision,request_hash,actor,reason,phase,proof_round,

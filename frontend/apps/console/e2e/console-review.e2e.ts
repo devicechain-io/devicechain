@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { prepareReview, publicRoutes, reviewPath, reviewRoutes, type ReviewState } from './review-fixtures';
+import { navigateReview, prepareReview, publicRoutes, reviewPath, reviewRoutes, type ReviewState } from './review-fixtures';
 import type { AxeResults, RunOnly } from 'axe-core';
 
 const axePath = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
@@ -21,6 +21,7 @@ async function measure(page: Page) {
     const targets: { element: string; width: number; height: number; region: string }[] = [];
     const textOverflow: { element: string; text: string; reason: string }[] = [];
     const horizontalScroll: { element: string; visible: number; content: number }[] = [];
+    const tables: { element: string; firstColumnReachable: boolean; actionsReachable: boolean }[] = [];
     const selector = 'button,a[href],input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="tab"],[role="checkbox"],[role="combobox"],[role="switch"]';
     const count = (tally: Record<string, number>, key: string) => { tally[key] = (tally[key] ?? 0) + 1; };
     const describe = (element: HTMLElement) => {
@@ -67,6 +68,20 @@ async function measure(page: Page) {
       if (/auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 2) {
         horizontalScroll.push({ element: describe(element), visible: element.clientWidth, content: element.scrollWidth });
       }
+      if (element instanceof HTMLTableElement) {
+        const first = element.querySelector('tbody tr > :first-child, thead tr > :first-child');
+        const actions = [...element.querySelectorAll('tbody tr > :last-child :is(button,a[href])')];
+        const frame = element.parentElement?.closest<HTMLElement>('[class*="overflow-x-auto"]');
+        const bounds = frame?.getBoundingClientRect();
+        const left = Math.max(0, bounds?.left ?? 0);
+        const right = Math.min(innerWidth, bounds?.right ?? innerWidth);
+        const reach = (control: Element) => {
+          const target = control.getBoundingClientRect();
+          const travel = frame ? frame.scrollWidth - frame.clientWidth : 0;
+          return target.left >= left - 2 && target.right - travel <= right + 2 && target.width <= right - left + 2;
+        };
+        tables.push({ element: describe(element), firstColumnReachable: !first || reach(first), actionsReachable: actions.every(reach) });
+      }
       if (element.matches(selector) && !element.matches(':disabled,[aria-disabled="true"]') &&
           !element.closest('[aria-hidden="true"]') && (rect.width < 40 || rect.height < 40)) {
         targets.push({ element: describe(element), width: Math.round(rect.width * 10) / 10,
@@ -80,7 +95,12 @@ async function measure(page: Page) {
       visibleContent: (content as HTMLElement).innerText.slice(0, 1600),
       states: [...content.querySelectorAll('[data-shot="empty"],[data-shot="error"],[data-shot="loading"]')]
         .map((element) => ({ state: element.getAttribute('data-shot'), text: element.textContent })),
-      fonts, spacing, horizontalScroll, textOverflow, targets,
+      fonts, spacing, horizontalScroll, textOverflow, targets, tables,
+      dialogs: [...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]')].map((dialog) => {
+        const { top, bottom, height } = dialog.getBoundingClientRect();
+        return { height, top, bottom, viewportHeight: innerHeight, scrollHeight: dialog.scrollHeight,
+          overflowY: getComputedStyle(dialog).overflowY };
+      }),
     };
   });
   if (!(await page.evaluate(() => 'axe' in window))) await page.addScriptTag({ path: axePath });
@@ -108,18 +128,11 @@ const comparison = new Set([
 const mode = process.env.CONSOLE_REVIEW;
 
 async function capture(page: Page, session: Awaited<ReturnType<typeof prepareReview>>, route: string,
-  state: ReviewState, width: number, theme: string, language: string, navigateInApp = false, surface?: 'dashboard-create') {
+  state: ReviewState, width: number, theme: string, language: string, navigateInApp = false,
+  surface?: { name: string; trigger: string }) {
   session.begin(route);
   const requested = reviewPath(route, state);
-  if (navigateInApp) {
-    // The history event is the same entry point as a browser Back/Forward navigation.
-    await page.evaluate((url) => {
-      history.pushState({ idx: (history.state?.idx ?? 0) + 1, key: url }, '', url);
-      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
-    }, requested);
-  } else {
-    await page.goto(requested, { waitUntil: 'domcontentloaded' });
-  }
+  await navigateReview(page, requested, navigateInApp);
   await expect.poll(session.quiet, { intervals: [75, 150, 250] }).toBe(true);
   await page.waitForFunction(() => {
     const content = document.querySelector('[data-shot="page"]') ?? document.getElementById('root');
@@ -140,12 +153,13 @@ async function capture(page: Page, session: Awaited<ReturnType<typeof prepareRev
     await password.nth(1).fill('review-password');
     await page.locator('form button[type="submit"]').click();
   }
-  if (surface === 'dashboard-create') {
-    await page.locator('[data-shot="new-button"]').press('Enter');
-    await expect(page.getByRole('dialog')).toBeVisible();
+  if (surface) {
+    await page.locator(surface.trigger).press('Enter');
+    await expect(page.getByRole('dialog').or(page.getByRole('alertdialog'))).toBeVisible();
   }
   await expect.poll(session.quiet, { intervals: [75, 150, 250] }).toBe(true);
   await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   const measurement = await measure(page);
   const header = await page.evaluate(() => {
     const heading = document.querySelector('[data-shot="page"] h1') ?? document.querySelector('main h1');
@@ -157,7 +171,7 @@ async function capture(page: Page, session: Awaited<ReturnType<typeof prepareRev
     const rows = new Set(controls.map(({ top }) => Math.round(top / 8))).size;
     return { height: Math.round(bar.getBoundingClientRect().height), rows, widest: Math.max(0, ...controls.map(({ width }) => width)), controls };
   });
-  const slug = surface ?? (route === '/' ? 'home' : route.slice(1).replace(/\//g, '--').replace(/:/g, ''));
+  const slug = surface?.name ?? (route === '/' ? 'home' : route.slice(1).replace(/\//g, '--').replace(/:/g, ''));
   const sample = `${slug}.${state}.${width}.${theme}.${language}`;
   const out = process.env.CONSOLE_REVIEW_DIR ?? path.resolve('review-evidence');
   const directory = path.join(out, process.env.CONSOLE_REVIEW_PHASE ?? mode!);
@@ -234,11 +248,12 @@ if (mode === 'checks') {
 
 if (mode && mode !== 'checks') {
   const compare = mode === 'comparison';
+  const phone = mode === 'phone';
   // `headers` measures every page header at the two desktop widths and writes JSON only.
   const headers = mode === 'headers';
-  const statesToCapture = compare || headers ? ['populated'] as const : states;
+  const statesToCapture = compare || headers || phone ? ['populated'] as const : states;
   const reviewWidths = headers ? [1024, 1440] : compare ? [390, 1024, 1440] : widths;
-  const reviewLanguages = compare || headers ? ['en'] : languages;
+  const reviewLanguages = compare || headers || phone ? ['en'] : languages;
   const reviewThemes = headers ? ['dark'] : themes;
   const routeGroups = compare || process.env.CONSOLE_REVIEW_BATCH !== '1'
     ? reviewRoutes.filter((route) => !compare || comparison.has(route)).map((route) => [route])
@@ -259,9 +274,21 @@ if (mode && mode !== 'checks') {
           await test.step(route, () => capture(page, session, route, state, width, theme, language, index > 0));
         }
         if (compare && first === '/dashboards') {
-          await capture(page, session, first, state, width, theme, language, false, 'dashboard-create');
+          await capture(page, session, first, state, width, theme, language, false,
+            { name: 'dashboard-create', trigger: '[data-shot="new-button"]' });
         }
       });
     }
+  }
+  if (phone) for (const { route, name, trigger, phoneOnly } of [
+    { route: '/dashboards', name: 'dashboard-create', trigger: '[data-shot="new-button"]' },
+    { route: '/admin/tenants/:token', name: 'tenant-delete-dialog', trigger: '[data-shot="tenant-delete"]' },
+    { route: '/', name: 'phone-navigation', trigger: '[data-sidebar="trigger"]', phoneOnly: true },
+  ]) for (const width of phoneOnly ? [390] : widths) for (const theme of themes) {
+    test(`${name} ${width} ${theme}`, async ({ page, baseURL }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 970 });
+      const session = await prepareReview(page, route, 'populated', 'en', theme, baseURL!);
+      await capture(page, session, route, 'populated', width, theme, 'en', false, { name, trigger });
+    });
   }
 }

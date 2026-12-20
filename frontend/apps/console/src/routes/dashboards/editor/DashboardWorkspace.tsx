@@ -14,7 +14,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ClipboardPaste, Download, FlaskConical, History, Redo2, Share2, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, Download, Ellipsis, FlaskConical, History, Redo2, Share2, Trash2, Undo2 } from 'lucide-react';
 import { mayWrite } from '@/lib/scope';
 import {
   addWidget,
@@ -92,6 +92,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { PageShell } from '@/components/ui/page-shell';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
+import './dashboard-phone.css';
 import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Combobox } from '@/components/ui/combobox';
@@ -100,7 +101,15 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+  DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
+import { useIsMobile } from '@/lib/hooks/use-mobile';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
@@ -502,6 +511,9 @@ export function DashboardWorkspace({
   const navigate = useNavigate();
   const { toast } = useToast();
   const confirm = useConfirm();
+  const compact = useIsMobile(640);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const afterActionsClose = useRef<(() => void) | null>(null);
   const { claims } = useAuth();
   // A member limited to part of the tenant is served only the published version, so they
   // view even when their role names dashboard:write.
@@ -915,6 +927,7 @@ export function DashboardWorkspace({
         title: t('deleteTitle'),
         description: t('deleteConfirm', { token }),
         confirmLabel: t('delete'),
+        returnFocusTo: actionsTrigger.current,
       }))
     )
       return;
@@ -946,7 +959,8 @@ export function DashboardWorkspace({
 
   // Version history is read through endpoints a member limited to part of the tenant is refused,
   // so the button is not offered to one.
-  const historyButton = !mayWrite(claims, 'dashboard:read') ? null : (
+  const canReadHistory = mayWrite(claims, 'dashboard:read');
+  const historyButton = canReadHistory && (
     <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)} data-shot="dashboard-history">
       <History size={14} /> {t('workspaceHistory')}
     </Button>
@@ -978,6 +992,17 @@ export function DashboardWorkspace({
     URL.revokeObjectURL(url);
   };
 
+  const exportItems = (clone: () => void) => (
+    <>
+      <DropdownMenuItem onSelect={downloadExport}>{t('workspaceDownloadJson')}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void copyExport(false)}>{t('workspaceCopyJson')}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void copyExport(true)}>{t('workspaceCopyTemplate')}</DropdownMenuItem>
+      {canEdit && (
+        <DropdownMenuItem onSelect={clone}>{t('workspaceClone')}</DropdownMenuItem>
+      )}
+    </>
+  );
+
   const exportMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -986,25 +1011,22 @@ export function DashboardWorkspace({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={downloadExport}>{t('workspaceDownloadJson')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void copyExport(false)}>{t('workspaceCopyJson')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void copyExport(true)}>{t('workspaceCopyTemplate')}</DropdownMenuItem>
-        {canEdit && (
-          <DropdownMenuItem onSelect={() => setCloneOpen(true)}>{t('workspaceClone')}</DropdownMenuItem>
-        )}
+        {exportItems(() => setCloneOpen(true))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
   // Preview toggle + (when on) a generator picker. Shown in both modes so an author
   // can lay out against synthetic data or review it.
+  const viewportValue = viewportWidth === undefined ? 'container' : String(viewportWidth);
+  const changeViewport = (value: string) => setViewportWidth(value === 'container' ? undefined : Number(value));
   const previewControl = (
     <div className="flex items-center gap-2">
       <div className="w-40">
         <Select
           ariaLabel={t('workspaceViewportLabel')}
-          value={viewportWidth === undefined ? 'container' : String(viewportWidth)}
-          onChange={(value) => setViewportWidth(value === 'container' ? undefined : Number(value))}
+          value={viewportValue}
+          onChange={changeViewport}
         >
           <SelectItem value="container">{t('workspaceViewportContainer')}</SelectItem>
           {PREVIEW_WIDTHS.map((width) => (
@@ -1051,8 +1073,101 @@ export function DashboardWorkspace({
     </Button>
   );
 
+  // Return focus before opening a second modal so its focus scope starts at the button.
+  const restoreActionsFocus = (event: Event) => {
+    const trigger = actionsTrigger.current;
+    if (!trigger?.isConnected) return;
+    event.preventDefault();
+    trigger.focus();
+  };
+  const mobileActions = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button ref={actionsTrigger} variant="outline" size="sm">
+          <Ellipsis size={16} aria-hidden /> {t('common:colActions')}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto [&>[role=menuitem]]:min-h-10"
+        onCloseAutoFocus={(event) => {
+          const next = afterActionsClose.current;
+          afterActionsClose.current = null;
+          if (next) {
+            restoreActionsFocus(event);
+            next();
+          }
+        }}
+      >
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger><Download /> {t('workspaceExport')}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="[&>[role=menuitem]]:min-h-10">
+            {exportItems(() => { afterActionsClose.current = () => setCloneOpen(true); })}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        {canReadHistory && (
+          <DropdownMenuItem onSelect={() => { afterActionsClose.current = () => setHistoryOpen(true); }}>
+            <History /> {t('workspaceHistory')}
+          </DropdownMenuItem>
+        )}
+        {canEdit && (
+          <DropdownMenuItem onSelect={() => {
+            afterActionsClose.current = () => setShareTrigger(actionsTrigger.current);
+          }}>
+            <Share2 /> {t('share')}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuCheckboxItem checked={preview} onCheckedChange={setPreview}>
+          <FlaskConical /> {t('workspacePreview')}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>{t('workspacePreviewSettings')}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuLabel>{t('workspaceViewportLabel')}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              aria-label={t('workspaceViewportLabel')}
+              value={viewportValue}
+              onValueChange={changeViewport}
+            >
+              <DropdownMenuRadioItem value="container">{t('workspaceViewportContainer')}</DropdownMenuRadioItem>
+              {PREVIEW_WIDTHS.map((width) => (
+                <DropdownMenuRadioItem key={width} value={String(width)}>
+                  {t('workspaceViewportWidth', { width })}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            {preview && (
+              <>
+                <DropdownMenuLabel>{t('workspacePreviewPattern')}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  aria-label={t('workspacePreviewPattern')}
+                  value={generator}
+                  onValueChange={(value) => setGenerator(value as SyntheticGenerator)}
+                >
+                  {SYNTHETIC_GENERATORS.map((value) => (
+                    <DropdownMenuRadioItem key={value} value={value}>
+                      {t(`syntheticGenerator_${value}`)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </>
+            )}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        {canEdit && mode !== 'edit' && (
+          <>
+            <DropdownMenuItem onSelect={toggleMode}>{t('workspaceEdit')}</DropdownMenuItem>
+            <DropdownMenuItem className="text-destructive" onSelect={() => { afterActionsClose.current = remove; }}>
+              <Trash2 /> {t('delete')}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   const viewActions = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <>
       <TimeRangeBar
         state={timeRange}
         controls={timeRangeControls}
@@ -1064,29 +1179,33 @@ export function DashboardWorkspace({
       {/* Reachable so edits carried into view mode can be persisted without
           re-entering the editor. */}
       {dirty && saveButton}
-      {previewControl}
-      {exportMenu}
-      {historyButton}
-      {/* Editing, cloning and deleting are refused to a member limited to part of the tenant and to
-          a member without dashboard:write, so neither is offered (not merely disabled). Export and
-          Preview stay: they act on the published definition the caller was already served, in the
-          browser, and make no request of their own. */}
-      {canEdit && (
+      {!compact && (
         <>
-          {shareButton}
-          <Button variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
-            {t('workspaceEdit')}
-          </Button>
-          <Button variant="destructive" size="sm" onClick={remove}>
-            <Trash2 size={14} /> {t('delete')}
-          </Button>
+          {previewControl}
+          {exportMenu}
+          {historyButton}
+          {/* Editing, cloning and deleting are refused to a member limited to part of the tenant and to
+              a member without dashboard:write, so neither is offered (not merely disabled). Export and
+              Preview stay: they act on the published definition the caller was already served, in the
+              browser, and make no request of their own. */}
+          {canEdit && (
+            <>
+              {shareButton}
+              <Button variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
+                {t('workspaceEdit')}
+              </Button>
+              <Button variant="destructive" size="sm" onClick={remove}>
+                <Trash2 size={14} /> {t('delete')}
+              </Button>
+            </>
+          )}
         </>
       )}
-    </div>
+    </>
   );
 
   const editActions = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <>
       {!preview && <WorkspaceConnection hub={liveHub} />}
       {statusEl}
       <div role="group" aria-label={t('workspaceHistoryControls')} className="flex gap-1">
@@ -1130,15 +1249,12 @@ export function DashboardWorkspace({
           {t('layoutFitToLimits')}
         </Button>
       )}
-      {previewControl}
-      {exportMenu}
-      {historyButton}
-      {shareButton}
+      {!compact && <>{previewControl}{exportMenu}{historyButton}{shareButton}</>}
       {saveButton}
       <Button variant="outline" size="sm" onClick={toggleMode}>
         {t('workspaceDone')}
       </Button>
-    </div>
+    </>
   );
 
   if (newerBoard) {
@@ -1168,7 +1284,12 @@ export function DashboardWorkspace({
           </Button>
         </div>
       }
-      action={mode === 'edit' ? editActions : publishedOnly ? undefined : viewActions}
+      action={(mode === 'edit' || !publishedOnly) && (
+        <div className="flex flex-wrap items-center justify-end gap-2 max-sm:justify-start">
+          {mode === 'edit' ? editActions : viewActions}
+          {compact && mobileActions}
+        </div>
+      )}
       // Both modes are full-bleed: the dashboard surface manages its own single
       // scroll region. A non-full-bleed body (padding + its own overflow-auto)
       // around a fixed-height renderer that ALSO scrolls produced a spurious
@@ -1408,6 +1529,7 @@ export function DashboardWorkspace({
       <DashboardImportDrawer
         open
         onOpenChange={setCloneOpen}
+        onCloseAutoFocus={compact ? restoreActionsFocus : undefined}
         title={t('workspaceClone')}
         // Compact, as a save writes it: the pretty-printed export form can be larger than
         // the size limit for a board that is well inside it.
@@ -1435,6 +1557,7 @@ export function DashboardWorkspace({
       token={token}
       open={historyOpen}
       onOpenChange={setHistoryOpen}
+      onCloseAutoFocus={compact ? restoreActionsFocus : undefined}
       // `saved`, not `working`: publish freezes the server draft, which is what
       // `saved` mirrors (and what expectedUpdatedAt is the baseline for).
       saved={saved}

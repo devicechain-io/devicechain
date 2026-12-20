@@ -429,6 +429,7 @@
   "configChangeApplied": "Configuración aplicada como revisión #{{revision}}",
   "importDevices": "Importar",
   "importTitle": "Importar dispositivos desde CSV",
+  "importESIMUnsupported": "La importaci?n de dispositivos no admite inventario de eSIM.",
   "importModeLabel": "Credenciales",
   "importMode_NONE": "Ninguna",
   "importMode_FACTORY_CREDENTIALS": "Credenciales de fábrica",

@@ -46,10 +46,14 @@ for (const width of [1280, 360]) {
       });
 
       await page.goto(route);
-      const share = width === 360
-        ? page.getByRole('button', { name: 'Share', exact: true })
+      const opener = width === 360
+        ? page.getByRole('button', { name: 'Actions', exact: true })
         : page.locator('[data-shot="dashboard-share-button"]').first();
-      await share.press('Enter');
+      const openShare = async () => {
+        await opener.press('Enter');
+        if (width === 360) await page.getByRole('menuitem', { name: 'Share', exact: true }).press('Enter');
+      };
+      await openShare();
       const drawer = page.getByRole('dialog', { name: 'Share Cold-chain overview' });
       const signedIn = drawer.getByRole('tab', { name: 'Signed-in access' });
       await signedIn.focus();
@@ -80,8 +84,8 @@ for (const width of [1280, 360]) {
 
       await page.keyboard.press('Escape');
       await expect(drawer).toHaveCount(0);
-      await expect(share).toBeFocused();
-      await share.press('Enter');
+      await expect(opener).toBeFocused();
+      await openShare();
       await drawer.getByRole('tab', { name: 'Public link' }).click();
       await expect(panel.getByRole('button', { name: 'Create public link' })).toBeVisible();
       await expect(panel.getByTestId('issued-public-link')).toHaveCount(0);

@@ -26,6 +26,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import { listCommandBatches } from '@/lib/api/command-delivery';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -107,21 +108,23 @@ export default function CommandBatchesPage() {
             placeholder={t('filterCommandPlaceholder')}
             aria-label={t('filterCommandLabel')}
           />
-          <Input
-            className="h-9 w-44"
-            value={groupToken}
-            onChange={(e) => setGroupToken(e.target.value)}
-            placeholder={t('filterGroupPlaceholder')}
-            aria-label={t('filterGroupLabel')}
-          />
-          <Combobox
-            className="h-9 w-40"
-            options={TARGET_KIND_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
-            value={targetKind}
-            onChange={setTargetKind}
-            placeholder={t('filterAllTargets')}
-            ariaLabel={t('filterTargetLabel')}
-          />
+          <ListFilters values={[groupToken, targetKind]}>
+            <Input
+              className="h-9 w-44"
+              value={groupToken}
+              onChange={(e) => setGroupToken(e.target.value)}
+              placeholder={t('filterGroupPlaceholder')}
+              aria-label={t('filterGroupLabel')}
+            />
+            <Combobox
+              className="h-9 w-40"
+              options={TARGET_KIND_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+              value={targetKind}
+              onChange={setTargetKind}
+              placeholder={t('filterAllTargets')}
+              ariaLabel={t('filterTargetLabel')}
+            />
+          </ListFilters>
           <Button onClick={() => setCreating(true)} data-shot="new-button">
             <Plus size={16} /> {t('newBatch')}
           </Button>

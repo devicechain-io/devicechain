@@ -34,7 +34,7 @@ import (
 func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
 		&model.DeviceAlias{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{}, &model.DeviceConfigurationRevision{},
 		&model.DeviceConfigurationReport{}, &model.DeviceConfigurationState{}, &model.EntityAttribute{}, &model.AttributeGeneration{},
 		&model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{}, &model.EntityGroupMembership{},

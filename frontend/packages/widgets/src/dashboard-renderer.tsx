@@ -75,6 +75,7 @@ import { readsPeriodHistory } from './period-history';
 import { chartHistory, chartPresentation, wantsExactSeed } from './reading-options';
 import { BoardDevicePicker, OpenBoardContext } from './board-navigation';
 import { ConnectedWidget } from './connected-widget';
+import { TooltipScope } from './controls/tooltip';
 import {
   type WidgetCandidates,
   WidgetCandidatesProvider,
@@ -237,7 +238,7 @@ export function DashboardRenderer({
     : themeRoot;
 
   return (
-    <div
+    <TooltipScope attribute="data-widget-frame-tooltip"><div
       ref={boardRef}
       data-density={effectiveDensity}
       data-columns={columns}
@@ -316,7 +317,7 @@ export function DashboardRenderer({
       </BroadcastMotionContext.Provider>
       </WidgetDensityProvider>
       </WidgetDepthProvider>
-    </div>
+    </div></TooltipScope>
   );
 }
 

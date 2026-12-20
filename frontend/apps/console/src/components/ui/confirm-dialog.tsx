@@ -46,6 +46,8 @@ export interface ConfirmOptions {
   cancelLabel?: string;
   /** When true (default) the confirm button uses the destructive variant. */
   destructive?: boolean;
+  /** Focus destination when the opener itself closes, for example a menu item. */
+  returnFocusTo?: HTMLElement | null;
 }
 
 type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
@@ -71,6 +73,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   // OUTSIDE a state updater (updaters must stay pure — a resolve inside one is
   // double-invoked under StrictMode) and without stale closures.
   const pendingRef = React.useRef<PendingRequest | null>(null);
+  const returnFocus = React.useRef<HTMLElement | null>(null);
 
   const confirm = React.useCallback<ConfirmFn>(
     (options) =>
@@ -80,6 +83,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         pendingRef.current?.resolve(false);
         const request: PendingRequest = { options, resolve };
         pendingRef.current = request;
+        returnFocus.current = options.returnFocusTo ?? null;
         setPending(request);
       }),
     [],
@@ -133,9 +137,17 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             // wire it (don't pass the prop, or the linkage breaks).
             {...(description == null ? { 'aria-describedby': undefined } : {})}
             data-shot="confirm"
+            onCloseAutoFocus={(event) => {
+              const target = returnFocus.current;
+              returnFocus.current = null;
+              if (!target?.isConnected) return;
+              event.preventDefault();
+              target.focus();
+            }}
             className={cn(
               'fixed left-1/2 top-1/2 z-50 grid w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4',
               'rounded-lg border bg-background p-6 shadow-lg',
+              'max-sm:max-h-[calc(100dvh-2rem)] max-sm:overflow-y-auto max-sm:overscroll-y-contain max-sm:wrap-anywhere',
               'data-[state=open]:animate-in data-[state=closed]:animate-out',
               'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
               'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',

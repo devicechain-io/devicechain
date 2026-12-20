@@ -200,7 +200,7 @@ export function AsyncCombobox({
           aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
           disabled={disabled}
           data-state={open ? 'open' : 'closed'}
-          className={cn(triggerClasses, '[@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', className)}
+          className={cn(triggerClasses, 'max-sm:min-h-10 max-sm:max-w-full [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', className)}
           onKeyDown={(e) => {
             // The clear control is a pointer target nested in the trigger; this is its keyboard way.
             if (allowClear && selected && (e.key === 'Backspace' || e.key === 'Delete')) {

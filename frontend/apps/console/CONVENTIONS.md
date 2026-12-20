@@ -156,6 +156,8 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 - **Pass bare buttons to `action`; the shell lays them out.** It right-aligns them, puts a
   gap between them, and wraps them below the description when the header runs out of room.
   One button or several, just pass them (a fragment is fine).
+- Use [`ListFilters`](src/components/ui/list-filters.tsx) for list criteria. Search stays in
+  the toolbar. Pass each criterion's current value, or whether it differs from its default.
 - [`SectionPanel`](src/components/ui/section-panel.tsx) — the titled card. One per tab; it
   supplies its own border/heading, so don't wrap already-bordered content in it (that
   double-borders).

@@ -429,6 +429,7 @@
   "configChangeApplied": "配置已作为修订版本 #{{revision}} 应用",
   "importDevices": "导入",
   "importTitle": "从 CSV 导入设备",
+  "importESIMUnsupported": "??????? eSIM ???",
   "importModeLabel": "凭据",
   "importMode_NONE": "无",
   "importMode_FACTORY_CREDENTIALS": "出厂凭据",
