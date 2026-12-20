@@ -47,10 +47,11 @@ func writtenDigest(t *testing.T, w *fakeWriter) string {
 }
 
 // nonWireFields drops the zero values of fields added to Message for consumers
-// and the process-local reservation callback.
+// and the process-local reservation callback and async queue timestamp.
 // This preserves the original producer snapshot while still detecting a producer
 // that sets broker delivery metadata, including the stream's creation time.
 var nonWireFields = regexp.MustCompile(`liveReadingCredit:\(func\(\) error\)\(nil\), |holdLiveReadingCredit:false, |, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)|` +
+	regexp.QuoteMeta(fmt.Sprintf("QueuedAt:%#v, ", time.Time{})) + "|" +
 	regexp.QuoteMeta(fmt.Sprintf(", StreamGeneration:%#v", time.Time{})))
 
 func publishedForm(m messaging.Message) string {
@@ -60,6 +61,11 @@ func publishedForm(m messaging.Message) string {
 func TestPublishedFormRetainsSetStreamGeneration(t *testing.T) {
 	msg := messaging.Message{StreamGeneration: time.Unix(1_700_000_000, 0).UTC()}
 	assert.Contains(t, publishedForm(msg), fmt.Sprintf("StreamGeneration:%#v", msg.StreamGeneration))
+}
+
+func TestPublishedFormRetainsSetQueueTime(t *testing.T) {
+	msg := messaging.Message{QueuedAt: time.Now()}
+	assert.Contains(t, publishedForm(msg), fmt.Sprintf("QueuedAt:%#v", msg.QueuedAt))
 }
 
 func TestGoldenLwm2mEmitWritesUnchanged(t *testing.T) {

@@ -31,7 +31,7 @@ func init() {
 func checkOrdinaryDisconnectAfterDeath(t *testing.T, logs *dctest.LogSink, nmgr *NatsManager, detectedBy string) {
 	t.Helper()
 	waitFor(t, "the ordinary disconnect record", func() bool {
-		return ownLog(logs, nmgr, "Disconnected from NATS; retrying indefinitely") != nil
+		return ownLog(logs, nmgr, "Disconnected from NATS; retrying until the outage limit") != nil
 	})
 	want := map[string]float64{deadByPing: 0, deadByWrite: 0}
 	want[detectedBy] = 1
@@ -291,7 +291,7 @@ func TestTheDisconnectHandlerAttributesOnce(t *testing.T) {
 				prefix := map[string]string{
 					deadByWrite: "Disconnected from NATS: a write to the server made no progress",
 					deadByPing:  "Disconnected from NATS: the server left 2 pings",
-					"":          "Disconnected from NATS; retrying indefinitely",
+					"":          "Disconnected from NATS; retrying until the outage limit",
 				}[s.want]
 				if !strings.HasPrefix(msg, prefix) {
 					t.Errorf("step %d (%s): logged %q, want a record starting %q", i, s.event, msg, prefix)

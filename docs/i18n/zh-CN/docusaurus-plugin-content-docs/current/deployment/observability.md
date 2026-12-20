@@ -60,10 +60,23 @@ GraphQL 变量或文档正文。记录内容包括租户 ID、传输方式、操
 
 每个功能领域服务使用 Prometheus 客户端指标，并提供两个标准 Kubernetes 探针：
 
-- **`/healthz`**：存活检查，判断进程是否仍能工作，还是需要重启。服务与消息代理连接永久关闭后检查失败，使 Kubernetes 重启 Pod。流读取循环若连续两分钟读取失败，期间没有代理响应，也会结束进程并由 Kubernetes 重启。此前按逐渐增加、最长五秒的间隔重试。安静流的循环每几秒检查代理是否仍响应，重新连接成功也算响应，因此相隔数分钟的两次失败算作两次，而不是一次持续的失败；长时间的代理中断在代理恢复后，也不会导致服务重启。单纯代理不可达不算读取失败：读取等待，服务持续重连，代理恢复后继续。参见[容器重启](#container-restarts)。
+- **`/healthz`**：存活检查，判断进程是否仍能工作，还是需要重启。服务与消息代理的连接永久关闭后，检查失败，Kubernetes 会重启 Pod。流读取循环若连续两分钟读取失败，期间没有代理响应，也会结束进程并由 Kubernetes 重启。此前按逐渐增加、最长五秒的间隔重试。空闲流的循环每几秒检查代理是否仍响应，重连成功也算响应。等待不可达的代理不算读取失败，持续断开连接另有时限。参见[容器重启](#container-restarts)。
 - **`/readyz`**：就绪检查，判断是否可接收流量。未就绪服务会被 Kubernetes Service 从流量轮转中排除，参见[部署与 Operator](./kubernetes-operator.md)。
 
 所有 Pod 使用同一约定，因此监控栈统一抓取整个实例，无需逐服务集成。
+
+**消息代理中断期间**，服务在重连时仍可能处于就绪状态。请在日志中查找
+`Disconnected from NATS` 和 `Reconnected to NATS`。客户端仍按原有容量上限缓冲待发布的消息。
+即使等待确认已超时，消息仍可能在重连时送达。请先检查结果再重试。
+
+主连接或身份验证连接**连续断开约一小时后**，服务会关闭该连接并丢弃其中待发送的消息。
+每次成功重连后，下次中断都会重新计时。仅回放连接中断不会触发服务重启。
+外部 MQTT 消息从进入解码队列起，在本地队列中最多等待约一小时。排队时间和断开连接的时间
+分别计算，因此消息可能在入队一小时后才送达。
+
+请在服务日志中查找 `NATS outage limit reached`，并检查 `/healthz` 是否返回 HTTP 503。
+Kubernetes 会重启 Pod。如果代理仍不可用，服务启动时会等待主连接最多 60 秒，启动失败后
+Kubernetes 会重试。持久消费者从上次确认的位置继续消费。仅保存在内存中的读数可能丢失。
 
 ### 消息结果 {#message-results}
 
@@ -432,7 +445,7 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 
 - **`devicechain_eventsources_external_mqtt_owner{source}`**：读取来源的 Pod 为 1，其他为 0。每个 Pod 从启动起为每个外部来源导出，以 `sum` 合并，1 健康。
 - **`devicechain_eventsources_total_msg_not_owner{source}`**：失去所有权后仍投递给旧 Pod 的消息，直接丢弃不存储，因为接管 Pod 收到相同消息。
-- **`devicechain_eventsources_total_msg_publish_failed{source}`**：已从你的代理读取并解码，但因发布到平台事件流失败而未存储的来源事件。该来源不重试，因此每一条都会丢失。Pod 日志为每条记录一行，注明来源和租户。速率大于 0 表示平台自身的代理在拒绝或无响应，应检查平台代理，而不是你的代理。
+- **`devicechain_eventsources_total_msg_publish_failed{source}`** 统计在本地队列中过期（包括解码期间过期）的外部 MQTT 消息，以及向平台入站事件流发布失败或未收到确认的消息。来源不会重试。过期的消息会被丢弃。等待确认超时的消息仍可能在重连后存入代理。
 
 来源以一个“窗口”的方式发布：同时有多条事件等待平台代理确认，而不是每个解码 worker 一次只等一条确认。在有复制的代理上（一次确认约 11 毫秒），后者会把一个来源限制在整个集群约每秒 440 条事件，因为每个来源只由一个 Pod 读取。
 
@@ -442,7 +455,7 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 
 总和两分钟不为 1 时，`ExternalMqttSourceNotReadByOnePod`（warning）触发。0 表示无人读取，期间外部代理投递内容丢失；最近接管 Pod 日志说明原因。没有外部来源的安装不导出此序列，告警安静。
 
-来源因发布失败持续丢失事件（`devicechain_eventsources_total_msg_publish_failed` 上升）十分钟时，`ExternalMqttSourceLosingEvents`（warning）触发。这些事件已从你的代理读取，已经丢失，应检查平台的消息代理，而不是你的代理；event-sources 日志注明每条的来源和租户。单次突发（例如停止时放弃等待而仍在途的事件）会自行消退，不会触发。
+当 `devicechain_eventsources_total_msg_publish_failed` 持续上升十分钟时，会触发 `ExternalMqttSourceLosingEvents`（警告）。请在 event-sources 日志中查看来源、租户和错误，检查平台的消息代理，并在重发前确认消息是否已延迟送达。短暂的突增不会触发此告警。
 
 最近十分钟内，MQTT 来源只要在租户的摄取上限处丢弃了任何消息（`devicechain_eventsources_total_msg_shed_acknowledged` 上升），`MqttIngestShedAfterAcknowledgement`（warning）立即触发。它没有等待期，因为平台停顿造成的丢弃只持续数秒。这些消息在丢弃之前，代理已向设备确认（PUBACK），设备不会重发：它们是丢失，而不是延后。原因要么是租户发送量超过其上限，要么是平台短暂停顿后积压的消息一起到达。该计数器带有来源而非租户：请按丢弃等级对比 `total_msg_rate_limited` 和 `total_msg_reading_limited`，把日志级别调到 `debug` 以查看租户，核对其上限与设备实际发送量，并在消息代理日志中查找耗时过长的内部订阅。HTTP 的丢弃会以 `429` 应答并被重试，因此不计入此处。
 
