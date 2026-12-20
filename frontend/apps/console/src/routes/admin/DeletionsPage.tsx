@@ -14,6 +14,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Pagination } from '@/components/ui/pagination';
 import { listTenantDeletions } from '@/lib/api/admin';
@@ -90,18 +91,21 @@ export default function DeletionsPage() {
       title={t('deletionsTitle')}
       description={t('deletionsDescription')}
       action={
-        <div className="flex gap-1">
-          {FILTERS.map((f) => (
-            <Button
-              key={f}
-              variant={filter === f ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => changeFilter(f)}
-            >
-              {t(`deletionsFilter_${f}`)}
-            </Button>
-          ))}
-        </div>
+        <ListFilters values={[filter !== 'all']}>
+          <div className="flex flex-wrap gap-1">
+            {FILTERS.map((f) => (
+              <Button
+                key={f}
+                variant={filter === f ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={filter === f}
+                onClick={() => changeFilter(f)}
+              >
+                {t(`deletionsFilter_${f}`)}
+              </Button>
+            ))}
+          </div>
+        </ListFilters>
       }
     >
       {loading && !deletions ? (

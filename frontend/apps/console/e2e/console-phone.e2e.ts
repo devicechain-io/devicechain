@@ -1,8 +1,77 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { navigateReview, prepareReview, publicRoutes, reviewPath, reviewRoutes } from './review-fixtures';
+
+async function openPhoneRoute(page: Page, baseURL: string, route: string, search = '') {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await prepareReview(page, route, 'populated', 'en', 'light', baseURL);
+  await navigateReview(page, reviewPath(route, 'populated') + search, false);
+}
+
+for (const { name, route, selector } of [
+  { name: 'Devices row', route: '/devices', selector: 'tbody tr' },
+  { name: 'dashboard widget', route: '/dashboards/:token', selector: '[data-widget="reading-1"]' },
+]) {
+  test(`the first ${name} fits on the first screen at 390 px`, async ({ page, baseURL }) => {
+    await openPhoneRoute(page, baseURL!, route);
+    const first = page.locator(selector).first();
+    await expect(first).toBeInViewport();
+    // Tables can scroll horizontally. Require the entire height of the first row.
+    await expect.poll(async () => {
+      const box = await first.boundingBox();
+      return box !== null && box.y >= 0 ? box.y + box.height : Infinity;
+    }).toBeLessThanOrEqual(640);
+  });
+}
+
+test('device filters announce their count and return focus to the trigger', async ({ page, baseURL }) => {
+  await openPhoneRoute(page, baseURL!, '/devices', '?q=pier&type=temperature-sensor');
+  await expect(page.getByRole('searchbox', { name: 'Search' })).toHaveValue('pier');
+  const trigger = page.getByRole('button', { name: /^Filters/ });
+  await expect(trigger).toHaveAccessibleName('Filters (1)');
+  await trigger.press('Enter');
+  const filters = page.getByRole('dialog', { name: 'Filters' });
+  await expect(filters).toBeVisible();
+  await filters.getByRole('button', { name: 'Clear filters' }).press('Enter');
+  await expect(page).toHaveURL(/\/devices$/);
+  await page.keyboard.press('Escape');
+  await expect(filters).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAccessibleName('Filters');
+});
+
+test('dashboard actions work from the keyboard and return focus after cancellation', async ({ page, baseURL }) => {
+  await openPhoneRoute(page, baseURL!, '/dashboards/:token');
+  const trigger = page.getByRole('button', { name: 'Actions', exact: true });
+  await trigger.press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: 'Export', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('menuitem', { name: 'Download JSON' })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+
+  await trigger.press('ArrowDown');
+  await page.getByRole('menuitem', { name: 'History', exact: true }).press('Enter');
+  const history = page.getByRole('dialog', { name: 'Version history' });
+  await expect(history).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(history).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await trigger.press('ArrowDown');
+  await page.keyboard.press('End');
+  await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const confirmation = page.getByRole('dialog', { name: 'Delete dashboard' });
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Cancel' }).press('Enter');
+  await expect(confirmation).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(page).toHaveURL(/\/dashboards\/cold-chain-overview$/);
+});
 
 test('every console route fits the page at 390 px', async ({ browser, baseURL }) => {
   test.setTimeout(240_000);

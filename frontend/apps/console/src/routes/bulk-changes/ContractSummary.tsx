@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/bulkChanges';
 import { useTranslation } from 'react-i18next';
 import { formatDuration, formatNumber } from '@/lib/format';
 import { valueTypeLabel } from './valueTypes';

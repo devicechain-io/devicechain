@@ -23,7 +23,7 @@ export function Disclosure({
     <div className={className}>
       <button type="button"
         aria-expanded={open} aria-controls={contentId} onClick={() => setOpen(value => !value)}
-        className={cn('inline-flex min-h-6 max-w-full items-center gap-1 rounded-sm text-start text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        className={cn('inline-flex min-h-6 max-w-full items-center gap-1 rounded-sm text-start text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-sm:min-h-10 max-sm:min-w-10',
           triggerClassName)}>
         <ChevronRight aria-hidden className={cn('size-4 shrink-0 motion-safe:transition-transform rtl:rotate-180', open && 'rotate-90 rtl:rotate-90')} />
         {summary}

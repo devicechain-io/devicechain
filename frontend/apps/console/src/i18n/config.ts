@@ -21,7 +21,6 @@ import LanguageDetector from 'i18next-browser-languagedetector';
 import { LOADERS } from './catalogLoaders';
 
 import enCommon from './locales/en/common.json';
-import enBulkChanges from './locales/en/bulkChanges.json';
 import enLogin from './locales/en/login.json';
 import enNav from './locales/en/nav.json';
 import enUserMenu from './locales/en/userMenu.json';
@@ -170,7 +169,6 @@ export const NAMESPACES = [
 const enResources = {
   en: {
     common: enCommon,
-    bulkChanges: enBulkChanges,
     login: enLogin,
     nav: enNav,
     userMenu: enUserMenu,

@@ -35,6 +35,8 @@ const RadioGroupItem = React.forwardRef<
       'aspect-square size-4 rounded-full border border-primary text-primary shadow',
       'focus:outline-none focus-visible:ring-1 focus-visible:ring-ring',
       'disabled:cursor-not-allowed disabled:opacity-50',
+      'max-sm:relative max-sm:grid max-sm:size-10 max-sm:place-items-center max-sm:border-transparent max-sm:shadow-none',
+      'max-sm:before:absolute max-sm:before:size-4 max-sm:before:rounded-full max-sm:before:border max-sm:before:border-primary max-sm:before:content-[""]',
       className,
     )}
     {...props}

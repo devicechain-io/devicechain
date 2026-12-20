@@ -9,6 +9,7 @@ import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import { listAuditEvents, type AuditEvent } from '@/lib/api/audit';
 import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -110,13 +111,16 @@ export default function AuditPage() {
       description={t('description')}
       action={
         <div className="flex items-center gap-2">
-          <Combobox
-            className="h-9 w-44"
-            placeholder={t('allOperationsPlaceholder')}
-            value={operation}
-            onChange={setOperation}
-            options={operationOptions}
-          />
+          <ListFilters values={[operation]}>
+            <Combobox
+              className="h-9 w-44"
+              placeholder={t('allOperationsPlaceholder')}
+              ariaLabel={t('colOperation')}
+              value={operation}
+              onChange={setOperation}
+              options={operationOptions}
+            />
+          </ListFilters>
           <Input
             className="h-9 w-48"
             placeholder={t('actorPlaceholder')}

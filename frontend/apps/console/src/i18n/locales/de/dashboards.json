@@ -141,6 +141,8 @@
   "workspaceCopyTemplate": "Als Vorlage kopieren (ungebunden)",
   "workspacePreview": "Vorschau",
   "workspacePreviewHint": "Vorschau mit synthetischen Daten (kein Gerät erforderlich)",
+  "workspacePreviewSettings": "Vorschaueinstellungen",
+  "workspacePreviewPattern": "Musterdatenverlauf",
   "workspaceViewportLabel": "Vorschaubreite",
   "workspaceViewportContainer": "Container",
   "workspaceViewportWidth": "{{width}} px",

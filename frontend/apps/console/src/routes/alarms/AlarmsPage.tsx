@@ -23,6 +23,7 @@ import {
 import { errMessage, useReload } from '@/routes/common';
 import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -351,32 +352,37 @@ export default function AlarmsPage() {
       }
       action={
         <div className="flex items-center gap-2">
-          <Combobox
-            className="h-9 w-36"
-            placeholder={t('allStates')}
-            value={state}
-            onChange={setFilter(STATE_PARAM)}
-            options={stateOptions}
-          />
-          <Combobox
-            className="h-9 w-40"
-            placeholder={t('allSeverities')}
-            value={severity}
-            onChange={setFilter(SEVERITY_PARAM)}
-            options={severityOptions}
-          />
-          <Combobox
-            className="h-9 w-44"
-            placeholder={t('anyAck')}
-            value={ack}
-            onChange={setFilter(ACK_PARAM)}
-            options={ackOptions}
-          />
-          {capability.data && !capability.error && <Combobox
-            ariaLabel={t('alarmMaintenance:historyFilter')} placeholder={t('alarmMaintenance:historyAny')}
-            value={history} onChange={setFilter(HISTORY_PARAM)}
-            options={historyOptions}
-          />}
+          <ListFilters values={[state, severity, ack, history]}>
+            <Combobox
+              className="h-9 w-36"
+              placeholder={t('allStates')}
+              ariaLabel={t('common:colStatus')}
+              value={state}
+              onChange={setFilter(STATE_PARAM)}
+              options={stateOptions}
+            />
+            <Combobox
+              className="h-9 w-40"
+              placeholder={t('allSeverities')}
+              ariaLabel={t('colSeverity')}
+              value={severity}
+              onChange={setFilter(SEVERITY_PARAM)}
+              options={severityOptions}
+            />
+            <Combobox
+              className="h-9 w-44"
+              placeholder={t('anyAck')}
+              ariaLabel={t('colAcknowledged')}
+              value={ack}
+              onChange={setFilter(ACK_PARAM)}
+              options={ackOptions}
+            />
+            {capability.data && !capability.error && <Combobox
+              ariaLabel={t('alarmMaintenance:historyFilter')} placeholder={t('alarmMaintenance:historyAny')}
+              value={history} onChange={setFilter(HISTORY_PARAM)}
+              options={historyOptions}
+            />}
+          </ListFilters>
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}

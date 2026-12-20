@@ -16,6 +16,7 @@ import {
 import { tenantFilterOptions } from './auditTenantOptions';
 import { isoTime, type CsvColumn } from '@/lib/csv';
 import { ExportCsvButton } from '@/components/ExportCsvButton';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -151,20 +152,24 @@ export default function AdminAuditPage() {
       description={t('description')}
       action={
         <div className="flex items-center gap-2">
-          <Combobox
-            className="h-9 w-56"
-            placeholder={t('allTenantsPlaceholder')}
-            value={tenant}
-            onChange={setTenant}
-            options={tenantOptions}
-          />
-          <Combobox
-            className="h-9 w-44"
-            placeholder={t('allCategoriesPlaceholder')}
-            value={category}
-            onChange={setCategory}
-            options={categoryOptions}
-          />
+          <ListFilters values={[tenant, category]}>
+            <Combobox
+              className="h-9 w-56"
+              placeholder={t('allTenantsPlaceholder')}
+              ariaLabel={t('colTenant')}
+              value={tenant}
+              onChange={setTenant}
+              options={tenantOptions}
+            />
+            <Combobox
+              className="h-9 w-44"
+              placeholder={t('allCategoriesPlaceholder')}
+              ariaLabel={t('colCategory')}
+              value={category}
+              onChange={setCategory}
+              options={categoryOptions}
+            />
+          </ListFilters>
           <Input
             className="h-9 w-48"
             placeholder={t('filterByActorPlaceholder')}

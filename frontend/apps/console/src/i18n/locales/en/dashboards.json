@@ -141,6 +141,8 @@
   "workspaceCopyTemplate": "Copy as template (unbound)",
   "workspacePreview": "Preview",
   "workspacePreviewHint": "Preview with synthetic data (no device required)",
+  "workspacePreviewSettings": "Preview settings",
+  "workspacePreviewPattern": "Sample data pattern",
   "workspaceViewportLabel": "Preview width",
   "workspaceViewportContainer": "Container",
   "workspaceViewportWidth": "{{width}} px",
