@@ -1,4 +1,5 @@
 {
+  "canvasLabelOverflow": "标签文字显示不全。请增加组件高度、减小字号或缩短文字。",
   "widgetTypeAlarmTimeline": "告警时间线",
   "widgetTypePresenceTransitions": "连接状态变化",
   "widgetLabelCommandConfirmation": "发送前确认",

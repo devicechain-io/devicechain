@@ -1,4 +1,5 @@
 {
+  "canvasLabelOverflow": "El texto de la etiqueta se corta. Aumenta la altura del widget, reduce el tamaño de letra o acorta el texto.",
   "widgetTypeAlarmTimeline": "Cronología de alarmas",
   "widgetTypePresenceTransitions": "Transiciones de presencia",
   "widgetLabelCommandConfirmation": "Confirmar antes de enviar",

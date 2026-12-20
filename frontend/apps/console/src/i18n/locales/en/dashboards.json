@@ -1,4 +1,5 @@
 {
+  "canvasLabelOverflow": "Label text is clipped. Make the widget taller, reduce the font size, or shorten the text.",
   "widgetTypeAlarmTimeline": "Alarm timeline",
   "widgetTypePresenceTransitions": "Presence transitions",
   "widgetLabelCommandConfirmation": "Confirm before sending",

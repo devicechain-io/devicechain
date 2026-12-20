@@ -155,6 +155,34 @@
   color: var(--air-soft);
   font-size: clamp(.82rem, 1.35vw, 1.24rem);
 }
+.broadcast[data-whole-board] { overflow: auto; }
+.broadcast[data-whole-board] .broadcast-mast {
+  min-height: 48px;
+  padding-block: 5px;
+  flex-shrink: 0;
+}
+.broadcast[data-whole-board] .broadcast-frame:not([data-focus]) {
+  padding-block: clamp(8px, 1.2vh, 14px);
+}
+.broadcast[data-whole-board] .broadcast-footer {
+  min-height: 0;
+  flex-shrink: 0;
+  padding-block: 10px 13px;
+}
+.broadcast[data-whole-board] .broadcast-program {
+  display: inline-flex;
+  margin: 0 14px 0 0;
+}
+.broadcast[data-whole-board] .broadcast-summary .broadcast-kicker { display: inline-block; }
+.broadcast[data-whole-board] .broadcast-summary h1 {
+  font-size: clamp(1.35rem, 2.25vw, 2.625rem);
+  line-height: 1.12;
+  margin: .1em 0 0;
+}
+.broadcast[data-whole-board] .broadcast-summary p {
+  font-size: clamp(.82rem, 1.1vw, 1.05rem);
+  margin-top: .2em;
+}
 .broadcast[data-cut] .broadcast-footer {
   background: var(--air-alarm-bg);
   box-shadow: inset 5px 0 var(--air-alarm);
