@@ -1,10 +1,10 @@
 {
-  "preview": "预览",
   "title": "批量变更",
   "name": "名称",
   "dispatch": "下发状态",
   "evidence": "证据状态",
   "kind": "变更类型",
+  "kindPreview": "预览",
   "all_dispatch": "所有下发状态",
   "all_evidence": "所有证据状态",
   "all_kind": "所有变更类型",

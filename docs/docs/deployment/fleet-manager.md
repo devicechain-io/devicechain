@@ -1,8 +1,8 @@
 ---
-title: Fleet manager (Preview)
+title: Fleet manager
 ---
 
-# Fleet manager (Preview) {#fleet-manager}
+# Fleet manager {#fleet-manager}
 
 The fleet manager runs on a **management cluster**, separate from the clusters that run your
 DeviceChain instances. In this release it is **observation-only**: it records that a fleet manager
@@ -10,9 +10,9 @@ exists on the cluster and runs an observer of that record. It holds no credentia
 and does not create, change or remove any instance. Enrolling instance clusters and running
 operations on them come in later releases.
 
-The fleet manager, its chart and the `dcctl fleet-manager` commands are **Preview**: they may change
-in a minor release, and the release notes say when they do (see the
-[versioning policy](./versioning-policy.md#preview-interfaces)).
+The observer, its chart values and `dcctl fleet-manager install` and `uninstall` are covered by the
+[versioning policy](./versioning-policy.md#compatibility-surfaces). The optional fleet provider and
+its settings and commands are still in Preview.
 
 ## What is installed {#what-is-installed}
 

@@ -196,8 +196,13 @@ func (api *Api) CommandGrantsClear(ctx context.Context, stamp control.PolicyStam
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != stamp.Tenant || stamp.Epoch <= 0 || stamp.Revision <= 0 {
 		return time.Time{}, false, errControlDeferred
 	}
+	db := api.RDB.DB(ctx)
+	// Inside a caller's transaction the answer could rest on rows that never commit.
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return time.Time{}, false, errControlDeferred
+	}
 	var count int64
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
 			// Wait out claims that passed the trigger before prepare committed.
 			// Once drained, the stage keeps both old and new claimers fenced.

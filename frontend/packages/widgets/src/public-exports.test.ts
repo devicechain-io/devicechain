@@ -73,6 +73,7 @@ it('exports exactly the documented widgets runtime API', () => {
     'severityLabel',
     'severityRank',
     'stripUnknownOptions',
+    'themeLandStyle',
     'useBoardTimeRange',
     'useBoundDevices',
     'useMapRuntime',

@@ -59,12 +59,7 @@ function BulkChangeDetail({ token }: { token: string }) {
   return (
     <PageShell
       title={change?.name || token}
-      titleAdornment={(
-        <>
-          <Badge variant="secondary" className="hidden md:inline-flex">{t('preview')}</Badge>
-          {change && <CopyToken className="hidden lg:inline-flex" value={change.token} />}
-        </>
-      )}
+      titleAdornment={change && <CopyToken className="hidden lg:inline-flex" value={change.token} />}
       description={change && (
         <div className="flex flex-wrap gap-2">
           <Badge variant="secondary">{t('dispatchBadge', { state: t(`dispatch_${change.dispatch}`) })}</Badge>

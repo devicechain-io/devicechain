@@ -106,7 +106,9 @@ describe('Bulk changes navigation', () => {
 
     scope.value = [];
     renderWith(['device:read'], '/devices');
-    expect(screen.getByRole('link', { name: /^Bulk changes/ }).getAttribute('href')).toBe('/bulk-changes');
+    const link = screen.getByRole('link', { name: /^Bulk changes$/ });
+    expect(link.getAttribute('href')).toBe('/bulk-changes');
+    expect(link.textContent).toBe('Bulk changes');
   });
 });
 

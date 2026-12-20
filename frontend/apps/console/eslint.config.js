@@ -19,6 +19,7 @@ import i18next from 'eslint-plugin-i18next';
 import i18nextDefaults from 'eslint-plugin-i18next/lib/options/defaults.js';
 import reactHooks from 'eslint-plugin-react-hooks';
 import babelParser from '@babel/eslint-parser';
+import { browserDialogs, nativeElements, nativeInputTypes, nativeTitles } from '../../eslint.native-controls.js';
 
 // The rule REPLACES (does not merge) any option list it is given, so we extend
 // the plugin's own defaults rather than hand-copy them — this keeps the built-in
@@ -46,10 +47,10 @@ const EXTRA_ATTRS = [
   // SegmentedControl's `tone` — an enum picking a look ('inset'/'joined'/'loose'/
   // 'bare'), never display text.
   'tone',
-  'mode', 'axis', 'orientation', 'position', 'collapsible', 'banner',
+  'mode', 'kind', 'axis', 'orientation', 'position', 'collapsible', 'banner',
   'color', 'fill', 'stroke', 'deviceColor', 'defaultTheme',
   'to', 'href', 'target', 'rel', 'role', 'name', 'htmlFor',
-  'autoComplete', 'inputMode', 'dir', 'slot', 'data-testid',
+  'autoComplete', 'inputMode', 'dir', 'slot', 'data-testid', 'aria-live', 'aria-current',
   // User-guide capture anchors (CONVENTIONS.md, hack/guide-capture): stable kebab-case ids, never text.
   'data-shot', 'data-shot-tab', 'data-shot-drawer', 'shot',
   // FilePicker's `accept` is a MIME-type list ('image/png,image/jpeg'), never text.
@@ -90,23 +91,18 @@ const EXTRA_CALLEES = [
 ];
 const EXTRA_WORDS = ['^DeviceChain$'];
 
-const noNativeTitles = [
-  {
-    selector: 'JSXOpeningElement[name.name=/^[a-z]/][name.name!="iframe"] > JSXAttribute[name.name="title"]',
-    message: 'Use the console tooltip for hints. Keep title on iframes for their accessible name.',
-  },
-  {
-    selector: 'JSXOpeningElement[name.name=/^(Button|IconButton|ToggleButton|Badge|Link|NavLink|RadioGroupItem)$/] > JSXAttribute[name.name="title"]',
-    message: 'Use the console tooltip. This control forwards title to the DOM.',
-  },
-];
+const nativeDateTime = nativeInputTypes(
+  ['date', 'datetime-local', 'time'],
+  'Use DatePicker, DateTimePicker or TimeField from the component library.',
+);
+const visibleNativeControls = [...nativeTitles, nativeDateTime];
 
 export default [
   {
     // Nothing here needs linting for bare strings:
     //  - gql/**            graphql-codegen output (regenerated, no UI text)
     //  - i18n/**           the catalogs + config ARE the translations
-    //  - *.test.*          test fixtures legitimately hold literal strings
+    //  - *.test.*          test doubles may use literal strings and raw controls
     //  - build/tool config not shipped to users
     ignores: [
       'dist/**',
@@ -165,96 +161,19 @@ export default [
         },
       ],
 
-      // 🔴 USE THE KIT'S CONTROLS, NOT THE BROWSER'S.
-      //
-      // The reason is not tidiness. A native control's appearance is only partly
-      // ours: `<select>` in particular has its option list drawn by the OPERATING
-      // SYSTEM, which takes none of our theme, so on a dark surface it renders a
-      // white popup with near-invisible text. That shipped, and it shipped from a
-      // considered decision — the a11y argument for a native `<select>` is sound and
-      // is entirely about SEMANTICS, which is why it did not catch a visual defect.
-      //
-      // The durable reason is single-point-of-change: styling and behaviour should
-      // move in `components/ui/` and take the whole console with them, rather than
-      // being chased across every call site that hand-rolled a control.
-      //
-      // 🔴 AN ELEMENT JOINS THIS LIST THE MOMENT ITS SWEEP REACHES ZERO, NOT BEFORE.
-      // A rule introduced with existing violations either needs a suppression list
-      // nobody prunes, or gets demoted to a warning and ignored.
-      //
-      // `select`, `input`, `textarea` and `button` are all at zero outside
-      // components/ui. The first three took three new primitives — Textarea (promoted
-      // out of routes/common.tsx), ColorPicker (react-colorful in our own Popover,
-      // because `type="color"` opens an unthemeable OS dialog) and FilePicker (the one
-      // case where the native element is unavoidable, so the kit owns the only part the
-      // user sees).
-      //
-      // 🔴 `button` WAS NOT A MECHANICAL CONVERSION, AND THE INTERESTING PART WAS NOT
-      // THE STYLING. Sorting its 19 sites by what they DO rather than by how they look
-      // turned up a defect the duplication was hiding: most of them were pickers where
-      // exactly one option is chosen — theme, locale, authoring mode, preview window,
-      // member family, tier colour — and only three of those announced a selection at
-      // all. A screen reader was told nothing about which segment was current.
-      //
-      //   pick one of N  -> SegmentedControl (radiogroup: one tab stop, arrow keys)
-      //                     ThemeToggle, LocaleSwitcher, PreviewPanel, TierForm,
-      //                     DetectionRuleAuthoring, BrowsePage, FacetKeysPage
-      //   toggle, clearable -> ToggleButton (aria-pressed, required by the type)
-      //                     TypeAppearanceForm icon grid, PreviewPanel firing row
-      //   icon-only action -> IconButton (`label` required by the type — an icon
-      //                     carries no accessible name of its own)
-      //                     WidgetConfigPanel, DeviceCredentialsPanel, TiersPage grip
-      //   inline text action -> Button variant=link|linkDestructive|quiet size=inline
-      //                     AiProviderForm x3, TypeAppearanceForm, DashboardWorkspace
-      //
-      // Two sites resisted the obvious answer, and both were worth the second look:
-      // DashboardCanvas's react-rnd toolbar is an ordinary <Button> once `rnd-no-drag`
-      // rides on className, and BrandingPage's "primary button" preview turned out not
-      // to be a control at all — it is a PICTURE of the tenant's button, so it is now a
-      // <span> and no longer a tab stop that does nothing when activated.
-      //
-      // Worth recording how the worklist was found: a grep counted 7, the AST counted
-      // 27. Multi-line JSX openings are invisible to `<button[ >/]`, which is the
-      // argument for gating in the linter rather than in review.
       'no-restricted-syntax': [
         'error',
-        ...noNativeTitles,
-        {
-          selector: 'JSXOpeningElement > JSXIdentifier[name="select"]',
-          message:
-            "Use <Select> from '@/components/ui/select'. A native <select>'s option list is drawn by the OS and cannot be themed — on the dark console it renders an unreadable white popup.",
-        },
-        {
-          selector: 'JSXOpeningElement > JSXIdentifier[name="input"]',
-          message:
-            "Use the kit: <Input>, <Checkbox>, <RadioGroup>, <ColorPicker> or <FilePicker>. A native input cannot be styled consistently across browsers beyond accent-color, and type=\"color\" opens an OS dialog that takes none of our theme.",
-        },
-        {
-          selector: 'JSXOpeningElement > JSXIdentifier[name="textarea"]',
-          message: "Use <Textarea> from '@/components/ui/textarea'.",
-        },
-        {
-          selector: 'JSXOpeningElement > JSXIdentifier[name="button"]',
-          message:
-            'Use the kit, chosen by what the control DOES: <SegmentedControl> to pick one of N, <ToggleButton> for a clearable on/off, <IconButton> for an icon-only action (it requires an accessible name), or <Button> for everything else — variant=link|linkDestructive|quiet with size=inline for a text action. A control that is not interactive is not a button at all.',
-        },
+        ...visibleNativeControls,
+        ...nativeElements(['select', 'input', 'textarea', 'button']),
       ],
     },
   },
 
+  { ...browserDialogs, files: ['src/**/*.{ts,tsx}'] },
   {
-    // components/ui IS the place native elements are allowed: it is what wraps them.
-    // Without this the primitives could not be written at all.
+    // The component library can use semantic elements. The visible native UI
+    // from date/time types and title tooltips is still forbidden here.
     files: ['src/components/ui/**/*.{ts,tsx}'],
-    rules: { 'no-restricted-syntax': ['error', ...noNativeTitles] },
-  },
-
-  {
-    // Test doubles may use native elements. A fake map or a stub panel exists to
-    // stand IN for a component, and making it import the real kit couples the double
-    // to the thing it is replacing — which is how a fake starts hiding the defect it
-    // was supposed to expose.
-    files: ['src/**/*.test.{ts,tsx}'],
-    rules: { 'no-restricted-syntax': 'off' },
+    rules: { 'no-restricted-syntax': ['error', ...visibleNativeControls] },
   },
 ];

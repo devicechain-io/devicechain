@@ -1,10 +1,10 @@
 {
-  "preview": "Vorschau",
   "title": "Massenänderungen",
   "name": "Name",
   "dispatch": "Ausführungsstatus",
   "evidence": "Nachweisstatus",
   "kind": "Änderungstyp",
+  "kindPreview": "Vorschau",
   "all_dispatch": "Alle Ausführungsstatus",
   "all_evidence": "Alle Nachweisstatus",
   "all_kind": "Alle Änderungstypen",

@@ -40,7 +40,7 @@ func (i testOwnerIssuer) Sign(_ context.Context, purpose cj.ActivationPurpose, p
 	return cj.SignActivationEvidence(purpose, i.key, payload)
 }
 
-func (i testOwnerIssuer) PublicKey(context.Context, string) (ed25519.PublicKey, error) {
+func (i testOwnerIssuer) ActiveKey(context.Context, string) (ed25519.PublicKey, error) {
 	return i.key.Public().(ed25519.PublicKey), i.lookup
 }
 
@@ -329,7 +329,7 @@ func (u untouchedIssuer) Sign(context.Context, cj.ActivationPurpose, []byte) ([]
 	return nil, u.Active(nil)
 }
 
-func (u untouchedIssuer) PublicKey(context.Context, string) (ed25519.PublicKey, error) {
+func (u untouchedIssuer) ActiveKey(context.Context, string) (ed25519.PublicKey, error) {
 	return nil, u.Active(nil)
 }
 

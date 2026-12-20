@@ -134,6 +134,7 @@ export { MapWidget } from './widgets/map';
 // is configured. Exported so the console's fence editor and this package's map
 // widget cannot end up drawing two different worlds; the geometry itself stays
 // behind a dynamic import inside that module, so naming it here costs nothing.
+// themeLandStyle lets separately hosted maps use the same local palette and repaint in place.
 export {
   placeable,
   projectToPanel,
@@ -141,6 +142,7 @@ export {
   formatDegrees,
   rasterStyleFor,
   landStyleFrom,
+  themeLandStyle,
   loadLandStyle,
   BUNDLED_BASEMAP_ATTRIBUTION,
   type PlaceableLocation,
