@@ -84,7 +84,8 @@ class Collectors(unittest.TestCase):
     def test_private_boundary(self):
         result = subprocess.CompletedProcess([], 1, "Error: private rollout ready. Complete provider enroll")
         with patch.object(rig, "private", [], create=True), patch.object(rig, "provider", [], create=True), \
-                patch.object(subprocess, "run", return_value=result):
+                patch.object(subprocess, "run", return_value=result), \
+                patch.object(rig, "redial", return_value=contextlib.nullcontext()):
             rig.dc("install", "initial", stop=True)
             result.stdout = "Error: provider database preflight failed"
             with self.assertRaises(ValueError):
@@ -92,6 +93,41 @@ class Collectors(unittest.TestCase):
             result.returncode = 0
             with self.assertRaises(ValueError):
                 rig.dc("install", "initial", stop=True)
+
+    def test_redial(self):
+        import socket
+        import threading
+        up = socket.socket()
+        up.bind(("127.0.0.1", 0))
+        up.listen()
+        def echo():
+            while True:
+                try:
+                    conn = up.accept()[0]
+                except OSError:
+                    return
+                with conn:
+                    conn.sendall(conn.recv(16).upper())
+        threading.Thread(target=echo, daemon=True).start()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        calls = []
+        @contextlib.contextmanager
+        def forward(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ValueError("live premise failed")  # a forward that never became ready
+            yield up.getsockname()[1]
+        before = rig.RETRIES
+        with patch.object(rig, "forward", forward), rig.redial("127.0.0.1", "ns", "svc/x", port):
+            for _ in range(3):
+                with socket.create_connection(("127.0.0.1", port), 5) as c:
+                    c.sendall(b"ok")
+                    self.assertEqual(c.recv(16), b"OK")
+        up.close()
+        self.assertEqual(len(calls), 4)  # one forward per connection, plus the one that was not ready
+        self.assertEqual(rig.RETRIES - before, 1)
 
     def test_routes(self):
         def resource(kind, name, **spec):
