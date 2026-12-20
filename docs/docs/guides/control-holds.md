@@ -4,7 +4,7 @@ title: Control holds
 
 # Control holds
 
-**Preview.** A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. Holds are served from v1.11 on the device-management GraphQL API and may change in a minor release.
+A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. Pending holds and enforcement are in Preview.
 
 :::warning A hold records. It refuses nothing in this release.
 

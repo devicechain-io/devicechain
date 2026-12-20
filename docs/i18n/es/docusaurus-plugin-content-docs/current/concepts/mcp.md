@@ -9,7 +9,7 @@ Puedes dejar que un asistente de IA — Claude Desktop y Claude Code, Cursor, VS
 El servidor se construye sobre un principio: **un agente de IA nunca puede hacer más que la persona que lo autorizó.** No es una puerta de enlace amplia y con permisos excesivos. Es una capa delgada y curada de lecturas y propuestas sobre la API GraphQL existente de la plataforma, y porta el propio token con alcance de inquilino del usuario que inició sesión.
 
 :::note Estado
-**Disponible hoy:** un servicio `mcp` opcional con herramientas de lectura, respaldado por un servidor de autorización OAuth 2.1 completo en `user-management`, herramientas en vista previa para consultar intenciones de automatización y proponer acciones sobre alarmas y comandos para revisión humana, y [skills](#skills) en vista previa que guían a un asistente en tareas habituales de varios pasos. Un administrador registra los clientes; el autorregistro está planeado mediante Client ID Metadata Documents. Este repositorio es la fuente de verdad de lo que se compila actualmente.
+**Disponible hoy:** un servicio `mcp` opcional con herramientas de lectura, respaldado por un servidor de autorización OAuth 2.1 completo en `user-management`, herramientas para consultar intenciones de automatización, herramientas en vista previa para proponer acciones sobre alarmas y comandos para revisión humana, y [skills](#skills) en vista previa que guían a un asistente en tareas habituales de varios pasos. Un administrador registra los clientes; el autorregistro está planeado mediante Client ID Metadata Documents. Este repositorio es la fuente de verdad de lo que se compila actualmente.
 :::
 
 El servidor de autorización admite el flujo de código de autorización con PKCE, metadatos RFC 8414, rotación de tokens de actualización y vinculación de audiencia RFC 8707. Un administrador registra los clientes; consulta [Cómo se conecta un cliente](#how-a-client-connects).
@@ -49,7 +49,9 @@ Una lectura de una métrica `STRING` es texto, así que `get_latest_measurements
 
 - `list_commands` — los comandos emitidos a un dispositivo y su estado.
 
-**Intenciones de automatización (vista previa)**
+**Intenciones de automatización**
+
+Las herramientas de inventario, detalle, versiones e informes en sombra siguen en vista previa.
 
 - `list_intents` devuelve una página de intenciones, de la más reciente a la más antigua. Usa `lifecycle` para filtrar por `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` o `RETIRED`.
 - `get_intent` busca una intención por `token` y devuelve su estado del ciclo de vida, los detalles del borrador y `publishedVersion`, el número de la versión publicada actual si existe.

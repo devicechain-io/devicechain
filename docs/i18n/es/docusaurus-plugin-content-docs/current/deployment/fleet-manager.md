@@ -1,8 +1,8 @@
 ---
-title: Gestor de flota (vista previa)
+title: Gestor de flota
 ---
 
-# Gestor de flota (vista previa) {#fleet-manager}
+# Gestor de flota {#fleet-manager}
 
 El gestor de flota se ejecuta en un **clúster de gestión**, distinto de los clústeres que ejecutan
 tus instancias de DeviceChain. En esta versión es **solo de observación**: registra que existe un
@@ -10,9 +10,9 @@ gestor de flota en el clúster y ejecuta un observador de ese registro. No guard
 escribe nada y no crea, cambia ni elimina ninguna instancia. La inscripción de clústeres de
 instancias y la ejecución de operaciones sobre ellos llegarán en versiones posteriores.
 
-El gestor de flota, su chart y los comandos `dcctl fleet-manager` están en **vista previa**: pueden
-cambiar en una versión menor, y las notas de la versión lo indican cuando ocurre (consulta la
-[política de versiones](./versioning-policy.md#preview-interfaces)).
+El observador, sus valores del chart y los comandos `dcctl fleet-manager install` y `uninstall`
+están cubiertos por la [política de versiones](./versioning-policy.md#compatibility-surfaces).
+El proveedor de flota opcional, sus ajustes y sus comandos siguen en vista previa.
 
 ## Qué se instala {#what-is-installed}
 

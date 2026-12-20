@@ -37,7 +37,13 @@ func (m *Manager) RegisterProviderEnrollment(mux *http.ServeMux) error {
 		}
 		result, err := m.providerEnroll(credential.WithRequestBudget(r.Context(), 1), in.Email, in.Temporary, in.Password, in.Code)
 		if err != nil {
-			w.WriteHeader(http.StatusForbidden)
+			var throttled *credential.ThrottledError
+			if errors.Is(err, errRealm) || errors.Is(err, ErrInvalidCredentials) || errors.As(err, &throttled) ||
+				errors.Is(err, iam.ErrMfaAlreadyEnrolled) || errors.Is(err, iam.ErrMfaEnrollmentNotPending) {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
 			return
 		}
 		_ = json.NewEncoder(w).Encode(result)
@@ -58,7 +64,13 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		return reply, errRealm
 	}
 	id, err := m.iam.IdentityByEmail(ctx, email)
-	if err != nil || id.Enabled || id.Email != email {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return reply, errRealm
+	}
+	if err != nil {
+		return reply, err
+	}
+	if id.Enabled || id.Email != email {
 		return reply, errRealm
 	}
 	// A failed code spends the pending factor's durable budget even though
@@ -66,21 +78,36 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 	var refused bool
 	err = m.db.DB(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
 		live, err := rdb.LockPinned[iam.Identity](tx, id.ID, "UPDATE")
-		if err != nil || live == nil || live.Enabled || live.SessionEpoch == "" || live.SessionEpoch != id.SessionEpoch || live.Email != email {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errRealm
+		}
+		if err != nil {
+			return err
+		}
+		if live.Enabled || live.SessionEpoch == "" || live.SessionEpoch != id.SessionEpoch || live.Email != email {
 			return errRealm
 		}
 		var pending providerEnrollment
-		if tx.Where("identity_id = ?", id.ID).Take(&pending).Error != nil || pending.Incarnation != identityIncarnation(live.SessionEpoch) {
+		if err := tx.Where("identity_id = ?", id.ID).Take(&pending).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errRealm
+			}
+			return err
+		}
+		if pending.Incarnation != identityIncarnation(live.SessionEpoch) {
 			return errRealm
 		}
 		now, err := rdb.WallNow(tx, m.clock)
-		if err != nil || !now.Before(pending.ExpiresAt) {
+		if err != nil {
+			return err
+		}
+		if !now.Before(pending.ExpiresAt) {
 			return errRealm
 		}
 		store := iam.NewStore(&rdb.RdbManager{Database: tx})
 		if begin {
 			if err = m.checkPassword(ctx, live, temp); err != nil {
-				return errRealm
+				return err
 			}
 			seed, err := credential.NewTOTPSeed()
 			if err != nil {
@@ -97,23 +124,22 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		if err != nil {
 			return err
 		}
-		var confirmation error
 		err = m.reauthenticate(ctx, live, temp, func(ctx context.Context, ot credential.OneTime) error {
-			confirmation = store.ConfirmMfaEnrollment(ctx, m.secrets, id.ID, func(seed []byte) (int64, bool, error) {
+			confirmation := store.ConfirmMfaEnrollment(ctx, m.secrets, id.ID, func(seed []byte) (int64, bool, error) {
 				step, ok := ot.VerifyTOTP(seed, code, now, MfaTOTPSkew)
 				return step, ok, nil
 			}, digests, now)
-			if confirmation != nil {
+			if errors.Is(confirmation, iam.ErrMfaCodeInvalid) || errors.Is(confirmation, iam.ErrMfaEnrollmentVoid) {
 				return credential.ErrMismatch
 			}
-			return nil
+			return confirmation
 		})
-		if errors.Is(confirmation, iam.ErrMfaCodeInvalid) || errors.Is(confirmation, iam.ErrMfaEnrollmentVoid) {
+		if errors.Is(err, errCodeNotAccepted) {
 			refused = true
 			return nil
 		}
-		if err != nil || confirmation != nil {
-			return errRealm
+		if err != nil {
+			return err
 		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 		if err != nil {
@@ -125,13 +151,20 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		if err = store.SetIdentityEnabled(ctx, live, true); err != nil {
 			return err
 		}
-		if res := tx.Where("identity_id = ?", id.ID).Delete(&providerEnrollment{}); res.Error != nil || res.RowsAffected != 1 {
+		res := tx.Where("identity_id = ?", id.ID).Delete(&providerEnrollment{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
 			return errRealm
 		}
 		reply.Recovery = codes
 		return nil
 	})
-	if err != nil || refused {
+	if err != nil {
+		return enrollmentReply{}, err
+	}
+	if refused {
 		return enrollmentReply{}, errRealm
 	}
 	return reply, nil

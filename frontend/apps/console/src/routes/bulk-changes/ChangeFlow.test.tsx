@@ -113,6 +113,8 @@ it('preserves empty strings, omits unset values and replans edits under a new to
   auth.claims.authorities = ['device:read', 'device:write', 'fleet:operate'];
   visit(true);
   await click('Start a change');
+  expect(screen.getByRole('heading', { name: 'Set configuration' })).toBeTruthy();
+  expect(screen.queryByText('Preview')).toBeNull();
   fill('Device tokens', ' meter-1\nmeter-1\nretired');
   fill('Name', 'Meter mode');
   fill('Shared setting key', 'mode');
@@ -124,6 +126,7 @@ it('preserves empty strings, omits unset values and replans edits under a new to
   await click('Create change');
   await screen.findByText('Start change');
   const [first, second] = server.planBulkChange.mock.calls.map(([args]) => args.request);
+  expect(first.kind).toBe('config.set');
   expect(first.deviceTokens).toEqual(['meter-1', 'retired']);
   expect(first.configSet).toEqual({ key: 'mode', valueType: 'STRING', value: '' });
   expect(second.configSet).toEqual({ key: 'mode', unset: true });

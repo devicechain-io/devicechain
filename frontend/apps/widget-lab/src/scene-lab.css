@@ -1,0 +1,78 @@
+/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+.sc-lab.lab-theme {
+  min-height: 100vh;
+  border-radius: 0;
+  padding: 0 4vw 3vw;
+}
+.sc-lab header,
+.sc-lab header strong,
+.sc-lab nav,
+.sc-lab aside,
+.sc-lab header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.sc-lab header {
+  height: clamp(80px, 10vh, 112px);
+  justify-content: space-between;
+}
+.sc-lab header strong {
+  font-size: 21px;
+  letter-spacing: -0.03em;
+}
+.sc-lab header strong svg {
+  color: hsl(var(--primary));
+}
+.sc-lab aside {
+  font-size: 14px;
+  color: hsl(var(--muted-foreground));
+}
+.sc-lab nav {
+  background: hsl(var(--muted));
+  padding: 5px;
+  border-radius: 12px;
+  gap: 3px;
+}
+.sc-lab header button {
+  cursor: pointer;
+  font:
+    600 14px 'Segoe UI',
+    sans-serif;
+  background: transparent;
+  color: inherit;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 9px;
+}
+.sc-lab button[aria-pressed='true']:where(nav *) {
+  background: hsl(var(--card));
+  box-shadow: 0 2px 6px #12213125;
+}
+.sc-lab aside button {
+  padding: 9px;
+  color: hsl(var(--foreground));
+  border: 1px solid hsl(var(--border));
+}
+@media (max-width: 800px) {
+  .sc-lab.lab-theme {
+    padding: 0 10px 10px;
+  }
+  .sc-lab header {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 14px 0;
+    gap: 12px;
+  }
+  .sc-lab header nav {
+    order: 3;
+    width: 100%;
+  }
+  .sc-lab header nav button {
+    flex: 1;
+    padding: 10px 3px;
+  }
+}

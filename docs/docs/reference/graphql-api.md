@@ -67,7 +67,7 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `notification-management` | notification channels and policies |
 | `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts. The `default` and `full` profiles include the area; deployments using `telemetry` or `ingest-only` must opt in (see below) |
 | `ai-inference` | a single call, `inferRuleCandidate`, backing natural-language rule authoring — present only when the optional inference service is enabled |
-| `automation` | Preview. When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
+| `automation` | When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
 
 In Preview, `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
@@ -80,12 +80,12 @@ are authorized for the superuser or operator:
 |---|---|
 | `/api/user-management/admin/graphql` | the instance admin API — identity directory, memberships, role catalog, tenant registry and tiers |
 | `/api/user-management/settings/graphql` | instance settings |
-| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`, Preview) |
-| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`, Preview) |
+| `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`) |
+| `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`) |
 | `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
 | `/api/device-management/admin/graphql` | initialization of the bulk-change evidence issuer and publication of its public trust document |
 
-Both Preview usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
+Both usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a whole-number lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
 Each `tenantEventUsage` request reads the daily totals and `complete` from the same database snapshot. `complete=true` means all 24 hourly rollups are final; an event stored after its hour was finalized is not counted.
 

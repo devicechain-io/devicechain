@@ -4,7 +4,7 @@ title: Consultar y cambiar intenciones
 
 # Consultar y cambiar intenciones
 
-**Preview.** Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían; en esta entrega no escriben en los dispositivos. Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían; en esta entrega no escriben en los dispositivos. Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
 
 ## Qué es una intención y qué no es {#what-an-intent-is}
 
@@ -50,7 +50,7 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 Los listados JSON contienen `results`, `totalRecords` y `countBasis`; `get` devuelve un objeto de intención. Un listado solo se imprime cuando todas las páginas se han consultado correctamente. `this instance does not serve intents` indica que muestras consecutivas no encontraron la ruta de automatización o un campo necesario; el mensaje distingue ambos casos. `still upgrading; retry` indica soporte mixto o desconocido: espera y reintenta. Se conserva la evidencia previa de soporte aunque después responda un pod antiguo. Estos casos nunca se convierten en un token ausente ni en cero resultados. Se conserva un rechazo real `NOT_FOUND`.
 
 
-### Consultar evaluaciones en sombra (vista previa) {#read-shadow-evaluations}
+### Consultar evaluaciones en sombra {#read-shadow-evaluations}
 
 Usa las mismas credenciales del inquilino que para los demás comandos de consulta. Los tres comandos admiten `-o table` (predeterminado) y `-o json`.
 
@@ -151,7 +151,7 @@ query Report($token: String!, $from: String!) {
 
 El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo. Un `driftedCount` igual a 0 significa que ese registro coincide con la intención. Los recuentos de dispositivos de `dcctl intent plans`, `dcctl intent shadow-report` y los campos de evaluación correspondientes de GraphQL se calculan a partir del registro deseado. Para comprobar si los dispositivos aplicaron la configuración, consulta el estado que han comunicado. Los totales de los listados cuentan registros, como intenciones, versiones o planes. Los números de versión y las épocas identifican revisiones. La salida JSON de `list` y `versions` indica `desired-record` en `countBasis`.
 
-## Recuentos de configuración (vista previa) {#configuration-counts}
+## Recuentos de configuración {#configuration-counts}
 
 Usa `dcctl intent counts lamps` para consultar el grupo fijado al publicar la intención.
 Añade `--profile dock-sensor` para contar solo los miembros que tengan ese perfil activo en
@@ -177,8 +177,8 @@ actualización por intención cada cinco minutos si se ha consultado en las últ
 `observedAt` indica cuándo se leyeron los datos. La instantánea caduca a los diez minutos.
 Si no hay una observación disponible, la respuesta lleva `UNKNOWN` y un motivo. La última
 instantánea válida del mismo ámbito puede aparecer con una etiqueta propia. Las intenciones
-en borrador, suspendidas y retiradas devuelven `NOT_OBSERVING`. Los recuentos son datos de
-vista previa de solo lectura y no tienen un SLO de actualización.
+en borrador, suspendidas y retiradas devuelven `NOT_OBSERVING`. Los recuentos son de solo
+lectura y no tienen un SLO de actualización.
 
 El límite de observación es de 10 000 miembros para las intenciones normales y de hasta
 100 000 para las intenciones publicadas de mayor tamaño compatibles. La observación tiene
@@ -246,9 +246,9 @@ Dos intenciones activas no pueden mantener la misma clave de configuración con 
 Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta entrega, y `lifecycle` nunca pasa a `ACTIVE`.
 
 
-Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política Preview](../deployment/versioning-policy.md#compatibility-surfaces).
+Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política de compatibilidad](../deployment/versioning-policy.md#compatibility-surfaces).
 
-## Seguir eventos de una intención (vista previa)
+## Seguir eventos de una intención
 
 Ejecuta `dcctl intent status TOKEN --watch` con las opciones de inicio de sesión de tu tenant para mostrar el ciclo de vida y el estado de evaluación actuales y consultar los eventos nuevos. Usa `-o json` para recibir registros `snapshot`, `event` y `checkpoint` en formato JSON Lines. Guarda el cursor tras procesar su registro y reanuda con `--watch --after CURSOR`. Usa el identificador de cada evento para eliminar duplicados. Los diagnósticos se escriben en stderr.
 

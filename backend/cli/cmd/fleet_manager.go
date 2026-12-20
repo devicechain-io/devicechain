@@ -6,19 +6,15 @@ package cmd
 import (
 	"context"
 	"io"
-	"strings"
 
 	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
-const fleetManagerPreviewHelp = `Preview. The observer workload is observation-only. It watches the FleetManager
+const fleetManagerHelp = `The observer workload is observation-only. It watches the FleetManager
 record on the management cluster. It holds no provider credentials and writes nothing.
 The provider commands can write to provider databases and Secrets. Neither the
-observer nor those commands change a managed DeviceChain instance.
-
-The command, its flags and its output are Preview and may change in a minor release.`
+observer nor those commands change a managed DeviceChain instance.`
 
 // fleetManagerRunner is the seam the command tests replace, so flag handling and errors are
 // tested without a cluster.
@@ -36,8 +32,8 @@ func newFleetManagerCommand(run fleetManagerRunner) *cobra.Command {
 	var kubeContext, namespace string
 	group := &cobra.Command{
 		Use:   "fleet-manager",
-		Short: "Preview. Manage the fleet observer and prepare provider identities",
-		Long:  fleetManagerPreviewHelp,
+		Short: "Manage the fleet observer and prepare provider identities",
+		Long:  fleetManagerHelp,
 		Args:  cobra.NoArgs,
 	}
 	group.PersistentFlags().StringVar(&kubeContext, "kube-context", "", "kube-context of the management cluster (required)")
@@ -46,8 +42,8 @@ func newFleetManagerCommand(run fleetManagerRunner) *cobra.Command {
 	var opts bootstrap.FleetManagerInstallOptions
 	install := &cobra.Command{
 		Use:   "install",
-		Short: "Preview. Install the fleet manager, or upgrade the one this command installed",
-		Long: fleetManagerPreviewHelp + `
+		Short: "Install the fleet manager, or upgrade the one this command installed",
+		Long: fleetManagerHelp + `
 
 Installs the devicechain-fleet chart carried in this dcctl as the Helm release devicechain-fleet:
 the FleetManager CustomResourceDefinition, the cluster's FleetManager record, and one replica of
@@ -72,8 +68,8 @@ one it did not install, one with an operation in progress, and a downgrade.`,
 	var yes bool
 	uninstall := &cobra.Command{
 		Use:   "uninstall",
-		Short: "Preview. Remove the fleet manager, keeping its CustomResourceDefinition and namespace",
-		Long: fleetManagerPreviewHelp + `
+		Short: "Remove the fleet manager, keeping its CustomResourceDefinition and namespace",
+		Long: fleetManagerHelp + `
 
 Uninstalls the Helm release devicechain-fleet: the FleetManager record, the Deployment, its
 ServiceAccount and permissions. The CustomResourceDefinition and the namespace are kept. A
@@ -92,15 +88,6 @@ namespace with no release is a no-op. Requires --yes.`,
 	uninstall.Flags().BoolVar(&yes, "yes", false, "confirm the uninstall")
 
 	group.AddCommand(install, uninstall, providerCommand(&kubeContext, &namespace))
-	for _, c := range []*cobra.Command{group, install, uninstall} {
-		for _, fs := range []*pflag.FlagSet{c.Flags(), c.PersistentFlags()} {
-			fs.VisitAll(func(f *pflag.Flag) {
-				if !strings.HasPrefix(f.Usage, "Preview.") {
-					f.Usage = "Preview. " + f.Usage
-				}
-			})
-		}
-	}
 	return group
 }
 

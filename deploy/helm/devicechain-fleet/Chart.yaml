@@ -1,8 +1,8 @@
 apiVersion: v2
 name: devicechain-fleet
 description: >-
-  Preview: the DeviceChain fleet manager for a management cluster. Installs the
-  FleetManager resource and its observer. Optionally serves the provider inventory
+  The DeviceChain fleet manager for a management cluster. Installs the
+  FleetManager resource and its observer. Optionally serves the Preview provider inventory
   over HTTPS using a separately provisioned fleet database and identity issuer.
 type: application
 version: 0.1.0

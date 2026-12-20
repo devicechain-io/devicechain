@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the dashboard-management service (ADR-039).
-import { gql, GraphQLRequestError } from '@devicechain/client';
+import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import {
   blockingLayoutFindings,
   lintLayout,
@@ -117,7 +117,7 @@ export async function createDashboard(opts: {
   name?: string;
   description?: string;
   definition?: string;
-}): Promise<{ token: string }> {
+}, options?: RequestOptions): Promise<{ token: string }> {
   // Seed the dashboard with a canonical empty definition so the stored JSON is
   // always a valid, round-trippable DashboardDefinition (ADR-039).
   const definition =
@@ -130,7 +130,7 @@ export async function createDashboard(opts: {
       description: opts.description ?? null,
       definition,
     },
-  });
+  }, options);
   return data.createDashboard;
 }
 
@@ -327,6 +327,7 @@ export async function publishDashboard(
     // deployment's own, like `catalog`.
     registry?: WidgetRegistry;
   },
+  options?: RequestOptions,
 ): Promise<{ version: number; updatedAt: string | null }> {
   // 🔴 A WIDGET THIS CONSOLE CANNOT RESOLVE BLOCKS A NEW VERSION. A published version is
   // immutable and is what viewers are served; freezing one that carries a widget this build
@@ -376,7 +377,7 @@ export async function publishDashboard(
     label: input.label?.trim() ? input.label.trim() : null,
     description: input.description?.trim() ? input.description.trim() : null,
     expectedUpdatedAt: input.expectedUpdatedAt,
-  });
+  }, options);
   return {
     version: data.publishDashboard.version.version,
     updatedAt: data.publishDashboard.dashboard.updatedAt ?? null,
@@ -436,8 +437,8 @@ const DELETE_DASHBOARD = graphql(`
   }
 `);
 
-export async function deleteDashboard(token: string): Promise<boolean> {
-  const data = await gql('dashboard-management', DELETE_DASHBOARD, { token });
+export async function deleteDashboard(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('dashboard-management', DELETE_DASHBOARD, { token }, options);
   return data.deleteDashboard;
 }
 

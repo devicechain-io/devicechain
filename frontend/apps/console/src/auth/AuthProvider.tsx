@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n from 'i18next';
-import { invalidateTenantSession, tenantSession } from './tenantSession';
+import { invalidateTenantSession, stopTenantWork, tenantSession } from './tenantSession';
 import {
   createContext,
   useCallback,
@@ -273,6 +273,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A ref mirror of the identity session, for the (stable) identity-token getter.
   const identityRef = useRef<StoredIdentity | null>(identity);
   identityRef.current = identity;
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY && event.key !== null) return;
+      const current = tokensRef.current && decodeToken(tokensRef.current.accessToken);
+      const stored = readStored();
+      const next = stored && decodeToken(stored.accessToken);
+      if (current && (next?.tenant !== current.tenant || next?.username !== current.username)) stopTenantWork();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const applyTokens = useCallback((next: StoredTokens | null) => {
     tokensRef.current = next;
