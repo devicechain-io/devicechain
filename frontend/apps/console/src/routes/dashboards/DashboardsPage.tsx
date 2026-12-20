@@ -63,7 +63,7 @@ export default function DashboardsPage() {
   // offered no authoring at all — whatever their role says.
   const canWrite = mayWrite(claims, 'dashboard:write');
   const scoped = isScoped(claims);
-  const [sharing, setSharing] = useState<{ token: string; name: string; published: boolean } | null>(null);
+  const [sharing, setSharing] = useState<{ token: string; name: string; trigger: HTMLButtonElement } | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [params, setParams] = useSearchParams();
@@ -155,7 +155,7 @@ export default function DashboardsPage() {
         <ShareDashboardDrawer
           token={sharing.token}
           name={sharing.name}
-          published={sharing.published}
+          trigger={sharing.trigger}
           onClose={() => setSharing(null)}
           onShared={(count) => {
             toast(count === 0 ? t('sharedWithNobody', { name: sharing.name }) : t('sharedToast', { name: sharing.name, count }));
@@ -232,7 +232,7 @@ export default function DashboardsPage() {
                           setSharing({
                             token: dashboard.token,
                             name: dashboard.name || dashboard.token,
-                            published: dashboard.publishedVersion != null,
+                            trigger: e.currentTarget,
                           });
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
