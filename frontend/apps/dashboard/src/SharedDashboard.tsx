@@ -3,6 +3,7 @@
 
 import { Button } from '../../../packages/widgets/src/controls/base';
 import { Select } from '../../../packages/widgets/src/controls/select';
+import { TooltipScope } from '../../../packages/widgets/src/controls/tooltip';
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -81,6 +82,9 @@ function currentWidth() {
   return window.innerWidth;
 }
 
+// The attribute the widget frames carry their tooltip text in.
+const FRAME_TOOLTIP_ATTRIBUTE = 'data-widget-frame-tooltip';
+
 function BoardGrid({ board }: { board: SharedBoard }) {
   const width = useSyncExternalStore(subscribeToWidth, currentWidth);
   const { payload } = board;
@@ -94,7 +98,7 @@ function BoardGrid({ board }: { board: SharedBoard }) {
   }
   const columns = breakpoint === 'base' ? payload.columns : payload.breakpoints[breakpoint].columns;
   return (
-    <div className="share-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+    <TooltipScope attribute={FRAME_TOOLTIP_ATTRIBUTE}><div className="share-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
       {payload.widgets.map((widget) => {
         const box = Object.prototype.hasOwnProperty.call(widget.layout, breakpoint)
           ? widget.layout[breakpoint]
@@ -108,6 +112,6 @@ function BoardGrid({ board }: { board: SharedBoard }) {
           </section>
         );
       })}
-    </div>
+    </div></TooltipScope>
   );
 }

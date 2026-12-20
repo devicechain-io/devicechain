@@ -1,7 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/deviceEsim';

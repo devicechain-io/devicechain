@@ -1481,3 +1481,23 @@ La tabla muestra cada valor con su número de dispositivos y, cuando `--first` d
 una fila `(other values)` con el resto. Un rechazo termina con un código de salida distinto de cero
 y con el código del servidor en primer lugar, por ejemplo `SNAPSHOT_NOT_FOUND`,
 `SNAPSHOT_INCOMPLETE`, `GROUP_NOT_FOUND` o `TARGET_TOO_LARGE`.
+
+## Últimas lecturas de la flota {#fleet-latest-readings}
+
+En el endpoint de device-state, llama a `fleetLatestMeasurement(target, name, maxAgeSeconds)` con `state:read` y `device:read`. Indica un solo grupo de dispositivos, tipo de dispositivo o cliente, el nombre exacto de la medición y una antigüedad máxima positiva en segundos. El resultado incluye estadísticas, la hora del cálculo y los recuentos de lecturas incluidas, caducadas y ausentes entre los dispositivos visibles para quien llama. Si no hay lecturas que contribuyan, el recuento es cero y la suma, el promedio, el mínimo y el máximo son nulos.
+
+La solicitud comprueba los miembros en cada llamada. Rechaza más de 20 000 dispositivos visibles, unidades distintas o desconocidas y grupos de dispositivos cuya composición no se puede verificar. Solo puede ejecutarse un cálculo por inquilino a la vez. Usa los valores de `extensions.code` documentados en el esquema para gestionar los rechazos. Durante una actualización gradual, un pod antiguo de device-state puede rechazar el campo.
+
+Por ejemplo, consulta la potencia total de un grupo de dispositivos y comprueba cuántas lecturas contribuyeron.
+
+```graphql
+# schema: device-state
+query FleetPower($group: String!) {
+  fleetLatestMeasurement(target: { groupToken: $group }, name: "power", maxAgeSeconds: 60) {
+    sum
+    unit
+    asOf
+    coverage { visibleMembers contributing stale missing }
+  }
+}
+```

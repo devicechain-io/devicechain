@@ -35,6 +35,8 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 在设备列表中设置 **有 eSIM** 或输入连接服务提供商，然后选择 **应用 eSIM 筛选条件**。提供商必须与清单中的名称完全匹配。有标识符读取权限时，也可以按完整 EID 或 ICCID 搜索。完整标识符不会进入页面网址或浏览器历史记录。**导出 CSV** 会使用已应用的筛选条件。
 
+全部 user-management 副本升级完成后，向需要完整标识符的角色授予 `device:esim:identifiers:read`。GraphQL 客户端可凭普通设备访问权限读取 `Device.esim`。使用与录入 eSIM 相同的权限调用 `seedDeviceEsim`，可为单台设备录入清单。未写入清单时返回 false，包括设备已上报清单的情况。MCP 设备工具使用已登录调用者的权限读取 eSIM 清单，遵循相同的标识符限制。更换硬件会清除旧设备的清单。若写入或精确筛选被拒绝，请参阅[数据库检查](../deployment/troubleshooting.md#database-checks-v20)。
+
 ## 添加单台设备 {#adding-one-device}
 
 选择 **New device**（新建设备）。
@@ -157,6 +159,12 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 在列表中选择一台设备即可打开其页面。页眉显示设备名称、令牌（带复制按钮）、类型，以及被禁用时的 **Disabled** 徽章。右侧是 **Disable**（或 **Enable**）和 **Delete**（删除）。删除设备无法撤销。
 
 页面按选项卡组织。你可能看不到全部选项卡：**Credentials**、**Send data** 和 **Replacement** 需要修改设备的权限，**Updates** 只在你的安装环境运行了更新服务且你有权查看更新时才会出现。**Alarms**（告警）需要 `alarm:read` 权限。访问权限仅限于租户部分范围的成员看不到 **Assignment**、**Gateway**、**Facets** 或 **Configuration**。
+
+### 概览 {#device-overview}
+
+使用 `device:read` 权限打开设备。**概览**根据你的角色显示连接状态、最新读数、活动告警、位置、待处理工作和近期活动。读数需要 `state:read`，读数历史需要 `event:read`。命令需要 `command:read`，配置需要租户范围的 `device:read`，更新需要 `artifact:read` 和更新功能区。上报位置需要 `location:read`。拥有 `location:read` 或 `location:installed:read` 即可查看安装位置。
+
+概览初始显示四条读数和最多六条近期活动。打开相应的标签页可查看更多详情。拥有 `alarm:read` 时，可以查看活动告警。另有 `alarm:write` 时，可以对尚未确认的告警选择**确认**。
 
 ### Basic {#basic}
 

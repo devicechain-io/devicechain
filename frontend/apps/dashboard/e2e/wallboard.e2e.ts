@@ -10,6 +10,7 @@ const start = '2026-12-08T12:00:00Z';
 const end = '2026-12-08T13:00:00Z';
 const datasource = { kind: 'slot', slot: 'pump', measurements: ['temperature'] };
 const layout = (row: number) => ({ base: { mode: 'grid', col: 0, row, cols: 12, rows: 3 } });
+const frameTitle = 'Hourly water temperature readings from the secondary circulation pump';
 const definition = {
   schemaVersion: 1,
   title: 'Pump wallboard',
@@ -22,7 +23,7 @@ const definition = {
 };
 
 async function openWallboard(page: Page, theme: string, palette: string, {
-  width = 360, locale = 'en', kiosk = false,
+  width = 360, locale = 'en', kiosk = false, frameReview = false, bucketCount = 1,
 } = {}) {
   let failure = false;
   const reads: { deviceToken: string; startTime: string; endTime: string }[] = [];
@@ -38,15 +39,33 @@ async function openWallboard(page: Page, theme: string, palette: string, {
   await page.route('**/api/**/graphql', async (route) => {
     const { query, variables } = route.request().postDataJSON();
     const reply = (data: unknown) => route.fulfill({ json: { data } });
-    if (query.includes('publishedDashboard(')) return reply({ publishedDashboard: { definition: JSON.stringify(definition) } });
+    if (query.includes('publishedDashboard(')) {
+      const board = frameReview ? {
+        ...definition,
+        schemaVersion: 2,
+        canvas: { ...definition.canvas, grid: { columns: 4 }, breakpoints: { base: 0, wide: { minWidth: 800, columns: 12 } } },
+        widgets: [
+          { ...definition.widgets[0], frame: { header: 'show' }, options: { title: frameTitle, pageSize: 24 }, layout: {
+            base: { mode: 'grid', col: 0, row: 0, cols: 4, rows: 3 },
+            wide: { mode: 'grid', col: 5, row: 0, cols: 7, rows: 3 },
+          } },
+          { ...definition.widgets[1], layout: {
+            base: { mode: 'grid', col: 0, row: 3, cols: 4, rows: 3 },
+            wide: { mode: 'grid', col: 0, row: 0, cols: 5, rows: 3 },
+          } },
+        ],
+      } : definition;
+      return reply({ publishedDashboard: { definition: JSON.stringify(board) } });
+    }
     if (query.includes('devicesByToken(')) return reply({ devicesByToken: variables.tokens.map((token: string) => ({ token })) });
     if (query.includes('bucketedMeasurements(')) {
       reads.push(variables.criteria);
       if (failure) return route.fulfill({ status: 503, json: { errors: [{ message: 'Disconnected' }] } });
       const value = variables.criteria.deviceToken === 'pump-2' ? 42 : 99;
-      return reply({ bucketedMeasurements: [
-        { bucketStart: '2026-12-08T12:30:00Z', name: 'temperature', count: 1, avg: value, min: value, max: value, sum: value },
-      ] });
+      return reply({ bucketedMeasurements: Array.from({ length: bucketCount }, (_, index) => ({
+        bucketStart: new Date(Date.parse('2026-12-08T12:30:00Z') + index * 60_000).toISOString(),
+        name: 'temperature', count: 1, avg: value, min: value, max: value, sum: value,
+      })) });
     }
     return reply({ tenantBasemap: null });
   });
@@ -57,6 +76,152 @@ async function openWallboard(page: Page, theme: string, palette: string, {
   await page.goto(`/dash/?${search}`);
   return { reads, fail: () => { failure = true; } };
 }
+
+const frameText = (page: Page, text: string) => page.locator('[data-widget="history"]').getByText(text, { exact: true });
+const frameTip = (page: Page, text: string) => page.locator('[role="tooltip"]').filter({ hasText: text });
+
+for (const width of [1440, 1024, 390]) {
+  for (const theme of ['light', 'dark']) {
+    for (const locale of ['en', 'de']) {
+      test(`Depth frame tooltip fits at ${width}px ${theme} ${locale}`, async ({ page }) => {
+        await openWallboard(page, theme, 'standard', { width, locale, frameReview: true });
+        await expect(page.locator('html')).toHaveAttribute('lang', locale);
+        await expect(page.locator('[data-dc-depth="glass"]')).toBeVisible();
+        const trigger = frameText(page, frameTitle);
+        // Use the frame control on the right edge at desktop width as well as at phone width.
+        const exporter = page.locator('[data-widget="history"] button[aria-haspopup="menu"]');
+        await exporter.hover();
+        const exportTip = frameTip(page, (await exporter.getAttribute('aria-label'))!);
+        await expect(exportTip).toBeVisible();
+        const popup = exportTip.locator('..');
+        const box = (await popup.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(8);
+        expect(box.x + box.width).toBeLessThanOrEqual(width - 7);
+        expect(box.y + box.height).toBeLessThanOrEqual(800);
+        if (process.env.C16_SHOTS_DIR && width === 390 && theme === 'dark' && locale === 'de') {
+          await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, 'viewer-right-edge-390-dark-de.png') });
+        }
+
+        await trigger.hover();
+        const tip = frameTip(page, frameTitle);
+        await expect(tip).toBeVisible();
+        const tipBox = (await tip.locator('..').boundingBox())!;
+        expect(tipBox.x).toBeGreaterThanOrEqual(8);
+        expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(width - 7);
+        if (process.env.C16_SHOTS_DIR) {
+          await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, `viewer-depth-${width}-${theme}-${locale}.png`) });
+        }
+      });
+    }
+  }
+}
+
+test('Depth frame exposes its title and subject in the keyboard tab order', async ({ page }) => {
+  await openWallboard(page, 'dark', 'standard', { width: 390, frameReview: true });
+  const title = frameText(page, frameTitle);
+  await expect(title).toBeVisible();
+  for (let index = 0; index < 30 && !(await title.evaluate((node) => node === document.activeElement)); index++) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(title).toBeFocused();
+  const tip = frameTip(page, frameTitle);
+  await expect(tip).toBeVisible();
+  if (process.env.C16_SHOTS_DIR) {
+    await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, 'viewer-keyboard-390-dark-en.png') });
+  }
+  await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
+  await expect(title).toBeFocused();
+  await page.keyboard.press('Tab');
+  const subject = frameText(page, 'pump-2');
+  await expect(subject).toBeFocused();
+  await expect(frameTip(page, 'pump-2')).toBeVisible();
+});
+
+test('Depth frame has no native title before any pointer or keyboard input', async ({ page }) => {
+  await openWallboard(page, 'light', 'standard', { width: 390, frameReview: true });
+  await expect(frameText(page, frameTitle)).toBeVisible();
+  await expect(page.locator('[data-widget="history"] [title]')).toHaveCount(0);
+});
+
+test('Escape dismisses a hovered frame tooltip while focus stays outside the board', async ({ page }) => {
+  await openWallboard(page, 'light', 'standard', { width: 390, frameReview: true });
+  const title = frameText(page, frameTitle);
+  await title.hover();
+  const tip = frameTip(page, frameTitle);
+  await expect(tip).toBeVisible();
+  await expect(title).not.toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
+  await page.mouse.move(2, 2);
+  await title.hover();
+  await expect(tip).toBeVisible();
+});
+
+test('a frame tooltip paints over a scrolled history table', async ({ page }) => {
+  await openWallboard(page, 'dark', 'standard', { width: 1440, frameReview: true, bucketCount: 24 });
+  const title = frameText(page, frameTitle);
+  const rows = page.locator('[data-widget="history"] [data-history-scroll]');
+  await expect(rows.locator('table')).toBeVisible();
+  await rows.hover();
+  await page.mouse.wheel(0, 240);
+  await expect.poll(() => rows.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await title.hover();
+  const popup = frameTip(page, frameTitle).locator('..');
+  await expect(popup).toBeVisible();
+  // Turn hit-testing on temporarily to verify the popup paints above the table, not underneath it.
+  expect(await popup.evaluate((node: HTMLElement) => {
+    node.style.pointerEvents = 'auto';
+    const box = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    node.style.pointerEvents = 'none';
+    return node.contains(hit);
+  })).toBe(true);
+  if (process.env.C16_SHOTS_DIR) {
+    await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, 'viewer-scrolled-table.png') });
+  }
+});
+
+test('a frame tooltip is mounted inside the fullscreen Depth board', async ({ page }) => {
+  await openWallboard(page, 'dark', 'standard', { width: 1024, frameReview: true });
+  const title = frameText(page, frameTitle);
+  await page.evaluate(() => {
+    // The viewer can replace the widget while it switches to the frozen window. Use the
+    // actual click target so the fullscreen request is bound to the current board.
+    document.addEventListener('click', (event) => {
+      const board = (event.target as Element).closest('[data-dc-depth]');
+      if (board) void board.requestFullscreen();
+    }, { capture: true, once: true });
+  });
+  await title.click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute('data-dc-depth'))).toBe('glass');
+  await page.mouse.move(2, 2);
+  await title.hover();
+  const tip = frameTip(page, frameTitle);
+  await expect(tip).toBeVisible();
+  await expect.poll(() => tip.evaluate((node) => document.fullscreenElement?.contains(node))).toBe(true);
+  if (process.env.C16_SHOTS_DIR) {
+    await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, 'viewer-fullscreen-depth.png') });
+  }
+});
+
+test('a frame tooltip flips above the trigger at the bottom of the viewport', async ({ page }) => {
+  await openWallboard(page, 'light', 'standard', { width: 390, locale: 'de', frameReview: true });
+  const title = frameText(page, frameTitle);
+  await expect(page.getByRole('region', { name: frameTitle }).getByText('42', { exact: true })).toBeVisible();
+  const bottom = await title.evaluate((node) => node.getBoundingClientRect().bottom);
+  await page.setViewportSize({ width: 390, height: Math.ceil(bottom + 8) });
+  await title.hover();
+  const tip = frameTip(page, frameTitle);
+  await expect(tip).toBeVisible();
+  await expect.poll(async () => {
+    const [popup, trigger] = await Promise.all([tip.locator('..').boundingBox(), title.boundingBox()]);
+    return popup && trigger ? popup.y + popup.height - trigger.y : Infinity;
+  }).toBeLessThanOrEqual(0);
+  if (process.env.C16_SHOTS_DIR) {
+    await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, 'viewer-bottom-edge-390-light-de.png') });
+  }
+});
 
 for (const theme of ['light', 'dark']) {
   for (const palette of ['standard', 'operator']) {

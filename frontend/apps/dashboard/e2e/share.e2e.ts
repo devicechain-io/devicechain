@@ -7,6 +7,7 @@
 // a URL or left in the address bar, a Referer sent, author text rendered as markup, the page
 // framable, or the page needing something its CSP forbids.
 
+import { join } from 'node:path';
 import { expect, test, type Page, type Request } from '@playwright/test';
 
 const viewer = '/dash/share.html';
@@ -57,7 +58,7 @@ test.afterEach(async ({ page }, info) => {
   expect(await violations(page)).toEqual([]);
 });
 
-async function mockShare(page: Page) {
+async function mockShare(page: Page, fixture = board) {
   const reads: Request[] = [];
   let revoked = false;
   let available = true;
@@ -70,7 +71,7 @@ async function mockShare(page: Page) {
     }
     const { id } = request.postDataJSON();
     const data = {
-      sharedDashboard: { ...board, series: [{ id: seriesId, available }] },
+      sharedDashboard: { ...fixture, series: [{ id: seriesId, available }] },
       sharedLatest: [{ seriesId, sample: point }],
       sharedHistory: [{ seriesId, buckets: [{ time: '2026-12-08T12:55:00Z', value: 6 }, point] }],
     };
@@ -78,6 +79,73 @@ async function mockShare(page: Page) {
   });
   return { reads, revoke: () => { revoked = true; }, removeReadAccess: () => { available = false; } };
 }
+
+const shareTitle = 'Hourly water temperature readings from the secondary circulation pump';
+const shareSubtitle = 'Storage tank and return line';
+const tooltipBoard = {
+  ...board,
+  payload: {
+    ...board.payload,
+    title: 'Pump readings',
+    widgets: [{ ...board.payload.widgets[1], layout: layout(0), options: { title: shareTitle, subtitle: shareSubtitle, unit: '°C' } }],
+  },
+};
+
+for (const width of [1440, 1024, 390]) {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const locale of ['en', 'de']) {
+      test(`public share frame tooltip fits at ${width}px ${theme} ${locale}`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 840 });
+        await page.emulateMedia({ colorScheme: theme });
+        await page.addInitScript((language) => localStorage.setItem('dc.locale', language), locale);
+        await mockShare(page, tooltipBoard);
+        await page.goto(`${viewer}#${credential}`);
+        const title = page.getByRole('heading', { name: shareTitle });
+        const tip = page.locator('[role="tooltip"]').filter({ hasText: shareTitle });
+        await expect(page.locator('html')).toHaveAttribute('lang', locale);
+        await expect(page.getByRole('button', { name: locale === 'de' ? 'Aktualisieren' : 'Refresh' })).toBeVisible();
+        await title.hover();
+        await expect(tip).toBeVisible();
+        const popup = tip.locator('..');
+        const box = (await popup.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(8);
+        expect(box.x + box.width).toBeLessThanOrEqual(width - 7);
+        const tone = await popup.evaluate((node) => {
+          const { color, backgroundColor } = getComputedStyle(node);
+          return { text: Number(color.match(/\d+/)?.[0]), surface: Number(backgroundColor.match(/\d+/)?.[0]) };
+        });
+        expect(theme === 'dark' ? tone.text - tone.surface : tone.surface - tone.text).toBeGreaterThan(100);
+        if (process.env.C16_SHOTS_DIR) {
+          await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, `share-tooltip-${width}-${theme}-${locale}.png`) });
+        }
+        await page.keyboard.press('Escape');
+        await expect(tip).toBeHidden();
+      });
+    }
+  }
+}
+
+test('public share frame tooltips work through Tab and Escape without native titles', async ({ page }) => {
+  await mockShare(page, tooltipBoard);
+  await page.goto(`${viewer}#${credential}`);
+  const title = page.getByRole('heading', { name: shareTitle });
+  const subtitle = page.locator('.share-widget').getByText(shareSubtitle, { exact: true });
+  const tip = page.locator('[role="tooltip"]');
+  await expect(title).toBeVisible();
+  await expect(page.locator('.share-widget [title]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Refresh' }).press('Tab');
+  await expect(title).toBeFocused();
+  await expect(tip).toHaveText(shareTitle);
+  if (process.env.C16_SHOTS_DIR) {
+    await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, 'share-keyboard.png') });
+  }
+  await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
+  await expect(title).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(subtitle).toBeFocused();
+  await expect(tip).toHaveText(shareSubtitle);
+});
 
 test('sends the fragment credential only in the public API Authorization header', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'session', value: 'signed-in', url: baseURL! }]);

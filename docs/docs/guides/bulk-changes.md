@@ -16,6 +16,8 @@ A change runs only once the instance is activated for it: `dcctl bulk-change rea
 
 After a device-management rollout, including one that sets `DC_FLEET_STRIPED_ACCOUNTING=true`, creating a snapshot bulk change can return the GraphQL code `BULK_CHANGES_NOT_ACTIVATED` with the message `snapshot writers have not converged`. Each replica checks the pods about every 5 seconds and needs 30 uninterrupted seconds of successful checks. Once all device-management pods run the same build with the 100,000-device snapshot preview enabled, allow about 35 seconds and retry the same request.
 
+To opt in to the snapshot Preview, apply `fleetSnapshotScalePreview.enabled: true` in your instance values with `dcctl upgrade --values`. Use matching image references and runtime image IDs on every device-management writer. The convergence wait also applies when resuming a snapshot change. If an older replica returns `OPERATION_NEWER_THAN_SERVER`, wait for the rollout before retrying. The Console progress count `BulkChangeProgress.retrying` includes devices waiting for another attempt.
+
 ## Access {#access}
 
 Sign in as a tenant member with `--tenant`, `--email` and `--password`; use `--otp` when sign-in requires it. Select the host with `--server` and `--tls`, or use `--instance` to read its declared host and TLS setting.
