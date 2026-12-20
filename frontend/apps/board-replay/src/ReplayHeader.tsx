@@ -5,6 +5,7 @@ import type { BoardRecording } from '@devicechain/dashboards';
 import { useTranslation } from 'react-i18next';
 
 import { formatRecordedInstant, formatRunDate } from './format';
+import { Button } from './components/ui/controls';
 
 // The permanent label. It renders in EVERY state (loading, error, playing, paused,
 // seeking, ended) and sits outside the board's scroll area, so there is no moment at which
@@ -41,28 +42,16 @@ export function ReplayHeader({
         {label}
       </div>
       {recording && (
-        <button
-          type="button"
+        <Button
           onClick={onToggleProvenance}
           aria-expanded={provenanceOpen}
-          style={buttonStyle}
         >
           {provenanceOpen ? t('provenanceHide') : t('provenanceShow')}
-        </button>
+        </Button>
       )}
     </header>
   );
 }
-
-export const buttonStyle = {
-  padding: '4px 10px',
-  borderRadius: 6,
-  border: '1px solid hsl(var(--input))',
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-  cursor: 'pointer',
-} as const;
 
 // The provenance panel: everything a viewer needs to judge what they are looking at.
 export function ProvenancePanel({ recording }: { recording: BoardRecording }) {

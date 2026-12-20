@@ -35,7 +35,7 @@ export const nativeTitles = [
     message: 'Use the component library tooltip for hints. Keep title on iframes for their accessible name.',
   },
   {
-    selector: 'JSXOpeningElement[name.name=/^(Button|IconButton|ToggleButton|Badge|Link|NavLink|RadioGroupItem)$/] > JSXAttribute[name.name="title"]',
+    selector: 'JSXOpeningElement[name.name=/^(Button|IconButton|ToggleButton|Badge|Link|NavLink|RadioGroupItem|BroadcastButton|TextField|Slider)$/] > JSXAttribute[name.name="title"]',
     message: 'Use the component library tooltip. This control forwards title to the DOM.',
   },
 ];
@@ -55,3 +55,26 @@ export const browserDialogs = {
     }],
   },
 };
+
+const browserDrawnControls = [
+  ...nativeElements(['select', 'option', 'optgroup', 'details', 'summary', 'progress', 'meter', 'datalist', 'dialog']),
+  nativeInputTypes(
+    ['date', 'datetime-local', 'time', 'month', 'week', 'number', 'range', 'color', 'checkbox', 'radio', 'file'],
+    'Use the themed control from the component library.',
+  ),
+];
+
+export function nativeControlRules(files, { components = [], harnesses = [] } = {}) {
+  const ignores = ['**/*.test.{ts,tsx}'];
+  const syntax = restrictions => ({ 'no-restricted-syntax': ['error', ...restrictions] });
+  return [
+    { ...browserDialogs, files, ignores },
+    {
+      files,
+      ignores,
+      rules: syntax([...nativeTitles, ...browserDrawnControls, ...nativeElements(['input', 'textarea', 'button'])]),
+    },
+    ...components.map(file => ({ files: [file], ignores, rules: syntax([...nativeTitles, ...browserDrawnControls]) })),
+    ...harnesses.map(file => ({ files: [file], ignores, rules: syntax(nativeTitles) })),
+  ];
+}

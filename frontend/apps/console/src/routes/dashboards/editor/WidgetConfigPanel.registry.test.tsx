@@ -99,9 +99,9 @@ describe('a settings panel for a widget only the registry knows', () => {
     render(<Saver />);
     const input = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
     fireEvent.change(input, { target: { value: '1e' } });
-    expect(seen.at(-1)).toBe(true);
+    expect(seen[seen.length - 1]).toBe(true);
     fireEvent.change(input, { target: { value: '4' } });
-    expect(seen.at(-1)).toBe(false);
+    expect(seen[seen.length - 1]).toBe(false);
   });
 
   it('offers an enum its declared values, worded by the package', () => {

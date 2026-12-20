@@ -8,6 +8,7 @@ import {
 import { useHubConnectionState } from '@devicechain/widget-sdk';
 import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { DashboardRenderer, type DashboardRendererProps } from '@devicechain/widgets';
+import { BroadcastButton } from './components/ui/broadcast-button';
 
 export type BroadcastLabel =
   | 'site' | 'live' | 'demo' | 'offline' | 'reconnecting' | 'stale' | 'alarmUnavailable'
@@ -314,9 +315,9 @@ export default function BroadcastPlayer({
         </div>
         {(chrome || state.paused) && (
           <div className="broadcast-controls" data-idle={idle ? '' : undefined}>
-            {chrome && <button type="button" aria-label={t('previous')} aria-keyshortcuts="ArrowLeft" onClick={() => dispatch({ type: 'previous' })}>‹</button>}
-            {chrome && <button type="button" aria-keyshortcuts="P Space" onClick={() => dispatch({ type: 'pause' })}>{t(state.paused ? 'resume' : 'pause')}</button>}
-            {chrome && <button type="button" aria-label={t('next')} aria-keyshortcuts="ArrowRight" onClick={() => dispatch({ type: 'next' })}>›</button>}
+            {chrome && <BroadcastButton aria-label={t('previous')} aria-keyshortcuts="ArrowLeft" onClick={() => dispatch({ type: 'previous' })}>‹</BroadcastButton>}
+            {chrome && <BroadcastButton aria-keyshortcuts="P Space" onClick={() => dispatch({ type: 'pause' })}>{t(state.paused ? 'resume' : 'pause')}</BroadcastButton>}
+            {chrome && <BroadcastButton aria-label={t('next')} aria-keyshortcuts="ArrowRight" onClick={() => dispatch({ type: 'next' })}>›</BroadcastButton>}
             {state.paused && <span role="status">{t('paused')}</span>}
           </div>
         )}
