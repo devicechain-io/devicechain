@@ -44,6 +44,8 @@ el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 <GuideShot id="dashboards-new" alt="La galería Nuevo panel muestra plantillas con datos de ejemplo y un botón para empezar con un panel en blanco." />
 
+Crear un borrador requiere `dashboard:write` en todo el inquilino.
+
 - **Desde cero.** Elige **Empezar con un panel en blanco**. Introduce un token único, el
   identificador permanente del panel. El nombre y la descripción son opcionales. Elige **Crear panel**.
 - **Desde una plantilla.** Elige una plantilla para abrir la revisión de importación. Puedes vincular
@@ -201,6 +203,8 @@ Con **Cambio respecto al período anterior** activado, elige **Un valor menor es
 
 El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera. Elija un grupo de dispositivos, un tipo de dispositivo o un cliente, la medición y una estadística (suma, promedio, mínimo, máximo o número de dispositivos con lectura), y la tarjeta mostrará la última lectura de todos los dispositivos de ese destino **que el espectador puede ver**, sumadas, en la unidad en que la plataforma la informa (un recuento no tiene unidad, y la tarjeta no tiene un ajuste de unidad propio). Por eso dos personas que miran el mismo panel pueden ver totales distintos, y cada tarjeta dice una sola vez qué abarca: *48 dispositivos* cuando todos los dispositivos visibles aportan, y *48 de 50 dispositivos, 2 desactualizados* en cuanto algunos no lo hacen (una lectura más antigua que la **Antigüedad máxima de la lectura** de la tarjeta, o ninguna lectura numérica). La tarjeta también indica cuándo calculó el resultado la plataforma. El texto se ajusta y puede desplazarse en una tarjeta pequeña. Si ningún dispositivo aporta, la tarjeta dice *Sin datos*, nunca 0. Si la plataforma rechaza el total (más de 20 000 dispositivos visibles, dispositivos que informan la medición en unidades distintas, falta de acceso), la tarjeta explica el motivo y no muestra ningún número; si solo falla una actualización, conserva el resultado anterior y su hora de cálculo, y explica por qué falló la actualización. Un total de flota lee una vez por minuto, como máximo uno a la vez para su organización, y no mientras su pestaña está oculta o el panel está en pausa. Muestra las últimas lecturas, así que en un panel con una ventana fija del pasado lleva una insignia de *estado actual*. No tiene tendencia, comparación de periodos ni enlace a un dispositivo, un espectador con una versión anterior lo muestra como un widget no compatible, y un panel que contenga uno no se puede publicar como enlace público.
 
+Para cargar un total de flota, el espectador necesita `state:read` y `device:read`. Consulta [Últimas lecturas de la flota](../reference/graphql-api.md#fleet-latest-readings) para ver los campos de la API y los códigos de rechazo.
+
 <GuideShot id="dashboard-bar-pie" alt="Dos gráficos de barras con las últimas lecturas de temperatura, humedad y batería de wl-sensor-01: Latest readings, con barras verticales en el orden de la fuente de datos, y Largest first, con barras horizontales de mayor a menor. Debajo, dos gráficos circulares de las mismas lecturas." />
 
 Los gráficos de barras y circulares comparan las últimas lecturas de un dispositivo. Un gráfico de
@@ -222,6 +226,14 @@ Una tarjeta de recuento de flota pone una cifra sobre esa tabla: cuántos dispos
 Dos widgets responden a la primera pregunta sobre una flota: si está conectada. Una tarjeta de estado del dispositivo muestra un dispositivo como *En línea* o *Sin conexión*, con la hora a la que se vio por última vez, y un anillo de conexión divide un grupo según cuántos de sus dispositivos están en línea, sin conexión o todavía sin estado. Leen el estado de los dispositivos que conoce la plataforma, no sus lecturas.
 
 Una tabla de historial lista el historial almacenado de un dispositivo como filas: una fila por intervalo de tiempo dentro del intervalo de tiempo del tablero y una columna por medición. Cada cifra es el **promedio** de las lecturas de ese intervalo, no una lectura, y la tabla lo dice bajo las filas (*prom. por 5m*); la hora es el inicio del intervalo. Úsela para leer los números que hay detrás de un gráfico. Su configuración se describe en [Configurar un widget](#configurar-un-widget).
+
+### Estilos y comparaciones de series temporales {#time-series-styles}
+
+Con acceso de edición, configura el **Estilo del gráfico** de la serie temporal como **Barras** o **Área** para mostrar los intervalos almacenados de un dispositivo, agrupados por medición. **Comparar con** superpone la misma estadística por intervalo del **Período anterior**, de **24 horas antes** o de **168 horas antes**. El historial requiere `event:read`. Los intervalos y el CSV usan límites de minuto entero. Los valores anteriores conservan sus marcas de tiempo originales en la ayuda emergente y en el CSV. El gráfico marca los huecos y los intervalos parciales. Si los períodos se solapan o el desplazamiento no es un múltiplo entero del intervalo, solo se muestra el período actual.
+
+Estos modos admiten bandas de umbral y CSV. No incluyen marcadores de alarma y comando, selección de intervalos en el gráfico, lecturas exactas ni exportación PNG. Para emitir un enlace público, publica un panel cuyos gráficos de series temporales sean de línea, sin comparación, agrupados por medición, con el promedio y la resolución automática de intervalos.
+
+Las tarjetas de último valor, los indicadores y las tarjetas de estadísticas pueden mostrar la etiqueta de la banda de umbral activa. Si el editor indica que una etiqueta está recortada, amplía el widget o acorta el texto. Si cierras los ajustes de un widget con un número no válido, el editor indica que conservó el valor anterior.
 
 ### Descargar los datos de un widget {#downloading-a-widgets-data}
 
@@ -464,6 +476,14 @@ Un widget copiado en otro inquilino nunca conserva su origen de datos, sea cual 
 dispositivos pertenecen a su inquilino, así que se pega sin origen de datos y el editor dice por qué.
 Un widget colocado en relación con otro se copia en la cuadrícula con su propio tamaño; elige
 **Relativo a…** para volver a unirlo.
+
+## Profundidad y pase de escenas {#depth-and-broadcast}
+
+Editar y publicar el panel requiere `dashboard:write` en todo el inquilino. Completa la actualización a v2.0 y vuelve a cargar las pestañas abiertas del editor antes de guardar estos ajustes. El editor de v1.18 pierde ambos ajustes al guardar.
+
+- Para usar sombras en capas, elige **Profundidad** o **Profundidad con vidrio** en **Aspecto del tablero**. Selecciona un widget y usa **Altura en reposo** para ajustar su altura inicial. Los paneles compatibles se elevan automáticamente si una alarma o una lectura de umbral alcanza gravedad grave o crítica.
+- Para programar un pase en una pantalla mural, abre **Pase de escenas**, marca **Activar el pase en modo quiosco** y añade escenas. Cada pase admite de 1 a 24 escenas de 3 a 300 segundos, con el panel completo o hasta cuatro widgets elegidos por escena. **Pasar a las alarmas nuevas de dispositivos vinculados** añade una interrupción opcional de 3 a 60 segundos para alarmas que alcanzan la gravedad seleccionada. El espectador necesita `alarm:read` para ver esas alarmas.
+- Usa **Vista previa con datos de muestra** para probar el pase. Elige **Aplicar pase**, guarda el borrador y [publica una versión](#versions). Ábrela en el [visor de quiosco con sesión iniciada](./viewing-dashboards-in-dash.md#broadcast-kiosk).
 
 ## Planos interactivos {#interactive-floor-plans}
 

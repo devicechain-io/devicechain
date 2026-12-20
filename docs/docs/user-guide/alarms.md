@@ -38,6 +38,10 @@ again rather than a new row appearing. Rules that share an alarm key can also ra
 severity of a single alarm. The [alarm lifecycle](/concepts/event-processing#the-alarm-lifecycle)
 explains both.
 
+Console Home shows alarm and device names when available. The device overview uses the alarm name, and dashboard alarm tables and timelines can also show the device name and reading unit. These views fall back to the alarm key when the name is missing. A raise by an old pod during rollout can leave the name or reading details empty until the next v2.0 raise with that information. The Console retries the newer fields during refresh. In an alarm-table widget, severity and state filters apply to the rows already loaded.
+
+In device-management GraphQL, add `alarmName`, `originatorName`, `lastValueMetricKey` and `unit` to an alarm selection. These nullable fields require tenant-wide `device:read` in addition to the alarm’s access check. Older records and raises without reading details can return null.
+
 ## Filtering
 
 Three filters sit above the table: state (**Active** or **Cleared**), severity, and

@@ -44,6 +44,8 @@ confirm. Deleting cannot be undone.
 
 <GuideShot id="dashboards-new" alt="The New dashboard gallery shows starter layouts with sample data and a Start with a blank dashboard button." />
 
+Creating a draft needs tenant-wide `dashboard:write`.
+
 - **From scratch.** Choose **Start with a blank dashboard**. Enter a unique token, the dashboard's
   permanent ID. A name and description are optional. Choose **Create dashboard** to open it.
 - **From a template.** Pick a starter to open the import review. You can bind your own devices there
@@ -214,6 +216,8 @@ board is paused. It shows the latest readings, so on a board with a fixed past w
 *current state* badge. It has no trend, period comparison or link to one device, a viewer on an older
 release shows it as an unsupported widget, and a board holding one cannot be published as a public link.
 
+A viewer needs `state:read` and `device:read` to load a fleet total. See [Fleet latest readings](../reference/graphql-api.md#fleet-latest-readings) for the API fields and refusal codes.
+
 <GuideShot id="dashboard-bar-pie" alt="Two bar charts of wl-sensor-01's latest temperature, humidity and battery: Latest readings with vertical bars in the data source's order, and Largest first with horizontal bars sorted largest first. Below them, two pie charts of the same readings." />
 
 Bar and pie charts compare a device's latest readings. A bar chart can instead compare one
@@ -243,6 +247,14 @@ time range, a column per measurement. Every figure is the **average** of the rea
 not a reading, and the table says so under the rows (*avg per 5m*); the time is the start of the
 bucket. Use it to read the numbers behind a chart. Its settings are described under
 [Configuring a widget](#configuring-a-widget).
+
+### Time-series styles and comparisons {#time-series-styles}
+
+With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
+
+These modes support threshold bands and CSV. They omit alarm and command markers, the time brush, exact readings and PNG export. To issue a public link, publish a board with time-series charts set to Line, no comparison, grouped by measurement, using Average and Automatic bucket resolution.
+
+Latest-value cards, gauges and stat cards can show the active threshold band label. When the editor reports a clipped label, give the widget more room or shorten its text. If you close widget settings with an invalid number, the editor reports that it kept the previous value.
 
 ### Downloading a widget's data {#downloading-a-widgets-data}
 
@@ -622,6 +634,14 @@ was bound to, until you choose a data source in its settings. A widget copied in
 never keeps its data source, whatever the dashboard: devices belong to their tenant, so the paste
 leaves it without one and says why. A widget placed relative to another is copied onto the grid at
 its own size; choose **Relative to…** to attach it again.
+
+## Depth and broadcast {#depth-and-broadcast}
+
+Editing and publishing the board requires tenant-wide `dashboard:write`. Finish the v2.0 rollout and reload open editor tabs before saving either setting. A v1.18 editor drops both settings on save.
+
+- For layered shadows, choose **Depth** or **Depth with glass** under **Board look**. Select a widget and use **Resting elevation** to adjust its base height. Automatic lifts apply to supported panels when an alarm or threshold reading reaches major or critical severity.
+- For a timed wall display, open **Broadcast show**, turn on **Enable broadcast in kiosk mode**, and add scenes. A show holds 1–24 scenes, each lasting 3–300 seconds, with the whole board or up to four chosen widgets per scene. **Cut to new alarms on bound devices** adds an optional interruption of 3–60 seconds for alarms at or above the chosen severity. The viewer needs `alarm:read` to read those alarms.
+- Use **Preview with demo data** to try the show. Choose **Apply show**, save the draft, and [publish a version](#versions). Open it in the [signed-in kiosk viewer](./viewing-dashboards-in-dash.md#broadcast-kiosk).
 
 ## Interactive floor plans {#interactive-floor-plans}
 

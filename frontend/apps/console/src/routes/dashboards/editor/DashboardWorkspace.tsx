@@ -10,7 +10,8 @@
 
 import { NumberField } from '@/components/ui/number-field';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
