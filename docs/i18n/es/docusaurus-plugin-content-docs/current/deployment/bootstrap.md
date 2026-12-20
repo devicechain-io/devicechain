@@ -118,6 +118,8 @@ seguir la base de datos, obsérvala con `kubectl`; ejecutar de nuevo el mismo `d
 sigue esperando, pero vuelve a aplicar los requisitos previos y rechaza los bootstraps mientras se
 ejecuta.
 
+Durante la instalación, la actualización o la recuperación, `dcctl` vuelve a intentar la aplicación solo si todos los errores indican un fallo de red al descargar un chart. Hace hasta tres intentos, con esperas de 5 y 15 segundos si caben dentro de los diez minutos desde el primer intento. Antes de reintentar, comprueba de nuevo la identidad del clúster y el bloqueo. Si la instalación sigue fallando, vuelve a ejecutar el mismo comando `dcctl install` para continuar.
+
 ### Dónde guarda install su estado {#install-state}
 
 Los requisitos previos se aplican con OpenTofu, y su estado vive en la máquina que ejecutó
@@ -2049,6 +2051,8 @@ el hardware real; consulta
 [Probarlo con datos simulados](../intro.md#trying-it-with-simulated-data).
 
 Todos los comandos que hablan con la API de plataforma de una instancia (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` y `device register`) aceptan los mismos indicadores de selección. `--server` (`-s`) indica el host. `--instance` (`-i`) indica la instancia: en `sim` es el id de instancia en la ruta de ingreso de eventos y, en los demás, cuando no se indica `--server`, usa el host (y la configuración de TLS, salvo que se indique `--tls`) con el que se declaró la instancia. Por ejemplo, `dcctl events failed -i my-instance -t acme ...`.
+
+Dos manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
 
 ### Añadir un área funcional más adelante {#enable-area}
 

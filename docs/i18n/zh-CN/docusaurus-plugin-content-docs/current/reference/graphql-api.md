@@ -1164,3 +1164,23 @@ dcctl bulk-change state --group field-sensors --by device-type --first 10 -o jso
 表格列出每个值及其设备数量；当 `--first` 省略了部分值时，还会有一行 `(other values)` 包含其余设备。
 被拒绝时命令以非零状态退出，并把服务器的代码放在最前面，例如 `SNAPSHOT_NOT_FOUND`、
 `SNAPSHOT_INCOMPLETE`、`GROUP_NOT_FOUND` 或 `TARGET_TOO_LARGE`。
+
+## 设备群最新读数 {#fleet-latest-readings}
+
+在 device-state 端点上，使用 `state:read` 和 `device:read` 调用 `fleetLatestMeasurement(target, name, maxAgeSeconds)`。只指定一个设备组、设备类型或客户，提供确切的测量名称和以秒为单位的正数最大时长。结果包含汇总统计量、计算时间，以及调用者可见设备中有贡献、过期和缺失的读数计数。没有读数参与计算时，计数为零，总和、平均值、最小值和最大值均为空。
+
+每次调用都会验证成员。可见设备超过 20,000 台、单位不一致或未知，或者成员无法验证时，请求会被拒绝。同一租户同一时间只能运行一次汇总。使用架构中记录的 `extensions.code` 处理拒绝。在滚动升级期间，旧版 device-state Pod 可能拒绝此字段。
+
+例如，可以读取一个设备组的总功率，并检查有多少条读数参与了计算。
+
+```graphql
+# schema: device-state
+query FleetPower($group: String!) {
+  fleetLatestMeasurement(target: { groupToken: $group }, name: "power", maxAgeSeconds: 60) {
+    sum
+    unit
+    asOf
+    coverage { visibleMembers contributing stale missing }
+  }
+}
+```

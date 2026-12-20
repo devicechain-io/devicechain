@@ -116,6 +116,15 @@ const connection = useHubConnectionState(hub);
 参见[仪表板](../concepts/dashboards.md)，了解定义的含义、槽位和绑定清单如何让一个定义服务于多个设备，
 以及独立 `/dash` 查看器如何使用它们。
 
+## v2.0 组件导入 {#widget-imports-v20}
+
+从 `@devicechain/widget-sdk` 导入组件开发辅助工具、钩子、提供器、样式和类型。从 `@devicechain/widget-sdk/echarts` 导入 ECharts 组件、选项构建器和图表主题辅助工具。已移除 `@devicechain/widgets` 的旧版重导出。
+
+- 从 `@devicechain/widgets` 导入 `BuiltinOptionIssue`，替代 `OptionIssue`。
+- 使用 `builtinWidgetDescriptors[id].channel` 和 `builtinWidgetDescriptors[id].datasource.mode !== 'none'`，分别替代 `WIDGET_CHANNEL[id]` 和 `WIDGET_BINDS_DATASOURCE[id]`。
+- 从 `@devicechain/dashboards` 导入 `isTerminalCommandStatus`，替代 `isTerminalStatus`。
+- 在针对 `DatasourceSelector['kind']` 或 `DatasourceSelectorKind` 的穷尽式 switch 中处理 `fleet`，在针对 `WidgetType` 的 switch 中处理 `fleet-total`。
+
 ## 渲染地图 {#map-host-wiring}
 
 地图组件需要你提供一项设置；省略它，地图会无声地失败。

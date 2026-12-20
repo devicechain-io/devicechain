@@ -153,3 +153,9 @@ v1.13 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员�
 平台运维人员可以在管理 GraphQL 端点使用 `tenantControlAdmissionPolicy` 查看请求模式、生效模式和修订号。`setTenantControlAdmissionPolicy` 接受 `INHERIT` 或 `SHADOW`，以及当前修订号和变更原因。证据处理进程会在处理观察结果时刷新本地策略副本。
 
 日志分别记录控制决策和命令入队或属性提交的实际结果。仅在读到世代号或命中两秒入队缓存时才记录该值。超时记录为 `UNKNOWN / TIMEOUT`。控制声明存储不可用时记录为 `UNKNOWN / CLAIM_STORE_UNAVAILABLE`。日志覆盖命令入队和现有的属性提交后观察。旧版本的 Pod 不会留下条目，进程崩溃或长时间中断也可能造成缺失。每小时的属性计数和命令入队摘要仍然可用。
+
+## 检查租户就绪状态 {#control-readiness}
+
+使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪结果不会启用强制执行。v2.0 关闭强制执行，控制保留会立即记录。架构包含预览版待处理控制保留字段，但此版本不会创建待处理控制保留。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
+
+可选的写入者清单默认关闭。要将其纳入就绪检查，请在实例值中设置 `claimReadinessCensus.enabled: true`，然后通过 `dcctl upgrade --values` 应用。执行升级的身份需要有权创建用于列出 Pod 的命名空间 Role 和 RoleBinding。当 `dcctl` 提供已验证的发行镜像清单时，还需要有权为 Kubernetes TokenReview 创建 ClusterRole 和对应的绑定。未知镜像和未验证容器仍可能被视为旧版写入者。本地构建、自定义仓库或标签，以及沿用旧镜像固定版本的升级，都不会提供已验证清单。此检查不影响控制保留是否阻止操作。

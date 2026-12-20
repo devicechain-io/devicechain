@@ -1408,3 +1408,23 @@ dcctl bulk-change state --group field-sensors --by device-type --first 10 -o jso
 The table lists each value with its device count and, when values were left out by `--first`, one
 `(other values)` row holding the rest. A refusal exits non-zero with the server's code first, for
 example `SNAPSHOT_NOT_FOUND`, `SNAPSHOT_INCOMPLETE`, `GROUP_NOT_FOUND` or `TARGET_TOO_LARGE`.
+
+## Fleet latest readings {#fleet-latest-readings}
+
+On the device-state endpoint, call `fleetLatestMeasurement(target, name, maxAgeSeconds)` with `state:read` and `device:read`. Supply exactly one device group, device type or customer, the exact measurement name and a positive maximum age in seconds. The result contains summary statistics, a calculation time and coverage counts for contributing, stale and missing readings across the caller’s visible devices. With no contributing readings, count is zero and sum, average, minimum and maximum are null.
+
+The request checks membership on every call. It refuses more than 20,000 visible devices, mixed or unknown units, or membership that cannot be verified. One aggregate can run per tenant at a time. Use the schema’s documented `extensions.code` values to handle refusals. During a rolling upgrade, an older device-state pod can reject the field.
+
+For example, read the total power for a device group and check how many readings contributed.
+
+```graphql
+# schema: device-state
+query FleetPower($group: String!) {
+  fleetLatestMeasurement(target: { groupToken: $group }, name: "power", maxAgeSeconds: 60) {
+    sum
+    unit
+    asOf
+    coverage { visibleMembers contributing stale missing }
+  }
+}
+```

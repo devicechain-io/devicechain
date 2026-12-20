@@ -48,6 +48,8 @@ Si tienes los permisos `device:write` y `device:esim:identifiers:read` para todo
 
 En la lista de dispositivos, configura **Tiene eSIM** o introduce un proveedor de conectividad y elige **Aplicar filtros de eSIM**. El proveedor debe coincidir exactamente con la etiqueta registrada. Si tienes acceso a los identificadores, también puedes buscar un EID o ICCID completo. Los identificadores exactos se mantienen fuera de la URL y del historial del navegador. **Exportar CSV** usa los filtros aplicados.
 
+Cuando todas las réplicas de user-management se hayan actualizado, concede `device:esim:identifiers:read` a los roles que necesitan los identificadores exactos. Los clientes GraphQL pueden leer `Device.esim` con el acceso normal al dispositivo. Con los mismos permisos que para registrar la eSIM, llama a `seedDeviceEsim` para un dispositivo. Devuelve false cuando no se ha guardado inventario, incluso si el dispositivo ya ha enviado un informe. Las herramientas de dispositivos de MCP leen el inventario de eSIM con las mismas restricciones de identificadores que quien inició sesión. Al sustituir el hardware se borra el inventario de la unidad anterior. Si se rechazan escrituras o filtros exactos, consulta las [comprobaciones de base de datos](../deployment/troubleshooting.md#database-checks-v20).
+
 ## Añadir un dispositivo
 
 Elige **Nuevo dispositivo**.
@@ -272,6 +274,12 @@ La página se organiza en pestañas. Puede que no las veas todas: **Credenciales
 cuando tu instalación ejecuta el servicio de actualizaciones y tienes permiso para verlas. **Alarmas**
 requiere `alarm:read`. Los miembros limitados a una parte del inquilino no ven **Asignación**,
 **Pasarela**, **Facetas** ni **Configuración**.
+
+### Resumen {#device-overview}
+
+Abre un dispositivo con `device:read`. **Resumen** muestra su estado de conexión, últimas lecturas, alarmas activas, ubicación, tareas pendientes y actividad reciente según tu rol. Las lecturas requieren `state:read` y su historial requiere `event:read`. Los comandos requieren `command:read`, la configuración requiere `device:read` en todo el inquilino y las actualizaciones requieren `artifact:read` y el área de actualizaciones. Las ubicaciones informadas requieren `location:read`. Puedes ver la posición de instalación con `location:read` o `location:installed:read`.
+
+Al principio se muestran cuatro lecturas y hasta seis elementos de actividad reciente. Abre la pestaña correspondiente para ver más detalles. Con `alarm:read` puedes ver las alarmas activas. Con `alarm:write` también puedes elegir **Reconocer** en una alarma sin reconocer.
 
 ### Básico
 

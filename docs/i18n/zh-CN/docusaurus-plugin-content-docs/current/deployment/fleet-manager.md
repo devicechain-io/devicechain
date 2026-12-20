@@ -75,12 +75,7 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 ## 再次运行 {#rerun}
 
-要升级仅运行观察器的安装，请使用目标版本的 `dcctl` 运行 `dcctl fleet-manager install`，
-并使用安装时的上下文和命名空间。
-对于在 v1.18 中通过 Helm Chart 启用的提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，
-其中应包含 `provider.enabled: true` 和目标版本的提供方镜像摘要。请先按 v2.0 升级说明，
-在提供方的数据库 Secret 中加入 `ca.crt`。在此预览版中，暂不支持升级通过
-`dcctl fleet-manager provider install` 安装的提供方。
+要升级仅观察安装，请使用目标版本的 `dcctl` 二进制文件运行 `dcctl fleet-manager install`，并沿用原来的上下文和命名空间。`dcctl fleet-manager install` 会拒绝启用了 `provider.enabled` 的部署。对于在 v1.18 中通过 Helm Chart 启用的提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，其中应包含 `provider.enabled: true` 和目标版本的提供方镜像摘要。请先按 [v2.0 升级说明](./releases-and-upgrades.md)，在提供方的数据库 Secret 中加入 `ca.crt`；该 Secret 的 `dsn` 需要使用 `sslmode=verify-full`，且主机名须与服务器证书匹配。在此预览版中，暂不支持升级通过 `dcctl fleet-manager provider install` 安装的提供方。
 
 `dcctl fleet-manager install` 会在进行任何更改前拒绝以下情况：
 
@@ -92,29 +87,9 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 一个集群上只能运行一个舰队管理器。
 
-## 发布提供商控制台 {#provider-console}
+## 提供方控制台状态 {#provider-console}
 
-浏览器登录是可选功能。先安装观察者，然后
-[准备两个提供商数据库和输入 Secret](./fleet-provider-databases.md)。
-使用与已安装观察者对应的正式发行版二进制文件运行
-[`dcctl fleet-manager provider install`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)。
-
-在观察者的命名空间中配置处于 Programmed 状态的 `fleet-login-gateway`。
-使用计划中的准确主机名和端口，避免其他路由使用这些地址。
-
-- `fleet-console` 使用 TLS 透传，接受 v1 TLSRoute。
-- `fleet-issuer` 使用 `fleet-identity-tls` 终止 HTTPS，接受 v1 HTTPRoute。
-  为 Gateway 的命名空间和 Pod 添加标签 `devicechain.io/fleet-login-gateway=true`。
-  为整个 `devicechain-fleet-identity` Service 配置已获接受的 v1 BackendTLSPolicy。
-  使用签发方主机名进行验证，并引用一个不可变的 ConfigMap，其中的 `ca.crt` 须与 `--builtin-ca` 匹配。
-
-去掉 `--dry-run` 后运行同一安装命令，准备数据库并以私有方式部署工作负载。
-分别完成 `provider enroll` 和 `provider finalize`。使用相同的计划、请求和密钥托管文件重复安装。
-安装程序确认各端点和 Gateway HTTPS 可用后，会显示登录地址。
-
-如果使用外部身份提供商，请将控制台的完整源地址加上 `/auth/callback/external`
-注册为回调地址。启动时无法验证远端注册信息。请先实际测试外部登录，再投入使用。
-如果外部身份提供商拒绝客户端，请根据登录页显示的错误代码检查客户端 ID 和重定向 URI。
+v2.0 不提供提供方控制台。请使用[设备群管理器观察器](#install)进行观察，并依次使用 `dcctl install` 和 `dcctl bootstrap` 创建实例。
 
 ## 卸载 {#uninstall}
 

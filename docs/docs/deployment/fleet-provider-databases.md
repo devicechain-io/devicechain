@@ -6,7 +6,7 @@ title: Prepare provider databases
 
 # Prepare provider databases {#fleet-provider-databases}
 
-The optional provider console is a browser sign-in for the people who run a [fleet manager](./fleet-manager.md). It keeps its data in two PostgreSQL databases that you create and own: one for user identities and one for the fleet inventory. This page shows a database administrator how to prepare them before the installer takes over.
+The provider console is unavailable in v2.0. These database requirements are a reference for pre-release environments. To deploy the observation-only workload, follow [Fleet Manager](./fleet-manager.md#install).
 
 ## Checklist {#checklist}
 
@@ -17,9 +17,6 @@ The optional provider console is a browser sign-in for the people who run a [fle
 - Provision the input Secrets in the observer namespace.
 - Run the install dry run. Check all four database logins separately and close the test sessions.
 - Agree on a paired backup and restore procedure.
-
-The provider console is in Preview and operates in observe-only mode on managed instances.
-Install it through `dcctl fleet-manager provider install`.
 
 ## Confirm the plan {#plan}
 

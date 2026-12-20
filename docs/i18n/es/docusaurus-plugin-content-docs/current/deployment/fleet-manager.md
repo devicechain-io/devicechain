@@ -82,14 +82,7 @@ El gestor de flota escribe una línea de registro cada vez que observa el regist
 
 ## Ejecutarlo de nuevo {#rerun}
 
-Para actualizar una instalación que solo ejecuta el observador, ejecuta `dcctl fleet-manager install`
-con el binario de `dcctl` de la versión de destino y el mismo contexto y espacio de nombres que
-usaste para instalarla.
-Para un proveedor habilitado en v1.18 mediante el chart de Helm, usa `helm upgrade` y vuelve a pasar
-el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
-proveedor para la versión de destino. Antes, añade `ca.crt` al Secret de base de datos del proveedor,
-como indican las notas de actualización de v2.0. Actualizar un proveedor instalado con
-`dcctl fleet-manager provider install` todavía no está disponible en esta versión preliminar.
+Para actualizar una instalación de solo observación, ejecuta `dcctl fleet-manager install` con el binario `dcctl` de la versión de destino, el mismo contexto y el mismo espacio de nombres. `dcctl fleet-manager install` rechaza las instalaciones con `provider.enabled`. Para un proveedor habilitado en v1.18 mediante el chart de Helm, usa `helm upgrade` y vuelve a pasar el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del proveedor para la versión de destino. Antes, añade `ca.crt` al Secret de base de datos del proveedor, como indican las [notas de actualización de v2.0](./releases-and-upgrades.md); el `dsn` del Secret requiere `sslmode=verify-full` y un host que coincida con el certificado del servidor. Actualizar un proveedor instalado con `dcctl fleet-manager provider install` todavía no está disponible en esta versión preliminar.
 
 `dcctl fleet-manager install` rechaza lo siguiente antes de hacer cambios:
 
@@ -101,32 +94,9 @@ como indican las notas de actualización de v2.0. Actualizar un proveedor instal
 
 Solo puede ejecutarse un gestor de flota por clúster.
 
-## Publicar la consola del proveedor {#provider-console}
+## Estado de la consola del proveedor {#provider-console}
 
-El inicio de sesión desde el navegador es opcional. Instala primero el observador y
-[prepara las dos bases de datos del proveedor y los Secrets de entrada](./fleet-provider-databases.md).
-Usa [`dcctl fleet-manager provider install`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
-con el binario publicado que corresponda al observador instalado.
-
-Configura un `fleet-login-gateway` programado en el namespace del observador.
-Usa los nombres de host y puertos exactos del plan y mantenlos fuera de otras rutas.
-
-- `fleet-console` usa TLS en modo passthrough y admite TLSRoute v1.
-- `fleet-issuer` termina HTTPS con `fleet-identity-tls` y admite HTTPRoute v1.
-  Etiqueta el namespace y los pods del Gateway con `devicechain.io/fleet-login-gateway=true`.
-  Configura una BackendTLSPolicy v1 aceptada para todo el Service `devicechain-fleet-identity`.
-  Usa el nombre de host del emisor para la verificación y un único ConfigMap inmutable
-  con `ca.crt` que coincida con `--builtin-ca`.
-
-Ejecuta el mismo comando sin `--dry-run` para preparar las bases de datos y desplegar
-las cargas de trabajo en privado. Completa `provider enroll` y `provider finalize`
-por separado. Repite la instalación con el mismo plan, solicitud y archivo de custodia.
-El instalador muestra la dirección de inicio de sesión tras verificar los endpoints y HTTPS a través del Gateway.
-
-Si usas un emisor externo, registra el origen exacto de la consola seguido de
-`/auth/callback/external`. El arranque no verifica el registro remoto. Prueba el inicio
-de sesión externo antes de depender de él. Si el emisor rechaza al cliente, usa el código
-de error de la página de inicio de sesión para revisar el ID del cliente y la URI de redirección.
+La consola del proveedor no está disponible en v2.0. Usa el [observador de flota](#install) para observar y ejecuta `dcctl install` seguido de `dcctl bootstrap` para crear una instancia.
 
 ## Desinstalar {#uninstall}
 

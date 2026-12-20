@@ -6,7 +6,7 @@ title: Preparar las bases del proveedor
 
 # Preparar las bases del proveedor {#fleet-provider-databases}
 
-La consola del proveedor, opcional, es un inicio de sesión en el navegador para quienes operan un [gestor de flota](./fleet-manager.md). Guarda sus datos en dos bases PostgreSQL que tú creas y administras: una para las identidades de usuario y otra para el inventario de la flota. Esta página explica a quien administra la base de datos cómo prepararlas antes de que las tome el instalador.
+La consola del proveedor no está disponible en v2.0. Estos requisitos de las bases de datos son una referencia para entornos de prepublicación. Para desplegar el servicio de solo observación, sigue [Gestor de flota](./fleet-manager.md#install).
 
 ## Lista de comprobación {#checklist}
 
@@ -17,9 +17,6 @@ La consola del proveedor, opcional, es un inicio de sesión en el navegador para
 - Aprovisiona los Secrets de entrada en el namespace del observador.
 - Ejecuta la simulación de instalación. Comprueba por separado los cuatro roles y cierra las sesiones de prueba.
 - Acuerda un procedimiento para respaldar y restaurar el par de bases de datos.
-
-La consola del proveedor está en vista previa y solo observa las instancias gestionadas.
-Instálala con `dcctl fleet-manager provider install`.
 
 ## Confirmar el plan {#plan}
 
