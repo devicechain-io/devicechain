@@ -72,8 +72,6 @@ Each kind of solution is the right answer in some situations.
 
 ## What we do not do yet {#not-yet}
 
-This list is here so that you find these things out before you adopt DeviceChain, not after.
-
 - **Industrial fieldbus drivers.** There are no BACnet, Modbus or OPC-UA drivers, and nothing the
   project ships speaks them. The supported shape is a local gateway that speaks the fieldbus and
   forwards over MQTT or HTTP; you supply the protocol translation. See
@@ -84,6 +82,10 @@ This list is here so that you find these things out before you adopt DeviceChain
   through LwM2M. Only the platform's MQTT broker authenticates a device by client certificate; HTTP
   uses a token or basic credential and LwM2M uses pre-shared keys. See the
   [transport capability matrix](./reference/transport-matrix.md#not-available).
+- **Certificate renewal.** You can enable [in-place renewal](./guides/device-x509.md#renewal) on
+  a certificate provisioning profile in the Console. Renewal is in Preview and requires a
+  replacement certificate from your issuer and a device connection over MQTT. Changing the device
+  key or trust anchor, or using an anchor with OCSP enabled, requires a manual pin.
 - **Commands to devices behind a network server.**
   [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) must be enabled, and the
   inbound integration needs a working downlink connector. A generic sender can use a
@@ -94,12 +96,29 @@ This list is here so that you find these things out before you adopt DeviceChain
   client libraries for [JavaScript](./reference/npm-packages.md) and, in the repository's
   [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) directory, .NET and Unity.
   It has no native mobile application.
-- **Over-the-air update limits.** You can opt in to rolling out updates in stages and require
-  manual approval before moving beyond a small test group (a canary). Rollouts have no built-in
-  scheduling or maintenance windows. Managed updates require a regular MQTT device connection.
+- **eSIM profiles.** DeviceChain records eSIM inventory, including the reported active profile.
+  Provisioning or switching eSIM profiles requires separate tooling.
+- **Over-the-air update limits.** Rollouts have no built-in schedules or maintenance windows. To
+  create a [staged rollout](./concepts/over-the-air-updates.md#rollouts), an operator must enable
+  rollout safety and define the stages through GraphQL. Stages can include a canary group and
+  require manual approval to proceed. Managed updates require a regular MQTT device connection.
   HTTP-only devices cannot use them, and LwM2M firmware updates use ordinary commands. Sparkplug
-  has no firmware update of its own. See
+  defines no firmware update mechanism. Its nodes need a separate ordinary MQTT device connection
+  for managed updates. See
   [Which devices can be updated](./concepts/over-the-air-updates.md#transports).
+- **Bulk changes.** The Console supports starting, pausing, resuming, aborting and preparing a
+  reversal for review. Executing a shared-setting change against a device snapshot remains an opt-in
+  Preview. Explicit-list changes to facets, device enabled state and group membership also remain in
+  Preview. See [Bulk changes](./guides/bulk-changes.md).
+- **Dashboard broadcasts.** Broadcast playback requires the signed-in kiosk viewer. Public share
+  links open a read-only view of the saved dashboard version. See
+  [Public dashboard share links](./user-guide/dashboards.md#public-dashboard-share-links).
+- **MCP actions.** The optional [MCP server](./concepts/mcp.md) has read tools and Preview tools for
+  proposing alarm actions and commands. Those proposals require human approval before execution.
+- **Fleet provider console.** The console is in Preview. Users with the required project grants can
+  view inventory and accept plans for observation only. Instance creation and operations use
+  separate tools. Providers installed with `dcctl fleet-manager provider install` have no upgrade
+  path in this Preview. See [Fleet manager](./deployment/fleet-manager.md#rerun).
 - **Platforms other than Kubernetes.** The platform runs on Kubernetes. A local instance runs in a
   [kind](./quickstart/first-device.md) cluster, and a real one in your own cluster.
 - **An external key manager.** Secrets are sealed under an instance root key. The store is built so a
@@ -107,7 +126,7 @@ This list is here so that you find these things out before you adopt DeviceChain
   [Secret handling](./concepts/architecture.md#secret-handling).
 - **Limits of the compatibility promise.** Since v1.0.0, covered interfaces such as the device
   protocol, the stable GraphQL API and public npm exports have been protected from breaking changes
-  in minor and patch releases. Preview features and settings such as Helm chart values can still
+  in minor and patch releases. Preview features and settings outside that coverage can still
   change in a minor release. See the [versioning policy](./deployment/versioning-policy.md).
 
 ## Where to go next {#next}
