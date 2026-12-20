@@ -26,6 +26,22 @@ per severity; select one to open the alarm list filtered to that severity and th
 The **Home** entry at the top of the sidebar always brings you back here. It is not the
 same as **Dashboards**, which holds the dashboards your team builds.
 
+Recent disconnects need `state:read` and `event:read` and show devices with a recorded disconnect in the last 24 hours that are still offline. With `device:read`, the list shows device names when available. A dash in the presence totals means the count is unavailable.
+
+Bulk changes need tenant-wide `device:read`. Rollouts need tenant-wide `artifact:read` and the update area. Alarm and command approvals appear only when agent approvals are enabled and you have the corresponding access. With `dashboard:read`, open a dashboard directly from Home. An empty registry shows first-device setup if you have tenant-wide `device:read`.
+
+### Live demo {#live-demo}
+
+In an empty tenant, choose **Start live demo** and then **Open demo dashboard** to watch 12 cold-storage sensors report temperatures and door readings and raise an alarm. Use an unscoped account with `device:read`, `device:write`, `dashboard:read`, `dashboard:write`, `alarm:read`, and `event:read`. The device-management, event-sources, event-management, event-processing and dashboard-management areas must be available.
+
+The demo runs in the browser tab for up to 20 minutes. After a reload, choose **Resume** if time remains. **Remove demo data** stops the demo and removes its resources. Stored readings follow normal retention.
+
+## Search and narrow screens {#search-and-narrow-screens}
+
+Open the search button in the header or press Ctrl+K or ⌘K. Search for a page or a resource by name or token. Use the arrow keys and Enter to open a result. Search follows your access and returns up to four results per resource kind. The palette also offers theme switching and creation shortcuts when you have the relevant write permission.
+
+On a phone, use the list filters button to see the active filters and the dashboard actions menu to reach board actions. Wide tables can scroll within the page.
+
 ## The sidebar
 
 The sidebar on the left is how you move around the console. It lists the areas of your tenant

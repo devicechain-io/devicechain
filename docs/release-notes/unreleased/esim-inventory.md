@@ -1,27 +1,33 @@
 ---
-section: whats-new
+section: before-upgrade
 ---
 
 ## en
 
-- **eSIM in the console and MCP.** Open a device's eSIM tab to see its inventory and where it came from. Authorized operators can record it from the tab. The device list and CSV export share eSIM filters, and exact identifier searches stay out of the URL. MCP device tools include inventory with the caller's identifier permissions.
-- **Device eSIM inventory.** Enable MQTT `esim.inventory` reports only after every device-management replica upgrades. A v1.18 replica can put those reports, including their identifiers, in the dead-letter stream. Operators with tenant-wide `device:write` and `device:esim:identifiers:read` can seed one device with `seedDeviceEsim`. It returns false if nothing was stored, including when the device has already reported. Both operations record inventory without switching profiles.
-- **Grant eSIM identifier access after rollout.** Wait for every user-management replica to upgrade before granting `device:esim:identifiers:read`. A v1.18 replica can reject updates to a role that holds it. The permission enables full identifiers and exact identifier filters. By default, EID and ICCID show only their last four digits.
-- **Suppress PostgreSQL bind parameters before using eSIM identifiers.** If PostgreSQL can log statements through statement logging, duration logging, or sampling, set `log_parameter_max_length = 0` for the device-management database role. Otherwise, exact identifier filters and observation writes are refused.
+- **Prepare for eSIM inventory before upgrading.**
+  1. If PostgreSQL logs statements, logs slow statements, or samples statements or transactions, set `log_parameter_max_length = 0` for the device-management database role before upgrading. Otherwise PostgreSQL logging can cause exact identifier searches and inventory writes to be refused.
+  2. Wait for all replicas to finish upgrading, including user-management and device-management.
+  3. Grant `device:esim:identifiers:read` to roles that need full EIDs and ICCIDs or exact identifier filters. A v1.18 user-management replica can reject updates to a role with this permission. By default, only the last four digits are shown.
+  4. Enable devices to publish `esim.inventory` over MQTT. Devices that sent reports before these steps were complete must send them again. Operators with tenant-wide `device:write` and `device:esim:identifiers:read` can seed a device with `seedDeviceEsim`. It returns false if nothing was stored, including when the device has already reported. Both operations record inventory without switching profiles.
+- **eSIM in the console and MCP.** The device's eSIM tab shows its inventory and source, and authorized operators can record it there. The device list and CSV export share eSIM filters. Exact identifier searches stay out of the URL. MCP device tools respect the caller's identifier permissions.
 - GraphQL shows recorded inventory and filters devices by inventory presence or connectivity provider. An EID or ICCID belongs to one device per tenant at a time. Replacing hardware clears the old unit's eSIM inventory.
 
 ## es
 
-- **eSIM en la consola y MCP.** Abre la pestaña eSIM de un dispositivo para ver el inventario y su origen. Los operadores autorizados pueden registrarlo desde la pestaña. La lista de dispositivos y la exportación CSV usan los mismos filtros de eSIM. Las búsquedas por identificador exacto se mantienen fuera de la URL. Las herramientas de dispositivos de MCP muestran el inventario según los permisos del usuario sobre los identificadores.
-- **Inventario de eSIM de dispositivos.** Habilita los informes MQTT `esim.inventory` cuando se hayan actualizado todas las réplicas de device-management. Una réplica v1.18 puede incluir esos informes y sus identificadores en el flujo de mensajes no procesados. Los operadores con `device:write` y `device:esim:identifiers:read` para todo el tenant pueden registrar el inventario inicial de un dispositivo con `seedDeviceEsim`. Devuelve false si no se guardó nada, por ejemplo, si el dispositivo ya envió un informe. Ambas operaciones registran inventario sin cambiar el perfil activo.
-- **Concede acceso a los identificadores de eSIM tras el despliegue.** Espera a que se actualicen todas las réplicas de user-management antes de conceder `device:esim:identifiers:read`. Una réplica de v1.18 puede rechazar cambios en un rol que tenga ese permiso. El permiso permite consultar los identificadores completos y filtrar por coincidencia exacta. Por defecto, el EID y el ICCID solo muestran sus últimos cuatro dígitos.
-- **Oculta los parámetros de consulta de PostgreSQL antes de usar identificadores de eSIM.** Si PostgreSQL puede registrar sentencias por configuración de registro, por duración o por muestreo, establece `log_parameter_max_length = 0` para el rol de base de datos de device-management. De lo contrario, se rechazan los filtros por identificador exacto y el registro de observaciones.
+- **Prepara el inventario de eSIM antes de actualizar.**
+  1. Si PostgreSQL registra sentencias, registra sentencias lentas o muestrea sentencias o transacciones, establece `log_parameter_max_length = 0` para el rol de base de datos de device-management antes de actualizar. De lo contrario, la configuración de registro de PostgreSQL puede hacer que se rechacen las búsquedas por identificador exacto y las escrituras de inventario.
+  2. Espera a que terminen de actualizarse todas las réplicas, incluidas las de user-management y device-management.
+  3. Concede `device:esim:identifiers:read` a los roles que necesiten ver EID e ICCID completos o filtrar por coincidencia exacta. Una réplica de user-management en v1.18 puede rechazar cambios en un rol con ese permiso. Por defecto solo se muestran los últimos cuatro dígitos.
+  4. Habilita la publicación de `esim.inventory` por MQTT en los dispositivos. Los dispositivos que enviaron informes antes de completar estos pasos deben volver a enviarlos. Los operadores con `device:write` y `device:esim:identifiers:read` para todo el tenant pueden registrar el inventario inicial de un dispositivo con `seedDeviceEsim`. Devuelve false si no se guardó nada, por ejemplo, si el dispositivo ya envió un informe. Ambas operaciones registran inventario sin cambiar el perfil activo.
+- **eSIM en la consola y MCP.** La pestaña eSIM del dispositivo muestra el inventario y su origen. Los operadores autorizados pueden registrarlo allí. La lista de dispositivos y la exportación CSV comparten los filtros de eSIM. Las búsquedas por identificador exacto se mantienen fuera de la URL. Las herramientas de MCP respetan los permisos del usuario sobre los identificadores.
 - GraphQL muestra el inventario registrado y filtra dispositivos por presencia de inventario o proveedor de conectividad. Un EID o ICCID pertenece a un solo dispositivo del tenant a la vez. Al reemplazar el hardware se borra el inventario de eSIM de la unidad anterior.
 
 ## zh-CN
 
-- **控制台和 MCP 中的 eSIM。** 在设备的 eSIM 选项卡中查看清单及其来源，获授权的操作员可在此录入。设备列表和 CSV 导出使用相同的 eSIM 筛选条件，按完整标识符搜索时，标识符不会进入网址。MCP 设备工具根据调用者的标识符权限显示清单。
-- **设备 eSIM 清单。** 请在所有 device-management 副本升级后启用 MQTT `esim.inventory` 上报。v1.18 副本可能会将报告及其标识符写入死信流。拥有整个租户的 `device:write` 和 `device:esim:identifiers:read` 权限的操作员可用 `seedDeviceEsim` 为单台设备录入初始清单。如果未保存数据（例如设备已上报），该操作会返回 false。两种操作均只记录清单，不切换配置文件。
-- **部署完成后授予 eSIM 标识符访问权限。** 等待所有 user-management 副本升级后，再授予 `device:esim:identifiers:read`。v1.18 副本可能拒绝更新已获此权限的角色。该权限允许查看完整标识符并按标识符精确筛选。默认仅显示 EID 和 ICCID 的末四位。
-- **使用 eSIM 标识符前禁止 PostgreSQL 记录绑定参数。** 如果 PostgreSQL 可通过语句日志、耗时日志或采样记录语句，请为 device-management 数据库角色设置 `log_parameter_max_length = 0`。否则会拒绝按标识符精确筛选以及写入观测记录。
+- **升级前为 eSIM 清单做好准备。**
+  1. 如果 PostgreSQL 记录语句或慢语句，或对语句或事务进行日志采样，请在升级前为 device-management 数据库角色设置 `log_parameter_max_length = 0`。否则，PostgreSQL 的日志设置可能导致精确标识符查询和清单写入被拒绝。
+  2. 等待所有副本完成升级，包括 user-management 和 device-management。
+  3. 为需要查看完整 EID 和 ICCID 或按标识符精确筛选的角色授予 `device:esim:identifiers:read`。v1.18 的 user-management 副本可能拒绝更新拥有此权限的角色。默认仅显示末四位。
+  4. 启用设备通过 MQTT 发布 `esim.inventory`。在这些步骤完成前已上报的设备必须重新上报。拥有整个租户的 `device:write` 和 `device:esim:identifiers:read` 权限的操作员可用 `seedDeviceEsim` 为单台设备录入初始清单。如果未保存数据（例如设备已上报），该操作会返回 false。两种操作均只记录清单，不切换配置文件。
+- **控制台和 MCP 中的 eSIM。** 设备的 eSIM 选项卡显示清单及其来源，获授权的操作员可在此录入。设备列表和 CSV 导出共用 eSIM 筛选条件。精确搜索所用的标识符不会进入网址。MCP 设备工具遵循调用者的标识符权限。
 - GraphQL 可显示已记录的清单，并按是否有清单或连接服务提供商筛选设备。同一租户中，一个 EID 或 ICCID 同一时间只属于一台设备。更换硬件会清除旧设备的 eSIM 清单。

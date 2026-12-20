@@ -109,6 +109,8 @@ be bootstrapped while it is still waiting. To follow the database, watch it with
 the same `dcctl install` again also keeps waiting, but it re-applies the prerequisites and refuses
 bootstraps while it runs.
 
+During install, upgrade or recovery, `dcctl` retries an apply only when every reported error is a chart download network failure. It makes up to three attempts, with waits of 5 and 15 seconds when they fit within ten minutes of the first attempt. Before retrying, it rechecks the cluster identity and lease. If an install still fails, rerun the same `dcctl install` command to continue.
+
 ### Where install keeps its state {#install-state}
 
 The prerequisites are applied with OpenTofu, and their state lives on the machine that ran
@@ -1907,6 +1909,8 @@ The simulator then drives telemetry and alarms in over the same device wire real
 uses — see [Trying it with simulated data](../intro.md#trying-it-with-simulated-data).
 
 Every command that talks to an instance's platform API (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` and `device register`) takes the same selector flags. `--server` (`-s`) names the host. `--instance` (`-i`) names the instance: on `sim` it is the instance id in the event-ingress path, and on the others, when `--server` is not given, it uses the host (and TLS setting, unless `--tls` is given) the instance was declared with. For example, `dcctl events failed -i my-instance -t acme ...`.
+
+Two built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
 
 ### Adding a functional area later {#enable-area}
 

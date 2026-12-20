@@ -105,6 +105,10 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="dash-kiosk" alt="展示模式下的 Widget Lab 看板：没有页眉，左上角有 Live 指示器，右上角有 Fullscreen 按钮，下方是标题卡片和同样的实时组件。" />
 
+### 播放仪表板场景轮播 {#broadcast-kiosk}
+
+使用 `dashboard:read` 权限登录，然后通过 `/dash/?dashboard=<token>&kiosk=1` 打开已发布且[启用轮播](./dashboards.md#depth-and-broadcast)的仪表板。场景按顺序播放。如果启用了告警切换且你拥有 `alarm:read`，绑定设备中符合条件的新告警可以中断当前场景，之后轮播会继续。数据流出现问题时，屏幕会显示提示。查看器遵循显示设备的减弱动态效果偏好。移动指针、触摸屏幕、按键或将焦点移至播放控件，即可显示上一个、暂停和下一个按钮。
+
 ## 在多个看板之间轮播 {#rotating-boards}
 
 需要依次显示多个看板的墙面显示器使用轮播列表：

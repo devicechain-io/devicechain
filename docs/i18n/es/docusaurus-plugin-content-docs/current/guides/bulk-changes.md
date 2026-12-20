@@ -16,6 +16,8 @@ Un cambio solo se ejecuta cuando la instancia está activada para ello: `dcctl b
 
 Después de un despliegue de device-management, incluido uno que establece `DC_FLEET_STRIPED_ACCOUNTING=true`, al crear un cambio masivo con instantáneas puedes recibir el código de GraphQL `BULK_CHANGES_NOT_ACTIVATED` con el mensaje `snapshot writers have not converged`. Cada réplica comprueba los pods aproximadamente cada 5 segundos y requiere 30 segundos ininterrumpidos de comprobaciones correctas. Cuando todos los pods de device-management ejecuten la misma compilación con la vista previa de instantáneas de 100 000 dispositivos habilitada, espera unos 35 segundos y vuelve a enviar la misma solicitud.
 
+Para activar la vista previa de instantáneas, aplica `fleetSnapshotScalePreview.enabled: true` en los valores de la instancia con `dcctl upgrade --values`. Usa las mismas referencias y los mismos identificadores de imagen en ejecución en todos los escritores de device-management. La espera de convergencia también se aplica al reanudar un cambio basado en instantánea. Si una réplica antigua devuelve `OPERATION_NEWER_THAN_SERVER`, espera a que termine el despliegue antes de reintentar. El recuento de progreso `BulkChangeProgress.retrying` incluye los dispositivos que esperan otro intento.
+
 ## Acceso {#access}
 
 Inicia sesión como miembro del tenant con `--tenant`, `--email` y `--password`; usa `--otp` cuando se solicite un segundo factor. Selecciona el host con `--server` y `--tls`, o usa `--instance` para leer el host y la configuración TLS declarados.
