@@ -62,7 +62,9 @@ func (api *Api) admitUpdate(ctx context.Context, device, target string) error {
 	}
 	switch control.ResolveActionAt(a.active, a.evidence, a.decision, now).Action {
 	case control.ActionContinue:
-		return nil
+		// OTA is excluded. Even a current verdict after grant drain
+		// cannot authorize an assignment, grant or download.
+		return errUpdateDeferred
 	case control.ActionRefuse:
 		return refuse(string(a.decision.Reason), "a control claim covers this update")
 	default:

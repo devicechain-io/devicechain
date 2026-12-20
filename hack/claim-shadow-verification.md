@@ -172,6 +172,12 @@ For each area independently the rig adds one copy, checks the exact
 blocker multiset, removes the copy and requires the original multiset.
 The observed response never defines the expected baseline.
 
+Every reply must also carry the nine `_EXCLUSION_UNPROVEN` command route
+blockers, once each. Nothing clears them in this build. Their subjects are
+a setting and a count, so one that names a seeded object fails. The rig
+removes them before it compares the rest. So the cases below leave them out,
+and `prepared` below means prepared except for the routes.
+
 | Writer or defect | Expected evidence |
 | --- | --- |
 | Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 2 and cannot enforce. |

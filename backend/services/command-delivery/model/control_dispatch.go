@@ -361,6 +361,9 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		if err != nil {
 			return err
 		}
+		// markCommandSent, confirmCommandDispatch and pull claims return
+		// without a counted handoff. Only ReserveDispatch supplies the
+		// private participant needed to claim under enforcement.
 		if (participant != nil) != active.Verified {
 			return errControlDeferred
 		}

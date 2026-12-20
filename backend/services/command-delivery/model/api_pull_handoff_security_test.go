@@ -175,6 +175,51 @@ func (p storePullProofs) SignSettlement(ctx context.Context, s handoff.Settlemen
 	return e, err
 }
 
+func TestExcludedSitesCannotReserveOrBegin(t *testing.T) {
+	f, client, _ := storePullClient(t)
+	f.API.qualifyAdapterSites = false
+	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}
+	started, err := f.API.ServeReservedPull(f.ctx, w, "pump", 0, client)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.False(t, started)
+	require.Zero(t, w.writes)
+	for site, transport := range map[handoff.Site]handoff.Transport{
+		handoff.SiteHTTPPull: handoff.HTTPPull, handoff.SiteLPWAN: handoff.LPWAN,
+		handoff.SiteSparkplugLive: handoff.Sparkplug, handoff.SiteSparkplugWake: handoff.Sparkplug,
+		handoff.SiteLwM2MLive: handoff.LwM2M, handoff.SiteLwM2MWake: handoff.LwM2M,
+	} {
+		t.Run(string(site), func(t *testing.T) {
+			f := newDispatchFixture(t)
+			f.API.qualifyAdapterSites = false
+			switch site {
+			case handoff.SiteLPWAN, handoff.SiteSparkplugLive, handoff.SiteLwM2MLive:
+				broker := f.reserve(t)
+				_, err := f.BeginSend(f.ctx, broker)
+				require.NoError(t, err)
+				f.settle(t, broker, handoff.ConfirmedHandoff, testDigest(broker))
+				f.request.Body.Binding.RequestID = uuid.NewString()
+				f.request.Body.PreviousNonce = broker.Body.Attempts[0].WinningNonce
+			}
+			f.at(transport, site)
+			before := f.reads.Load()
+			_, err := f.ReserveDispatch(f.ctx, f.request)
+			require.ErrorIs(t, err, errControlDeferred)
+			require.Equal(t, before, f.reads.Load())
+
+			// A different build already reserved it. Recheck before authorizing the wire.
+			f.API.qualifyAdapterSites = true
+			send := f.reserve(t)
+			f.API.qualifyAdapterSites = false
+			once, err := f.BeginSend(f.ctx, send)
+			require.ErrorIs(t, err, errControlDeferred)
+			require.Nil(t, once)
+			f.API.qualifyAdapterSites = true
+			_, err = f.BeginSend(f.ctx, send)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestReservedPullThroughTheDispatchStore(t *testing.T) {
 	f, client, fake := storePullClient(t)
 	w := &pullHandoffWriter{ResponseRecorder: httptest.NewRecorder()}

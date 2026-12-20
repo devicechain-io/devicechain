@@ -40,7 +40,12 @@ func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 	}
 	api := model.NewApi(&rdb.RdbManager{Database: primary})
 	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &controljournal.Policy{}, &controljournal.Row{}))
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &controljournal.Policy{}, &controljournal.Row{},
+		&model.Device{}, &model.DeviceType{}, &model.Integration{}, &model.CommandDefinition{}, &model.DeviceConfigurationRevision{}))
+	pull := &model.DeviceType{}
+	pull.TenantId, pull.Token = "acme", "meter"
+	pull.CommandChannel.String, pull.CommandChannel.Valid = model.CommandChannelHTTPPull, true
+	require.NoError(t, db.Create(pull).Error)
 	require.NoError(t, db.Exec("CREATE TABLE readiness_clock (stamp DATETIME)").Error)
 	require.NoError(t, db.Exec("INSERT INTO readiness_clock VALUES (?)", time.Now().UTC()).Error)
 	adapt := func(tx *gorm.DB) {
@@ -75,7 +80,7 @@ func TestControlReadinessAcrossPurge(t *testing.T) {
 	claims.Subject = auth.ReadinessCaller
 	ctx := auth.WithClaims(core.WithTenant(t.Context(), claims.Tenant), claims)
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
-	const query = `{ controlAdmissionReadinessEvidence(probeOnly: false) { floor } }`
+	const query = `{ controlAdmissionReadinessEvidence(probeOnly: false) { floor routes { route subject excluded } } }`
 	const want = "ABSENT/0/0/0/0/0"
 	for _, tc := range []struct {
 		name   string
@@ -104,7 +109,8 @@ func TestControlReadinessAcrossPurge(t *testing.T) {
 				return
 			}
 			require.Empty(t, resp.Errors)
-			require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"floor":"`+want+`"}}`, string(resp.Data))
+			require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"floor":"`+want+`",
+				"routes":[{"route":"HTTP_PULL","subject":"device types with commandChannel HTTP_PULL: 1","excluded":false}]}}`, string(resp.Data))
 		})
 	}
 }

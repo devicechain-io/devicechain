@@ -80,6 +80,7 @@ func (r *AdminResolver) TenantControlAdmissionReadiness(ctx context.Context, arg
 	if blockers == nil {
 		blockers = controljournal.AssessReadiness(args.Tenant, policy.EffectiveRevision(), nil,
 			[]controljournal.ReadinessBlocker{{Area: "user-management", Code: "READINESS_EVIDENCE_UNAVAILABLE"}})
+		blockers = append(blockers, (claimreadiness.Census{}).RouteBlockers(args.Tenant)...)
 	}
 	return &ControlAdmissionReadinessResolver{tenant: args.Tenant, mode: mode, blockers: blockers, active: active}, nil
 }
