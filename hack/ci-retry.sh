@@ -26,7 +26,9 @@ transient() {
   network+='|rate exceeded|rate limit|stream error:.*(INTERNAL_ERROR|REFUSED_STREAM)|could not resolve host|curl: \((28|35|52|55|56)\)'
   # A pinned reference is not a verdict. Docker prints `name@sha256:<hex>": failed to do request: ... i/o timeout`,
   # which would read as a failed digest, so the digest of a reference or a manifest URL is dropped first.
-  if sed -E 's#[@/]sha256:[0-9a-f]{64}##g' "$@" | grep -Eiq "$fatal"; then return 1; fi
+  local text
+  text="$(sed -E 's#[@/]sha256:[0-9a-f]{64}##g' "$@")"
+  if grep -Eiq "$fatal" <<<"$text"; then return 1; fi
   grep -Eiq "$network" "$@"
 }
 
