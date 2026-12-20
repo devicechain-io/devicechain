@@ -4,7 +4,6 @@
 package iam
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -90,6 +89,17 @@ func (r journalRequest) needsOwners(requested control.Mode) bool {
 func (in ControlRequest) recovery() *ControlStatus {
 	return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: recoveryRequired, Target: in.Target, Effective: control.ModeShadow,
 		Revision: in.ExpectedEffectiveRevision, Fenced: true, Blockers: recoveryBlockers()}
+}
+
+// shadowNoOp answers a return for a tenant that is already explicitly in SHADOW.
+func (in ControlRequest) shadowNoOp() *ControlStatus {
+	return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: completeActivation, Target: control.ModeShadow,
+		Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision}
+}
+
+// current reports whether the caller read the policy revisions that are in force.
+func (in ControlRequest) current(p ControlAdmissionPolicyRevision) bool {
+	return p.Revision == in.ExpectedRevision && p.Revision+p.InstanceRevision == in.ExpectedEffectiveRevision
 }
 
 func recoveryBlockers() []cj.ReadinessBlocker {
@@ -244,16 +254,11 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: "BLOCKED", Target: in.Target, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil
 		}
 	}
-	var noOp bool
-	err = c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
-		var prior journalRequest
-		err := key.request(tx).Take(&prior).Error
-		if err == nil {
-			if !bytes.Equal(hash[:], prior.RequestHash) {
-				return errActivationFenced
-			}
-			return nil
-		}
+	errCheckIssuers := errors.New("check user-management release before recording a SHADOW no-op")
+	var issuersChecked, issuersCurrent, unrecorded bool
+	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
+		// Another writer may have won this ID during preflight.
+		_, err := key.replay(tx, hash[:])
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -261,20 +266,20 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		if err := tx.Where("tenant_id = ? AND incarnation = ?", in.Tenant, key.incarnation).Order("epoch DESC").Limit(1).Find(&last).Error; err != nil {
 			return err
 		}
+		open := last.Epoch != 0 && last.FinishedAt == nil
+		if open && in.Target == control.ModeShadow {
+			if last.Target == control.ModeShadow {
+				return ErrControlReturnPending
+			}
+			return last.queueReturn(tx, in, p, hash[:], c.armed())
+		}
 		if !c.armed() && last.needsOwners(p.Requested) {
 			return errOwnersNeeded
 		}
-		if last.Epoch != 0 && last.FinishedAt == nil {
-			if in.Target == control.ModeShadow {
-				key.id = ""
-				if last.Target == control.ModeShadow {
-					return nil
-				}
-				return last.queueReturn(tx, in, hash[:])
-			}
+		if open {
 			return errActivationFenced
 		}
-		if p.Revision != in.ExpectedRevision || p.Revision+p.InstanceRevision != in.ExpectedEffectiveRevision || in.ExpectedEffectiveRevision == math.MaxInt64 {
+		if !in.current(p) || in.ExpectedEffectiveRevision == math.MaxInt64 {
 			return ErrControlAdmissionPolicyRevision
 		}
 		if in.Target == control.ModeEnforce {
@@ -289,12 +294,29 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return errActivationFenced
 			}
 		}
-		// An already explicit SHADOW is a no-op. No remote stage exists to
-		// release on an untouched tenant. Preserve its first audited return.
+		// An explicit SHADOW no-op must not supersede an audited epoch.
 		local := in.Target == control.ModeShadow && !last.needsOwners(p.Requested)
 		if local && p.Requested == control.ModeShadow {
-			noOp = true
-			return nil
+			// The tenant is where the caller asked it to be, so this request completes whether
+			// or not a receipt can be kept.
+			var kept int64
+			if err := tx.Model(&shadowReceipt{}).Where("tenant_id = ? AND incarnation = ? AND revision = ?",
+				key.tenant, key.incarnation, in.ExpectedEffectiveRevision).Count(&kept).Error; err != nil {
+				return err
+			}
+			if kept >= maxShadowReceipts {
+				unrecorded = true
+				return nil
+			}
+			if !issuersChecked {
+				return errCheckIssuers
+			}
+			if !issuersCurrent {
+				unrecorded = true
+				return nil
+			}
+			return tx.Create(&shadowReceipt{TenantId: key.tenant, Incarnation: key.incarnation,
+				RequestID: key.id, RequestHash: hash[:], Revision: in.ExpectedEffectiveRevision}).Error
 		}
 		var event activationEvent
 		if err := tx.Where("tenant_id = ?", in.Tenant).Order("epoch DESC").Limit(1).Find(&event).Error; err != nil {
@@ -326,15 +348,25 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return nil
 		}
 		return row.event(tx, prepareActivation, now)
-	})
+	}
+	err = c.store.advanceActivation(ctx, key, record)
+	if errors.Is(err, errCheckIssuers) {
+		// An older pod cannot see a no-op ID and could give it to another operation, so a
+		// receipt is kept only when the census proves that none runs. The census is off by
+		// default, and then no receipt is kept. Check only for a fresh no-op, outside the
+		// locks, then recheck the entire decision under lock.
+		issuersCurrent = len(c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).IssuerBlockers()) == 0
+		issuersChecked = true
+		err = c.store.advanceActivation(ctx, key, record)
+	}
 	if errors.Is(err, errOwnersNeeded) {
 		return in.recovery(), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if noOp {
-		return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: completeActivation, Target: control.ModeShadow, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision}, nil
+	if unrecorded {
+		return in.shadowNoOp(), nil
 	}
 	return c.status(ctx, key)
 }

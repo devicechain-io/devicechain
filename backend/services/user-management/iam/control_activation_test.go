@@ -9,10 +9,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -139,7 +142,7 @@ func requested(tenant string) ControlRequest {
 func coordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
 	t.Helper()
 	s, _ := activationFixture(t)
-	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}))
+	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}))
 	return testCoordinator(s), requested("acme")
 }
 
@@ -313,6 +316,11 @@ func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
 				in.Target, in.RequestID = target, "after "+string(target)
 				in.ExpectedRevision, in.ExpectedEffectiveRevision = 3, 3
 				got, err := closed.Request(ctx, in)
+				if target == control.ModeShadow && (name == "return queued" || name == "return open" || name == "return committed") {
+					require.ErrorContains(t, err, "another control return is queued or open")
+					require.Nil(t, got)
+					continue
+				}
 				require.NoError(t, err)
 				if !state.recovers {
 					require.Equal(t, map[control.Mode]string{control.ModeShadow: completeActivation, control.ModeEnforce: "BLOCKED"}[target], got.Phase)
@@ -330,6 +338,8 @@ func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
 				got, err := closed.Request(ctx, requested("acme"))
 				require.NoError(t, err)
 				require.Equal(t, recoveryRequired, got.Phase)
+				require.Equal(t, "one", got.RequestID)
+				require.Equal(t, control.ModeEnforce, got.Target)
 			}
 			require.Equal(t, before, rows())
 			var after []journalRequest
@@ -466,6 +476,240 @@ func TestQueuedReturnAndPolicyFence(t *testing.T) {
 	require.Equal(t, control.ModeShadow, status.Effective)
 	_, err = c.store.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "other", "released")
 	require.NoError(t, err)
+}
+
+func TestReturnRequestIdentity(t *testing.T) {
+	c, activate := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, activate)
+	require.NoError(t, err)
+	back := activate
+	back.Target, back.RequestID = control.ModeShadow, "back"
+	queued, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, back.RequestID, queued.RequestID)
+	require.Equal(t, "QUEUED", queued.Phase)
+	tenant, err := c.store.TenantByToken(ctx, back.Tenant)
+	require.NoError(t, err)
+	key := journalKey{back.Tenant, tenant.ID, back.RequestID}
+	closed := c.store.Coordinator(nil, nil, nil, "")
+	recovery, err := closed.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, recoveryRequired, recovery.Phase)
+	require.Equal(t, back.RequestID, recovery.RequestID)
+	require.EqualValues(t, 3, recovery.Revision)
+	other := key
+	other.id = "unknown"
+	_, err = c.status(ctx, other)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	for _, phase := range []string{"QUEUED", prepareActivation, completeActivation} {
+		if phase != "QUEUED" {
+			for range 6 {
+				require.NoError(t, c.Resume(ctx))
+			}
+		}
+		t.Run(phase, func(t *testing.T) {
+			c := testCoordinator(NewStore(c.store.db))
+			if phase != completeActivation {
+				other := back
+				other.RequestID = "competitor"
+				got, err := c.Request(ctx, other)
+				require.ErrorContains(t, err, "another control return is queued or open")
+				require.Nil(t, got)
+			}
+			changed := back
+			changed.Actor = "someone else"
+			_, err := c.Request(ctx, changed)
+			require.ErrorIs(t, err, errActivationFenced)
+			got, err := c.Request(ctx, back)
+			require.NoError(t, err)
+			require.Equal(t, back.RequestID, got.RequestID)
+			require.Equal(t, phase, got.Phase)
+			require.EqualValues(t, 3, got.Revision)
+			if phase != "QUEUED" {
+				require.EqualValues(t, 2, got.Epoch)
+			}
+			byID, err := c.status(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, got, byID)
+			original, err := c.Request(ctx, activate)
+			require.NoError(t, err)
+			require.Equal(t, activate.RequestID, original.RequestID)
+		})
+	}
+	activate.RequestID, activate.ExpectedRevision, activate.ExpectedEffectiveRevision = "later", 3, 3
+	_, err = c.Request(ctx, activate)
+	require.NoError(t, err)
+	got, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, back.RequestID, got.RequestID)
+	require.EqualValues(t, 2, got.Epoch)
+	require.Equal(t, completeActivation, got.Phase)
+}
+
+func TestShadowNoOpReplay(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	c.canEnforce = false
+	in.Target = control.ModeShadow
+	_, err := c.store.SetInstanceControlAdmissionPolicy(ctx, control.ModeShadow, 0, "operator", "instance")
+	require.NoError(t, err)
+	in.ExpectedEffectiveRevision = 2
+	first, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, first.Revision)
+	require.Equal(t, completeActivation, first.Phase)
+	require.Zero(t, first.Epoch)
+	var receipt shadowReceipt
+	require.NoError(t, c.store.sys(ctx).Take(&receipt).Error)
+	require.Equal(t, in.Tenant, receipt.TenantId)
+	require.Equal(t, in.RequestID, receipt.RequestID)
+	require.Equal(t, first.Revision, receipt.Revision)
+	require.Len(t, receipt.RequestHash, sha256.Size)
+	for _, change := range []string{"reason", "target", "revision"} {
+		t.Run(change, func(t *testing.T) {
+			other := in
+			switch change {
+			case "reason":
+				other.Reason = "different"
+			case "target":
+				other.Target = control.ModeEnforce
+			case "revision":
+				other.ExpectedEffectiveRevision++
+			}
+			got, err := c.Request(ctx, other)
+			require.ErrorIs(t, err, errActivationFenced)
+			require.Nil(t, got)
+		})
+	}
+	_, err = c.store.SetControlAdmissionPolicy(ctx, in.Tenant, control.ModeInherit, 1, "operator", "change")
+	require.NoError(t, err)
+	restarted := NewStore(c.store.db).Coordinator(nil, nil, nil, "")
+	got, err := restarted.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, first, got)
+	current, err := restarted.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Nil(t, current)
+
+	// Even a retained receipt from a previous incarnation cannot claim a new ID.
+	require.NoError(t, c.store.sys(ctx).Model(&shadowReceipt{}).Where("tenant_id = ?", in.Tenant).
+		Update("incarnation", receipt.Incarnation+1).Error)
+	_, err = restarted.Request(ctx, in)
+	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+}
+
+func shadowReceipts(t *testing.T, s *Store) int64 {
+	t.Helper()
+	var kept int64
+	require.NoError(t, s.sys(t.Context()).Model(&shadowReceipt{}).Count(&kept).Error)
+	return kept
+}
+
+// A request that changes nothing completes whether or not a receipt can be kept.
+func TestShadowNoOpCompletesWithoutAReceipt(t *testing.T) {
+	older := cleanCensus()
+	older.Writers[cj.UserManagement] = append(older.Writers[cj.UserManagement], cr.Writer{Name: "older"})
+	// The chart leaves claimReadinessCensus off, so the pod has neither the config secret
+	// name nor the mounted credential. This is the scanner main.go wires, over no peers.
+	chartDefault := func(ctx context.Context, tenant, revision string) cr.Census {
+		return cr.NewScanner(nil, func(string, string, string) (auth.IssuedToken, error) {
+			return auth.IssuedToken{}, errors.New("no peer")
+		}, cr.InClusterInventory("instance"), config.ServiceEndpoint{}, config.ServiceEndpoint{})(ctx, tenant, revision)
+	}
+	t.Setenv("DC_CLAIM_READINESS_CONFIG_SECRET", "")
+	for name, scan := range map[string]cr.Scanner{
+		"chart default": chartDefault,
+		"an older pod":  func(context.Context, string, string) cr.Census { return older },
+		"no scanner":    nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, in := coordinatorFixture(t)
+			in.Target = control.ModeShadow
+			c.scan = scan
+			for range 2 {
+				got, err := c.Request(t.Context(), in)
+				require.NoError(t, err)
+				require.Equal(t, &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: completeActivation,
+					Target: control.ModeShadow, Effective: control.ModeShadow, Revision: 1}, got)
+			}
+			require.Zero(t, shadowReceipts(t, c.store))
+			stale := in
+			stale.ExpectedEffectiveRevision = 2
+			_, err := c.Request(t.Context(), stale)
+			require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+			// Once every pod is proven current the same request keeps its receipt.
+			got, err := testCoordinator(c.store).Request(t.Context(), in)
+			require.NoError(t, err)
+			require.Equal(t, completeActivation, got.Phase)
+			require.EqualValues(t, 1, shadowReceipts(t, c.store))
+		})
+	}
+}
+
+// The state is judged again after the census, which runs outside the locks.
+func TestShadowNoOpRechecksAfterTheCensus(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	in.Target = control.ModeShadow
+	c.scan = func(ctx context.Context, _, _ string) cr.Census {
+		_, err := c.store.SetControlAdmissionPolicy(ctx, in.Tenant, control.ModeInherit, 1, "other", "change")
+		require.NoError(t, err)
+		return cr.Census{}
+	}
+	_, err := c.Request(t.Context(), in)
+	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+}
+
+func TestShadowReceiptsAreBoundedAtOneRevision(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	in.Target = control.ModeShadow
+	first := in
+	for i := range maxShadowReceipts + 2 {
+		if i > 0 {
+			in.RequestID = fmt.Sprintf("request-%d", i)
+		}
+		got, err := c.Request(t.Context(), in)
+		require.NoError(t, err)
+		require.Equal(t, in.RequestID, got.RequestID)
+		require.Equal(t, completeActivation, got.Phase)
+	}
+	require.EqualValues(t, maxShadowReceipts, shadowReceipts(t, c.store))
+	// A receipt already kept still answers its own request, and only that one.
+	_, err := c.Request(t.Context(), first)
+	require.NoError(t, err)
+	first.Reason = "different"
+	_, err = c.Request(t.Context(), first)
+	require.ErrorIs(t, err, errActivationFenced)
+	// The bound is per revision.
+	_, err = c.store.SetInstanceControlAdmissionPolicy(t.Context(), control.ModeShadow, 0, "operator", "instance")
+	require.NoError(t, err)
+	in.RequestID, in.ExpectedEffectiveRevision = "next", 2
+	_, err = c.Request(t.Context(), in)
+	require.NoError(t, err)
+	require.EqualValues(t, maxShadowReceipts+1, shadowReceipts(t, c.store))
+}
+
+// A return that read an older policy must not run on the revisions of the activation it
+// would queue behind.
+func TestStaleReturnIsNotQueued(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	back := in
+	back.Target, back.RequestID = control.ModeShadow, "back"
+	for _, stale := range [][2]int64{{0, 1}, {1, 2}, {0, 0}} {
+		back.ExpectedRevision, back.ExpectedEffectiveRevision = stale[0], stale[1]
+		_, err := c.Request(ctx, back)
+		require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+	}
+	var queued int64
+	require.NoError(t, c.store.sys(ctx).Model(&pendingReturn{}).Count(&queued).Error)
+	require.Zero(t, queued)
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 1, 1
+	got, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", got.Phase)
 }
 
 func TestShadowNoOpReturnsItsOwnReceipt(t *testing.T) {
