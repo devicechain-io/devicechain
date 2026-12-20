@@ -246,6 +246,7 @@
   "widgetListMoveUp": "Zeile {{n}} nach oben",
   "widgetListMoveDown": "Zeile {{n}} nach unten",
   "widgetClosePanel": "Bereich schließen",
+  "widgetNumberDiscarded": "Eine ungültige Zahl wurde verworfen. Der bisherige Wert wurde beibehalten.",
   "widgetUnknownTitle": "Nicht unterstütztes Widget",
   "widgetUnknownType": "Typ: {{type}}",
   "widgetUnknownBody": "Dieses Widget wurde in einem neueren Release hinzugefügt, daher kann diese Konsole es weder anzeigen noch konfigurieren. Es wird unverändert zurückgespeichert, und Sie können es weiterhin verschieben, in der Größe ändern oder löschen.",

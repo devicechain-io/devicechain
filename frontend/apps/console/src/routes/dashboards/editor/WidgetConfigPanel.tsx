@@ -35,13 +35,15 @@ import {
   type UnknownWidgetInstance,
 } from '@devicechain/dashboards';
 import type { WidgetEditorProps, WidgetEditorServices } from '@devicechain/widget-sdk';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { IconButton } from '@/components/ui/icon-button';
+import { NumberValidityScope, useNumberValidity, useNumberValidityReport } from '@/components/ui/number-validity';
+import { useToast } from '@/components/ui/toast';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
@@ -189,7 +191,7 @@ export interface WidgetConfigPanelProps {
   onClose: () => void;
 }
 
-export function WidgetConfigPanel({
+function WidgetConfigPanelBody({
   widget,
   depth,
   datasource,
@@ -848,5 +850,36 @@ export function UnknownWidgetPanel({ widget, onClose }: { widget: UnknownWidgetI
         <p>{t('widgetUnknownBody')}</p>
       </div>
     </aside>
+  );
+}
+
+// A number box whose text is not a number keeps the previous number (the workspace refuses to save
+// meanwhile). Closing the panel with such text would drop it without a word, so say so.
+function DiscardedNumberNotice({ children }: { children: ReactNode }) {
+  const { t } = useTranslation('dashboards');
+  const { toast } = useToast();
+  const outer = useNumberValidityReport();
+  const local = useNumberValidity();
+  const unreadable = useRef(false);
+  unreadable.current = local.unreadable;
+  const { report: reportLocal } = local;
+  const report = useCallback((id: string, bad: boolean) => {
+    reportLocal(id, bad);
+    outer?.(id, bad);
+  }, [reportLocal, outer]);
+  const scope = useMemo(() => ({ unreadable: local.unreadable, report }), [local.unreadable, report]);
+  const say = useRef(() => {});
+  say.current = () => toast(t('widgetNumberDiscarded'), 'error');
+  useEffect(() => () => {
+    if (unreadable.current) say.current();
+  }, []);
+  return <NumberValidityScope validity={scope}>{children}</NumberValidityScope>;
+}
+
+export function WidgetConfigPanel(props: WidgetConfigPanelProps) {
+  return (
+    <DiscardedNumberNotice>
+      <WidgetConfigPanelBody {...props} />
+    </DiscardedNumberNotice>
   );
 }

@@ -15,6 +15,9 @@ import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-v
 import { WidgetConfigPanel } from './WidgetConfigPanel';
 import { TANK_ID, registryWithTank } from './testExtension';
 
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast }) }));
+
 vi.mock('./EntityPicker', () => ({
   EntityPicker: () => null,
   SharedDeviceTypeCatalogue: ({ children }: { children: unknown }) => children,
@@ -102,6 +105,27 @@ describe('a settings panel for a widget only the registry knows', () => {
     expect(seen[seen.length - 1]).toBe(true);
     fireEvent.change(input, { target: { value: '4' } });
     expect(seen[seen.length - 1]).toBe(false);
+  });
+
+  // Main's number box keeps the text and blocks Save, but closing the panel drops it without a word.
+  it('says an unreadable number was discarded when the panel closes, and only then', () => {
+    toast.mockClear();
+    const onChange = renderPanel({ zq: 3 });
+    const input = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
+    fireEvent.change(input, { target: { value: '1e' } });
+    expect(toast).not.toHaveBeenCalled();
+    cleanup();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith('An invalid number was discarded. The previous value was kept.', 'error');
+
+    toast.mockClear();
+    renderPanel({ zq: 3 });
+    const fixed = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
+    fireEvent.change(fixed, { target: { value: '1e' } });
+    fireEvent.change(fixed, { target: { value: '4' } });
+    cleanup();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it('offers an enum its declared values, worded by the package', () => {

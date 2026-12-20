@@ -246,6 +246,7 @@
   "widgetListMoveUp": "将第 {{n}} 行上移",
   "widgetListMoveDown": "将第 {{n}} 行下移",
   "widgetClosePanel": "关闭面板",
+  "widgetNumberDiscarded": "无效的数字输入已丢弃。原值已保留。",
   "widgetUnknownTitle": "不支持的组件",
   "widgetUnknownType": "类型：{{type}}",
   "widgetUnknownBody": "此组件由更新版本添加，当前控制台无法显示或配置。保存时会保留其原始内容，您仍可移动、调整大小或删除它。",
