@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // CI supplies plaintext PostgreSQL on loopback. Terminate PostgreSQL's
@@ -111,7 +112,52 @@ func newInstallFixture(t *testing.T) installFixture {
 		})
 		return d
 	}
-	return installFixture{InstallDatabases{target(um, "user-management"), target(f, "fleet"), ca}, um, f}
+	fixture := installFixture{InstallDatabases{target(um, "user-management"), target(f, "fleet"), ca}, um, f}
+	fixture.requirePasswords(t)
+	return fixture
+}
+
+// CI's PostgreSQL 17 operand server trusts every host connection, and the check
+// refuses a server that does not ask for a password. Ask for one on these two
+// databases only. The rest of the suite depends on the trust.
+func (f installFixture) requirePasswords(t *testing.T) {
+	t.Helper()
+	trusts := func() bool {
+		u, err := url.Parse(f.fleet.DSN)
+		require.NoError(t, err)
+		u.User = url.UserPassword(f.Fleet.Database, "not-the-password")
+		c, err := pgx.Connect(t.Context(), u.String())
+		if err == nil {
+			c.Close(context.Background())
+		}
+		return err == nil
+	}
+	if !trusts() {
+		return
+	}
+	db := f.fleet.Gorm
+	write := func(content string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			var id uint32
+			if err := tx.Raw("SELECT lo_from_bytea(0, convert_to(?, 'UTF8'))", content).Row().Scan(&id); err != nil {
+				return err
+			}
+			if err := tx.Exec("SELECT lo_export(?::oid, current_setting('hba_file'))", id).Error; err != nil {
+				return err
+			}
+			return tx.Exec("SELECT lo_unlink(?::oid)", id).Error
+		})
+	}
+	var before string
+	require.NoError(t, db.Raw("SELECT pg_read_file(current_setting('hba_file'))").Row().Scan(&before))
+	t.Cleanup(func() {
+		require.NoError(t, write(before))
+		require.NoError(t, db.Exec("SELECT pg_reload_conf()").Error)
+	})
+	require.NoError(t, write("host "+f.Identity.Database+","+f.Fleet.Database+" "+f.Identity.Database+","+f.Identity.Database+"_user-management,"+
+		f.Fleet.Database+","+f.Fleet.Database+"_fleet all scram-sha-256\n"+before))
+	require.NoError(t, db.Exec("SELECT pg_reload_conf()").Error)
+	require.Eventually(t, func() bool { return !trusts() }, 10*time.Second, 50*time.Millisecond)
 }
 
 func TestFleetPGInstallTargets(t *testing.T) {
