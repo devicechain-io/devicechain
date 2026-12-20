@@ -160,3 +160,28 @@ and its planted controls. Keep the checksummed verdict, bundle and race
 reports before running `bash hack/bulk-change-roll-rig.sh down`. Store
 `DC_UPGRADE_WORK` privately because it also contains administrator fixture
 receipts and broker configuration captures.
+
+## ingress-nginx to Gateway to v2.0 handoff rig
+
+`hack/gateway-handoff-rig.sh` rehearses the published move from ingress-nginx to the Gateway, and the v1.18 to
+v2.0 crossing after it, on a disposable Linux host with Docker, kind, kubectl, helm, tofu, go, python3 and sudo
+(it edits `/etc/hosts`). It uses the released v1.18.0 `dcctl` (download, checksum), a v2.0 candidate that
+`hack/gateway-handoff-candidate.sh` builds from a checkout (images into the local registry, a release manifest,
+the chart stamped, the v1.18.0 bridge stamp read from the released binary), and runs an HTTP loop and a telemetry
+device through the whole move. "Move DNS" is a real `/etc/hosts` edit between two addresses, the second a relay
+to Traefik's NodePorts (`hack/lib/gateway-handoff-fwd.py`).
+
+```bash
+hack/gateway-handoff-rig.sh selftest   # the judges fed recorded good and bad evidence, no cluster
+hack/gateway-handoff-rig.sh prep       # released v1.18.0 dcctl + the stamped candidate
+hack/gateway-handoff-rig.sh cluster nginx bootstrap seed clients c1 prepare checks c3 move-dns drop \
+  enforce storage v2-install v2-upgrade remnants judge
+hack/gateway-handoff-rig.sh c2         # control: drop before DNS moves (run before v2-install, on a v1.18 cluster)
+hack/gateway-handoff-rig.sh c4         # a cluster whose ingress-nginx dcctl does not own
+hack/gateway-handoff-rig.sh c4b        # the same, with an instance, through the whole path
+```
+
+Controls: C1 (a v2.0 install before the handoff is refused, nothing changed), C2 (the Ingresses dropped before DNS
+moves turn the availability judge red), C3 (the drop with the Gateway's controller stopped: records whether the
+drop blocks), C4 and C4b (the operator's own ingress-nginx). Failures are judged against windows explained from the
+timeline (`GAP_OK`, `GAP_GRACE_S`); nothing is explained by default.
