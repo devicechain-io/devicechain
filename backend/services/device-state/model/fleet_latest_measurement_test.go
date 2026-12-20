@@ -126,6 +126,30 @@ type fleetShard int
 
 func (s fleetShard) ShardGroup(string) (int, error) { return int(s), nil }
 
+type movingFleetShard struct{ generation uint64 }
+
+func (s *movingFleetShard) ShardGroup(string) (int, error)             { return 0, nil }
+func (s *movingFleetShard) ShardPlacement(string) (int, uint64, error) { return 0, s.generation, nil }
+
+func TestFleetLatestPlacementChanged(t *testing.T) {
+	api, ctx, target := fleetLatestFixture(t)
+	other, _, _ := fleetLatestFixture(t)
+	shard := &movingFleetShard{generation: 1}
+	require.NoError(t, api.RDB.EnableSharding(shard, map[int]*gorm.DB{1: other.RDB.Database}))
+	calls := 0
+	api.FleetMembership = fleetRosterFunc(func() map[string]uint64 {
+		calls++
+		if calls == 2 {
+			shard.generation++
+		}
+		return map[string]uint64{}
+	})
+	got, err := api.FleetLatestMeasurement(ctx, target, "power", 60)
+	require.Equal(t, 2, calls)
+	require.Nil(t, got)
+	require.ErrorContains(t, err, "placement changed")
+}
+
 func TestFleetLatestRoutedAdmission(t *testing.T) {
 	api, ctx, target := fleetLatestFixture(t)
 	pool, mock, err := sqlmock.New()

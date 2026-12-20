@@ -11,6 +11,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 
 | Need | Use | Package |
 | --- | --- | --- |
+| check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
@@ -54,6 +55,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/user-management/identity/control_activation.go ActivationSigner.Sign and ActivationSigner.Verify
 - **Not for:** JWTs, tenant-facing signing, deciding whether an authenticated statement authorizes a phase, or authenticating the public-key source
 - **Tags:** control activation, journal, signature, purpose, exact bytes
+
+### check the isolation defaults of device attribute writers before upgrading
+
+- **Use:** `controljournal.CheckWriterIsolation` (`backend/core/controljournal`)
+- **Replaces:** checking only the migrator or only logins with explicit settings
+- **Example:** backend/services/device-management/schema/migration_control_guard_v20.go requireReadCommittedDefault
+- **Not for:** checking transactions already open in a connection pool
+- **Tags:** PostgreSQL, isolation, role membership, upgrade
 
 ### run a pass over every tenant, one tenant's failure not stopping the rest
 
