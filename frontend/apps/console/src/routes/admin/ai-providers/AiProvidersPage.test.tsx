@@ -59,7 +59,7 @@ describe('AiProvidersPage', () => {
   it('lists a row that opens its detail route', async () => {
     h.list.mockResolvedValue(pageOf([row()]));
     renderListPage(<AiProvidersPage />);
-    const rowEl = await screen.findByRole('button', { name: /Main provider/ });
+    const rowEl = await screen.findByRole('link', { name: /Main provider/ });
     expect(screen.getByRole('table')).toBeTruthy();
     fireEvent.click(rowEl);
     expect(screen.getByTestId('where').textContent).toBe('/admin/ai-providers/openai-main');

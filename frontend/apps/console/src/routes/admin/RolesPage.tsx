@@ -14,13 +14,14 @@ import {
   DataTable,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableBody,
   DataTableRow,
   DataTableCell,
 } from '@/components/ui/data-table';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listRoles } from '@/lib/api/admin';
-import { rowLinkProps } from '@/routes/common';
 
 // SCOPE_LABEL_KEY maps the role scope enum to its localized human-readable label.
 // The raw values ('system'/'tenant') are also the wire tokens used in the route
@@ -65,12 +66,16 @@ export default function RolesPage() {
               {roles.map((r) => (
                 <DataTableRow
                   key={r.id}
-                  {...rowLinkProps(() => navigate(`/admin/roles/${r.scope}/${encodeURIComponent(r.token)}`))}
+                  {...dataTableLinkedRow}
                 >
                   <DataTableCell>
                     <Badge variant="secondary">{t(SCOPE_LABEL_KEY[r.scope as 'system' | 'tenant'])}</Badge>
                   </DataTableCell>
-                  <DataTableCell className="font-medium">{r.token}</DataTableCell>
+                  <DataTableCell className="font-medium">
+                    <DataTableLink to={`/admin/roles/${r.scope}/${encodeURIComponent(r.token)}`}>
+                      {r.token}
+                    </DataTableLink>
+                  </DataTableCell>
                   <DataTableCell>{r.name ?? '—'}</DataTableCell>
                   <DataTableCell>
                     <div className="flex flex-wrap gap-1">

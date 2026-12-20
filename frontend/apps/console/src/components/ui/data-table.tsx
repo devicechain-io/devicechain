@@ -79,10 +79,15 @@ export const DataTableRow = forwardRef<HTMLTableRowElement, React.HTMLAttributes
 
 // The row remains a row. Pointer users can click any plain cell, while keyboard users
 // get a real link beside any row actions, with the browser's normal link behavior.
+// True when a click landed on plain row content, not on a control inside the row.
+export function isPlainRowClick(event: React.MouseEvent<HTMLTableRowElement>): boolean {
+  return !event.defaultPrevented && !(event.target as Element).closest('a,button,input,[role="button"]');
+}
+
 export const dataTableLinkedRow = {
   className: 'cursor-pointer',
   onClick(event: React.MouseEvent<HTMLTableRowElement>) {
-    if (event.defaultPrevented || (event.target as Element).closest('a,button,input,[role="button"]')) return;
+    if (!isPlainRowClick(event)) return;
     event.currentTarget.querySelector<HTMLAnchorElement>('a[data-row-link]')?.click();
   },
 };

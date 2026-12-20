@@ -6,7 +6,7 @@
 // area-status read.
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -87,8 +87,7 @@ describe('RolloutsPage', () => {
     expect(row.textContent).toContain('1 failed or unknown');
     const halted = screen.getByText('Halted').closest('tr')!;
     expect(halted.textContent).toContain('Failure threshold reached');
-    fireEvent.click(row);
-    expect(navigateMock).toHaveBeenCalledWith('/updates/rollouts/spring');
+    expect(within(row).getByRole('link', { name: 'Spring wave' }).getAttribute('href')).toBe('/updates/rollouts/spring');
   });
 
   it('offers New rollout only to a caller with artifact:write', async () => {

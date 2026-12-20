@@ -7,7 +7,6 @@
 import { TruncatedText } from '@/components/ui/tooltip';
 import '@/routes/trust-anchors/catalog';
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -20,7 +19,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useAuth } from '@/auth/AuthProvider';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
 import { FormDrawer } from '@/components/registry';
@@ -30,6 +29,8 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { TrustAnchorForm } from './TrustAnchorForm';
@@ -39,7 +40,6 @@ const pageSize = 20;
 
 export default function TrustAnchorsPage() {
   const { t } = useTranslation('trustAnchors');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const { claims } = useAuth();
   const canWrite = mayWrite(claims, 'device:write');
@@ -92,9 +92,13 @@ export default function TrustAnchorsPage() {
               {results.map((a) => (
                 <DataTableRow
                   key={a.id}
-                  {...rowLinkProps(() => navigate(`/trust-anchors/${encodeURIComponent(a.token)}`))}
+                  {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">{a.name || a.token}</DataTableCell>
+                  <DataTableCell className="font-medium text-foreground">
+                    <DataTableLink to={`/trust-anchors/${encodeURIComponent(a.token)}`}>
+                      {a.name || a.token}
+                    </DataTableLink>
+                  </DataTableCell>
                   <DataTableCell>
                     <span className="font-mono text-xs text-foreground">{a.token}</span>
                   </DataTableCell>

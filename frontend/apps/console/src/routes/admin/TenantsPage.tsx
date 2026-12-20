@@ -13,6 +13,8 @@ import {
   DataTable,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableBody,
   DataTableRow,
   DataTableCell,
@@ -20,7 +22,7 @@ import {
 import { useQuery } from '@/lib/hooks/use-query';
 import { listTenants } from '@/lib/api/admin';
 import { TierPill } from '@/components/tiers/TierPill';
-import { PurgeBadge, StatusBadge, rowLinkProps } from '@/routes/common';
+import { PurgeBadge, StatusBadge } from '@/routes/common';
 
 export default function TenantsPage() {
   const { t } = useTranslation('tenants');
@@ -57,9 +59,13 @@ export default function TenantsPage() {
               {tenants.map((tr) => (
                 <DataTableRow
                   key={tr.id}
-                  {...rowLinkProps(() => navigate(`/admin/tenants/${encodeURIComponent(tr.token)}`))}
+                  {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium">{tr.token}</DataTableCell>
+                  <DataTableCell className="font-medium">
+                    <DataTableLink to={`/admin/tenants/${encodeURIComponent(tr.token)}`}>
+                      {tr.token}
+                    </DataTableLink>
+                  </DataTableCell>
                   <DataTableCell>{tr.name ?? '—'}</DataTableCell>
                   {/* Never blank: the tier is a required FK (ADR-065). The pill carries
                       the tier token in the tier's color (S5c) — presentation, so a tenant
