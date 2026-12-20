@@ -297,7 +297,7 @@ type State struct {
 	FromImageVersion    string
 	EnvelopesResolvedOn bool
 	// Set by the live Helm bridge check, including on an admitted retry.
-	drainDeviceWriters func(context.Context) error
+	bridgeWriters *bridgeWriterCheck
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
 	// EnvelopesEnabledAt and EnvelopesOffMarks are the Instance's envelope annotations.

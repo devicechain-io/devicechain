@@ -310,7 +310,7 @@ func upgradeLoginAdmission(st *State, limit int) (connectionAdmission, error) {
 // precheckUpgradeLogin answers, before the upgrade writes anything, whether the store can
 // give this release the connections it needs.
 //
-// 🔴 A DRY RUN OPENS NO SESSION. The only session dcctl can open converges the provisioner
+// 🔴 A DRY RUN OPENS NO SESSION. The budget check first converges the provisioner
 // role first, as the database superuser — an idempotent write, but a write, and a
 // rehearsal writes nothing. A read-only session would need the provisioner to be signed
 // in to without being converged, which is a second path to the store kept only for this
@@ -453,9 +453,9 @@ func rolloutWithLoginResize(ctx context.Context, st *State, rollout func() error
 	if err := resizeUpgradeLogin(ctx, st, loginResizeGrow); err != nil {
 		return err
 	}
-	if st.drainDeviceWriters != nil {
+	if st.bridgeWriters != nil {
 		doing("restarting device-management to refresh PostgreSQL sessions")
-		if err := st.drainDeviceWriters(ctx); err != nil {
+		if err := st.bridgeWriters.drain(ctx, st); err != nil {
 			return fail("restarting device-management", err)
 		}
 		done()

@@ -177,41 +177,6 @@ func TestDeviceV20Guard(t *testing.T) {
 	checkRefused("17:3:acme", true)
 }
 
-func TestWriterIsolationPrecedence(t *testing.T) {
-	// Supply the catalog after the role, privilege and setting expansion.
-	// Execute the preflight's actual ranking and refusal on both overrides.
-	db, err := gorm.Open(sqlite.Open(":memory:"))
-	require.NoError(t, err)
-	pool, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = pool.Close() })
-	require.NoError(t, db.Exec("CREATE TABLE settings (setrole int, setdatabase int, setting text)").Error)
-	require.NoError(t, db.Exec("CREATE TABLE writers (oid int, rolname text, rolcanlogin bool, rolsuper bool)").Error)
-	require.NoError(t, db.Exec("INSERT INTO writers VALUES (1, 'writer', true, false)").Error)
-	adapt := strings.NewReplacer(
-		"current_user::text", "'owner'", "current_user", "'owner'",
-		"current_setting('default_transaction_isolation')", "'read committed'",
-		"r.rolname::text", "r.rolname", "pg_catalog.pg_roles", "writers",
-		"pg_catalog.pg_db_role_setting", "settings", ", unnest(s.setconfig) setting", "",
-		"(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())", "42",
-		"has_table_privilege(r.oid,'\"device-management\".entity_attributes',?)", "? IS NOT NULL",
-		"split_part(setting,'=',1)", "'default_transaction_isolation'", "split_part(setting,'=',2)", "setting",
-	)
-	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:catalog", func(tx *gorm.DB) {
-		query := adapt.Replace(tx.Statement.SQL.String())
-		tx.Statement.SQL.Reset()
-		tx.Statement.SQL.WriteString(query)
-	}))
-	require.NoError(t, db.Exec("INSERT INTO settings VALUES (1,0,'repeatable read'), (1,42,'read committed')").Error)
-	require.NoError(t, requireReadCommittedDefault(db))
-	require.NoError(t, db.Exec("UPDATE settings SET setting = CASE WHEN setdatabase=0 THEN 'read committed' ELSE 'serializable' END").Error)
-	require.ErrorContains(t, requireReadCommittedDefault(db), "serializable")
-	require.NoError(t, db.Exec("DELETE FROM settings WHERE setdatabase=42").Error)
-	require.NoError(t, requireReadCommittedDefault(db))
-	require.NoError(t, db.Exec("UPDATE settings SET setting='repeatable read'").Error)
-	require.ErrorContains(t, requireReadCommittedDefault(db), "repeatable read")
-}
-
 func TestHoldIntentBoundsAndFingerprint(t *testing.T) {
 	ddl := controlHoldIntentSnapshot{}.ddl()
 	for _, part := range []string{"tenant_id varchar(128)", "length(btrim(tenant_id)) > 0", "isfinite(started_at)", "octet_length(request) BETWEEN 1 AND 1048576", "octet_length(seal) BETWEEN 1 AND 65536", "octet_length(drain) BETWEEN 1 AND 65536", "octet_length(decision) BETWEEN 1 AND 65536"} {
