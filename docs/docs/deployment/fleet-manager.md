@@ -81,7 +81,13 @@ The fleet manager writes a log line each time it observes the `FleetManager` rec
 
 ## Run it again {#rerun}
 
-To upgrade an observer-only installation, run `dcctl fleet-manager install` with the `dcctl` binary for the target version and the same context and namespace. `dcctl fleet-manager install` refuses releases with `provider.enabled`. For a provider enabled on v1.18 through the Helm chart, use `helm upgrade` and pass your provider values file again, including `provider.enabled: true` and the provider image digest for the target release. Add `ca.crt` to the provider's database Secret first, as the [v2.0 upgrade notes](./releases-and-upgrades.md) describe; the Secret's `dsn` needs `sslmode=verify-full` and a host matching the server certificate. Upgrading a provider installed with `dcctl fleet-manager provider install` is not available in this Preview yet.
+To upgrade an observer-only installation, run `dcctl fleet-manager install` with the `dcctl`
+binary for the target version and the same context and namespace you used to install it.
+For a provider enabled on v1.18 through the Helm chart, use `helm upgrade` and pass your provider
+values file again, including `provider.enabled: true` and the provider image digest for the target
+release. Add `ca.crt` to the provider's database Secret first, as the v2.0 upgrade notes describe; the Secret's `dsn` needs `sslmode=verify-full` and a host matching the server certificate.
+Upgrading a provider installed with `dcctl fleet-manager provider install` is not available in this
+Preview yet.
 
 `dcctl fleet-manager install` refuses the following before changing anything:
 
@@ -93,9 +99,32 @@ To upgrade an observer-only installation, run `dcctl fleet-manager install` with
 
 Only one fleet manager can run on a cluster.
 
-## Provider console status {#provider-console}
+## Publish the provider console {#provider-console}
 
-The provider console is unavailable in v2.0. Use the [Fleet Manager observer](#install) for observation and `dcctl install` followed by `dcctl bootstrap` to create an instance.
+Browser sign-in is optional. Install the observer first, then
+[prepare the two provider databases and input Secrets](./fleet-provider-databases.md).
+Use [`dcctl fleet-manager provider install`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
+with the released binary for the installed observer.
+
+In the observer namespace, configure a programmed `fleet-login-gateway`.
+Use the exact hostnames and ports from the plan and keep them off other routes.
+
+- `fleet-console` uses TLS passthrough and accepts v1 TLSRoute.
+- `fleet-issuer` terminates HTTPS with `fleet-identity-tls` and accepts v1 HTTPRoute.
+  Label the Gateway namespace and pods `devicechain.io/fleet-login-gateway=true`.
+  Configure an accepted v1 BackendTLSPolicy for the whole `devicechain-fleet-identity` Service.
+  Use the issuer hostname for verification and a single immutable ConfigMap with `ca.crt`
+  matching `--builtin-ca`.
+
+Run the same install command without `--dry-run` to prepare the databases and stage the
+workloads privately. Complete `provider enroll` and `provider finalize` separately.
+Repeat install with the same plan, request and escrow. The installer displays the
+sign-in address after endpoint checks and Gateway HTTPS verification.
+
+For an external issuer, register the exact console origin followed by
+`/auth/callback/external`. Startup cannot verify the remote registration. Test an
+external sign-in before relying on it. If the issuer refuses the client, use the
+error code on the sign-in page to check the client ID and redirect URI.
 
 ## Uninstall {#uninstall}
 
