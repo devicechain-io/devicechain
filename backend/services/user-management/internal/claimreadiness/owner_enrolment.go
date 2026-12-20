@@ -28,7 +28,8 @@ type OwnerIssuer interface {
 	// Active is ErrNoKey before the first activation.
 	Active(ctx context.Context) error
 	Sign(ctx context.Context, purpose cj.ActivationPurpose, payload []byte) ([]byte, error)
-	PublicKey(ctx context.Context, keyID string) (ed25519.PublicKey, error)
+	// ActiveKey finds the public half of the key in use, and no other.
+	ActiveKey(ctx context.Context, keyID string) (ed25519.PublicKey, error)
 }
 
 // checkOwner refuses what the mounts alone can refuse. It calls neither the registry nor Kubernetes.
@@ -119,10 +120,10 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 	if err != nil {
 		return cj.OwnerResult{}, fmt.Errorf("sign owner endorsement: %w", err)
 	}
-	// The registry holds every public half it has signed with, so this read also
-	// works when a rotation retires the key between the two calls.
+	// A rotation between the two calls retires the key that signed. An owner that got it
+	// would apply requests which no collector accepts, so enrolment fails and is tried again.
 	_, err = cj.VerifyActivationEvidence(cj.PurposeKeyEndorsement, result.Endorsement, func(kid string) (ed25519.PublicKey, error) {
-		result.Issuer, err = e.issuer.PublicKey(ctx, kid)
+		result.Issuer, err = e.issuer.ActiveKey(ctx, kid)
 		return result.Issuer, err
 	})
 	if err != nil {

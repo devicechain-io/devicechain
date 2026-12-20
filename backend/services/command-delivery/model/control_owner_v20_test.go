@@ -183,6 +183,10 @@ func TestClaimsV20CDDrainLegacySentAndSettlement(t *testing.T) {
 	_, clear, err = api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.True(t, clear)
+	require.ErrorIs(t, api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(inner context.Context, _ *gorm.DB) error {
+		_, _, err := api.CommandGrantsClear(inner, stamp)
+		return err
+	}), errControlDeferred, "inside a caller's transaction")
 }
 
 func TestClaimsV20CDEnqueueMarker(t *testing.T) {
@@ -302,10 +306,12 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			original := commandReleaseFor(t, op.ActivationProof)
 			require.ErrorIs(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) {
 				r.ProofRound, r.Release = r.ProofRound+1, original
+				require.False(t, r.Valid(), "the request itself is malformed")
 			}), errControlDeferred, "a release under another round")
 			require.ErrorIs(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) {
 				r.ProofRound++
 				r.Release = commandReleaseFor(t, r.ActivationProof)
+				require.True(t, r.Valid(), "only the stored release can refuse this one")
 			}), errControlDeferred, "a second release")
 			require.NoError(t, apply(controljournal.ReceiptReleased, func(r *controljournal.OwnerOperation) {
 				r.Boot.ContainerID, r.Deadline = "restart", now.Add(10*time.Minute)
@@ -365,7 +371,12 @@ func TestClaimsV20CDOwnerReadsBack(t *testing.T) {
 	t.Run("the grants check dates its receipt", func(t *testing.T) {
 		api, ctx, op, before := setup(t)
 		var readBack time.Time
-		before(1, func(*gorm.DB) { readBack = time.Now() })
+		before(1, func(*gorm.DB) {
+			// The read-back starts in a later microsecond, so its own time would show.
+			readBack = time.Now().Truncate(time.Microsecond)
+			for !time.Now().Truncate(time.Microsecond).After(readBack) {
+			}
+		})
 		op.Action = controljournal.ReceiptGrantsClear
 		at, err := api.ApplyControlOperation(ctx, op)
 		require.NoError(t, err)

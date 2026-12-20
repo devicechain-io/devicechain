@@ -979,6 +979,7 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 	require.NoError(t, db.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities,
 		control_activation_releases, control_activation_stages, control_admission_policies, purged_tenants`).Error)
 	skewDatabaseClock(t, db)
+	const withoutGuard = `ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control_v2`
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	// The tenant was purged half an hour ago by the database, half an hour from now by this pod.
 	purged := now.Add(-time.Hour)
@@ -1007,14 +1008,33 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 		}
 		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptGrantsClear,
 			controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+			// Half an hour is still to come for this pod and over for the database.
+			op.Deadline = now.Add(30 * time.Minute)
+			require.ErrorIs(t, apply(kind), errControlDeferred, "%s %s after its deadline", target, kind)
+			op.Deadline = now.Add(2 * time.Hour)
 			for range 2 {
 				require.NoError(t, apply(kind), "%s %s", target, kind)
 			}
-			if kind == controljournal.ReceiptGrantsClear || kind == controljournal.ReceiptAck || kind == controljournal.ReceiptReleased {
-				require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control_v2`).Error)
-				require.Error(t, apply(kind), "%s %s without the dispatch guard", target, kind)
-				require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2`).Error)
+			require.NoError(t, db.Exec(withoutGuard).Error)
+			require.Error(t, apply(kind), "%s %s without the dispatch guard", target, kind)
+			require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2`).Error)
+			if kind != controljournal.ReceiptGrantsClear {
+				continue
 			}
+			// The guard goes after the check and before the read-back, whose rollback restores it.
+			reads := 0
+			query := api.RDB.Database.Callback().Query()
+			require.NoError(t, query.Before("gorm:query").Register("test:guard_gone", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*commandIdentity); ok {
+					if reads++; reads == 2 {
+						require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Exec(withoutGuard).Error)
+					}
+				}
+			}))
+			require.ErrorIs(t, apply(kind), errControlDeferred, "%s read back without the dispatch guard", target)
+			require.Equal(t, 2, reads)
+			require.NoError(t, query.Remove("test:guard_gone"))
+			require.NoError(t, apply(kind))
 		}
 		active, err := api.commandActivation(api.RDB.DB(ctx))
 		require.NoError(t, err)
