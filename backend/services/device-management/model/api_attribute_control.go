@@ -287,6 +287,13 @@ var attributeControlPrefetchHook func(<-chan struct{})
 // Tests may delay the evidence reader itself, inside its budget.
 var attributeControlReadHook func()
 
+func (api *Api) attributeControlBudget() time.Duration {
+	if api.attributeControlReadBudgetForTest != 0 {
+		return api.attributeControlReadBudgetForTest
+	}
+	return attributeControlReadBudget
+}
+
 func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope string, id uint) *attributeControlRead {
 	if api.ControlJournal == nil || !attributeOriginStamped(entityType, scope) ||
 		api.RDB.Database.Dialector.Name() != "postgres" {
@@ -296,6 +303,7 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	if base := api.RDB.EvidenceStores()[read.placement.Group]; base != nil {
 		read.livePool = base.Config.ConnPool
 	}
+	budget := api.attributeControlBudget()
 	tenant, _ := core.TenantFromContext(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -303,7 +311,7 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	case read.livePool == nil || tenant == "":
 		read.snapshot.failure = control.ReasonClaimStoreUnavailable
 	default:
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= attributeControlReadBudget {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= budget {
 			read.snapshot.failure = control.ReasonBudgetExhausted
 		} else if !api.commandEvidence.trySlot() {
 			read.snapshot.failure = control.ReasonClaimStoreUnavailable
@@ -316,7 +324,7 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	// One 100 ms budget from launch, including scheduling and the writer's
 	// join before its transaction (awaitAttributeControl). A retry of the
 	// write reuses this read, so it cannot start a second budget.
-	read.deadline = time.Now().Add(attributeControlReadBudget)
+	read.deadline = time.Now().Add(budget)
 	go func() {
 		defer api.commandEvidence.releaseSlot()
 		readCtx, cancel := context.WithDeadline(core.WithTenant(context.Background(), tenant), read.deadline)
@@ -537,7 +545,7 @@ func (api *Api) finalizeAttributeControl(ctx context.Context, e controlObservedE
 
 func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEffect, proof attributeControlProof,
 	incarnation rdb.TenantIncarnation) (time.Time, control.Reason) {
-	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, e.tenant), attributeControlReadBudget)
+	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, e.tenant), api.attributeControlBudget())
 	defer cancel()
 	var version attributeControlVersion
 	reason := attributeReadFailure(func() error {
