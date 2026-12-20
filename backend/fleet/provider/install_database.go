@@ -113,6 +113,17 @@ func (d InstallDatabases) run(ctx context.Context, stage MarkerStage, adoption *
 				runtime = conn
 			}
 			r.inspect(ctx, conn, db, login, label, i == 0, stage)
+			if adoption == nil && stage != Prepared && i == 1 {
+				r.check(onlyRuntimeSession(ctx, conn, conn), area+" competing runtime session")
+			}
+			if adoption == nil && stage == Resuming && area == "fleet" && i == 0 {
+				var exists, done bool
+				err := conn.QueryRow(ctx, "SELECT to_regclass('fleet.provider_bootstraps') IS NOT NULL").Scan(&exists)
+				if err == nil && exists {
+					err = conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM fleet.provider_bootstraps)").Scan(&done)
+				}
+				r.check(err == nil && !done, "cannot resume completed or unreadable provider bootstrap")
+			}
 		}
 		if area == "fleet" && adoption != nil && len(r.Problems) == 0 {
 			adoption.run(ctx, owner, runtime, &r)
@@ -176,7 +187,8 @@ func (r *DatabaseReport) inspect(ctx context.Context, c *pgx.Conn, d InstallData
 		err = c.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('public','information_schema'))
   AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
   AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
-  AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)`).Scan(&empty)
+  AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)
+  AND NOT EXISTS (SELECT FROM pg_largeobject_metadata)`).Scan(&empty)
 		r.check(err == nil && empty, label+"pending database not empty")
 	}
 }

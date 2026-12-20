@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -574,7 +575,11 @@ func readHidden(prompt string) (string, error) {
 // The temporary files it wrote are removed whatever the outcome, and one that cannot
 // be removed is reported by name (removeEscrowTemps): it is a second copy of the
 // artifact.
-func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time) (retErr error) {
+func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time) error {
+	return writeEscrow(plan, rootKeyBase64, instance, now, nil, nil)
+}
+
+func writeEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time, confirm, reserve func() error) (retErr error) {
 	key, err := base64.StdEncoding.DecodeString(rootKeyBase64)
 	if err != nil {
 		return fmt.Errorf("decoding the instance root key: %w", err)
@@ -588,6 +593,11 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	encoded, err := encodeArtifact(art)
 	if err != nil {
 		return err
+	}
+	if confirm != nil {
+		if err := confirm(); err != nil {
+			return err
+		}
 	}
 	dir := filepath.Dir(plan.Path)
 	if err := os.MkdirAll(dir, escrowDirMode); err != nil {
@@ -664,6 +674,25 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 
 	if escrowBeforePublish != nil {
 		escrowBeforePublish()
+	}
+	// Wrapping and reopening the temporary artifact can outlast the lease.
+	if confirm != nil {
+		if err := confirm(); err != nil {
+			return err
+		}
+	}
+	if reserve != nil {
+		// A lost Create response can mean the cluster is already bound to
+		// this key. Keep the verified, encrypted copy until publication succeeds.
+		syncDir(dir)
+		defer func() {
+			if retErr != nil {
+				temps = slices.DeleteFunc(temps, func(path string) bool { return path == tmpName })
+			}
+		}()
+		if err := reserve(); err != nil {
+			return err
+		}
 	}
 	if err := publishEscrowArtifact(tmpName, plan.Path); err != nil {
 		if errors.Is(err, fs.ErrExist) {

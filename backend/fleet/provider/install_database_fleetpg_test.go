@@ -202,6 +202,9 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	// An empty, non-system root pool must not accept even the correct SAN.
 	_, err := f.Fleet.connect(ctx, x509.NewCertPool(), f.Fleet.Database, f.Fleet.OwnerPassword)
 	require.Error(t, err)
+	busy := f.login(t, true)
+	check(f.InstallDatabases, Pending, "fleet competing runtime session")
+	require.NoError(t, busy.Close(ctx))
 	conn := f.login(t, false)
 	var mismatch DatabaseReport
 	mismatch.inspect(ctx, conn, f.Identity, "wrong", "owner ", true, Pending)
@@ -239,6 +242,42 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	check(f.InstallDatabases, Pending, "fleet owner wrong database marker")
 	check(f.InstallDatabases, Resuming)
 	check(f.InstallDatabases, Prepared, "user-management runtime wrong database marker")
+}
+
+// Console trust is replaced only while this check passes, so one object in either
+// database, or one consumed marker, has to refuse it.
+func TestFleetPGPendingRefusesAnyContent(t *testing.T) {
+	f := newInstallFixture(t)
+	for _, target := range []struct {
+		area string
+		env  *pgtest.Env
+		db   InstallDatabase
+	}{{"user-management", f.um, f.Identity}, {"fleet", f.fleet, f.Fleet}} {
+		marker := func(text string) string { return "COMMENT ON DATABASE " + target.db.Database + " IS '" + text + "'" }
+		const empty = " owner pending database not empty"
+		for _, tc := range []struct{ name, apply, undo, problem string }{
+			{"consumed marker", marker(target.db.Marker), marker("pending:" + target.db.Marker), " owner wrong database marker"},
+			{"cleared marker", marker(""), marker("pending:" + target.db.Marker), " owner wrong database marker"},
+			{"area schema", `CREATE SCHEMA "` + target.area + `"`, `DROP SCHEMA "` + target.area + `"`, empty},
+			{"foreign schema", "CREATE SCHEMA another", "DROP SCHEMA another", empty},
+			{"table", "CREATE TABLE public.t(id int)", "DROP TABLE public.t", empty},
+			{"view", "CREATE VIEW public.v AS SELECT 1", "DROP VIEW public.v", empty},
+			{"sequence", "CREATE SEQUENCE public.s", "DROP SEQUENCE public.s", empty},
+			{"function", "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "DROP FUNCTION public.f()", empty},
+			{"type", "CREATE TYPE public.e AS ENUM ('a')", "DROP TYPE public.e", empty},
+			{"domain", "CREATE DOMAIN public.d AS int", "DROP DOMAIN public.d", empty},
+			{"large object", "SELECT lo_create(4242)", "SELECT lo_unlink(4242)", empty},
+		} {
+			t.Run(target.area+" "+tc.name, func(t *testing.T) {
+				require.Empty(t, f.VerifyDatabases(t.Context(), Pending).Problems)
+				require.NoError(t, target.env.Gorm.Exec(tc.apply).Error)
+				report := f.VerifyDatabases(t.Context(), Pending)
+				require.Contains(t, report.Problems, target.area+tc.problem)
+				require.NotEqual(t, "databases verified", report.State)
+				require.NoError(t, target.env.Gorm.Exec(tc.undo).Error)
+			})
+		}
+	}
 }
 
 func (f installFixture) login(t *testing.T, runtime bool) *pgx.Conn {
@@ -314,7 +353,7 @@ func TestFleetPGInstallActivation(t *testing.T) {
 	checks := 0
 	overlap := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool {
 		checks++
-		return checks == 1
+		return checks <= 4 // initial, one ALTER, probe replacement, commit
 	})
 	// Both activations committed and the probes survived.
 	require.Equal(t, "enabled, proof pending", overlap.State)
@@ -326,6 +365,10 @@ func TestFleetPGInstallActivation(t *testing.T) {
 		require.Equal(t, "adoption verified", r.State)
 		require.Empty(t, verify().Problems)
 	}
+	late := f.login(t, true)
+	require.Contains(t, f.VerifyAdoptionOffline(ctx, "a", installKey, alwaysOffline).Problems, "another fleet runtime session exists")
+	require.NoError(t, late.Close(ctx))
+	require.Empty(t, f.VerifyAdoptionOffline(ctx, "a", installKey, alwaysOffline).Problems)
 	var n int
 	require.NoError(t, db.Raw("SELECT count(*) FROM "+plans).Row().Scan(&n))
 	require.Zero(t, n)
@@ -395,7 +438,7 @@ func TestFleetPGInstallInterruptedByOtherProject(t *testing.T) {
 	f.prepare(t)
 	f.addProject(t, "b", otherInstallKey)
 	checks := 0
-	interrupted := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool { checks++; return checks == 1 })
+	interrupted := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool { checks++; return checks <= 5 })
 	require.Equal(t, "enabled, proof pending", interrupted.State)
 	require.Empty(t, f.ActivateAdoption(ctx, "b", otherInstallKey, alwaysOffline).Problems)
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)

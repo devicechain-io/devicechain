@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,8 +73,13 @@ func (pins IssuerPins) ValidateURLs() error {
 		}
 		u, err := url.Parse(raw)
 		if err != nil || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" ||
-			u.User != nil || strings.Contains(raw, "#") || (name == "issuer" && strings.Contains(raw, "?")) {
+			u.User != nil || strings.HasSuffix(u.Host, ":") || strings.Contains(raw, "#") || (name == "issuer" && strings.Contains(raw, "?")) {
 			return fmt.Errorf("invalid absolute HTTPS %s pin", name)
+		}
+		if port := u.Port(); port != "" {
+			if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+				return fmt.Errorf("invalid HTTPS port for %s pin", name)
+			}
 		}
 	}
 	return nil
