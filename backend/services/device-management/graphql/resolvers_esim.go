@@ -46,3 +46,26 @@ func (r *ESIMInventoryResolver) Source() string { return string(r.inventory.Sour
 func (r *ESIMInventoryResolver) ObservedAt() string {
 	return *util.FormatTime(*r.inventory.ObservedAt)
 }
+
+// SeedDeviceEsim also requires exact-match authority: even a boolean write
+// result with a CONFLICT error would otherwise let callers probe identifiers.
+func (r *SchemaResolver) SeedDeviceEsim(ctx context.Context, args struct {
+	Request struct {
+		DeviceToken          string
+		EID                  *string
+		ICCID                *string
+		ActiveProfile        *string
+		ConnectivityProvider *string
+	}
+}) (bool, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return false, err
+	}
+	if _, err := auth.AuthorizeScoped(ctx, auth.DeviceESIMIdentifiersRead); err != nil {
+		return false, err
+	}
+	in := args.Request
+	return r.GetApi(ctx).SeedDeviceESIM(ctx, in.DeviceToken, model.ESIMInventory{
+		EID: in.EID, ICCID: in.ICCID, ActiveProfile: in.ActiveProfile, ConnectivityProvider: in.ConnectivityProvider,
+	})
+}

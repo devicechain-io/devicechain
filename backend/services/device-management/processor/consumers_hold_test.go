@@ -125,6 +125,13 @@ type reportsApi struct {
 	calls    atomic.Int32
 }
 
+func (a *reportsApi) ApplyDeviceESIMReport(context.Context, string, model.ESIMInventory) error {
+	if a.calls.Add(1) <= a.failures {
+		return a.err
+	}
+	return nil
+}
+
 func (a *reportsApi) SyncDeviceConfiguration(context.Context, string, int64) (*model.DeviceConfigurationRevision, error) {
 	if a.calls.Add(1) <= a.failures {
 		return nil, a.err
@@ -150,7 +157,8 @@ func reportMsg(body string, delivered int, ack *fakeAck) messaging.Message {
 // error, live store) is still lettered at the cap.
 func TestADeviceReportIsHeldThroughAStoreOutageNotLettered(t *testing.T) {
 	bodies := map[string]string{
-		"sync": `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
+		"esim.inventory": `{"v":1,"kind":"esim.inventory","credentials":{"iccid":"8947010000123456784"}}`,
+		"sync":           `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
 		"config.status": `{"v":1,"kind":"config.status","revision":1,"digest":"sha256:` +
 			strings.Repeat("a", 64) + `","status":"APPLIED"}`,
 	}

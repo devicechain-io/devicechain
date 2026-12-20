@@ -68,3 +68,24 @@ func TestRedactLeavesAShortResultUntruncated(t *testing.T) {
 	out := string(Redact([]byte(`{"a":1}`), 200))
 	require.Equal(t, `{"a":1}`, out)
 }
+
+// An eSIM inventory report keeps only its kind and version, wherever the identifiers sit.
+func TestRedactEmptiesAnESIMInventoryReportWhateverItsLayout(t *testing.T) {
+	const eid, iccid = "89049032123451234512345678901235", "8944500102198304826"
+	for name, body := range map[string]string{
+		"known":       `{"v":1,"kind":"esim.inventory","credentials":{"eid":"` + eid + `","iccid":"` + iccid + `"}}`,
+		"misplaced":   `{"v":1,"kind":"esim.inventory","eid":"` + eid + `","iccid":"` + iccid + `"}`,
+		"other key":   `{"v":1,"kind":"esim.inventory","sim":{"serial":"` + eid + `"},"x":["` + iccid + `"]}`,
+		"cased kind":  `{"kind":"ESIM.Inventory","anything":"` + eid + `"}`,
+		"unparseable": `{"kind":"esim.inventory","eid":"` + eid + `"`,
+	} {
+		out := string(Redact([]byte(body), DiagnosticMaxBytes))
+		if strings.Contains(out, eid) || strings.Contains(out, iccid) {
+			t.Errorf("%s: an identifier survived: %s", name, out)
+		}
+	}
+	got := string(Redact([]byte(`{"v":1,"kind":"esim.inventory","sim":{"a":1}}`), 0))
+	if !strings.Contains(got, `"kind":"esim.inventory"`) || !strings.Contains(got, `"v":1`) {
+		t.Errorf("kind and version should survive: %s", got)
+	}
+}

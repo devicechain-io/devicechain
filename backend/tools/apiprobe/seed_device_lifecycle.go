@@ -45,6 +45,23 @@ func seedDeviceLifecycle(ctx context.Context, q querier, url string, base *basel
 	} else {
 		fmt.Fprintln(w, "  skipped device-certificate-reset: the baseline does not serve resetDeviceCertificates")
 	}
+
+	if base == nil || rootFieldTakes(base.schemas[area], "mutation", "seedDeviceEsim", "request") {
+		const doc = `mutation($req:DeviceESIMSeedRequest!){seedDeviceEsim(request:$req)}`
+		var out struct {
+			Stored bool `json:"seedDeviceEsim"`
+		}
+		req := map[string]any{"deviceToken": st.tokens["device"], "iccid": "8947010000123456784"}
+		if err := q.Query(ctx, url, doc, map[string]any{"req": req}, &out); err != nil {
+			return failWith(exitRefused, "seed eSIM inventory: %w", err)
+		}
+		if !out.Stored {
+			return failWith(exitMissing, "seedDeviceEsim returned false")
+		}
+		fmt.Fprintln(w, "  seeded  device-esim")
+	} else {
+		fmt.Fprintln(w, "  skipped device-esim: the baseline does not serve seedDeviceEsim")
+	}
 	return nil
 }
 

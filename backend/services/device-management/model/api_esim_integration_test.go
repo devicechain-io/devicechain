@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func esimPostgresDevices(t *testing.T, api *Api, ctx context.Context) (*Device, *Device) {
@@ -243,4 +244,109 @@ func TestESIMRefusesUnredactedSQLLoggingPostgres(t *testing.T) {
 	page, err = api.Devices(ctx, DeviceSearchCriteria{ICCID: input.ICCID})
 	require.NoError(t, err)
 	require.Len(t, page.Results, 1)
+}
+
+// holdDeviceRow takes the device row lock the writers queue on, in a transaction of its own, and
+// returns it with a function that waits until a session is blocked behind it.
+func holdDeviceRow(t *testing.T, api *Api, ctx context.Context, id uint) (*gorm.DB, func()) {
+	t.Helper()
+	tx := api.RDB.DB(ctx).Begin()
+	require.NoError(t, tx.Error)
+	t.Cleanup(func() { tx.Rollback() })
+	require.NoError(t, tx.Exec(`SELECT 1 FROM "device-management".devices WHERE id = ? FOR UPDATE`, id).Error)
+	return tx, func() {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var waiting int
+			err := tx.Raw(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`).Scan(&waiting).Error
+			return err == nil && waiting > 0
+		}, 10*time.Second, 10*time.Millisecond)
+	}
+}
+
+// 🔴 A seed never overwrites a device report, whichever reaches the device first.
+//
+// Each order is run on its own, with the seed stamped later than the report when the report goes
+// first so that only the seed-only guard (not the observation time) can refuse the seed. Then both
+// writers are released together from behind the device row lock, over several rounds, so the lock
+// is what orders them.
+func TestESIMSeedAndReportRacePostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	report := ESIMInventory{ICCID: strp("8947010000123456784"), ActiveProfile: strp("from-report")}
+	seed := ESIMInventory{ICCID: strp("8947010000123456792"), ActiveProfile: strp("from-seed")}
+	newDevice := func(t *testing.T) (context.Context, *Device) {
+		ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("esim-seed-%d", time.Now().UnixNano())), 60*time.Second)
+		t.Cleanup(cancel)
+		a, _ := esimPostgresDevices(t, api, ctx)
+		return ctx, a
+	}
+	apply := func(ctx context.Context, token string, at time.Time) error {
+		return api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, at), token, report)
+	}
+
+	t.Run("report then seed", func(t *testing.T) {
+		ctx, a := newDevice(t)
+		require.NoError(t, apply(ctx, a.Token, time.Now().Add(-time.Minute)))
+		recorded, err := api.SeedDeviceESIM(ctx, a.Token, seed)
+		require.NoError(t, err)
+		require.False(t, recorded, "a seed that loses answers false")
+		require.Equal(t, "from-report", *storedESIM(t, api, ctx, a.ID).ActiveProfile)
+	})
+	t.Run("seed then report", func(t *testing.T) {
+		ctx, a := newDevice(t)
+		recorded, err := api.SeedDeviceESIM(ctx, a.Token, seed)
+		require.NoError(t, err)
+		require.True(t, recorded)
+		require.NoError(t, apply(ctx, a.Token, time.Now().Add(time.Minute)))
+		stored := storedESIM(t, api, ctx, a.ID)
+		require.Equal(t, ESIMDeviceReport, stored.Source)
+		require.Equal(t, "from-report", *stored.ActiveProfile)
+	})
+	t.Run("released together", func(t *testing.T) {
+		for round := 0; round < 8; round++ {
+			ctx, a := newDevice(t)
+			tx, waitBlocked := holdDeviceRow(t, api, ctx, a.ID)
+			seedDone, reportDone := make(chan struct {
+				ok  bool
+				err error
+			}, 1), make(chan error, 1)
+			go func() {
+				ok, err := api.SeedDeviceESIM(ctx, a.Token, seed)
+				seedDone <- struct {
+					ok  bool
+					err error
+				}{ok, err}
+			}()
+			go func() { reportDone <- apply(ctx, a.Token, time.Now().Add(time.Minute)) }()
+			waitBlocked()
+			time.Sleep(200 * time.Millisecond)
+			require.NoError(t, tx.Commit().Error)
+			s, rerr := <-seedDone, <-reportDone
+			require.NoError(t, rerr)
+			require.NoError(t, s.err)
+			stored := storedESIM(t, api, ctx, a.ID)
+			require.Equal(t, ESIMDeviceReport, stored.Source, "round %d: the report must be what is stored", round)
+			require.Equal(t, "from-report", *stored.ActiveProfile)
+		}
+	})
+}
+
+// A disable that commits while a report waits for the device lock must refuse the report: the
+// check before the lock saw an enabled device.
+func TestESIMDisableRacingAReportPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("esim-disable-%d", time.Now().UnixNano())), 30*time.Second)
+	defer cancel()
+	a, _ := esimPostgresDevices(t, api, ctx)
+	tx, waitBlocked := holdDeviceRow(t, api, ctx, a.ID)
+	done := make(chan error, 1)
+	go func() {
+		done <- api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, time.Now().Add(-time.Minute)), a.Token,
+			ESIMInventory{ICCID: strp("8947010000123456784")})
+	}()
+	waitBlocked()
+	require.NoError(t, tx.Exec(`UPDATE "device-management".devices SET disabled_at = now() WHERE id = ?`, a.ID).Error)
+	require.NoError(t, tx.Commit().Error)
+	require.Equal(t, ReportRejectedDeviceDisabled, refusalReason(<-done))
+	require.Nil(t, storedESIM(t, api, ctx, a.ID).ObservedAt, "a refused report wrote inventory")
 }

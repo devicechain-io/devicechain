@@ -21,6 +21,11 @@ import (
 // disabled: a refusal, identical on every delivery.
 type disabledReportsApi struct{ calls int }
 
+func (a *disabledReportsApi) ApplyDeviceESIMReport(context.Context, string, model.ESIMInventory) error {
+	a.calls++
+	return &model.ConfigurationReportRefusal{Reason: model.ReportRejectedDeviceDisabled}
+}
+
 func (a *disabledReportsApi) SyncDeviceConfiguration(context.Context, string, int64) (*model.DeviceConfigurationRevision, error) {
 	a.calls++
 	return nil, &model.ConfigurationReportRefusal{Reason: model.ReportRejectedDeviceDisabled}
@@ -49,7 +54,8 @@ func TestADisabledDevicesConfigurationReportsAreCountedAndSettled(t *testing.T) 
 	}
 
 	bodies := map[string]string{
-		"sync": `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
+		"esim.inventory": `{"v":1,"kind":"esim.inventory","credentials":{"iccid":"8947010000123456784"}}`,
+		"sync":           `{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`,
 		"config.status": `{"v":1,"kind":"config.status","revision":1,"digest":"sha256:` +
 			strings.Repeat("a", 64) + `","status":"APPLIED"}`,
 	}
@@ -66,10 +72,10 @@ func TestADisabledDevicesConfigurationReportsAreCountedAndSettled(t *testing.T) 
 	if len(dead.msgs) != 0 {
 		t.Fatalf("wrote %d dead letters for a disabled device, want 0", len(dead.msgs))
 	}
-	if got := loopResults(t, reg, "device_reports", core.ResultUnwanted); got != 2 {
-		t.Fatalf("device_reports results{unwanted} = %v, want 2 (the label update-management uses for the same refusal)", got)
+	if got := loopResults(t, reg, "device_reports", core.ResultUnwanted); got != 3 {
+		t.Fatalf("device_reports results{unwanted} = %v, want 3 (the label update-management uses for the same refusal)", got)
 	}
-	if got := testutil.ToFloat64(rc.rejected.WithLabelValues(model.ReportRejectedDeviceDisabled)); got != 2 {
-		t.Fatalf("config_reports_rejected_total{reason=device_disabled} = %v, want 2", got)
+	if got := testutil.ToFloat64(rc.rejected.WithLabelValues(model.ReportRejectedDeviceDisabled)); got != 3 {
+		t.Fatalf("config_reports_rejected_total{reason=device_disabled} = %v, want 3", got)
 	}
 }
