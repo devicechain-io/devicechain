@@ -49,6 +49,8 @@ vi.mock('maplibre-gl', async () => {
     }
     jumpTo() {}
     fitBounds() {}
+    on() {}
+    off() {}
     remove() {}
   }
   class FakeMarker {
