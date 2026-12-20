@@ -257,9 +257,10 @@ func TestESIMMigrationReplayPostgres(t *testing.T) {
 	late := WithDeviceReportAppendTime(ctx, time.Now().Add(time.Minute))
 	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(api.ApplyDeviceESIMReport(late, oldDevice.Token, inventory)))
 	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
-	changed, err = api.RecordESIMObservation(ctx, oldDevice.ID, inventory)
-	require.NoError(t, err)
-	require.False(t, changed, "a queued report from the outgoing unit restored inventory")
+	// A queued report from the outgoing unit is refused, never restored.
+	_, err = api.RecordESIMObservation(ctx, oldDevice.ID, inventory)
+	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(err))
+	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
 	after := replacedAt.Add(time.Second)
 	inventory.ObservedAt = &after
 	changed, err = api.RecordESIMObservation(ctx, otherDevice.ID, inventory)
