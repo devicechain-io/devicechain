@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useLayoutEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
 import { colors } from './base';
@@ -16,7 +16,8 @@ function rootFor(anchor: Element) {
   const root = anchor.getRootNode();
   // Keep overlays under the fullscreen element and within the embedding shadow tree.
   if (root instanceof ShadowRoot) return root.fullscreenElement ?? root;
-  return anchor.ownerDocument.fullscreenElement ?? anchor.ownerDocument.body;
+  const { body, fullscreenElement } = anchor.ownerDocument;
+  return fullscreenElement && !fullscreenElement.contains(body) ? fullscreenElement : body;
 }
 
 export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
@@ -28,6 +29,12 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
 }) {
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = popupRef ?? ownRef;
+  // Move the portal host across fullscreen changes so an open form keeps its state.
+  const [host] = useState(() => {
+    const node = anchor.ownerDocument.createElement('div');
+    node.style.display = 'contents';
+    return node;
+  });
   useLayoutEffect(() => {
     const panel = ref.current!;
     const doc = anchor.ownerDocument;
@@ -49,9 +56,28 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
       panel.style.left = `${Math.max(8, Math.min(left, view.innerWidth - width - 8))}px`;
       panel.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`;
     };
-    place();
+    const syncRoot = () => {
+      const root = rootFor(anchor);
+      if (host.parentNode !== root) {
+        // Moving a node drops focus and the caret from a field inside it. Put both back.
+        const focused = (anchor.getRootNode() as Document | ShadowRoot).activeElement;
+        const field = focused instanceof HTMLElement && host.contains(focused) ? focused : undefined;
+        const selection = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
+          ? [field.selectionStart, field.selectionEnd, field.selectionDirection] as const : undefined;
+        root.appendChild(host);
+        if (field && field.isConnected) {
+          field.focus({ preventScroll: true });
+          if (selection && selection[0] !== null && selection[1] !== null) {
+            (field as HTMLInputElement).setSelectionRange(selection[0], selection[1], selection[2] ?? undefined);
+          }
+        }
+      }
+      place();
+    };
+    syncRoot();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place);
     observer?.observe(panel);
+    doc.addEventListener('fullscreenchange', syncRoot);
     view.addEventListener('resize', place);
     // Scroll events inside a shadow tree don't cross its boundary.
     const tree = anchor.getRootNode();
@@ -59,14 +85,16 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
     view.addEventListener('scroll', place, true);
     return () => {
       observer?.disconnect();
+      doc.removeEventListener('fullscreenchange', syncRoot);
       tree.removeEventListener('scroll', place, true);
       view.removeEventListener('scroll', place, true);
       view.removeEventListener('resize', place);
+      host.remove();
     };
-  }, [anchor, ref, tooltip]);
+  }, [anchor, host, ref, tooltip]);
 
   return createPortal(<div ref={ref} style={{
     ...popupStyle, position: 'fixed', inset: 'auto', margin: 0, zIndex: tooltip ? 1100 : 1000,
     maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100dvh - 16px)', overflow: 'auto', ...style,
-  }}>{children}</div>, rootFor(anchor));
+  }}>{children}</div>, host);
 }
