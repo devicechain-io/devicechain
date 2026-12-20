@@ -418,11 +418,10 @@ indica qué Secret la guarda.
 El código de salida es el del bootstrap en texto: 0 cuando se creó la instancia y 1 cuando falló,
 se rechazó o se detuvo. Salir antes de la aprobación no crea nada y sale con 1.
 
-## Clúster y después instancia: `dcctl setup local` (Preview) {#setup-local}
+## Clúster y después instancia: `dcctl setup local` {#setup-local}
 
 `dcctl setup local` ejecuta la instalación del clúster y después el bootstrap de una primera
-instancia en una sola sesión guiada. Está en Preview. `dcctl install` y `dcctl bootstrap` no cambian
-y siguen siendo la forma de automatizar cada paso.
+instancia en una sola sesión guiada. Usa `dcctl install` y `dcctl bootstrap` para automatizar cada paso.
 
 Tiene dos etapas, cada una con su propia revisión y su propia aprobación:
 

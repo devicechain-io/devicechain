@@ -119,12 +119,7 @@ const bulkChangeSectionMarker = "\n# Bulk changes\n"
 // facets.set, devices.setEnabled and groups.membership, and running a config.set change against a
 // fleet target snapshot.
 func previewBulkChangeCoordinate(coord string) bool {
-	for _, op := range intentSeamOperations {
-		if strings.HasPrefix(coord, "Query."+op) {
-			return true
-		}
-	}
-	for _, prefix := range []string{"ConfigurationKey", "GroupTargetsIntersection", "IntentSeamTargetInput", "IntentBulkChangeReadiness", "BulkChangeGranteeStanding", "BulkChangeFacetsSetInput", "BulkChangeDevicesSetEnabledInput", "BulkChangeGroupsMembershipInput", "BulkChangeSnapshotWaveInput"} {
+	for _, prefix := range []string{"BulkChangeFacetsSetInput", "BulkChangeDevicesSetEnabledInput", "BulkChangeGroupsMembershipInput", "BulkChangeSnapshotWaveInput"} {
 		if strings.HasPrefix(coord, prefix) {
 			return true
 		}

@@ -4,7 +4,7 @@ title: Retenciones de control
 
 # Retenciones de control
 
-**Vista previa.** Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las retenciones se sirven desde v1.11 en la API GraphQL de device-management y pueden cambiar en una versión menor.
+Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las operaciones originales de registro de retenciones están cubiertas por la [política de versiones](../deployment/versioning-policy.md#preview-interfaces) desde v1.13. Las retenciones pendientes y la aplicación efectiva siguen en vista previa.
 
 :::warning Una retención registra. En esta versión no rechaza nada.
 

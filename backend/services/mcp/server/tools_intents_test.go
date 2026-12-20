@@ -6,11 +6,36 @@ package server
 import (
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIntentToolCoverageInDiscovery(t *testing.T) {
+	cs, _ := servedToolSessionWithScopes(t, NewGraphQLClient(), "read-only intents", []string{"intent:read", "device:read"})
+	list, err := cs.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	descriptions := make(map[string]string)
+	for _, tool := range list.Tools {
+		descriptions[tool.Name] = tool.Description
+	}
+	for name, preview := range map[string]bool{
+		"list_intent_plans":               false,
+		"get_intent_configuration_counts": false,
+		"list_intent_events":              false,
+		"list_intents":                    true,
+		"get_intent":                      true,
+		"get_intent_versions":             true,
+		"get_intent_shadow_report":        true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEmpty(t, descriptions[name], "missing tool description")
+			require.Equal(t, preview, strings.HasPrefix(descriptions[name], "Preview."))
+		})
+	}
+}
 
 func TestIntentToolsReachAutomationAsTheCaller(t *testing.T) {
 	const summary = `"token":"weather","lifecycle":"SHADOW","publishedVersion":2,"name":"Weather policy"`

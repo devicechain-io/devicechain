@@ -144,6 +144,8 @@ describe('Bulk change detail', () => {
     });
     visit();
 
+    expect(await screen.findByRole('heading', { level: 1, name: 'Meter configuration' })).toBeTruthy();
+    expect(screen.queryByText('Preview')).toBeNull();
     const diagnostic = (await screen.findByText('Last error')).nextElementSibling as HTMLElement;
     expect(diagnostic.textContent).toContain('DEADLOCK');
     expect(within(diagnostic).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);

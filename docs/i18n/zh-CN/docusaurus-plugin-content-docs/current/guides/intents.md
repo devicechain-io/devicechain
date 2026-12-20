@@ -4,7 +4,7 @@ title: 读取和更改意图
 
 # 读取和更改意图
 
-**Preview.** 使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会写入设备。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会写入设备。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
 
 ## 意图是什么，不是什么 {#what-an-intent-is}
 
@@ -50,7 +50,7 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 JSON 列表包含 `results`、`totalRecords` 和 `countBasis`；`get` 返回单个意图对象。只有全部分页成功后才打印列表。`this instance does not serve intents` 表示连续的发现样本均未找到自动化路由或所需字段；消息会区分这两种情况。`still upgrading; retry` 表示支持情况混合或未知：请等待后重试。即使旧 Pod 随后响应，也会保留之前的支持证据。这些情况不会被显示为令牌缺失或零结果。实际的 `NOT_FOUND` 拒绝会原样保留。
 
 
-### 读取影子评估（预览） {#read-shadow-evaluations}
+### 读取影子评估 {#read-shadow-evaluations}
 
 使用与其他读取命令相同的租户凭据。这三个命令都支持 `-o table`（默认）和 `-o json`。
 
@@ -151,7 +151,7 @@ query Report($token: String!, $from: String!) {
 
 **期望记录**是 DeviceChain 为每台设备保存的配置。`driftedCount` 为 0 表示该记录符合意图。`dcctl intent plans`、`dcctl intent shadow-report` 和对应的 GraphQL 评估字段中的设备计数均来自期望记录。要确认设备是否已应用配置，请查看设备报告的状态。列表总数统计的是意图、版本或计划等记录。版本号和纪元用于标识修订。`list` 和 `versions` 的 JSON 输出将 `countBasis` 标记为 `desired-record`。
 
-## 配置计数（预览） {#configuration-counts}
+## 配置计数 {#configuration-counts}
 
 使用 `dcctl intent counts lamps` 查询意图发布时固定的设备组。添加
 `--profile dock-sensor` 可仅统计观测时使用该活动配置文件的成员。使用 `-o json`
@@ -169,7 +169,7 @@ MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profil
 显式查询计数会请求异步刷新。在过去 24 小时内有查询的意图，每五分钟最多启动一次刷新。
 `observedAt` 是读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
 同一范围内最近一次成功的快照可单独标注并显示。草稿、已暂停和已停用的意图返回
-`NOT_OBSERVING`。计数是只读预览数据，无新鲜度 SLO。
+`NOT_OBSERVING`。计数是只读数据，无新鲜度 SLO。
 
 标准意图的观测上限为 10,000 个成员。兼容的较大已发布意图最多可观测 100,000 个成员。
 观测的处理预算为 20 秒，单份文档最多读取 4 KiB，文档总读取量最多为 128 MiB，
@@ -235,9 +235,9 @@ mutation Publish($token: String!, $digest: String!) {
 到达 `SHADOW` 的意图在此版本中不会对设备执行操作，`lifecycle` 也不会变为 `ACTIVE`。
 
 
-关于启用该区域、它的数据库登录和消息代理检查、批量变更告警以及 `dcctl disable-area`，参阅[运行自动化区域](../deployment/automation-area.md)。参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [Preview 策略](../deployment/versioning-policy.md#compatibility-surfaces)。
+关于启用该区域、它的数据库登录和消息代理检查、批量变更告警以及 `dcctl disable-area`，参阅[运行自动化区域](../deployment/automation-area.md)。参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [兼容性策略](../deployment/versioning-policy.md#compatibility-surfaces)。
 
-## 监看意图事件（预览）
+## 监看意图事件
 
 使用租户登录参数运行 `dcctl intent status TOKEN --watch`，先显示当前生命周期和评估状态，再轮询新事件。使用 `-o json` 时会以 JSON Lines 格式输出 `snapshot`、`event` 和 `checkpoint` 记录。处理完记录后保存其游标，通过 `--watch --after CURSOR` 恢复，并使用事件 ID 对重试返回的事件去重。诊断信息写入 stderr。
 

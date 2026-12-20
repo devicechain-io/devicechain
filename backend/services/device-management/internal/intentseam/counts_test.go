@@ -182,6 +182,19 @@ func TestCountEvidenceAgainstLedger(t *testing.T) {
 			}
 		})
 	}
+
+	snapshot, err := tallyCountRows(t.Context(), spec, rows, evidence, now, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReported := ReportedCounts{NeverReported: 3, Confirmed: 1, Rejected: 1, Pending: 4, Unverified: 6}
+	if got := snapshot.Group.Reported; got != wantReported {
+		t.Errorf("group reported counts = %+v, want %+v", got, wantReported)
+	}
+	wantReported.NeverReported-- // The member with no state or profile is only in the group.
+	if got := snapshot.Profiles["current"].Reported; got != wantReported {
+		t.Errorf("current profile reported counts = %+v, want %+v", got, wantReported)
+	}
 }
 
 func TestCountComparisonUsesCanonicalRawObject(t *testing.T) {
