@@ -82,9 +82,12 @@ func TestFleetPGSnapshotPlanRefusals(t *testing.T) {
 		checkSnapshotCopy100K(t, newLargeSnapshotPlannerPG(t, 100_000))
 	})
 	t.Run("refusals", func(t *testing.T) {
-		f := newLargeSnapshotPlannerPG(t, 100_001)
+		f := newLargeSnapshotPlannerPG(t, 1)
 		fleetTestStep(t, f.ctx, "check snapshot refusals", func(ctx context.Context) {
 			f.ctx, f.db = ctx, f.api.RDB.DB(ctx)
+			// Reservation checks the persisted count before reading members. Only
+			// the exact-cap copy above needs materialized membership at scale.
+			require.NoError(t, f.db.Model(&f.snap).UpdateColumn("device_count", 100_001).Error)
 			snapshotPlannerRefusals(f, f6sResult)
 		})
 	})

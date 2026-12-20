@@ -139,10 +139,12 @@ def failure_summary(lines, tests=10, per_test=40, tail=40):
     """Say which tests failed in a `go test -json` log, with their captured output.
 
     The log lives in a temp dir that dies with the runner, so a red clean run must name its
-    failures on stderr. Bounded: at most `tests` tests, `per_test` output lines each; when
-    no test failed (a timeout, a compile error) the last `tail` lines of the log instead.
+    failures on stderr. A timeout panic may be tagged with a test name even though Go
+    only emits a package-level fail event. Keep its running-tests list ahead of the dump.
     """
     outputs, failed, other = {}, [], []
+    timeout, running = None, []
+    in_running_tests = False
     for line in lines:
         try:
             event = json.loads(line)
@@ -153,23 +155,38 @@ def failure_summary(lines, tests=10, per_test=40, tail=40):
             other.append(line)
             continue
         name = event.get("Test")
-        if event.get("Action") == "output":
+        action = event.get("Action")
+        if action in ("output", "build-output"):
             text = event.get("Output", "").rstrip("\n")
+            if text.startswith("panic: test timed out after "):
+                timeout = text
+            elif timeout and text == "\trunning tests:":
+                in_running_tests = True
+            elif in_running_tests:
+                if text.startswith("\t\t"):
+                    running.append(text.strip())
+                else:
+                    in_running_tests = False
             if name:
                 outputs.setdefault(name, []).append(text)
             else:
                 other.append(text)
-        elif event.get("Action") == "fail" and name and name not in failed:
+        elif action == "fail" and name and name not in failed:
             failed.append(name)
-    out = []
+    out = [timeout] if timeout else []
+    if running:
+        out.append("Running tests at timeout:")
+        out.extend("    " + name for name in running[:tests])
+        if len(running) > tests:
+            out.append(f"... and {len(running) - tests} more running tests")
     for name in failed[:tests]:
         out.append("FAILED " + name)
         body = outputs.get(name, [])
         out.extend("    " + text for text in body[-per_test:])
     if len(failed) > tests:
         out.append(f"... and {len(failed) - tests} more failed tests")
-    if not failed:
-        out.append("no test failed; last lines of the log:")
+    if not failed and not timeout:
+        out.append("No individual test reported a failure. Last lines of the log:")
         out.extend("    " + text for text in other[-tail:])
     return "\n".join(out)
 
@@ -274,16 +291,21 @@ def run_controls(output, major, image_id, *, prefix=PREFIX, plants=PLANTS, field
                 full_test = prefix + test
                 log = name + ".jsonl"
                 plant = run_tests(output, log, "^" + full_test + "$", overlay)
+                planted = observation(plant, full_test, log)
+                if plant[0] != 0 and planted["result"] == "missing":
+                    print(f"{name}: {failure_summary(plant[1])}", file=sys.stderr)
                 report["pairs"].append({
                     "plant": name,
                     "test": full_test,
                     "clean": observation(clean, full_test, "clean.jsonl"),
-                    "planted": observation(plant, full_test, log),
+                    "planted": planted,
                 })
     finally:
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     validate_report(report, major, image_id, commit, plants, fields, prefix)
-    print(f"{prefix} clean PASS at {commit} on PG{major} ({image_id})")
+    elapsed = next(event["Elapsed"] for event in map(json.loads, reversed(clean[1]))
+                   if event.get("Action") == "pass" and not event.get("Test"))
+    print(f"{prefix} clean PASS at {commit} on PG{major} ({image_id}) in {elapsed:.3f}s")
     for name in plants:
         print(f"KILLED {name}")
 
@@ -368,6 +390,14 @@ def self_test():
     build = failure_summary(["# pkg", "build failed: undefined: x"])
     if "undefined: x" not in build:
         raise ValueError("a build failure with no failed test printed nothing")
+    blocked = PREFIX + "PlantedBlock/waiting"
+    log = [json.dumps({"Action": "output", "Test": blocked, "Output": line}) for line in (
+        "panic: test timed out after 1s\n", "\trunning tests:\n", f"\t\t{blocked} (1s)\n",
+        "\n", "goroutine 9 [chan receive]:\n",
+    )]
+    log.append(json.dumps({"Action": "fail", "Elapsed": 1.025}))
+    if failure_summary(log) != f"panic: test timed out after 1s\nRunning tests at timeout:\n    {blocked} (1s)":
+        raise ValueError("the timeout summary lost the running test or its duration")
     print("F6-S report self-test PASS")
 
 
