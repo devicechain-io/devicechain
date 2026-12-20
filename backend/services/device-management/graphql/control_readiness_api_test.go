@@ -110,7 +110,7 @@ func TestControlReadinessAcrossPurge(t *testing.T) {
 			}
 			require.Empty(t, resp.Errors)
 			require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"floor":"`+want+`",
-				"routes":[{"route":"HTTP_PULL","subject":"device type with commandChannel HTTP_PULL meter","excluded":false}]}}`, string(resp.Data))
+				"routes":[{"route":"HTTP_PULL","subject":"device types with commandChannel HTTP_PULL: 1","excluded":false}]}}`, string(resp.Data))
 		})
 	}
 }
