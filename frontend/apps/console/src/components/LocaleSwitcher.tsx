@@ -42,11 +42,10 @@ export function LocaleSwitcher({ className }: { className?: string }) {
           <>
             {/* The code badge is the quick visual anchor; it is decorative next to
                 the authoritative endonym, so it is aria-hidden (the endonym beside it
-                is the accessible name). Its chip background follows the segment's
-                selection state, which the segment publishes as `data-state`. */}
+                is the accessible name). The chip uses its own foreground and background. */}
             <span
               aria-hidden
-              className="rounded bg-muted px-1 py-0.5 font-mono text-[10px] font-semibold leading-none group-data-[state=checked]:bg-primary-foreground/20"
+              className="rounded bg-muted px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-muted-foreground"
             >
               {badge}
             </span>

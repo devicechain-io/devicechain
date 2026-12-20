@@ -120,6 +120,7 @@ describe('the shipped registries carry every namespace', () => {
   const LAZY_ENGLISH: Record<string, () => Promise<unknown>> = {
     trustAnchors: () => import('@/routes/trust-anchors/catalog'),
     adminNav: () => import('@/routes/admin/catalog'),
+    adminSettings: () => import('@/i18n/lazy/adminSettings'),
     aiProviders: () => import('@/routes/admin/ai-providers/catalog'),
     automationReview: () => import('@/i18n/lazy/automationReview'),
     bulkChanges: () => import('@/i18n/lazy/bulkChanges'),

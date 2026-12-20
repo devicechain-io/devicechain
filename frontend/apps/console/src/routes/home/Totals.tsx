@@ -28,8 +28,8 @@ function Tile({ to, label, count, badge }: { to: string; label: string; count: n
   const text = count === undefined ? '—' : formatNumber(count);
   return (
     <li>
-      <Link to={to} className={tileClass} aria-label={`${label}: ${text}`}>
-        {badge ?? <span className="text-muted-foreground">{label}</span>}
+      <Link to={to} className={tileClass}>
+        {badge ?? <span className="text-muted-foreground">{label}</span>}{' '}
         <span className="font-semibold tabular-nums text-foreground">{text}</span>
       </Link>
     </li>
