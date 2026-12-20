@@ -579,10 +579,9 @@ jobs:
       - name: Rig self-test
         id: rig_selftest
         if: github.job == 'drill' || env.UPGRADE_LAYOUT == 'standard'
-        env:
-          UPGRADE_LAYOUT: ''
-          DC_UPGRADE_EXTERNAL_TARGET: ''
-        run: hack/upgrade-rig.sh selftest
+        # Cleared inside the command: a step's own env is in scope for its own `if`, so
+        # setting UPGRADE_LAYOUT here would make the condition above false on claims.
+        run: env UPGRADE_LAYOUT= DC_UPGRADE_EXTERNAL_TARGET= hack/upgrade-rig.sh selftest
 
       # -------------------------------------------------------------------
       # WHICH DRILL? And why there are two rather than a skip.

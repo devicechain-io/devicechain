@@ -616,7 +616,7 @@ PY
   # Exercise the real scope and reporter on the same migration, changing only
   # draft state. No network calls, including on a rerun with stale event data.
   python3 -I - "$WORKFLOW" "$tmp" "$BASH" <<'PY'
-import os, pathlib, subprocess, sys, yaml
+import os, pathlib, re, subprocess, sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
 decide = jobs["scope"]["steps"][-1]
 gate = jobs["upgrade-gate"]
@@ -654,11 +654,26 @@ selectors = {
                     f"{data} && (github.job == 'attributes' || ({drill} && {standard}))"),
     "bulkchange": f"{data} && (github.job == 'bulkchange' || ({drill} && {standard}))",
     **dict.fromkeys(("recreate", "controlverify"), f"{drill} && env.DC_UPGRADE_MODE == 'recreate'"),
+    "rig_selftest": f"{drill} || {standard}",
 }
 by_id = {step.get("id"): step for step in jobs["drill"]["steps"]}
 for phase, condition in selectors.items():
     if by_id.get(phase, {}).get("if") != condition:
         sys.exit(f"phase {phase} must run under {condition}")
+
+# 🔴 A STEP'S OWN `env:` IS IN SCOPE WHEN ITS OWN `if:` IS EVALUATED. A step that sets
+# UPGRADE_LAYOUT: '' for its command and gates itself on `env.UPGRADE_LAYOUT == 'standard'`
+# reads its own empty value, so the gate is false on every job that would have passed it
+# (the standard-layout `claims` job skipped rig_selftest and the gate went red). Clear a
+# variable inside the command (`env NAME= cmd`), never in the step env, when the step's
+# condition reads it.
+for name, job in jobs.items():
+    for step in job.get("steps", []):
+        own = set((step.get("env") or {}).keys())
+        read = set(re.findall(r"\benv\.([A-Za-z_][A-Za-z0-9_]*)", f"{step.get('if', '')} {step.get('continue-on-error', '')}"))
+        if own & read:
+            sys.exit(f"{name}: step {step.get('name') or step.get('id')!r} sets {sorted(own & read)} in its own env, "
+                     "which its own if/continue-on-error reads; the step would see its own value")
 
 # A job that runs the drill's steps must run them under the drill's job-level env: the steps read
 # KIND_SHA256, KIND_VERSION and DC_CI_KO_RETRY from it, and an empty one fails the kind checksum.
