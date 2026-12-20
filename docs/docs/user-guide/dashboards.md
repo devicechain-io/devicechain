@@ -365,9 +365,9 @@ The settings depend on the widget. Common ones:
   inside the building chosen elsewhere on the dashboard. With a parent, **Strategy** decides whether
   it follows the parent's **First member** or a member you choose (**Manual pick**).
 - **Data source** picks the device or entity the widget reads. For a widget scoped to a parent, it
-  explains that the widget follows the parent. Only the fleet table, the fleet count, the online doughnut, a bar chart set to one bar
-  per device and a timeseries chart set to one line per device can read a device group; every other telemetry widget shows one device, and bound to a
-  group it says so rather than mixing the readings of several devices.
+  explains that the widget follows the parent. Fleet table, Fleet count and Status grid can read
+  the readings from a device group's members. A bar chart can show one bar per device and a
+  timeseries chart can show one line per device. Online doughnut shows the members' connection status.
 - **Measurement** and display options such as units, range and precision.
 - **Time span** (timeseries chart): how much history the chart draws, in seconds, from 60 to
   604800. Leave it empty and the chart follows the board's time range, which viewers can change.

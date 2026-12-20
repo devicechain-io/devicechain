@@ -189,6 +189,13 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := run.refreshKubeconfigSecrets(ctx); err != nil {
 		return err
 	}
+	// The claim itself can create a namespace and writes a Lease. Check the cutover
+	// before taking it, then check again under the claim with the other v2 prerequisites.
+	if !st.DryRun && isV2Build(st.DcctlVersion) {
+		if err := precheckCutoverBeforeInstallClaim(ctx, st.KubeContext); err != nil {
+			return err
+		}
+	}
 	run.enter(installflow.StepInstallClaim)
 	if err := claimForInstall(ctx, st); err != nil {
 		return err
@@ -348,20 +355,20 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := RefuseForPendingOperation(ctx, dyn, "", "an install"); err != nil {
 		return err
 	}
-	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
-		return err
-	}
-	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
-		return err
-	}
 	// A move to v2 repeats its whole entry gate once the preparation (an image build, minutes
-	// on --build) is done, and BEFORE the credentials and the alert routing are written: a gate
+	// on --build) is done, and BEFORE the namespace, credentials and alert routing are written: a gate
 	// refusing after those would leave the cluster changed by a run that was refused. The
 	// storage recheck below still holds the apply to the CRD judged here.
 	if isV2Build(st.DcctlVersion) {
 		if _, err := precheckV2Install(ctx, dyn, typed, st, st.instanceStorageNewInstall); err != nil {
 			return err
 		}
+	}
+	if err := stillHoldsTheCluster(ctx, st, "preparing the infrastructure namespace"); err != nil {
+		return err
+	}
+	if err := ensureInfraNamespace(ctx, typed, infraNamespace); err != nil {
+		return err
 	}
 	run.enter(installflow.StepInstallWriteIntent)
 	if err := stillHoldsTheCluster(ctx, st, "writing this cluster's credentials"); err != nil {

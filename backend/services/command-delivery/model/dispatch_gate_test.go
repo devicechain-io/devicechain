@@ -309,7 +309,7 @@ func TestDispatchGrantInspection(t *testing.T) {
 	a := f.reserve(t).Body.Attempts[0]
 	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", a.CommandID).UpdateColumn("status", CommandTimeout.String()).Error)
 	require.NoError(t, f.db.Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
-	clear, err := f.API.CommandGrantsClear(f.ctx, control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4})
+	_, clear, err := f.API.CommandGrantsClear(f.ctx, control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4})
 	require.NoError(t, err)
 	require.False(t, clear)
 }

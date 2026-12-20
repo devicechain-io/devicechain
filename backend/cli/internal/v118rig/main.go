@@ -250,6 +250,14 @@ func judge(mode string, input io.Reader) (string, error) {
 		return verdict(input, checkCommand)
 	case "keep":
 		return verdict(input, checkKeep)
+	case "interrupted-upgrade":
+		return verdict(input, checkInterruptedUpgrade)
+	case "held-replay":
+		return verdict(input, checkHeldReplay)
+	case "signed-carry":
+		return verdict(input, checkSignedCarry)
+	case "automation-carry":
+		return verdict(input, checkAutomationCarry)
 	default:
 		return "", fmt.Errorf("unknown phase %q", mode)
 	}
