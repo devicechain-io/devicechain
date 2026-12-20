@@ -3,7 +3,7 @@
 
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { routes } from './App';
 import { browserSession, MemorySession, type ProviderSession } from './provider';
@@ -25,15 +25,29 @@ const plan: AdoptionPlan = {
 };
 const session = new MemorySession('test-provider-identity');
 
-function open(path: string, responses: unknown[], identity: ProviderSession = session) {
+async function open(path: string, responses: unknown[], identity: ProviderSession = session) {
   const send = vi.fn<typeof fetch>(async () => {
     const value = responses.shift();
     return value instanceof Response ? value : Response.json(value);
   });
   vi.stubGlobal('fetch', send);
   const router = createMemoryRouter(routes(identity), { initialEntries: [path] });
-  render(<RouterProvider router={router} />);
-  return send;
+  // Wait for loaders and actions, then let act flush the route's commit and effects.
+  async function finishNavigation(start: () => void) {
+    await act(async () => {
+      start();
+      if (router.state.initialized && router.state.navigation.state === 'idle') return;
+      await new Promise<void>(resolve => {
+        const unsubscribe = router.subscribe(({ initialized, navigation }) => {
+          if (!initialized || navigation.state !== 'idle') return;
+          unsubscribe();
+          resolve();
+        });
+      });
+    });
+  }
+  await finishNavigation(() => render(<RouterProvider router={router} />));
+  return { send, finishNavigation };
 }
 
 afterEach(() => {
@@ -42,7 +56,7 @@ afterEach(() => {
 });
 
 it('offers sign-in without reading inventory on a signed-out deep link', async () => {
-  const send = open('/projects/alpha/instances/one/plan', [], new MemorySession());
+  const { send } = await open('/projects/alpha/instances/one/plan', [], new MemorySession());
   expect(screen.getByRole('heading').textContent).toBe(en.signedOut);
   expect(screen.getByText(en.signIn).closest('form')?.getAttribute('action')).toBe('/auth/login/builtin');
   expect(new FormData(screen.getByText(en.signIn).closest('form')!).get('returnTo')).toBe('/projects/alpha/instances/one/plan');
@@ -53,14 +67,14 @@ it('offers sign-in without reading inventory on a signed-out deep link', async (
   expect(document.documentElement.classList.contains('dark')).toBe(true);
   const language = screen.getByRole('combobox');
   fireEvent.change(language, { target: { value: 'es' } });
-  await screen.findByText(es.signedOut);
+  expect(screen.getByRole('heading').textContent).toBe(es.signedOut);
   fireEvent.change(language, { target: { value: 'zh-CN' } });
-  await screen.findByText(zh.signedOut);
+  expect(screen.getByRole('heading').textContent).toBe(zh.signedOut);
   fireEvent.change(language, { target: { value: 'de' } });
-  await screen.findByText(de.signedOut);
+  expect(screen.getByRole('heading').textContent).toBe(de.signedOut);
   expect(document.documentElement.lang).toBe('de');
   fireEvent.change(language, { target: { value: 'en' } });
-  await screen.findByText(en.signedOut);
+  expect(screen.getByRole('heading').textContent).toBe(en.signedOut);
 });
 
 it('keeps every locale complete', () => {
@@ -78,43 +92,43 @@ it('keeps every locale complete', () => {
 
 it('filters, pages, and switches projects without carrying old rows or cursors', async () => {
   const page = { items: [{ ...instance, stale: true }], nextAfter: 'cursor&1' };
-  const send = open('/', [page, page, { items: [] }, page, { items: [] }]);
+  const { send, finishNavigation } = await open('/', [page, page, { items: [] }, page, { items: [] }]);
   const choose = (name: string) => {
     fireEvent.change(screen.getByLabelText(en.projectId), { target: { value: name } });
     fireEvent.click(screen.getByText(en.open));
   };
-  choose('alpha');
-  const stale = await screen.findByText(en.health.stale);
+  await finishNavigation(() => choose('alpha'));
+  const stale = screen.getByText(en.health.stale);
   expect(stale.classList.contains('text-success')).toBe(false);
   expect(screen.getByText(/12 sec/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText(en.cluster), { target: { value: 'east' } });
   fireEvent.change(screen.getByLabelText(en.readiness), { target: { value: 'Unknown' } });
-  fireEvent.click(screen.getByText(en.filter));
-  fireEvent.click(await screen.findByText(en.next));
-  await screen.findByText(en.empty);
+  await finishNavigation(() => fireEvent.click(screen.getByText(en.filter)));
+  await finishNavigation(() => fireEvent.click(screen.getByText(en.next)));
+  expect(screen.getByText(en.empty)).toBeTruthy();
   expect(send.mock.calls[2][0]).toBe('/provider/v1/projects/alpha/instances?ready=Unknown&cluster=east&after=cursor%261&limit=25');
-  fireEvent.click(screen.getByText(en.previous));
-  await screen.findByText('Factory');
-  fireEvent.click(screen.getByText(en.projects));
-  choose('beta');
-  await screen.findByText(en.empty);
+  await finishNavigation(() => fireEvent.click(screen.getByText(en.previous)));
+  expect(screen.getByText('Factory')).toBeTruthy();
+  await finishNavigation(() => fireEvent.click(screen.getByText(en.projects)));
+  await finishNavigation(() => choose('beta'));
+  expect(screen.getByText(en.empty)).toBeTruthy();
   expect(send.mock.calls[4][0]).toBe('/provider/v1/projects/beta/instances?limit=25');
   expect(screen.queryByText('Factory')).toBeNull();
   expect(JSON.stringify(localStorage)).not.toContain('test-provider-identity');
 });
 
 it('shows capabilities, then the exact observe-only digest and expiry without execution controls', async () => {
-  const send = open('/', [
+  const { send, finishNavigation } = await open('/', [
     { items: [instance] }, instance,
     { mode: 'discovered', executableActions: [], reason: 'NotExecutableInThisBuild' },
     instance, plan,
   ]);
   fireEvent.change(screen.getByLabelText(en.projectId), { target: { value: 'alpha' } });
-  fireEvent.click(screen.getByText(en.open));
-  fireEvent.click(await screen.findByText('Factory'));
-  await screen.findByText(en.error.disabled);
-  fireEvent.click(screen.getByText(en.review));
-  await screen.findByText(plan.digest);
+  await finishNavigation(() => fireEvent.click(screen.getByText(en.open)));
+  await finishNavigation(() => fireEvent.click(screen.getByText('Factory')));
+  expect(screen.getByText(en.error.disabled)).toBeTruthy();
+  await finishNavigation(() => fireEvent.click(screen.getByText(en.review)));
+  expect(screen.getByText(plan.digest)).toBeTruthy();
   expect(screen.getByText(en.modes.observeOnly)).toBeTruthy();
   expect(screen.getByText(en.expired)).toBeTruthy();
   expect(document.querySelector('time')?.dateTime).toBe(plan.expiresAt);
@@ -124,16 +138,16 @@ it('shows capabilities, then the exact observe-only digest and expiry without ex
 
 it('refuses a substituted plan and never posts for a stale target', async () => {
   const path = '/projects/alpha/instances/one/plan';
-  open(path, [instance, { ...plan, project: 'other' }]);
-  await screen.findByText(en.error.staleBinding);
+  await open(path, [instance, { ...plan, project: 'other' }]);
+  expect(screen.getByText(en.error.staleBinding)).toBeTruthy();
   expect(screen.queryByText(plan.digest)).toBeNull();
   cleanup();
-  open(path, [{ ...instance, spec: { provider: 'local', managed: false, imageVersion: 'v1.18.0' } }, livePlan()]);
-  await screen.findByText(en.error.staleBinding);
+  await open(path, [{ ...instance, spec: { provider: 'local', managed: false, imageVersion: 'v1.18.0' } }, livePlan()]);
+  expect(screen.getByText(en.error.staleBinding)).toBeTruthy();
   expect(screen.queryByText(en.accept)).toBeNull();
   cleanup();
-  const send = open(path, [{ ...instance, stale: true }]);
-  await screen.findByText(en.error.staleBinding);
+  const { send } = await open(path, [{ ...instance, stale: true }]);
+  expect(screen.getByText(en.error.staleBinding)).toBeTruthy();
   expect(send).toHaveBeenCalledTimes(1);
 });
 
@@ -143,13 +157,13 @@ it('binds the session in memory, accepts the reviewed digest and reloads observe
   const bootstrap = vi.fn(async () => Response.json({ binding: 'tab-proof', subject: 'operator', expires: Math.floor(Date.now() / 1000) + 300 }));
   const identity = await browserSession('complete', bootstrap);
   expect(bootstrap).toHaveBeenCalledWith('/auth/session', expect.objectContaining({ credentials: 'same-origin' }));
-  const send = open('/projects/alpha/instances/one/plan', [
+  const { send, finishNavigation } = await open('/projects/alpha/instances/one/plan', [
     instance, livePlan(), new Response(null, { status: 204 }),
     { ...instance, mode: 'observeOnly' },
     { mode: 'observeOnly', executableActions: [], reason: 'NotExecutableInThisBuild' },
   ], identity);
-  fireEvent.click(await screen.findByText(en.accept));
-  await screen.findByText(en.error.disabled);
+  await finishNavigation(() => fireEvent.click(screen.getByRole('button', { name: en.accept })));
+  expect(screen.getByText(en.error.disabled)).toBeTruthy();
   expect(screen.getByText('operator')).toBeTruthy();
   expect(screen.getByText(en.modes.observeOnly)).toBeTruthy();
   expect(screen.queryByText(en.review)).toBeNull();
@@ -168,11 +182,11 @@ it('binds the session in memory, accepts the reviewed digest and reloads observe
 });
 
 it.each([401, 403, 404, 409, 200])('fails loudly on refused or unexpected acceptance status %i', async status => {
-  const send = open('/projects/alpha/instances/one/plan', [
+  const { send, finishNavigation } = await open('/projects/alpha/instances/one/plan', [
     instance, livePlan(), Response.json({ code: 'StaleBinding' }, { status }),
   ]);
-  fireEvent.click(await screen.findByText(en.accept));
-  await screen.findByRole('alert');
+  await finishNavigation(() => fireEvent.click(screen.getByRole('button', { name: en.accept })));
+  expect(screen.getByRole('alert')).toBeTruthy();
   expect(screen.queryByText(en.accept)).toBeNull();
   expect(send).toHaveBeenCalledTimes(3);
 });
@@ -180,20 +194,20 @@ it.each([401, 403, 404, 409, 200])('fails loudly on refused or unexpected accept
 it('shows the external issuer error code on the sign-in page', async () => {
   const identity = await browserSession('failed', async () =>
     new Response(null, { status: 204, headers: { 'X-Fleet-External': 'true' } }), 'unauthorized_client');
-  open('/', [], identity);
+  await open('/', [], identity);
   expect(screen.getByRole('alert').textContent).toBe(en.error.issuer.replace('{{code}}', 'unauthorized_client'));
 });
 
 it.each([null, 'failed'])('offers only configured login routes after %s', async result => {
   const identity = await browserSession(result, async () =>
     new Response(null, { status: 204, headers: { 'X-Fleet-External': 'true' } }));
-  const send = open('/', [], identity);
+  const { send } = await open('/', [], identity);
   if (result) expect(screen.getByRole('alert').textContent).toBe(en.error.signIn);
   const language = screen.getByRole('combobox');
   for (const [code, messages] of [['es', es], ['zh-CN', zh], ['de', de], ['en', en]] as const) {
     fireEvent.change(language, { target: { value: code } });
     for (const [label, mode] of [[messages.signIn, 'builtin'], [messages.signInExternal, 'external']]) {
-      const form = (await screen.findByText(label)).closest('form');
+      const form = screen.getByText(label).closest('form');
       expect(form?.method).toBe('post');
       expect(form?.getAttribute('action')).toBe('/auth/login/' + mode);
     }
@@ -208,8 +222,8 @@ it('never loads project data after failed sign-in or session bootstrap', async (
     await browserSession(null, async () => new Response(null, { status: 401 })),
     await browserSession(null, async () => Response.json({ binding: 'stale', expires: 1 })),
   ]) {
-    const send = open('/projects/alpha/instances', [], result);
-    await screen.findByRole('alert');
+    const { send } = await open('/projects/alpha/instances', [], result);
+    expect(screen.getByRole('alert')).toBeTruthy();
     expect(send).not.toHaveBeenCalled();
     cleanup();
   }
@@ -219,12 +233,16 @@ it.each([401, 503])('removes an open plan when session revalidation returns %i',
   const identity = await browserSession(null, async () => Response.json({
     subject: 'operator', binding: 'binding', expires: Math.floor(Date.now() / 1000) + 120,
   }));
-  const send = open('/projects/alpha/instances/one/plan', [
+  const { send } = await open('/projects/alpha/instances/one/plan', [
     instance, livePlan(), new Response(null, { status }),
   ], identity);
-  await screen.findByText(en.accept);
-  fireEvent(document, new Event('visibilitychange'));
-  await screen.findByRole('alert');
+  expect(screen.getByRole('button', { name: en.accept })).toBeTruthy();
+  await act(async () => {
+    fireEvent(document, new Event('visibilitychange'));
+    expect(send).toHaveBeenNthCalledWith(3, '/auth/session', expect.anything());
+    await send.mock.results[2].value;
+  });
+  expect(screen.getByRole('alert').textContent).toBe(status === 401 ? en.error.unauthorized : en.error.unavailable);
   expect(screen.queryByText(plan.digest)).toBeNull();
   expect(screen.queryByText(en.accept)).toBeNull();
   expect(send).toHaveBeenCalledTimes(3);
@@ -244,8 +262,8 @@ it('clears the browser identity on project refusal', async () => {
   const identity = await browserSession(null, async () => Response.json({
     subject: 'operator', binding: 'binding', expires: Math.floor(Date.now() / 1000) + 120,
   }));
-  open('/projects/alpha/instances', [new Response(null, { status: 401 })], identity);
-  await screen.findByText(en.signIn);
+  await open('/projects/alpha/instances', [new Response(null, { status: 401 })], identity);
+  expect(screen.getByText(en.signIn)).toBeTruthy();
   expect(identity.subject).toBeUndefined();
   expect(screen.queryByText(en.signOut)).toBeNull();
 });

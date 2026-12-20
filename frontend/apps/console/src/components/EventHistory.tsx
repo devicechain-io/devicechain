@@ -29,6 +29,8 @@ import { EventTypeLabel, eventTypeLabelKey } from '@/components/EventTypeLabel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
+import { FormField } from '@/components/ui/form-field';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -76,13 +78,17 @@ export function EventHistory({ deviceToken, showDevice = false, defaultRange = '
   const [now, setNow] = useState(() => new Date());
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [fromInvalid, setFromInvalid] = useState(false);
+  const [toInvalid, setToInvalid] = useState(false);
   const [eventTypes, setEventTypes] = useState<number[]>([]);
   const [anchorType, setAnchorType] = useState<AnchorType | ''>('');
   const [anchorInput, setAnchorInput] = useState('');
   const anchorToken = useDebouncedValue(anchorInput, 300);
 
   const filters = { deviceToken, range, now, from, to, eventTypes, anchorType, anchorToken };
-  const plan = planEventSearch(filters);
+  const plan = range === 'custom' && (fromInvalid || toInvalid)
+    ? { problem: 'invalid' as const }
+    : planEventSearch(filters);
   // Everything that defines WHICH history is shown. A change to any of it starts again at
   // page 1: page 3 of one search is not a page of another.
   const searchKey = JSON.stringify(plan);
@@ -212,14 +218,12 @@ export function EventHistory({ deviceToken, showDevice = false, defaultRange = '
       </div>
       {range === 'custom' && (
         <div className="flex flex-wrap items-end gap-3">
-          <label className="text-sm text-foreground">
-            <span className="mb-1 block font-medium">{t('eventHistoryFrom')}</span>
-            <Input type="datetime-local" className="h-9 w-56" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </label>
-          <label className="text-sm text-foreground">
-            <span className="mb-1 block font-medium">{t('eventHistoryTo')}</span>
-            <Input type="datetime-local" className="h-9 w-56" value={to} onChange={(e) => setTo(e.target.value)} />
-          </label>
+          <FormField label={t('eventHistoryFrom')}>
+            <DateTimePicker className="h-9 w-64" value={from} onChange={setFrom} onInvalidChange={setFromInvalid} />
+          </FormField>
+          <FormField label={t('eventHistoryTo')}>
+            <DateTimePicker className="h-9 w-64" value={to} onChange={setTo} onInvalidChange={setToInvalid} />
+          </FormField>
         </div>
       )}
       <div className="flex flex-wrap gap-2" role="group" aria-label={t('eventHistoryTypesLabel')}>
