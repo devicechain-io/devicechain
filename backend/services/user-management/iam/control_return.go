@@ -15,6 +15,11 @@ import (
 
 var ErrControlReturnPending = errors.New("another control return is queued or open")
 
+// maxShadowReceipts bounds the receipts one tenant keeps at one effective revision. Every
+// fresh request ID would otherwise add a row until the tenant is purged. A no-op past the
+// bound still completes; it keeps no receipt.
+const maxShadowReceipts = 100
+
 type shadowReceipt struct {
 	TenantId    string `gorm:"primaryKey;size:128"`
 	Incarnation uint   `gorm:"primaryKey;autoIncrement:false"`
@@ -45,7 +50,7 @@ func (r journalRequest) pending(db *gorm.DB) (pendingReturn, error) {
 	return queued, err
 }
 
-func (r journalRequest) queueReturn(tx *gorm.DB, in ControlRequest, hash []byte, armed bool) error {
+func (r journalRequest) queueReturn(tx *gorm.DB, in ControlRequest, p ControlAdmissionPolicyRevision, hash []byte, armed bool) error {
 	queued, err := r.pending(tx)
 	if err != nil {
 		return err
@@ -56,6 +61,11 @@ func (r journalRequest) queueReturn(tx *gorm.DB, in ControlRequest, hash []byte,
 	}
 	if !armed {
 		return errOwnersNeeded
+	}
+	// The promoted return runs on this epoch's revisions, not the caller's, so a caller
+	// that read an older policy is refused here.
+	if !in.current(p) {
+		return ErrControlAdmissionPolicyRevision
 	}
 	if r.Epoch == math.MaxInt64 || r.Revision == math.MaxInt64 {
 		return errActivationFenced
