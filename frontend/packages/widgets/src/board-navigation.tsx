@@ -1,10 +1,12 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from './controls/base';
+import { Select } from './controls/select';
 import { isValidToken } from '@devicechain/client';
 import type { BoardTarget, SlotDefinition, WidgetInstance } from '@devicechain/dashboards';
 import { css, fontVar, optString, spaceVar, useCandidates, useWidgetSelect, viewerLocale } from '@devicechain/widget-sdk';
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useId } from 'react';
 
 
 export const OpenBoardContext = createContext<((target: BoardTarget) => void) | undefined>(undefined);
@@ -40,31 +42,31 @@ function pickerWords() {
 }
 
 export function OpenBoardButton({ open }: { open: () => void }) {
-  return <button type="button" onClick={open}>{openBoardLabel()}</button>;
+  return <Button type="button" onClick={open}>{openBoardLabel()}</Button>;
 }
 
 export function BoardDevicePicker({ name, slot }: { name: string; slot: SlotDefinition }) {
+  const id = useId();
   const select = useWidgetSelect();
   const { candidates, loading, error } = useCandidates(name);
   const devices = candidates.flatMap(({ binding, label, selected }) =>
     binding.kind === 'device' ? [{ token: binding.deviceToken, label, selected }] : []);
   const words = pickerWords();
   return (
-    <label style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(2), fontSize: fontVar('sm') }}>
-      {slot.label || name}
-      <select
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(2), fontSize: fontVar('sm') }}>
+      <label htmlFor={id}>{slot.label || name}</label>
+      <Select id={id}
         style={{ color: css('foreground'), background: css('background') }}
         disabled={loading || devices.length === 0}
         value={devices.find((device) => device.selected)?.token ?? ''}
-        onChange={(event) => {
-          const device = devices.find(({ token }) => token === event.target.value);
+        onValueChange={(value) => {
+          const device = devices.find(({ token }) => token === value);
           if (device) select?.({ slot: name, binding: { kind: 'device', deviceToken: device.token } });
         }}
-      >
-        <option value="" disabled>{loading ? words.loading : devices.length === 0 ? words.noOptions : words.select}</option>
-        {devices.map(({ token, label }) => <option key={token} value={token}>{label}</option>)}
-      </select>
+        placeholder={loading ? words.loading : devices.length === 0 ? words.noOptions : words.select}
+        options={devices.map(({ token, label }) => ({ value: token, label }))}
+      />
       {error ? <span role="status">{words.optionsFailed}</span> : null}
-    </label>
+    </div>
   );
 }

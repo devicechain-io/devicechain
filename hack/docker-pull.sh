@@ -68,7 +68,8 @@ case "$1" in
       *) [ "${HUB_HANG:-0}" = 1 ] && sleep 30
          [ "${HUB_FAIL:-0}" != 1 ] && exit 0 ;;
     esac
-    echo "503 Service Unavailable" >&2
+    # Docker's own wording: the pinned digest stands right before "failed".
+    echo "failed to resolve reference \"$ref\": failed to do request: Head \"https://r/v2/x/manifests/${ref##*@}\": dial tcp 192.0.2.1:443: i/o timeout" >&2
     exit 1 ;;
   tag) exit 0 ;;
 esac

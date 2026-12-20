@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FormField } from '@/components/ui/form-field';
-import { Input } from '@/components/ui/input';
+import { NumberField } from '@/components/ui/number-field';
 import { formatDuration } from '@/lib/format';
 import type { BulkChange } from '@/lib/api/bulk-changes';
 import type { BulkChangeCreateSafety } from '@/gql/device-management/graphql';
@@ -37,9 +37,9 @@ export function SafetyLimits({ current }: { current?: BulkChange['safety'] }) {
         if (current && deadline) return null;
         const plain = deadline ? formatDuration(Number(deadlineValue)) : '';
         return <FormField key={key} label={t(key)} description={plain ? t('deadlineIs', { duration: plain }) : undefined}>
-          <Input type="number" name={key} min={deadline ? 60 : 1}
+          <NumberField name={key} min={deadline ? 60 : 1}
             max={deadline ? 604800 : key === 'maxPostsPerSecond' ? 50 : 2147483647}
-            {...(deadline ? { value: deadlineValue, onChange: e => setDeadline(e.target.value) } : { defaultValue: defaults[key] })}
+            {...(deadline ? { value: deadlineValue, onValueChange: setDeadline } : { defaultValue: defaults[key] })}
             required={defaults[key] !== ''} placeholder={t('unlimited')} />
         </FormField>;
       })}

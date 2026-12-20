@@ -25,6 +25,8 @@ import { NoteStack, skippedNote, type Note } from './LinkNotes';
 import type { Loaded, LoadError } from './load';
 import { errorDetail } from './load';
 import { IDLE_RESUME_MS, PRELOAD_LEAD_MS, TICK_MS, boardAddress, progressOf, stepIndex, type Skipped } from './rotation';
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { TooltipButton, TruncatedText } from '../../../packages/widgets/src/controls/tooltip';
 
 type LoadResult = { loaded: Loaded } | { error: LoadError };
 
@@ -241,9 +243,9 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
       >
         <div>{t('view:rotateNoneLoaded')}</div>
         <NoteStack notes={notes} onDismiss={dismiss} />
-        <button type="button" data-rotate-controls="" onClick={() => setAttempt((n) => n + 1)} style={buttonStyle}>
+        <Button type="button" data-rotate-controls="" onClick={() => setAttempt((n) => n + 1)} style={buttonStyle}>
           {t('view:linkRetry')}
-        </button>
+        </Button>
       </div>
     );
   }
@@ -300,26 +302,26 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
         >
           {chrome ? (
             <>
-              <button type="button" aria-label={t('view:rotatePrevious')} title={t('view:rotatePrevious')} onClick={() => void go(shown.index, -1)} style={buttonStyle}>
+              <TooltipButton type="button" aria-label={t('view:rotatePrevious')} tip={t('view:rotatePrevious')} onClick={() => void go(shown.index, -1)} style={buttonStyle}>
                 ‹
-              </button>
-              <span data-rotate-position="" title={title} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
-                {t('view:rotateProgress', { n: shown.index + 1, total: count })} · {title}
-              </span>
-              <button
+              </TooltipButton>
+              <TruncatedText data-rotate-position="">
+                {`${t('view:rotateProgress', { n: shown.index + 1, total: count })} · ${title}`}
+              </TruncatedText>
+              <TooltipButton
                 type="button"
                 data-rotate-toggle=""
                 aria-pressed={manual}
                 aria-label={manual ? t('view:rotateResume') : t('view:rotatePause')}
-                title={manual ? t('view:rotateResume') : t('view:rotatePause')}
+                tip={manual ? t('view:rotateResume') : t('view:rotatePause')}
                 onClick={() => setManual((m) => !m)}
                 style={buttonStyle}
               >
                 {manual ? PLAY_GLYPH : PAUSE_GLYPH}
-              </button>
-              <button type="button" aria-label={t('view:rotateNext')} title={t('view:rotateNext')} onClick={() => void go(shown.index, 1)} style={buttonStyle}>
+              </TooltipButton>
+              <TooltipButton type="button" aria-label={t('view:rotateNext')} tip={t('view:rotateNext')} onClick={() => void go(shown.index, 1)} style={buttonStyle}>
                 ›
-              </button>
+              </TooltipButton>
             </>
           ) : null}
           {paused ? (

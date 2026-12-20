@@ -140,7 +140,7 @@ test('renders author-supplied markup as literal text', async ({ page }) => {
   // The chart's unit is rendered by its own path, in the figure caption beside the value range.
   await expect(page.locator('figcaption p').first()).toHaveText(`6 – 7 ${markup('Chart unit')}`);
   await expect(page.locator('[data-author-markup]')).toHaveCount(0);
-  await expect(page.getByRole('meter')).toHaveAttribute('value', '7');
+  await expect(page.getByRole('meter')).toHaveAttribute('aria-valuenow', '7');
   await expect(page.locator('svg polyline')).toBeVisible();
 });
 
@@ -197,4 +197,17 @@ test('negative control: the served policy reports an inline script', async ({ pa
   await expect.poll(() => violations(page)).toHaveLength(1);
   expect((await violations(page))[0]).toContain('script-src');
   expect(await page.evaluate(() => (window as unknown as { __ran?: boolean }).__ran)).toBeUndefined();
+});
+
+test('changes the chart range by keyboard under the share content security policy', async ({ page }) => {
+  const { reads } = await mockShare(page);
+  await page.goto(`${viewer}#${credential}`);
+  const picker = page.getByRole('combobox', { name: 'Time range' });
+  await picker.press('ArrowDown');
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await picker.press('End');
+  await picker.press('Enter');
+  await expect.poll(() => reads.at(-1)?.postDataJSON()).toMatchObject({
+    id: 'sharedHistory', variables: { preset: 'DAY' },
+  });
 });

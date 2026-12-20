@@ -7,6 +7,7 @@
 
 import {
   PALETTE_SCHEMA_VERSION,
+  duplicateWidget,
   effectiveLayout,
   gridFootprintsOverlap,
   lintLayout,
@@ -17,7 +18,7 @@ import {
 } from '@devicechain/dashboards';
 import { describe, expect, it } from 'vitest';
 import { defaultWidgetRegistry } from '../editor/widgetRegistry';
-import { exportDefinitionJson } from '../editor/exportDefinition';
+import { exportDefinitionJson, exportTemplate } from '../editor/exportDefinition';
 import en from '@/i18n/locales/en/dashboards.json';
 import de from '@/i18n/locales/de/dashboards.json';
 import es from '@/i18n/locales/es/dashboards.json';
@@ -70,6 +71,19 @@ const board = {
 const parsed = () => parseDashboardDefinition(board, { catalog });
 const exists = (have: string[]) => async (_kind: string, token: string) => have.includes(token);
 
+const futureWidget = { deviceToken: 'future-widget-device' };
+const futureBoard = {
+  ...board,
+  futureBoard: { deviceToken: 'future-board-device' },
+  canvas: { futureCanvas: ['future-canvas-device'] },
+  broadcast: {
+    scenes: [{ title: 'Plant', durationSeconds: 10, transition: 'push' }],
+    futureBroadcast: { targetToken: 'future-broadcast-device' },
+  },
+  widgets: [{ ...board.widgets[0], futureWidget }, board.widgets[1]],
+};
+const { schemaVersion: _version, ...futureBoardShape } = futureBoard;
+
 describe('import round trip', () => {
   it('imports an export back to the identical definition', () => {
     const original = parsed();
@@ -96,6 +110,44 @@ describe('import round trip', () => {
     const statuses = await checkBindingRefs(refs, exists([]));
     const bound = applyBindingChoices(prepared.definition, statuses, { press: 'press-9' });
     expect(bound.slots?.press.defaultBinding).toEqual({ kind: 'device', deviceToken: 'press-9' });
+  });
+
+  it('FutureFieldsSurviveImportExportClone', async () => {
+    const imported = prepareImport(JSON.stringify(futureBoard), catalog);
+    const exported = exportDefinitionJson(imported.definition, false);
+    expect(JSON.parse(exported)).toMatchObject(futureBoardShape);
+
+    // Both clone entry points feed stored JSON back into this import flow.
+    const clone = prepareImport(serializeDefinition(imported.definition), catalog);
+    const bindings = await checkBindingRefs(collectBindingRefs(clone.definition), exists(['press-7', 'plant-1']));
+    const ready = applyBindingChoices(clone.definition, bindings, {});
+    const duplicate = duplicateWidget(ready, 'w1')!;
+    const payload = JSON.parse(buildImportPayload(duplicate.definition, 'Plant copy'));
+    expect(payload).toMatchObject({ ...futureBoardShape, title: 'Plant copy', widgets: expect.any(Array) });
+    expect(payload.widgets).toEqual([
+      expect.objectContaining(futureBoard.widgets[0]), expect.objectContaining(futureBoard.widgets[1]),
+      expect.objectContaining({ id: duplicate.id, futureWidget }),
+    ]);
+  });
+
+  it('template export strips unrecognized data and reports the omission', () => {
+    const original = parseDashboardDefinition({
+      ...futureBoard,
+      widgets: [
+        { ...futureBoard.widgets[0], options: { title: 'Temperature', futureOption: 'future-option-device' } },
+        { ...board.widgets[1], type: 'future-widget', opaque: 'future-unresolved-device' },
+      ],
+    }, { catalog });
+    const { json, omittedUnknown } = exportTemplate(original, catalog);
+    expect(omittedUnknown).toBe(true);
+    expect(json).not.toMatch(/future|press-7|plant-1/);
+    const { definition } = prepareImport(json, catalog);
+    expect(definition.widgets).toHaveLength(1);
+    expect(definition.widgets[0].options).toEqual({ title: 'Temperature' });
+    expect(definition.slots?.press.defaultBinding).toBeUndefined();
+    expect(definition.broadcast?.scenes).toEqual(futureBoard.broadcast.scenes);
+    expect(exportDefinitionJson(original, false)).toContain('future-unresolved-device');
+    expect(exportTemplate(parsed(), catalog).omittedUnknown).toBe(false);
   });
 });
 

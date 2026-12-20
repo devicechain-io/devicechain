@@ -42,6 +42,7 @@ import type { ReadingLoad } from '../reading-feeds';
 import { IncidentContext } from '../incident-context';
 import type { ChartTimeBrushProps } from './chart-time-brush';
 import { ChunkLoadingFrame, lazyChunk } from './lazy-chunk';
+import { Tooltip } from '../controls/tooltip';
 
 const brush = lazyChunk(() => import('./chart-time-brush'));
 const ChartTimeBrush = brush.component<never, ChartTimeBrushProps>(
@@ -229,10 +230,9 @@ function SpanBadge({ widget, data }: { widget: WidgetProps['widget']; data: Meas
   const text = [showSpan ? label : '', cutAt ? words.from(time) : ''].filter(Boolean).join(' · ');
   const title = [showSpan ? words.pinned(label) : '', cutAt ? words.cut(time, label) : ''].filter(Boolean).join(' ');
   return (
-    <span
+    <Tooltip text={title}><span
       data-chart-span={showSpan ? label : ''}
       data-chart-truncated={cutAt ? '' : undefined}
-      title={title}
       style={{
         position: 'absolute',
         top: spaceVar(1),
@@ -247,7 +247,7 @@ function SpanBadge({ widget, data }: { widget: WidgetProps['widget']; data: Meas
       }}
     >
       {text}
-    </span>
+    </span></Tooltip>
   );
 }
 

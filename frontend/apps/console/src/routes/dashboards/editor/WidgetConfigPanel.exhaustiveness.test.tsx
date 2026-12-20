@@ -495,7 +495,7 @@ async function drive(
     throw new Error(`list ${id} on ${type} declares no number or text cell the driver can work`);
   }
 
-  const number = container.querySelector<HTMLInputElement>('input[type="number"]');
+  const number = container.querySelector<HTMLInputElement>('input[role="spinbutton"]');
   if (number) {
     const value = optionValue(type, id, 'written') as number;
     fireEvent.change(number, { target: { value: String(value) } });
@@ -666,7 +666,7 @@ async function assertDisplaysItsOwnValue(type: WidgetType, container: HTMLElemen
     return;
   }
 
-  const number = container.querySelector<HTMLInputElement>('input[type="number"]');
+  const number = container.querySelector<HTMLInputElement>('input[role="spinbutton"]');
   if (number) {
     expect(number.value, `${where} displays another option's number`).toBe(String(optionValue(type, id, 'shown')));
     return;
@@ -781,7 +781,7 @@ async function assertDisplaysNothing(type: WidgetType, container: HTMLElement): 
     return;
   }
 
-  const number = container.querySelector<HTMLInputElement>('input[type="number"]');
+  const number = container.querySelector<HTMLInputElement>('input[role="spinbutton"]');
   if (number) {
     expect(number.value, `${where} shows a number for an option nothing set`).toBe('');
     return;

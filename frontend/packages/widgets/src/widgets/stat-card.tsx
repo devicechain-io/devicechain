@@ -46,6 +46,7 @@ import { Sparkline, trendPoints } from '../sparkline';
 import { PeriodDelta, type Comparison } from '../period-delta';
 import { chartHistory } from '../reading-options';
 import type { ReadingLoad } from '../reading-feeds';
+import { Tooltip } from '../controls/tooltip';
 
 // The room the caption under the figure needs, before the density scale.
 const CAPTION_ROOM_PX = 22;
@@ -115,13 +116,12 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
           ? { width: Math.round(size.width * BESIDE_FIGURE_SHARE), height: size.height }
           : { width: size.width, height: Math.max(0, size.height - room - (showTrend ? sparkHeight : 0)) };
         return (
-          <div
+          <Tooltip text={band?.label}><div
             data-stat={reading.stat}
             data-stat-span={reading.spanSeconds}
             data-stat-layout={beside ? 'beside' : 'under'}
             data-stat-trend={showTrend ? points.length : undefined}
             data-threshold-level={band?.level}
-            title={band?.label}
             style={{
               display: 'flex',
               flexDirection: beside ? 'row' : 'column',
@@ -174,7 +174,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
               {caption(reading, strings.stats)}
             </div>
             {data.comparison && <PeriodDelta comparison={data.comparison} polarity={polarity} precision={isCount ? 0 : precision} unit={isCount ? undefined : unit} />}
-          </div>
+          </div></Tooltip>
         );
       }}
     </WidgetFrame>

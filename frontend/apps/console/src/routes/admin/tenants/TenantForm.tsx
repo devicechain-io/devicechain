@@ -1,9 +1,11 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NumberField } from '@/components/ui/number-field';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { TokenField } from '@/components/ui/token-field';
@@ -88,6 +90,9 @@ export function TenantForm({
   /** Shown only while a deletion is in flight; see TenantDetailPage. */
   deletionPanel?: ReactNode;
 }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('tenants');
   const editing = tenant != null;
   const [token, setToken] = useState(tenant?.token ?? '');
@@ -102,6 +107,7 @@ export function TenantForm({
   const { data: tiers, error: tiersError } = useQuery(() => listTenantTiers(), []);
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
     try {
@@ -197,27 +203,25 @@ export function TenantForm({
 
   // The governance ceilings + AI consent (Settings tab / lower half of the create form).
   const settingsFields = (
-    <>
+    <NumberValidityScope validity={numbers}>
       <div className="grid grid-cols-2 gap-2">
         <FormField label={t('ingestRateLabel')} htmlFor="t-ingest-rate" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ingest-rate"
-            type="number"
             min="0"
             value={ingestReadingsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ ingestReadingsPerSecond: e.target.value })}
+            onValueChange={(raw) => edit({ ingestReadingsPerSecond: raw })}
           />
         </FormField>
         <FormField label={t('ingestBurstLabel')} htmlFor="t-ingest-burst" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid
             id="t-ingest-burst"
-            type="number"
             min="0"
             step="1"
             value={ingestBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ ingestBurst: e.target.value })}
+            onValueChange={(raw) => edit({ ingestBurst: raw })}
           />
         </FormField>
         <FormField
@@ -225,24 +229,22 @@ export function TenantForm({
           htmlFor="t-outbound-rate"
           description={t('outboundRateDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-outbound-rate"
-            type="number"
             min="0"
             value={outboundCallsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ outboundCallsPerSecond: e.target.value })}
+            onValueChange={(raw) => edit({ outboundCallsPerSecond: raw })}
           />
         </FormField>
         <FormField label={t('outboundBurstLabel')} htmlFor="t-outbound-burst" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid
             id="t-outbound-burst"
-            type="number"
             min="0"
             step="1"
             value={outboundBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ outboundBurst: e.target.value })}
+            onValueChange={(raw) => edit({ outboundBurst: raw })}
           />
         </FormField>
       </div>
@@ -252,13 +254,12 @@ export function TenantForm({
           htmlFor="t-provisioning-rate"
           description={t('provisioningRateDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-provisioning-rate"
-            type="number"
             min="0"
             value={provisioningRegistrationsPerSecond}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ provisioningRegistrationsPerSecond: e.target.value })}
+            onValueChange={(raw) => edit({ provisioningRegistrationsPerSecond: raw })}
           />
         </FormField>
         <FormField
@@ -266,14 +267,13 @@ export function TenantForm({
           htmlFor="t-provisioning-burst"
           description={t('inheritDefaultHint')}
         >
-          <Input
+          <NumberField emptyOnInvalid
             id="t-provisioning-burst"
-            type="number"
             min="0"
             step="1"
             value={provisioningBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ provisioningBurst: e.target.value })}
+            onValueChange={(raw) => edit({ provisioningBurst: raw })}
           />
         </FormField>
       </div>
@@ -286,24 +286,22 @@ export function TenantForm({
       </FormField>
       <div className="grid grid-cols-2 gap-2">
         <FormField label={t('aiRateLabel')} htmlFor="t-ai-rate" description={t('aiRateDescription')}>
-          <Input
+          <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ai-rate"
-            type="number"
             min="0"
             value={aiInferenceRequestsPerMinute}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ aiInferenceRequestsPerMinute: e.target.value })}
+            onValueChange={(raw) => edit({ aiInferenceRequestsPerMinute: raw })}
           />
         </FormField>
         <FormField label={t('aiBurstLabel')} htmlFor="t-ai-burst" description={t('inheritDefaultHint')}>
-          <Input
+          <NumberField emptyOnInvalid
             id="t-ai-burst"
-            type="number"
             min="0"
             step="1"
             value={aiInferenceBurst}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ aiInferenceBurst: e.target.value })}
+            onValueChange={(raw) => edit({ aiInferenceBurst: raw })}
           />
         </FormField>
       </div>
@@ -312,14 +310,13 @@ export function TenantForm({
         htmlFor="t-held-ceiling"
         description={t('heldCeilingDescription')}
       >
-        <Input
+        <NumberField emptyOnInvalid
           id="t-held-ceiling"
-          type="number"
           min="0"
           step="1"
           value={heldCommandCeiling}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ heldCommandCeiling: e.target.value })}
+          onValueChange={(raw) => edit({ heldCommandCeiling: raw })}
         />
       </FormField>
       <FormField
@@ -327,15 +324,14 @@ export function TenantForm({
         htmlFor="t-shed-priority"
         description={t('shedPriorityDescription')}
       >
-        <Input
+        <NumberField emptyOnInvalid
           id="t-shed-priority"
-          type="number"
           min="1"
           max="100"
           step="1"
           value={shedPriority}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ shedPriority: e.target.value })}
+          onValueChange={(raw) => edit({ shedPriority: raw })}
         />
       </FormField>
       {/* Said once, above all three, rather than in each description. It used to be said in the
@@ -348,14 +344,13 @@ export function TenantForm({
           htmlFor="t-fence-position-ceiling"
           description={t('fencePositionCeilingDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid
             id="t-fence-position-ceiling"
-            type="number"
             min="1"
             step="1"
             value={geoFencePositionCeiling}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ geoFencePositionCeiling: e.target.value })}
+            onValueChange={(raw) => edit({ geoFencePositionCeiling: raw })}
           />
         </FormField>
         <FormField
@@ -363,14 +358,13 @@ export function TenantForm({
           htmlFor="t-fence-ceiling"
           description={t('fenceCeilingDescription')}
         >
-          <Input
+          <NumberField emptyOnInvalid
             id="t-fence-ceiling"
-            type="number"
             min="1"
             step="1"
             value={geoFenceCeiling}
             placeholder={t('defaultPlaceholder')}
-            onChange={(e) => edit({ geoFenceCeiling: e.target.value })}
+            onValueChange={(raw) => edit({ geoFenceCeiling: raw })}
           />
         </FormField>
       </div>
@@ -379,17 +373,16 @@ export function TenantForm({
         htmlFor="t-fence-position-budget"
         description={t('fencePositionBudgetDescription')}
       >
-        <Input
+        <NumberField emptyOnInvalid
           id="t-fence-position-budget"
-          type="number"
           min="1"
           step="1"
           value={geoFencePositionBudget}
           placeholder={t('defaultPlaceholder')}
-          onChange={(e) => edit({ geoFencePositionBudget: e.target.value })}
+          onValueChange={(raw) => edit({ geoFencePositionBudget: raw })}
         />
       </FormField>
-    </>
+    </NumberValidityScope>
   );
 
   // One handler, so the button is the same act wherever it is rendered (both edit tabs).
@@ -397,7 +390,8 @@ export function TenantForm({
   // client-side half of the required FK behind it.
   const saveButton = (
     <div className="flex gap-2">
-      <Button onClick={submit} loading={busy} disabled={busy || !tierToken || (!editing && !token.trim())}>
+      <Button onClick={submit} loading={busy} disabled={busy || !tierToken || (!editing && !token.trim()) || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTenantButton')}
       </Button>
     </div>

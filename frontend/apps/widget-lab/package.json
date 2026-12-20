@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "pretest": "node ../../scripts/build-packages.mjs",
     "test": "vitest run",
-    "lint": "eslint --config ../../eslint.library.config.js --no-inline-config \"**/*.{ts,tsx}\""
+    "lint": "eslint --no-inline-config \"**/*.{ts,tsx}\""
   },
   "dependencies": {
     "@devicechain/client": "0.0.0-dev",

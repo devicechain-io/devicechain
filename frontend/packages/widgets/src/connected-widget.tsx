@@ -83,6 +83,7 @@ import { MapDataSourceContext } from './map-runtime-context';
 import { DeviceInfoSource } from './device-info-source';
 import { WidgetDataSourceContext } from './widget-data-source';
 import { CommandActualStateFeed } from './command-actual-state';
+import { Tooltip } from './controls/tooltip';
 
 export interface ConnectedWidgetProps {
   widget: WidgetInstance;
@@ -210,10 +211,9 @@ function CurrentStateBadge({ children }: { children: ReactNode }) {
   return (
     <div data-current-state="" style={{ position: 'relative', width: '100%', height: '100%', minWidth: 0, minHeight: 0 }}>
       {children}
-      <span
+      <Tooltip text={words.currentState}><span
         data-current-state-badge=""
         role="note"
-        title={words.currentState}
         aria-label={words.currentState}
         style={{
           position: 'absolute',
@@ -231,7 +231,7 @@ function CurrentStateBadge({ children }: { children: ReactNode }) {
         }}
       >
         {words.now}
-      </span>
+      </span></Tooltip>
     </div>
   );
 }

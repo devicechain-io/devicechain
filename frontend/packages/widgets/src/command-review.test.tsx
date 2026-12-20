@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { keySlider, moveSlider, releaseSlider } from '../tools/test-slider';
 import type { MeasurementSample, WidgetActions, WidgetDataSource, WidgetInstance } from '@devicechain/dashboards';
 import type { CommandStreamState } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -69,7 +70,7 @@ function setup({ mode, type, Component }: typeof cases[number], confirmation?: b
     if (mode === 'toggle') fireEvent.click(screen.getByRole('button', { name: 'On' }));
     else if (mode === 'slider') {
       const slider = screen.getByRole('slider');
-      fireEvent.change(slider, { target: { value: String(value) } });
+      keySlider(slider, Number(value));
       fireEvent.keyDown(slider, { key: 'Enter' });
     } else if (mode === 'stepper') {
       fireEvent.click(screen.getByRole('button', { name: 'Increase' }));
@@ -84,6 +85,22 @@ function setup({ mode, type, Component }: typeof cases[number], confirmation?: b
 
 const dialog = () => screen.getByRole('dialog', { name: 'Review command' });
 const confirm = () => within(dialog()).getByRole('button', { name: 'Confirm and send' });
+
+it('stages a touch drag and still requires a separate confirmation after release', () => {
+  const entry = cases.find(({ mode }) => mode === 'slider')!;
+  const { control, sendCommand, value } = setup(entry, true);
+  render(control());
+  const slider = screen.getByRole('slider');
+  moveSlider(slider, Number(value) - 1, 'touch');
+  moveSlider(slider, Number(value), 'touch');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(sendCommand).not.toHaveBeenCalled();
+  releaseSlider(slider, 'touch');
+  expect(dialog()).toBeTruthy();
+  expect(sendCommand).not.toHaveBeenCalled();
+  fireEvent.click(confirm());
+  expect(sendCommand).toHaveBeenCalledExactlyOnceWith('device-1', 'setTarget', JSON.stringify({ target: value }));
+});
 
 describe.each(cases)('command $mode review', (entry) => {
   it.each([undefined, false])('sends directly with confirmation set to %s', (confirmation) => {

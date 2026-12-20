@@ -190,7 +190,7 @@ def race_ok(race, directory, run):
     check(len(race["Reports"]) == 4 and set(reports) == {f"pg{m}-{n}" for m in (16, 17)
                                                              for n in ("planner", "posting")},
           "missing or duplicate PostgreSQL race evidence")
-    commits = set()
+    candidate = run["Candidate"]["Commit"]
     for name, image in reports.items():
         report = json.loads((directory / name / "report.json").read_text(encoding="utf-8"))
         major = int(name[2:4])
@@ -198,16 +198,17 @@ def race_ok(race, directory, run):
         plants = harness["PLANTS"]
         if harness is PG:
             plants = {k: plants[k] for k in ("posting-fence", "orphan-owner-tenant", "settlement-deadline")}
-        PG["validate_report"](report, major, image, report["commit"], plants,
+        PG["validate_report"](report, major, image, candidate, plants,
                               fields=harness["FIELDS"], prefix=harness["PREFIX"])
-        commits.add(report["commit"])
-    return len(commits) == 1 and set(race["Unit"]) == set(UNIT) and all(map(killed, race["Unit"].values()))
+    return set(race["Unit"]) == set(UNIT) and all(map(killed, race["Unit"].values()))
 
 
 def writer_image_matches(writer, release):
     ref, separator, pin = writer["Image"].partition("@")
-    return (ref == release["Image"] and (not separator or re.fullmatch(r"sha256:[0-9a-fA-F]{64}", pin))
-            and writer["ImageDigest"] == release["ImageDigest"])
+    index = release.get("ImageIndex")
+    digests = {release["ImageDigest"], index} if index else {release["ImageDigest"]}
+    pin_ok = not separator or (pin in digests if index else re.fullmatch(r"sha256:[0-9a-fA-F]{64}", pin))
+    return ref == release["Image"] and pin_ok and writer["ImageDigest"] in digests
 
 
 def restart_ok(e, run, side, active):
@@ -300,6 +301,53 @@ def replay(evidence, run):
         print(f"KILLED {reason}", flush=True)
 
 
+def race_report_controls(run, unit):
+    candidate = "a" * 40
+    image = "sha256:" + "b" * 64
+    run["Candidate"]["Commit"] = candidate
+    race = {"Session": run["Session"], "Candidate": candidate, "Reports": [], "Unit": unit}
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        reports = {}
+        for major in (16, 17):
+            for name, harness in (("planner", PLANNER), ("posting", PG)):
+                dest = directory / f"pg{major}-{name}"
+                dest.mkdir()
+                race["Reports"].append({"Name": dest.name, "Image": image})
+                plants = harness["PLANTS"]
+                if name == "posting":
+                    plants = {k: plants[k] for k in ("posting-fence", "orphan-owner-tenant", "settlement-deadline")}
+                report = {"version": 1, "commit": candidate, "image_id": image, "postgres_major": major, "pairs": []}
+                for plant, args in plants.items():
+                    fields = harness["FIELDS"].get(plant, ("count",))
+                    expected = dict.fromkeys(fields, 1)
+                    common = {"server_version_num": major * 10000, "unexpected_failure": False, "log": "recorded"}
+                    assertion = {"assertion": plant, "expected": expected}
+                    clean = dict(common, result="pass", exit_code=0, assertion_failure=False,
+                                 evidence=dict(assertion, observed=expected))
+                    planted = dict(common, result="fail", exit_code=1, assertion_failure=True,
+                                   evidence=dict(assertion, observed=dict.fromkeys(fields, 0)))
+                    report["pairs"].append({"plant": plant, "test": harness["PREFIX"] + args[0],
+                                            "clean": clean, "planted": planted})
+                reports[dest / "report.json"] = report
+
+        for defect in (None, "stale", "missing"):
+            for path, report in reports.items():
+                sample = report.copy()
+                if defect == "stale":
+                    sample["commit"] = "c" * 40
+                elif defect == "missing":
+                    del sample["commit"]
+                path.write_text(json.dumps(sample), encoding="utf-8")
+            try:
+                check(race_ok(race, directory, run), "valid race evidence refused")
+            except ValueError as exc:
+                if defect is None or "incorrect version, commit, pinned image or PostgreSQL major" not in str(exc):
+                    raise
+            else:
+                check(defect is None, f"race evidence with {defect} commits qualified")
+
+
 def selftest():
     run = {"Session": "recorded",
            "Baseline": {"Image": "reg/device-management:v1.18.0", "ImageDigest": "sha256:" + "a" * 64},
@@ -364,6 +412,7 @@ def selftest():
     finally:
         if old is not None:
             os.environ["DC_BULK_ROLL_REQUIRE_ALL"] = old
+    unit = {}
     for name, plant in UNIT.items():
         unit_source(plant)
         assertion = assertion_location(name, plant[0])
@@ -373,8 +422,9 @@ def selftest():
                 json.dumps({"Test": plant[0], "Action": action}),
             ]), plant[0], assertion)
         clean = sample("pass", "")
-        check(killed({"Clean": clean, "Planted": sample("fail", "Error Trace: " + assertion)}),
-              f"could not replay the {name} assertion")
+        unit[name] = {"Clean": clean, "Planted": sample("fail", "Error Trace: " + assertion)}
+        check(killed(unit[name]), f"could not replay the {name} assertion")
         check(not killed({"Clean": clean, "Planted": sample("fail", "Error Trace: setup.go:8")}),
               f"{name}: unrelated assertion counted as a kill")
+    race_report_controls(run, unit)
     PG["self_test"]()

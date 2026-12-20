@@ -49,11 +49,12 @@ function setup(tokens = ['a', 'b', 'c']) {
 }
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
   h.operations.length = 0;
   h.refuseImmediately = false;
   h.resultError = undefined;
 });
-afterEach(() => { hub?.disposeAll(); vi.useRealTimers(); });
+afterEach(() => { hub?.disposeAll(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('anchor measurement groups', () => {
   it('opens one multi operation and fans out by device and subscriber name', async () => {
@@ -122,7 +123,7 @@ describe('anchor measurement groups', () => {
     expect(new Set(h.operations.flatMap((o) => o.variables.deviceTokens!)).size).toBe(2001);
   });
 
-  it.each([false, true])('falls back permanently without widget errors (synchronous refusal: %s)', async (immediate) => {
+  it.each([false, true])('falls back without widget errors (synchronous refusal: %s)', async (immediate) => {
     setup();
     h.refuseImmediately = immediate;
     const fleet = sink();
@@ -156,7 +157,7 @@ describe('anchor measurement groups', () => {
     [1, 2, 3].forEach((i) => emit(i, ['a', 'b', 'c'][i - 1]));
     expect(fleet.next).toHaveBeenCalledTimes(3);
     expect(fleet.error).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(59_999);
     expect(h.operations).toHaveLength(4);
     expect(h.operations.filter((o) => o.doc === MEASUREMENT_STREAM_MULTI)).toHaveLength(1);
     leave();
@@ -170,6 +171,39 @@ describe('anchor measurement groups', () => {
     [4, 5, 6].forEach((i) => emit(i, ['a', 'b', 'c'][i - 4]));
     expect(later.next).toHaveBeenCalledTimes(3);
     expect(later.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['sample', 'idle'])('shares one group retry after expiry and releases it on %s', async (outcome) => {
+    const tokens = ['a', 'b', 'c'];
+    hub = new DashboardHub({ resolver: { devicesForAnchor: async () => tokens, deviceExists: async () => true } });
+    h.refuseImmediately = true;
+    const leave = hub.subscribeWidget(anchor(), sink());
+    await flush();
+    leave();
+    expect(h.operations.filter((op) => op.doc === MEASUREMENT_STREAM_MULTI)).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    h.refuseImmediately = false;
+    const recovered = sink();
+    hub.subscribeWidget(anchor(), recovered);
+    await flush();
+    expect(h.operations[4].doc).toBe(MEASUREMENT_STREAM_MULTI);
+
+    tokens.push('d');
+    hub.subscribeWidget(anchor(), sink());
+    await flush();
+    expect(h.operations[5].variables).toEqual({ deviceToken: 'd', name: null });
+
+    if (outcome === 'sample') {
+      emit(4, 'a');
+      expect(recovered.next).toHaveBeenCalledTimes(1);
+    } else {
+      await vi.advanceTimersByTimeAsync(65_000);
+    }
+    tokens.push('e');
+    hub.subscribeWidget(anchor(), sink());
+    await flush();
+    expect(h.operations[6].variables).toEqual({ deviceTokens: ['e'], name: null });
   });
 
   it('reopens the group with backoff after an unrelated error-only result and complete', async () => {

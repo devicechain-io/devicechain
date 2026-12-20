@@ -196,7 +196,14 @@ Like every device refusal, the device sees only CONNACK return code 5. The reaso
 
 ## Renew a certificate in place {#renewal}
 
-After creating a certificate provisioning profile, enable renewal with the Preview GraphQL mutation `setProvisioningProfileRenewal`. The mutation requires `device:write`.
+Open the certificate provisioning profile in the Console and use **Certificate renewal** (Preview)
+to allow in-place renewal, set the grace period in seconds, or retire the old certificate when
+the replacement first connects successfully. Renewal and early retirement default to off, and
+grace defaults to zero seconds. Grace can allow renewal for up to seven days after the old
+certificate expires. It never extends authentication.
+
+Saving in the Console or using the Preview GraphQL mutation `setProvisioningProfileRenewal`
+requires `device:write`. For example, to enable renewal through GraphQL:
 
 ```graphql
 mutation EnableCertificateRenewal($token: String!) {

@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react';
+import { Disclosure } from '@/components/ui/disclosure';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/ui/badge';
@@ -136,10 +137,9 @@ function Explained({ text }: { text: string }) {
   return (
     <>
       <span>{leadClause(text)}</span>
-      <details className="mt-1 text-xs">
-        <summary className="cursor-pointer text-foreground">{t('deletionDetails')}</summary>
+      <Disclosure className="mt-1 text-xs" keepMounted summary={t('deletionDetails')} triggerClassName="text-foreground">
         <p className="mt-1 whitespace-normal">{text}</p>
-      </details>
+      </Disclosure>
     </>
   );
 }

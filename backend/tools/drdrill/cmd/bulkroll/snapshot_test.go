@@ -338,3 +338,32 @@ func TestSnapshotQualificationFiles(t *testing.T) {
 		t.Fatalf("ambiguous input must exit 2, got %d", code)
 	}
 }
+
+func TestSnapshotRollSignedWriterIdentity(t *testing.T) {
+	release := snapshotRelease{
+		Image:       "ghcr.io/devicechain-io/device-management:v1.18.2",
+		ImageDigest: "sha256:" + strings.Repeat("a", 64),
+		ImageIndex:  "sha256:" + strings.Repeat("b", 64),
+	}
+	foreign := "sha256:" + strings.Repeat("c", 64)
+	for _, tt := range []struct {
+		name, pin, runtime string
+		want               bool
+	}{
+		{"index pin and child runtime", release.ImageIndex, release.ImageDigest, true},
+		{"unpinned with signed index runtime", "", release.ImageIndex, true},
+		{"wrong runtime", release.ImageIndex, foreign, false},
+		{"wrong index pin", foreign, release.ImageDigest, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ref := release.Image
+			if tt.pin != "" {
+				ref += "@" + tt.pin
+			}
+			writer := snapshotWriter{Image: ref, ImageDigest: tt.runtime}
+			if got := release.matchesWriter(writer); got != tt.want {
+				t.Fatalf("writer %s with runtime %s accepted=%t, want %t", ref, tt.runtime, got, tt.want)
+			}
+		})
+	}
+}

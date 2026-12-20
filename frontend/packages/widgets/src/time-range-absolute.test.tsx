@@ -87,7 +87,7 @@ describe('<TimeRangeBar> absolute', () => {
   it('shows the zone on the window and UTC in the tooltip', () => {
     render(<TimeRangeBar state={state} controls={controls()} />);
     const pill = document.querySelector('[data-time-range-absolute]') as HTMLElement;
-    expect(pill.getAttribute('title')).toBe('2026-10-22T02:00:00.000Z \u2013 2026-10-22T04:00:00.000Z (UTC)');
+    expect(pill.getAttribute('aria-description')).toBe('2026-10-22T02:00:00.000Z \u2013 2026-10-22T04:00:00.000Z (UTC)');
     expect(pill.querySelector('[data-time-range-window]')?.textContent).toMatch(/[A-Z]{2,5}|GMT|UTC/);
   });
 

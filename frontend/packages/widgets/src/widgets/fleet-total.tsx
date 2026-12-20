@@ -39,6 +39,7 @@ import type { WidgetInstance } from '@devicechain/dashboards';
 import { fleetFigure, fleetStat, formatFleetFigure, type FleetCardState } from '../fleet-total-model';
 import { coverageLine, fleetTotalStrings } from '../fleet-total-strings';
 import { BandLabel, LevelEmpty, LevelReadout } from '../level-readout';
+import { Tooltip } from '../controls/tooltip';
 
 const body = {
   display: 'flex',
@@ -98,11 +99,10 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
   return (
     <WidgetFrame title={title} severity={band?.level}>
       {({ size, scale }) => (
-        <div
+        <Tooltip text={band?.label}><div
           data-fleet-state={figure.kind === 'value' ? 'value' : figure.reason}
           data-stat={stat}
           data-threshold-level={band?.level}
-          title={band?.label}
           style={body}
         >
           <div style={{ flex: '0 0 auto' }}>
@@ -133,7 +133,7 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
               {refreshFailed && strings.refusal[refreshFailed.code]}
             </div>
           </div>
-        </div>
+        </div></Tooltip>
       )}
     </WidgetFrame>
   );

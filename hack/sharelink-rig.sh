@@ -1147,14 +1147,14 @@ base_dcctl=""
 target_dcctl=""
 target_registry=""
 target_tag=""
-ensure_base_dcctl() { [[ -n "$base_dcctl" ]] || base_dcctl="$(fetch_dcctl "$baseline")"; }
+ensure_base_dcctl() { [[ -n "$base_dcctl" ]] || base_dcctl="${DC_BASELINE_CLI:-$(fetch_dcctl "$baseline")}"; }
 
 # ensure_target: the dcctl, registry and tag the upgrade moves to. A published release is downloaded and
 # verified; this tree is built (dcctl, and every image under a unique tag, pushed to the local registry).
 ensure_target() {
   [[ -z "$target_dcctl" ]] || return 0
   if [[ -n "$release" ]]; then
-    target_dcctl="$(fetch_dcctl "$release")"
+    target_dcctl="${DC_RIG_STAMPED_CLI:-$(fetch_dcctl "$release")}"
     target_registry="$published_registry"
     target_tag="$release"
     return
@@ -1925,7 +1925,16 @@ s_roll() {
   ensure_base_dcctl
   say "enable sharing for $tenant on $baseline, then issue a link on that release"
   printf 'functionalAreas:\n  dashboard-management:\n    shareLinks:\n      tenants: [%s]\n' "$tenant" >"$state_dir/sharing.yaml"
+  if [[ "$baseline" == v1.18.* ]]; then
+    printf '  user-management:\n    unscopedClientCredentials: enforce\n' >>"$state_dir/sharing.yaml"
+  fi
   "$base_dcctl" upgrade local "$instance" --yes --version "$baseline" --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
+  if [[ "$baseline" == v1.18.* ]]; then
+    k -n "$namespace" rollout status deployment/user-management --timeout=240s
+    k -n "$namespace" get pods -l devicechain.io/functional-area=user-management -o json |
+      jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null ||
+      fail "v1.18 user-management replicas have not all rolled to OAuth scope enforcement"
+  fi
   wait_single_template dashboard-management
   refresh_token
   green "the issuing release is still running" j_same "dashboard-management tag" "$(image_tag "$(image_of dashboard-management)")" "$baseline"

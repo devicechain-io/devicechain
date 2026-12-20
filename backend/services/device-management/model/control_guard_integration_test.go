@@ -271,8 +271,36 @@ func TestClaimsV20DMRequiresReadCommitted(t *testing.T) {
 			require.NoError(t, db.Exec(tc.reset).Error)
 		})
 	}
+	// ALTER DATABASE does not repair an existing bridge pod's pool.
+	require.NoError(t, db.Exec("ALTER DATABASE "+name+" SET default_transaction_isolation='repeatable read'").Error)
+	old := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
+	require.NoError(t, old.Connection(func(session *gorm.DB) error {
+		require.NoError(t, db.Exec("ALTER DATABASE "+name+" RESET default_transaction_isolation").Error)
+		var level string
+		require.NoError(t, session.Raw("SHOW default_transaction_isolation").Scan(&level).Error)
+		require.Equal(t, "repeatable read", level)
+		return protocolTx(t, session, true, func(tx *gorm.DB) error {
+			return tx.Exec(protocolInsert, "shadow", "device", 99, "SHARED", "legacy").Error
+		})
+	}))
+	// dcctl rolls the previous release before Helm runs the guard migration.
+	pool, err := old.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	bridge := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
+
+	// Role-in-database wins in both directions.
+	role := name + "_rt"
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET default_transaction_isolation='read committed'").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" IN DATABASE "+name+" SET default_transaction_isolation='serializable'").Error)
+	require.ErrorContains(t, schema.NewControlGuardV20Schema().Migrate(db), "serializable")
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET default_transaction_isolation='repeatable read'").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" IN DATABASE "+name+" SET default_transaction_isolation='read committed'").Error)
 	require.NoError(t, postgresRdbManagerUnstarted(t, name, schema.Migrations).ExecuteInitialize(context.Background()))
 	assertDeviceControlGuardCatalog(t, db)
+	require.NoError(t, protocolTx(t, bridge, true, func(tx *gorm.DB) error {
+		return tx.Exec(protocolInsert, "shadow", "device", 100, "SHARED", "legacy").Error
+	}))
 	require.NoError(t, write(sql.LevelReadCommitted))
 	for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
 		err := write(level)

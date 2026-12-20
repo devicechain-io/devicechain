@@ -37,7 +37,7 @@ const page = (results: unknown[], totalRecords: number | null = results.length) 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const forbidden = () => new GraphQLRequestError('Forbidden', 200, [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }]);
 const renderHome = () => render(<MemoryRouter><ConfirmProvider><Home /></ConfirmProvider></MemoryRouter>);
-type Args = { criteria?: Record<string, unknown>; deviceTokens?: string[] };
+type Args = { criteria?: Record<string, unknown>; deviceTokens?: string[]; tokens?: string[] };
 let calls: { op: string; args: Args }[];
 let answer: Record<string, (args: Args) => unknown>;
 
@@ -54,6 +54,7 @@ beforeEach(() => {
   });
   answer = {
     Devices: () => ({ devices: page([{ token: 'pump-1' }, { token: 'pump-2' }], 82) }),
+    DeviceNames: () => ({ devicesByToken: [] }),
     DeviceTypes: () => ({ deviceTypes: page([{ token: 'pump' }]) }),
     AlarmsNamed: () => ({ alarms: page([{
       token: 'high-temp', alarmKey: 'High temperature', originatorType: 'DEVICE', originatorToken: 'pump-1',
@@ -168,6 +169,48 @@ describe('Console home', () => {
     expect(calls.filter(({ op, args }) => op === 'Alarms' && args.criteria?.pageSize === 1)).toHaveLength(5);
   });
 
+  it('requests names once for every displayed disconnect and keeps the token visible', async () => {
+    answer.StateChangeEvents = () => ({ stateChangeEvents: page(
+      ['pump-1', 'pump-2', 'pump-3', 'pump-4', 'pump-5', 'pump-6', 'pump-1']
+        .map((deviceToken) => ({ deviceToken, state: 'DISCONNECTED' })),
+    ) });
+    answer.DeviceStatesByDeviceToken = ({ deviceTokens = [] }) => ({ deviceStatesByDeviceToken:
+      deviceTokens.map((deviceToken, index) => ({
+        deviceToken, active: false, presenceSource: 'ASSERTED', presenceTime: ago(index + 1),
+      })),
+    });
+    answer.DeviceNames = () => ({ devicesByToken: [
+      { token: 'pump-2', name: '  ' },
+      { token: 'pump-1', name: 'Intake pump' },
+    ] });
+    renderHome();
+    const panel = within((await screen.findByRole('heading', { name: 'Recent disconnects' })).closest('section')!);
+    const named = await panel.findByRole('link', { name: 'Intake pump' });
+    expect(named.getAttribute('href')).toBe('/devices/pump-1?tab=connectivity');
+    expect(within(named.closest('li')!).getByText('pump-1')).toBeTruthy();
+    expect(panel.getByRole('link', { name: 'pump-2' })).toBeTruthy();
+    expect(panel.getByRole('link', { name: 'pump-3' })).toBeTruthy();
+    expect(panel.queryByText('pump-6')).toBeNull();
+    expect(calls.filter(({ op }) => op === 'DeviceNames').map(({ args }) => args.tokens))
+      .toEqual([['pump-1', 'pump-2', 'pump-3', 'pump-4', 'pump-5']]);
+  });
+
+  it('keeps the token link when the device-name batch fails', async () => {
+    answer.DeviceNames = () => { throw new Error('registry unavailable'); };
+    renderHome();
+    expect((await screen.findByRole('link', { name: 'pump-1' })).getAttribute('href'))
+      .toBe('/devices/pump-1?tab=connectivity');
+    expect(calls.filter(({ op }) => op === 'DeviceNames')).toHaveLength(1);
+  });
+
+  it('shows the plain token without querying the registry for a caller without device read', async () => {
+    mock.authorities = ['state:read', 'event:read'];
+    renderHome();
+    expect(await screen.findByText('pump-1')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'pump-1' })).toBeNull();
+    expect(calls.some(({ op }) => op === 'DeviceNames')).toBe(false);
+  });
+
   it('hides a refused total, shows a failed one as unknown and never as zero, and reads only what the caller may', async () => {
     answer.AlarmsNamed = () => ({ alarms: page([]) });
     answer.Alarms = ({ criteria }) => {
@@ -191,6 +234,16 @@ describe('Console home', () => {
     expect(screen.queryByRole('link', { name: /^Devices/ })).toBeNull();
   });
 
+  it('shows a missing presence count as unknown and a reported zero as zero', async () => {
+    answer.DeviceStateCount = ({ criteria }) => ({
+      deviceStates: { pagination: { totalRecords: criteria?.active ? 0 : null } },
+    });
+    renderHome();
+    const totals = await screen.findByRole('navigation', { name: 'Totals' });
+    expect(await within(totals).findByRole('link', { name: 'Online: 0' })).toBeTruthy();
+    expect(within(totals).getByRole('link', { name: 'Offline: —' })).toBeTruthy();
+  });
+
   it('names the alarm and its device when the service has the names, and falls back to key and token when it has none', async () => {
     answer.AlarmsNamed = () => ({ alarms: page([
       { token: 'a1', alarmKey: 'high-temp', alarmName: 'High temperature', originatorType: 'DEVICE',
@@ -203,7 +256,10 @@ describe('Console home', () => {
     expect((await screen.findByRole('link', { name: 'low-flow on pump-2' })).getAttribute('href')).toBe('/devices/pump-2?tab=alarms');
   });
 
-  it('shows key and token, and remembers, when an older service refuses the name fields', async () => {
+  it('shows key and token during cooldown and recovers names after the upgrade', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    const start = Date.now();
+    clock.mockReturnValue(start);
     const refusal = () => new GraphQLRequestError('Request failed', 200, [
       { message: 'Cannot query field "alarmName" on type "Alarm".' }]);
     answer.AlarmsNamed = () => { throw refusal(); };
@@ -217,6 +273,16 @@ describe('Console home', () => {
     renderHome();
     await screen.findByRole('link', { name: 'high-temp on pump-1' });
     expect(calls.some(({ op }) => op === 'AlarmsNamed')).toBe(false);
+    cleanup();
+
+    clock.mockReturnValue(start + 65_000);
+    answer.AlarmsNamed = () => ({ alarms: page([{
+      token: 'a1', alarmKey: 'high-temp', alarmName: 'High temperature', originatorType: 'DEVICE',
+      originatorToken: 'pump-1', originatorName: 'Pump 1', severity: 'CRITICAL', raisedTime: ago(12),
+    }]) });
+    renderHome();
+    await screen.findByRole('link', { name: 'High temperature on Pump 1' });
+    clock.mockRestore();
   });
 
   it('shows approvals the caller can review and excludes expired, self-proposed and already-reviewed rows', async () => {

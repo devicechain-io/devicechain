@@ -26,7 +26,7 @@ añadir credenciales de certificado a los dispositivos y crear perfiles de aprov
 certificado. Un dispositivo cuyo certificado está registrado como credencial puede conectarse con él
 al broker MQTT, y un dispositivo cuyo certificado encadena con el ancla de confianza de un perfil de
 certificado se registra solo en su primera conexión. La renovación en el mismo dispositivo está
-disponible en vista previa y se puede habilitar mediante GraphQL. Consulta
+disponible en vista previa y se puede habilitar en la consola o mediante GraphQL. Consulta
 [Qué funciona hoy con certificados](#certificates-today).
 :::
 
@@ -169,6 +169,18 @@ Esa regla se ve donde esperas un dispositivo para un perfil así. En el formular
 indica como **Id externo** el nombre común del certificado y deja el token vacío, o indica como token
 el valor derivado. Un dispositivo esperado para un perfil por certificado no puede cambiar después su
 id externo. Un inquilino puede tener hasta ocho perfiles por certificado.
+
+Abre un perfil por certificado y busca **Renovación de certificados** (Vista previa). Los miembros
+con el permiso `device:write` pueden cambiar la política con **Guardar configuración de renovación**.
+
+- **Permitir la renovación de certificados en el dispositivo** está desactivado por defecto.
+- **Periodo de gracia** vale cero por defecto. Se introduce en horas o días, hasta siete días, y se
+  guarda en segundos enteros. Permite renovar durante ese tiempo después de que caduque el certificado anterior. El periodo de gracia nunca amplía la validez para autenticarse.
+- **Retirar el certificado anterior cuando el de reemplazo se conecte correctamente por primera vez**
+  está desactivado por defecto. Si está desactivado, el certificado anterior caduca en la fecha prevista.
+
+Consulta los requisitos del certificado de reemplazo y la restricción para anclas con OCSP en
+[Renovar un certificado en el mismo dispositivo](../guides/device-x509.md#renewal).
 
 ## Qué funciona hoy con certificados {#certificates-today}
 

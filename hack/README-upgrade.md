@@ -109,13 +109,60 @@ removes the shared cluster. The compact run qualifies rolling behavior of the
 tested fixtures. The production posting-rate target and zero downtime under
 load require separate evidence.
 
-## v1.18.0 to v2.0 candidate snapshot roll
+## Stamped v2.0 candidate acceptance
 
-Run `bash hack/bulk-change-roll-rig.sh selftest` for the offline checks. A
-release run needs a disposable Linux kind host, Python 3.11 or later, and an
-unused `devicechain-upgrade` cluster name. Use a fresh private absolute
-`DC_UPGRADE_WORK`. Budget up to four hours for the live roll plus time for
-the race tests on both PostgreSQL majors.
+`release.yml` waits for OCI verification against the pushed image and chart
+digests and checks the attested Linux/amd64 CLI archives before starting the
+candidate's cluster jobs. The drill uses the newest approved stable v1.18
+bridge. A separate fixture uses v1.17.0 and checks fresh v1 storage proof, the
+live bridge image refusal, and unchanged workloads, Helm revisions and seeded
+reads.
+
+The upgrade starts a bulk operation on the bridge and requires it to close on
+the candidate. A continuously enabled SHADOW intent and a peer tenant's draft
+are checked across the same upgrade. The release also requires strict intent,
+DR with and without automation, HarborPulse, OTA, X.509, decoder, HA, sharelink,
+token ceilings, both bulk-change nightly platforms, the 100k opt-in compatibility
+roll, the deprecation window, and migration verify and replay on PG16 and PG17.
+The claims gate requires stamped SHADOW, guard migration and old-writer
+overlap. Claims enforcement stays compiled off.
+
+Separate candidate fixtures run the interrupted upgrade and the continuity
+stages for held replay, signed evidence and automation carry. Each receipt
+requires the recorded clean evidence and its planted control to be replayed
+by the stage judge. The Instance storage fixture starts with two objects
+persisted as beta, stops the stamped rewrite after the first update, and
+resumes from the same checkpoint. It checks both objects in etcd, including
+their spec, status, metadata and UIDs. Run its recorded controls with
+`bash hack/instance-storage-rewrite-rig.sh selftest`.
+
+The F6L jobs use the provisioned `dc-drill-perf` fixtures at the candidate SHA. Both need a
+writer from the approved v1.18 bridge and a candidate writer. Both runtime
+digests must match their respective verified device-management indexes or
+Linux child manifests. The runner uses Docker Buildx to check child digests.
+
+The `rc-receipts-*` artifacts contain phase, verdict, tag, commit, run ID and
+run attempt. Receipts are checked by name, SHA, run and attempt.
+Re-run all jobs for a fresh acceptance session after a failure.
+Reruns reuse the retained chart archives. OCI images and charts are public
+before the drills so the stamped clients can pull them.
+
+The final `v2.0.0` tag runs the release guard before any push. It requires a
+successful `release.yml` RC run at the same commit, including the successful
+candidate verdict job and its receipt check in that attempt.
+The provider-console phase is pending and blocks publication. The no-cluster
+receipt controls run in CI's self-tests.
+
+## v1.18 bridge to v2.0 candidate snapshot roll
+
+The candidate receipt covers customers who already enabled snapshot execution.
+Expanded execution is planned for v2.1. Run `bash hack/bulk-change-roll-rig.sh selftest`
+for the offline checks. A release run needs a disposable Linux kind host,
+Python 3.11 or later, and an unused `devicechain-upgrade` cluster name. Use a
+fresh private absolute `DC_UPGRADE_WORK`. Set `DC_BASELINE_TAG` to the approved
+v1.18 bridge if it differs from the standalone default, v1.18.0. Budget up to
+four hours for the live roll plus time for the race tests on both PostgreSQL
+majors.
 
 Use the release-verified Linux CLI archives, extracted binaries and chart
 packages. Set `DC_BASELINE_ARCHIVE`, `DC_BASELINE_CLI`, `DC_BASELINE_CHART`,
@@ -124,8 +171,10 @@ Set `DC_BULK_ROLL_RELEASES` to the verified release manifest JSON. It has
 `Baseline` and `Candidate` records with `Tag`, `Commit`, `CLIArchive`,
 `CLIBinary`, `Chart`, `Image` and `ImageDigest` fields, and a numeric
 `PGMajor` for the instance database. Supply the platform-specific
-device-management image digest from the verified image evidence. The runner
-checks tag commits, file hashes and executable versions before installation
+device-management image digest from the verified image evidence. The stamped
+producer also supplies `ImageIndex` so runtimes that report the verified OCI
+index can be checked against it. The runner checks tag commits, file hashes
+and executable versions before installation
 and compares each answering writer with the manifest.
 
 Set `DC_BULK_ROLL_PG16_DSN` and `DC_BULK_ROLL_PG17_DSN` to separate

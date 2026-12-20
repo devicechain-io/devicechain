@@ -16,6 +16,7 @@ import {
 
 import type { LevelStrings } from './level-strings';
 import type { ScalePosition } from './value-scale';
+import { Tooltip } from './controls/tooltip';
 
 // The room the readout may fill (a box inside the frame's content column) and the density scale.
 export interface ReadoutRoom {
@@ -72,14 +73,13 @@ export function LevelReadout({ text, unit, color, position, size, scale, strings
         <span style={{ fontSize: half, color: css('muted-foreground'), marginLeft: spaceVar(1) }}>{unit}</span>
       ) : null}
       {marked ? (
-        <span
+        <Tooltip text={position === 'above' ? strings.aboveScale : strings.belowScale}><span
           role="img"
           aria-label={position === 'above' ? strings.aboveScale : strings.belowScale}
-          title={position === 'above' ? strings.aboveScale : strings.belowScale}
           style={{ fontSize: half, color: css('muted-foreground'), marginLeft: spaceVar(1) }}
         >
           {MARKER[position]}
-        </span>
+        </span></Tooltip>
       ) : null}
     </div>
   );
@@ -139,4 +139,3 @@ export function LevelEmpty({ message }: { message: string }) {
     </div>
   );
 }
-

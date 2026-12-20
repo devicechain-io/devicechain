@@ -35,7 +35,7 @@
 #                                 exactly as docs/deployment/releases-and-upgrades
 #                                 says to run it. DC_UPGRADE_RIG_BULKROLL=1 adds an in-flight
 #                                 explicit list for v1.17.x to v1.18.0-rc.N (pull images)
-#                                 or the v1.18.x to v2.0.0-rc.N candidate drill.
+#                                 or the v1.18.x to v2.0.0-rc.N candidate drill, where it defaults on.
 #                                 Use selftest bulkroll for the offline overlap checks.
 #   hack/upgrade-rig.sh logins    the shared broker login (dc_service) goes through its two
 #                                 phases: the first upgrade gives every area a login of its
@@ -559,7 +559,7 @@ published_registry="ghcr.io/devicechain-io"
 # and is being asked for a DIFFERENT published tag, which no cached layer answers.
 upgrade_images="${DC_UPGRADE_IMAGES:-build}"
 upgrade_tag="${DC_UPGRADE_TAG:-}"
-bulkroll="${DC_UPGRADE_RIG_BULKROLL:-0}"
+bulkroll="${DC_UPGRADE_RIG_BULKROLL:-${DC_UPGRADE_CANDIDATE:-0}}"
 case "$bulkroll" in
 0 | 1) ;;
 *) echo "DC_UPGRADE_RIG_BULKROLL must be 0 or 1" >&2; exit 2 ;;
@@ -1578,8 +1578,31 @@ cmd_images() {
     [[ "$try" == 12 ]] || sleep 5
   done
   [[ -n "$census" ]] || fail "could not measure the running $1 release images"
+  if [[ "$1" == target && "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]]; then
+    check_candidate_census "$census"
+  fi
   note "$1 images: $census"
   printf 'images=%s\n' "$census" >>"${GITHUB_OUTPUT:?}"
+}
+
+check_candidate_census() {
+  local images image running repo name ref digest
+  images="$(jq -er '.[] | @tsv' <<<"$1")"
+  while IFS=$'\t' read -r image running; do
+    repo="${image%:*}"
+    name="${repo##*/}"
+    ref="$(cat "${DC_UPGRADE_PUSHED_REFS:?}/ref-$name/ref.txt")"
+    digest="${ref##*@}"
+    [[ "${ref%@*}" == "$repo" && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+      fail "no verified push record for $image"
+    [[ "$running" != "$digest" ]] || continue
+    # The release's kind runners are linux/amd64. Containerd can report
+    # the selected child's digest for the image pinned to the index.
+    docker buildx imagetools inspect --raw "$ref" |
+      jq -e --arg runtime "$running" '
+        any(.manifests[]; .platform.os == "linux" and .platform.architecture == "amd64" and .digest == $runtime)' >/dev/null ||
+      fail "$image is running $running, outside the verified linux/amd64 index $digest"
+  done <<<"$images"
 }
 
 image_census() {
@@ -1685,9 +1708,9 @@ cmd_up() {
     note "$baseline_tag predates unscopedClientCredentials; nothing to enforce"
   fi
   if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
-    [[ "$baseline_tag" == v1.18.0 && "$bulkroll" == 0 && "$mode" != --tokceil &&
+    [[ "$baseline_tag" =~ ^v1\.18\.(0|[1-9][0-9]*)$ && "$bulkroll" == 0 && "$mode" != --tokceil &&
        "${DC_UPGRADE_CANDIDATE:-0}" == 1 && "${DC_V118_SNAPSHOT:-0}" == 0 ]] ||
-      fail "snapshot roll requires the verified v1.18.0 to v2.0 RC pair"
+      fail "snapshot roll requires the verified v1.18 bridge to v2.0 RC pair"
     printf 'fleetSnapshotScalePreview:\n  enabled: true\nfunctionalAreas:\n  device-management:\n    replicas: 2\n' >"$work/snapshot-roll-values.yaml"
     area_args+=(--values "$work/snapshot-roll-values.yaml")
   fi
@@ -1920,6 +1943,7 @@ Run 'up' to build a fresh instance, or 'down' first."
     local bc_new_url bc_old_url="http://127.0.0.1:$bc_port_old/graphql" bc_hold_app bc_tenant bc_pg bc_prefix rdb_db
     local bc_dm_deploy bc_instance_id bc_nats_user bc_nats_pass
     local br_judge="$work/bin/bulkroll" br_mode br_uid br_image br_token br_devices br_id br_key br_owner
+    local br_old_ref="" br_new_ref=""
     bulkroll_begin
   fi
 
@@ -2199,6 +2223,50 @@ baseline never installed one; neither is evidence about the refusal."
   printf '%s' "$out"
 }
 
+v117_fingerprint() {
+  local releases operators ns
+  releases="$(helm_fingerprint)" || fail "cannot read the v1.17 Helm revisions"
+  operators="$(operator_images)" || fail "cannot read the v1.17 operator"
+  [[ -n "$releases" && -n "$operators" ]] || fail "incomplete v1.17 fixture"
+  printf '%s\n' "$releases" "$operators"
+  k get instances.v1.core.devicechain.io "$instance" -o json |
+    jq -ce --arg v "$baseline_tag" 'select(.spec.imageVersion == $v) | [.metadata.uid, .spec]' ||
+    fail "cannot read the v1.17 Instance declaration"
+  for ns in "$(operator_namespace)" "$(instance_namespace)"; do
+    k -n "$ns" get pods -o json | jq -cer '
+      [.items[] | select(.status.phase != "Succeeded") |
+        select(.metadata.deletionTimestamp == null) |
+        [.metadata.name, .metadata.uid, [.status.containerStatuses[]? | {ready, imageID}]]]
+      | sort | select(length > 0 and all(.[]; (.[2] | length > 0) and all(.[2][]; .ready and (.imageID | length > 0))))' ||
+      fail "unhealthy or unreadable v1.17 pods in $ns"
+  done
+}
+
+cmd_v117_refusal() {
+  [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 && -x "${DC_V117_REFUSAL_CLI:-}" ]] ||
+    fail "v1.17 refusal requires the verified candidate handoff and v1.17 CLI"
+  local baseline_tag=v1.17.0 baseline_dcctl="$DC_V117_REFUSAL_CLI" bulkroll=0
+  local before after rc=0 log="$work/v117-install.log"
+  cmd_up
+  load_cluster_target
+  cmd_verify
+  # A fresh v1.17 install creates v1 storage and records its proof. The v2
+  # installer itself checks that proof before it can report a bridge mismatch.
+  k get crd instances.core.devicechain.io -o json |
+    jq -e '.status.storedVersions == ["v1"] and [.spec.versions[] | select(.storage) | .name] == ["v1"]' >/dev/null
+  k -n "$(operator_namespace)" get configmap dc-instance-storage-checkpoint -o json |
+    jq -e '.data.origin == "fresh-v1" and .data.state == "complete"' >/dev/null
+  before="$(v117_fingerprint)"
+  "$target_dcctl" install local --yes --compact "${install_target[@]}" \
+    --registry "$published_registry" --version "$upgrade_tag" >"$log" 2>&1 || rc=$?
+  cat "$log"
+  (cd "$repo_root/backend/cli" && go run ./internal/candidateverdict bridge-refusal "$instance" "$rc" "$log")
+  cmd_verify
+  after="$(v117_fingerprint)"
+  [[ "$after" == "$before" ]] || fail "v2 install changed the refused v1.17 fixture"
+  say "v1.17 bridge refusal passed with healthy pods and unchanged seeded reads"
+}
+
 cmd_recreate() {
   need_all
   [[ -s "$receipt" ]] || fail "$receipt is missing or empty; run 'up' first"
@@ -2386,9 +2454,8 @@ cmd_ranwhat() {
   want="$(upgrade_mode)"
   check_drill_ran "$want"
   if [[ "$bulkroll" == 1 ]]; then
-    expected="$(claims_binding)" || fail "cannot identify this bulkroll session"
-    [[ "$want" == data && -s "$work/bulkroll/passed" && "$(<"$work/bulkroll/passed")" == "$expected" ]] ||
-      fail "BULKROLL DID NOT PASS for this data drill, baseline and run"
+    [[ "$want" == data ]] || fail "BULKROLL requires the data drill"
+    cmd_bulkroll_verdict
   fi
   if [[ "$want" == data && "${1:-}" != drill ]]; then
     expected="$(claims_binding)" || fail "cannot identify this claims session"
@@ -2396,6 +2463,13 @@ cmd_ranwhat() {
       fail "CLAIMS DID NOT PASS for this data drill, baseline and run"
     say "DRILLED: claims passed for this session"
   fi
+}
+
+cmd_bulkroll_verdict() {
+  local expected
+  expected="$(claims_binding)" || fail "cannot identify this bulkroll session"
+  [[ "$bulkroll" == 1 && -s "$work/bulkroll/passed" && "$(<"$work/bulkroll/passed")" == "$expected" ]] ||
+    fail "BULKROLL DID NOT PASS for this data drill, baseline and run"
 }
 
 # check_drill_ran refuses a run in which NEITHER drill happened.
@@ -4077,6 +4151,14 @@ attr_phase_gate() {
   esac
 }
 
+# A candidate wrapper supplies a fresh status file for each phase. Ordinary
+# upgrade runs keep the skip diagnostics and continue.
+mark_upgrade_phase_skipped() {
+  if [[ -n "${DC_UPGRADE_PHASE_STATUS:-}" ]]; then
+    printf '%s\n' skipped >"$DC_UPGRADE_PHASE_STATUS" || fail "cannot record the skipped phase"
+  fi
+}
+
 # attr_phase_skips <phase> succeeds (after saying so) when <phase> does not apply to this run's baseline.
 attr_phase_skips() {
   local proto gate
@@ -4086,6 +4168,7 @@ attr_phase_skips() {
   control_not_run "$1" "$baseline_tag predates the attribute writer protocol"
   say "$1 — SKIPPED BY NAME: $baseline_tag predates the attribute writer protocol, so the guard refuses its pod's
 attribute writes by design. The bulkchange phase's baseline control requires exactly those refusals."
+  mark_upgrade_phase_skipped
   return 0
 }
 
@@ -4353,8 +4436,8 @@ cmd_attrguard() {
   need jq
   resolve_baseline_tag
   [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first: the writes are to the device the seed made"
-  [[ -x "$apiprobe" ]] || build_apiprobe
   attr_phase_skips "ATTRIBUTE GUARD" && return 0
+  [[ -x "$apiprobe" ]] || build_apiprobe
   [[ -x "$target_dcctl" ]] || build_target_dcctl
   local ns deploy json live image pod dev_id tenant out i rc enforcement
   ns="$(instance_namespace)"
@@ -4838,10 +4921,14 @@ bc_gate() {
 # bc_protocol_of <source tree> prints `protocol` when that tree's code sets the attribute writer protocol
 # marker, `pre-protocol` when it does not. Test files are not code that runs. Pure.
 bc_protocol_of() {
-  local src="$1" hits
+  local src="$1" rc=0
   [[ -d "$src/backend" ]] || { echo "no source tree at $src" >&2; return 1; }
-  hits="$(grep -rl --include='*.go' --exclude='*_test.go' 'devicechain.attr_protocol' "$src/backend" 2>/dev/null)" || true
-  if [[ -n "$hits" ]]; then echo protocol; else echo pre-protocol; fi
+  grep -rF --include='*.go' --exclude='*_test.go' 'devicechain.attr_protocol' "$src/backend" >/dev/null || rc=$?
+  case "$rc" in
+    0) echo protocol ;;
+    1) echo pre-protocol ;;
+    *) return "$rc" ;;
+  esac
 }
 
 # bc_erasure_of <source tree> prints `redacts` when that tree's device delete redacts a bulk change's lines in
@@ -4933,7 +5020,14 @@ bc_old_copy() {
   bc_dm_deploy="$deploy"
   json="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get deployment "$deploy" -o json)" || fail "could not read deployment $deploy"
   live="$(jq -r '.spec.template.spec.containers[0].image' <<<"$json")"
-  image="$(oldpod_image "$live" "$baseline_tag")" || fail "cannot derive $baseline_tag's device-management image from '$live'"
+  if [[ "${br_mode:-}" == check-v2 ]]; then
+    [[ "$live" == "$published_registry/device-management:$baseline_tag@"* &&
+       "${live##*@}" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "the bridge writer is missing its stamped digest"
+    br_old_ref="$live"
+    image="$br_old_ref"
+  else
+    image="$(oldpod_image "$live" "$baseline_tag")" || fail "cannot derive $baseline_tag's device-management image from '$live'"
+  fi
   oldpod_manifest "$json" "$bc_copy" "$image" |
     jq --argjson env "$env" '.spec.template.spec.containers[0].env = ((.spec.template.spec.containers[0].env // []) + $env)' |
     kubectl --context "$kube_context" -n "$(instance_namespace)" apply -f - >/dev/null ||
@@ -5363,16 +5457,17 @@ bulkroll_pods() {
 # even a terminating old pod disqualifies the candidate-only checkpoint.
 bulkroll_topology() {
   jq -se -L "$repo_root/hack/lib" --arg old "$published_registry/device-management:$baseline_tag" \
+    --arg oldPin "${br_old_ref:-}" --arg newPin "${br_new_ref:-}" \
     --arg new "$target_registry/device-management:$target_tag" --arg copy "$bc_copy" \
     --arg phase "$1" --arg uid "$2" --arg id "$3" '
     include "upgrade-image";
     def valid: type=="string" and length>0;
-    def retained: .copy==$copy and (.image|release_image($old)) and .uid==$uid and .id==$id;
-    def candidate: .copy==null and (.image|release_image($new)) and .uid!=$uid and .id!=$id;
+    def retained: .copy==$copy and (.image|release_image($old)) and ($oldPin=="" or .image==$oldPin) and .uid==$uid and .id==$id;
+    def candidate: .copy==null and (.image|release_image($new)) and ($newPin=="" or .image==$newPin) and .uid!=$uid and .id!=$id;
     if length != 1 then false else .[0] |
     type=="array" and length>0 and ($uid|valid) and ($id|valid) and
     all(.[]; .ready==true and .scale==[] and (.name|valid) and (.uid|valid) and (.id|valid)) and
-    (if $phase=="base" then any(.[]; retained) and all(.[]; (.image|release_image($old)) and .id==$id)
+    (if $phase=="base" then any(.[]; retained) and all(.[]; (.image|release_image($old)) and ($oldPin=="" or .image==$oldPin) and .id==$id)
      elif $phase=="mixed" then any(.[]; retained) and any(.[]; candidate) and all(.[]; retained or candidate)
      elif $phase=="candidate" then all(.[]; candidate)
      else false end) end' >/dev/null
@@ -5553,6 +5648,11 @@ bulkroll_begin() {
 
 bulkroll_finish() {
   local pods pod side url br_release deadline
+  if [[ "$br_mode" == check-v2 ]]; then
+    br_new_ref="$(k -n "$(instance_namespace)" get deploy "$bc_dm_deploy" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+    [[ "$br_new_ref" == "$target_registry/device-management:$target_tag@"* &&
+       "${br_new_ref##*@}" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "the candidate writer is missing its stamped digest"
+  fi
   pods="$(bulkroll_pods)"
   printf '%s\n' "$pods" >"$bc_dir/mixed-pods.json"
   bulkroll_topology mixed "$br_uid" "$br_image" <<<"$pods" || fail "BULKROLL no Ready mixed-version pair"
@@ -5675,6 +5775,9 @@ selftest_bulkroll() (
   fi
   claims_binding >"$work/bulkroll/passed"
   cmd_ranwhat
+  if out="$(bulkroll=0 cmd_bulkroll_verdict 2>&1)" || [[ "$out" != *"BULKROLL DID NOT PASS"* ]]; then
+    fail "bulkroll disabled result was not rejected: $out"
+  fi
   printf '%032d\n' 2 >"$work/claims-session"
   claims_binding >"$work/claims-ran"
   if out="$(cmd_ranwhat 2>&1)" || [[ "$out" != *"BULKROLL DID NOT PASS"* ]]; then
@@ -5685,15 +5788,40 @@ selftest_bulkroll() (
   # last held read, the release, the first committed effect and ingress.
   (
     local br_mode=check-v2 br_uid=a br_image=sha1 br_owner=fence br_token=op br_judge=br_verify
-    local bc_dir="$work/bulkroll" bc_old_url=old bc_new_url bc_prefix=br bc_pg=pg bc_api=()
+    local bc_dir="$work/bulkroll" bc_old_url=old bc_new_url bc_prefix=br bc_pg=pg bc_api=() bc_dm_deploy=device-management
     local apiprobe=br_probe api_scheme=https api_server=ingress sequence="" converged=0
+    local br_old_ref br_new_ref=""
     baseline_tag=v1.18.3 target_tag=v2.0.0-rc.1
-    old="${old/v1.17.0/$baseline_tag}"
-    new="${new/v1.18.0-rc.1/$target_tag}"
+    br_old_ref="reg/device-management:$baseline_tag@sha256:$(printf '%064d' 1)"
+    # Exercise the real copy path. The writer and its retained clone must
+    # use exactly the bridge pin even when another valid digest is supplied.
+    (
+      local live_ref="$br_old_ref" br_old_ref=""
+      instance_namespace() { echo test; }
+      kubectl() {
+        case "$*" in
+          *"get deployments "*) echo device-management ;;
+          *"get deployment "*) jq -n --arg image "$live_ref" '{spec:{template:{spec:{containers:[{image:$image}]}}}}' ;;
+          *"apply -f -"*) jq -e --arg image "$live_ref" '.spec.template.spec.containers[0].image==$image' ;;
+          *) return 1 ;;
+        esac
+      }
+      oldpod_manifest() { jq --arg image "$3" '.spec.template.spec.containers[0].image=$image' <<<"$1"; }
+      oldpod_wait() { :; }
+      bc_old_copy
+      [[ "$br_old_ref" == "$live_ref" ]] || fail "bulkroll lost the bridge digest"
+      if (live_ref="${live_ref%@*}"; bc_old_copy) >/dev/null 2>&1; then fail "bulkroll cloned an unpinned bridge"; fi
+    )
+    old="${old/reg\/device-management:v1.17.0/$br_old_ref}"
+    bad="${br_old_ref%1}2"
+    if bulkroll_topology base a sha1 <<<"[${old/$br_old_ref/$bad}]"; then fail "bulkroll accepted a different bridge pin"; fi
+    candidate_ref="reg/device-management:$target_tag@sha256:$(printf '%064d' 2)"
+    new="${new/reg\/device-management:v1.18.0-rc.1/$candidate_ref}"
     bulkroll_pods() {
       if [[ "$converged" == 1 ]]; then echo "[$new]"; else echo "[$old,$new]"; fi
     }
     instance_namespace() { echo test; }
+    k() { printf '%s\n' "$candidate_ref"; }
     kubectl() { converged=1; sequence+=" delete"; }
     bc_forward() { :; }
     # shellcheck disable=SC2329 # called via apiprobe
@@ -6505,14 +6633,14 @@ au_expected() {
 # D5, the publish seam client), and `run` once it has. Exit 2 when the tree cannot be read or the stage
 # has no gate. A test file is not the thing.
 au_stage_gate() {
-  local stage="$1" src="$2" dir hits=""
+  local stage="$1" src="$2" dir gate_hit=""
   dir="$src/backend/services/automation"
   [[ -d "$dir" ]] || { echo "no automation service at $src"; return 2; }
   case "$stage" in
-  D5) hits="$(find "$dir/seamclient" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null | sed -n 1p)" || true ;;
+  D5) gate_hit="$(find "$dir/seamclient" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null | sed -n 1p)" || true ;;
   *) echo "no gate for stage '$stage'"; return 2 ;;
   esac
-  if [[ -z "$hits" ]]; then
+  if [[ -z "$gate_hit" ]]; then
     echo skip
   else
     echo run
@@ -8296,6 +8424,13 @@ selftest_bulkchange() {
   [[ "$(bc_protocol_of "$d/testonly")" == pre-protocol ]] || fail "SELF-TEST FAILED: a marker in a TEST file read as the protocol"
   bc_protocol_of "$d/nothing" >/dev/null 2>&1 && fail "SELF-TEST FAILED: a missing tree was given a protocol"
   [[ "$(bc_protocol_of "$repo_root")" == protocol ]] || fail "SELF-TEST FAILED: this tree does not read as following the writer protocol"
+  (
+    # Model a partial search that found a hit and then encountered an I/O error.
+    grep() { echo "devicechain.attr_protocol"; return 2; }
+    local rc=0
+    bc_protocol_of "$d/post" >/dev/null || rc=$?
+    [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: an unreadable protocol search was treated as evidence"
+  )
   bc_captures "$d/pre" && fail "SELF-TEST FAILED: a tree without capture read as capturing"
   bc_captures "$repo_root" || fail "SELF-TEST FAILED: this tree's report capture was not found"
   note "a baseline's protocol and capture are read from its own code, never a test file ✓"
@@ -9002,6 +9137,7 @@ cmd_reviewroll_seed() {
   if [[ "$gate" == skip ]]; then
     say "REVIEW ROLL SEED — SKIPPED BY NAME: this tree's user-management serves no principalIncarnationStanding, so
 approvals are not bound and there is no roll window to judge"
+    mark_upgrade_phase_skipped
     return 0
   fi
   [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' first"
@@ -9143,6 +9279,7 @@ cmd_reviewroll() {
   [[ "$rc" == 0 ]] || fail "cannot tell whether this tree binds review approvals: $gate"
   if [[ "$gate" == skip ]]; then
     say "REVIEW ROLL — SKIPPED BY NAME: this tree does not bind approvals to an incarnation"
+    mark_upgrade_phase_skipped
     return 0
   fi
   say "REVIEW ROLL — review approval and protected publish while a $baseline_tag user-management serves an upgraded device-management"
@@ -9676,7 +9813,7 @@ STUB
 
 # Exercise the same Kubernetes-status census and Actions output used by both jobs.
 selftest_images() (
-  local dir pods reg=localhost:5000 tag=head-1
+  local dir pods reg=localhost:5000 tag=head-1 DC_UPGRADE_CANDIDATE=0
   dir="$(mktemp -d)"
   trap 'rm -rf "$dir"' EXIT
   local target_file="$dir/target" GITHUB_OUTPUT="$dir/output"
@@ -9703,6 +9840,24 @@ selftest_images() (
       fail "invalid image census accepted: $change"
     fi
   done
+
+  local DC_UPGRADE_PUSHED_REFS="$dir" index child other
+  index="sha256:$(printf '%064d' 1)"
+  child="sha256:$(printf '%064d' 2)"
+  other="sha256:$(printf '%064d' 3)"
+  mkdir "$dir/ref-operator"
+  printf '%s/operator@%s\n' "$reg" "$index" >"$dir/ref-operator/ref.txt"
+  docker() {
+    [[ "$*" == "buildx imagetools inspect --raw $reg/operator@$index" ]] || return 1
+    jq -cn --arg child "$child" --arg other "$other" '
+      {manifests:[{platform:{os:"linux",architecture:"amd64"},digest:$child},
+                  {platform:{os:"linux",architecture:"arm64"},digest:$other}]}'
+  }
+  check_candidate_census "[[\"$reg/operator:$tag\",\"$index\"]]"
+  check_candidate_census "[[\"$reg/operator:$tag\",\"$child\"]]"
+  if (check_candidate_census "[[\"$reg/operator:$tag\",\"$other\"]]") >/dev/null 2>&1; then
+    fail "image census accepted the other platform's digest"
+  fi
 )
 
 selftest_unscoped() (
@@ -10829,6 +10984,11 @@ source "$repo_root/hack/lib/upgrade-v20.sh"
 # shellcheck source=hack/lib/bulk-change-roll.sh
 source "$repo_root/hack/lib/bulk-change-roll.sh"
 
+if [[ "${1:-}" == selftest && "${2:-}" == images ]]; then
+  selftest_images
+  exit
+fi
+
 if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
   "${2:-}" != v20 && "${2:-}" != v20-shell ) ]]; then
   select_drill_clis
@@ -10863,6 +11023,14 @@ upgrade)
   esac
   ;;
 v20-report) cmd_v20_report "${2:-}" ;;
+bulkroll-verdict) cmd_bulkroll_verdict ;;
+v117-refusal) cmd_v117_refusal ;;
+shadow-seed|shadow-verify)
+  [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]] || fail "shadow carryover requires the candidate drill"
+  DC_INTENT_RIG_CLUSTER="$cluster" DC_INTENT_RIG_INSTANCE="$instance" \
+    DC_INTENT_RIG_STATE="$work/shadow" DC_INTENT_RIG_KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
+    DC_INTENT_RIG_EXISTING_API="$api_scheme://$api_server" bash "$repo_root/hack/intent-rig.sh" "$1"
+  ;;
 snapshot-roll) cmd_snapshot_roll ;;
 snapshot-roll-config-control) snapshot_roll_config_control ;;
 logins) cmd_logins ;;
