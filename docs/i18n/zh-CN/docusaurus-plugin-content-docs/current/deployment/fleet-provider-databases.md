@@ -157,7 +157,9 @@ dcctl fleet-manager provider rotate --kube-context management --namespace dc-fle
 
 - `identity-db` 和 `fleet-db` 分别更改对应运行时账号的密码。独立随机生成至少
   24 个不含空格的可打印 ASCII 字符。关闭正常和错误语句的 SQL 参数日志。
-  dcctl 在更改密码时以及更改提交后，都会结束该运行时账号的其他所有会话。
+  dcctl 在更改密码时会结束该运行时账号的其他所有会话。更改提交后，它会在服务器的
+  `authentication_timeout`（默认一分钟）加上余量的时间内持续结束这些会话，使以旧密码
+  开始的登录无法完成，然后证明已无剩余会话。
   所有者密码仍由数据库管理员保管。
 - 密码更改失败时，密码的 SCRAM 校验值仍可能通过语句的 `CONTEXT` 行写入
   PostgreSQL 日志，或写入 pgaudit 等审计扩展。轮换期间请将该运行时账号排除在

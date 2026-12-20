@@ -160,8 +160,11 @@ Indica las CA actuales y, para el acceso externo, `--external-ca` y
 - `identity-db` y `fleet-db` cambian la contraseña del usuario de ejecución
   correspondiente. Genera al menos 24 caracteres ASCII aleatorios imprimibles sin
   espacios. Desactiva el registro de parámetros SQL también para errores. dcctl
-  termina todas las demás sesiones del usuario de ejecución al cambiar la contraseña
-  y otra vez tras confirmar el cambio. El administrador conserva las claves de propietario.
+  termina todas las demás sesiones del usuario de ejecución al cambiar la contraseña.
+  Tras confirmar el cambio las sigue terminando durante el `authentication_timeout`
+  del servidor (un minuto por defecto) más un margen, para que no pueda completarse
+  un inicio de sesión empezado con la contraseña anterior, y comprueba que no queda
+  ninguna. El administrador conserva las claves de propietario.
 - Un cambio de contraseña fallido aún puede escribir el verificador SCRAM de la
   contraseña en el registro de PostgreSQL, en una línea `CONTEXT` de la sentencia,
   o en una extensión de auditoría como pgaudit. Excluye al usuario de ejecución de

@@ -58,26 +58,91 @@ func passwordState(oldOK, newOK bool, oldErr, newErr error) (bool, error) {
 // proves none remains. Changing a password does not end existing sessions,
 // so a holder of the old one would otherwise keep its connection.
 func endOtherSessions(ctx context.Context, conn *pgx.Conn) error {
-	var left int
-	if conn.QueryRow(ctx, `SELECT count(*) FILTER (WHERE NOT pg_terminate_backend(pid, 5000))
-FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil || left != 0 {
-		return errRotation
+	for range 3 {
+		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
+			return errRotation
+		}
+		// Activity statistics are a snapshot for the rest of a transaction.
+		if _, err := conn.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+			return errRotation
+		}
+		var left int
+		if conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil {
+			return errRotation
+		}
+		if left == 0 {
+			return nil
+		}
 	}
-	// Activity statistics are a snapshot for the rest of a transaction.
-	if _, err := conn.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
-		return errRotation
-	}
-	if conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil || left != 0 {
-		return errRotation
-	}
-	return nil
+	return errRotation
 }
+
+// settleSessions runs once only the candidate works. PostgreSQL reads a
+// login's verifier when authentication starts, and the client may take up
+// to authentication_timeout to finish, while pg_stat_activity does not yet
+// name the role. So a handshake begun with the old password before the
+// change can still open a session after it. Keep ending the role's other
+// sessions for that whole window plus a margin, reconnecting with the
+// candidate if a holder ends ours, then prove none remains.
+func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPool, area, candidate string) error {
+	var conn *pgx.Conn
+	defer func() {
+		if conn != nil {
+			conn.Close(context.WithoutCancel(ctx))
+		}
+	}()
+	connect := func() error {
+		if conn != nil {
+			conn.Close(ctx)
+		}
+		var err error
+		if conn, err = d.runtimeLogin(ctx, roots, area, candidate); err != nil || conn == nil {
+			conn = nil
+			return errRotation
+		}
+		return nil
+	}
+	if err := connect(); err != nil {
+		return err
+	}
+	var secs int
+	if conn.QueryRow(ctx, `SELECT setting::int FROM pg_settings WHERE name = 'authentication_timeout'`).Scan(&secs) != nil || secs < 1 {
+		return errRotation
+	}
+	deadline := time.Now().Add(time.Duration(secs)*time.Second + authenticationMargin)
+	reconnects := 0
+	for {
+		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
+			if ctx.Err() != nil || reconnects == 10 || connect() != nil {
+				return errRotation
+			}
+			reconnects++
+			continue
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return errRotation
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return endOtherSessions(ctx, conn)
+}
+
+// authenticationMargin covers clock and scheduling slack past the server's
+// authentication_timeout.
+const authenticationMargin = 2 * time.Second
 
 // RotateRuntimePassword returns true only when the new password alone works.
 // Passing a verifier generator and an offline fence permits one cutover.
 // With the offline fence, a candidate that already works (an earlier cutover
 // whose reply was lost, or an administrator's change) is accepted only after
-// every other session of the role has been ended.
+// every other session of the role has been ended, through the whole window
+// in which an old-password handshake could still complete.
 // An ordinary role can change its own password. No owner privilege is added.
 func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, area, candidate string, verifier func(string) (string, error), fence func(context.Context) error) (bool, error) {
 	roots := x509.NewCertPool()
@@ -97,7 +162,7 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		return changed, err
 	}
 	if changed {
-		if fence(ctx) != nil || endOtherSessions(ctx, next) != nil {
+		if fence(ctx) != nil || d.settleSessions(ctx, roots, area, candidate) != nil {
 			return false, errRotation
 		}
 		return true, nil
@@ -112,8 +177,9 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 	// Bind even the SCRAM verifier. Utility statements cannot take a
 	// parameter directly. The setting lasts only until this transaction ends.
 	err = pgx.BeginFunc(ctx, old, func(tx pgx.Tx) error {
-		// Another session of the role cannot block the change: every one is
-		// ended after it, and again once it has committed.
+		// Another session of the role cannot block the change. Ending them
+		// here is best effort: a holder can reconnect until the commit, so
+		// the proof that none remains comes after it, in settleSessions.
 		var exclusive bool
 		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1) AND
  current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`,
@@ -126,7 +192,8 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		if _, err := tx.Exec(ctx, `DO $rotate$ BEGIN EXECUTE format('ALTER ROLE CURRENT_USER PASSWORD %L',current_setting('devicechain.rotation')); END $rotate$`); err != nil {
 			return errRotation
 		}
-		if endOtherSessions(ctx, tx.Conn()) != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 			return errRotation
 		}
 		return fence(ctx)
@@ -134,10 +201,8 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 	if err != nil {
 		return false, errRotation
 	}
-	// A login that raced the commit with the old password is still open.
-	if endOtherSessions(ctx, old) != nil {
-		return false, errRotation
-	}
+	// Now only the candidate works: the changed branch settles every
+	// session a holder of the old password opened or is still opening.
 	return d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
 }
 
