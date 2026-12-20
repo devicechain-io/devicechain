@@ -290,7 +290,7 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="claims-mutant-") as scratch:
             mutant = Path(scratch) / "claim-rig.sh"
             mutant.write_text(script.replace(exact, "true"), encoding="utf-8", newline="\n")
-            for name in ("bridge", "relabeled", "wrong-uid", "isolated", "unreachable", "terminating"):
+            for name in ("bridge", "v1.18.0", "relabeled", "wrong-uid", "isolated", "unreachable", "terminating"):
                 with self.subTest(plant=name):
                     probe = subprocess.run((bash, mutant.as_posix(), "selftest-overlap", name),
                                            text=True, capture_output=True, check=False)

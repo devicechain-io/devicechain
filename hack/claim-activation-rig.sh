@@ -10,6 +10,7 @@ umask 077
 dm="device-management"
 cd_area="command-delivery"
 um="user-management"
+legacy_tag="${legacy_tag:-v1.18.0}"
 die() { echo "claim rig: $*" >&2; exit 1; }
 
 # Only script constants and numbers leave the rig. Compare complete blockers
@@ -123,10 +124,10 @@ judge_readiness() {
 
 selftest_overlap() {
   local tenant=east kind code expected reply
-  for kind in bridge relabeled wrong-uid isolated unreachable terminating; do
+  for kind in bridge v1.18.0 relabeled wrong-uid isolated unreachable terminating; do
     [[ -z "${1:-}" || "$kind" == "$1" ]] || continue
     code=WRITER_UNVERIFIED
-    case "$kind" in bridge|relabeled) code=LIVE_OLD_WRITER ;; esac
+    case "$kind" in bridge|v1.18.0|relabeled) code=LIVE_OLD_WRITER ;; esac
     expected="$(jq -nc --arg p "$kind" --arg c "$code" \
       '[{area:"device-management",subject:$p,code:$c}]')"
     reply="$(jq -nc --argjson b "$expected" '{data:{tenantControlAdmissionReadiness:{
@@ -136,6 +137,7 @@ selftest_overlap() {
       judge_readiness "$expected"; then
       die "$kind accepted the wrong pod"
     fi
+    if [[ "$kind" == v1.18.0 ]]; then selftest_bridge_writes; fi
   done
 }
 
@@ -300,6 +302,9 @@ selftest_candidate() (
   }
   [[ "$(candidate device-management)" == rc ]] || die "pinned candidate refused"
   if ref=reg/device-management:old candidate device-management; then die "pinned old claims writer admitted as candidate"; fi
+  ref=reg/device-management:v1.18.0
+  [[ "$(candidate "$dm" claim-copy=old "$ref")" == rc ]] || die "pinned bridge refused"
+  if ref=reg/device-management:rc candidate "$dm" claim-copy=old reg/device-management:v1.18.0; then die "candidate stood in for bridge"; fi
 )
 
 selftest() {
@@ -439,6 +444,64 @@ PODS
   selftest_stale
   echo "Claim rig judges passed (fixtures only)"
 }
+
+# Drive the same pod-specific requests, winner reads, and rolled-back plant
+# as mixed(). A candidate verdict or an ineffective deletion must fail.
+selftest_bridge_writes() (
+  local tenant=east device=7 run=r sequence=0 phase_attempts=0 hold=h dm_db=dm cd_db=cd cd_url=current
+  local dm_decided=0 control_delta=1 control_attempts=0 area outcome got rc expected reply
+  request() {
+    [[ "$1" == old ]] || die "wrong pod"
+    if [[ "$area" == "$dm" ]]; then
+      jq -e '.variables.r.value=="r-1"' >/dev/null || die "wrong value"
+      echo '{"setEntityAttribute":{"attrKey":"apiprobe-config-mode"}}'
+    else
+      jq -e '.variables.r.token=="r-1"' >/dev/null || die "wrong batch"
+      echo '{"createCommandBatch":{"batch":{"accepted":1}}}'
+    fi
+  }
+  sql() {
+    local row="" action=CONTINUE
+    if [[ "$area" == "$dm" ]]; then
+      case "$2" in
+        *device_configuration_revisions*) if [[ -z "${prior:-}" ]]; then echo 8; else echo 9; fi; return ;;
+        *entity_attribute_generations*) [[ "$2" == *"a.value='r-1'"* ]] || die "wrong value"; echo 9; return ;;
+        *attribute/7/SHARED/9*) row='"result":"ADMITTED","reason":"NONE","claim_token":""' ;;
+        *) die "wrong generation" ;;
+      esac
+    else
+      [[ "$2" == *"b.token='r-1'"* ]] || die "wrong batch"
+      if [[ "$2" == *delivery_attempts* ]]; then echo 0; return; fi
+      [[ "$2" == *"j.attempt=c.id"* && "$2" == *"j.kind='BULK'"* ]] || die "wrong enqueue"
+      row='"result":"WOULD_REFUSE","reason":"CONTROL_HOLD","claim_token":"h"'
+    fi
+    if [[ "$outcome" == refused ]]; then action=REFUSE; fi
+    if [[ "$2" == *DELETE* ]]; then
+      [[ "$2" == *ROLLBACK* ]] || die "missing rollback"
+      printf P >&2
+      if [[ "$outcome" != survived ]]; then printf '1\n[]\n'; return; fi
+    fi
+    echo '[{"mode":"SHADOW","action":"'"$action"'","baseline":"COMMITTED",'"$row"'}]'
+  }
+  for area in "$dm" "$cd_area"; do
+    expected="$(jq -nc --arg a "$area" '[{area:$a,subject:"old",code:"WRITER_ENFORCEMENT_UNAVAILABLE"}]' |
+      mixed_additions "$area" old v1.18.0 | jq -c --arg a "$area" '.+[{area:$a,subject:"new",code:"WRITER_ENFORCEMENT_UNAVAILABLE"}]')"
+    reply="$(jq -nc --arg a "$area" '{data:{tenantControlAdmissionReadiness:{tenant:"east",effectiveMode:"SHADOW",
+      active:false,ready:false,prepared:false,blockers:[{area:$a,subject:"old",code:"LIVE_OLD_WRITER"},
+      {area:$a,subject:"new",code:"WRITER_ENFORCEMENT_UNAVAILABLE"}]}}}')"
+    judge_readiness "$expected" <<<"$reply" || die "bridge $area refused"
+    if jq '.data.tenantControlAdmissionReadiness.blockers[0].code="WRITER_ENFORCEMENT_UNAVAILABLE"' <<<"$reply" |
+      judge_readiness "$expected"; then die "bridge $area accepted a protocol-2 blocker"; fi
+    for outcome in clean refused survived; do
+      rc=0
+      got="$(write_effect "$area" old v1.18.0 2>&1 >/dev/null)" || rc=$?
+      case "$outcome:$rc:$got" in
+        clean:0:P|refused:1:'claim rig: ["receipt"] for '*|survived:1:"Pclaim rig: $area winner deletion did not take") ;;
+        *) die "bridge $area $outcome: $rc:$got" ;;
+      esac
+    done
+  done
+)
 
 # Exercise the real enqueue loop. Record each submitted token on stderr so
 # even a failure followed by a successful retry cannot hide a bad decision.
@@ -916,23 +979,24 @@ census() {
 
 candidate() {
   local selector="${2:-devicechain.io/functional-area=$1,!claim-rig}"
+  local expected_image="${3:-${DC_CLAIMS_TARGET_REGISTRY:?}/$1:${DC_CLAIMS_TARGET_TAG:?}}"
   k get pods -l "$selector" -o json |
     jq -er -L "$(dirname "${BASH_SOURCE[0]}")/lib" \
-      --arg ref "${DC_CLAIMS_TARGET_REGISTRY:?}/$1:${DC_CLAIMS_TARGET_TAG:?}" '
+      --arg ref "$expected_image" '
       include "upgrade-image";
       [.items[] | select(.metadata.deletionTimestamp==null and
         any(.status.conditions[]; .type=="Ready" and .status=="True"))
       | .spec.containers[0] as $app
       | if ($app.image|release_image($ref)) and
           any(.status.containerStatuses[]?; .name==$app.name and .ready and (.imageID|runtime_digest)!=null)
-        then .metadata.name else error("unexpected candidate image: " + $app.image) end] | first' | tr -d '\r'
+        then .metadata.name else error("unexpected writer image: " + $app.image) end] | first' | tr -d '\r'
 }
 
 clone() {
   local area="$1" kind="$2" name="$run-$2" image=""
   case "$kind" in
     v*) image="$registry/$area:$kind"; name="${name//./-}" ;;
-    relabeled) image="$registry/$area:${legacy_tag:-v1.16.0}" ;;
+    relabeled) image="$registry/$area:$legacy_tag" ;;
   esac
   copy_template "$area" "$kind" |
     jq --arg n "$name" --arg run "$run" --arg kind "$kind" --arg image "$image" --arg secret "$config" '
@@ -1128,6 +1192,7 @@ receipt_rows() {
 
 write_effect() {
   local unavailable=0 area="$1" endpoint="$2" id prior delta=0 attempts=0 db query rows="" result=ADMITTED reason=NONE claim="" try generation gap sample
+  local writer="${3:-current}" winner
   # The hold refuses the command. An operator's direct SHARED write is
   # admitted under it, so the DM leg expects ADMITTED either way.
   if [[ -n "$hold" && "$area" == "$cd_area" ]]; then result=WOULD_REFUSE; reason=CONTROL_HOLD; claim="$hold"; fi
@@ -1142,12 +1207,16 @@ write_effect() {
         request "$endpoint" access | jq -e '.setEntityAttribute.attrKey=="apiprobe-config-mode"' >/dev/null
       delta=$(( $(head_revision) - prior ))
       [[ "$delta" == 1 ]] || die "desired revision advanced by $delta"
-      generation="$(sql "$db" "SELECT max(generation) FROM \"$dm\".entity_attribute_generations
-        WHERE tenant_id='$tenant' AND device_id=$device AND scope='SHARED' AND attr_key='apiprobe-config-mode'")"
+      generation="$(sql "$db" "SELECT g.generation FROM \"$dm\".entity_attribute_generations g
+        JOIN \"$dm\".entity_attributes a ON a.tenant_id=g.tenant_id AND a.entity_id=g.device_id
+          AND a.scope=g.scope AND a.attr_key=g.attr_key
+        WHERE g.tenant_id='$tenant' AND g.device_id=$device AND g.scope='SHARED' AND g.attr_key='apiprobe-config-mode'
+          AND a.entity_type='device' AND a.deleted_at IS NULL AND a.value='$id'")"
       [[ "$generation" =~ ^[0-9]+$ ]] || die "no generation for $id"
-      query="SELECT jsonb_agg(j) FROM \"$dm\".control_admission_journal j
+      winner="FROM \"$dm\".control_admission_journal j
         WHERE j.tenant_id='$tenant' AND j.point='apiprobe-config-mode' AND j.effect_id='attribute/$device/SHARED/$generation'
         AND j.stage='attribute_observation' AND j.kind='DIRECT'"
+      query="SELECT jsonb_agg(j) $winner"
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
       gap="$(dm_gap_reason "$rows" || true)"
@@ -1201,8 +1270,9 @@ write_effect() {
       where="WHERE c.tenant_id='$tenant' AND b.token='$id' AND c.device_token='apiprobe-device' AND c.name='reboot'"
       attempts="$(sql "$db" "SELECT coalesce(c.delivery_attempts,0) $from $where")"
       [[ "$attempts" =~ ^[0-9]+$ ]] || die "missing command"
-      query="SELECT jsonb_agg(j) $from JOIN \"$cd_area\".control_admission_journal j ON j.tenant_id=c.tenant_id
-        AND j.effect_id=c.token AND j.attempt=c.id AND j.point=c.name AND j.stage='command_enqueue' $where"
+      winner="$from JOIN \"$cd_area\".control_admission_journal j ON j.tenant_id=c.tenant_id
+        AND j.effect_id=c.token AND j.attempt=c.id AND j.point=c.name AND j.stage='command_enqueue' AND j.kind='BULK' $where"
+      query="SELECT jsonb_agg(j) $winner"
       rows="$(receipt_rows "$db" "$query")"
       [[ -n "$rows" ]] || die "no winning receipt for $id"
       # Establish the unheld baseline once. Every retry is a new committed
@@ -1221,25 +1291,35 @@ write_effect() {
     done
   fi
   require_clean "$sample"
+  if [[ "$writer" == v1.18.0 ]]; then
+    # A decision from the candidate cannot fill in for the bridge.
+    [[ "$result" != UNKNOWN ]] || die "no decided v1.18.0 $area write"
+    missing_winner "$area" "$db" "$sample" "$winner"
+  fi
   if [[ "$area" == "$cd_area" && -n "$hold" && "$endpoint" == "$cd_url" && "$planted" == false ]]; then
-    live_controls "$sample" "$query" "$id"
+    missing_winner "$area" "$db" "$sample" "$winner"
+    refused_batch "$sample" "$id"
     planted=true
     observed=true
   fi
 }
 
-# Reuse the exact winner read in a rolled-back deletion. Feed the same
-# effect judge an actual refused response from this pod, preserving the
-# good receipt so a missing journal row cannot explain its failure.
-live_controls() {
-  local sample="$1" query="$2" id="$3" removed got response
-  removed="$(sql "$cd_db" "BEGIN;
-    DELETE FROM \"$cd_area\".control_admission_journal j USING \"$cd_area\".commands c, \"$cd_area\".command_batches b
-      WHERE j.tenant_id='$tenant' AND c.tenant_id=j.tenant_id AND b.tenant_id=j.tenant_id AND b.token='$id'
-        AND c.batch_id=b.id AND j.effect_id=c.token AND j.attempt=c.id AND j.stage='command_enqueue';
-    SELECT coalesce(($query),'[]'::jsonb); ROLLBACK;")"
-  got="$(jq --argjson rows "$removed" '.rows=$rows' <<<"$sample" | shadow_failures)"
+# Reuse the exact winning join for the plant and both reads. The tuple ID
+# never leaves the DELETE statement. A failed SQL read is not a missing row.
+missing_winner() {
+  local area="$1" db="$2" sample="$3" winner="$4" removed got
+  removed="$(sql "$db" "BEGIN;
+    WITH gone AS (DELETE FROM \"$area\".control_admission_journal WHERE ctid IN (SELECT j.ctid $winner) RETURNING 1)
+      SELECT count(*) FROM gone;
+    SELECT coalesce(jsonb_agg(j),'[]'::jsonb) $winner; ROLLBACK;")"
+  [[ "$removed" == $'1\n[]' ]] || die "$area winner deletion did not take"
+  got="$(jq --argjson rows "${removed#*$'\n'}" '.rows=$rows' <<<"$sample" | shadow_failures)"
   [[ "$got" == '["receipt"]' ]] || die "deleted winner failed $got"
+}
+
+# Preserve the good receipt so it cannot explain the refusal's failure.
+refused_batch() {
+  local sample="$1" id="$2" got response
   response="$(jq -nc --arg t "$id-refused" '{query:"mutation($r:CommandBatchCreateRequest!){createCommandBatch(request:$r){batch{accepted} rejection{code}}}",
     variables:{r:{token:$t,name:"reboot",allowPartial:false}}}' | request "$cd_url" access |
     jq -ce '.createCommandBatch | select(.batch==null and .rejection.code=="BATCH_TARGET_AMBIGUOUS")')"
@@ -1293,18 +1373,34 @@ remove_copy() {
   sleep 2
 }
 
+# v1.15/16 lack the query or fields. v1.18 answers for its UID:
+# WriterBlocker checks protocol 1 before CanEnforce. The container name
+# still identifies the owner after its label is removed. Shared credentials
+# for the other store continue to count there as WRITER_UNVERIFIED.
+mixed_additions() {
+  local code=WRITER_UNVERIFIED
+  case "$3" in
+    v1.18.0|relabeled|v1.15.0|v1.16.0) code=LIVE_OLD_WRITER ;;
+  esac
+  jq -ce --arg p "$2" --arg a "$1" --arg c "$code" '
+    [.[] | select(.subject==$p) | if .area==$a then .code=$c else . end] |
+    select(any(.[]; .area==$a and .code==$c))'
+}
+
 mixed() {
-  local area kind expected code additions
+  local area kind expected additions tag
   for area in "$dm" "$cd_area"; do
-    for kind in v1.15.0 v1.16.0 relabeled wrong-uid unreachable terminating; do
+    for kind in v1.18.0 relabeled v1.15.0 v1.16.0 wrong-uid unreachable terminating; do
       begin_phase mixed "$kind" "$area"
       clone "$area" "$kind"
-      code=WRITER_UNVERIFIED
       case "$kind" in
         v*|relabeled)
-          code=LIVE_OLD_WRITER
+          tag="$kind"
+          if [[ "$kind" == relabeled ]]; then tag="$legacy_tag"; fi
+          [[ "$(candidate "$area" "claim-copy=$copy" "$registry/$area:$tag")" == "$pod" ]] ||
+            die "no ready $tag $area image evidence for $pod"
           forward "$pod"
-          write_effect "$area" "$url" ;;
+          write_effect "$area" "$url" "$tag" ;;
         terminating)
           # Refresh both owners first: nothing slow may run between the
           # deletion request and the census, or the pod could be gone.
@@ -1319,9 +1415,7 @@ mixed() {
         write_effect "$dm" "$dm_url"
         write_effect "$cd_area" "$cd_url"
       fi
-      additions="$(inventory | jq -ce --arg p "$pod" --arg a "$area" --arg c "$code" '
-        [.[] | select(.subject==$p) | if .area==$a then .code=$c else . end] |
-        select(any(.[]; .area==$a and .code==$c))')"
+      additions="$(inventory | mixed_additions "$area" "$pod" "$kind")"
       expected="$(jq -c --argjson x "$additions" '.+$x' <<<"$base")"
       sleep 2
       probe "$expected"
@@ -1724,7 +1818,7 @@ case "${1:-}" in
   selftest) selftest ;;
   selftest-overlap)
     case "${2:-}" in
-      bridge|relabeled|wrong-uid|isolated|unreachable|terminating) selftest_overlap "$2" ;;
+      bridge|v1.18.0|relabeled|wrong-uid|isolated|unreachable|terminating) selftest_overlap "$2" ;;
       *) die "unknown overlap fixture" ;;
     esac ;;
   shadow) shift; shadow "$@" ;;
