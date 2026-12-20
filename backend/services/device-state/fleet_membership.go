@@ -77,8 +77,13 @@ func (r *fleetMembershipReader) Members(ctx context.Context, target model.FleetL
 		return nil, unverified
 	}
 	limit := model.FleetLatestLimitError()
-	if len(envelope.Errors) == 1 && envelope.Errors[0].Extensions.Code == limit.Code && envelope.Data.Members == nil {
-		return nil, limit
+	if len(envelope.Errors) == 1 && envelope.Data.Members == nil {
+		switch envelope.Errors[0].Extensions.Code {
+		case limit.Code:
+			return nil, limit
+		case "FORBIDDEN":
+			return nil, &model.FleetLatestError{Code: "FORBIDDEN", Message: auth.ErrForbidden.Error()}
+		}
 	}
 	if len(envelope.Errors) != 0 || envelope.Data.Members == nil {
 		return nil, unverified

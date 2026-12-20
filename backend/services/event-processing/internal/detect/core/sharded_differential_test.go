@@ -6,6 +6,7 @@ package core
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"math/rand"
 	"sort"
 	"strings"
@@ -594,14 +595,14 @@ func runDifferentialLazy(seed int64, nOps int, ref, other engineBuilder, crash *
 		if a.PendingTimerCount() != b.PendingTimerCount() {
 			return fail("PendingTimerCount differs: plain=%d sharded=%d", a.PendingTimerCount(), b.PendingTimerCount())
 		}
-		if ka, kb := fmt.Sprint(a.LiveKeyCounts()), fmt.Sprint(b.LiveKeyCounts()); ka != kb {
-			return fail("LiveKeyCounts differ:\n    plain:   %s\n    sharded: %s", ka, kb)
+		if ka, kb := a.LiveKeyCounts(), b.LiveKeyCounts(); !maps.Equal(ka, kb) {
+			return fail("LiveKeyCounts differ:\n    plain:   %v\n    sharded: %v", ka, kb)
 		}
-		if ka, kb := fmt.Sprint(a.RetainedSampleCounts()), fmt.Sprint(b.RetainedSampleCounts()); ka != kb {
-			return fail("RetainedSampleCounts differ:\n    plain:   %s\n    sharded: %s", ka, kb)
+		if ka, kb := a.RetainedSampleCounts(), b.RetainedSampleCounts(); !maps.Equal(ka, kb) {
+			return fail("RetainedSampleCounts differ:\n    plain:   %v\n    sharded: %v", ka, kb)
 		}
-		if ka, kb := fmt.Sprint(a.FallFloorCounts()), fmt.Sprint(b.FallFloorCounts()); ka != kb {
-			return fail("FallFloorCounts differ:\n    plain:   %s\n    sharded: %s", ka, kb)
+		if ka, kb := a.FallFloorCounts(), b.FallFloorCounts(); !maps.Equal(ka, kb) {
+			return fail("FallFloorCounts differ:\n    plain:   %v\n    sharded: %v", ka, kb)
 		}
 		if ka, kb := fmt.Sprint(a.FallFloors()), fmt.Sprint(b.FallFloors()); ka != kb {
 			return fail("FallFloors differ:\n    plain:   %s\n    sharded: %s", ka, kb)

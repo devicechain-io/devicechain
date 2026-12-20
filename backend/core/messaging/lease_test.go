@@ -358,9 +358,16 @@ func TestLeaseExpiresWithoutRenewal(t *testing.T) {
 		t.Fatalf("Acquire: %v", err)
 	}
 	// Without renewal the lease must age out and become acquirable again.
-	time.Sleep(3 * time.Second)
-	if _, err := dl.Acquire("detect:tenant-1"); err != nil {
-		t.Fatalf("Acquire after TTL should succeed once the un-renewed lease expired, got %v", err)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, err := dl.Acquire("detect:tenant-1")
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, ErrLeaseHeld) || !time.Now().Before(deadline) {
+			t.Fatalf("Acquire after TTL should succeed once the un-renewed lease expired, got %v", err)
+		}
+		time.Sleep(min(20*time.Millisecond, time.Until(deadline)))
 	}
 }
 
