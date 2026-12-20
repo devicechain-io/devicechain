@@ -139,6 +139,23 @@ func (c *Coordinator) Resume(ctx context.Context) error {
 	return err
 }
 
+func (r journalRequest) beforeCommit() bool {
+	return r.Phase == prepareActivation || r.Phase == drainActivation || r.Phase == quiesceActivation
+}
+
+// onPolicy reports whether the policy is still the one this open operation began from, or after
+// COMMIT the one it wrote. A v1.18 pod writes policy without looking for an open operation, so
+// every step asks again under the policy table lock. The answer never returns to true: revisions
+// only grow, and the owners hold a stage that is bound to this revision.
+func (r journalRequest) onPolicy(p ControlAdmissionPolicyRevision) bool {
+	expected := r.ExpectedRevision
+	if !r.beforeCommit() {
+		expected++
+	}
+	return r.Revision == r.ExpectedEffectiveRevision+1 && p.Revision == expected &&
+		p.InstanceRevision == r.ExpectedEffectiveRevision-r.ExpectedRevision && (r.beforeCommit() || p.Requested == r.Target)
+}
+
 func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -150,7 +167,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if err := row.key().request(db).Where("lease_owner = ? AND lease_generation = ?", c.worker, generation).Take(&row).Error; err != nil {
 		return err
 	}
-	pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation
+	pre := row.beforeCommit()
 	revision := row.Revision
 	if pre {
 		revision = row.ExpectedEffectiveRevision
@@ -290,11 +307,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 			!place.Known || int32(place.Group) != row.PlacementGroup || int64(place.Generation) != row.PlacementEpoch || !c.armed() {
 			return errActivationFenced
 		}
-		pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation
-		expected := row.ExpectedRevision
-		if !pre {
-			expected++
-		}
+		pre := row.beforeCommit()
 		if pre && row.Target == control.ModeEnforce {
 			var tenant Tenant
 			if err := tx.First(&tenant, row.Incarnation).Error; err != nil {
@@ -304,7 +317,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 				return errActivationFenced
 			}
 		}
-		if row.Revision != row.ExpectedEffectiveRevision+1 || p.Revision != expected || p.InstanceRevision != row.ExpectedEffectiveRevision-row.ExpectedRevision || (!pre && p.Requested != row.Target) {
+		if !row.onPolicy(p) {
 			return ErrControlAdmissionPolicyRevision
 		}
 		changes := map[string]any{"lease_owner": nil, "lease_until": nil, "updated_at": now}
