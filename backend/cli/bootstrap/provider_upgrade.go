@@ -139,6 +139,9 @@ func (u *providerUpgrade) preflight(ctx context.Context) error {
 	if err = u.routes(ctx); err != nil {
 		return err
 	}
+	if err = u.liveRollout(ctx); err != nil {
+		return err
+	}
 	// Includes escrow, role and marker checks, read-only adoption proof
 	// and the original finalization receipt. Never re-finalize a project.
 	if err = r.verify(ctx, true); err != nil {
@@ -183,6 +186,33 @@ func (u *providerUpgrade) installed(ctx context.Context) error {
 	return nil
 }
 
+// Before the first write of a new upgrade, the published release must be a
+// complete rollout of the revision Helm records: the broker settled, and every
+// identity and console pod, ReplicaSet and EndpointSlice matching that
+// revision's verified templates. A mixed or stale rollout is refused here,
+// while the console is still published and both databases are untouched.
+// A resumed upgrade has already written, so its later phases prove the
+// rollout of the revision they install instead.
+func (u *providerUpgrade) liveRollout(ctx context.Context) error {
+	r := u.r
+	if r.fence.lifecycle.state.Operation.Phase != completedPhase || r.phase != providerPublishPhase || u.completed() {
+		return nil
+	}
+	live := r
+	if r.sourceRevision(r.last.Version) {
+		live = r.source
+	}
+	if err := live.brokerReady(ctx); err != nil {
+		return err
+	}
+	for _, name := range []string{identityService, providerService} {
+		if _, err := live.rollout(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (u *providerUpgrade) routes(ctx context.Context) error {
 	r := u.r
 	op := r.fence.lifecycle.state.Operation
@@ -215,6 +245,12 @@ func (u *providerUpgrade) routes(ctx context.Context) error {
 func (u *providerUpgrade) held(ctx context.Context) error {
 	r := u.r
 	l := r.fence.lifecycle
+	// A new upgrade records its plan in the same write that withdraws the
+	// published routes. A completed receipt beside any other Helm phase has
+	// no such write, so it would reach migration with no upgrade record.
+	if l.state.Operation.Phase == completedPhase && !u.completed() && r.phase != providerPublishPhase {
+		return errReceipt
+	}
 	if err := u.preflight(ctx); err != nil {
 		return err
 	}
@@ -252,6 +288,9 @@ func (u *providerUpgrade) held(ctx context.Context) error {
 
 func (u *providerUpgrade) migrate(ctx context.Context) error {
 	r, l := u.r, u.r.fence.lifecycle
+	if l.state.Operation.Upgrade == nil {
+		return errReceipt
+	}
 	for i := 0; i < 2; i++ {
 		done := l.state.Operation.Upgrade.Migrated
 		if done > i {
