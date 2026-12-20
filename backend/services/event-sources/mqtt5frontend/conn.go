@@ -26,6 +26,7 @@ type conn struct {
 	br *bufio.Reader
 
 	wmu       sync.Mutex
+	writeBy   time.Time // under wmu: when the authority for the packet being written ends, if it does
 	bw        *bufio.Writer
 	connected bool
 
@@ -589,7 +590,11 @@ func (c *conn) flushLocked() bool {
 }
 
 func (c *conn) writeDeadline() {
-	_ = c.nc.SetWriteDeadline(time.Now().Add(c.s.cfg.WriteTimeout))
+	due := time.Now().Add(c.s.cfg.WriteTimeout)
+	if !c.writeBy.IsZero() && c.writeBy.Before(due) {
+		due = c.writeBy
+	}
+	_ = c.nc.SetWriteDeadline(due)
 }
 
 func (c *conn) disconnect(code byte) {

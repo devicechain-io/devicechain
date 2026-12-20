@@ -10,6 +10,7 @@ import { X } from "lucide-react"
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
+import { useDialogFocus } from '@/components/ui/dialog-focus'
 
 // `SheetContent` reads this to decide whether to render the full-page
 // scrim. Radix's `Dialog.Root` already accepts `modal` and controls
@@ -93,10 +94,15 @@ interface SheetContentProps
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof SheetPrimitive.Content>,
   SheetContentProps
->(({ side = "right", className, children, modal, autoFocusOnOpen = true, onOpenAutoFocus, ...props }, ref) => {
+>(({ side = "right", className, children, modal, autoFocusOnOpen = true, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
   const { t } = useTranslation('common')
   const ctxModal = React.useContext(SheetModalContext)
   const isModal = modal ?? ctxModal
+  const openFocus = (event: Event) => {
+    if (!autoFocusOnOpen) event.preventDefault()
+    onOpenAutoFocus?.(event)
+  }
+  const focus = useDialogFocus(openFocus, onCloseAutoFocus)
   return (
     <SheetPortal>
       {isModal ? <SheetOverlay /> : null}
@@ -105,10 +111,7 @@ const SheetContent = React.forwardRef<
         // User-guide capture anchor; FormDrawer overrides it through props with "drawer".
         data-shot="sheet"
         className={cn(sheetVariants({ side }), 'max-sm:max-h-dvh max-sm:overflow-y-auto max-sm:overscroll-y-contain', className)}
-        onOpenAutoFocus={(e) => {
-          if (!autoFocusOnOpen) e.preventDefault()
-          onOpenAutoFocus?.(e)
-        }}
+        {...(isModal ? focus : { onOpenAutoFocus: openFocus, onCloseAutoFocus })}
         {...props}
       >
         {children}

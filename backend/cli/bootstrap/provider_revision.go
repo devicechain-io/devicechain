@@ -25,7 +25,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	typed "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/yaml"
@@ -158,11 +157,21 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 				fmt.Fprintf(&b, "---\n# Source: %s\n%s\n", name, files[name])
 			}
 		}
-		objects, err := manifestObjects(b.String())
+		manifest := b.String()
+		// dcctl withdraws the console route by UID. An old Helm uninstall
+		// must never delete it by name, even after a replacement.
+		if phase == providerPublishPhase {
+			const header = "kind: TLSRoute\nmetadata:\n  name: " + consoleRoute + "\n"
+			if strings.Count(manifest, header) != 1 {
+				return errRevision
+			}
+			manifest = strings.Replace(manifest, header, header+"  annotations:\n    helm.sh/resource-policy: keep\n", 1)
+		}
+		objects, err := manifestObjects(manifest)
 		if err != nil {
 			return err
 		}
-		r.phases[i] = phaseRender{b.String(), objects, providerInstallValues(r.p, r.img, phase)}
+		r.phases[i] = phaseRender{manifest, objects, providerInstallValues(r.p, r.img, phase)}
 	}
 	// No workload or Service may change under an already completed proof.
 	pub := maps.Clone(r.phases[providerPublishPhase].objects)
@@ -228,19 +237,20 @@ func (r *providerRollout) readRevision(ctx context.Context) error {
 }
 
 func (r *providerRollout) guard(ctx context.Context) error {
-	if err := r.fence.check(ctx); err != nil {
-		return err
-	}
-	if err := r.checkRelease(ctx); err != nil {
-		return err
-	}
 	return r.fence.check(ctx)
 }
 
 func (r *providerRollout) checkRelease(ctx context.Context) error {
 	ns, err := r.c.typed.CoreV1().Namespaces().Get(ctx, r.p.Namespace, metav1.GetOptions{})
-	if err != nil || ns.Status.Phase != v1.NamespaceActive || ns.DeletionTimestamp != nil || ns.Annotations[providerPolicyAttestation] != "true" || !r.c.ownsObserver(ctx, r.p.Namespace) {
+	if err != nil || instanceOwned(ns.Name, ns.Labels) || ns.Status.Phase != v1.NamespaceActive || ns.DeletionTimestamp != nil || ns.Annotations[providerPolicyAttestation] != "true" || !r.c.ownsObserver(ctx, r.p.Namespace) {
 		return errTarget
+	}
+	if l := r.fence.lifecycle; l != nil && l.current != nil {
+		s := l.state
+		helm, e := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, helmReleaseSecretName(s.Release, s.Revision), metav1.GetOptions{})
+		if e != nil || helm.UID != s.RevisionUID || helm.DeletionTimestamp != nil {
+			return errRevision
+		}
 	}
 	last, err := r.history(ctx, nil).Last(FleetManagerReleaseName)
 	if err != nil || last.Version != r.last.Version || last.Info == nil || last.Info.Status != r.last.Info.Status || last.Info.Description != r.last.Info.Description || last.Info.Notes != r.last.Info.Notes || last.Manifest != r.last.Manifest || !reflect.DeepEqual(last.Config, r.last.Config) {
@@ -262,19 +272,41 @@ func (r *providerRollout) begin(ctx context.Context, phase providerInstallPhase)
 	if phase == providerPublishPhase {
 		rel.Info.Notes = publicationRecord{Operation: rand.Text(), Workload: r.workload}.notes()
 	}
+	l := r.fence.lifecycle
+	key := helmReleaseSecretName(rel.Name, rel.Version)
+	if err := l.plan(ctx, "create Secret/"+key, lifecyclePhases[phase]); err != nil {
+		return err
+	}
+	api := r.c.typed.CoreV1().Secrets(r.p.Namespace)
 	if err := r.history(ctx, nil).Create(rel); err != nil {
 		return errRevision
 	}
 	if r.readRevision(ctx) != nil || r.last.Version != rel.Version || r.last.Info.Notes != rel.Info.Notes || r.phase != phase || r.last.Info.Status != release.StatusPendingUpgrade {
 		return errRevision
 	}
-	return nil
+	obj, err := api.Get(ctx, key, metav1.GetOptions{})
+	if err != nil || obj.UID == "" || obj.DeletionTimestamp != nil {
+		return errRevision
+	}
+	next := l.state
+	next.Operation.Withdrawal = nil
+	if phase == providerPublishPhase {
+		next.Operation.Withdrawal = r.withdrawal()
+	}
+	next.PreviousRevisionUID = next.RevisionUID
+	next.Revision, next.RevisionUID = rel.Version, obj.UID
+	next.Operation.Pending, next.Operation.NextPhase, next.Operation.Phase = "", "", lifecyclePhases[phase]
+	return l.save(ctx, next)
 }
 
 func (r *providerRollout) status(ctx context.Context, version int, status release.Status) error {
 	api := &revisionSecrets{SecretInterface: r.c.typed.CoreV1().Secrets(r.p.Namespace), work: ctx}
 	obj, err := api.Get(ctx, helmReleaseSecretName(FleetManagerReleaseName, version), metav1.GetOptions{})
 	if err != nil {
+		return errRevision
+	}
+	s := r.fence.lifecycle.state
+	if !(version == s.Revision && obj.UID == s.RevisionUID || version == s.Revision-1 && obj.UID == s.PreviousRevisionUID) {
 		return errRevision
 	}
 	rel, err := r.history(ctx, nil).Get(FleetManagerReleaseName, version)
@@ -346,8 +378,12 @@ func (r *providerRollout) stamp(obj *unstructured.Unstructured, attempt int) {
 	obj.SetAnnotations(ann)
 }
 func (r *providerRollout) owned(obj metav1.Object) bool {
+	return providerOwned(obj, r.p.Namespace, r.scope())
+}
+
+func providerOwned(obj metav1.Object, ns, scope string) bool {
 	ann := obj.GetAnnotations()
-	return obj.GetNamespace() == r.p.Namespace && obj.GetDeletionTimestamp() == nil && obj.GetUID() != "" && obj.GetResourceVersion() != "" && obj.GetLabels()["app.kubernetes.io/managed-by"] == "Helm" && ann["meta.helm.sh/release-name"] == FleetManagerReleaseName && ann["meta.helm.sh/release-namespace"] == r.p.Namespace && ann[installScope] == r.scope()
+	return obj.GetNamespace() == ns && obj.GetDeletionTimestamp() == nil && obj.GetUID() != "" && obj.GetResourceVersion() != "" && obj.GetLabels()["app.kubernetes.io/managed-by"] == "Helm" && ann["meta.helm.sh/release-name"] == FleetManagerReleaseName && ann["meta.helm.sh/release-namespace"] == ns && ann[installScope] == scope
 }
 
 // The only mutable objects in the private transition are the identity
@@ -361,16 +397,13 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 			if wanted == nil {
 				continue
 			}
-			resource := strings.ToLower(kind) + "s"
-			if kind == "NetworkPolicy" {
-				resource = "networkpolicies"
-			}
-			gvr := schema.FromAPIVersionAndKind(wanted.GetAPIVersion(), kind).GroupVersion().WithResource(resource)
+			gvr := providerResource(wanted)
 			api := r.c.dyn.Resource(gvr).Namespace(r.p.Namespace)
 			live, err := api.Get(ctx, name, metav1.GetOptions{})
 			missing := apierrors.IsNotFound(err)
 			refusal := fmt.Errorf("%s ownership or private configuration unverified", key)
-			if !missing && (err != nil || !r.owned(live)) {
+			l := r.fence.lifecycle
+			if missing && l.state.Objects[key] != "" || !missing && (err != nil || !r.owned(live) || live.GetUID() != l.state.Objects[key]) {
 				return refusal
 			}
 			obj := wanted.DeepCopy()
@@ -396,6 +429,11 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 			if err = r.guard(ctx); err != nil {
 				return err
 			}
+			if missing {
+				if err = l.plan(ctx, "create "+key, ""); err != nil {
+					return err
+				}
+			}
 			err = providerWrite(ctx, r.fence.claim, key, func(ctx context.Context) error {
 				var e error
 				if missing {
@@ -408,6 +446,13 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 			// Updates change resourceVersion even when admission leaves the spec alone.
 			obj.SetResourceVersion("")
 			if err != nil || !r.owned(live) || !containsDesired(live.Object, obj.Object) {
+				return refusal
+			}
+			if missing {
+				if err = l.observed(ctx, key, live.GetUID(), ""); err != nil {
+					return err
+				}
+			} else if live.GetUID() != l.state.Objects[key] {
 				return refusal
 			}
 		}

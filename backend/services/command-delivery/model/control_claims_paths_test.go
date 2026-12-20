@@ -42,6 +42,8 @@ const (
 	claimsES  = "services/event-sources/"
 	claimsOTA = "services/update-management/"
 	claimsDL  = "core/cmddownlink/"
+	claimsMSG = "core/messaging/"
+	claimsED  = "edge/dc-edge-agent/"
 )
 
 var claimsPaths = []claimsPath{
@@ -78,9 +80,11 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_group_scoping.go", "Api.reconcileAttributePatchOnTx", "reconcileDeclaredConfiguration", "prepareConfigurationAdmission", nil},
 	{claimsDM + "model/api_configuration.go", "Api.reconcileDeviceConfigurationOnTx", "reconcileDeclaredConfiguration", "", nil},
 	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "PublishDesiredConfiguration", "", nil},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.publishLatestConfiguration", "PublishDesiredConfiguration", "", &claimsException{1, "Lifecycle refresh replays an already committed configuration revision."}},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "PublishDesiredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "sendDesiredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.publishLatestConfiguration", "sendDesiredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "sendDesiredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "PublishDesiredConfiguration", "",
+		&claimsException{2, "One dormant fast path and one verified SHADOW delivery under the owner lock."}},
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
 	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
@@ -97,9 +101,57 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/agent_execution.go", "Api.executeCommandProposalAttempt", "insertProposalCommandTx", "", nil},
 	// The one caller admits the enqueue in the same transaction.
 	{claimsCD + "model/agent_execution.go", "Api.insertProposalCommandTx", "write Command", "admitEnqueue", nil},
+	// Counted broker publish: sweep, nudge, and re-enable all converge here.
+	{claimsCD + "main.go", "createNatsComponents", "NewWriter:DeviceCommands", "", nil},
+	{claimsDM + "main.go", "createNatsComponents", "NewWriter:DeviceDesired", "", nil},
+	{claimsOTA + "main.go", "createNatsComponents", "NewWriter:DeviceDesired", "", nil},
+	{claimsLW + "main.go", "newCommandReader", "NewReader:DeviceCommands", "", nil},
+	{claimsSP + "main.go", "newCommandReader", "NewReader:DeviceCommands", "", nil},
+	{claimsOC + "main.go", "buildLpwan", "NewReader:DeviceCommands", "", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverPendingCommands", "deliverTenantBatch", "", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.DrainDevice", "deliverTenantBatch", "", nil},
+	{claimsCD + "processor/DisabledGate.go", "CommandDeliveryProcessor.ResumeDevice", "deliverTenantBatch", "", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverTenantBatch", "deliverCommand", "", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "EnterShadowSend", "", nil},
+	{claimsCD + "processor/broker_handoff.go", "CommandDeliveryProcessor.deliverReservedCommand", "PrepareDeviceSend", "Reserve", nil},
+	{claimsCD + "processor/broker_handoff.go", "CommandDeliveryProcessor.deliverReservedCommand", "reservation.Send", "PrepareDeviceSend", nil},
+	{claimsDL + "reservations.go", "ReservationClient.Reserve", "ReserveDispatch", "", nil},
+	{claimsDL + "reservations.go", "ReservedDispatch.Send", "BeginSend", "", nil},
+	{claimsDL + "reservations.go", "ReservedDispatch.Send", "grant.Consume", "BeginSend", nil},
+	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "once.Consume", "BeginSend", nil},
+	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "grant.Consume", "BeginSend", nil},
+	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "wire.exchange", "", nil},
+	{claimsLW + "downlink/reservations.go", "coapDatagrams.exchange", "conn.Do", "", nil},
+	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "once.Consume", "BeginSend", nil},
+	{claimsSP + "host/commands.go", "Client.putOnWire", "permit.Consume", "", nil},
+	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "SendOnce.Consume", "", nil},
+	// Only MQTT qualifies. Adapter sites are refused at reserve AND begin,
+	// including reservations surviving from a more permissive build.
+	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "validSite", "", nil},
+	{claimsCD + "model/dispatch_send.go", "DispatchStore.BeginSend", "validSite", "", nil},
+	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "BeginSend", "", nil},
+	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "w.Write", "", nil},
+	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "ReserveDispatch", "", nil},
+	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "BeginSend", "ReserveDispatch", nil},
+	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "ReserveDispatch", "", nil},
+	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "BeginSend", "", nil},
+	{claimsSP + "downlink/handoff.go", "Dispatcher.reserveHandoff", "ReserveDispatch", "", nil},
+	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "BeginSend", "", nil},
+	{claimsSP + "downlink/handoff.go", "Dispatcher.claimLive", "claimer.ClaimDispatch", "", nil},
+	{claimsSP + "downlink/handoff.go", "Dispatcher.claimWake", "claimer.Claim", "", nil},
+	{claimsSP + "host/commands.go", "Client.putOnWire", "sendCommand", "", &claimsException{2, "Legacy confirmation and single-use reservation publication."}},
+	// The independent MQTT 5 session queue also sends on PUBACK.
+	{claimsES + "mqtt5frontend/downlink.go", "conn.deliver", "sendDownlink", "", nil},
+	{claimsES + "mqtt5frontend/downlink.go", "conn.onDownlinkAck", "sendDownlink", "", nil},
+	{claimsES + "mqtt5frontend/downlink.go", "conn.sendDownlink", "bw.Write", "", &claimsException{2, "Prefix and payload are one policy-checked packet."}},
+	{claimsES + "mqtt5frontend/downlink.go", "conn.sendDownlink", "mayDownlink", "", nil},
+	// The remaining per-device writers are responses and reports flowing upstream.
+	{claimsES + "processor/store_forwarder.go", "StoreForwarder.forward", "WriteToDevice", "", &claimsException{1, "Forwards reports and responses from the MQTT store."}},
+	{claimsLW + "downlink/dispatcher.go", "Dispatcher.publishResponse", "WriteToDevice", "", &claimsException{1, "Returns a device result."}},
+	{claimsDL + "wire.go", "PublishResponseContext", "WriteToDevice", "", &claimsException{1, "Returns a device result."}},
 	// Broker publish and HTTP pull/re-pull.
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteToDevice", "CheckDispatchHandoff", nil},
-	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "EnterShadowSend", nil},
 	{claimsCD + "model/api.go", "Api.MarkSent", "applyDispatch", "", nil},
 	// pullCommands appends only what its claim callback won; each caller supplies a callback that
 	// reaches the claim (PullCommands: claimForPull -> applyDispatch; the HTTP handoff: ReserveDispatch).
@@ -145,7 +197,9 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.executeAndReport", "exec.Execute", "", nil},
 	// Ops.Execute is the legacy exchange, reached only through executeAndReport after the claim
 	// above. The reservation path sends through the CD-granted Consume callback in
-	// downlink/reservations.go, never through these two calls.
+	// downlink/reservations.go, never through these three calls.
+	// A read is a command too: GET carries lwm2m.read and lwm2m.readDeviceInfo to the device.
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Get", "", nil},
 	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Put", "", nil},
 	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Post", "", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", nil},
@@ -168,12 +222,39 @@ var claimsPaths = []claimsPath{
 	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Enqueue", "", nil},
 	// Every network-server client now builds a preparedEnqueue and sends through it: Enqueue after
 	// the adapter's claim, or the reservation path's Consume callback in lpwan/reservation.go.
+	{claimsOC + "lpwan/chirpstack.go", "ChirpStack.Enqueue", "request.send", "", nil},
+	{claimsOC + "lpwan/tts.go", "TTS.Enqueue", "request.send", "", nil},
+	{claimsOC + "lpwan/webhook.go", "Webhook.Enqueue", "request.send", "", nil},
+	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "request.send", "", nil},
 	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "client.Do", "", nil},
+	{claimsOTA + "model/api_updates.go", "Api.publishAssignment", "api.publish", "admitUpdate", nil},
+	{claimsOTA + "model/api_updates.go", "Api.publishCancel", "api.publish", "", &claimsException{1, "Cancellation must remain available during a fence."}},
+	{claimsOTA + "model/api_updates.go", "Api.publish", "PublishDesired", "", nil},
+	{claimsOTA + "model/api_updates.go", "Api.PublishGrant", "PublishDesired", "admitUpdate", nil},
+	{claimsOTA + "model/api_updates.go", "Api.publishCurrentAssignment", "publishAssignment", "", nil},
+	{claimsOTA + "model/api_updates.go", "Api.PublishSyncAnswer", "publishAssignment", "", nil},
+	{claimsOTA + "processor/reports_consumer.go", "ReportsConsumer.grant", "GrantDownload", "", nil},
+	{claimsOTA + "processor/reports_consumer.go", "ReportsConsumer.grant", "PublishGrant", "GrantDownload", nil},
+	{claimsOTA + "download/download.go", "Handler.ServeHTTP", "ResolveDownload", "", nil},
 	// TODO(OTA assignment): wire firmware claim admission in v2.1.
 	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "",
 		&claimsException{1, "OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."}},
 	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
+	{claimsLW + "observe/manager.go", "Manager.observeOne", "conn.DoObserve", "",
+		&claimsException{1, "Telemetry subscription the platform opens itself. It carries no operator command and changes nothing on the device."}},
+	// The edge agent redelivers commands from its own durable inbox, where no cloud fence reaches.
+	// Reviewed exemption: no cloud service publishes on a gateway's command subject, so the inbox
+	// stays empty. The GatewayDeviceSubject entries hold that premise. Routing commands to devices
+	// behind a gateway has to add a route exclusion for the inbox first.
+	{claimsED + "agent/commands.go", "Agent.deliverCommand", "adapter.Deliver", "", &claimsException{1, "Gateway command routing is not available in the cloud yet."}},
+	{claimsED + "agent/commands.go", "mqttChildAdapter.Deliver", "client.Publish", "", &claimsException{1, "Gateway command routing is not available in the cloud yet."}},
+	{claimsED + "agent/commands.go", "Agent.sealedPublish", "js.PublishMsg", "", &claimsException{1, "Stores a message in the agent's own inbox or answer stream."}},
+	{claimsED + "agent/commands.go", "Agent.emitReplay", "js.PublishMsg", "", &claimsException{1, "Repeats a stored device answer to the cloud."}},
+	{claimsED + "agent/uplink.go", "Uplink.Begin", "c.Publish", "", &claimsException{1, "Forwards events and answers from the agent to the cloud."}},
+	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
+	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
+	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
 	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "",
 		&claimsException{1, "OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."}},
 }
@@ -219,6 +300,8 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 	fset := token.NewFileSet()
 	root := filepath.Join("..", "..", "..")
 	var files, examined int
+	coap := claimsCoAPDomains(t, root)
+	seenEdge, seenCoAP := false, false
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -239,7 +322,9 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		file := filepath.ToSlash(rel)
 		domain := claimsDomain(file)
 		targets := watched[domain]
-		if targets == nil {
+		// A new service is precisely where an unclassified sender can hide.
+		// Watch transport and claim APIs across domains, including new ones.
+		if targets == nil && !strings.HasPrefix(file, "services/") && !strings.HasPrefix(file, "core/") && !strings.HasPrefix(file, "edge/") {
 			return nil
 		}
 		body, err := os.ReadFile(name)
@@ -270,7 +355,13 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 			}
 			calls := claimsCalls(decl)
 			for _, call := range calls {
-				effect := claimsEffect(call, targets)
+				effect := claimsWireSend(call, coap[domain], strings.HasPrefix(file, "edge/"))
+				if effect == "" {
+					effect = claimsEffect(call, targets)
+				} else {
+					seenCoAP = seenCoAP || coap[domain]
+					seenEdge = seenEdge || strings.HasPrefix(file, "edge/")
+				}
 				if effect == "" {
 					continue
 				}
@@ -305,8 +396,8 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("examined %d actuation calls in %d production Go files", examined, files)
-	if examined == 0 {
-		t.Error("no production actuation calls found")
+	if examined == 0 || !seenCoAP || !seenEdge {
+		t.Errorf("the scan missed a whole area: %d calls, CoAP %t, edge %t", examined, seenCoAP, seenEdge)
 	}
 	for _, path := range claimsPaths {
 		positions := seen[site{path.file, path.caller, path.effect}]
@@ -447,10 +538,79 @@ var claimsTables = map[string]string{
 
 var claimsSQLWrite = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from)\s+(?:[\w"-]+\.)?"?(commands|entity_attributes|entity_attribute_generations|update_assignments|device_configuration_revisions)"?\b`)
 
+// claimsCoAPDomains names the services that use the CoAP library in any file. A connection can be
+// passed to a file that does not import it, so the whole service is watched.
+func claimsCoAPDomains(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	domains := make(map[string]bool)
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		src, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		for _, spec := range src.Imports {
+			if strings.Contains(spec.Path.Value, "/go-coap/") {
+				domains[claimsDomain(filepath.ToSlash(rel))] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return domains
+}
+
+// claimsWireSend recognises a direct send on a device connection by its method, whatever the
+// receiver is called: every CoAP exchange in a service that speaks CoAP, and every publish or
+// child delivery in the edge tree.
+func claimsWireSend(call claimsCall, coap, edge bool) string {
+	qualified := claimsQualifiedName(call)
+	if qualified == "" {
+		return ""
+	}
+	_, method, _ := strings.Cut(qualified, ".")
+	if coap {
+		switch method {
+		case "Get", "Put", "Post", "Delete", "Do", "Observe", "DoObserve", "WriteMessage":
+			switch qualified {
+			case "slices.Delete", "once.Do", "stopOnce.Do":
+				return ""
+			}
+			return qualified
+		}
+	}
+	if edge {
+		switch method {
+		case "Publish", "PublishMsg", "PublishRequest", "PublishAsync", "PublishMsgAsync", "Request", "RequestMsg", "Respond", "RespondMsg", "Deliver":
+			return qualified
+		}
+	}
+	return ""
+}
+
 func claimsEffect(call claimsCall, watched map[string]bool) string {
 	name := claimsName(call.Fun)
 	if qualified := claimsQualifiedName(call); watched[qualified] {
 		return qualified
+	}
+	switch name {
+	case "WriteToDevice", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject":
+		return name
+	case "NewReader", "NewWriter":
+		if len(call.Args) > 0 {
+			switch subject := claimsName(call.Args[0]); subject {
+			case "DeviceCommands", "DeviceDesired", "SubjectDeviceCommands", "SubjectDeviceDesired", "SegmentCommands":
+				return name + ":" + subject
+			}
+		}
 	}
 	if watched[name] {
 		return name
@@ -541,4 +701,103 @@ func claimsMentions(node ast.Node, typ, table string) bool {
 	}
 	ast.Inspect(node, visit)
 	return found
+}
+
+// Plant a sender in a service with no reviewed paths. Domain-local watches
+// alone would silently skip all of these.
+func TestUnknownCommandSendersNeedReview(t *testing.T) {
+	src, err := parser.ParseFile(token.NewFileSet(), "newservice.go", `package newservice
+	func deliver() {
+		m.NewWriter(streams.DeviceCommands)
+		m.NewReader(streams.DeviceDesired)
+		w.WriteToDevice(ctx, token, msg)
+		a.MarkSentByToken(ctx, token)
+		a.ConfirmDispatch(ctx, token, nonce)
+		a.PullCommands(ctx, device, limit)
+		c.BeginSend(ctx, req)
+		c.sendDownlink(packet)
+	}`, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range claimsCalls(src.Decls[0]) {
+		if claimsEffect(call, nil) == "" {
+			t.Errorf("unclassified command sender %s escaped review", claimsName(call.Fun))
+		}
+	}
+	wire, err := parser.ParseFile(token.NewFileSet(), "wire.go", `package wire
+	func send() {
+		conn.Get(ctx, path)
+		s.device.Put(ctx, path, media, body)
+		peer.Post(ctx, path, media, body)
+		peer.Delete(ctx, path)
+		peer.Do(req)
+		peer.Observe(ctx, path, handler)
+		peer.WriteMessage(msg)
+	}`, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range claimsCalls(wire.Decls[0]) {
+		if claimsWireSend(call, true, false) == "" {
+			t.Errorf("unclassified CoAP send %s escaped review", claimsQualifiedName(call))
+		}
+	}
+	edge, err := parser.ParseFile(token.NewFileSet(), "edge.go", `package edge
+	func send() {
+		local.Publish(topic, 1, false, body)
+		nc.PublishMsg(msg)
+		nc.Request(subject, body, wait)
+		adapter.Deliver(ctx, child, body)
+	}`, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range claimsCalls(edge.Decls[0]) {
+		if claimsWireSend(call, false, true) == "" {
+			t.Errorf("unclassified edge send %s escaped review", claimsQualifiedName(call))
+		}
+	}
+}
+
+// A new handoff site needs a decision even before anyone wires its sender.
+func TestCommandHandoffSiteInventory(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "core", "handoff")
+	want := []string{"SiteHTTPPull", "SiteLPWAN", "SiteLwM2MLive", "SiteLwM2MWake", "SiteMQTT", "SiteSparkplugLive", "SiteSparkplugWake"}
+	var got []string
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range src.Decls {
+			group, ok := decl.(*ast.GenDecl)
+			if !ok || group.Tok != token.CONST {
+				continue
+			}
+			site := false
+			for _, spec := range group.Specs {
+				values := spec.(*ast.ValueSpec)
+				if values.Type != nil || len(values.Values) > 0 {
+					site = claimsName(values.Type) == "Site"
+				}
+				for _, id := range values.Names {
+					if site || strings.HasPrefix(id.Name, "Site") {
+						got = append(got, id.Name)
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(want, got) {
+		t.Fatalf("review reserve, begin and exclusion for each site: got %v, want %v", got, want)
+	}
 }

@@ -7,7 +7,47 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"gorm.io/gorm"
 )
+
+// requireShadowRoute checks the durable owner under its shared stage
+// lock. A caller changing a setting keeps the lock through commit.
+func (api *Api) requireShadowRoute(tx *gorm.DB) error {
+	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+	if err != nil {
+		return err
+	}
+	if active.Verified {
+		return errControlDeferred
+	}
+	return nil
+}
+
+// CheckMQTT5Session prevents a new Preview CONNECT from reopening the
+// route. It cannot retract an existing session or a queued downlink.
+func (api *Api) CheckMQTT5Session(ctx context.Context) error {
+	return api.RDB.DB(ctx).Transaction(api.requireShadowRoute)
+}
+
+// DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
+// unreadable policy is an error, never SHADOW. It reads the policy in every build, because a
+// listener that can enforce may ask a pod that cannot during an upgrade.
+func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
+	mode := control.ModeShadow
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+		if active.Verified {
+			mode = active.Mode
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return mode, nil
+}
 
 // CommandChannelAccess is what the HTTP command endpoints learn about a device that presented an
 // access token: who it is and how its type delivers commands.

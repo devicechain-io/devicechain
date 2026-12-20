@@ -246,7 +246,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			}
 		}
 		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
-		blockers := census.ActivationBlockers()
+		blockers := census.ActivationBlockers(in.Tenant)
 		if !c.armed() {
 			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ENFORCEMENT_UNAVAILABLE"})
 		}

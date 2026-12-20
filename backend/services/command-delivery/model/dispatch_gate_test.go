@@ -133,6 +133,7 @@ func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, 
 func newDispatchFixture(t *testing.T) *dispatchFixture {
 	t.Helper()
 	api, ctx := commandActivationFixture(t)
+	api.qualifyAdapterSites = true
 	ctx = context.WithValue(ctx, dispatchClaimKey{}, false)
 	c := enqueueFor(t, api, ctx, "command", "pump")
 	f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: h.GateOpen}}
@@ -276,6 +277,55 @@ func TestDispatchLostBeginSurvivesExpiryAndCancellation(t *testing.T) {
 	require.ErrorIs(t, err, errControlDeferred)
 	_, err = f.Seal(f.ctx, f.seal)
 	require.NoError(t, err)
+}
+
+// The response claims never enter EnterShadowSend. Even current admission
+// evidence cannot substitute for the private participant of ReserveDispatch.
+func TestExcludedResponseClaims(t *testing.T) {
+	f := newDispatchFixture(t)
+	f.API.qualifyAdapterSites = false
+	api, ctx := f.API, f.ctx
+	cmd := commandRow(t, api, ctx, f.request.Body.CommandToken)
+	scaleJournal(t, api)
+	refresh := func() {
+		cmd = loadOrFail(t, api, ctx, cmd.ID)
+		api.syncDispatchGroup(ctx, "acme", cmd.Name, dispatchControlEffect(*cmd), []Command{*cmd}, dispatchScanCapture{placement: api.RDB.EvidencePlacementOf(ctx), incarnation: rdb.TenantIncarnation{Known: true}, at: time.Now()})
+		var v commandControlVerdict
+		require.NoError(t, f.db.Take(&v).Error)
+		require.Equal(t, control.OutcomeAdmitted, v.Decision.Result)
+		require.Equal(t, cmd.DispatchNonce, v.DispatchNonce)
+	}
+	refresh()
+	t.Run("markCommandSent", func(t *testing.T) {
+		nonce, won, err := api.MarkSentByToken(ctx, cmd.Token)
+		require.ErrorIs(t, err, errControlDeferred)
+		require.False(t, won)
+		require.Empty(t, nonce)
+	})
+	checkPull := func(t *testing.T) {
+		claimed, err := api.claimForPull(ctx, cmd, cmd.DeviceToken)
+		require.ErrorIs(t, err, errControlDeferred)
+		require.Nil(t, claimed)
+		pulled, err := api.PullCommands(ctx, cmd.DeviceToken, 1)
+		require.NoError(t, err)
+		require.Empty(t, pulled)
+		require.Equal(t, cmd.DeliveryAttempts, loadOrFail(t, api, ctx, cmd.ID).DeliveryAttempts)
+	}
+	t.Run("pullCommands", checkPull)
+	send := f.reserve(t)
+	_, err := f.BeginSend(ctx, send)
+	require.NoError(t, err)
+	f.settle(t, send, h.ConfirmedHandoff, testDigest(send))
+	f.lapse(t, cmd.ID)
+	refresh()
+	t.Run("confirmCommandDispatch", func(t *testing.T) {
+		next, won, err := api.ConfirmDispatch(ctx, cmd.Token, cmd.DispatchNonce.String)
+		require.ErrorIs(t, err, errControlDeferred)
+		require.False(t, won)
+		require.Empty(t, next)
+		require.Equal(t, cmd.DispatchNonce, loadOrFail(t, api, ctx, cmd.ID).DispatchNonce)
+	})
+	t.Run("repull", checkPull)
 }
 
 func TestDispatchPrimaryRequiredDespiteCachedVerdict(t *testing.T) {

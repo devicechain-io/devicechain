@@ -149,7 +149,28 @@ func (c *conn) onDownlinkAck(pid uint16) {
 	}
 }
 
-// sendDownlink requires down.mu. Reserve a live identifier before writing the packet.
+// mayDownlink requires down.mu and wmu. The CONNECT grant and the enqueue decision can both predate
+// an activation, so a build that can enforce asks for the tenant's mode before each packet, a
+// PUBACK dequeue included. Only a current SHADOW answer lets the packet out, and only until the
+// returned time.
+func (c *conn) mayDownlink() (time.Time, bool) {
+	if c.grant == nil {
+		return time.Time{}, false
+	}
+	asked := time.Now()
+	until, ok := c.s.downlinkModes.shadow(c.ctx, c.grant.Tenant)
+	// The reader may have waited behind this answer with a PUBACK unread. That wait is not the
+	// device's, so it does not count against the deadlines of the packets already sent.
+	if waited := time.Since(asked); waited > time.Millisecond {
+		for id, due := range c.down.inflight {
+			c.down.inflight[id] = due.Add(waited)
+		}
+	}
+	return until, ok
+}
+
+// sendDownlink requires down.mu. Reserve a live identifier before writing the packet. Its
+// acknowledgment deadline starts here, before the wait for the write lock.
 func (c *conn) sendDownlink(out downlink) {
 	d := &c.down
 	if out.idAt != 0 {
@@ -171,6 +192,22 @@ func (c *conn) sendDownlink(out downlink) {
 	case <-c.done:
 		return
 	default:
+	}
+	if c.s.downlinkModes != nil {
+		until, ok := c.mayDownlink()
+		if !ok {
+			c.close()
+			return
+		}
+		// The grant can end during either wait. Its timer needs wmu to disconnect the session.
+		if c.grantExpired() {
+			return
+		}
+		if expires := c.grant.Expires; !expires.IsZero() && expires.Before(until) {
+			until = expires
+		}
+		c.writeBy = until
+		defer func() { c.writeBy = time.Time{} }()
 	}
 	c.writeDeadline()
 	if _, err := c.bw.Write(out.prefix); err != nil {

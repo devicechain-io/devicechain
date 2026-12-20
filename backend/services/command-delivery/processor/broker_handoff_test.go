@@ -21,6 +21,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBrokerHandoffRefusesAdapterRoute(t *testing.T) {
+	for _, route := range []routing{{transport: "integration", source: "integration:radio"}, {transport: "lwm2m"}, {transport: "sparkplug"}, {source: "integration:radio"}} {
+		proc, cmd, gate, writer := brokerFixture(t)
+		handled, err := proc.brokerDispatch(core.WithTenant(t.Context(), cmd.TenantId), cmd, route)
+		require.True(t, handled)
+		require.ErrorContains(t, err, "excluded")
+		require.Empty(t, gate.calls)
+		require.Zero(t, writer.publishes)
+	}
+}
+
 func TestBrokerHandoffConfirmed(t *testing.T) {
 	proc, cmd, gate, writer := brokerFixture(t)
 	require.NoError(t, dispatchWithReservations(t, proc, cmd))

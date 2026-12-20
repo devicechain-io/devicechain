@@ -10,10 +10,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-event-sources/model"
 	core "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +25,7 @@ import (
 type fakeAsyncWriter struct {
 	mu        sync.Mutex
 	submitted int
+	queuedAt  time.Time
 	outcome   error
 	draining  atomic.Int32
 	closed    atomic.Int32
@@ -31,6 +34,9 @@ type fakeAsyncWriter struct {
 func (w *fakeAsyncWriter) Submit(_ context.Context, msgs []messaging.Message, done func(error)) {
 	w.mu.Lock()
 	w.submitted += len(msgs)
+	if len(msgs) > 0 {
+		w.queuedAt = msgs[0].QueuedAt
+	}
 	err := w.outcome
 	w.mu.Unlock()
 	done(err)
@@ -38,6 +44,35 @@ func (w *fakeAsyncWriter) Submit(_ context.Context, msgs []messaging.Message, do
 func (w *fakeAsyncWriter) Settle(context.Context) error { return nil }
 func (w *fakeAsyncWriter) Draining()                    { w.draining.Add(1) }
 func (w *fakeAsyncWriter) Close()                       { w.closed.Add(1) }
+
+func TestExternalMQTTQueueAge(t *testing.T) {
+	es, _ := newTestMqttSource(t, nil)
+	es.onMessage(nil, &fakeMqttMessage{topic: "inst-1/acme/events",
+		payload: []byte(`{"device":"d","eventType":"Measurement","payload":{"entries":[{"measurements":{"a":"1"}}]}}`)})
+	require.Len(t, es.messages, 1)
+	raw := <-es.messages
+	require.False(t, raw.queuedAt.IsZero())
+	writer := &fakeAsyncWriter{}
+	p, err := NewAsyncEventPublisher(es.Id, buildOK, (&publishRecorder{}).hooks())
+	require.NoError(t, err)
+	p.SetWriter(writer)
+	defer p.Close()
+	es.messages <- raw
+	expired := raw
+	expired.queuedAt = time.Now().Add(-2 * time.Hour)
+	expired.done = func(err error) { require.ErrorIs(t, err, context.DeadlineExceeded) }
+	es.messages <- expired
+	expired.payload = []byte("invalid")
+	es.messages <- expired
+	close(es.messages)
+	NewDecodeWorker(1, es.Id, es.Decoder, es.messages, admitAllReadings, p.Publish,
+		func(string, string, []byte, error) error {
+			t.Fatal("expired external payload escaped to failed-decode")
+			return nil
+		}).Process()
+	require.Equal(t, 1, writer.submitted)
+	require.Equal(t, raw.queuedAt, writer.queuedAt)
+}
 
 type publishRecorder struct {
 	backpressured, failed atomic.Int32
@@ -211,4 +246,66 @@ func TestBuildRefusal(t *testing.T) {
 	require.NoError(t, BuildRefusal(context.Background()))
 	e := errors.New("x")
 	require.ErrorIs(t, BuildRefusal(WithBuildRefusal(e)), e)
+}
+
+func TestExternalMQTTDecodeExpiryCounted(t *testing.T) {
+	es, _ := newTestMqttSource(t, nil)
+	r := &publishRecorder{}
+	p, err := NewAsyncEventPublisher(es.Id, buildOK, r.hooks())
+	require.NoError(t, err)
+	defer p.Close()
+	es.publisher = p
+	es.initializeDecodeWorkers()
+	for _, payload := range []string{"invalid", `{"device":"d","eventType":"Measurement","payload":{"entries":[{"measurements":{"a":"1"}}]}}`} {
+		es.messages <- rawMessage{queuedAt: time.Now().Add(-2 * time.Hour), tenant: "acme", payload: []byte(payload)}
+	}
+	close(es.messages)
+	es.workersDone.Wait()
+	require.EqualValues(t, 2, r.failed.Load())
+	require.ErrorIs(t, r.lastErr.Load().(error), context.DeadlineExceeded)
+}
+
+func TestExternalMQTTRealWriterExpiry(t *testing.T) {
+	r := newExtRig(t, 1, false)
+	done := make(chan error, 1)
+	event, payload, err := NewJsonDecoder(nil).Decode([]byte(
+		`{"device":"d","eventType":"Measurement","payload":{"entries":[{"measurements":{"a":"1"}}]}}`), time.Time{})
+	require.NoError(t, err)
+	event.PublishQueuedAt = time.Now().Add(-2 * time.Hour)
+	r.pub.Publish("ext", "acme", event, payload, "", func(err error) { done <- err })
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("writer did not settle")
+	}
+	require.EqualValues(t, 1, r.failed.Load())
+	js, err := r.nc.JetStream()
+	require.NoError(t, err)
+	info, err := js.StreamInfo(messaging.StreamName(testInstance, streams.InboundEvents))
+	require.NoError(t, err)
+	require.Zero(t, info.State.Msgs)
+	event.PublishQueuedAt = time.Now()
+	r.pub.Publish("ext", "acme", event, payload, "", func(err error) { done <- err })
+	require.NoError(t, <-done)
+	info, err = js.StreamInfo(messaging.StreamName(testInstance, streams.InboundEvents))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.State.Msgs)
+	require.EqualValues(t, 1, r.failed.Load())
+}
+
+func TestExternalDecodeFailureKeepsAdmissionTime(t *testing.T) {
+	es, _ := newTestMqttSource(t, nil)
+	admitted := time.Now().Add(-time.Minute)
+	es.messages <- rawMessage{tenant: "acme", payload: []byte("invalid"), queuedAt: admitted}
+	close(es.messages)
+	var failure error
+	NewDecodeWorker(1, es.Id, es.Decoder, es.messages, admitAllReadings, es.publisher.Publish,
+		func(_ string, _ string, _ []byte, err error) error {
+			failure = err
+			return nil
+		}).Process()
+	var timed interface{ QueuedAt() time.Time }
+	require.ErrorAs(t, failure, &timed)
+	require.Equal(t, admitted, timed.QueuedAt())
 }

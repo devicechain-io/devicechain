@@ -86,6 +86,26 @@ var syncClock = func() time.Time { return time.Now().UTC() }
 // SystemActorDeviceSync is the actor recorded on a revision minted because a device synced.
 const SystemActorDeviceSync = "system:device-sync"
 
+// A sync or re-enable can deliver an old revision without a new write.
+// Check the current owner at the last common boundary and keep its shared
+// stage fence through publication. Unknown or staged policies defer delivery.
+func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) {
+	if !attributeClaimsEnabled {
+		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
+		return
+	}
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := api.requireShadowRoute(tx); err != nil {
+			return err
+		}
+		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
+		return nil
+	})
+	if err != nil {
+		log.Warn().Err(err).Str("device", token).Msg("Deferred desired configuration delivery at the tenant control fence.")
+	}
+}
+
 // publishMintedConfiguration delivers a freshly minted revision after its transaction has
 // committed. A nil revision (nothing minted) or a missing publisher is a no-op.
 //
@@ -106,7 +126,7 @@ func (api *Api) publishMintedConfiguration(ctx context.Context, deviceId uint, r
 	if rows[0].IsDisabled() {
 		return
 	}
-	api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, rows[0].Token, rev)
+	api.sendDesiredConfiguration(ctx, rows[0].Token, rev)
 }
 
 // publishLatestConfiguration delivers a device's latest stored configuration revision on its
@@ -141,7 +161,7 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 	if latest == nil {
 		return
 	}
-	api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, device.Token, latest)
+	api.sendDesiredConfiguration(ctx, device.Token, latest)
 }
 
 type deviceReportAppendTimeKey struct{}
@@ -269,7 +289,7 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 		return nil, err
 	}
 	if current != nil && api.DeviceDesiredPublisher != nil {
-		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, deviceToken, current)
+		api.sendDesiredConfiguration(ctx, deviceToken, current)
 	}
 	return current, nil
 }

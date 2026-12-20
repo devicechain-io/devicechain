@@ -63,6 +63,10 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
+		Path: "backend/core/rdb/rdb.go", Func: "RdbManager.ExecuteInitialize", Count: 1,
+		Why: "the fenced migration creates the functional area's schema inside the owner transaction. Only the quoted schema identifier varies and CREATE SCHEMA touches no tenant rows",
+	},
+	{
 		Path: "backend/services/command-delivery/model/control_activation.go", Func: "legacyDispatchGuardDormant", Count: 1,
 		Why: "readiness and activation inspect only PostgreSQL trigger and function metadata to verify the " +
 			"v1.16 dispatch guard stays disabled with its frozen source. The command and verdict table names identify catalog entries",

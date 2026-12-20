@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
@@ -40,10 +42,18 @@ type frontendAuthReply struct {
 	Probe       string `json:"probe,omitempty"`
 	JWT         string `json:"jwt,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// Mode answers a policy question. Probe echoes the question's key beside it.
+	Mode control.Mode `json:"mode,omitempty"`
 }
 
 type frontendTokenStatus interface {
 	DeviceTokenQuarantineStatus(context.Context, string) (*model.DeviceTokenTombstone, *model.TokenQuarantinedError, error)
+}
+
+// frontendPolicy is what the door reads about a tenant's control policy.
+type frontendPolicy interface {
+	CheckMQTT5Session(context.Context) error
+	DownlinkMode(context.Context) (control.Mode, error)
 }
 
 type frontendIncarnationLookup func(context.Context, string) (time.Time, error)
@@ -74,6 +84,9 @@ func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup fro
 	tokenStatus, ok := c.api.(frontendTokenStatus)
 	if !ok {
 		return errors.New("MQTT 5 authorization requires device token quarantine status")
+	}
+	if _, ok := c.api.(frontendPolicy); !ok {
+		return errors.New("MQTT 5 authorization requires the tenant control policy")
 	}
 	// A bound that evicts only broker sessions would admit past a device's Preview sessions.
 	if c.sessions != nil {
@@ -217,7 +230,7 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 			c.dropFrontend(frontendDropMalformed)
 			return
 		}
-		if probe && (req.Username != "" || req.ClientID != "" || len(req.Password) != 0) {
+		if (probe || req.PolicyTenant != "") && (req.Username != "" || req.ClientID != "" || len(req.Password) != 0) {
 			c.dropFrontend(frontendDropMalformed)
 			return
 		}
@@ -250,6 +263,17 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 				return false
 			}
 			return msg.Respond(sealed) == nil
+		}
+		// A policy question carries no credential and its answer grants nothing. The reply is
+		// sealed to the listener and tied to the question's key, so a replayed question only
+		// tells the listener again what is true now. It spends no entry of the replay store.
+		if req.PolicyTenant != "" {
+			if probe {
+				c.dropFrontend(frontendDropMalformed)
+				return
+			}
+			respond(c.frontendMode(ctx, req))
+			return
 		}
 		// The checks that need no credential store run before the request claims a replay
 		// entry, so a malformed username or a deleted tenant's reconnect storm spends none of
@@ -298,6 +322,22 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 	}()
 }
 
+// frontendMode answers the listener's question about one tenant. It reads the stored policy even
+// in a build that cannot enforce: during an upgrade the listener may already be the newer one, and
+// it closes a session it gets no SHADOW answer for.
+func (c *CalloutResponder) frontendMode(ctx context.Context, req messaging.MQTT5DoorRequest) frontendAuthReply {
+	policy, ok := c.api.(frontendPolicy)
+	if !ok {
+		return frontendAuthReply{Error: genericAuthFailure}
+	}
+	mode, err := policy.DownlinkMode(core.WithTenant(ctx, req.PolicyTenant))
+	if err != nil {
+		log.Warn().Err(err).Str("tenant", req.PolicyTenant).Msg("MQTT 5 Preview could not confirm a tenant's control mode; its downlinks are withheld.")
+		return frontendAuthReply{Error: genericAuthFailure}
+	}
+	return frontendAuthReply{Probe: req.UserNkey, Mode: mode}
+}
+
 func (c *CalloutResponder) authorizeFrontend(ctx context.Context, in messaging.MQTT5DoorRequest,
 	tokenStatus frontendTokenStatus) frontendAuthReply {
 	return c.authorizeFrontendGrant(ctx, in, tokenStatus, nil)
@@ -333,6 +373,12 @@ func (c *CalloutResponder) authorizeFrontendGrant(ctx context.Context, in messag
 		}
 	}
 	checkToken := func(ctx context.Context, token string) error {
+		if control.Enforced {
+			gate, ok := tokenStatus.(frontendPolicy)
+			if !ok || gate.CheckMQTT5Session(ctx) != nil {
+				return errors.New("MQTT 5 session exclusion unavailable")
+			}
+		}
 		_, refusal, err := tokenStatus.DeviceTokenQuarantineStatus(ctx, token)
 		if err != nil {
 			return err

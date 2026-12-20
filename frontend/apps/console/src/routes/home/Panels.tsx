@@ -34,9 +34,9 @@ const rolloutsPath = '/updates/rollouts';
 const approvalsPath = '/approvals';
 const dashboardsPath = '/dashboards';
 
-function PanelLink({ to, label, children }: { to: string; label?: string; children: ReactNode }) {
+function PanelLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} aria-label={label} className="inline-block rounded-sm font-medium text-foreground underline decoration-muted-foreground/60 underline-offset-4 hover:decoration-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+    <Link to={to} className="inline-block rounded-sm font-medium text-foreground underline decoration-muted-foreground/60 underline-offset-4 hover:decoration-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
       {children}
     </Link>
   );
@@ -107,8 +107,8 @@ export function AlarmsPanel({ canReadDevices }: { canReadDevices: boolean }) {
               return (
                 <li key={alarm.token} className={rowClass}>
                   <div className="min-w-0 break-words">
-                    <PanelLink to={to} label={t('alarmOnDevice', { alarm: name, device: originator })}>
-                      {name}
+                    <PanelLink to={to}>
+                      {name}{' '}
                       <span className="mt-0.5 block text-sm font-normal text-muted-foreground">{originator}</span>
                     </PanelLink>
                   </div>

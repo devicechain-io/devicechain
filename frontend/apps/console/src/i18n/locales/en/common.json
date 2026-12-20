@@ -10,6 +10,8 @@
   "cancel": "Cancel",
   "clear": "Clear",
   "close": "Close",
+  "notifications": "Notifications",
+  "skipToContent": "Skip to content",
   "listFilters": "Filters",
   "listFiltersCount": "Filters ({{count}})",
   "colActions": "Actions",

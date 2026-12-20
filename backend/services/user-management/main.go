@@ -675,7 +675,7 @@ func registerAdminHandler() {
 		dm, cd := infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint()
 		scan := claimreadiness.NewScanner(client, IdentityManager.IssueReadinessEvidenceToken, claimreadiness.InClusterInventory(Microservice.InstanceId), dm, cd)
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
-			return scan(ctx, tenant, revision).Blockers
+			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})
 		// No owner is wired: enforcement is off in this build and the owners serve no endpoint
 		// for it. A tenant that would need one is reported as RECOVERY_REQUIRED.

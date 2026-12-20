@@ -89,6 +89,26 @@ func TestESIMConcurrentDuplicateIsRefusedPostgres(t *testing.T) {
 			// An out-of-band duplicate is also refused by the unique index.
 			err := api.RDB.DB(ctx).Create(&DeviceESIM{ID: two.id, ESIMInventory: in}).Error
 			require.True(t, rdb.IsUniqueViolation(err))
+			require.NotContains(t, two.err.Error(), "89049032123451234512345678901235")
+			require.NotContains(t, two.err.Error(), "8947010000123456784")
+
+			// The winner can release just the contested identifier with a newer
+			// snapshot. The original loser can then claim it without a delete.
+			later := at.Add(time.Second)
+			next := ESIMInventory{Source: ESIMDeviceReport, ObservedAt: &later}
+			if in.EID != nil {
+				next.ICCID = strp("8947010000123456792")
+			} else {
+				next.EID = strp("89049032000000000000000000001230")
+			}
+			changed, err := api.RecordESIMObservation(ctx, one.id, next)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Equal(t, next.EID, storedESIM(t, api, ctx, one.id).EID)
+			require.Equal(t, next.ICCID, storedESIM(t, api, ctx, one.id).ICCID)
+			changed, err = api.RecordESIMObservation(ctx, two.id, in)
+			require.NoError(t, err)
+			require.True(t, changed)
 		})
 	}
 }
@@ -152,6 +172,7 @@ func TestESIMTenantIsolationAndPurgePostgres(t *testing.T) {
 	api := NewApi(mgr)
 	at := time.Now().Add(-time.Minute)
 	in := ESIMInventory{EID: strp("89049032123451234512345678901235"), ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+	holders := make(map[string]uint)
 	for _, tenant := range []string{"victim", "other"} {
 		ctx := core.WithTenant(t.Context(), tenant)
 		ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
@@ -159,12 +180,19 @@ func TestESIMTenantIsolationAndPurgePostgres(t *testing.T) {
 		changed, err := api.RecordESIMObservation(ctx, a.ID, in)
 		require.NoError(t, err)
 		require.True(t, changed)
-		page, err := api.Devices(ctx, DeviceSearchCriteria{EID: in.EID})
-		require.NoError(t, err)
-		require.EqualValues(t, 1, page.Pagination.TotalRecords)
-		require.Len(t, page.Results, 1)
-		require.Equal(t, a.ID, page.Results[0].ID)
-		require.Equal(t, in.ICCID, page.Results[0].ESIM.ICCID)
+		holders[tenant] = a.ID
+	}
+	for tenant, id := range holders {
+		ctx := auth.WithClaims(core.WithTenant(t.Context(), tenant), &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
+		for _, criteria := range []DeviceSearchCriteria{{EID: in.EID}, {ICCID: in.ICCID}} {
+			page, err := api.Devices(ctx, criteria)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, page.Pagination.TotalRecords)
+			require.Len(t, page.Results, 1)
+			require.Equal(t, id, page.Results[0].ID)
+			require.Equal(t, in.EID, page.Results[0].ESIM.EID)
+			require.Equal(t, in.ICCID, page.Results[0].ESIM.ICCID)
+		}
 	}
 	sys := core.WithSystemContext(t.Context())
 	plan, err := tenantpurge.Classify(sys, mgr.Database)
@@ -190,7 +218,7 @@ func TestESIMMigrationReplayPostgres(t *testing.T) {
 	mgr := postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
 	ctx := core.WithTenant(t.Context(), "esim-replay")
 	api := NewApi(mgr)
-	oldDevice, _ := esimPostgresDevices(t, api, ctx)
+	oldDevice, otherDevice := esimPostgresDevices(t, api, ctx)
 	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
 	at := time.Now().Add(-time.Minute)
 	inventory := ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
@@ -209,21 +237,40 @@ func TestESIMMigrationReplayPostgres(t *testing.T) {
 	require.NoError(t, conn.Exec(`UPDATE "device-management".devices SET name = ? WHERE tenant_id = ? AND id = ?`,
 		"legacy update", oldDevice.TenantId, oldDevice.ID).Error)
 	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
-	// Old pods journal a replacement but never issue inventory DML.
-	require.NoError(t, conn.Exec(`INSERT INTO "device-management".device_replacements
+	// Old pods journal a replacement but never issue inventory DML. The
+	// trigger must keep the claim until the old transaction actually commits.
+	replacedAt := at.Add(time.Second).Truncate(time.Microsecond)
+	const oldReplacement = `INSERT INTO "device-management".device_replacements
 		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
-		VALUES (?, ?, now(), '[]', 'new-unit', 'ACCESS_TOKEN')`, oldDevice.TenantId, oldDevice.ID).Error)
+		VALUES (?, ?, ?, '[]', 'new-unit', 'ACCESS_TOKEN')`
+	tx := conn.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(oldReplacement, oldDevice.TenantId, oldDevice.ID, replacedAt).Error)
+	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+	require.NoError(t, tx.Rollback().Error)
+	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+	require.NoError(t, conn.Exec(oldReplacement, oldDevice.TenantId, oldDevice.ID, replacedAt).Error)
 	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
 	// Even if the session survives a legacy swap and sends after commit,
 	// the old subject can never repopulate the row.
 	late := WithDeviceReportAppendTime(ctx, time.Now().Add(time.Minute))
 	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(api.ApplyDeviceESIMReport(late, oldDevice.Token, inventory)))
 	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
+	changed, err = api.RecordESIMObservation(ctx, oldDevice.ID, inventory)
+	require.NoError(t, err)
+	require.False(t, changed, "a queued report from the outgoing unit restored inventory")
+	after := replacedAt.Add(time.Second)
+	inventory.ObservedAt = &after
+	changed, err = api.RecordESIMObservation(ctx, otherDevice.ID, inventory)
+	require.NoError(t, err)
+	require.True(t, changed, "the incoming claim could not reuse the released identifier")
 	var swap DeviceReplacement
 	require.NoError(t, conn.Where("device_id = ?", oldDevice.ID).Take(&swap).Error)
 	early := WithDeviceReportAppendTime(ctx, at)
-	require.NoError(t, api.ApplyDeviceESIMReport(early, fmt.Sprintf("%s~%d", oldDevice.Token, swap.ID), inventory))
-	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+	legacy := ESIMInventory{ICCID: strp("8947010000123456792")}
+	require.NoError(t, api.ApplyDeviceESIMReport(early, fmt.Sprintf("%s~%d", oldDevice.Token, swap.ID), legacy))
+	require.Equal(t, legacy.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
 }
 
 // Block credential retirement after ReplaceDevice has locked the device.

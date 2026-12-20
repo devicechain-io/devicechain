@@ -123,7 +123,19 @@ func TestRecordESIMObservation(t *testing.T) {
 		require.Equal(t, strconv.FormatUint(uint64(old.ID), 10), event.EntityPK)
 		require.False(t, event.OccurredTime.Before(seedAt))
 		require.Empty(t, event.EntityLabel)
+		wire, err := json.Marshal(event)
+		require.NoError(t, err)
+		require.NotContains(t, string(wire), eid)
+		require.NotContains(t, string(wire), *seed.ICCID)
+		require.NotContains(t, string(wire), *report.ICCID)
 	}
+	// Even a projection of inventory without its parent Device must redact
+	// identifiers in generic JSON. The GraphQL projection is field-authorized.
+	wire, err := json.Marshal(fresh.ESIM)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), string(ESIMDeviceReport))
+	require.NotContains(t, string(wire), eid)
+	require.NotContains(t, string(wire), *report.ICCID)
 }
 
 func TestESIMValidation(t *testing.T) {
