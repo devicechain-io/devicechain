@@ -100,6 +100,7 @@ func (api *Api) FleetLatestMeasurement(ctx context.Context, target FleetLatestTa
 	// Resolve once and take admission on the projection's own database.
 	// Every replica uses the tenant's placement. ReadSnapshotDB checks that
 	// placement again and never waits for a second pool slot under the lock.
+	placement := api.RDB.EvidencePlacementOf(ctx)
 	db := api.RDB.DB(ctx)
 	var err error
 	if db.Dialector.Name() == "postgres" {
@@ -119,6 +120,12 @@ func (api *Api) FleetLatestMeasurement(ctx context.Context, target FleetLatestTa
 			return nil, refusal
 		}
 		return nil, &FleetLatestError{"FLEET_READ_UNAVAILABLE", "could not read the fleet total"}
+	}
+	// The second roster read can span a move between databases even with identical members.
+	// It cannot fire until a service routes tenants to databases, and none does yet: with one
+	// database the placement is constant. Stream placement moves no rows, so it is not asked.
+	if placement.Group < 0 || api.RDB.EvidencePlacementOf(ctx) != placement {
+		return nil, &FleetLatestError{"FLEET_READ_UNAVAILABLE", "tenant placement changed while reading the fleet total"}
 	}
 	return result, nil
 }

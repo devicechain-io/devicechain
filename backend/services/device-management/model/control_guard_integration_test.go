@@ -271,6 +271,40 @@ func TestClaimsV20DMRequiresReadCommitted(t *testing.T) {
 			require.NoError(t, db.Exec(tc.reset).Error)
 		})
 	}
+	// Exercise the real migration inside a rollback-only transaction. ALTER
+	// ROLE ALL is cluster-wide, so never commit this fixture, even on failure.
+	t.Run("membership defaults", func(t *testing.T) {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		run := func(q string) {
+			t.Helper()
+			require.NoError(t, tx.Exec(q).Error)
+		}
+		member, group := name+"_member", name+"_group"
+		run("CREATE ROLE " + group + " NOLOGIN")
+		run("CREATE ROLE " + member + " LOGIN")
+		run(`GRANT UPDATE ON "device-management".entity_attributes TO ` + group)
+		run(`GRANT USAGE ON SCHEMA "device-management" TO ` + group)
+		run("GRANT " + group + " TO " + member)
+		run("ALTER ROLE CURRENT_USER IN DATABASE " + name + " SET default_transaction_isolation='read committed'")
+		run("ALTER ROLE " + name + "_rt SET default_transaction_isolation='read committed'")
+		check := func(level, reset string) {
+			t.Helper()
+			err := schema.NewControlGuardV20Schema().Migrate(tx)
+			require.ErrorContains(t, err, `default_transaction_isolation is "`+level+`" for login "`+member+`"`)
+			require.ErrorContains(t, err, reset+" RESET default_transaction_isolation;")
+		}
+		run("ALTER ROLE ALL SET default_transaction_isolation='serializable'")
+		check("serializable", "ALTER ROLE ALL")
+		run("ALTER DATABASE " + name + " SET default_transaction_isolation='repeatable read'")
+		check("repeatable read", "ALTER DATABASE "+name)
+		run("GRANT " + group + " TO " + member + " WITH INHERIT FALSE")
+		run("ALTER ROLE " + member + " SET default_transaction_isolation='serializable'")
+		check("serializable", "ALTER ROLE "+member)
+		run("ALTER ROLE " + member + " IN DATABASE " + name + " SET default_transaction_isolation='read uncommitted'")
+		check("read uncommitted", "ALTER ROLE "+member+" IN DATABASE "+name)
+	})
 	// ALTER DATABASE does not repair an existing bridge pod's pool.
 	require.NoError(t, db.Exec("ALTER DATABASE "+name+" SET default_transaction_isolation='repeatable read'").Error)
 	old := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:guard]).DB(ctx)
