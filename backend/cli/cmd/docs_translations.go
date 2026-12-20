@@ -111,20 +111,23 @@ Run dcctl instances rewrite-storage --kube-context <context> after dcctl install
 an existing CRD to v1 storage. The command uses the verified control-plane snapshot
 receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
 fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
-interrupted rewrite.
+interrupted rewrite. If the command reports [v1] without valid rewrite proof, follow its
+instruction to restore v1beta1 to the CRD's status.storedVersions, then rerun it.
 
 A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
 checkpoint written by dcctl install already provides that proof.`,
 		spanish: "Inicia o reanuda la reescritura del almacenamiento de instancias en todo el clúster.\n\n" +
 			"Ejecuta `dcctl instances rewrite-storage --kube-context <context>` después de que `dcctl install` cambie a `v1` el almacenamiento de un CRD existente. " +
 			"El comando usa el recibo verificado de la instantánea del plano de control, mantiene el bloqueo del clúster, reescribe las instancias mediante el endpoint `v1`, " +
-			"comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida.\n\n" +
+			"comprueba un inventario actualizado y elimina `v1beta1` de `status.storedVersions`. Vuelve a ejecutarlo para reanudar una reescritura interrumpida. " +
+			"Si el comando indica `[v1]` sin una prueba válida de reescritura, sigue sus instrucciones para restaurar `v1beta1` en `status.storedVersions` de la CRD y vuelve a ejecutarlo.\n\n" +
 			"Para actualizar a v2, se exige una prueba de que solo se usa el almacenamiento `v1`. Si el CRD se creó con almacenamiento `v1`, " +
 			"el punto de control que registra `dcctl install` ya aporta esa prueba.",
 		chinese: "启动或继续整个集群的 Instance 存储重写。\n\n" +
 			"当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。" +
 			"该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，" +
-			"然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。\n\n" +
+			"然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，请重新运行该命令。" +
+			"如果命令报告 `[v1]` 但缺少有效的重写证明，请按提示将 `v1beta1` 恢复到 CRD 的 `status.storedVersions`，然后重试。\n\n" +
 			"升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
 	},
 	{

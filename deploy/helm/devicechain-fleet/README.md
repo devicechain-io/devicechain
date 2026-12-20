@@ -79,9 +79,13 @@ of the identity database, which holds the sealed signing key.
 
 ### Install the provider API
 
-Starting with the v2.0 Preview, use Helm with `provider.enabled: true` to add the
+Starting with the v2.0 Preview, `provider.enabled: true` adds the
 `devicechain-fleet-provider` Deployment and ClusterIP Service. The chart supplies
-HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
+HTTPS on port `9443`. Install a new provider with `dcctl fleet-manager provider install`;
+the steps below describe the chart's inputs and the grants it expects, not a separate
+install path. Upgrading a provider installed that way is not available in this Preview yet.
+A provider enabled on v1.18 through this chart keeps upgrading with `helm upgrade` and its
+values file; add `ca.crt` to its database Secret first.
 
 1. Prepare a separate PostgreSQL database with the release's
    [fleet migration chain](https://github.com/devicechain-io/devicechain/blob/main/backend/fleet/schema/migrations.go)
@@ -254,6 +258,10 @@ The `FleetManager` resource, the observer chart and its observer values are cove
 The optional provider and its chart settings remain in Preview.
 
 ## Enable the provider console
+
+Install the console on a new provider with `dcctl fleet-manager provider install`. These steps
+describe what the chart renders. Upgrading a provider installed that way is not available in this
+Preview yet; a provider enabled on v1.18 through this chart keeps its `helm upgrade` steps.
 
 Leave `provider.console` absent for the bearer-only API. Upgrade the Fleet
 database and apply the runtime grants first. Bootstrap the dedicated identity

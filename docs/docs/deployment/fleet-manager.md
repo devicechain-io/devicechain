@@ -83,6 +83,11 @@ The fleet manager writes a log line each time it observes the `FleetManager` rec
 
 To upgrade an observer-only installation, run `dcctl fleet-manager install` with the `dcctl`
 binary for the target version and the same context and namespace you used to install it.
+For a provider enabled on v1.18 through the Helm chart, use `helm upgrade` and pass your provider
+values file again, including `provider.enabled: true` and the provider image digest for the target
+release. Add `ca.crt` to the provider's database Secret first, as the v2.0 upgrade notes describe.
+Upgrading a provider installed with `dcctl fleet-manager provider install` is not available in this
+Preview yet.
 
 `dcctl fleet-manager install` refuses the following before changing anything:
 
