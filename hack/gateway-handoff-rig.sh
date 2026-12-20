@@ -802,7 +802,7 @@ EOF2
   {
     echo "ROUTE 3 ($mode): with one foreign application Ingress, v1.18.0 install --remove-legacy-ingress rc=$rc"
     diff "$EV/c5a-$mode-fp-before.txt" "$EV/c5a-$mode-fp-after3.txt" >/dev/null && echo "foreign ingress-nginx fingerprint UNCHANGED" || echo "foreign ingress-nginx fingerprint CHANGED"
-    echo "refusal: $(grep -E '^Error|Error:' "$L/c5a-$mode-3-foreign-ingress.log" | head -3)"
+    echo "refusal: $(sed -n '/^Error: ingress-nginx is still/,/^Move each/p' "$L"/*-c5a-"$mode"-3-foreign-ingress.log | sed -n '1,4p')"
   } | tee -a "$EV/c5a-$mode-result.txt"
 }
 cmd_c5b() {
