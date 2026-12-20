@@ -14,7 +14,7 @@ Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covere
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 
-With the snapshot preview enabled, you may see `BULK_CHANGES_NOT_ACTIVATED` when creating a snapshot bulk change after a device-management rollout, including one that enables striped accounting. One pod can report `startActivated` as `true` while another still refuses the request. Once all device-management replicas run the same build with the preview enabled, wait about 35 seconds and retry.
+After a device-management rollout, including one that sets `DC_FLEET_STRIPED_ACCOUNTING=true`, creating a snapshot bulk change can return the GraphQL code `BULK_CHANGES_NOT_ACTIVATED` with the message `snapshot writers have not converged`. Each replica checks the pods about every 5 seconds and needs 30 uninterrupted seconds of successful checks. Once all device-management pods run the same build with the 100,000-device snapshot preview enabled, allow about 35 seconds and retry the same request.
 
 ## Access {#access}
 
