@@ -68,6 +68,13 @@ func openDatabase(dsn string) (*gorm.DB, func(), error) {
 		pool.Close()
 		return nil, nil, errors.New("opening the fleet database failed")
 	}
+	// API-only chart installations have their own database contract.
+	if os.Getenv("DC_PROVIDER_ORIGIN") != "" {
+		if err := verifyConsoleDatabase(db); err != nil {
+			pool.Close()
+			return nil, nil, err
+		}
+	}
 	return db, func() { pool.Close() }, nil
 }
 

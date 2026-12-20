@@ -107,7 +107,7 @@ spec:
             {{- end }}
             - name: DC_PROVIDER_STANDING
               valueFrom:
-                secretKeyRef: {name: fleet-standing, key: credential}
+                secretKeyRef: {name: {{ .standingSecretName | default "fleet-standing" | quote }}, key: credential}
             {{- with .external }}
             - name: DC_PROVIDER_EXTERNAL_ISSUER
               value: {{ .issuer | quote }}
@@ -156,7 +156,7 @@ spec:
           emptyDir: {}
         - name: trust
           secret:
-            secretName: fleet-console-trust
+            secretName: {{ .trustSecretName | default "fleet-console-trust" | quote }}
             items:
               - {key: builtin.crt, path: builtin.crt}
               - {key: managed.json, path: managed.json}

@@ -35,6 +35,12 @@ type providerInventory struct {
 
 func (r *providerRollout) stamped(name, digest string) map[string]bool {
 	allowed := map[string]bool{digest: true}
+	if r.qualifiedSource {
+		for _, d := range r.sourceRunning[name] {
+			allowed[d] = true
+		}
+		return allowed
+	}
 	m, err := StampedReleaseManifest()
 	if err != nil {
 		return nil
@@ -185,18 +191,25 @@ func (r *providerRollout) endpointSlices(ctx context.Context, name string, inven
 	return nil
 }
 
-func (r *providerRollout) ready(ctx context.Context, console bool) error {
+func (r *providerRollout) brokerReady(ctx context.Context) error {
 	broker, err := r.c.typed.AppsV1().StatefulSets(r.p.Namespace).Get(ctx, brokerService, metav1.GetOptions{})
 	if err != nil || !r.owned(broker) || broker.Status.ObservedGeneration != broker.Generation || broker.Status.ReadyReplicas != 1 || broker.Status.UpdatedReplicas != 1 || broker.Status.CurrentRevision == "" || broker.Status.CurrentRevision != broker.Status.UpdateRevision {
 		return errors.New("identity broker rollout incomplete")
 	}
-	if _, err = r.rollout(ctx, identityService); err != nil {
+	return nil
+}
+func (r *providerRollout) ready(ctx context.Context, console bool) error {
+	if err := r.brokerReady(ctx); err != nil {
+		return err
+	}
+	if _, err := r.rollout(ctx, identityService); err != nil {
 		return err
 	}
 	if console {
-		_, err = r.rollout(ctx, providerService)
+		_, err := r.rollout(ctx, providerService)
+		return err
 	}
-	return err
+	return nil
 }
 
 func (r *providerRollout) probeEndpoint(ctx context.Context, ep providerEndpoint) error {
@@ -211,7 +224,13 @@ func (r *providerRollout) probeEndpoint(ctx context.Context, ep providerEndpoint
 	}
 	defer stop()
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	return r.privateHTTPS(ctx, ep, addr)
+	if err := r.privateHTTPS(ctx, ep, addr); err != nil {
+		return err
+	}
+	if ep.issuer && r.source != nil {
+		return r.upgradeStanding(ctx, port)
+	}
+	return nil
 }
 
 func (r *providerRollout) privateHTTPS(ctx context.Context, ep providerEndpoint, addr string) error {

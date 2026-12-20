@@ -58,6 +58,7 @@ func (d InstallDatabases) VerifyDatabases(ctx context.Context, stage MarkerStage
 }
 
 type adoptionCheck struct {
+	grants       []rdb.Grant
 	project, key string
 	activate     bool
 	offline      func(context.Context) bool

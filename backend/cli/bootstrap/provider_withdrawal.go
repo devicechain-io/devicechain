@@ -62,12 +62,17 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 // Closing traffic requires ownership, the unchanged receipt and reservation,
 // and the lease. Never gate it on the release or its installation prerequisites.
 func (l *providerLifecycle) closePublication(ctx context.Context, dyn dynamic.Interface, w *providerWithdrawal) error {
+	return l.withdrawOperation(ctx, dyn, w, l.state.Operation)
+}
+
+func (l *providerLifecycle) withdrawOperation(ctx context.Context, dyn dynamic.Interface, w *providerWithdrawal, op providerOperation) error {
 	if w == nil || w.Operation == "" {
 		return errReceipt
 	}
 	closing := *l
 	closing.f = &providerInstallFence{k: l.f.k, uid: l.f.uid, claim: l.f.claim, lifecycle: &closing}
 	next := l.state
+	next.Operation = op
 	if saved := next.Operation.Withdrawal; saved != nil {
 		if saved.Operation != w.Operation {
 			return errReceipt
@@ -97,7 +102,7 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 		return errReceipt
 	}
 	routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
-	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.Operation.Request
+	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.Operation.installRequest()
 	var problems []error
 	for _, i := range []int{1, 0} {
 		t := routes[i]

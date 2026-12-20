@@ -2476,7 +2476,7 @@ Preview. Manage provider identities and project grants
 
 ### Synopsis
 
-Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. To enable it, stage the provider console with the Fleet chart, verify every provider endpoint, then publish the console route. Managed instances are unchanged.
+Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. Use provider install to enable browser sign-in and provider upgrade to update a dcctl-managed console. Managed instances are unchanged.
 
 ### Options
 
@@ -2511,6 +2511,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+* [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - 预览版。升级由 dcctl 管理的提供方控制台
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
 
@@ -3061,6 +3062,49 @@ dcctl fleet-manager provider revoke-session [flags]
       --request string           Preview. Unique operation ID, reused only for a retry
       --session-file string      Preview. File containing the session ID
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider upgrade {#dcctl-fleet-manager-provider-upgrade}
+
+预览版。升级由 dcctl 管理的提供方控制台
+
+### Synopsis
+
+请使用目标版本的 dcctl 以及原有的计划、托管文件和信任文件。
+选择新的请求 ID。操作中断后，请使用相同的 ID 和输入重试。
+仅允许协调同一版本或在已验证的版本组合之间向前升级。登录会暂停。
+dcctl 关闭两条路由后，分别以数据库所有者的身份先迁移身份库，再迁移 Fleet 库，
+检查权限并验证每个私有端点。观察器继续运行，受管实例保持不变。
+退出码 0 表示已通过网关 HTTPS 验证并完成操作。退出码 1 表示需要检查操作记录和路由状态。
+对于通过 Helm 安装的 v1.18 提供方，请继续使用 helm upgrade 并传入提供方的值文件。
+
+```
+dcctl fleet-manager provider upgrade [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --console-ca string        Preview. Path to the independent console CA bundle
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for upgrade
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

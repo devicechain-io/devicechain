@@ -66,4 +66,11 @@
 // Example: backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 // Not for: a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 // Tags: deadlock, 40P01, 40001, 55P03, unique violation, retry
+//
+// Pattern: verify a serving pool against the migration ledger and runtime grants
+// Use: VerifyMigrationChain, VerifyRuntimePrivileges
+// Replaces: checking only the last migration ID, pinging a pool, or testing access to one table
+// Example: backend/fleet/provider/cmd/fleet-provider/provider_upgrade.go verifyConsoleDatabase
+// Not for: owner migrations or a service already using ModeVerifyOnly, which also waits for the chain
+// Tags: migration verification, schema, additive upgrades, runtime grants
 package rdb
