@@ -59,11 +59,20 @@ export function Tooltip({ children, text, clipped }: {
         }
       },
     })}
-    {anchor?.isConnected && <Bubble anchor={anchor} text={text} />}
+    {anchor?.isConnected && <Bubble anchor={anchor} text={text} onDismiss={hide} />}
   </>;
 }
 
-function Bubble({ anchor, text }: { anchor: Element; text: string }) {
+function Bubble({ anchor, text, onDismiss }: { anchor: Element; text: string; onDismiss: () => void }) {
+  // A pointer can open the tooltip while keyboard focus is elsewhere in the document.
+  useEffect(() => {
+    const document = anchor.ownerDocument;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) onDismiss();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [anchor, onDismiss]);
   return <Popup anchor={anchor} tooltip style={{
     padding: '5px 8px', width: 'max-content', maxWidth: 'min(20rem, calc(100vw - 16px))',
     whiteSpace: 'pre-line', overflowWrap: 'anywhere', fontSize: 'max(12px, var(--dc-font-floor, 0px))', pointerEvents: 'none',
@@ -79,13 +88,7 @@ export function TooltipScope({ children, attribute = 'data-widget-tooltip' }: {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  // A frame carries its text as a native title too, for a host that embeds the SDK without this
-  // scope. Under the scope the tooltip is ours, so the title is dropped before the browser shows it.
-  const trigger = (target: EventTarget | null) => {
-    const found = target instanceof Element ? target.closest(`[${attribute}]`) : null;
-    if (found && attribute === 'data-widget-frame-tooltip') found.removeAttribute('title');
-    return found;
-  };
+  const trigger = (target: EventTarget | null) => target instanceof Element ? target.closest(`[${attribute}]`) : null;
   const clear = () => {
     clearTimeout(timer.current);
     setAnchor(null);
@@ -116,7 +119,7 @@ export function TooltipScope({ children, attribute = 'data-widget-tooltip' }: {
         }
       },
     })}
-    {anchor?.isConnected && text && <Bubble anchor={anchor} text={text} />}
+    {anchor?.isConnected && text && <Bubble anchor={anchor} text={text} onDismiss={clear} />}
   </>;
 }
 

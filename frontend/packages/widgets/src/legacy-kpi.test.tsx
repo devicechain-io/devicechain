@@ -30,7 +30,7 @@ const hub: WidgetDataSource = {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it('renders a stored dashboard byte-for-byte as on origin/main', async () => {
+it('renders a stored legacy KPI with the current dashboard frame', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(hub.now!());
   const stored = readFileSync('src/fixtures/legacy-kpi.json', 'utf8');
   const definition = parseDashboardDefinition(JSON.parse(stored));

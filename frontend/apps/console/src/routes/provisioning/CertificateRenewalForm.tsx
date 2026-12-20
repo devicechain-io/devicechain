@@ -10,7 +10,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { SectionPanel } from '@/components/ui/section-panel';
-import { Select, SelectItem } from '@/components/ui/select';
+import { SelectContent, SelectItem, SelectRoot, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
 import {
   setProvisioningProfileRenewal,
@@ -92,13 +92,13 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
           <label htmlFor="pp-renewal-enabled" className="text-sm font-medium">{t('renewalEnabled')}</label>
         </div>
         <FormField label={t('renewalGrace')} htmlFor="pp-renewal-grace">
-          <div className="flex items-center gap-2">
+          <div className="flex items-start gap-2">
             <Input
               id="pp-renewal-grace"
               type="text"
               inputMode="decimal"
               autoComplete="off"
-              className="w-full max-w-32"
+              className="w-24 min-w-0 shrink"
               value={grace}
               disabled={disabled}
               aria-describedby={GRACE_HELP_ID}
@@ -108,21 +108,28 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
                 setDraft((current) => ({ ...current, grace: value }));
               }}
             />
-            <div className="w-32">
-              <Select
-                ariaLabel={t('renewalGraceUnit')}
+            <div className="w-48 min-w-0 shrink">
+              <SelectRoot
                 value={unit}
                 disabled={disabled}
-                onChange={(next) => {
+                onValueChange={(next) => {
                   const nextUnit = next as Unit;
                   // Keep the same length of time when the unit changes, if it fits the new one.
                   const shown = parsed === null ? grace : show(parsed, nextUnit);
                   setDraft((current) => ({ ...current, unit: nextUnit, grace: shown }));
                 }}
               >
-                <SelectItem value="hours">{t('renewalUnitHours')}</SelectItem>
-                <SelectItem value="days">{t('renewalUnitDays')}</SelectItem>
-              </Select>
+                <SelectTrigger
+                  aria-label={t('renewalGraceUnit')}
+                  className="h-auto min-h-9 gap-2 [&>span]:min-w-0 [&>span]:line-clamp-none [&>span]:wrap-anywhere"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="max-w-[var(--radix-select-content-available-width)] wrap-anywhere">
+                  <SelectItem value="hours" className="[&>span:first-child]:min-w-0">{t('renewalUnitHours')}</SelectItem>
+                  <SelectItem value="days" className="[&>span:first-child]:min-w-0">{t('renewalUnitDays')}</SelectItem>
+                </SelectContent>
+              </SelectRoot>
             </div>
           </div>
           <p id={GRACE_HELP_ID} className="mt-1 text-sm text-muted-foreground">
