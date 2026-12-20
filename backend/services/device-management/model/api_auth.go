@@ -185,7 +185,7 @@ func (api *Api) countMisconfigured(path string, err error) {
 // It returns the owning Device on success, or one of the ErrCredential* sentinels
 // on failure. now is supplied by the caller so expiry is deterministic in tests.
 func (api *Api) AuthenticateDevice(ctx context.Context, presented *PresentedCredential, now time.Time) (*Device, error) {
-	_, device, err := api.authenticateCredential(ctx, presented, now)
+	_, device, err := api.authenticateCredential(ctx, presented, now, api.deviceCredentialForAuth)
 	return device, err
 }
 
@@ -200,7 +200,7 @@ func (api *Api) AuthenticateDevice(ctx context.Context, presented *PresentedCred
 // this; every connect reads the database, which is what makes a revocation refuse the
 // next connect on every replica at once.
 func (api *Api) AuthenticateDeviceConnect(ctx context.Context, presented *PresentedCredential, now time.Time) (*Device, error) {
-	cred, device, err := api.authenticateCredential(ctx, presented, now)
+	cred, device, err := api.authenticateCredential(ctx, presented, now, api.deviceCredentialForTokenConnect)
 	if err != nil {
 		return nil, err
 	}
@@ -208,12 +208,13 @@ func (api *Api) AuthenticateDeviceConnect(ctx context.Context, presented *Presen
 }
 
 // authenticateCredential is AuthenticateDevice returning the verified row as well, for
-// CachedApi to keep. The row is deviceCredentialForAuth's: the columns the event check and
+// CachedApi to keep. The row is find's, deviceCredentialForAuth or the same with the device's
+// latest replacement (deviceCredentialForTokenConnect): the columns the event check and
 // the access-token connect read, not the password connect finder's (whose row must never
 // reach evaluateCredential) and not every column.
 func (api *Api) authenticateCredential(ctx context.Context, presented *PresentedCredential,
-	now time.Time) (*DeviceCredential, *Device, error) {
-	cred, err := api.lookupPresentedCredential(ctx, presented, api.deviceCredentialForAuth)
+	now time.Time, find credentialFinder) (*DeviceCredential, *Device, error) {
+	cred, err := api.lookupPresentedCredential(ctx, presented, find)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -235,11 +236,12 @@ func (api *Api) authenticateCredential(ctx context.Context, presented *Presented
 }
 
 // withConnectExpiry returns a COPY of device carrying the expiry of the credential that
-// authenticated a connect (Device.ConnectCredentialExpiresAt). A copy, because the device a
+// authenticated a connect (Device.ConnectCredentialExpiresAt) and the hardware replacement that
+// credential was read with (Device.ConnectReplacementID). A copy, because the device a
 // lookup returns can be shared with a cached credential row.
 func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 	d := *device
-	d.ConnectCredentialID = cred.ID
+	d.ConnectReplacementID = cred.ReplacementID
 	d.ConnectCredentialExpiresAt = cred.ExpiresAt
 	return &d
 }
@@ -288,11 +290,14 @@ func (api *Api) ResolveDeviceCredential(ctx context.Context, presented *Presente
 	return withConnectExpiry(device, cred), stored, nil
 }
 
+// credentialFinder looks an enabled credential up by type and stored id.
+type credentialFinder func(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error)
+
 // lookupPresentedCredential validates what was presented and finds the enabled
 // credential it names with find: deviceCredentialForAuth for the columns the event check
 // reads, or deviceCredentialForConnect for the few a password connect reads.
 func (api *Api) lookupPresentedCredential(ctx context.Context, presented *PresentedCredential,
-	find func(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error)) (*DeviceCredential, error) {
+	find credentialFinder) (*DeviceCredential, error) {
 	if presented == nil || presented.CredentialId == "" {
 		return nil, ErrCredentialNotPresented
 	}

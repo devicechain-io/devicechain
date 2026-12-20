@@ -66,6 +66,10 @@ func handoffQoS1(ctx context.Context, dst queuePublisher, instance, generation s
 			out.Header.Set(name, value)
 		}
 	}
+	// The destination's append time is when this worker wrote it; state when the device did.
+	for name, value := range messaging.StampDeviceAccepted(nil, meta.Timestamp) {
+		out.Header.Set(name, value)
+	}
 	ack, err := dst.PublishMsg(out, nats.Context(ctx), nats.ExpectStream(stream), nats.MsgId(id), nats.RetryAttempts(0))
 	if err != nil {
 		return err

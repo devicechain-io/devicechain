@@ -77,10 +77,14 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 		return nil, ErrCredentialNotPresented
 	}
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(append([]string{"StateGeneration"}, connectDeviceFields...))
+	replacement, err := api.replacementColumn()
+	if err != nil {
+		return nil, err
+	}
 	found, result := api.credentialsWithDevice(ctx, func(db *gorm.DB) *gorm.DB {
 		return db.Where("device_credentials.credential_type = ? AND device_credentials.credential_id = ?",
 			string(CredentialX509Certificate), fingerprint)
-	}, x509ConnectColumns, device)
+	}, append([]string{replacement}, x509ConnectColumns...), device)
 	markMetadataUnread(found)
 	cred, err := oneLiveCredential(result, found, string(CredentialX509Certificate), fingerprint)
 	if err != nil {

@@ -83,9 +83,12 @@ Una pasarela (el [agente de borde](../deployment/edge-services.md#gateway-identi
 
 Espere a que se actualicen todas las réplicas, vuelva a conectar el dispositivo y publique la instantánea directamente por MQTT. Un consumidor de la versión 1.18 confirma el mensaje sin registrar el inventario. Vuelva a enviar los informes enviados durante el despliegue.
 
-- Antes de la primera sustitución, use `{instanceId}/{tenant}/device-reports/{deviceToken}`.
-- En cada sustitución, entregue a la unidad nueva el valor decimal de `replacement.id` que devuelve `replaceDevice` junto con la credencial nueva. Solo para eSIM, publique en `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, por ejemplo `dc/acme/device-reports/modem~42`. Conserve el ID de la última sustitución al rotar las credenciales. El broker autoriza ese tema para las sesiones autenticadas de esa unidad. Los informes de temas anteriores no pueden restaurar el inventario borrado. Si el dispositivo no admite el tema nuevo, un operador autorizado puede registrar el inventario con `seedDeviceEsim`.
-- El primer informe válido de la unidad nueva sustituye los datos introducidos por el operador aunque el reloj del broker vaya atrasado. La hora de registro en el broker determina el orden de los informes posteriores.
+El dispositivo publica en `{instanceId}/{tenant}/device-reports/{deviceToken}`. Tras sustituir el hardware no hay que cambiar nada en el dispositivo:
+
+- **Sin hacer nada.** Los informes de la unidad nueva en ese tema se vuelven a registrar unas 13 horas después de la sustitución, cuando ya no puede quedar abierta ninguna sesión de la unidad retirada. Los anteriores se rechazan con el motivo `replaced_unit`.
+- **Para un resultado inmediato,** entregue a la unidad nueva, junto con su credencial nueva, el valor decimal de `replacement.id` que devuelve `replaceDevice`, y publique los informes de eSIM en `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, por ejemplo `dc/acme/device-reports/modem~42`. El broker solo autoriza ese tema para las sesiones de esa unidad, así que su primer informe se registra de inmediato, sea cual sea la hora de los relojes. Conserve el ID de la última sustitución al rotar las credenciales.
+- Si se vuelve a habilitar una credencial de la unidad retirada, sus sesiones conservan los temas habituales, pero nunca el que lleva el ID de la sustitución, y los informes en el tema habitual se rechazan hasta la siguiente sustitución. Use el tema con el ID.
+- Un operador autorizado puede registrar el inventario con `seedDeviceEsim`. El primer informe de la unidad nueva sustituye esos datos. La hora de registro en el broker ordena los informes posteriores.
 
 ```json
 {

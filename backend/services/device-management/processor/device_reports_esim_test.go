@@ -24,6 +24,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -149,10 +150,16 @@ func TestESIMReplacementGrantAtBroker(t *testing.T) {
 	send(current, next)
 	want = append(want, strings.ReplaceAll(next, "/", "."))
 	require.Equal(t, want, captured(t, js, stream, want))
-	rc := esimConsumer(t, api, &deadRecorder{})
+	dead := &deadRecorder{}
+	rc := esimConsumer(t, api, dead)
 	for seq := uint64(1); seq <= 3; seq++ {
 		raw, err := js.GetMsg(stream, seq)
 		require.NoError(t, err)
+		// What the gateway wrote straight into the stream proves its own publish time.
+		published, ok := messaging.DevicePublishedAt(messaging.Message{AppendTime: raw.Time,
+			Headers: map[string]string{"Nmqtt-Pub": raw.Header.Get("Nmqtt-Pub")}})
+		require.True(t, ok, "headers %v", raw.Header)
+		require.True(t, published.Equal(raw.Time))
 		ack := &fakeAck{}
 		msg := reportMsg(string(raw.Data), 1, ack)
 		msg.Subject, msg.AppendTime = raw.Subject, raw.Time
@@ -166,6 +173,16 @@ func TestESIMReplacementGrantAtBroker(t *testing.T) {
 			require.Len(t, rows, 1)
 			require.Equal(t, reportICCID, *rows[0].ICCID)
 		}
+	}
+	// Both refusals are visible: counted under their own reason, and lettered under the device.
+	require.Equal(t, 2.0, testutil.ToFloat64(rc.rejected.WithLabelValues(model.ReportRejectedReplacedUnit)))
+	require.Len(t, dead.msgs, 2)
+	for _, msg := range dead.msgs {
+		letter, err := deadletter.Unmarshal(msg.Value)
+		require.NoError(t, err)
+		require.Equal(t, device.Token, letter.Reference)
+		require.Contains(t, letter.Summary, "hardware replacement")
+		require.Empty(t, letter.Payload)
 	}
 }
 

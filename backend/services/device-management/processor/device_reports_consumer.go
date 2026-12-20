@@ -111,6 +111,7 @@ var deviceReportRejectionReasons = []string{
 	reportRejectedMalformed, reportRejectedUnattributable, reportRejectedThrottled, reportRejectedClockSkew,
 	model.ReportRejectedUnknownDevice, model.ReportRejectedUnknownRevision,
 	model.ReportRejectedDigestMismatch, model.ReportRejectedStale, model.ReportRejectedDeviceDisabled,
+	model.ReportRejectedReplacedUnit,
 }
 
 // NewDeviceReportsMetrics builds the consumer's instruments. Call it from the initialize phase
@@ -123,11 +124,13 @@ func NewDeviceReportsMetrics(ms *core.Microservice) DeviceReportsMetrics {
 				"(did not decode), throttled (a sync inside the per-device cooldown), clock_skew (an eSIM inventory report stamped more than five minutes ahead of this service, so the broker clock and the service clock disagree), unattributable (no tenant or device in the "+
 				"subject), unknown_device, unknown_revision, digest_mismatch (the device named a "+
 				"revision it was not sent), stale (older than what is recorded), and device_disabled (an operator has disabled the "+
-				"device; its syncs and reports are discarded until it is enabled again).",
+				"device; its syncs and reports are discarded until it is enabled again), and replaced_unit (an eSIM "+
+				"inventory report after a hardware replacement that does not show the unit now in the field sent it).",
 			[]string{"reason"}),
 		deadLettered: ms.NewCounter("device_reports_dead_lettered_total",
 			"Device messages written to the dead-letter stream because they could not be "+
-				"understood or named a configuration revision the device does not have."),
+				"understood, named a configuration revision the device does not have, or (an eSIM "+
+				"inventory report) could not be shown to come from the hardware now in the field."),
 	}
 	for _, r := range deviceReportRejectionReasons {
 		m.rejected.WithLabelValues(r).Add(0)
@@ -228,14 +231,21 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 	}
 
 	msgctx = model.WithDeviceReportAppendTime(msgctx, msg.AppendTime)
+	if at, ok := messaging.DevicePublishedAt(msg); ok {
+		msgctx = model.WithDeviceReportPublishTime(msgctx, at)
+	}
 	switch {
 	case rep.ESIM != nil:
 		// Never pass inventory bytes to either letter path (including Settle
 		// on the final delivery). Ack and origin live on the message copy.
 		msg.Value = nil
 		s := rep.ESIM
+		segment := token
+		if device, _, ok := messaging.ParseDeviceReportSegment(segment); ok {
+			token = device // what logs and letters name; the segment also says which unit
+		}
 		err := rc.held(msgctx, msg, func(c context.Context) error {
-			return rc.Api.ApplyDeviceESIMReport(c, token, model.ESIMInventory{
+			return rc.Api.ApplyDeviceESIMReport(c, segment, model.ESIMInventory{
 				EID: s.EID, ICCID: s.ICCID, ActiveProfile: s.ActiveProfile, ConnectivityProvider: s.ConnectivityProvider,
 			})
 		})
@@ -335,6 +345,14 @@ func (rc *DeviceReportsConsumer) refused(ctx context.Context, msg messaging.Mess
 		log.Warn().Str("device", token).Str("reason", refusal.Reason).
 			Msg("Device configuration report refused: it names a revision the device was not sent.")
 		rc.deadLetter(ctx, msg, token, "device configuration report refused", refusal)
+	case model.ReportRejectedReplacedUnit:
+		// Lettered (without the inventory, which the caller has already dropped), because a counter
+		// does not say WHICH device's current unit is publishing where nothing is recorded.
+		log.Warn().Str("device", token).
+			Msg("eSIM inventory report refused: the device's hardware was replaced, and this report may be from the outgoing unit.")
+		rc.deadLetter(ctx, msg, token, "eSIM inventory refused after a hardware replacement: it may be from the outgoing unit. "+
+			"The device's ordinary topic is accepted again about 13 hours after the replacement; "+
+			"the topic with the replacement id is accepted at once", nil)
 	case model.ReportRejectedDeviceDisabled:
 		// Discarded, as update-management and event resolution discard a disabled device's traffic.
 		log.Debug().Str("device", token).Msg("Discarding a report from a disabled device.")

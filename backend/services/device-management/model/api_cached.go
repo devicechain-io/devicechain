@@ -97,7 +97,7 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 		return credentialDevice(&cred)
 	}
 	gen, readAt := creds.readStarted()
-	cred, device, err := capi.Api.authenticateCredential(ctx, presented, now)
+	cred, device, err := capi.Api.authenticateCredential(ctx, presented, now, capi.Api.deviceCredentialForAuth)
 	if err != nil {
 		return nil, err
 	}

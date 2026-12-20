@@ -112,7 +112,7 @@ func seedCredentialFixtureWithDeviceToken(t *testing.T, api *Api, stmts *stmtCou
 
 func newSQLiteCredentialFixture(t *testing.T) credFixture {
 	t.Helper()
-	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{})...)
+	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{})...)
 	return seedCredentialFixture(t, api, countQueries(t, api))
 }
 

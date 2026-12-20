@@ -171,6 +171,11 @@ func SysSubscribeAllow() []string {
 }
 
 // DefaultUserJWTTTL bounds how long a callout-minted device user JWT is valid.
+//
+// 🔴 device-management decides from it when no session of a replaced unit can be open any more
+// (outgoingSessionLimit), and it was 12h in every release. A pod of the previous release keeps
+// minting under ITS value during a rollout, so lowering this must not lower that bound at once.
+//
 // The NATS server arms a timer at the JWT's expiry that force-closes the device's
 // connection, after which the reconnect re-runs the callout (an enabled-only
 // credential lookup). So this is the maximum time a credential disabled/deleted
@@ -527,12 +532,14 @@ func DevicePermissions(instanceId, tenant, deviceToken string, opts ...GrantOpti
 		messaging.GatewayLeafWildcard(instanceId, tenant, deviceToken, messaging.SegmentEvents),
 		messaging.GatewayLeafWildcard(instanceId, tenant, deviceToken, messaging.SegmentResponses),
 		messaging.GatewayLeafWildcard(instanceId, tenant, deviceToken, messaging.SegmentReports))
+	// After a hardware replacement, the eSIM report subject of THIS session's unit (WithReplacement).
+	if g.replacementID != 0 {
+		p.Pub.Allow.Add(messaging.DeviceScopedSubject(instanceId, tenant, messaging.SubjectDeviceReports,
+			messaging.DeviceReportSegment(deviceToken, g.replacementID)))
+	}
 	// 🔴 THE RAW-PAYLOAD SUBJECT IS GRANTED ONLY ON THE OPERATOR'S OPT-IN, and only the device's OWN:
 	// the token is spliced here, into the signed grant, so a device can never publish a payload to
 	// be decoded as another device. Off, the grant is byte-for-byte the one every earlier build minted.
-	if g.replacementID != 0 {
-		p.Pub.Allow.Add(fmt.Sprintf("%s~%d", reports, g.replacementID))
-	}
 	if g.deviceUplink {
 		p.Pub.Allow.Add(messaging.DeviceUplinkSubject(instanceId, tenant, deviceToken))
 	}

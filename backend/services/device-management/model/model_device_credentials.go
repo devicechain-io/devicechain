@@ -22,6 +22,12 @@ type DeviceCredential struct {
 	identity.DeviceCredential
 
 	Device *Device
+
+	// ReplacementID is the id of the owning device's latest hardware replacement, zero for none
+	// and for a credential of earlier hardware (PriorUnit).
+	// It is not a column: only the connect lookups select it (replacementColumn), in the same
+	// statement that finds the credential enabled. On every other read it is zero.
+	ReplacementID uint `gorm:"->;-:migration" json:"-"`
 }
 
 // Results for device credential search.

@@ -83,9 +83,12 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 
 Wait until all replicas have upgraded, then reconnect and publish the snapshot directly over MQTT. A v1.18 reader acknowledges the message without recording inventory. Resend any report sent during rollout.
 
-- Before the first hardware replacement, use `{instanceId}/{tenant}/device-reports/{deviceToken}`.
-- After each replacement, give the incoming unit the decimal `replacement.id` returned by `replaceDevice` along with its new credential. For eSIM only, publish to `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, for example `dc/acme/device-reports/modem~42`. Use the latest replacement ID even when rotating credentials. The broker grants that topic to sessions authenticated for that unit. Reports on earlier topics cannot restore cleared inventory. If the device cannot use the new topic, an authorized operator can record the inventory with `seedDeviceEsim`.
-- The first valid report from the incoming unit supersedes an operator entry even if the broker clock is behind. Append time orders subsequent reports.
+The device publishes to `{instanceId}/{tenant}/device-reports/{deviceToken}`. After a hardware replacement there is nothing to change on the device:
+
+- **Nothing to do.** The incoming unit's reports on that topic are recorded again about 13 hours after the replacement, once no session of the outgoing unit can still be open. Earlier ones are refused with the reason `replaced_unit`.
+- **For an immediate result,** give the incoming unit the decimal `replacement.id` returned by `replaceDevice` with its new credential, and publish eSIM reports to `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, for example `dc/acme/device-reports/modem~42`. The broker grants that topic only to the unit's own sessions, so its first report is recorded at once, whatever the clocks say. Keep the latest replacement ID when you rotate credentials.
+- If a credential of the outgoing unit is enabled again, its sessions keep their usual topics but never the one with the replacement ID, and reports on the ordinary topic are refused until the next replacement. Use the topic with the ID.
+- An authorized operator can record the inventory with `seedDeviceEsim`. The first report from the incoming unit replaces that entry. Append time orders later reports.
 
 ```json
 {

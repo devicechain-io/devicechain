@@ -161,6 +161,10 @@ type DeviceCredential struct {
 	SecretDigest       sql.NullString
 	Enabled            bool
 	ExpiresAt          sql.NullTime
+	// PriorUnit marks a credential that existed when the device's hardware was last replaced: it
+	// belongs to a unit no longer in the field, whether or not it has been enabled again. Database
+	// triggers maintain it (NewDeviceCredentialPriorUnitSchema), so no code here may write it.
+	PriorUnit bool `gorm:"->;not null;default:false" json:"-"`
 
 	// LegacyCredentialValue is the retired plaintext column, mapped WRITE-ONLY so that
 	// every create and save of a credential writes it NULL. Nothing reads it, and nothing

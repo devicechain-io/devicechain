@@ -41,7 +41,7 @@ func tokRef(token string) rdb.TokenReference { return rdb.TokenReference{Token: 
 // relationship type.
 func trackedRig(t *testing.T, targets int) (*Api, context.Context) {
 	t.Helper()
-	api := newPartialUpdateApi(t, &DeviceType{}, &Device{}, &DeviceCredential{},
+	api := newPartialUpdateApi(t, &DeviceType{}, &Device{}, &DeviceCredential{}, &DeviceReplacement{},
 		&EntityRelationshipType{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityAttribute{}, &Alarm{},
 		&EntityGroup{}, &IssuedGroupToken{}, &EntityGroupMembership{}, &CustomerType{}, &Customer{}, &IssuedCustomerToken{}, &DeviceClaim{})
 	ctx := partialUpdateCtx()

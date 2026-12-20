@@ -788,7 +788,12 @@ var (
 // compares the secret itself, may read through this finder.
 func (api *Api) deviceCredentialForConnect(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(connectDeviceFields)
-	found, result := api.presentedCredentials(ctx, credentialType, credentialId, connectCredentialColumns, device)
+	replacement, err := api.replacementColumn()
+	if err != nil {
+		return nil, err
+	}
+	found, result := api.presentedCredentials(ctx, credentialType, credentialId,
+		append([]string{replacement}, connectCredentialColumns...), device)
 	markMetadataUnread(found)
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
@@ -829,10 +834,50 @@ var (
 // It is the same statement as the full finder, tenant-scoped by the same callback on the
 // credential's own table and with the same soft-delete predicate on the device join.
 func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
+	return api.authCredential(ctx, credentialType, credentialId, authCredentialColumns)
+}
+
+// deviceCredentialForTokenConnect is deviceCredentialForAuth reading the device's latest
+// hardware replacement as well. Only a connect needs it, so the per-event check does not pay.
+func (api *Api) deviceCredentialForTokenConnect(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
+	replacement, err := api.replacementColumn()
+	if err != nil {
+		return nil, err
+	}
+	return api.authCredential(ctx, credentialType, credentialId, append([]string{replacement}, authCredentialColumns...))
+}
+
+func (api *Api) authCredential(ctx context.Context, credentialType, credentialId string, columns []string) (*DeviceCredential, error) {
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(authDeviceFields)
-	found, result := api.presentedCredentials(ctx, credentialType, credentialId, authCredentialColumns, device)
+	found, result := api.presentedCredentials(ctx, credentialType, credentialId, columns, device)
 	markMetadataUnread(found)
 	return oneLiveCredential(result, found, credentialType, credentialId)
+}
+
+// replacementColumn selects DeviceCredential.ReplacementID: the id of the latest hardware
+// replacement of the credential's device.
+//
+// 🔑 IT IS PART OF THE CREDENTIAL'S OWN STATEMENT, so a connect costs no extra round trip, and
+// the id and the credential's eligibility come from one snapshot. ReplaceDevice retires every
+// credential and writes the journal row in one transaction, so a credential of the outgoing unit
+// can never be read with the incoming unit's id. A second read could pair them.
+//
+// 🔴 A CREDENTIAL OF EARLIER HARDWARE GETS ZERO. An operator may enable a credential a replacement
+// retired, and its unit then connects as before, but it must not be granted the topic of the unit
+// that took its place. What decides is whether the credential existed at the swap (PriorUnit), not
+// whether the swap retired it: one that was already disabled is the outgoing unit's as well.
+//
+// "id + 0" keeps the planner on the device_id index. A bare MAX(id) may be answered by walking
+// the primary key backwards, which for a device that was never replaced reads the whole journal.
+func (api *Api) replacementColumn() (string, error) {
+	db := api.RDB.Database
+	table, err := journalTable(db, &DeviceReplacement{})
+	if err != nil {
+		return "", err
+	}
+	return "CASE WHEN device_credentials.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " + (&gorm.Statement{DB: db}).Quote(table) +
+		" AS swap WHERE swap.device_id = device_credentials.device_id" +
+		" AND swap.tenant_id = device_credentials.tenant_id AND swap.deleted_at IS NULL), 0) END AS replacement_id", nil
 }
 
 // markMetadataUnread marks the device of each row a narrow lookup found as read without
@@ -883,6 +928,8 @@ func (api *Api) credentialsWithDevice(ctx context.Context, where func(*gorm.DB) 
 	st := where(api.RDB.DB(ctx).Joins("Device", deviceJoin...))
 	if len(columns) > 0 {
 		st = st.Select(columns)
+	} else {
+		st = st.Omit("ReplacementID") // not a column; a joined read lists the fields by name
 	}
 	result := st.Find(&found)
 	if result.Error != nil {

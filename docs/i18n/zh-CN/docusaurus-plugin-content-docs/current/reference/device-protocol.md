@@ -81,9 +81,12 @@ Schema 表达不了的内容：
 
 请等所有副本升级完成后再重新连接设备，直接通过 MQTT 发布快照。v1.18 消费者会确认消息，但不会记录清单。请重新发送滚动升级期间发出的报告。
 
-- 首次更换硬件前，请使用 `{instanceId}/{tenant}/device-reports/{deviceToken}`。
-- 每次更换时，请将 `replaceDevice` 返回的十进制 `replacement.id` 和新凭据一并配置到新设备上。仅在上报 eSIM 时使用 `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`，例如 `dc/acme/device-reports/modem~42`。轮换凭据时仍使用最近一次更换的 ID。代理仅授权通过该设备身份验证的会话使用此主题。旧主题的报告无法恢复已清空的清单。若设备不支持新主题，获授权的操作员可通过 `seedDeviceEsim` 录入清单。
-- 即使代理时钟滞后，新设备的首份有效报告也会覆盖操作员录入的内容。后续报告按写入代理的时间排序。
+设备向 `{instanceId}/{tenant}/device-reports/{deviceToken}` 发布报告。更换硬件后，设备端无需任何改动：
+
+- **无需操作。** 更换约 13 小时后，旧设备的会话已不可能仍然打开，此后新设备在该主题上的报告会重新被记录。在此之前的报告会以 `replaced_unit` 原因被拒绝。
+- **如需立即生效，** 请将 `replaceDevice` 返回的十进制 `replacement.id` 与新凭据一起配置到新设备上，并将 eSIM 报告发布到 `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`，例如 `dc/acme/device-reports/modem~42`。代理只为该设备自己的会话授权此主题，因此无论各方时钟如何，其首份报告都会立即被记录。轮换凭据时仍使用最近一次更换的 ID。
+- 如果重新启用了旧设备的凭据，其会话仍可使用常规主题，但永远不会获得带更换 ID 的主题；在下一次更换之前，常规主题上的报告都会被拒绝。请使用带 ID 的主题。
+- 获授权的操作员可通过 `seedDeviceEsim` 录入清单。新设备的首份报告会覆盖该录入内容。后续报告按写入代理的时间排序。
 
 ```json
 {

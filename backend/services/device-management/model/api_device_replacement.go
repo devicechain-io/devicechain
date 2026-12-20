@@ -31,26 +31,6 @@ import (
 // "unsupported".
 var ErrCredentialIdRequired = errors.New("credentialId is required for this credential type: only ACCESS_TOKEN can be minted server-side")
 
-// SessionReplacementID binds the session to the latest swap visible while
-// its actual credential is eligible. One statement snapshot matters:
-// a CONNECT can finish verifying the password after replacement commits.
-// A lookup by device alone would give the outgoing session the new grant.
-// IDs are allocated under the device lock, including by older replicas.
-//
-// A pending certificate is enabled only after its first grant. Before
-// releasing that grant CompleteX509Renewal locks the device and requires
-// the predecessor still enabled, so a replacement also fences that path.
-func (api *Api) SessionReplacementID(ctx context.Context, deviceID, credentialID uint) (uint, error) {
-	db := api.RDB.DB(ctx)
-	latest := db.Model(&DeviceReplacement{}).Select("MAX(id)").Where("device_id = ?", deviceID)
-	var row struct{ ReplacementID uint }
-	err := db.Model(&DeviceCredential{}).Select("COALESCE((?), 0) AS replacement_id", latest).
-		Where("id = ? AND device_id = ?", credentialID, deviceID).
-		Where("enabled OR (certificate_renewal_pending AND credential_type = ?)", CredentialX509Certificate).
-		Take(&row).Error
-	return row.ReplacementID, err
-}
-
 // ReplaceDevice binds a NEW physical unit to an EXISTING logical device identity
 // (ADR-074): it retires every credential the outgoing unit could authenticate with,
 // mints one for the incoming unit, and writes an append-only DeviceReplacement
