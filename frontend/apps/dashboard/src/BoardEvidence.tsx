@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../../../packages/widgets/src/controls/base';
 import type { BoardFreshness, BoardRefresh } from '@devicechain/dashboards';
 import type { createBoardExport } from '@devicechain/widget-sdk';
 import { useState, useSyncExternalStore } from 'react';
@@ -50,12 +51,12 @@ export function BoardEvidence({ title, evidence, refresh, quiet = false, control
         </time>
       )}
       {controls && canRefresh && (
-        <button type="button" className="board-evidence-control" onClick={() => refresh?.refresh()}>{t('boardRefresh')}</button>
+        <Button type="button" className="board-evidence-control" onClick={() => refresh?.refresh()}>{t('boardRefresh')}</Button>
       )}
       {controls && (
-        <button type="button" className="board-evidence-control" disabled={download === 'pending'} onClick={() => void save()}>
+        <Button type="button" className="board-evidence-control" disabled={download === 'pending'} onClick={() => void save()}>
           {download === 'pending' ? t('boardDownloading') : t('boardDownload')}
-        </button>
+        </Button>
       )}
       {download === 'failed' && <span className="board-evidence-stale" role="alert">{t('boardDownloadFailed')}</span>}
       {download === 'empty' && <span className="board-evidence-time" role="status">{t('boardDownloadEmpty')}</span>}

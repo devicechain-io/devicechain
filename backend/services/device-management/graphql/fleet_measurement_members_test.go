@@ -6,6 +6,7 @@ package graphql
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -41,6 +42,28 @@ func TestFleetMeasurementRosterAppliesDeviceScopeBeforeCap(t *testing.T) {
 	require.Contains(t, string(data), "acme-pump")
 	_, errs = execFleet(t, f.member("customer:globex"), fleetMeasurementMembersQuery, vars)
 	require.NotEmpty(t, errs)
+}
+
+func TestFleetMeasurementRosterHidesMissingAndHiddenTargets(t *testing.T) {
+	f := newScopeFixture(t)
+	require.NoError(t, f.db.AutoMigrate(&model.EntityGroup{}))
+	group := &model.EntityGroup{MemberType: "device", MembershipMode: "static"}
+	group.Token = "hidden"
+	require.NoError(t, f.db.WithContext(f.operator()).Create(group).Error)
+	for _, tc := range []struct{ field, token string }{
+		{"groupToken", "absent"},
+		{"groupToken", "hidden"},
+		{"customerToken", "absent"},
+		{"customerToken", "globex"},
+		{"deviceTypeToken", "absent"},
+	} {
+		t.Run(tc.field+"/"+tc.token, func(t *testing.T) {
+			_, errs := execFleet(t, f.member("customer:acme"), fleetMeasurementMembersQuery,
+				map[string]any{"target": map[string]any{tc.field: tc.token}, "cap": 2})
+			require.Len(t, errs, 1)
+			require.True(t, strings.HasPrefix(errs[0], "FORBIDDEN|"), errs[0])
+		})
+	}
 }
 
 func TestFleetMeasurementRosterReadsCommittedReassignment(t *testing.T) {

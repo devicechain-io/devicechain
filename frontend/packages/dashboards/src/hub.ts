@@ -27,7 +27,8 @@ import {
   type AlarmSearchCriteriaInput,
   type AlarmStreamResult,
 } from './internal/alarm-doc';
-import { readAlarmPage } from './internal/alarm-read';
+import { readAlarmPages } from './internal/alarm-read';
+import { matchesSchemaRefusal, SchemaFallback } from './internal/schema-fallback';
 import {
   COMMANDS_QUERY,
   CREATE_COMMAND,
@@ -508,14 +509,7 @@ interface GroupStream {
 
 // Only a schema refusal of this argument establishes an older server. Merely naming
 // deviceTokens (an authorization or size error, for example) does not.
-function refusesDeviceTokens(err: unknown): boolean {
-  if (Array.isArray(err)) return err.some(refusesDeviceTokens);
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { message?: unknown; errors?: unknown; graphQLErrors?: unknown };
-  if (typeof e.message === 'string' &&
-      /(?:unknown argument ["']deviceTokens["']|argument ["']deviceTokens["'][^\n]*not defined)/i.test(e.message)) return true;
-  return refusesDeviceTokens(e.errors) || refusesDeviceTokens(e.graphQLErrors);
-}
+const DEVICE_TOKENS_REFUSAL = /(?:unknown argument ["']deviceTokens["']|argument ["']deviceTokens["'][^\n]*not defined)/i;
 
 export class DashboardHub implements WidgetDataSource, WidgetActions {
   private refreshTracker?: BoardRefresh;
@@ -540,7 +534,8 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // One entry per distinct device token that has at least one subscriber.
   private readonly streams = new Map<string, DeviceStream>();
   private readonly groups = new Set<GroupStream>();
-  private multiDeviceUnsupported = false;
+  // A subscription can be valid and idle, so learn from refusals before reserving retries.
+  private readonly multiDeviceSchema = new SchemaFallback(false);
   // Live alarm-subscription disposers. The alarm channel isn't ref-counted through
   // `streams` (it holds a poll/debounce/trigger per subscription, not a shared device
   // stream), so its disposers are tracked here for disposeAll() to reach — otherwise an
@@ -989,9 +984,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       deviceType: sub.deviceType ?? null,
       ...windowCriteria(sub.window, Date.now()),
     } satisfies Partial<AlarmSearchCriteriaInput>;
-    const pages = await Promise.all(
-      originators.map((o) => readAlarmPage({ ...base, ...o })),
-    );
+    const pages = await readAlarmPages(originators.map((o) => ({ ...base, ...o })));
     const byToken = new Map<string, AlarmRow>();
     let total = 0;
     for (const page of pages) {
@@ -1562,7 +1555,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     sink: WidgetStreamSink,
     grouped: boolean,
   ): Array<() => void> {
-    if (!grouped || this.multiDeviceUnsupported) {
+    if (!grouped) {
       return devices.map((d) => this.attach(d.deviceToken, d.names, sink));
     }
     const missing = [...new Set(devices.map((d) => d.deviceToken))].filter((t) => !this.streams.has(t));
@@ -1583,11 +1576,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       pending.push(group);
     }
     const detachers = devices.map((d) => this.attach(d.deviceToken, d.names, sink));
-    for (const group of pending) {
-      // An earlier chunk can have refused synchronously.
-      if (this.multiDeviceUnsupported) this.fallbackGroup(group);
-      else this.openGroup(group);
-    }
+    for (const group of pending) this.openGroup(group);
     return detachers;
   }
 
@@ -1609,10 +1598,12 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
     let operationOpen = true;
     let up = true;
     let ended = 0;
+    let attempt: ReturnType<SchemaFallback['begin']>;
     let reopen: ReturnType<typeof setTimeout> | undefined;
     const closeOperation = (): void => {
       if (!operationOpen) return;
       operationOpen = false;
+      attempt?.finish();
       clearTimeout(reopen);
       closeSocket?.();
     };
@@ -1628,18 +1619,25 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       }
     };
     const open = (): void => {
+      attempt = this.multiDeviceSchema.begin({ canStayIdle: true });
+      if (!attempt) {
+        this.fallbackGroup(group);
+        return;
+      }
       closeSocket = subscribe(EVENT_AREA, MEASUREMENT_STREAM_MULTI, variables, adapter);
       if (!operationOpen) closeSocket(); // synchronous refusal, including on reopen
     };
+    const fallBackIfRefused = (err: unknown): boolean => {
+      if (!operationOpen || !matchesSchemaRefusal(err, DEVICE_TOKENS_REFUSAL)) return false;
+      attempt?.refused();
+      this.fallbackGroup(group);
+      return true;
+    };
     const adapter: SubscriptionSink<MeasurementStreamResult> = {
-      errors: (errs) => {
-        if (operationOpen && refusesDeviceTokens({ errors: errs })) {
-          this.multiDeviceUnsupported = true;
-          this.fallbackGroup(group);
-        }
-      },
+      errors: (errs) => { fallBackIfRefused(errs); },
       next: (data) => {
         if (!operationOpen) return;
+        attempt?.supported();
         ended = 0;
         const sample = data.measurementStream;
         const stream = group.members.get(sample.deviceToken);
@@ -1656,6 +1654,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       },
       complete: () => {
         // Same reopen rules as the per-device operation: never revive sign-out or teardown.
+        attempt?.finish();
         if (!operationOpen || !up) return;
         closeSocket?.();
         reopen = setTimeout(() => {
@@ -1665,11 +1664,7 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       },
       error: (err) => {
         if (!operationOpen) return;
-        if (refusesDeviceTokens(err)) {
-          this.multiDeviceUnsupported = true;
-          this.fallbackGroup(group);
-          return;
-        }
+        if (fallBackIfRefused(err)) return;
         closeOperation();
         // Evict with the same identity guard as ensureStream. Keep the shared connection
         // handle until EVERY member detaches, even after a fatal socket close.

@@ -269,11 +269,18 @@ exit 42''',
             return result, len((directory / "calls").read_text().splitlines())
 
     def test_retry_verdict(self):
+        PIN = "sha256:" + "61f8" * 16
         for diagnostic, want_status, want_calls in [
             # Failures the pipelines really had.
             ("UNAVAILABLE: Rate exceeded", 0, 2),
             ("error getting matching image from index: GET https://cgr.dev/v2/chainguard/static/manifests/latest: UNAVAILABLE: Rate exceeded", 0, 2),
             ("go.uber.org/zap@v1.27.0: reading https://sum.golang.org/lookup/x: stream error: stream ID 5; INTERNAL_ERROR; received from peer", 0, 2),
+            # What Docker prints when Docker Hub does not answer for a pinned image.
+            (f'Error response from daemon: failed to resolve reference "docker.io/timescale/timescaledb@{PIN}": failed to do '
+             f'request: Head "https://registry-1.docker.io/v2/timescale/timescaledb/manifests/{PIN}": dial tcp '
+             '34.238.144.20:443: i/o timeout', 0, 2),
+            (f"x/y@{PIN}: 504 Gateway Timeout: digest mismatch", 42, 1),
+            (f"504 Gateway Timeout: x/y@{PIN}: digest {PIN} does not match {PIN}", 42, 1),
             # A package named for a digest is not a verification failure.
             ("go: downloading github.com/opencontainers/go-digest v1.0.0\n503 Service Unavailable", 0, 2),
             ("go: downloading github.com/opencontainers/go-digest v1.0.0\nsome compile error", 42, 1),

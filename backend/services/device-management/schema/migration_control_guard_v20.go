@@ -99,25 +99,30 @@ LANGUAGE plpgsql SECURITY INVOKER AS $control$` + deviceGuardV20Source + `$contr
 // migration may run under a different login from the service, so a raised
 // default on any other role that can write attributes counts too. Stopping here
 // leaves the previous guard in place and the previous release serving, and the
-// next start tries again.
+// next start tries again. Rank only isolation settings. A role setting for
+// this database takes precedence over the role-wide setting (database 0).
 func requireReadCommittedDefault(tx *gorm.DB) error {
 	var raised []struct{ Login, Level string }
 	if err := tx.Raw(`SELECT current_user::text AS login, current_setting('default_transaction_isolation') AS level
  WHERE current_setting('default_transaction_isolation') <> 'read committed'
  UNION ALL
- SELECT r.rolname::text, split_part(setting,'=',2) FROM pg_catalog.pg_db_role_setting s
+ SELECT login, level FROM (
+ SELECT r.rolname::text AS login, split_part(setting,'=',2) AS level,
+ row_number() OVER (PARTITION BY r.oid ORDER BY s.setdatabase DESC) AS priority
+ FROM pg_catalog.pg_db_role_setting s
  JOIN pg_catalog.pg_roles r ON r.oid=s.setrole, unnest(s.setconfig) setting
  WHERE (s.setdatabase=0 OR s.setdatabase=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))
  AND r.rolname<>current_user AND r.rolcanlogin AND NOT r.rolsuper
  AND has_table_privilege(r.oid,'"device-management".entity_attributes',?)
- AND lower(split_part(setting,'=',1))='default_transaction_isolation' AND lower(split_part(setting,'=',2))<>'read committed'
+ AND lower(split_part(setting,'=',1))='default_transaction_isolation'
+ ) defaults WHERE priority=1 AND lower(level)<>'read committed'
  ORDER BY 1 LIMIT 1`, "INSERT,UPDATE,DELETE").Scan(&raised).Error; err != nil {
 		return err
 	}
 	if len(raised) != 0 {
 		return fmt.Errorf("PostgreSQL setting default_transaction_isolation is %q for login %q, and device attribute writes need "+
-			"\"read committed\": reset it in the server configuration, with ALTER DATABASE or with ALTER ROLE, then restart "+
-			"device-management to finish the upgrade", raised[0].Level, raised[0].Login)
+			"\"read committed\". Reset it on the server, database or role, then rerun dcctl upgrade. For manual migrations, "+
+			"restart all device-management replicas and wait for old connections to close before retrying", raised[0].Level, raised[0].Login)
 	}
 	return nil
 }

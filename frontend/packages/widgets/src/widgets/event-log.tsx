@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../controls/base';
 import { rangeWindow, type RangeWindow, type TimeRangeState } from '@devicechain/dashboards';
 import { fontVar, formatDateTime, optString, spaceVar, useWidgetTimeRange, useWidgetTimeZone, WidgetFrame, type WidgetProps } from '@devicechain/widget-sdk';
 import { useContext, useEffect, useState } from 'react';
@@ -64,9 +65,9 @@ function EventPages({ deviceToken, range, readEventPage }: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: spaceVar(1), fontSize: fontVar('sm') }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(2) }}>
-        <button type="button" onClick={() => setRequest({ window: request.window })} disabled={!request.after}>{words.first}</button>
-        <button type="button" onClick={() => { if (cursor) setRequest({ window: request.window, after: cursor }); }} disabled={!cursor}>{words.next}</button>
-        <button type="button" onClick={() => setRequest({ window: rangeWindow(range, Date.now()) })}>{words.refresh}</button>
+        <Button type="button" onClick={() => setRequest({ window: request.window })} disabled={!request.after}>{words.first}</Button>
+        <Button type="button" onClick={() => { if (cursor) setRequest({ window: request.window, after: cursor }); }} disabled={!cursor}>{words.next}</Button>
+        <Button type="button" onClick={() => setRequest({ window: rangeWindow(range, Date.now()) })}>{words.refresh}</Button>
       </div>
       <div style={{ overflow: 'auto' }} aria-busy={!settled} tabIndex={0} role="region" aria-label={words.log}>
         {!settled && <div role="status">{words.loading}</div>}

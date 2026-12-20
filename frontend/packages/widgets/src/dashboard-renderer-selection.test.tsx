@@ -21,7 +21,7 @@ import type {
   WidgetInstance,
   WidgetStreamSink,
 } from '@devicechain/dashboards';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -286,8 +286,9 @@ describe('a selection on a board whose data source stays the same', () => {
     }
     render(<View />);
     const picker = screen.getByRole('combobox', { name: 'Hauler' });
-    await within(picker).findByRole('option', { name: 'hauler-2' });
-    fireEvent.change(picker, { target: { value: 'hauler-2' } });
+    await waitFor(() => expect((picker as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: 'hauler-2' }));
     await flush();
     for (const channel of CHANNELS) {
       expect(source.live(channel, 'hauler-1')).toHaveLength(0);

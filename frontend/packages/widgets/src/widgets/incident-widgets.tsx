@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 import { isForbiddenError } from '@devicechain/client';
 import {
   DEFAULT_TIME_RANGE_SECONDS, rangeWindow, type AlarmRow, type IncidentPage, type PresenceTransition,
@@ -120,7 +121,7 @@ function AlarmCycle({ row, window, words }: { row: AlarmRow; window: RangeWindow
     return iso && at >= from && at <= to ? [{ label, iso, at }] : [];
   }).sort((a, b) => a.at - b.at);
   return <li style={{ marginBlock: spaceVar(2) }}>
-    <strong title={row.alarmKey}>{row.alarmName?.trim() || row.alarmKey}</strong>
+    <Tooltip text={row.alarmKey}><strong>{row.alarmName?.trim() || row.alarmKey}</strong></Tooltip>
     <div aria-hidden="true" style={trackStyle}>
       <span style={{ position: 'absolute', top: '50%', height: 2, background: css('foreground'), left: position(Math.max(raisedAt, from)), right: position(from + to - Math.min(to, clearedAt)) }} />
       {milestones.map(({ label, at }) => <span key={label} style={{ ...markStyle, left: position(at), background: css('foreground') }} />)}

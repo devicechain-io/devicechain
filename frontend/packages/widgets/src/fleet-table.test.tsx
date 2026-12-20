@@ -382,7 +382,7 @@ describe('order', () => {
       const button = th.querySelector('button');
       expect(button, 'a heading with no button cannot be reached by keyboard').not.toBeNull();
       expect(button!.getAttribute('type')).toBe('button');
-      expect(button!.getAttribute('title')).toMatch(/^Sort by /);
+      expect(button!.getAttribute('aria-description')).toMatch(/^Sort by /);
       expect(button!.tabIndex).toBeGreaterThanOrEqual(0);
     }
   });
@@ -447,7 +447,7 @@ describe('the device column', () => {
     );
     const button = container.querySelector('tbody th button') as HTMLButtonElement;
     expect(button.textContent).toBe('Pump A');
-    expect(button.title).toBe('Show Pump A in the linked widgets');
+    expect(button.getAttribute('aria-description')).toBe('Show Pump A in the linked widgets');
     fireEvent.click(button);
     expect(select).toHaveBeenCalledWith({ slot: 'machine', binding: { kind: 'device', deviceToken: 'tok-1' } });
   });

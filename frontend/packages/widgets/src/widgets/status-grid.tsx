@@ -35,6 +35,7 @@ import { LevelEmpty } from '../level-readout';
 import { Explained } from '../no-reading';
 import { MAX_TILES, buildTiles, tally, tileSide, type Tile } from '../status-grid-model';
 import { statusGridStrings } from '../status-grid-strings';
+import { Tooltip } from '../controls/tooltip';
 
 const MIN_SIDE_PX = 64;
 const MAX_SIDE_PX = 160;
@@ -150,12 +151,10 @@ function Grid({
           const sayState = has && t.group !== 'ok' && (side >= SAY_STATE_FROM_PX || ws.size.width === 0);
           const reading = t.cell.kind === 'value' ? `${formatValue(t.cell.value, precision)}${unit ? ` ${unit}` : ''}` : reasonOf(t, strings);
           return (
-            <div
-              key={t.token}
+            <Tooltip key={t.token} text={`${t.label}\n${reading}
+${stateName}`}><div
               role="group"
               aria-label={words.tile(t.label, reading, stateName)}
-              title={`${t.label}\n${reading}
-${stateName}`}
               data-tile={t.token}
               data-threshold-level={t.band?.level}
               data-tile-group={t.group}
@@ -181,7 +180,7 @@ ${stateName}`}
                   {stateName}
                 </span>
               )}
-            </div>
+            </div></Tooltip>
           );
         })}
       </div>

@@ -459,9 +459,7 @@ describe('no network beyond the two files', () => {
     });
     await act(async () => ticker.frame(3000));
     await seekTo(25_000);
-    await act(async () => {
-      fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'sp-hauler-02' } });
-    });
+    chooseMachine('sp-hauler-02');
     await settle();
 
     expect(stub.calls).toEqual([RECORDING_URL, BOARD_URL]);
@@ -470,21 +468,25 @@ describe('no network beyond the two files', () => {
   });
 });
 
+const machinePicker = () => screen.getByRole<HTMLButtonElement>('combobox', { name: 'Machine' });
+const chooseMachine = (name: string) => {
+  fireEvent.click(machinePicker());
+  fireEvent.click(screen.getByRole('option', { name }));
+};
+
 describe('selection', () => {
   it('lists the Machine selector candidates from the recording, so it is wired and not inert', async () => {
     await mountApp(await fixtureRecordingText());
-    const pick = screen.getByLabelText('Machine') as HTMLSelectElement;
-    expect(Array.from(pick.options).map((o) => o.value)).toEqual(
+    fireEvent.click(machinePicker());
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(
       expect.arrayContaining(['sp-hauler-01', 'sp-hauler-02', 'sp-plant-01']),
     );
   });
 
   it('keeps the selected machine across a seek', async () => {
     await mountApp(await fixtureRecordingText());
-    const pick = () => screen.getByLabelText('Machine') as HTMLSelectElement;
-    await act(async () => {
-      fireEvent.change(pick(), { target: { value: 'sp-hauler-02' } });
-    });
+    const pick = machinePicker;
+    chooseMachine('sp-hauler-02');
     await settle();
     expect(pick().value).toBe('sp-hauler-02');
     await seekTo(40_000);
@@ -607,9 +609,7 @@ describe.skipIf(!EXCERPT_AVAILABLE)('the first recorded run (converter excerpt)'
   // The board opens on sp-hauler-03 (the machine with the tyre alarm), so a drill TO it would pass
   // having moved nothing. Each drill below starts from another machine.
   const selectOtherMachine = async (): Promise<void> => {
-    await act(async () => {
-      fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'sp-hauler-01' } });
-    });
+    chooseMachine('sp-hauler-01');
     await settle();
     expect(gaugeReading('sp-tyre')).not.toContain('599.6');
   };
@@ -617,7 +617,7 @@ describe.skipIf(!EXCERPT_AVAILABLE)('the first recorded run (converter excerpt)'
   it('opens on the machine with the tyre alarm, its gauge on the reading that raised it', async () => {
     await mountApp(await excerptOnCurrentBoardText());
     await seekTo(441_200);
-    expect((screen.getByLabelText('Machine') as HTMLSelectElement).value).toBe('sp-hauler-03');
+    expect(machinePicker().value).toBe('sp-hauler-03');
     expect(gaugeReading('sp-tyre')).toContain('599.6');
   });
 
@@ -643,7 +643,7 @@ describe.skipIf(!EXCERPT_AVAILABLE)('the first recorded run (converter excerpt)'
       fireEvent.click(within(alarms).getByRole('button', { name: 'sp-hauler-03' }));
     });
     await settle();
-    expect((screen.getByLabelText('Machine') as HTMLSelectElement).value).toBe('sp-hauler-03');
+    expect(machinePicker().value).toBe('sp-hauler-03');
     expect(gaugeReading('sp-tyre')).toContain('599.6');
   });
 
@@ -656,7 +656,7 @@ describe.skipIf(!EXCERPT_AVAILABLE)('the first recorded run (converter excerpt)'
       fireEvent.click(within(fleet).getByRole('button', { name: 'sp-hauler-03' }));
     });
     await settle();
-    expect((screen.getByLabelText('Machine') as HTMLSelectElement).value).toBe('sp-hauler-03');
+    expect(machinePicker().value).toBe('sp-hauler-03');
     expect(gaugeReading('sp-tyre')).toContain('599.6');
   });
 
@@ -664,9 +664,7 @@ describe.skipIf(!EXCERPT_AVAILABLE)('the first recorded run (converter excerpt)'
     await mountApp(await excerptOnCurrentBoardText());
     await seekTo(441_200);
     await selectOtherMachine();
-    await act(async () => {
-      fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'sp-hauler-03' } });
-    });
+    chooseMachine('sp-hauler-03');
     await settle();
     expect(gaugeReading('sp-tyre')).toContain('599.6');
   });

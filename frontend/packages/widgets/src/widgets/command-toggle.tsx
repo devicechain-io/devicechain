@@ -47,6 +47,7 @@ import {
   useCommandSender,
   type CommandSender,
 } from '../command-control';
+import { Button } from '../controls/base';
 
 const TRACK_W = 52;
 const TRACK_H = 30;
@@ -169,7 +170,7 @@ function ToggleBody({
       {unknown ? (
         <div role="group" aria-label={label} aria-describedby={sender.readOnlyReason ? `${captionId} ${readOnlyId(captionId)}` : captionId} data-toggle-choose="" style={{ display: 'flex', gap: spaceVar(2) }}>
           {([true, false] as const).map((v) => (
-            <button
+            <Button
               key={String(v)}
               type="button"
               disabled={disabled}
@@ -190,11 +191,11 @@ function ToggleBody({
               }}
             >
               {v ? sender.strings.on : sender.strings.off}
-            </button>
+            </Button>
           ))}
         </div>
       ) : (
-        <button
+        <Button
           type="button"
           role="switch"
           aria-checked={checked}
@@ -257,7 +258,7 @@ function ToggleBody({
           >
             {word}
           </span>
-        </button>
+        </Button>
       )}
       {/* One row, so the short read-only caption costs no height at a two-row widget's minimum span. */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2) }}>

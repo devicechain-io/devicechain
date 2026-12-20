@@ -978,7 +978,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private readonly commandReconcilers;
     private readonly streams;
     private readonly groups;
-    private multiDeviceUnsupported;
+    private readonly multiDeviceSchema;
     private readonly alarmDisposers;
     private readonly commandDisposers;
     private readonly locationDisposers;

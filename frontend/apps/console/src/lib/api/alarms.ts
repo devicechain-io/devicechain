@@ -8,6 +8,9 @@ import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type { AlarmsQuery, AlarmsNamedQuery, AlarmStreamSubscription } from '@/gql/device-management/graphql';
 import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
+// Only the retry-window class is taken from the dashboards source: it is shared with the hub's
+// own fallbacks and is deliberately not a public export of @devicechain/dashboards.
+import { SchemaFallback } from '../../../../../packages/dashboards/src/internal/schema-fallback';
 
 // Public types derive from the generated operation results so they always reflect
 // the actual selection sets and can never drift from the schema.
@@ -77,7 +80,7 @@ export async function listAlarms(opts: AlarmListOptions): Promise<AlarmSearchRes
 // An alarm page that also names the alarm and its device. The service fills the names only for a
 // caller with tenant-wide device:read, so they can be null on a current service, and an older
 // service does not define them at all: its refusal of exactly those fields repeats the read
-// without them and remembers, and the caller falls back to the alarm key and the device token.
+// without them until the next capability check. The caller shows the alarm key and device token.
 const ALARMS_NAMED = graphql(`
   query AlarmsNamed($criteria: AlarmSearchCriteria!) {
     alarms(criteria: $criteria) {
@@ -108,11 +111,11 @@ const ALARMS_NAMED = graphql(`
 `);
 
 const ALARM_NAME_REFUSALS = [unservedField('Alarm', 'alarmName'), unservedField('Alarm', 'originatorName')];
-let namesUnsupported = false;
+const alarmNames = new SchemaFallback();
 
 /** Forget what was learned about the service (a new session may reach a newer one). */
 export function resetAlarmNamesSupport(): void {
-  namesUnsupported = false;
+  alarmNames.reset();
 }
 
 export type NamedAlarm = AlarmsNamedQuery['alarms']['results'][number];
@@ -120,16 +123,14 @@ export type NamedAlarm = AlarmsNamedQuery['alarms']['results'][number];
 /** The newest-first page of alarms for an overview: names when the service has them, else null names. */
 export async function listAlarmsWithNames(opts: AlarmListOptions): Promise<{ results: NamedAlarm[]; pagination: AlarmSearchResults['pagination'] }> {
   const criteria = { ...opts, state: opts.state ?? null };
-  if (!namesUnsupported) {
-    try {
-      return (await gql('device-management', ALARMS_NAMED, { criteria })).alarms;
-    } catch (err) {
-      if (!refusedAsUnserved(err, ALARM_NAME_REFUSALS)) throw err;
-      namesUnsupported = true;
-    }
-  }
-  const page = await listAlarms(opts);
-  return { ...page, results: page.results.map((row) => ({ ...row, alarmName: null, originatorName: null })) };
+  return alarmNames.read(
+    async () => (await gql('device-management', ALARMS_NAMED, { criteria })).alarms,
+    async () => {
+      const page = await listAlarms(opts);
+      return { ...page, results: page.results.map((row) => ({ ...row, alarmName: null, originatorName: null })) };
+    },
+    (err) => refusedAsUnserved(err, ALARM_NAME_REFUSALS),
+  );
 }
 
 // ── Operator mutations ────────────────────────────────────────────────────

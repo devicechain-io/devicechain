@@ -32,6 +32,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 import { getLatestMeasurements } from './device-state';
 import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
+import { getProvisioningProfile, setProvisioningProfileRenewal } from './provisioning';
 import { beginSsoLink } from './user-management';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 
@@ -85,7 +86,10 @@ const AREAS = ['device-state', 'device-management', 'event-processing'] as const
 const current = Object.fromEntries(AREAS.map((a) => [a, buildASTSchema(parse(sdl(a)))]));
 const older = Object.fromEntries(AREAS.map((a) => [a, before(a)]));
 
+const renewalPolicy = { x509RenewalEnabled: false, x509RenewalGraceSeconds: 0, x509RetireOnFirstUse: false };
 const ANSWERS: Record<string, unknown> = {
+  provisioningProfilesByToken: [{ token: 'meter-fleet', ...renewalPolicy }],
+  setProvisioningProfileRenewal: renewalPolicy,
   devicesByToken: [],
   deviceTokenQuarantine: { quarantined: true },
   latestMeasurements: [
@@ -162,6 +166,17 @@ describe.each([
     expect(got.ok).toBe(true);
     expect(gqlMock).toHaveBeenCalledTimes(requests);
   });
+});
+
+it('reads and saves certificate renewal settings against the previous release SDL', async () => {
+  const previous = readFileSync(resolve(process.cwd(),
+    '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8');
+  serve({ 'device-management': buildASTSchema(parse(previous)) });
+
+  await expect(getProvisioningProfile('meter-fleet')).resolves.toMatchObject(renewalPolicy);
+  await expect(setProvisioningProfileRenewal('meter-fleet', { enabled: false, graceSeconds: 0 }))
+    .resolves.toEqual(renewalPolicy);
+  expect(gqlMock).toHaveBeenCalledTimes(2);
 });
 
 describe('checking device token availability', () => {

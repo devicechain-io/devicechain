@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../controls/base';
 import { useContext, type CSSProperties } from 'react';
 import { isValidToken } from '@devicechain/client';
 import type { MeasurementSample, WidgetDataSource } from '@devicechain/dashboards';
@@ -181,7 +182,7 @@ function Marker({ hotspot, left, top, visible, activate, caption, sample }: Mark
   return (
     <>
       {activate
-        ? <button {...marker} type="button" style={{ ...style, cursor: 'pointer' }} onClick={activate} />
+        ? <Button {...marker} type="button" style={{ ...style, cursor: 'pointer' }} onClick={activate} />
         : <span {...marker} role="img" tabIndex={0} style={style} />}
       {caption && (showName || showValue) && (
         <span aria-hidden="true" data-image-hotspot-label="" style={{

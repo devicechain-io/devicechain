@@ -305,7 +305,7 @@ describe('one line per device', () => {
     });
     expect(badge.getAttribute('data-compare-bucket')).toBe('6m');
     expect(badge.textContent).toBe('avg per 6m');
-    expect(badge.getAttribute('title')).toContain('average');
+    expect(badge.getAttribute('aria-description')).toContain('average');
   });
 
   it('says that a threshold is a reference line over averages, and only when there is one', async () => {
