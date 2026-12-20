@@ -4,11 +4,12 @@
 import * as React from "react"
 
 import { cn } from '@/lib/utils'
-import { useFormFieldId } from './form-field-context'
+import { useFormFieldDescriptionId, useFormFieldId } from './form-field-context'
 
 const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
   ({ className, type, ...props }, ref) => {
     const id = useFormFieldId(props.id);
+    const describedBy = useFormFieldDescriptionId(id, props['aria-describedby']);
     return (
       <input
         type={type}
@@ -19,6 +20,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
         ref={ref}
         {...props}
         id={id}
+        aria-describedby={describedBy}
       />
     )
   }

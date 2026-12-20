@@ -214,7 +214,7 @@ func TestReservedPullNeedsTheCurrentActivation(t *testing.T) {
 
 func TestLegacyPullHandsNothingToAnEnforcingTenant(t *testing.T) {
 	f := newDispatchFixture(t)
-	f.API.syncDispatchTenant(f.ctx, 0, []uint{1}, time.Now(), false) // a current verdict is not a hand-off right
+	f.API.syncDispatchTenant(f.ctx, 0, []uint{1}, time.Now(), &failedTurns{}) // a current verdict is not a hand-off right
 	got, err := f.API.PullCommands(f.ctx, "pump", 0)
 	require.NoError(t, err)
 	require.Empty(t, got)

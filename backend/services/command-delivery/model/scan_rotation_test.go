@@ -102,10 +102,10 @@ func stalledScan(t *testing.T, n, ticks int, withOtherShard bool) []bool {
 		require.NoError(t, err)
 	}
 	scan := evidenceScanTick(t, api, clock, "setDim")
-	var cursor, otherCursor uint
+	var cursor, otherCursor dispatchScan
 	var colorAsked []bool
 	for tick := range ticks {
-		firstPage := cursor == 0
+		firstPage := cursor.after == 0
 		asked := scan(&cursor)
 		if firstPage {
 			require.Contains(t, asked, "setDim", "tick %d", tick)
@@ -119,13 +119,13 @@ func stalledScan(t *testing.T, n, ticks int, withOtherShard bool) []bool {
 }
 
 // evidenceScanTick advances far enough between ticks that every verdict is due again.
-func evidenceScanTick(t *testing.T, api *Api, clock *time.Time, stalled string) func(*uint) []string {
+func evidenceScanTick(t *testing.T, api *Api, clock *time.Time, stalled string) func(*dispatchScan) []string {
 	t.Helper()
 	var asked []string
 	var endTick context.CancelFunc
 	api.ControlEvidence = cancellingStallReader{api.ControlEvidence.(heldClockReader), stalled, &endTick, &asked}
-	var floorCursor string
-	return func(cursor *uint) []string {
+	var floorCursor controlFloorScan
+	return func(cursor *dispatchScan) []string {
 		t.Helper()
 		_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 		require.True(t, ok)
@@ -147,7 +147,7 @@ func TestDispatchScanRotatesIdenticalPagesIndependently(t *testing.T) {
 		require.NoError(t, db.Model(cmd).Update("name", "setColor").Error)
 	}
 	scan := evidenceScanTick(t, api, clock, "setDim")
-	var cursor uint
+	var cursor dispatchScan
 	for cycle, first := range []string{"setColor", "setDim", "setColor"} {
 		for page, cmd := range colors {
 			at := *clock
@@ -171,7 +171,7 @@ func TestDispatchScanRotatesThroughChangingQuestions(t *testing.T) {
 	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
 	require.NoError(t, db.Model(commands[1]).Update("name", "setFan").Error)
 	scan := evidenceScanTick(t, api, clock, "setDim")
-	var cursor uint
+	var cursor dispatchScan
 	var starts []string
 	for _, name := range []string{"setX", "setY", "setX", "setY"} {
 		require.NoError(t, db.Model(commands[2]).Update("name", name).Error)
@@ -187,7 +187,7 @@ func TestDispatchScanRotatesInCanonicalOrder(t *testing.T) {
 	api, commands, _, clock, _, _ := heldDispatchFixture(t, 3)
 	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
 	scan := evidenceScanTick(t, api, clock, "")
-	var cursor uint
+	var cursor dispatchScan
 	names := []string{"setColor", "setDim", "setFan"}
 	for _, first := range []string{"setColor", "setDim", "setFan"} {
 		for i, name := range names {
@@ -206,7 +206,7 @@ func TestDispatchScanForgetsAbsentTenant(t *testing.T) {
 	db := api.RDB.DB(core.WithTenant(context.Background(), "A"))
 	require.NoError(t, db.Model(commands[0]).Update("name", "setColor").Error)
 	scan := evidenceScanTick(t, api, clock, "")
-	var cursor uint
+	var cursor dispatchScan
 	require.Len(t, scan(&cursor), 2)
 	require.Equal(t, 1, api.dispatchScanRotation.len())
 	require.NoError(t, db.Where("tenant_id = ?", "A").Delete(&Command{}).Error)

@@ -18,8 +18,13 @@ const readings: Record<string, number> = {
 };
 
 function panel(id: string, type: string, wide: number[], narrow: number[], options: object, measurement?: string, frame?: object) {
-  const [col, row, cols, rows] = wide;
-  const [x, y, w, h] = narrow;
+  // The heading is two rows tall: a 30 px title needs more than one 36 px row to keep its
+  // descenders and to wrap on a phone. Every other panel sits one row lower.
+  const heading = id === 'heading';
+  const [col, row0, cols, rows0] = wide;
+  const [x, y0, w, h0] = narrow;
+  const row = heading ? row0 : row0 + 1, rows = heading ? 2 : rows0;
+  const y = heading ? y0 : y0 + 1, h = heading ? 2 : h0;
   return {
     id, type, options, frame,
     datasource: measurement ? { kind: 'device', deviceToken: WATER, measurements: [measurement] } : undefined,

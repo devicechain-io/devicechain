@@ -585,10 +585,13 @@ func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after 
 
 // EnforcingDispatchLocators takes one bounded snapshot per tick. Rank before
 // limiting so one campaign cannot fill the page ahead of another tenant's
-// first command. Missing verdicts come first, then the earliest expiry.
+// first command. Missing verdicts come first, then the earliest expiry. A verdict
+// for another dispatch state, placement, incarnation, activation or floor counts as
+// missing, and one that lasts beyond keep is left out. So is a tenant whose floor was
+// never synced: the worker cannot ask about it yet.
 // These are scheduling hints only. The tenant worker rechecks the full key,
 // effect, activation and floor before reusing any stored decision.
-func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit int, active []string) ([]DispatchCommandLocator, error) {
+func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit int, active []string, keep time.Time) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
@@ -596,12 +599,18 @@ func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit in
 	var page []DispatchCommandLocator
 	err := db.Raw(`SELECT c.tenant_id, c.id FROM control_admission_policies p
 		JOIN commands c ON c.tenant_id = p.tenant_id
+		LEFT JOIN control_activation_identities i ON i.tenant_id = p.tenant_id
+		JOIN command_control_floors f ON f.tenant_id = p.tenant_id AND f.synced_at IS NOT NULL
+			AND f.placement_epoch = COALESCE(i.placement_epoch, 0) AND f.incarnation = COALESCE(i.erasure_epoch, 0)
 		LEFT JOIN command_control_verdicts v ON v.tenant_id = c.tenant_id AND v.command_id = c.id
+			AND v.placement_epoch = f.placement_epoch AND v.incarnation = f.incarnation
 			AND v.activation_epoch = p.activation_epoch AND v.policy_revision = p.revision
+			AND v.status = c.status AND v.dispatch_nonce IS NOT DISTINCT FROM c.dispatch_nonce
+			AND v.generation = f.generation AND v.coverage_epoch = f.coverage_epoch AND v.source_epoch = f.source_epoch
 		WHERE p.effective = ? AND c.deleted_at IS NULL AND c.status IN ?
-		GROUP BY c.tenant_id, c.id
-		ORDER BY row_number() OVER (PARTITION BY c.tenant_id ORDER BY min(v.refresh_after) NULLS FIRST, c.id),
-			min(v.refresh_after) NULLS FIRST, c.id LIMIT ?`, control.ModeEnforce, active, limit).Scan(&page).Error
+			AND (v.refresh_after IS NULL OR v.refresh_after <= ?)
+		ORDER BY row_number() OVER (PARTITION BY c.tenant_id ORDER BY v.refresh_after NULLS FIRST, c.id),
+			v.refresh_after NULLS FIRST, c.id LIMIT ?`, control.ModeEnforce, active, keep, limit).Scan(&page).Error
 	return page, err
 }
 

@@ -7,7 +7,7 @@ import { OpenBoardButton, useOpenBoard } from '../board-navigation';
 
 // latest-card — the current value of one measurement, big and legible.
 
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 
 import {
   bandAt,
@@ -37,6 +37,7 @@ import {
 } from '@devicechain/widget-sdk';
 
 import { builtinWidgetDescriptors } from '../builtin-descriptors';
+import { BroadcastMotionContext } from '../broadcast-motion';
 import { NoReading } from './no-reading-lazy';
 import { bandLabelRoom, BandLabel } from '../level-readout';
 import { PeriodDelta, type Comparison } from '../period-delta';
@@ -48,6 +49,7 @@ const TIMESTAMP_ROOM_PX = 18;
 const INLINE_LABEL_MIN_PX = 64;
 
 export function LatestCard({ widget, data: base }: WidgetProps) {
+  const broadcastMotion = useContext(BroadcastMotionContext);
   // The period comparison rides on the feed's data beside the fields every widget gets; the exported
   // signature stays `WidgetProps`.
   const data = base as WidgetProps['data'] & { comparison?: Comparison };
@@ -130,6 +132,7 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
         const showTimestamp = !comparison && spare - (labelBelow ? labelRoom : 0) >= TIMESTAMP_ROOM_PX * scale;
         const valueNode = (
           <div
+            data-latest-readout={broadcastMotion ? '' : undefined}
             data-threshold-level={band?.level}
             title={band?.label}
             style={{

@@ -89,6 +89,7 @@
   "searchFailed": "搜索失败。请重试。",
   "searching": "正在搜索…",
   "select": "请选择…",
+  "scrollableTable": "可滚动的表格",
   "sidebar": "侧边栏",
   "sidebarMobileDescription": "显示移动端侧边栏。",
   "tenantFallback": "租户",
