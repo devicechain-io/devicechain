@@ -265,7 +265,7 @@ func (w *wiring) readiness(ready func() error) func() error {
 		if err := ready(); err != nil {
 			return err
 		}
-		if w.lifecycle == nil {
+		if w.lifecycle == nil || w.promotion == nil {
 			return errors.New("wiring failed at startup; restart required")
 		}
 		return nil

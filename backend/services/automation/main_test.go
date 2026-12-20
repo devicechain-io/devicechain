@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-automation/config"
 	"github.com/devicechain-io/dc-automation/graphql"
 	"github.com/devicechain-io/dc-automation/schema"
+	"github.com/devicechain-io/dc-automation/seamclient"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -79,10 +80,16 @@ func TestWirePeersRegistersTheReadinessCondition(t *testing.T) {
 	require.Equal(t, 1, calls, "the registered probe must evaluate the readiness callback")
 	require.False(t, strings.Contains(body, "credential"), "the probe body leaks the condition's reason: %q", body)
 
+	// The credential recovers after lifecycle succeeded but reviewer wiring failed.
+	require.Nil(t, w.promotion)
 	readinessErr = nil
 	code, _ = readyz()
+	require.Equal(t, http.StatusServiceUnavailable, code, "reviewer wiring still needs a restart")
+
+	w.promotion = &seamclient.PromotionStanding{}
+	code, _ = readyz()
 	require.Equal(t, http.StatusOK, code, "the same probe must become ready when the callback passes")
-	require.Equal(t, 2, calls, "the registered probe must reevaluate the readiness callback")
+	require.Equal(t, 3, calls, "the registered probe must reevaluate the readiness callback")
 }
 
 // A credential that is unusable at startup leaves the gates unbuilt; the condition may later pass

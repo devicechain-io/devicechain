@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Bounds on the fields a caller writes beside the spec.
@@ -334,16 +335,18 @@ func (api *Api) Create(ctx context.Context, req CreateRequest, actor string) (*I
 		created = Intent{
 			CreatedAt: now, UpdatedAt: now, TenantId: tenant, Token: req.Token, Name: name,
 			Description: nullString(req.Description), Owner: actor, Lifecycle: string(out.To),
-			DraftSpec:    sql.NullString{String: canonical, Valid: true},
-			DraftDigest:  sql.NullString{String: digest, Valid: true},
-			DraftAuthors: bindDraftAuthors(digest, []string{actor}),
-			CreatedBy:    actorString(actor), StateChangedBy: actorString(actor),
+			DraftSpec:   sql.NullString{String: canonical, Valid: true},
+			DraftDigest: sql.NullString{String: digest, Valid: true},
+			CreatedBy:   actorString(actor), StateChangedBy: actorString(actor),
 			StateChangedAt: sql.NullTime{Time: now, Valid: true},
 		}
 		if err := tx.Create(&created).Error; err != nil {
 			if conflict.Is(err) {
 				return refuse(CodeConflict, "an intent with token %q already exists in this tenant", req.Token)
 			}
+			return err
+		}
+		if err := created.saveDraftAuthors(tx, []string{actor}); err != nil {
 			return err
 		}
 		return recordEvent(tx, &created, out.Event, actor, now, sql.NullInt32{}, nil)
@@ -385,22 +388,36 @@ func casUpdate(tx *gorm.DB, in *Intent, set map[string]any) error {
 	return nil
 }
 
-// A digest-bound value changes on every attributed draft edit, even by a repeat
-// author. The migration's trigger clears it when an older pod changes the draft
-// without updating the binding. NULL stays unknown until a new publish boundary.
+// Missing attribution from an old writer is unknown. Read failures propagate.
+func (in *Intent) authors(tx *gorm.DB, version int32) ([]string, error) {
+	var row intentAuthorship
+	err := tx.Where("tenant_id = ? AND intent_id = ? AND version = ?", in.TenantId, in.ID, version).Limit(1).Find(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	if version != 0 {
+		return decodeAuthors(row.Authors), nil
+	}
+	digest, doc, found := strings.Cut(row.DraftAuthors.String, "\n")
+	if !row.DraftAuthors.Valid || !in.DraftDigest.Valid || !found || digest != in.DraftDigest.String {
+		return nil, nil
+	}
+	return decodeAuthors(sql.NullString{String: doc, Valid: true}), nil
+}
+
+func (in *Intent) saveDraftAuthors(tx *gorm.DB, authors []string) error {
+	row := intentAuthorship{TenantId: in.TenantId, IntentId: int64(in.ID), DraftAuthors: bindDraftAuthors(in.DraftDigest.String, authors)}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "intent_id"}, {Name: "version"}},
+		DoUpdates: clause.AssignmentColumns([]string{"draft_authors"}),
+	}).Create(&row).Error
+}
+
 func bindDraftAuthors(digest string, authors []string) sql.NullString {
 	if authors == nil {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: digest + "\n" + encodeAuthors(authors).String, Valid: true}
-}
-
-func (in *Intent) draftAuthors() []string {
-	digest, doc, found := strings.Cut(in.DraftAuthors.String, "\n")
-	if !in.DraftAuthors.Valid || !in.DraftDigest.Valid || !found || digest != in.DraftDigest.String {
-		return nil
-	}
-	return decodeAuthors(sql.NullString{String: doc, Valid: true})
 }
 
 func encodeAuthors(authors []string) sql.NullString {
@@ -450,7 +467,10 @@ func (api *Api) ReplaceDraft(ctx context.Context, token, spec, expectedDraftDige
 		if digest == in.DraftDigest.String {
 			return nil
 		}
-		authors := in.draftAuthors()
+		authors, err := in.authors(tx, 0)
+		if err != nil {
+			return err
+		}
 		if authors != nil && !slices.Contains(authors, actor) {
 			authors = append(authors, actor)
 		}
@@ -463,17 +483,15 @@ func (api *Api) ReplaceDraft(ctx context.Context, token, spec, expectedDraftDige
 		} else if published != "" && published == in.DraftDigest.String {
 			authors = []string{actor}
 		}
-		bound := bindDraftAuthors(digest, authors)
 		if err := casUpdate(tx, in, map[string]any{
-			"draft_spec": canonical, "draft_digest": digest, "draft_authors": bound, "updated_at": now,
+			"draft_spec": canonical, "draft_digest": digest, "updated_at": now,
 		}); err != nil {
 			return err
 		}
 		in.DraftSpec = sql.NullString{String: canonical, Valid: true}
 		in.DraftDigest = sql.NullString{String: digest, Valid: true}
-		in.DraftAuthors = bound
 		in.UpdatedAt = now
-		return nil
+		return in.saveDraftAuthors(tx, authors)
 	})
 	if err != nil {
 		return nil, err
