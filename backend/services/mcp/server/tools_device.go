@@ -22,12 +22,19 @@ type GetDeviceInput struct {
 }
 
 type GetDeviceOutput struct {
-	Devices []DeviceSummary `json:"devices"`
+	Devices         []DeviceSummary `json:"devices"`
+	ESIMUnavailable bool            `json:"esimUnavailable,omitempty" jsonschema:"true if the answering server could not serve eSIM inventory during a rolling upgrade"`
 }
 
 var getDeviceQuery = newDocument("device-management", `query GetDevice($tokens: [String!]!) {
   devicesByToken(tokens: $tokens) {
     token name description externalId deviceType { token }
+  }
+}`)
+
+var getDeviceWithESIMQuery = newDocument("device-management", `query GetDeviceWithESIM($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    token name description externalId deviceType { token } `+deviceESIMSelection+`
   }
 }`)
 
@@ -41,22 +48,15 @@ func (t *Tools) GetDevice(ctx context.Context, req *mcp.CallToolRequest, in GetD
 		return nil, GetDeviceOutput{}, err
 	}
 	var resp struct {
-		DevicesByToken []struct {
-			Token       string `json:"token"`
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			ExternalId  string `json:"externalId"`
-			DeviceType  struct {
-				Token string `json:"token"`
-			} `json:"deviceType"`
-		} `json:"devicesByToken"`
+		DevicesByToken []deviceResult `json:"devicesByToken"`
 	}
-	if err := t.gql.Query(ctx, getDeviceQuery, token, map[string]any{"tokens": in.Tokens}, &resp); err != nil {
+	unavailable, err := t.queryDeviceInventory(ctx, getDeviceWithESIMQuery, getDeviceQuery, token, map[string]any{"tokens": in.Tokens}, &resp)
+	if err != nil {
 		return nil, GetDeviceOutput{}, err
 	}
-	out := GetDeviceOutput{}
+	out := GetDeviceOutput{ESIMUnavailable: unavailable}
 	for _, d := range resp.DevicesByToken {
-		out.Devices = append(out.Devices, newDeviceSummary(d.Token, d.Name, d.Description, d.ExternalId, d.DeviceType.Token))
+		out.Devices = append(out.Devices, d.summary())
 	}
 	return provenanceResult(out), out, nil
 }

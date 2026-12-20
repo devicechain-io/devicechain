@@ -756,6 +756,58 @@ func TestNoExtraEnvSetsADatabaseLoginVariable(t *testing.T) {
 	}
 }
 
+// A values file from v1.18 may give command-delivery an extraEnv entry under a name the chart now
+// sets. The upgrade must render, once, with the chart's value, and keep the other entries. In
+// another area the same names mean nothing to the chart and pass through.
+func TestCommandDeliveryBootIdentityWinsOverExtraEnv(t *testing.T) {
+	const planted = "legacy"
+	owned := []string{"DC_POD_NAME", "DC_NODE_NAME", "DC_COMMAND_RELEASE"}
+	entries := func() []interface{} {
+		out := []interface{}{map[string]interface{}{"name": "PLAIN", "value": planted}}
+		for _, name := range owned {
+			out = append(out, map[string]interface{}{"name": name, "value": planted})
+		}
+		return out
+	}
+	vals := helmValues(boundState(t))
+	setValue(vals, "functionalAreas.command-delivery.extraEnv", entries())
+	setValue(vals, "functionalAreas.device-state.extraEnv", entries())
+	docs, err := renderChartDocsE(t, shippedChart(t), vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]map[string][]interface{}{}
+	for _, d := range docs {
+		if d["kind"] != "Deployment" || !mountsInstanceConfig(d) {
+			continue
+		}
+		spec := d["spec"].(map[string]interface{})["template"].(map[string]interface{})["spec"].(map[string]interface{})
+		c := spec["containers"].([]interface{})[0].(map[string]interface{})
+		env := map[string][]interface{}{}
+		for _, e := range c["env"].([]interface{}) {
+			entry := e.(map[string]interface{})
+			name := entry["name"].(string)
+			env[name] = append(env[name], entry["value"])
+		}
+		got[c["name"].(string)] = env
+	}
+	cd, other := got["command-delivery"], got["device-state"]
+	if len(cd) == 0 || len(other) == 0 {
+		t.Fatal("an area did not render, so this test read nothing")
+	}
+	for _, name := range owned {
+		if len(cd[name]) != 1 || cd[name][0] == planted {
+			t.Errorf("command-delivery %s = %v, want the chart's value alone", name, cd[name])
+		}
+		if len(other[name]) != 1 || other[name][0] != planted {
+			t.Errorf("device-state %s = %v, want the operator's value", name, other[name])
+		}
+	}
+	if len(cd["PLAIN"]) != 1 || cd["PLAIN"][0] != planted {
+		t.Errorf("command-delivery PLAIN = %v, want it passed through", cd["PLAIN"])
+	}
+}
+
 // mountsInstanceConfig reports whether a Deployment is an area's: it mounts the instance-config
 // volume (the frontend does not).
 func mountsInstanceConfig(d map[string]interface{}) bool {

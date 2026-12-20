@@ -81,6 +81,30 @@ func (f *operationFixture) release(t *testing.T, change func(*ActivationReceipt)
 	return signed(t, PurposeReleaseAuthorization, f.rotated, payload)
 }
 
+func TestHandoffReceiptCannotCrossSamePodRestart(t *testing.T) {
+	f := newOperationFixture(t)
+	o := f.op
+	o.Owner, o.Boot.Area = CommandDelivery, CommandDelivery
+	o.Action, o.Subject = ReceiptHandoffsClear, f.p.KeyID()
+	f.enrol(t, o.Boot, f.issuer)
+	auth := f.authorize(t, o)
+	apply := func(OwnerOperation) (time.Time, error) { return f.now, nil }
+	answer, err := f.p.Answer(auth, apply)
+	require.NoError(t, err)
+	_, err = o.VerifyReceipt(auth, answer, f.keys(), time.Now())
+	require.NoError(t, err)
+	f.p = NewOwner(nil, CommandDelivery)
+	o.Boot.KeyID = f.p.KeyID()
+	f.enrol(t, o.Boot, f.issuer)
+	require.NotEqual(t, o.Subject, o.Boot.KeyID)
+	require.False(t, o.Valid(), "a successor cannot be asked for its predecessor's receipt")
+	_, err = f.p.Answer(auth, apply)
+	require.ErrorIs(t, err, ErrOwnerProof)
+	o.Subject = o.Boot.KeyID
+	_, err = o.VerifyReceipt(f.authorize(t, o), answer, f.keys(), time.Now())
+	require.ErrorIs(t, err, ErrOwnerProof)
+}
+
 func TestOwnerAnswersOneRequest(t *testing.T) {
 	f := newOperationFixture(t)
 	calls := 0
@@ -351,7 +375,7 @@ func TestOwnerOperationShape(t *testing.T) {
 		"device-management has no grants":    {func(o *OwnerOperation) { o.Action = ReceiptGrantsClear }, false},
 		"command-delivery grants":            {cd(ReceiptGrantsClear), true},
 		"handoffs of another pod":            {both(cd(ReceiptHandoffsClear), func(o *OwnerOperation) { o.Subject = "other" }), false},
-		"handoffs of its own pod":            {both(cd(ReceiptHandoffsClear), func(o *OwnerOperation) { o.Subject = o.Boot.PodUID }), true},
+		"handoffs of its own pod":            {both(cd(ReceiptHandoffsClear), func(o *OwnerOperation) { o.Subject = o.Boot.KeyID }), true},
 		"command ACK without a device floor": {cd(ReceiptAck), false},
 		"command ACK":                        {both(cd(ReceiptAck), withFloor), true},
 		"command ACK, negative floor":        {both(cd(ReceiptAck), func(o *OwnerOperation) { n := int64(-1); o.DeviceErasureEpoch = &n }), false},

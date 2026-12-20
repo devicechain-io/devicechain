@@ -1,0 +1,147 @@
+---
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+title: Prepare provider databases
+---
+
+# Prepare provider databases {#fleet-provider-databases}
+
+The optional provider console is a browser sign-in for the people who run a [fleet manager](./fleet-manager.md). It keeps its data in two PostgreSQL databases that you create and own: one for user identities and one for the fleet inventory. This page shows a database administrator how to prepare them before the installer takes over.
+
+## Checklist {#checklist}
+
+- Get the public provider plan from the Fleet Manager operator.
+- Create two empty PostgreSQL 16 or 17 databases and four dedicated logins.
+- Require TLS with hostname verification and password authentication.
+- Set the pending comments for the exact plan.
+- Provision the input Secrets in the observer namespace.
+- Run the install dry run. Check all four database logins separately and close the test sessions.
+- Agree on a paired backup and restore procedure.
+
+The provider console is in Preview and operates in observe-only mode on managed instances.
+Install it through `dcctl fleet-manager provider install`.
+
+## Confirm the plan {#plan}
+
+Use the same public plan and release-matched `dcctl` as the installer. Match `Identity` and `Fleet` to their respective `Host`, `Port` and `Database` values. Use two distinct database names of at most 43 characters. Start and end each name with a lowercase letter or digit. Use only lowercase letters, digits and hyphens. Keep the generated login names distinct.
+
+```sh
+dcctl fleet-manager provider plan --kube-context management --namespace dc-fleet --plan provider.json
+```
+
+Use `Target` in the authorization Secrets. It binds the plan to the management cluster and database endpoints. Use `Realm` in the Fleet database comment and the exact built-in `Issuer` in the identity comment. Include `Managed` in the install plan. Write `"Managed": []` if no managed verification keys are known; leaving the key out is refused. Recompute the digests after any plan change.
+
+## Create the databases and logins {#provision}
+
+Run this in `psql` as a DBA connected to an administration database. Run each database creation outside a transaction. The example uses one server. If you use two servers, run each database's statements on its own server.
+Substitute the names from the plan. The owner login has the same name as its database. The runtime login is `<database>_user-management` for the identity database and `<database>_fleet` for the Fleet database. Create from `template0` to avoid copying objects or extensions from `template1`.
+Enter four unrelated random passwords, each at least 16 bytes, at the `\password` prompts.
+
+```sql
+CREATE ROLE identity LOGIN;
+CREATE ROLE "identity_user-management" LOGIN;
+CREATE ROLE inventory LOGIN;
+CREATE ROLE inventory_fleet LOGIN;
+\password identity
+\password "identity_user-management"
+\password inventory
+\password inventory_fleet
+
+CREATE DATABASE identity OWNER identity TEMPLATE template0;
+CREATE DATABASE inventory OWNER inventory TEMPLATE template0;
+REVOKE ALL ON DATABASE identity FROM PUBLIC;
+REVOKE ALL ON DATABASE inventory FROM PUBLIC;
+GRANT CONNECT ON DATABASE identity TO "identity_user-management";
+GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
+```
+
+| Login | Allowed use |
+| --- | --- |
+| `identity` | Owns the identity database. Used offline by `dcctl` for schema migrations, runtime grants and identity operations. |
+| `identity_user-management` | Connects only to the identity database. After migration, it can read identity, OAuth, realm and audit records. It can complete and consume an existing enrollment. Its scoped writes cover sign-in and MFA state, sealed secrets, signing keys and audit events. The offline operator creates accounts and administers OAuth clients and project grants. |
+| `inventory` | Owns the Fleet database. Used offline by `dcctl` for schema migrations, runtime grants, project and grant operations, and adoption policy setup. |
+| `inventory_fleet` | Connects only to the Fleet database. After migration, it can read inventory, project grants, adoption key records and audit events. It can write browser state, append audit events, lock project grant and cluster rows, and set the inventory adoption flag. Under row-level policies it can read, create, consume or delete adoption plans and insert adoption receipts. Give any observation writer its own login. |
+
+Before install, the runtime logins get only `CONNECT`. Give them no object ownership, schema creation rights or manual application grants. The installer applies the release's runtime grants. For all four logins, grant no role memberships, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`. Restrict each login to its database in the server's connection rules. Keep the owner credentials with the offline operators.
+
+### Set the pending comments {#markers}
+
+Replace the example URL with the exact `Issuer` and `REPLACE_WITH_REALM_DIGEST` with the printed `Realm` value. Mark only newly created, empty databases. Leave user schemas, extensions, public objects and large objects out of both targets.
+
+```sql
+COMMENT ON DATABASE identity IS 'pending:devicechain-provider-identity:v1:https://login.example.org';
+COMMENT ON DATABASE inventory IS 'pending:devicechain-provider-fleet:v1:REPLACE_WITH_REALM_DIGEST';
+```
+
+During preparation, the installer removes `pending:` from each comment before migrating that database. If install stops after preparation starts, keep the comments and data intact. Retry with the same plan, request ID and escrow.
+
+## Configure TLS and Secrets {#tls-and-secrets}
+
+Require TLS and password authentication for all four logins, for example with `hostssl` and SCRAM. Make each plan hostname match its server certificate. `sslmode=verify-full` verifies both the certificate chain and the hostname. Give the installer a PEM CA bundle that trusts both database endpoints. Point `PGSSLROOTCERT` at a local file whose bytes match `db-ca.crt` in the operator Secret. Disable SQL parameter logging on both databases during install, including for errors. Set `log_parameter_max_length` and `log_parameter_max_length_on_error` to `0`.
+
+Provision these Secrets through the management cluster's secret store in the observer namespace. Restrict reads by Secret name.
+
+| Secret | Keys and values |
+| --- | --- |
+| `fleet-provider-operator` | `plan` is the `Target` digest. `identity-owner`, `identity-runtime`, `fleet-owner` and `fleet-runtime` hold the four passwords. `db-ca.crt` and `broker-ca.crt` hold the database and broker CA bundles. `adoption-keys.json` maps the exact `Project` to one key of 32 independent random bytes encoded as hex. |
+| `fleet-provider-finalizer` | `plan`, `identity-owner`, `identity-runtime`, `fleet-owner`, `fleet-runtime` and `db-ca.crt` use the same values. Grant access separately for `provider finalize`. |
+| `fleet-identity-tls`, `fleet-tls`, `fleet-identity-broker-tls` | Immutable TLS Secrets with `tls.crt` and `tls.key` for the built-in issuer, console and `devicechain-fleet-identity-nats`, respectively. |
+
+Keep the operator and finalizer Secrets out of workloads. `dcctl` creates the serving Secrets `fleet-identity-db` (`host`, `port`, `database`, `username`, `password`, `ca.crt`) and `fleet-db` (`dsn`, `ca.crt`). Those Secrets carry only runtime database credentials.
+
+## Check before installing {#preflight}
+
+With the [Fleet Manager observer](./fleet-manager.md#install) in place, run the install dry run. Set up the [console Gateway](./fleet-manager.md#provider-console) with the cluster operator. Use restricted files for the escrow passphrase and the one-time enrollment password. Use 24–72 random ASCII characters for the one-time password. The escrow destination must be in an existing directory.
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request initial-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --temporary-file /private/first \
+  --builtin-ca /private/login-ca.crt --console-ca /private/console-ca.crt --dry-run
+```
+
+The dry run checks the plan, management cluster, required files and any supplied external pins. It renders four install phases in memory. It reads no Secrets and makes no database connections. A kubeconfig credential helper can still write its own cache.
+
+| Dry-run refusal | Fix |
+| --- | --- |
+| Public plan, realm, client, HTTPS origins, callback or managed-key inventory | Use the documented plan fields. Supply the canonical `First` email, lowercase `Project`, valid `Client`, distinct HTTPS origins and the exact console origin followed by `/auth/callback/builtin`. Use DNS for the console host. Include `Managed`. |
+| Invalid or conflicting database targets | Check both hosts, ports and names. Use two distinct database names and four distinct login names. |
+| Management context, cluster UID, namespace or observer ownership | Select the intended kube-context. Match the live `kube-system` namespace UID and the active observer namespace to the plan. Check cluster read access and the observer's ownership record. |
+| NetworkPolicy, storage or Gateway | Confirm NetworkPolicy enforcement before annotating the namespace `devicechain.io/network-policy-enforced=true`. Provide one usable dynamic default StorageClass and a programmed `fleet-login-gateway` with the `fleet-console` TLS passthrough listener for the exact console host and port. The listener must admit v1 TLSRoute. |
+| Request, escrow or required files | Use a unique lowercase request ID for the first attempt and keep it for retries. Use a valid escrow path and readable, nonempty input files. For external login, set `ExternalIssuer` and `ExternalClient`. Supply `--external-ca` and `--external-pins` with the correct HTTPS endpoints and `/auth/callback/external` callback. |
+| Stamped release, images or chart | Use the released `dcctl` with its matching manifest, images and intact embedded chart. |
+
+Separately, connect from the installer host as each of the four logins. Substitute the host, port, database and login from the plan and role table. Enter each password when prompted.
+
+```sh
+psql -X -W "host=postgres.example.org port=5432 dbname=identity user=identity sslmode=verify-full sslrootcert=/private/db-ca.crt"
+```
+
+```sql
+SELECT current_database(), session_user, shobj_description(oid, 'pg_database') AS marker
+FROM pg_database WHERE datname = current_database();
+```
+
+Check the returned database, login and exact pending marker. Close all test sessions and keep provider workloads and other runtime clients offline. The live install verifies the four logins, markers and role isolation before preparing the databases.
+
+## Resolve live database refusals {#refusals}
+
+The installer can report `provider database preflight failed: check TLS, role isolation, database markers and grants`. It withholds database diagnostics and connection details. Use these checks to isolate the cause.
+
+| Condition | Fix |
+| --- | --- |
+| Wrong server, database or login, or unsupported PostgreSQL version | Check the endpoint and the returned database and login. Use PostgreSQL 16 or 17. If a runtime login cannot connect, grant it `CONNECT` on its own database only. If a login cannot read PostgreSQL catalogs, check connectivity and standard catalog access. |
+| Invalid CA, TLS or password authentication | Check network access, certificate validity, chain and hostname. Use the same PEM bundle for the Secret and `PGSSLROOTCERT`. Check that each login has the matching password and the server requires it. Replace missing, short or reused passwords. |
+| Wrong owner, elevated privileges, role membership, or runtime `CREATE`, `TEMP` or ownership | Give each database to its dedicated owner. Remove elevated attributes, direct or indirect memberships and extra grants, including grants through `PUBLIC`. Ensure neither runtime login owns any database objects. After migration, check the release's schema grants for drift. |
+| Wrong marker or a pending database with objects | Compare the comments to the exact issuer and Realm. For a fresh install, use newly provisioned empty targets. If a marker was consumed, recover the original plan, request and escrow before retrying. Leave consumed markers intact. A completed bootstrap cannot be resumed as a new bootstrap. |
+| Competing session, unavailable activation lock or provider writers present | Stop runtime clients and competing installers. Ensure the provider Deployment, ReplicaSets and pods are absent during offline preparation. Confirm any failed process and its database work have stopped before retrying. |
+| Authorization, Secret or escrow refused | Check the cluster UID, namespace, Secret read access and `plan` value. Check the CA and TLS inputs and the one adoption key for the plan's project. Restore the escrow bound to the original request if interrupted. Preserve the install intent. |
+| Migration or adoption isolation failed, or adoption proof pending | Check markers, owner rights, schema prerequisites, release grants, row-level policies and the original adoption key. Keep workloads offline. After resolving the cause, repeat install with the same request and escrow. |
+
+## Back up and restore the pair {#backup-and-restore}
+
+Back up both databases as one recovery set. Quiesce writers across both databases or use a coordinated backup that preserves a common recovery point. Keep the database comments, role definitions and grants, sealed secrets, audit records, adoption authorizations and receipts. Protect the escrow, passphrase, provider credentials, adoption key, public plan, PKI and release manifest separately.
+
+Restore both backups offline to isolated database infrastructure. Preserve the database names, owners, privileges and consumed comments. Use a fresh management cluster and observer with fresh broker storage and browser credentials. Keep the original namespace name. Update the plan's cluster UID and database endpoints. Recompute the Target digest and provision the input Secrets on the new cluster. Preserve the realm fields and confirm the Realm digest matches.
+
+After the database restore, have the operator run [the offline provider restore command](../reference/dcctl.md#dcctl-fleet-manager-provider-restore) with the original escrow and a fresh request ID. Reuse that ID if interrupted. It verifies both databases, rotates the signer, invalidates built-in grants, sessions and pending enrollments, and quarantines external grants. Review changes and revocations since the backup before approving any access. Keep browser and external login closed after the offline restore.

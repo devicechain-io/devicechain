@@ -97,6 +97,109 @@ class Inventory(unittest.TestCase):
                 guard["routes"]([str(new)])
 
 
+class IntegrationReceipts(unittest.TestCase):
+    """verify_integration over both download-artifact layouts (one match is extracted flat)."""
+
+    RUN = "700"
+
+    def leg(self, name="small", modules="backend/cli", shard=""):
+        return dict(name=name, modules=modules, shard=shard)
+
+    def receipt(self, leg, job="integration", tests=3):
+        return json.dumps(dict(job=job, name=leg["name"], modules=leg["modules"], shard=leg["shard"], tests=tests))
+
+    def check(self, files, plan, pg17=()):
+        """files: {relative path: receipt text}. Raises ValueError when the evidence is refused."""
+        pg17 = list(pg17)
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, GITHUB_RUN_ID=self.RUN):
+            for rel, text in files.items():
+                path = Path(work, rel)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            guard["verify_integration"](Path(work), plan, pg17)
+
+    def name(self, index=0, attempt=1, run=None, job="integration"):
+        return f"integration-receipt-{run or self.RUN}-{job}-{index}-{attempt}/integration-receipt.json"
+
+    def test_single_receipt_flat(self):
+        leg = self.leg()
+        self.check({"integration-receipt.json": self.receipt(leg)}, [leg])
+
+    def test_single_receipt_nested(self):
+        leg = self.leg()
+        self.check({self.name(): self.receipt(leg)}, [leg])
+
+    def test_several(self):
+        a, b = self.leg("a", "backend/cli"), self.leg("b", "backend/core")
+        self.check({self.name(0): self.receipt(a), self.name(1): self.receipt(b)}, [a, b])
+
+    def test_none(self):
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.check({}, [self.leg()])
+
+    def test_missing_one_of_several(self):
+        a, b = self.leg("a", "backend/cli"), self.leg("b", "backend/core")
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.check({self.name(0): self.receipt(a)}, [a, b])
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.check({"integration-receipt.json": self.receipt(a)}, [a, b])
+
+    def test_duplicate_in_one_attempt(self):
+        leg = self.leg()
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.check({self.name(0): self.receipt(leg), self.name(1): self.receipt(leg)}, [leg])
+
+    def test_rerun_attempt_supplies_the_receipt_again(self):
+        # A full rerun leaves the first attempt's artifact beside the second's.
+        leg = self.leg()
+        self.check({self.name(0, 1): self.receipt(leg), self.name(0, 2): self.receipt(leg)}, [leg])
+
+    def test_rerun_of_only_the_other_leg(self):
+        a, b = self.leg("a", "backend/cli"), self.leg("b", "backend/core")
+        self.check({self.name(0, 1): self.receipt(a), self.name(1, 1): self.receipt(b),
+                    self.name(1, 2): self.receipt(b)}, [a, b])
+
+    def test_wrong_key(self):
+        leg, other = self.leg(), self.leg("other", "backend/core")
+        for files in ({"integration-receipt.json": self.receipt(other)}, {self.name(): self.receipt(other)}):
+            with self.assertRaisesRegex(ValueError, "missing"):
+                self.check(files, [leg])
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            self.check({self.name(0): self.receipt(leg), self.name(1): self.receipt(other)}, [leg])
+
+    def test_wrong_job_is_not_the_planned_leg(self):
+        leg = self.leg()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.check({"integration-receipt.json": self.receipt(leg, job="integration-pg17")}, [leg])
+
+    def test_empty_receipt(self):
+        leg = self.leg()
+        for tests in (0, "3", None):
+            for rel in ("integration-receipt.json", self.name()):
+                with self.assertRaisesRegex(ValueError, "no tests"):
+                    self.check({rel: self.receipt(leg, tests=tests)}, [leg])
+
+    def test_another_run_or_unknown_artifact(self):
+        leg = self.leg()
+        with self.assertRaisesRegex(ValueError, "another run"):
+            self.check({self.name(run="701"): self.receipt(leg)}, [leg])
+        with self.assertRaisesRegex(ValueError, "another run"):
+            self.check({"stray/integration-receipt.json": self.receipt(leg)}, [leg])
+
+    def test_flat_receipt_beside_others(self):
+        leg = self.leg()
+        with self.assertRaisesRegex(ValueError, "flat"):
+            self.check({"integration-receipt.json": self.receipt(leg), self.name(): self.receipt(leg)}, [leg])
+
+    def test_pg17_leg_needs_its_own_receipt(self):
+        dm = self.leg("dm", "backend/services/device-management")
+        files = {self.name(0): self.receipt(dm), self.name(0, job="integration-pg17"): self.receipt(dm, "integration-pg17")}
+        self.check(files, [dm], [dm])
+        del files[self.name(0, job="integration-pg17")]
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.check(files, [dm], [dm])
+
+
 def workflow(name):
     return (ROOT / ".github/workflows" / (name + ".yml")).read_text(encoding="utf8")
 

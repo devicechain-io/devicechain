@@ -84,6 +84,49 @@ type Requirement struct {
 	Subject string
 }
 
+// Owners is the still-unwired owner transport. Registered reads CD's
+// registry under a WRITERS_IDLE read-back of the supplied proof.
+type Owners struct {
+	Collect    Collect
+	Registered func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
+}
+
+// BindBoots reconciles the staged registry with the independently live
+// census. A UID can have a dead predecessor as well as a live process.
+// Require a separate signed response for each key in that case.
+func (c *Census) BindBoots(boots []cj.ShadowBoot) error {
+	live := make(map[string]string)
+	for _, w := range c.Writers[cj.CommandDelivery] {
+		live[w.UID] = w.Name
+	}
+	answered := make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, b := range boots {
+		name, ok := live[b.PodUID]
+		if !ok || name != b.PodName || b.BootID == "" || b.BootID == cj.StoreSubject || seen[b.BootID] {
+			return fmt.Errorf("no unique live command publisher for boot %s (pod %s)", b.BootID, b.PodName)
+		}
+		seen[b.BootID], answered[b.PodUID] = true, true
+	}
+	for uid := range live {
+		if !answered[uid] {
+			return fmt.Errorf("command writer %s has no registered boot", uid)
+		}
+	}
+	c.Boots = boots
+	return nil
+}
+
+// ClearedBoots supplies OwnerOperation.ClearedBoots only for GRANTS_CLEAR,
+// requested after the coordinator has verified every handoff receipt.
+func (c Census) ClearedBoots() []string {
+	var ids []string
+	for _, b := range c.Boots {
+		ids = append(ids, b.BootID)
+	}
+	return ids
+}
+
 // Collect asks one owner for one receipt. No implementation ships yet: the owner documents
 // arrive with the endpoints that serve them.
 type Collect func(context.Context, Census, cj.ActivationProof, Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error)
@@ -126,7 +169,7 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 // Include every replica, even when only one returned full store evidence.
 // Order changes in a Kubernetes list do not constitute a new round.
 func (c Census) Hash() []byte {
-	var members [][3]string
+	var members [][4]string
 	seen := map[string]bool{}
 	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
 		if len(c.Writers[area]) == 0 {
@@ -137,10 +180,10 @@ func (c Census) Hash() []byte {
 				return nil
 			}
 			seen[w.UID] = true
-			members = append(members, [3]string{area, w.UID, w.IP})
+			members = append(members, [4]string{area, w.UID, w.IP, w.ContainerID})
 		}
 	}
-	slices.SortFunc(members, func(a, b [3]string) int { return slices.Compare(a[:], b[:]) })
+	slices.SortFunc(members, func(a, b [4]string) int { return slices.Compare(a[:], b[:]) })
 	data, _ := json.Marshal(members)
 	digest := sha256.Sum256(data)
 	return digest[:]

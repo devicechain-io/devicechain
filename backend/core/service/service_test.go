@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -293,6 +294,38 @@ func TestTheWalkGoesForwardToComeUpAndBackwardToGoDown(t *testing.T) {
 			"HTTP server first serves traffic through resolvers whose broker wiring the oncreate "+
 			"callback has not built yet; stopping it last leaves an in-flight request publishing "+
 			"on a connection that is already draining")
+}
+
+// The OnGraphQLStopped step sits after the GraphQL server and before the broker, and a server
+// that could not stop must keep it from running.
+func TestOnGraphQLStoppedRunsBetweenGraphQLAndTheBroker(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		host, port := startEmbeddedNats(t)
+		ms := testMicroservice(t)
+		ms.InstanceConfiguration.Infrastructure.Nats = mscfg.NatsConfiguration{Hostname: host, Port: port}
+		var log []string
+		nats := messaging.NewNatsManager(ms, recordingPhases(&log, "nats"), func(*messaging.NatsManager) error { return nil })
+		require.NoError(t, nats.Initialize(context.Background()))
+		callbacks := recordingPhases(&log, "graphql")
+		if failed {
+			callbacks.Stopper.Postprocess = func(context.Context) error { return errors.New("a request is still running") }
+		}
+		gql := gqlcore.NewGraphQLManager(ms, callbacks, gqlcore.MustParseSchema(probeSchema, &probeResolver{}),
+			map[gqlcore.ContextKey]interface{}{}, ms.Readiness)
+		require.NoError(t, gql.Initialize(context.Background()))
+		svc := FromManagers(ms, Managers{Nats: nats, GraphQL: gql})
+		log = nil
+		svc.OnGraphQLStopped(func(context.Context) { log = append(log, "step") })
+		err := svc.Stop(context.Background())
+		if failed {
+			require.ErrorContains(t, err, "a request is still running")
+			require.NotContains(t, log, "step")
+			nats.Conn().Close()
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, []string{"stop graphql", "step", "stop nats"}, log)
+	}
 }
 
 // probeSchema is the smallest schema graphql-go will accept, so that this package can build

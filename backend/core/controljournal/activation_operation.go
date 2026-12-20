@@ -15,6 +15,14 @@ import (
 // user-management wrote.
 const OperationLifetime = 15 * time.Minute
 
+// ShadowBoot identifies one possible publisher. The process key ID is
+// also the receipt subject, even if Kubernetes reuses the pod UID.
+type ShadowBoot struct {
+	BootID  string `gorm:"primaryKey"`
+	PodName string
+	PodUID  string `gorm:"column:pod_uid"`
+}
+
 // OwnerOperation is user-management's request to one owner process for one receipt. Its
 // stored form is PurposeActivationBinding evidence. It is neither a lease nor a permission to
 // activate: the owner applies it only if its own rows, read under its lock, agree.
@@ -33,6 +41,9 @@ type OwnerOperation struct {
 	// these bytes. A rotated key may have signed them, which an owner cannot look up, so the
 	// signature on this request vouches for them. user-management checks theirs in VerifyReceipt.
 	Release []byte
+	// For CD GRANTS_CLEAR, UM signs the boot IDs whose HANDOFFS_CLEAR
+	// answers it verified for this exact proof. CD rechecks the registry.
+	ClearedBoots []string `json:",omitempty"`
 }
 
 // Canonical is what an owner hashes to recognize the operation again. It holds neither the
@@ -62,7 +73,10 @@ func (o OwnerOperation) Valid() bool {
 
 func (o OwnerOperation) validShape() bool {
 	device := o.Owner == CommandDelivery && o.committed()
-	return o.Boot.valid() && o.Owner == o.Boot.Area && (o.Action != ReceiptHandoffsClear || o.Subject == o.Boot.PodUID) &&
+	if len(o.ClearedBoots) != 0 && (o.Owner != CommandDelivery || o.Action != ReceiptGrantsClear) {
+		return false
+	}
+	return o.Boot.valid() && o.Owner == o.Boot.Area && (o.Action != ReceiptHandoffsClear || o.Subject == o.Boot.KeyID) &&
 		!o.Deadline.IsZero() && o.Deadline.Location() == time.UTC && o.Deadline.Nanosecond()%1000 == 0 &&
 		device == (o.DeviceErasureEpoch != nil) && (!device || *o.DeviceErasureEpoch >= 0) &&
 		(o.Action == ReceiptReleased) == (len(o.Release) > 0) && (len(o.Release) == 0 || o.releases()) &&

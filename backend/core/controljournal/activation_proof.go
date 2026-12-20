@@ -58,8 +58,8 @@ const (
 )
 
 // ActivationReceipt carries the signed envelope, excluding UM's local
-// insertion time and derived evidence digest. Subject identifies a pod UID
-// for handoffs and issuers, and the store for all other receipts.
+// insertion time and derived evidence digest. Subject identifies a process key for handoffs,
+// a pod UID for issuers, and the store for all other receipts.
 type ActivationReceipt struct {
 	ActivationProof
 	Owner      string      `gorm:"primaryKey"`

@@ -20,9 +20,10 @@ import (
 )
 
 type Writer struct {
-	Name string
-	UID  string
-	IP   string
+	Name        string
+	UID         string
+	IP          string
+	ContainerID string
 	// ExpectedArea marks the area's own pod: probed, and required to answer as the area.
 	ExpectedArea bool
 	// Trusted marks an owner that may supply the area's store evidence (see classifyPods).
@@ -55,6 +56,8 @@ func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd c
 // Census binds the assessed evidence to the very same inventory. A second
 // enumeration could drop an unverified replica between the two calls.
 type Census struct {
+	// Populated only after the command owner has read back the stage.
+	Boots    []controljournal.ShadowBoot
 	Writers  map[string][]Writer
 	Evidence map[string]controljournal.ReadinessEvidence
 	Blockers []controljournal.ReadinessBlocker
@@ -96,7 +99,7 @@ func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, d
 			}
 			blockers = append(blockers, observed.blockers...)
 		}
-		return Census{writers, evidence, controljournal.AssessReadiness(tenant, revision, evidence, blockers)}
+		return Census{Writers: writers, Evidence: evidence, Blockers: controljournal.AssessReadiness(tenant, revision, evidence, blockers)}
 	}
 }
 

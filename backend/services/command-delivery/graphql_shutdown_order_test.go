@@ -16,15 +16,18 @@ import (
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-command-delivery/graphql"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-command-delivery/processor"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/service"
 )
 
@@ -68,6 +71,11 @@ type shutdownProbe struct {
 	// broker, performed at the instant the GraphQL server has finished draining. They
 	// stand in for the last in-flight request of a rolling restart: whatever it does
 	// with the broker, it does it at that moment or earlier.
+	// bootAtGraphQLStop is whether the sender's registration was still there once the server
+	// had joined its requests, and registered counts it at any time.
+	bootAtGraphQLStop int64
+	registered        func() int64
+
 	publishErr error
 	roundTrip  error
 
@@ -83,6 +91,7 @@ func (p *shutdownProbe) observeGraphQLStop(natsMgr func() *messaging.NatsManager
 	cb.Stopper.Postprocess = func(context.Context) error {
 		p.seq++
 		p.graphqlStoppedAt = p.seq
+		p.bootAtGraphQLStop = p.registered()
 
 		mgr := natsMgr()
 		if mgr == nil || mgr.Conn() == nil {
@@ -210,11 +219,13 @@ func startShutdownFixture(t *testing.T) (*shutdownProbe, string) {
 
 	prevMs, prevGql, prevNats, prevRdb := Microservice, GraphQLManager, NatsManager, RdbManager
 	prevProc, prevWriteback, prevApi, prevSvc := CommandDeliveryProcessor, DeadLetterWriteback, Api, Svc
-	prevDeletion := DeletionConsumer
+	prevDeletion, prevKill, prevReaper, prevRoster, prevCampaign := DeletionConsumer, AgentKillConsumer, AgentProposalReaper, RosterConsumer, CampaignScheduler
+	// Another test may have left these built, and a second stop of them is refused.
+	AgentKillConsumer, AgentProposalReaper, RosterConsumer, CampaignScheduler = nil, nil, nil, nil
 	t.Cleanup(func() {
 		Microservice, GraphQLManager, NatsManager, RdbManager = prevMs, prevGql, prevNats, prevRdb
 		CommandDeliveryProcessor, DeadLetterWriteback, Api, Svc = prevProc, prevWriteback, prevApi, prevSvc
-		DeletionConsumer = prevDeletion
+		DeletionConsumer, AgentKillConsumer, AgentProposalReaper, RosterConsumer, CampaignScheduler = prevDeletion, prevKill, prevReaper, prevRoster, prevCampaign
 	})
 
 	area := fmt.Sprintf("command-delivery-shutdown-%d", time.Now().UnixNano())
@@ -248,7 +259,15 @@ func startShutdownFixture(t *testing.T) (*shutdownProbe, string) {
 
 	RdbManager = rdb.NewRdbManager(Microservice, core.NewNoOpLifecycleCallbacks(), nil,
 		Microservice.InstanceConfiguration.Persistence.Rdb, mscfg.MicroserviceDatastoreConfiguration{})
-	Api = model.NewApi(RdbManager)
+	// The sender's registration needs a database the service's own manager does not have here.
+	boots := sqlitetest.OpenMemory(t, &gorm.Config{})
+	require.NoError(t, model.NewShadowHandoffsSchema().Migrate(boots))
+	Api = model.NewApi(&rdb.RdbManager{Database: boots})
+	require.NoError(t, Api.RegisterShadowBoot(t.Context(), Microservice, controljournal.NewOwner(Microservice, controljournal.CommandDelivery)))
+	probe.registered = func() (n int64) {
+		require.NoError(t, boots.Table("command_shadow_boots").Count(&n).Error)
+		return n
+	}
 
 	// 🔴 THE THREE MANAGERS GO THROUGH core/service, WHICH IS WHAT beforeMicroserviceStopped
 	// NOW CALLS — so this test drives the real ordering rather than a copy of it.
@@ -323,6 +342,8 @@ func TestGraphQLServerStopsBeforeTheNatsConnection(t *testing.T) {
 	err := beforeMicroserviceStopped(context.Background())
 
 	probe.assertGraphQLStoppedFirst(t)
+	require.EqualValues(t, 1, probe.bootAtGraphQLStop, "a request can claim until the server has joined it, so the registration must still be there")
+	require.Zero(t, probe.registered(), "an orderly stop removes its registration")
 	require.Positive(t, probe.deletionStoppedAt)
 	require.Less(t, probe.deletionStoppedAt, probe.natsStoppedAt, "deletion consumer must stop before its broker")
 
@@ -333,4 +354,33 @@ func TestGraphQLServerStopsBeforeTheNatsConnection(t *testing.T) {
 	require.ErrorContains(t, err, rdbName,
 		"beforeMicroserviceStopped did not reach the RdbManager, so it returned early and the "+
 			"order recorded above is not the order a real shutdown produces")
+}
+
+// A row that should have gone blocks a later activation, so a stop tries again for as long as
+// it may, and says so if it could not. The broker still stops.
+func TestAStopRetriesAndReportsABootItCannotRemove(t *testing.T) {
+	for name, refused := range map[string]int{"transient": 1, "lasting": 1000} {
+		t.Run(name, func(t *testing.T) {
+			probe, _ := startShutdownFixture(t)
+			attempts := 0
+			require.NoError(t, Api.RDB.Database.Callback().Delete().Before("gorm:delete").Register("test:refuse", func(tx *gorm.DB) {
+				if attempts++; attempts <= refused {
+					_ = tx.AddError(errors.New("database is restarting"))
+				}
+			}))
+			ctx, cancel := context.WithTimeout(context.Background(), shadowBootReserve+2*time.Second)
+			defer cancel()
+			err := beforeMicroserviceStopped(ctx)
+			require.Greater(t, attempts, 1, "%v", err)
+			require.Positive(t, probe.natsStoppedAt)
+			require.NoError(t, ctx.Err(), "the retries left nothing for the stops that follow")
+			if name == "transient" {
+				require.NotErrorIs(t, err, model.ErrShadowBootRemains)
+				require.Zero(t, probe.registered())
+			} else {
+				require.ErrorIs(t, err, model.ErrShadowBootRemains)
+				require.EqualValues(t, 1, probe.registered())
+			}
+		})
+	}
 }

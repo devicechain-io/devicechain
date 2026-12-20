@@ -35,9 +35,9 @@
 # not a pass: CI will still run it. Pass --require-all to make a skip fail the run.
 # A selected YAML check fails if no Python can import PyYAML.
 #
-# Platform notes: fleet-release-plans needs a Linux network namespace. The bare-table and
-# index-helper guards' --self-tests (run only when that guard or rdbguard changes, or under
-# --all) also skip on Windows. Needs no network beyond what CI's own
+# Platform notes: fleet-release-plans needs a Linux network namespace. The bare-table,
+# index-helper and lifecycle-phase guards' --self-tests (run only when the guard or its
+# analyzer changes, or under --all) also skip on Windows. Needs no network beyond what CI's own
 # commands need (Go module downloads into your module cache, when it is cold).
 set -euo pipefail
 
@@ -86,12 +86,14 @@ docs-locale-parity|docs: locale parity + structure parity|node|^docs/|^hack/chec
 alert-runbooks|docs: every shipped alert links to its runbook entry|helm yaml|^deploy/helm/|^docs/|^hack/check-alert-runbooks\.sh$
 dashboards|helm: dashboards parse and name real series|helm yaml|^deploy/helm/|^backend/.*\.go$|^hack/check-dashboards\.sh$
 egress-ranges|helm: egress deny-list drift check|helm go|^deploy/helm/|^backend/core/egress/|^hack/check-egress-ranges\.sh$
+chart-render-tests|go (backend/cli / bootstrap): tests that render the chart, without the API-server ones|go|^deploy/helm/|^backend/cli/bootstrap/
 helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
 shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
 credential-compare|http-routing: no secret compare outside core/credential (credguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/credguard/|^hack/check-credential-compare\.sh$
 shared-patterns|http-routing: shared-helper catalog (PATTERNS.md + skill) current|go|^backend/.*\.go$|^backend/tools/patterns/|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
 reuse-helpers|http-routing: no re-invented duration / sleep-sync / IN-list helper in new code|go|^backend/.*\.go$|^backend/tools/patterns/|^hack/(check-reuse-helpers\.sh|reuse-lint-allowlist\.txt)$
 default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
+lifecycle-phase|http-routing: nothing constructed in the wrong lifecycle phase, every Start has a Stop (phaseguard)|go|^backend/.*\.go$|^backend/tools/phaseguard/|^hack/check-lifecycle-phase\.sh$
 redlines|http-routing: declarative-only and remediation red lines|go|^(backend|deploy)/.*\.go$|(^|/)go\.(mod|sum|work)$|^hack/check-redlines\.sh$
 mojibake|http-routing: no cp1252 mojibake in tracked text|git|\.(go|md|mdx|ts|tsx|js|mjs|json|ya?ml|sh|py|graphql|graphqls|cs|txt)$|^hack/check-mojibake\.sh$
 duplicate-indexes|migrations: no duplicate index in a golden schema|git python3|^backend/.*(golden|schema|migrat|baseline).*|^hack/check-duplicate-indexes\.sh$
@@ -157,7 +159,6 @@ check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's 
 check-fleetpg-count.sh|a stdin filter over a real-Postgres `go test -tags fleetpg -json` stream (needs DC_FLEET_PG_DSN); CI runs it inside hack/migration-diff.sh verify
 check-no-silent-skips.sh|a stdin filter over a go test -json stream, run after every go leg; there is no stream to filter here
 check-go-work-sum.sh|per-module and resolves modules over the network; the full sweep in CLAUDE.md runs it
-check-lifecycle-phase.sh|type-checks the whole workspace (~70s) and fails on the examples/ota-device import graph under Git Bash on Windows; CI runs it on Linux
 check-subscribe-confirmed.sh|analyzer over every workspace module, over 100s in Git Bash; CI runs it on Linux
 check-docs-drafts-rot.sh|walks the git history of every draft, over 100s in Git Bash; CI runs it on Linux
 check-prometheus-rules.sh|promtool rule tests for every alert, over 100s in Git Bash; CI runs it on Linux
@@ -293,7 +294,7 @@ run_inline_id_conditions() {
   selftest_if_changed '^hack/check-inline-id-conditions\.sh$' hack/check-inline-id-conditions.sh --self-test
   hack/check-inline-id-conditions.sh
 }
-# These two guards' self-tests match "file:line" in the finding text, and a Windows temp path
+# These guards' self-tests match "file:line" in the finding text, and a Windows temp path
 # ("C:/Users/...") carries a drive colon the match does not expect, so they fail in Git Bash
 # whatever the tree holds. Skipped there, loudly; CI runs them on Linux.
 linux_only_selftest() { # <regex> <command...>
@@ -444,6 +445,10 @@ run_default_servemux() {
   selftest_if_changed '^hack/check-default-servemux\.sh$' hack/check-default-servemux.sh --self-test
   hack/check-default-servemux.sh
 }
+run_lifecycle_phase() {
+  linux_only_selftest '^(backend/tools/phaseguard/|hack/check-lifecycle-phase\.sh$)' hack/check-lifecycle-phase.sh --self-test
+  hack/check-lifecycle-phase.sh
+}
 run_redlines() {
   selftest_if_changed '^hack/check-redlines\.sh$' hack/check-redlines.sh --self-test
   hack/check-redlines.sh
@@ -589,6 +594,17 @@ run_stamped_selftest() {
 run_pre_pr_coverage() {
   python3 -I hack/check-pre-pr-coverage.py --self-test
   python3 -I hack/check-pre-pr-coverage.py
+}
+
+# The bootstrap tests that read or render the chart: a template edit breaks them, and no module
+# gate runs them for a change under deploy/helm. Files built only off Windows hold the tests
+# that need a local API server (KUBEBUILDER_ASSETS), so those stay with CI.
+run_chart_render_tests() {
+  local files names
+  files="$(grep -l 'renderChart' backend/cli/bootstrap/*_test.go | xargs grep -L '^//go:build !windows')"
+  names="$(xargs sed -n -E 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' <<<"$files" | sort -u | paste -sd'|' -)"
+  [ -n "$names" ] || { echo "found no chart-rendering tests in backend/cli/bootstrap"; return 1; }
+  (cd backend/cli && go test -count=1 -timeout 8m -run "^($names)\$" ./bootstrap)
 }
 
 run_helm() {

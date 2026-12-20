@@ -126,6 +126,9 @@ func TestOwnerStageAndReturn(t *testing.T) {
 	require.Error(t, run(ownerCommit))
 	require.NoError(t, run(controljournal.ReceiptStaged))
 	require.Error(t, run(controljournal.ReceiptReleased))
+	later := ownerFixture(e.ctx, 19, 5, control.ModeShadow)
+	later.RequestID = "next"
+	require.ErrorIs(t, ownerStep(e.api, e.ctx, controljournal.ReceiptStaged, later), errControlDeferred, "a later operation replaced a stage that was never released")
 	require.NoError(t, run(ownerCommit))
 	require.NoError(t, run(controljournal.ReceiptAck))
 	_, err := activationForTest(e)

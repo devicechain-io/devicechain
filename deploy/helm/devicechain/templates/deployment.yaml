@@ -373,6 +373,18 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- end }}
+            {{- if eq $area "command-delivery" }}
+            - name: DC_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DC_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: DC_COMMAND_RELEASE
+              value: {{ include "devicechain.image" (dict "root" $root "area" $area) | quote }}
+            {{- end }}
             - name: DC_POD_UID
               valueFrom:
                 fieldRef:
@@ -597,7 +609,15 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
-            {{- with get $areaCfg "extraEnv" }}
+            {{- /* command-delivery's boot identity is the chart's, set above. An older values file
+            may carry an entry of the same name, so that entry is left out rather than refused. */}}
+            {{- $extraEnv := list }}
+            {{- range get $areaCfg "extraEnv" | default list }}
+            {{- if not (and (eq $area "command-delivery") (has (toString (get . "name")) (list "DC_POD_NAME" "DC_NODE_NAME" "DC_COMMAND_RELEASE"))) }}
+            {{- $extraEnv = append $extraEnv . }}
+            {{- end }}
+            {{- end }}
+            {{- with $extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
             {{/* The s3 object store's credentials, projected from the Secret named by

@@ -80,11 +80,11 @@ func required(phase string, census cr.Census) []cr.Requirement {
 	case prepareActivation:
 		return append([]cr.Requirement{storeProof(cj.UserManagement, cj.ReceiptCensus)}, both(cj.ReceiptStaged)...)
 	case drainActivation:
-		needs := append(both(cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
-		for _, pod := range census.Writers[cj.CommandDelivery] {
-			needs = append(needs, cr.Requirement{Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: pod.UID})
+		needs := both(cj.ReceiptWritersIdle)
+		for _, boot := range census.Boots {
+			needs = append(needs, cr.Requirement{Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: boot.BootID})
 		}
-		return needs
+		return append(needs, storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
 	case commitActivation:
 		return both(cj.ReceiptAck)
 	case ackActivation:
@@ -139,6 +139,23 @@ func (c *Coordinator) Resume(ctx context.Context) error {
 	return err
 }
 
+func (r journalRequest) beforeCommit() bool {
+	return r.Phase == prepareActivation || r.Phase == drainActivation || r.Phase == quiesceActivation
+}
+
+// onPolicy reports whether the policy is still the one this open operation began from, or after
+// COMMIT the one it wrote. A v1.18 pod writes policy without looking for an open operation, so
+// every step asks again under the policy table lock. The answer never returns to true: revisions
+// only grow, and the owners hold a stage that is bound to this revision.
+func (r journalRequest) onPolicy(p ControlAdmissionPolicyRevision) bool {
+	expected := r.ExpectedRevision
+	if !r.beforeCommit() {
+		expected++
+	}
+	return r.Revision == r.ExpectedEffectiveRevision+1 && p.Revision == expected &&
+		p.InstanceRevision == r.ExpectedEffectiveRevision-r.ExpectedRevision && (r.beforeCommit() || p.Requested == r.Target)
+}
+
 func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -150,7 +167,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if err := row.key().request(db).Where("lease_owner = ? AND lease_generation = ?", c.worker, generation).Take(&row).Error; err != nil {
 		return err
 	}
-	pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation
+	pre := row.beforeCommit()
 	revision := row.Revision
 	if pre {
 		revision = row.ExpectedEffectiveRevision
@@ -171,6 +188,36 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	}
 	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers()) != 0) {
 		return errActivationFenced
+	}
+	// Never use a PREPARE inventory. Re-enumerate before COMMIT too,
+	// including after a lease takeover. A new container can keep UID and IP.
+	if row.Phase == drainActivation || row.Phase == quiesceActivation {
+		if !set.complete(prepareActivation, census) {
+			return errActivationFenced
+		}
+		boots, err := c.registered(ctx, census, row.proof(hash))
+		if err != nil {
+			return err
+		}
+		if err := census.BindBoots(boots); err != nil {
+			return fmt.Errorf("%w: %w", errActivationFenced, err)
+		}
+		current := make(map[string]bool, len(boots))
+		for _, boot := range boots {
+			current[boot.BootID] = true
+		}
+		for need := range set {
+			if need.Kind == cj.ReceiptHandoffsClear && !current[need.Subject] {
+				return c.advance(ctx, row, generation, census, true)
+			}
+		}
+		if set.has(cj.CommandDelivery, cj.ReceiptGrantsClear) {
+			for _, need := range required(drainActivation, census) {
+				if _, ok := set[need]; !ok {
+					return fmt.Errorf("%w: missing %s for %s", errActivationFenced, need.Kind, need.Subject)
+				}
+			}
+		}
 	}
 	// After COMMIT we must finish the committed round, never authorize
 	// another decision. New replicas inherit the store fence.
@@ -209,14 +256,20 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			}
 			receipt, err = c.owners(ctx, census, proof, need, release)
 			if err != nil {
+				if need.Kind == cj.ReceiptHandoffsClear {
+					return fmt.Errorf("command boot %s: %w", need.Subject, err)
+				}
 				return err
 			}
 			if !matchesReceipt(receipt, proof, need) {
-				return errActivationFenced
+				return fmt.Errorf("%w: %s for %s", errActivationFenced, need.Kind, need.Subject)
 			}
 			observed, err := rdb.WallNow(db, time.Now)
 			if err != nil {
 				return err
+			}
+			if need.Kind == cj.ReceiptHandoffsClear && receipt.ObservedAt.Before(set[storeProof(cj.CommandDelivery, cj.ReceiptStaged)].ObservedAt) {
+				return fmt.Errorf("%w: command boot %s answered before staging", errActivationFenced, need.Subject)
 			}
 			if receipt.ObservedAt.After(observed) || receipt.ObservedAt.Before(row.CreatedAt.Truncate(time.Microsecond)) ||
 				(pre && receipt.ValidUntil == nil) || (!pre && receipt.ValidUntil != nil) {
@@ -254,11 +307,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 			!place.Known || int32(place.Group) != row.PlacementGroup || int64(place.Generation) != row.PlacementEpoch || !c.armed() {
 			return errActivationFenced
 		}
-		pre := row.Phase == prepareActivation || row.Phase == drainActivation || row.Phase == quiesceActivation
-		expected := row.ExpectedRevision
-		if !pre {
-			expected++
-		}
+		pre := row.beforeCommit()
 		if pre && row.Target == control.ModeEnforce {
 			var tenant Tenant
 			if err := tx.First(&tenant, row.Incarnation).Error; err != nil {
@@ -268,7 +317,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 				return errActivationFenced
 			}
 		}
-		if row.Revision != row.ExpectedEffectiveRevision+1 || p.Revision != expected || p.InstanceRevision != row.ExpectedEffectiveRevision-row.ExpectedRevision || (!pre && p.Requested != row.Target) {
+		if !row.onPolicy(p) {
 			return ErrControlAdmissionPolicyRevision
 		}
 		changes := map[string]any{"lease_owner": nil, "lease_until": nil, "updated_at": now}

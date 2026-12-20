@@ -109,7 +109,7 @@ func cleanCensus() cr.Census {
 	return cr.Census{
 		Writers: map[string][]cr.Writer{
 			cj.DeviceManagement: {{UID: "dm", ExpectedArea: true, IP: "127.0.0.1"}},
-			cj.CommandDelivery:  {{UID: "cd1", ExpectedArea: true, IP: "127.0.0.2"}, {UID: "cd2", ExpectedArea: true, IP: "127.0.0.3"}},
+			cj.CommandDelivery:  {{Name: "one", UID: "cd1", ExpectedArea: true, IP: "127.0.0.2"}, {Name: "two", UID: "cd2", ExpectedArea: true, IP: "127.0.0.3"}},
 			cj.UserManagement:   {{Name: "um", UID: "um", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
@@ -131,8 +131,12 @@ func ownerFixture(_ context.Context, _ cr.Census, p cj.ActivationProof, w cr.Req
 	}
 	return r, nil
 }
+func registeredFixture(context.Context, cr.Census, cj.ActivationProof) ([]cj.ShadowBoot, error) {
+	return []cj.ShadowBoot{{BootID: "k1", PodName: "one", PodUID: "cd1"}, {BootID: "k2", PodName: "two", PodUID: "cd2"}}, nil
+}
+
 func testCoordinator(s *Store) *Coordinator {
-	c := s.Coordinator(func(context.Context, string, string) cr.Census { return cleanCensus() }, ownerFixture, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
+	c := s.Coordinator(func(context.Context, string, string) cr.Census { return cleanCensus() }, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
 	c.canEnforce = true
 	return c
 }
@@ -162,7 +166,7 @@ func TestActivationPreflight(t *testing.T) {
 		require.Equal(t, "BLOCKED", status.Phase)
 	}
 	c = testCoordinator(c.store)
-	closed := c.store.Coordinator(c.scan, c.owners, c.keys, c.worker)
+	closed := c.store.Coordinator(c.scan, &cr.Owners{Collect: c.owners, Registered: c.registered}, c.keys, c.worker)
 	status, err := closed.Request(ctx, in)
 	require.NoError(t, err)
 	require.Equal(t, "BLOCKED", status.Phase)
@@ -203,7 +207,7 @@ func TestActivationRestartAndAcknowledgements(t *testing.T) {
 		require.Equal(t, "operator", e.Actor)
 		require.Equal(t, "fixture", e.Reason)
 	}
-	closed := c.store.Coordinator(c.scan, c.owners, c.keys, c.worker)
+	closed := c.store.Coordinator(c.scan, &cr.Owners{Collect: c.owners, Registered: c.registered}, c.keys, c.worker)
 	got, err := closed.Status(ctx, in.Tenant)
 	require.NoError(t, err)
 	require.False(t, got.Active)
@@ -298,10 +302,10 @@ func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
 			closed := armed.store.Coordinator(func(context.Context, string, string) cr.Census {
 				require.False(t, state.recovers, "a tenant that needs recovery must not be scanned")
 				return cleanCensus()
-			}, func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+			}, &cr.Owners{Registered: registeredFixture, Collect: func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
 				require.Fail(t, "this build called an owner")
 				return cj.ActivationReceipt{}, errActivationFenced
-			}, armed.keys, "worker")
+			}}, armed.keys, "worker")
 			require.ErrorIs(t, closed.Resume(ctx), errActivationFenced)
 			status, err := closed.Status(ctx, "acme")
 			require.NoError(t, err)
@@ -361,10 +365,85 @@ func TestCoordinatorWithoutOwnersIsClosed(t *testing.T) {
 	require.ErrorIs(t, c.Resume(t.Context()), errActivationFenced)
 }
 
+func TestDrainCoversBothBootsBeforeStoreCheck(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx)) // PREPARE
+	missing := map[string]bool{"k1": true, "k2": true}
+	var calls []string
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		switch w.Kind {
+		case cj.ReceiptHandoffsClear:
+			calls = append(calls, w.Subject)
+			delete(missing, w.Subject)
+			if len(calls) == 1 {
+				return cj.ActivationReceipt{}, errors.New("first pod's reply lost")
+			}
+		case cj.ReceiptGrantsClear:
+			// Store requests always land on cd1, even after a retry.
+			calls = append(calls, "store@cd1")
+			require.Equal(t, []string{"k1", "k2"}, v.ClearedBoots())
+			if len(missing) != 0 {
+				return cj.ActivationReceipt{}, errActivationFenced
+			}
+		}
+		return ownerFixture(ctx, v, p, w, d)
+	}
+	require.Error(t, c.Resume(ctx))
+	require.NoError(t, c.store.sys(ctx).Model(&journalRequest{}).Where("tenant_id = ?", in.Tenant).
+		UpdateColumn("lease_until", time.Now().Add(-time.Minute)).Error)
+	require.NoError(t, c.Resume(ctx))
+	require.Equal(t, []string{"k1", "k1", "k2", "store@cd1"}, calls)
+	got, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, quiesceActivation, got.Phase)
+}
+
+func TestDrainNeedsEveryRegisteredBoot(t *testing.T) {
+	for _, missing := range []string{"orphan", "same-pod", "legacy"} {
+		t.Run(missing, func(t *testing.T) {
+			c, in := coordinatorFixture(t)
+			ctx := t.Context()
+			c.registered = func(ctx context.Context, v cr.Census, p cj.ActivationProof) ([]cj.ShadowBoot, error) {
+				var staged int64
+				require.NoError(t, c.store.sys(ctx).Model(&journalReceipt{}).Where("kind = ?", cj.ReceiptStaged).Count(&staged).Error)
+				require.EqualValues(t, 2, staged)
+				boots, _ := registeredFixture(ctx, v, p)
+				if missing == "legacy" {
+					return boots[:1], nil
+				}
+				b := boots[0]
+				if missing == "orphan" {
+					b.PodUID = "gone"
+				}
+				b.BootID = "predecessor"
+				return append(boots, b), nil
+			}
+			c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				if w.Subject == "predecessor" {
+					w.Subject = "k1"
+				}
+				return ownerFixture(ctx, v, p, w, d)
+			}
+			_, err := c.Request(ctx, in)
+			require.NoError(t, err)
+			require.NoError(t, c.Resume(ctx))
+			err = c.Resume(ctx)
+			if missing == "legacy" {
+				require.ErrorContains(t, err, "cd2")
+			} else {
+				require.ErrorContains(t, err, "predecessor")
+			}
+		})
+	}
+}
+
 func TestActivationRejectsIncompleteAndForeignReceipts(t *testing.T) {
 	for _, bad := range []cr.Requirement{
 		storeProof(cj.DeviceManagement, cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptWritersIdle),
-		storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear), {Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: "cd2"},
+		storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear), {Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: "k2"},
 		storeProof(cj.CommandDelivery, cj.ReceiptAck), storeProof(cj.DeviceManagement, cj.ReceiptReleased)} {
 		t.Run(string(bad.Kind)+bad.Owner, func(t *testing.T) {
 			c, in := coordinatorFixture(t)
@@ -783,7 +862,7 @@ func TestActivationTakeoverAfterPartialAck(t *testing.T) {
 }
 
 func TestActivationRechecksBeforeCommit(t *testing.T) {
-	for _, fault := range []string{"blocker", "expired", "disabled", "stale", "closed", "missing grant", "missing writer", "missing handoff"} {
+	for _, fault := range []string{"blocker", "expired", "disabled", "stale", "closed", "missing grant", "missing writer", "missing handoff", "late boot"} {
 		t.Run(fault, func(t *testing.T) {
 			c, in := coordinatorFixture(t)
 			ctx := t.Context()
@@ -820,9 +899,20 @@ func TestActivationRechecksBeforeCommit(t *testing.T) {
 			case "missing writer":
 				require.NoError(t, db.Where("kind = ? AND owner = ?", cj.ReceiptWritersIdle, cj.DeviceManagement).Delete(&journalReceipt{}).Error)
 			case "missing handoff":
-				require.NoError(t, db.Where("subject = ?", "cd2").Delete(&journalReceipt{}).Error)
+				require.NoError(t, db.Where("subject = ?", "k2").Delete(&journalReceipt{}).Error)
+			case "late boot":
+				// Registry changes before Kubernetes reports the new container.
+				c.registered = func(ctx context.Context, v cr.Census, p cj.ActivationProof) ([]cj.ShadowBoot, error) {
+					boots, _ := registeredFixture(ctx, v, p)
+					next := boots[0]
+					next.BootID = "late-key"
+					return append(boots, next), nil
+				}
 			}
 			err = c.Resume(ctx)
+			if fault == "late boot" {
+				require.ErrorContains(t, err, "late-key")
+			}
 			if fault == "expired" {
 				require.NoError(t, err)
 			} else {
@@ -849,6 +939,24 @@ func TestActivationRejectsRecreatedOwnerBeforeSigning(t *testing.T) {
 	require.True(t, matchesReceipt(r, proof, ack))
 	r.Incarnation--
 	require.False(t, matchesReceipt(r, proof, ack))
+}
+
+func TestSamePodRestartRestagesBeforeCommit(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx))
+	require.NoError(t, c.Resume(ctx))
+	c.scan = func(context.Context, string, string) cr.Census {
+		v := cleanCensus()
+		v.Writers[cj.CommandDelivery][0].ContainerID = "new-container"
+		return v
+	}
+	require.NoError(t, c.Resume(ctx))
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, status.Phase)
 }
 
 func TestNewCensusRestagesBeforeDrain(t *testing.T) {

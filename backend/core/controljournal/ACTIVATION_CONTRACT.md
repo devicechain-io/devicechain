@@ -50,7 +50,7 @@ dormant API sweep entries. No inter-service FKs or migration ordering dependenci
 | command-delivery | STAGED, WRITERS_IDLE, GRANTS_CLEAR, HANDOFFS_CLEAR, ACK, RELEASED |
 | update-management | STAGED, ISSUER_IDLE, GRANTS_CLEAR, RELEASED |
 
-Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `store`. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
+Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE and `store` otherwise. The immutable receipt key is (tenant_id, incarnation, epoch, proof_round, owner, kind, subject). Keep DRAIN and release evidence out of the legacy event table.
 
 ## Stored evidence and its keys
 
@@ -100,8 +100,8 @@ The signature makes a request authentic, not applicable. The owner still compare
 | --- | --- | --- |
 | STAGED | stage and identity written together | the same, and no open attempt |
 | WRITERS_IDLE | stage read back under the exclusive lock | the same. It never creates a stage |
-| GRANTS_CLEAR | never | no SENT command behind the stage, dated by the transaction that checked |
-| HANDOFFS_CLEAR | never | **refused**: while a tenant is in SHADOW no table accounts for a handoff in progress |
+| GRANTS_CLEAR | never | no SENT command or unresolved reservation behind the stage, with every registered boot covered by the signed request |
+| HANDOFFS_CLEAR | never | this process has no open send or unresolved publish for this tenant after stage read-back |
 | ACK | commit, then read back | the same, with the dispatch gate bound to device-management's purge floor |
 | RELEASED | release stored, stage removed | the same |
 
@@ -110,6 +110,14 @@ A RELEASED request carries user-management's stored RELEASE evidence, and the ow
 **A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
 
 No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
+
+## Command publisher boots
+
+The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Enrolment remains asynchronous. The release column records the deployed image reference, including a per-area override.
+
+PREPARE commits before DRAIN enumerates the registry. Match rows to the live census and require a separate signed HANDOFFS_CLEAR per key, including after a container restart under the same UID. Recheck the set before COMMIT. A later boot cannot win a staged claim because its first UPDATE follows its registration and takes the shared side of the stage lock in the trigger. Post-commit ACK relies on the authorized decision and the continuous stage fence. The v1.18 bridge needs no registration to deliver in SHADOW and independently blocks activation. Before arming, legacy publishers must also have retired.
+
+Count from before the UPDATE through wire exit. An expired SENT row does not prove a buffered publish exited. Only a process that has joined every claimer, its GraphQL and pull requests included, with every barrier clear may remove its own row. A crash after registration, even when idle, can block all tenants. A stop that cannot remove its row retries for as long as the shutdown allows and then exits non-zero. Each such crash leaves one row and nothing removes it by age, because that process could have claimed. Restarting a pod with an unprovable send does not clear its former row. Neither tenant purge nor elapsed time clears it. This does not close the separate purge and token-reuse race.
 
 ## Owner state
 
@@ -131,5 +139,8 @@ Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.
 
 Also before enforcement is switched on:
 
+* Exclude the claims that leave in a response instead of through the broker: markCommandSent, confirmCommandDispatch and command pull. HANDOFFS_CLEAR does not count them, because another process hands the command to the device after the response.
+* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod can still write policy while one is open. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. It needs a signed ABORT that an owner applies to a PREPARED stage.
+* Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.
