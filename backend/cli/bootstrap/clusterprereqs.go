@@ -101,7 +101,6 @@ var prepareClusterPrereqs = func(ctx context.Context, st *State, vars []string) 
 	if err := tf.nginxFence.check(ctx, tf, st, vars); err != nil {
 		return nil, err
 	}
-	tf.beforeApply = func(ctx context.Context) error { return tf.nginxFence.check(ctx, tf, st, vars) }
 	return tf, nil
 }
 
@@ -118,7 +117,12 @@ func applyClusterPrereqs(ctx context.Context, st *State, tf *tofuExec, vars []st
 	if tf.nginxFence == nil {
 		tf.nginxFence = &ingressNginxFence{}
 	}
-	tf.beforeApply = func(ctx context.Context) error { return tf.nginxFence.check(ctx, tf, st, vars) }
+	tf.beforeApply = func(ctx context.Context) error {
+		if err := tf.nginxFence.check(ctx, tf, st, vars); err != nil {
+			return err
+		}
+		return stillHoldsTheCluster(ctx, st, "applying the cluster prerequisites")
+	}
 	if err := tf.nginxFence.check(ctx, tf, st, vars); err != nil {
 		return InstallOutputs{}, err
 	}

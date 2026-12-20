@@ -344,6 +344,9 @@ type Api struct {
 	controlEvidenceNow func() time.Time
 	// dispatchNow is the re-verdict worker's clock (nil is time.Now). Tests drive its ticks.
 	dispatchNow func() time.Time
+	// dispatchBudget replaces dispatchPriorityBudget for the enforcing verdict pass; zero means
+	// that constant. A test of the order of the turns sets it, so that no deadline plays a part.
+	dispatchBudget time.Duration
 }
 
 // NewApi creates a new API instance.

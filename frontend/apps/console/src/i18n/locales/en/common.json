@@ -89,6 +89,7 @@
   "searchFailed": "The search failed. Try again.",
   "searching": "Searching…",
   "select": "Select…",
+  "scrollableTable": "Scrollable table",
   "sidebar": "Sidebar",
   "sidebarMobileDescription": "Displays the mobile sidebar.",
   "tenantFallback": "Tenant",

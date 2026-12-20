@@ -53,14 +53,15 @@ export function PageShell({
   const hasHeader = header || title;
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex h-full min-w-0 flex-col">
       {hasHeader && (
         <div
           className={cn(
-            'relative shrink-0 overflow-hidden border-b border-border bg-background px-6',
-            // Fixed, content-independent height for the standard header so every
-            // category page lines up; custom headers keep their own sizing.
-            header ? 'py-4' : 'flex h-28 items-center',
+            'relative shrink-0 border-b border-border bg-background px-4 sm:px-6',
+            // From 1024 px the standard header is the fixed, content-independent height it always
+            // was, so every category page lines up and a header never gets taller than before.
+            // Below that it grows to fit its wrapped title and actions.
+            header ? 'py-4' : 'flex items-center py-4 sm:min-h-28 lg:h-28 lg:overflow-hidden lg:py-0',
           )}
         >
           {banner && (
@@ -92,25 +93,27 @@ export function PageShell({
           )}
           <div className="relative w-full">
             {header ?? (
-              // gap-4 keeps a long description off the actions; min-w-0 lets the left
-              // column shrink/wrap instead of shoving the actions past the edge; the
-              // action column is shrink-0 with its own gap so multiple buttons are spaced
-              // and never crowded — the shell owns action layout, callers just pass buttons.
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <h1 className="truncate text-2xl font-bold tracking-tight text-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 lg:flex-nowrap lg:gap-4">
+                <div className="min-w-0 flex-[1_1_18rem] lg:flex-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 lg:flex-nowrap">
+                    <h1 className="min-w-0 wrap-anywhere lg:truncate text-2xl font-bold tracking-tight text-foreground">
                       {title}
                     </h1>
                     {titleAdornment}
                   </div>
                   {description && (
                     typeof description === 'string'
-                      ? <p className="text-sm text-muted-foreground mt-1">{description}</p>
-                      : <div className="mt-1">{description}</div>
+                      ? <p className="mt-1 max-w-prose wrap-anywhere text-sm text-muted-foreground lg:max-w-none">{description}</p>
+                      : <div className="mt-1 min-w-0">{description}</div>
                   )}
                 </div>
-                {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+                {action && (
+                  // Narrow screens wrap the actions below the description. From 1024 px the header is one
+                  // row, as it always was: the actions keep their own width and never wrap or stretch.
+                  <div className="flex max-w-full flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap [&>div]:min-w-0 [&>div]:flex-wrap lg:[&>div]:flex-nowrap">
+                    {action}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -123,14 +126,14 @@ export function PageShell({
       )}
       <div
         className={cn(
-          'flex-1 min-h-0',
+          'min-h-0 min-w-0 flex-1',
           fullBleed ? 'flex flex-col' : 'overflow-auto',
         )}
       >
         {fullBleed ? (
           children
         ) : (
-          <div className={cn('p-6 mx-auto', bodyClassName)}>{children}</div>
+          <div className={cn('mx-auto p-4 sm:p-6', bodyClassName)}>{children}</div>
         )}
       </div>
     </div>

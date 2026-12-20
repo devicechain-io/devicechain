@@ -89,6 +89,7 @@ import type { EventPageReader } from './event-page';
 import { DefaultImageHotspotActions } from './image-hotspot-actions';
 import { IncidentContext } from './incident-context';
 import type { TimeRangeControls } from './time-range-bar';
+import { BroadcastMotionContext } from './broadcast-motion';
 
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
@@ -153,6 +154,8 @@ export interface DashboardRendererProps {
   setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
   /** Read one page for the event log. Omit when the host has no device event history. */
   readEventPage?: EventPageReader;
+  /** Add motion decoration to the widgets in a visible broadcast scene. */
+  broadcastMotion?: boolean;
 }
 
 export function DashboardRenderer({
@@ -173,6 +176,7 @@ export function DashboardRenderer({
   timeRange,
   setAbsoluteTimeRange,
   readEventPage,
+  broadcastMotion = false,
 }: DashboardRendererProps) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
@@ -247,6 +251,7 @@ export function DashboardRenderer({
       {operator && <OperatorThemeStyles />}
       <WidgetDepthProvider depth={canvas.depth}>
       <WidgetDensityProvider scale={scale}>
+      <BroadcastMotionContext.Provider value={broadcastMotion}>
       <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
       <WidgetTimeRangeProvider range={range}>
@@ -308,6 +313,7 @@ export function DashboardRenderer({
       </WidgetTimeRangeProvider>
       </WidgetTimeZoneProvider>
       </WidgetThemeRootProvider>
+      </BroadcastMotionContext.Provider>
       </WidgetDensityProvider>
       </WidgetDepthProvider>
     </div>
