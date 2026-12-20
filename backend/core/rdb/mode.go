@@ -56,14 +56,14 @@ func (m Mode) String() string {
 func (m Mode) valid() bool { return m == ModeOwner || m == ModeVerifyOnly }
 
 // DefaultChainWait bounds how long a verify-only start waits for its migration chain to be
-// applied before it gives up and exits, naming the migration it is missing.
+// applied before it gives up and exits, naming what was missing or what it could not read.
 //
 // 🔑 THE POD NEVER SERVES WHILE IT WAITS, AND THE WAIT IS BOUNDED ON PURPOSE. Readiness cannot
 // express "not yet": the probe listener of a service with a GraphQL plane starts after the
 // relational manager is initialized, and a manager that reported itself initialized against a
 // missing schema would start resolvers against it. So the wait happens here, before any
 // listener, and when it runs out the process exits and the kubelet restarts it — a restart
-// count and a log line naming the id, rather than a pod that is up and wrong.
+// count and a log line with the reason, rather than a pod that is up and wrong.
 const DefaultChainWait = 5 * time.Minute
 
 // chainPollInterval is how often a verify-only start re-reads the migration table.
@@ -78,8 +78,8 @@ const chainQueryGrace = 2 * time.Second
 // this many for the migration job.
 const migratePoolCap = 2
 
-// ErrChainNotApplied is matched (errors.Is) by the error a verify-only start returns when the
-// migration chain this build declares is not recorded in the database.
+// ErrChainNotApplied is matched (errors.Is) when a verify-only start finds the chain
+// incomplete or runs out of time reading the database.
 var ErrChainNotApplied = errors.New("migration chain not applied")
 
 // ChainNotAppliedError names what a verify-only start found missing: the schema, a core
@@ -97,6 +97,20 @@ func (e *ChainNotAppliedError) Error() string {
 
 // Is makes errors.Is(err, ErrChainNotApplied) true.
 func (e *ChainNotAppliedError) Is(target error) bool { return target == ErrChainNotApplied }
+
+// chainCheckTimeoutError retains the startup error classification without claiming anything is missing.
+type chainCheckTimeoutError struct {
+	area string
+	err  error
+}
+
+func (e *chainCheckTimeoutError) Error() string {
+	return fmt.Sprintf("%s: database schema verification timed out (%v). A lock or a busy database is likely. "+
+		"Kubernetes restarts the pod to retry. During the next attempt, find the waiting session in "+
+		"pg_stat_activity and use pg_blocking_pids(pid) to identify blocking sessions.", e.area, e.err)
+}
+
+func (e *chainCheckTimeoutError) Is(target error) bool { return target == ErrChainNotApplied }
 
 // RunMigrate is the migration job's whole body: it connects as the owner, creates the schema,
 // the core-owned tables and the chain exactly as an owner-mode start does, then — inside the
@@ -195,8 +209,8 @@ func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 // lock, so a session holding ACCESS EXCLUSIVE on it (a stuck migration, an operator's LOCK TABLE)
 // would otherwise hold a poll past the wait indefinitely — a pod that neither serves nor exits.
 // Every poll runs under the wait's deadline plus chainQueryGrace (the grace lets the final poll,
-// due at the deadline itself, still answer), and a query the deadline cancels ends the wait as
-// "not applied", naming the blocked query.
+// due at the deadline itself, still answer). A query the deadline cancels ends the wait with a
+// verification timeout that names the query.
 func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, structural func(context.Context, *gorm.DB) error) error {
 	area := rdb.Microservice.FunctionalArea
 	return waitUntilApplied(ctx, area, rdb.ChainWait, func(pollCtx context.Context) (string, bool, error) {
@@ -243,12 +257,11 @@ func waitUntilApplied(ctx context.Context, area string, wait time.Duration,
 	deadline := time.Now().Add(wait)
 	pollCtx, cancel := context.WithDeadline(ctx, deadline.Add(chainQueryGrace))
 	defer cancel()
-	// lapsed turns a query the wait's deadline cancelled into "not applied"; any other error,
-	// a refusal among them, is returned as it is.
+	// lapsed reports a query that ran out of the wait's own budget as a verification timeout.
+	// Parent cancellation and errors within the budget pass through.
 	lapsed := func(err error) error {
 		if pollCtx.Err() != nil && ctx.Err() == nil {
-			return &ChainNotAppliedError{Area: area, Missing: fmt.Sprintf("an answer from the database "+
-				"within the wait (a query was still blocked, likely on a lock, when it ran out: %v)", err)}
+			return &chainCheckTimeoutError{area: area, err: err}
 		}
 		return err
 	}

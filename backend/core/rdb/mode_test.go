@@ -5,6 +5,7 @@ package rdb
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -234,10 +235,12 @@ func TestWaitPollsOnceMoreAtTheDeadline(t *testing.T) {
 		var polls []time.Duration
 		err := waitUntilApplied(t.Context(), "fx-area", 7*time.Second, func(context.Context) (string, bool, error) {
 			polls = append(polls, time.Since(start))
-			return "a migration id", false, nil
+			return "migration 20261128000001", false, nil
 		})
 		// A budget that is not a multiple of the interval still gets its last poll at the deadline.
 		require.ErrorIs(t, err, ErrChainNotApplied)
+		require.EqualError(t, err, "fx-area: migration 20261128000001 is missing; the area's migration job has not applied this "+
+			"build's chain (run the job, `fx-area migrate`, as the instance role; a serving pod never migrates)")
 		require.Equal(t, []time.Duration{0, 5 * time.Second, 7 * time.Second}, polls)
 		require.Equal(t, 7*time.Second, time.Since(start))
 	})
@@ -287,11 +290,21 @@ func TestWaitEndsWithinTheGraceWhileAQueryIsBlocked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		err := waitUntilApplied(t.Context(), "fx-area", 3*time.Second, func(ctx context.Context) (string, bool, error) {
+			if time.Since(start) == 0 {
+				return "the job's runtime grants of this build (SELECT on widgets)", true, nil
+			}
 			<-ctx.Done() // a lock the query never gets
-			return "", false, ctx.Err()
+			return "", false, fmt.Errorf("reading the %q migration table: %w", "fx-area", ctx.Err())
 		})
 		require.ErrorIs(t, err, ErrChainNotApplied)
-		require.ErrorContains(t, err, "still blocked")
+		require.ErrorContains(t, err, `fx-area: database schema verification timed out (reading the "fx-area" migration table: context deadline exceeded)`)
+		require.ErrorContains(t, err, "A lock or a busy database is likely")
+		require.ErrorContains(t, err, "Kubernetes restarts the pod to retry")
+		require.ErrorContains(t, err, "pg_stat_activity")
+		require.ErrorContains(t, err, "pg_blocking_pids(pid)")
+		require.NotContains(t, err.Error(), "SELECT on widgets")
+		require.NotContains(t, err.Error(), "is missing")
+		require.NotContains(t, err.Error(), "run the job")
 		require.Equal(t, 3*time.Second+chainQueryGrace, time.Since(start))
 	})
 }
