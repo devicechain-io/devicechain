@@ -21,6 +21,8 @@ func TestProviderRotatePasswordProof(t *testing.T) {
 	}{{true, true, nil}, {false, false, nil}, {false, true, errors.New("timeout")}} {
 		_, e := passwordState(tc.old, tc.next, tc.err, nil)
 		require.Error(t, e)
+		// Only a refusal of both passwords names the administrator step.
+		require.Equal(t, !tc.old && !tc.next && tc.err == nil, errors.Is(e, ErrRuntimePasswordUnknown))
 	}
 	ok, e := passwordState(false, true, nil, nil)
 	require.NoError(t, e)

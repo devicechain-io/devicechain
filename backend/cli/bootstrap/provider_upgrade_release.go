@@ -23,6 +23,56 @@ type providerUpgradeReceipt struct {
 	Migrated          int
 }
 
+// A rotation keeps the record of the upgrade before it: the request whose
+// scope stamps the release, the observer image that upgrade kept, and the
+// upgrade requests before it.
+type providerUpgradeLineage struct {
+	Request  string
+	Observer fleetImage
+	Previous []string
+}
+
+// The last completed upgrade, from the operation itself or carried through
+// rotations. Nil when the install was never upgraded.
+func (s providerReceipt) lastUpgrade() *providerUpgradeLineage {
+	if u := s.Operation.Upgrade; s.Operation.Kind == "upgrade" && u != nil {
+		if s.Operation.Phase != completedPhase {
+			return nil
+		}
+		return &providerUpgradeLineage{Request: s.Operation.Request, Observer: u.Observer, Previous: slices.Clone(u.Previous)}
+	}
+	return s.Lineage
+}
+
+// Every request the lineage has used: the install, earlier upgrades,
+// rotations and the current operation.
+func (s providerReceipt) usedRequest(request string) bool {
+	if request == s.installID() || request == s.Operation.Request || slices.Contains(s.UsedRequests, request) {
+		return true
+	}
+	if u := s.Operation.Upgrade; u != nil && slices.Contains(u.Previous, request) {
+		return true
+	}
+	if l := s.Lineage; l != nil && (l.Request == request || slices.Contains(l.Previous, request)) {
+		return true
+	}
+	return false
+}
+
+// A new operation that is not a rotation leaves the finished rotation
+// behind. Once a rotation has given the receipt its own record of used
+// requests, the request it replaces joins that record.
+func (s providerReceipt) begin(op providerOperation) providerReceipt {
+	if s.InstallRequest != "" && !slices.Contains(s.UsedRequests, s.Operation.Request) {
+		s.UsedRequests = append(slices.Clone(s.UsedRequests), s.Operation.Request)
+	}
+	if op.Kind != "rotate" {
+		s.Rotation, s.Lineage = nil, nil
+	}
+	s.Operation = op
+	return s
+}
+
 func (op providerOperation) installRequest() string {
 	if op.Upgrade != nil {
 		return op.Upgrade.Install
@@ -56,13 +106,17 @@ func (s providerReceipt) acceptUpgrade(want providerOperation, version string) e
 		return op.conflict()
 	}
 	if s.ReservationUID == "" || op.Target != want.Target || s.EscrowFingerprint == "" ||
-		op.Kind != "install" && op.Kind != "upgrade" || want.Request == op.installRequest() {
+		op.Kind != "install" && op.Kind != "upgrade" && op.Kind != "rotate" || want.Request == s.installID() {
 		return errReceipt
 	}
-	if u := op.Upgrade; u != nil {
-		if slices.Contains(u.Previous, want.Request) || op.Request == want.Request && u.To != version {
+	if op.Kind == "upgrade" && op.Request == want.Request {
+		if op.Upgrade == nil || op.Upgrade.To != version {
 			return errors.New("provider upgrade request already bound to another operation or release")
 		}
+		return nil
+	}
+	if s.usedRequest(want.Request) {
+		return errors.New("provider upgrade request already bound to another operation or release")
 	}
 	return nil
 }
@@ -144,14 +198,12 @@ func (r *providerRollout) waitUpgrade(ctx context.Context, kind, name string) er
 // Render both releases locally. The shared observer keeps its original
 // image in Helm as well as in the running Deployment.
 func (r *providerRollout) upgradeCharts(s providerReceipt, request string, pairs providerPairs) (*providerUpgradeReceipt, error) {
-	u := &providerUpgradeReceipt{Install: s.Operation.installRequest(), From: s.Version, To: r.img.operator.Tag, Base: s.Revision}
-	if last := s.Operation.Upgrade; last != nil {
-		if s.Operation.Request == request && s.Operation.Phase != completedPhase {
-			u = last
-		} else {
-			u.Observer = last.Observer
-			u.Previous = append(slices.Clone(last.Previous), s.Operation.Request)
-		}
+	u := &providerUpgradeReceipt{Install: s.installID(), From: s.Version, To: r.img.operator.Tag, Base: s.Revision}
+	if op := s.Operation; op.Kind == "upgrade" && op.Upgrade != nil && op.Request == request && op.Phase != completedPhase {
+		u = op.Upgrade
+	} else if last := s.lastUpgrade(); last != nil {
+		u.Observer = last.Observer
+		u.Previous = append(slices.Clone(last.Previous), last.Request)
 	}
 	pair, err := pairs.source(u.From, r.img)
 	if err != nil {
@@ -173,17 +225,22 @@ func (r *providerRollout) upgradeCharts(s providerReceipt, request string, pairs
 		return nil, err
 	}
 	r.source.qualifiedSource, r.source.sourceRunning = true, pair.running
-	if s.Operation.Kind == "upgrade" {
-		r.source.upgradeRequest = s.Operation.Request
-		if s.Operation.Phase != completedPhase {
-			r.source.upgradeRequest = ""
-			if n := len(u.Previous); n > 0 {
-				r.source.upgradeRequest = u.Previous[n-1]
-			}
+	// The source revision carries the scope of the last completed upgrade,
+	// whether a rotation followed it or not.
+	if n := len(u.Previous); n > 0 {
+		r.source.upgradeRequest = u.Previous[n-1]
+	}
+	// Rotated Secrets keep their generation names across the upgrade.
+	r.refs, r.source.refs = s.Generations, s.Generations
+	if len(s.Generations) != 0 {
+		if err = r.source.render(r.source.chart); err != nil {
+			return nil, err
 		}
 	}
 	if u.Observer != r.img.operator {
 		r.img.observer = u.Observer
+	}
+	if u.Observer != r.img.operator || len(s.Generations) != 0 {
 		if err = r.render(r.chart); err != nil {
 			return nil, err
 		}

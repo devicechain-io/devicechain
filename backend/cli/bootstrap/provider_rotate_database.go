@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/secrets"
 )
@@ -56,7 +57,10 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 			d, area, key = dbs.Fleet, "fleet", "fleet-runtime"
 		}
 		switched, err = d.RotateRuntimePassword(ctx, ca, area, string(x.next[key]), scramSHA256Verifier, before)
-		if err != nil || !x.acceptsState(switched, apply) {
+		if errors.Is(err, provider.ErrRuntimePasswordUnknown) {
+			return err
+		}
+		if err != nil || !x.acceptsPassword(switched, apply) {
 			return errRotateDB
 		}
 		if switched {
@@ -124,6 +128,14 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		}
 	}
 	return nil
+}
+
+// A compromised rotation also accepts a database where only the candidate
+// password works: an administrator may have set it to lock out a holder of
+// the leaked password before dcctl could run. dcctl still ends every other
+// session of the role before it uses the candidate.
+func (x *rotationRun) acceptsPassword(changed, apply bool) bool {
+	return x.o.Compromised && changed || x.acceptsState(changed, apply)
 }
 
 func (x *rotationRun) acceptsState(changed, apply bool) bool {

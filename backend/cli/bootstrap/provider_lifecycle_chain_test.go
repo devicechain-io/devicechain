@@ -8,88 +8,74 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// Upgrade and rotation each start only from a receipt shape they know. Until
-// they share one record of the install request across both, each must refuse
-// a receipt the other completed, before any write and with traffic left as
-// it was.
-func TestProviderUpgradeAndRotationDoNotChainYet(t *testing.T) {
-	rotate := func(t *testing.T, f *rolloutFixture, o ProviderRotateOptions) (error, func()) {
-		var x *rotationRun
-		x = &rotationRun{o: o, r: f.r}
+// Upgrade and rotation share one lineage: the install request that stamps
+// the release, the rotated Secret generations, the requests already used and
+// the observer image an upgrade kept. A credential on an upgraded install can
+// be rotated, and a rotated install can be upgraded, in either order.
+func TestProviderUpgradeAndRotationChain(t *testing.T) {
+	rotate := func(t *testing.T, f *rolloutFixture, h *installHarness, request string) {
+		o := ProviderRotateOptions{ProviderInstallOptions: h.o, Credential: "signing"}
+		o.Request, o.Operation = request, "rotate"
 		r := f.r
 		r.previous, r.versions, r.retiredPods = nil, nil, nil
 		r.o = o.ProviderInstallOptions
+		x := &rotationRun{o: o, r: r}
 		committed := false
 		x.checkDB = func(ctx context.Context, apply bool) error {
 			if apply && !committed {
 				require.NoError(t, x.offline(ctx))
 				committed = true
 			}
-			r.signer = "old"
+			r.signer = "old-" + request
 			if committed {
-				r.signer = "new"
+				r.signer = "new-" + request
 			}
 			return nil
 		}
-		err := x.inspect(t.Context())
-		return err, func() {
-			if s := r.fence.lifecycle.state.Operation; s.Request != o.Request || s.Phase != completedPhase {
-				require.NoError(t, x.held(t.Context()))
-			}
-		}
+		require.NoError(t, x.inspect(t.Context()))
+		require.NoError(t, x.held(t.Context()))
+		s := r.fence.lifecycle.state
+		require.Equal(t, "rotate", s.Operation.Kind)
+		require.Equal(t, request, s.Operation.Request)
+		require.Equal(t, completedPhase, s.Operation.Phase)
+		require.NoError(t, r.exposure(t.Context(), 2))
 	}
-	// The refused attempt rebuilt the rollout for its own request, so judge
-	// the cluster directly: both routes are still there.
-	published := func(t *testing.T, f *rolloutFixture) {
-		for _, gvr := range []struct {
-			gvr  schema.GroupVersionResource
-			name string
-		}{{httpRouteGVR, issuerRoute}, {tlsRouteGVR, consoleRoute}} {
-			_, err := f.d.Tracker().Get(gvr.gvr, "fleet", gvr.name)
-			require.NoError(t, err, gvr.name)
-		}
-	}
-	options := func(h *installHarness, request string) ProviderRotateOptions {
-		o := ProviderRotateOptions{ProviderInstallOptions: h.o, Credential: "signing"}
-		o.Request, o.Operation = request, "rotate"
-		return o
+	upgrade := func(t *testing.T, f *rolloutFixture, request string) {
+		require.NoError(t, f.upgrade(request, f.r.img, nil, f.upgradeDB))
+		s := f.r.fence.lifecycle.state
+		require.Equal(t, "upgrade", s.Operation.Kind)
+		require.Equal(t, request, s.Operation.Request)
+		require.Equal(t, completedPhase, s.Operation.Phase)
+		require.True(t, f.https)
 	}
 
-	t.Run("rotation after upgrade", func(t *testing.T) {
-		h := newInstallHarness(t)
-		require.NoError(t, h.run(t))
-		f := installedUpgrade(t, h)
-		require.NoError(t, f.upgrade("next", f.r.img, nil, f.upgradeDB))
-		require.Equal(t, "upgrade", f.r.fence.lifecycle.state.Operation.Kind)
-		require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
-		require.NoError(t, f.r.exposure(t.Context(), 2))
-		before := len(f.writes)
-		err, _ := rotate(t, f, options(h, "rotate-after-upgrade"))
-		require.ErrorContains(t, err, "already records completed provider upgrade")
-		require.NotContains(t, err.Error(), providerDryRunCanary)
-		require.Len(t, f.writes, before, "refusal wrote")
-		published(t, f)
-	})
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	rotationController(t, f)
+	install := f.r.fence.lifecycle.state.Operation.Request
 
-	t.Run("upgrade after rotation", func(t *testing.T) {
-		h := newInstallHarness(t)
-		require.NoError(t, h.run(t))
-		f := newRolloutFixture(t, h)
-		f.judge("")
-		rotationController(t, f)
-		err, finish := rotate(t, f, options(h, "rotate-first"))
-		require.NoError(t, err)
-		finish()
-		require.Equal(t, "rotate", f.r.fence.lifecycle.state.Operation.Kind)
-		require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+	upgrade(t, f, "upgrade-1")
+	rotate(t, f, h, "rotate-1")
+	s := f.r.fence.lifecycle.state
+	require.Equal(t, install, s.installID(), "rotation lost the install request after an upgrade")
+	generations := s.Generations
+	require.NotEmpty(t, generations)
+
+	upgrade(t, f, "upgrade-2")
+	s = f.r.fence.lifecycle.state
+	require.Equal(t, install, s.installID())
+	require.Equal(t, generations, s.Generations, "an upgrade dropped the rotated Secret generations")
+
+	rotate(t, f, h, "rotate-2")
+	require.Equal(t, install, f.r.fence.lifecycle.state.installID())
+
+	// Requests are single-use across the whole lineage.
+	for _, used := range []string{install, "upgrade-1", "rotate-1", "upgrade-2", "rotate-2"} {
 		before := len(f.writes)
-		err = f.upgrade("next", f.r.img, nil, f.upgradeDB)
-		require.ErrorIs(t, err, errReceipt)
-		require.NotContains(t, err.Error(), providerDryRunCanary)
-		require.Len(t, f.writes, before, "refusal wrote")
-		published(t, f)
-	})
+		require.Error(t, f.upgrade(used, f.r.img, nil, f.upgradeDB), used)
+		require.Len(t, f.writes, before, used)
+	}
 }

@@ -159,8 +159,13 @@ Indica las CA actuales y, para el acceso externo, `--external-ca` y
 
 - `identity-db` y `fleet-db` cambian la contraseña del usuario de ejecución
   correspondiente. Genera al menos 24 caracteres ASCII aleatorios imprimibles sin
-  espacios. Desactiva el registro de parámetros SQL también para errores y detén
-  las demás conexiones de ejecución. El administrador conserva las claves de propietario.
+  espacios. Desactiva el registro de parámetros SQL también para errores. dcctl
+  termina todas las demás sesiones del usuario de ejecución al cambiar la contraseña
+  y otra vez tras confirmar el cambio. El administrador conserva las claves de propietario.
+- Un cambio de contraseña fallido aún puede escribir el verificador SCRAM de la
+  contraseña en el registro de PostgreSQL, en una línea `CONTEXT` de la sentencia,
+  o en una extensión de auditoría como pgaudit. Excluye al usuario de ejecución de
+  la auditoría de sentencias durante la rotación y trata esas entradas como una credencial.
 - `adoption` usa el formato de `adoption-keys.json`, con un único proyecto y una
   clave nueva de 32 bytes aleatorios en hexadecimal. Conserva el archivo exacto.
 - Para estas tres opciones usa un archivo privado Unix (0400 o 0600) o sustituye
@@ -183,6 +188,31 @@ claves de firma y navegador, termina las sesiones, invalida las altas pendientes
 y cambia las encarnaciones de cuentas integradas. Exige un nuevo inicio de sesión.
 Revisa los permisos y usa `resolve` y `grant` para las cuentas aprobadas.
 Mantén el bloqueo hasta verificar el cambio y permite las pruebas de Gateway de dcctl.
+
+Quien tenga una credencial filtrada no puede frenar una rotación comprometida. Si
+ya eliminaste las rutas de la consola, dcctl acepta su ausencia, pero cualquier
+ruta con el mismo nombre que no haya creado la detiene. Si un administrador de
+base de datos ya puso el candidato como contraseña del usuario de ejecución, dcctl
+lo acepta y lo usa. Si la base rechaza tanto la contraseña actual como la
+candidata, por ejemplo porque quien la filtró la cambió antes, dcctl se detiene
+sin cambiar nada. Pide a un administrador de base de datos que ponga el candidato
+como contraseña del usuario de ejecución y termine sus sesiones, y repite la misma
+solicitud. El Gateway debe seguir programado: dcctl comprueba a través de él que
+la consola está cerrada antes del cambio.
+
+La rotación y la actualización comparten un mismo registro de la instalación, así
+que cualquiera puede seguir a la otra. Cada ID de solicitud que haya usado
+cualquiera de las dos queda usado.
+
+Conserva sin cambios el archivo o Secret candidato hasta que dcctl informe que
+terminó. Cada reintento depende de él y, hasta el cambio, la consola sigue sin
+servicio salvo que vuelvas a aportar el mismo candidato. No hay forma de abortar.
+Si pierdes una contraseña de base de datos candidata tras la preparación, el
+Secret de reemplazo preparado que nombra el recibo de ciclo de vida guarda la
+misma contraseña. Vuelve a crear el
+candidato a partir de él en el equipo del operador, nunca en el historial del
+shell ni en un registro. Tras el éxito, elimina el Secret o archivo candidato. El
+Secret preparado ya guarda la credencial.
 
 dcctl retira ambas rutas, prepara Secrets inmutables, detiene ambos servicios
 y verifica el cambio antes de retirar la generación anterior y reabrir el acceso.

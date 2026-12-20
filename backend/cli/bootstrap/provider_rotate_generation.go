@@ -122,10 +122,19 @@ func (o ProviderRotateOptions) replacements() []string {
 func (s providerReceipt) validRotation() bool {
 	rot := s.Rotation
 	if s.Operation.Kind != "rotate" {
-		return rot == nil && len(s.Generations) == 0 && s.InstallRequest == "" && len(s.UsedRequests) == 0
+		if rot != nil {
+			return false
+		}
+		if s.InstallRequest == "" {
+			return len(s.Generations) == 0 && len(s.UsedRequests) == 0 && s.Lineage == nil
+		}
+		// An upgrade after a rotation keeps the rotation's record.
+		return s.Operation.Kind == "upgrade" && s.Lineage == nil && s.validLineage()
 	}
-	if rot == nil || rot.BaseRevision < 1 || rot.BaseRevision > s.Revision || rot.Tag == "" || rot.OldSigner == "" || rot.OldPods == nil ||
-		!fleetNamespaceRE.MatchString(s.InstallRequest) || !slices.Contains(s.UsedRequests, s.InstallRequest) || slices.Contains(s.UsedRequests, s.Operation.Request) {
+	if rot == nil || rot.BaseRevision < 1 || rot.BaseRevision > s.Revision || rot.Tag == "" || rot.OldSigner == "" || rot.OldPods == nil || !s.validLineage() {
+		return false
+	}
+	if l := s.Lineage; l != nil && (!slices.Contains(s.UsedRequests, l.Request) || slices.Contains(l.Previous, l.Request) || l.Observer.Tag == "") {
 		return false
 	}
 	switch rot.Step {
@@ -150,12 +159,36 @@ func (s providerReceipt) validRotation() bool {
 	return len(names) != 0 && maps.Equal(want, s.Generations)
 }
 
+// The install request and every generation's request are recorded as
+// used. The current operation's request is not yet.
+func (s providerReceipt) validLineage() bool {
+	if !fleetNamespaceRE.MatchString(s.InstallRequest) || !slices.Contains(s.UsedRequests, s.InstallRequest) || slices.Contains(s.UsedRequests, s.Operation.Request) {
+		return false
+	}
+	if u := s.Operation.Upgrade; u != nil && u.Install != s.InstallRequest {
+		return false
+	}
+	for _, id := range s.Generations {
+		if id != s.Operation.Request && !slices.Contains(s.UsedRequests, id) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s providerReceipt) nextRotation(o ProviderRotateOptions, tag, kid string, pods map[types.UID]bool) (providerReceipt, error) {
-	if s.Operation.Phase != completedPhase || s.Operation.Request == o.Request || s.installID() == o.Request || slices.Contains(s.UsedRequests, o.Request) || len(o.replacements()) == 0 {
+	if s.Operation.Phase != completedPhase || s.usedRequest(o.Request) || len(o.replacements()) == 0 {
 		return s, errReceipt
 	}
+	s.Lineage = s.lastUpgrade()
 	s.InstallRequest = s.installID()
-	s.UsedRequests = append(slices.Clone(s.UsedRequests), s.Operation.Request)
+	used := slices.Clone(s.UsedRequests)
+	for _, id := range []string{s.InstallRequest, s.Operation.Request} {
+		if !slices.Contains(used, id) {
+			used = append(used, id)
+		}
+	}
+	s.UsedRequests = used
 	s.Rotation = &providerRotation{BaseRevision: s.Revision, Credential: o.Credential, Tag: tag, OldSigner: kid, Compromised: o.Compromised, From: s.Generations, OldPods: pods, Step: "staging"}
 	s.Operation = providerOperation{Kind: "rotate", Request: o.Request, Target: s.Operation.Target, Phase: "withdrawing"}
 	s.Generations = providerGenerations{}
