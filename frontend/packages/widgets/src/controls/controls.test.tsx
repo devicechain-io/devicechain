@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { NumberField } from './number-field';
+import { Popup } from './popup';
 import { Select } from './select';
 
 afterEach(cleanup);
@@ -60,5 +61,44 @@ it('opens the select popup inside the fullscreen element', () => {
   } finally {
     Reflect.deleteProperty(document, 'fullscreenElement');
     stage.remove();
+  }
+});
+
+it('carries an open popup into and out of fullscreen with its typed value, focus and caret, and stops following on unmount', () => {
+  const anchor = document.body.appendChild(document.createElement('button'));
+  const stage = document.body.appendChild(document.createElement('div'));
+  const fullscreen = (on: boolean) => {
+    if (on) Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => stage });
+    else Reflect.deleteProperty(document, 'fullscreenElement');
+    document.dispatchEvent(new Event('fullscreenchange'));
+  };
+  try {
+    const view = render(<Popup anchor={anchor}><input aria-label="From" defaultValue="" /></Popup>);
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="From"]')!;
+    expect(document.body.contains(input)).toBe(true);
+    fireEvent.change(input, { target: { value: '2026-12-08 07:15' } });
+    input.focus();
+    input.setSelectionRange(3, 7);
+
+    fullscreen(true);
+    expect(stage.contains(input)).toBe(true);
+    expect(input.value).toBe('2026-12-08 07:15');
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 7]);
+
+    fullscreen(false);
+    expect(stage.contains(input)).toBe(false);
+    expect(document.body.contains(input)).toBe(true);
+    expect(input.value).toBe('2026-12-08 07:15');
+    expect(document.activeElement).toBe(input);
+
+    view.unmount();
+    expect(document.querySelector('input[aria-label="From"]')).toBeNull();
+    fullscreen(true);
+    expect(stage.childElementCount).toBe(0);
+  } finally {
+    fullscreen(false);
+    stage.remove();
+    anchor.remove();
   }
 });

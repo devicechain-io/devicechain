@@ -17,6 +17,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
+| pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
@@ -61,6 +62,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/dashboard-management/processor/share_sweep.go core.ForEachTenant(ctx, tenants, ...) after RDB.TenantsWith
 - **Not for:** work that must stop at the first error or must run under one transaction across tenants; ForEachTenant refuses a system context and an empty tenant token rather than visiting them
 - **Tags:** tenant sweep, per-tenant pass, tenant context, outbox drain, reconciler
+
+### pay for one bcrypt compare after an identity password attempt has already been refused
+
+- **Use:** `credential.Checker.CompareDummyIdentityPassword` (`backend/core/credential`)
+- **Replaces:** returning early from provider enrolment before doing the password-checking work
+- **Example:** backend/services/user-management/identity/provider_enrollment.go equalizes refusals before the temporary password check
+- **Not for:** authenticating an identity or changing its attempt-store state (use Checker.Check for authentication)
 
 ### read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read
 
