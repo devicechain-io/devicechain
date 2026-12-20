@@ -298,6 +298,7 @@ const sidebars: SidebarsConfig = {
             'deployment/production-hardening',
             'deployment/kubernetes-operator',
             'deployment/fleet-manager',
+            'deployment/fleet-provider-databases',
             'deployment/cluster-lock',
             'deployment/ingress-cutover',
             'deployment/connecting-from-outside',
