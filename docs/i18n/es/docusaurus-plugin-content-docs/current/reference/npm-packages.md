@@ -140,6 +140,15 @@ Consulta [Paneles](../concepts/dashboards.md) para saber qué es una definición
 manifiestos de vinculación permiten que una definición sirva a muchos dispositivos, y cómo los usa el
 visor independiente `/dash`.
 
+## Importaciones de widgets en v2.0 {#widget-imports-v20}
+
+Importa las utilidades, hooks, proveedores, estilos y tipos para crear widgets desde `@devicechain/widget-sdk`. Importa los componentes de ECharts, los generadores de opciones y las utilidades de temas de gráficos desde `@devicechain/widget-sdk/echarts`. Se han eliminado las reexportaciones antiguas de `@devicechain/widgets`.
+
+- Importa `BuiltinOptionIssue` desde `@devicechain/widgets` en lugar de `OptionIssue`.
+- Usa `builtinWidgetDescriptors[id].channel` y `builtinWidgetDescriptors[id].datasource.mode !== 'none'` en lugar de `WIDGET_CHANNEL[id]` y `WIDGET_BINDS_DATASOURCE[id]`.
+- Importa `isTerminalCommandStatus` desde `@devicechain/dashboards` en lugar de `isTerminalStatus`.
+- Contempla `fleet` en los switch exhaustivos de `DatasourceSelector['kind']` o `DatasourceSelectorKind`, y `fleet-total` en los de `WidgetType`.
+
 ## Renderizar un mapa {#map-host-wiring}
 
 El widget de mapa necesita una cosa de ti, y si la omites el mapa falla en silencio.
