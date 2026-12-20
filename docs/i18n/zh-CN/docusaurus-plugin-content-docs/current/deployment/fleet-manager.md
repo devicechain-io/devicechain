@@ -34,9 +34,12 @@ Pod 就绪只表示观察者正在运行，并不能证明任何舰队操作已�
 
 - 一个用作管理集群的 Kubernetes 集群，以及它的 kube-context。
 - 在该集群上创建命名空间、CustomResourceDefinition、ClusterRole 和 ClusterRoleBinding 的权限。
-- 已发布的 `dcctl`，或支持 OCI 的 Helm（用于直接安装 chart）。`dcctl` 按摘要安装自身版本的 operator 镜像。
+- 要安装的版本所对应的已发布 `dcctl`。
 
 ## 安装 {#install}
+
+安装前请[验证发布版本](./verifying-releases.md#script)。已发布的 `dcctl` 内置舰队管理器 chart，
+并使用该版本的摘要固定 operator 镜像。
 
 ```bash
 dcctl fleet-manager install --kube-context <management-context>
@@ -53,18 +56,13 @@ dcctl fleet-manager install --kube-context <management-context>
 | `--image-tag`、`--image-digest` | 安装另一个 operator 镜像以代替本版本的镜像，用于 `dcctl` 的开发构建。 |
 | `--dry-run` | 检查集群并渲染 release，不做任何更改。 |
 
-从 v1.18 起，发布流程会将舰队管理器 chart 发布到
-`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`。安装前请[验证发布版本](./verifying-releases.md#script)。
-将 `TAG` 设为已验证的发布标签（例如 `v1.18.0`），将 `FLEET_CHART_DIGEST` 和
-`OPERATOR_DIGEST` 分别设为 `charts/devicechain-fleet` 和 `operator` 已验证的 `sha256:...` 摘要。
+如果从源代码构建了 `dcctl`，请将 `TAG` 设为 operator 镜像标签，将 `OPERATOR_DIGEST` 设为
+该镜像已验证的 `sha256:...` 摘要。请使用与该版本匹配的 `dcctl` 构建。
 
 ```bash
-helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
-  --kube-context <management-context> --namespace dc-fleet --create-namespace \
-  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
+dcctl fleet-manager install --kube-context <management-context> \
+  --image-tag "$TAG" --image-digest "$OPERATOR_DIGEST"
 ```
-
-如果从同一版本的源代码安装，请将 chart 路径改为 `deploy/helm/devicechain-fleet`，并使用相同的镜像设置。
 
 ## 检查 {#verify}
 
@@ -77,7 +75,8 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 ## 再次运行 {#rerun}
 
-对于仅运行观察器的安装，请再次运行 `dcctl fleet-manager install` 来升级同一个 release。
+要升级仅运行观察器的安装，请使用目标版本的 `dcctl` 运行 `dcctl fleet-manager install`，
+并使用安装时的上下文和命名空间。
 如果 release 启用了提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，其中应包含
 `provider.enabled: true` 和目标版本的提供方镜像摘要。
 
@@ -93,7 +92,9 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 ## 发布提供商控制台 {#provider-console}
 
-浏览器登录是可选功能。请使用 Helm 部署提供商服务。准备好专用身份服务、已注册的客户端、
+浏览器登录是可选功能。请使用 Helm 部署提供商服务。
+[`dcctl fleet-manager provider install --dry-run`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
+会检查计划并显示将要安装的内容。准备好专用身份服务、已注册的客户端、
 信任和会话 Secret 以及已签名前端镜像的摘要。配置期间必须能访问签发方。
 在发布所在的命名空间中，为 Gateway `fleet-login-gateway` 配置名为 `fleet-console`
 的 TLS 透传监听器。请勿通过其他路由发布控制台域名。
