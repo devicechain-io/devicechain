@@ -68,7 +68,10 @@ def main():
             overlay.write_text(json.dumps({"Replace": {str(path): str(replacement)}}), encoding="utf-8")
             result = run(test, "-overlay", str(overlay))
             if result.returncode and f"--- FAIL: {test} " in result.stdout:
-                print("killed", name)
+                lines = result.stdout.splitlines()
+                at = next(i for i, line in enumerate(lines) if f"--- FAIL: {test} " in line)
+                reason = " | ".join(line.strip() for line in lines[max(0, at - 3):at] if line.strip())
+                print("killed", name, "-", reason[:300])
             else:
                 failures.append(name)
                 print("not killed by these tests", name, result.stdout[-500:])
