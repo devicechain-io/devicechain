@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { routes } from './App';
+import { locales } from './i18n/config';
 import { browserSession, MemorySession, type ProviderSession } from './provider';
 import type { AdoptionPlan, Instance } from './contract.generated';
 import de from './i18n/locales/de/fleet.json';
@@ -55,6 +56,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function chooseOption(name: string, option: string) {
+  fireEvent.click(screen.getByRole('combobox', { name }));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+}
+
 it('offers sign-in without reading inventory on a signed-out deep link', async () => {
   const { send } = await open('/projects/alpha/instances/one/plan', [], new MemorySession());
   expect(screen.getByRole('heading').textContent).toBe(en.signedOut);
@@ -65,15 +71,14 @@ it('offers sign-in without reading inventory on a signed-out deep link', async (
   expect(send).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: en.dark }));
   expect(document.documentElement.classList.contains('dark')).toBe(true);
-  const language = screen.getByRole('combobox');
-  fireEvent.change(language, { target: { value: 'es' } });
+  chooseOption(en.language, 'Español');
   expect(screen.getByRole('heading').textContent).toBe(es.signedOut);
-  fireEvent.change(language, { target: { value: 'zh-CN' } });
+  chooseOption(es.language, '简体中文');
   expect(screen.getByRole('heading').textContent).toBe(zh.signedOut);
-  fireEvent.change(language, { target: { value: 'de' } });
+  chooseOption(zh.language, 'Deutsch');
   expect(screen.getByRole('heading').textContent).toBe(de.signedOut);
   expect(document.documentElement.lang).toBe('de');
-  fireEvent.change(language, { target: { value: 'en' } });
+  chooseOption(de.language, 'English');
   expect(screen.getByRole('heading').textContent).toBe(en.signedOut);
 });
 
@@ -102,7 +107,7 @@ it('filters, pages, and switches projects without carrying old rows or cursors',
   expect(stale.classList.contains('text-success')).toBe(false);
   expect(screen.getByText(/12 sec/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText(en.cluster), { target: { value: 'east' } });
-  fireEvent.change(screen.getByLabelText(en.readiness), { target: { value: 'Unknown' } });
+  chooseOption(en.readiness, en.health.unknown);
   await finishNavigation(() => fireEvent.click(screen.getByText(en.filter)));
   await finishNavigation(() => fireEvent.click(screen.getByText(en.next)));
   expect(screen.getByText(en.empty)).toBeTruthy();
@@ -203,9 +208,10 @@ it.each([null, 'failed'])('offers only configured login routes after %s', async 
     new Response(null, { status: 204, headers: { 'X-Fleet-External': 'true' } }));
   const { send } = await open('/', [], identity);
   if (result) expect(screen.getByRole('alert').textContent).toBe(en.error.signIn);
-  const language = screen.getByRole('combobox');
+  let languageLabel = en.language;
   for (const [code, messages] of [['es', es], ['zh-CN', zh], ['de', de], ['en', en]] as const) {
-    fireEvent.change(language, { target: { value: code } });
+    chooseOption(languageLabel, locales[code]);
+    languageLabel = messages.language;
     for (const [label, mode] of [[messages.signIn, 'builtin'], [messages.signInExternal, 'external']]) {
       const form = screen.getByText(label).closest('form');
       expect(form?.method).toBe('post');

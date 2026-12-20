@@ -50,6 +50,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { NumberField } from '@/components/ui/number-field';
 import { Textarea } from '@/components/ui/textarea';
 
 import { EntityPicker, SharedDeviceTypeCatalogue, type EntityKind } from './EntityPicker';
@@ -577,9 +578,8 @@ function optNumber(widget: ResolvedWidgetInstance, key: string): number | undefi
 // visible and unrecoverable without retyping.
 //
 // So the draft is held locally while the field has focus and reconciled when it is
-// not. min/max/step still drive the spinner and the browser's own validity state
-// during typing; the clamp is what stops an out-of-range value being STORED, since
-// typing bypasses the spinner entirely.
+// not. min/max/step drive keyboard stepping. The clamp also applies to typed
+// values at commit, including options whose schema permits fractions.
 //
 // The bounds come from the descriptor's own spec rather than a second copy of the same numbers
 // here, so the panel and the validator cannot disagree about one option. They can
@@ -604,20 +604,15 @@ function NumberInput({
   };
 
   return (
-    <Input
-      type="number"
+    <NumberField
       aria-label={ariaLabel}
       value={draft ?? value ?? ''}
       min={spec?.min}
       max={spec?.max}
       step={spec?.integer ? 1 : undefined}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={(e) => commit(e.target.value)}
-      onKeyDown={(e) => {
-        // Enter commits too: an author who types a value and presses Enter expects it
-        // applied, not held as a draft until they click somewhere else.
-        if (e.key === 'Enter') commit((e.target as HTMLInputElement).value);
-      }}
+      inputMode={spec?.integer ? 'numeric' : 'decimal'}
+      onValueChange={setDraft}
+      onCommit={commit}
     />
   );
 }

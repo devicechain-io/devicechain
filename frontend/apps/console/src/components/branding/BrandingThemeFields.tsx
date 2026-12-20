@@ -14,6 +14,7 @@
 // shared control would have to grow a mode flag to express that, and would make
 // the object-store path look available at a tier where it is not.
 
+import { NumberField } from '@/components/ui/number-field';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
@@ -111,14 +112,13 @@ export function BrandingThemeFields({
       )}
 
       <FormField label={t('logoMaxHeightLabel')} htmlFor="b-height" description={t('logoMaxHeightDescription')}>
-        <Input
+        <NumberField emptyOnInvalid
           id="b-height"
-          type="number"
           min={16}
           max={200}
           value={value.logoMaxHeight}
           placeholder="28"
-          onChange={(e) => setLogoMaxHeightField(e.target.value)}
+          onValueChange={(raw) => setLogoMaxHeightField(raw)}
           className="w-32"
         />
       </FormField>

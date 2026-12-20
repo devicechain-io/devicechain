@@ -5,7 +5,9 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Link, useLoaderData, useNavigation } from 'react-router-dom';
 import { ProviderError, type ProviderClient, segment } from './provider';
-import { Button, Fields } from './ui';
+import { Fields } from './ui';
+import { Button } from './components/ui/button';
+import { HiddenField } from './components/ui/fields';
 import type { Instance } from './contract.generated';
 
 export function canReview({ mode, connected, stale, desiredGeneration, binding }: Instance) {
@@ -75,7 +77,7 @@ export function PlanReview() {
         ]} />
         {now < expires && (
           <Form method="post" className="mt-5">
-            <input type="hidden" name="digest" value={plan.digest} />
+            <HiddenField name="digest" value={plan.digest} />
             <Button type="submit" disabled={navigation.state !== 'idle'}>{t('accept')}</Button>
           </Form>
         )}

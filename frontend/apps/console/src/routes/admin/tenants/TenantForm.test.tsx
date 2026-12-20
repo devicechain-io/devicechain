@@ -165,6 +165,20 @@ describe('editing a tenant', () => {
     expect(await clickSave()).toStrictEqual({ name: 'C', expectedRevision: 'r3' });
   });
 
+  // A rate holding text that is not a number is read as blank, which would clear the tenant's
+  // override. The form is a validating one, so the browser refuses the submit until it is fixed.
+  it('does not save while a setting holds text that is not a number', async () => {
+    renderEdit(tenant());
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Settings' }));
+    const held = await screen.findByLabelText('Held command ceiling');
+    fireEvent.change(held, { target: { value: '-' } });
+    const index = requests().length;
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(requests()).toHaveLength(index);
+    fireEvent.change(held, { target: { value: '2600' } });
+    expect((await clickSave()).heldCommandCeiling).toBe(2600);
+  });
+
   it('adopts a tightened ceiling after equivalent input and resets on token reuse', async () => {
     const view = renderEdit(tenant());
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Settings' }));

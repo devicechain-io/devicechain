@@ -95,6 +95,20 @@ describe('TierForm scalar settings', () => {
   });
   afterEach(cleanup);
 
+  // A limit holding text that is not a number is read as blank, which would clear the tier's
+  // ceiling. The form is a validating one, so the browser refuses the submit until it is fixed.
+  it('does not save while a limit holds text that is not a number', async () => {
+    render(<TierForm tier={tier()} onDone={vi.fn()} />);
+    const limit = await screen.findByDisplayValue('2000');
+    fireEvent.change(limit, { target: { value: '1e' } });
+    gqlMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(updateRequest()).toBeUndefined();
+    fireEvent.change(limit, { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    expect(updateRequest()).toEqual({ expectedRevision: 'r1', config: '{"ingestReadingsPerSecond":100}' });
+  });
+
   it('preserves a conflicting draft and retries with refreshed MFA and revision', async () => {
     const view = render(<TierForm tier={tier()} onDone={vi.fn()} />);
     fireEvent.change(await screen.findByDisplayValue('2000'), { target: { value: '100' } });

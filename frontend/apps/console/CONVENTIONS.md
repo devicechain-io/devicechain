@@ -63,8 +63,14 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   including OS popups, calendars, spinner arrows and default sliders. Use
   [`DatePicker`, `DateTimePicker` and `TimeField`](src/components/ui/date-time-field.tsx)
   for wall-clock input. Keep time-zone conversion and range endpoint semantics
-  at the call site. The shared ESLint restrictions are enabled as each surface
-  completes its migration.
+  at the call site. Use [`NumberField`](src/components/ui/number-field.tsx) for
+  numeric entry, [`Disclosure`](src/components/ui/disclosure.tsx) for expandable
+  content, and [`Progress`](src/components/ui/progress.tsx) for task progress.
+  A `NumberField` hands its caller nothing for text it cannot read (or a blank with
+  `emptyOnInvalid`), and this app has almost no `<form>`s to refuse a submit. An editor that
+  saves with a button therefore calls `useNumberValidity()`, wraps its fields in
+  `NumberValidityScope`, and turns Save off (with `disabledReason`) while `unreadable` is true.
+  The shared ESLint restrictions are enabled as each surface completes its migration.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native
   `<select>`.** A native select renders an OS-drawn arrow that doesn't match the theme (a
   visible tell). Set `allowClear={false}` when the field is required. This applies even to

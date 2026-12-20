@@ -47,6 +47,7 @@ const EXTRA_ATTRS = [
   // SegmentedControl's `tone` — an enum picking a look ('inset'/'joined'/'loose'/
   // 'bare'), never display text.
   'tone',
+  'triggerClassName', 'contentClassName',
   'mode', 'kind', 'axis', 'orientation', 'position', 'collapsible', 'banner',
   'color', 'fill', 'stroke', 'deviceColor', 'defaultTheme',
   'to', 'href', 'target', 'rel', 'role', 'name', 'htmlFor',
@@ -95,7 +96,12 @@ const nativeDateTime = nativeInputTypes(
   ['date', 'datetime-local', 'time'],
   'Use DatePicker, DateTimePicker or TimeField from the component library.',
 );
-const visibleNativeControls = [...nativeTitles, nativeDateTime];
+const visibleNativeControls = [
+  ...nativeTitles,
+  nativeDateTime,
+  nativeInputTypes(['number'], 'Use NumberField from the component library.'),
+  ...nativeElements(['details', 'summary', 'progress', 'meter']),
+];
 
 export default [
   {
@@ -172,7 +178,7 @@ export default [
   { ...browserDialogs, files: ['src/**/*.{ts,tsx}'] },
   {
     // The component library can use semantic elements. The visible native UI
-    // from date/time types and title tooltips is still forbidden here.
+    // from the restricted input types, elements and titles is still forbidden here.
     files: ['src/components/ui/**/*.{ts,tsx}'],
     rules: { 'no-restricted-syntax': ['error', ...visibleNativeControls] },
   },
