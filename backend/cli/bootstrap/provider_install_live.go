@@ -135,7 +135,7 @@ type providerInstallSteps struct {
 func liveProviderSteps() providerInstallSteps {
 	return providerInstallSteps{
 		verify: func(ctx context.Context, r *providerRun, stage provider.MarkerStage) provider.DatabaseReport {
-			return r.p.installDatabases(r.inputs).VerifyDatabases(ctx, stage)
+			return r.verifyDatabases(ctx, stage)
 		},
 		connect: (*providerRun).connect,
 		seed:    (*providerRun).seed,
@@ -221,14 +221,13 @@ func (o ProviderInstallOptions) prepareProvider(ctx context.Context, p providerP
 		// The caller retains this lease through rollout and publication.
 		return err
 	}
-	if releaseErr := fence.claim.ReleaseChecked(ctx); releaseErr != nil {
+	if releaseErr := fence.claim.ReleaseHeld(ctx); errors.Is(releaseErr, errClaimNotHeld) {
+		return errors.Join(err, errors.New("provider install stopped, dcctl cluster lease lost"))
+	} else if releaseErr != nil {
 		return errors.Join(err, errors.New("could not release dcctl cluster lease. Check the lease before retrying"))
 	}
 	if err != nil {
 		return err
-	}
-	if fence.claim.Lost() {
-		return errors.New("provider install stopped, dcctl cluster lease lost")
 	}
 	if _, err := fmt.Fprintln(out, "Provider databases bootstrapped, trust Secrets prepared and adoption isolation verified. No provider workloads or public route deployed. Enrollment and finalization remain. Sign-in is unavailable."); err != nil {
 		return errors.New("could not write provider install summary")

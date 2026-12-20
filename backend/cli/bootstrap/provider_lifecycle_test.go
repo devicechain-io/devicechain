@@ -8,14 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	assets "github.com/devicechain-io/dc-deploy"
+	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dcctl/operator"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	coord "k8s.io/api/coordination/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -494,5 +500,151 @@ func TestProviderRolloutWaitsForPredecessor(t *testing.T) {
 				require.Equal(t, acquired.Add(providerRequestLimit), verified)
 			})
 		})
+	}
+}
+
+// The renewal loop looks only now and then, so a lease can be gone at release with no loss noticed.
+// The run was not exclusive to its end, and the planned stop must not be reported as if it was.
+func TestProviderUnnoticedLeaseLossAtRelease(t *testing.T) {
+	ns, err := operator.Namespace()
+	require.NoError(t, err)
+	gvr := coord.SchemeGroupVersion.WithResource("leases")
+	for _, loss := range []string{"none", "gone", "foreign"} {
+		t.Run(loss, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newInstallHarness(t)
+				require.NoError(t, h.run(t))
+				f := newRolloutFixture(t, h)
+				f.bad = "receipt"
+				require.ErrorContains(t, f.run(), "finalization")
+				require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+				r, err := newProviderRollout(h.o, h.p, f.r.c, f.r.img)
+				require.NoError(t, err)
+				r.verify = func(context.Context, bool) error {
+					if r.fence.claim == nil {
+						return nil
+					}
+					switch loss {
+					case "gone":
+						require.NoError(t, f.k.Tracker().Delete(gvr, ns, claimLeaseName))
+					case "foreign":
+						obj, err := f.k.Tracker().Get(gvr, ns, claimLeaseName)
+						require.NoError(t, err)
+						lease := obj.(*coord.Lease).DeepCopy()
+						other := "another run"
+						lease.Spec.HolderIdentity = &other
+						require.NoError(t, f.k.Tracker().Update(gvr, lease, ns))
+					}
+					return ErrAwaitingEnrollment
+				}
+				err = r.deploy(t.Context(), io.Discard, liveProviderSteps())
+				require.ErrorIs(t, err, ErrAwaitingEnrollment)
+				require.Equal(t, loss == "none", err == ErrAwaitingEnrollment, "%v", err)
+				if loss != "none" {
+					require.ErrorContains(t, err, "lease lost")
+				}
+				if loss == "foreign" {
+					_, err := f.k.Tracker().Get(gvr, ns, claimLeaseName)
+					require.NoError(t, err, "deleted another run's lease")
+				}
+			})
+		})
+	}
+}
+
+// Bootstrap and resume reach the databases only through connect, so the full verification, large
+// objects and unanswered questions included, comes before either can consume a marker.
+func TestProviderConnectVerifiesDatabases(t *testing.T) {
+	for operation, want := range map[string][]provider.MarkerStage{
+		"bootstrap": {provider.Pending}, "resume": {provider.Resuming}, "restore": nil, "finalize": nil,
+	} {
+		t.Run(operation, func(t *testing.T) {
+			p := validProviderPlan()
+			p.Identity.Host, p.Fleet.Host = "127.0.0.1", "127.0.0.1"
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer listener.Close()
+			var dialed atomic.Int32
+			go func() {
+				for {
+					c, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					dialed.Add(1)
+					c.Close()
+				}
+			}()
+			p.Identity.Port = uint16(listener.Addr().(*net.TCPAddr).Port)
+			p.Fleet.Port = p.Identity.Port
+			inputs := providerTestInputs()
+			um, fleet, err := p.connections(inputs)
+			require.NoError(t, err)
+			var got []provider.MarkerStage
+			r := &providerRun{o: ProviderOptions{Operation: operation}, p: p, um: um, fleet: fleet, inputs: inputs,
+				databaseCheck: func(_ context.Context, stage provider.MarkerStage) provider.DatabaseReport {
+					require.Zero(t, dialed.Load(), "opened a session before verifying")
+					got = append(got, stage)
+					return provider.DatabaseReport{Problems: []string{"fleet owner pending database emptiness not determined"}}
+				}}
+			defer r.close()
+			require.ErrorIs(t, r.connect(t.Context()), errProviderDB)
+			require.Equal(t, want, got)
+			require.Equal(t, want == nil, dialed.Load() > 0, "opened a session on a refused database, or the control opened none")
+		})
+	}
+}
+
+// The chart README documents installing the observer from a source checkout, whose chart is not
+// stamped. That installation exists on v1.18 and must stay upgradable and removable.
+func TestSourceChartObserver(t *testing.T) {
+	ctx := t.Context()
+	img := fleetImage{Registry: "registry.example.org:5000/mirror", Tag: "v2.0.0", Digest: testOperatorDigest}
+	opts := FleetManagerInstallOptions{Namespace: "fleet"}
+	source, err := loadChartFS(assets.FleetHelmChart())
+	require.NoError(t, err)
+	require.Equal(t, sourceChartVersion, source.Metadata.Version)
+	require.Equal(t, sourceChartAppVersion, source.Metadata.AppVersion)
+	for _, tc := range []struct{ name, tag, change, want string }{
+		{"same release", "v2.0.0", "", ""},
+		{"older", "v1.18.0", "", ""},
+		{"newer", "v2.1.0", "", "refusing to downgrade"},
+		{"other arguments", "v1.18.0", "manifest", "observer chart"},
+		{"other metadata", "v1.18.0", "metadata", "observer chart"},
+	} {
+		for _, verb := range []string{"uninstall", "upgrade"} {
+			t.Run(tc.name+" "+verb, func(t *testing.T) {
+				cfg := fleetTestConfig()
+				ch, err := loadChartFS(assets.FleetHelmChart())
+				require.NoError(t, err)
+				installed := img
+				installed.Tag = tc.tag
+				require.NoError(t, installFleetManager(ctx, cfg, fakeFleetCluster{}, ch, installed, opts, io.Discard))
+				rel, err := cfg.Releases.Last(FleetManagerReleaseName)
+				require.NoError(t, err)
+				require.Contains(t, rel.Manifest, "devicechain-fleet-"+sourceChartVersion)
+				switch tc.change {
+				case "manifest":
+					rel.Manifest = strings.ReplaceAll(rel.Manifest, "--fleet-manager", "--other")
+				case "metadata":
+					rel.Chart.Metadata.AppVersion = "0.0.2"
+				}
+				require.NoError(t, cfg.Releases.Update(rel))
+				want := tc.want
+				if verb == "uninstall" {
+					if tc.name == "newer" {
+						want = ""
+					}
+					err = uninstallFleetManager(ctx, cfg, fakeFleetCluster{}, "fleet", false, io.Discard)
+				} else {
+					err = installFleetManager(ctx, cfg, fakeFleetCluster{}, testFleetChart(t, img.Tag), img, opts, io.Discard)
+				}
+				if want != "" {
+					require.ErrorContains(t, err, want)
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
 	}
 }

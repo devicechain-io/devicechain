@@ -69,31 +69,66 @@ func (c dynamicFleetCluster) checkNamespace(ctx context.Context, ns string) erro
 	return nil
 }
 
+// The chart in a source checkout is not stamped, and the chart README documents installing the
+// observer from it. Its metadata names no release, so the image does.
+const (
+	sourceChartVersion    = "0.1.0"
+	sourceChartAppVersion = "0.0.1"
+)
+
+// observerTag is the release an observer runs, or "" when its metadata is neither a stamped
+// release's nor the source chart's, or names another release than the image does.
+func observerTag(rel *release.Release) string {
+	if rel == nil || rel.Chart == nil || rel.Chart.Metadata == nil {
+		return ""
+	}
+	meta := rel.Chart.Metadata
+	tag := meta.AppVersion
+	if meta.Version == sourceChartVersion && tag == sourceChartAppVersion {
+		image := observerImage(rel)
+		_, tag, _ = strings.Cut(image, "/operator:")
+		tag, _, _ = strings.Cut(tag, "@")
+		if !strings.HasPrefix(tag, "v") {
+			return ""
+		}
+	} else if meta.Version != strings.TrimPrefix(tag, "v") {
+		return ""
+	}
+	if _, ok := parseRelease(tag); !ok {
+		return ""
+	}
+	return tag
+}
+
+func observerImage(rel *release.Release) string {
+	objects, err := manifestObjects(rel.Manifest)
+	if err != nil || objects["Deployment/devicechain-fleet-manager"] == nil {
+		return ""
+	}
+	containers, _, _ := unstructured.NestedSlice(objects["Deployment/devicechain-fleet-manager"].Object, "spec", "template", "spec", "containers")
+	if len(containers) != 1 {
+		return ""
+	}
+	container, _ := containers[0].(map[string]any)
+	image, _ := container["image"].(string)
+	return image
+}
+
 // Verify the whole observer manifest against our embedded chart. Never
 // render a chart supplied by the cluster. v1.18 has the same observer.
 func observerRelease(rel *release.Release, ns string) bool {
 	if rel == nil || rel.Name != FleetManagerReleaseName || rel.Namespace != ns || rel.Version < 1 || rel.Info == nil || rel.Chart == nil || rel.Chart.Metadata == nil || rel.Chart.Metadata.Name != FleetManagerReleaseName || len(rel.Hooks) != 0 {
 		return false
 	}
-	tag := rel.Chart.Metadata.AppVersion
-	if _, ok := parseRelease(tag); !ok || rel.Chart.Metadata.Version != strings.TrimPrefix(tag, "v") {
+	tag := observerTag(rel)
+	if tag == "" {
 		return false
 	}
 	actual, err := manifestObjects(rel.Manifest)
 	if err != nil {
 		return false
 	}
-	dep := actual["Deployment/devicechain-fleet-manager"]
-	if dep == nil {
-		return false
-	}
-	containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
-	if len(containers) != 1 {
-		return false
-	}
-	container, _ := containers[0].(map[string]any)
-	image, _ := container["image"].(string)
-	registry, digest, ok := strings.Cut(image, "/operator:"+tag)
+	registry, digest, ok := strings.Cut(observerImage(rel), "/operator:"+tag)
 	if !ok || registry == "" || digest != "" && (!strings.HasPrefix(digest, "@") || !imageDigestRE.MatchString(digest[1:])) {
 		return false
 	}
@@ -101,6 +136,8 @@ func observerRelease(rel *release.Release, ns string) bool {
 	if err != nil {
 		return false
 	}
+	// The chart's version is a label on every object, so compare with the one it was installed with.
+	ch.Metadata.Version, ch.Metadata.AppVersion = rel.Chart.Metadata.Version, rel.Chart.Metadata.AppVersion
 	files, err := renderProviderInstallPhase(ch, providerPlan{Namespace: ns}, providerImages{operator: fleetImage{Registry: registry, Tag: tag, Digest: strings.TrimPrefix(digest, "@")}}, providerObserverPhase)
 	if err != nil {
 		return false

@@ -53,7 +53,7 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	defer cancel()
 	f.claim.cancelWorkOnLoss(cancel)
 	err := l.closePublication(work, c.dyn, s.Operation.Withdrawal)
-	if releaseErr := f.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || f.claim.Lost() {
+	if releaseErr := f.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
 	return err
