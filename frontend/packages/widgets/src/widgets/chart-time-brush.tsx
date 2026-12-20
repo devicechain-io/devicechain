@@ -63,8 +63,9 @@ export function ChartTimeBrush({ option, range, apply }: ChartTimeBrushProps) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <div style={{ flex: 1, minHeight: 0 }}><EChart option={selectedOption} /></div>
-      <div style={{ padding: spaceVar(1), fontSize: fontVar('sm') }}>
+      {/* The chart gives way to the controls: a canvas taller than a short cell is clipped, not laid over the button. */}
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}><EChart option={selectedOption} /></div>
+      <div style={{ flex: 'none', position: 'relative', padding: spaceVar(1), fontSize: fontVar('sm') }}>
         <Button type="button" ref={openButton} onClick={open} aria-expanded={Boolean(selection)}>{words.brush}</Button>
         {selection && (
           <div role="group" aria-label={words.brush}>

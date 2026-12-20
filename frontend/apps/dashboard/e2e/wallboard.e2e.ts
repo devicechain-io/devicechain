@@ -123,8 +123,7 @@ test.describe('wallboard range controls', () => {
       const fixed = page.locator('[data-time-range-absolute]');
       await expect(fixed).toHaveAttribute('aria-description', `${from} – ${to} (UTC)`);
 
-      // The keyboard opens it: a short chart cell lets the chart canvas cover the button, so a click depends on the font.
-      await page.getByRole('button', { name: 'Select time range' }).press('Enter');
+      await page.getByRole('button', { name: 'Select time range' }).click();
       await page.getByRole('slider', { name: 'Selection start' }).press('ArrowRight');
       await page.getByRole('slider', { name: 'Selection end' }).press('ArrowLeft');
       await page.getByRole('button', { name: 'Apply to board' }).click();
@@ -133,6 +132,21 @@ test.describe('wallboard range controls', () => {
       await expect(fixed).toHaveAttribute('aria-description', `${movedFrom} – ${movedTo} (UTC)`);
     });
   }
+
+  test('the time brush opens and applies from the keyboard, and its button stays clickable in a short cell with a wide font', async ({ page }) => {
+    await openWallboard(page, 'light', 'standard', { width: 1200 });
+    await page.addStyleTag({ content: '* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
+    const open = page.getByRole('button', { name: 'Select time range' });
+    await open.focus();
+    await page.keyboard.press('Enter');
+    const start = page.getByRole('slider', { name: 'Selection start' });
+    await expect(start).toBeVisible();
+    await start.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(start).toHaveAttribute('aria-valuenow', /\d+/);
+    await page.getByRole('button', { name: 'Apply to board' }).press('Enter');
+    await expect(page.getByRole('slider', { name: 'Selection start' })).toBeHidden();
+  });
 
   for (const theme of ['light', 'dark']) {
     for (const [width, locale, calendar] of [
