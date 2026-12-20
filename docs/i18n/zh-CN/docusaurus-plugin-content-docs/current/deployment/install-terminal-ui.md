@@ -235,9 +235,9 @@ dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 
 退出状态与纯文本 bootstrap 相同：实例创建成功时为 0，失败、被拒绝或被停止时为 1。在批准之前退出不会创建任何内容，并以 1 退出。
 
-## 先集群，后实例：`dcctl setup local`（Preview） {#setup-local}
+## 先集群，后实例：`dcctl setup local` {#setup-local}
 
-`dcctl setup local` 在一次引导式会话中先安装集群，再为第一个实例执行 bootstrap。它处于 Preview 阶段。`dcctl install` 和 `dcctl bootstrap` 不受影响，仍是以脚本方式执行各个步骤的方式。
+`dcctl setup local` 在一次引导式会话中先安装集群，再为第一个实例执行 bootstrap。使用 `dcctl install` 和 `dcctl bootstrap` 可以通过脚本分别执行这两个步骤。
 
 它分为两个阶段，每个阶段都有自己的审核和自己的批准：
 

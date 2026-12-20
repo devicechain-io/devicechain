@@ -19,8 +19,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: FleetManager is the Preview record for the fleet manager on its
-          own cluster.
+        description: FleetManager is the record for the fleet manager on its own cluster.
         properties:
           apiVersion:
             description: |-

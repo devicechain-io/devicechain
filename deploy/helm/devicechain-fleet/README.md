@@ -1,6 +1,6 @@
-# DeviceChain fleet manager chart (Preview)
+# DeviceChain fleet manager chart
 
-This chart installs the **Preview** DeviceChain fleet manager on a management
+This chart installs the DeviceChain fleet manager on a management
 cluster. By default it installs a FleetManager record and an observer of that record.
 The optional provider API serves project-scoped inventory over HTTPS. Both workloads
 are observe-only.
@@ -249,8 +249,9 @@ database remain under their owners' control.
 
 ## Compatibility
 
-The fleet manager, this chart and its values are **Preview**: they may change in a
-minor release, and any such change is listed in that release's notes.
+The `FleetManager` resource, the observer chart and its observer values are covered by the
+[versioning policy](https://docs.devicechain.io/deployment/versioning-policy#compatibility-surfaces).
+The optional provider and its chart settings remain in Preview.
 
 ## Enable the provider console
 

@@ -249,10 +249,14 @@ func TestOwnerLostReleasedAnswer(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, released(nil))
-	require.ErrorIs(t, released(func(r *controljournal.OwnerOperation) { r.ProofRound++ }), errControlDeferred, "a release under another round")
+	require.ErrorIs(t, released(func(r *controljournal.OwnerOperation) {
+		r.ProofRound++
+		require.False(t, r.Valid(), "the request itself is malformed")
+	}), errControlDeferred, "a release under another round")
 	require.ErrorIs(t, released(func(r *controljournal.OwnerOperation) {
 		r.ProofRound++
 		r.Release = ownerRelease(r.ActivationProof, "issuer")
+		require.True(t, r.Valid(), "only the stored release can refuse this one")
 	}), errControlDeferred, "a second release")
 	// It may come to a later process, under a fresh deadline.
 	require.NoError(t, released(func(r *controljournal.OwnerOperation) {

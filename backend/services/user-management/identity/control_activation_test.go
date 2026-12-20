@@ -97,6 +97,8 @@ func TestCollectorKeysTellARetiredKeyApart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = keys.Live(first.KeyID)
 	require.ErrorIs(t, err, ErrUnknownActivationKey)
+	_, err = signer.ActiveKey(ctx, first.KeyID)
+	require.ErrorIs(t, err, ErrUnknownActivationKey, "an owner got a retired key")
 	for _, kid := range []string{first.KeyID, second} {
 		key, err := keys.Stored(kid)
 		require.NoError(t, err)
@@ -209,8 +211,9 @@ func TestActivationSignerRefusesAnInconsistentRegistry(t *testing.T) {
 		public, _, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		kid := strings.Repeat("a", 64)
-		require.NoError(t, registry(t.Context(), signer).Create(&activationSigningKey{KeyID: kid, PublicKey: public}).Error)
-		_, err = signer.PublicKey(t.Context(), kid)
+		db := registry(t.Context(), signer)
+		require.NoError(t, db.Create(&activationSigningKey{KeyID: kid, PublicKey: public}).Error)
+		_, err = signer.CollectorKeys(db).Stored(kid)
 		require.ErrorContains(t, err, "invalid activation registry public key")
 	})
 }
@@ -318,7 +321,7 @@ func checkActivationKeyEscrowRestart(t *testing.T, db *gorm.DB, restart func(*go
 	}
 	newEvidence, err := restarted.Sign(ctx, controljournal.PurposeStoredReceipt, payloads[controljournal.PurposeStoredReceipt])
 	require.NoError(t, err)
-	newPublic, err := restarted.PublicKey(ctx, keyID)
+	newPublic, err := restarted.ActiveKey(ctx, keyID)
 	require.NoError(t, err)
 	_, err = controljournal.VerifyActivationEvidence(controljournal.PurposeStoredReceipt, newEvidence,
 		func(id string) (ed25519.PublicKey, error) {

@@ -2,7 +2,7 @@
 Copyright The DeviceChain Authors
 SPDX-License-Identifier: Apache-2.0
 
-Named templates for the Preview devicechain-fleet chart.
+Named templates for the devicechain-fleet chart.
 
 Every object this chart renders has a FIXED name rather than one derived from the
 release name. The fleet manager is a per-cluster singleton: its FleetManager
