@@ -87,7 +87,7 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               external embedder with its own login) + packages/{client,dashboards,widgets}
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
-hack/                         license headers, dev scripts, and the nine VALIDATION RIGS — `ha-rig.sh`
+hack/                         license headers, dev scripts, and the ten VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
                               `DC_DRRIG_AREAS=automation` adds the area-enabled variant: a DRAFT seeded
                               before the disaster, the area's four Secrets, login, readiness, draft and
@@ -153,7 +153,10 @@ hack/                         license headers, dev scripts, and the nine VALIDAT
                               run's function, and `selftest` with no cluster. Run it on every release
                               candidate and whenever share links, the viewer, nginx.conf or the ingress
                               change).
-                              All are manual, all need a real cluster, and all carry a NEGATIVE
+                              `provider-console-rig.sh` checks the stamped private rollout, enrollment,
+                              publication, both sign-ins, project isolation, revocation, databases and
+                              unchanged observer and ordinary instance on its own kind cluster.
+                              All need a real cluster for live runs, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
 ```

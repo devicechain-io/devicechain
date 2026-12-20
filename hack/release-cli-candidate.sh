@@ -142,6 +142,7 @@ check_pair() {
     echo "bridge_commit=$commit"
     echo "bridge_sha=$want"
     echo "candidate_sha=$candidate_sha"
+    echo "candidate_manifest=${stamps[2]}"
   } >> "$GITHUB_OUTPUT"
 }
 
@@ -203,6 +204,15 @@ case "$1" in
   inventory) check_inventory ;;
   check) check_pair ;;
   handoff) handoff ;;
+  verify-stamp)
+    # Recheck the handoff at point of use, before running the CLI.
+    archive="$pair/$(linux_archive "$tag")"
+    [[ ${CANDIDATE_SHA:?} =~ ^[a-f0-9]{64}$ && "$(sha "$archive")" == "$CANDIDATE_SHA" &&
+       ${CANDIDATE_MANIFEST:?} =~ ^sha256:[a-f0-9]{64}$ ]] || die "invalid candidate stamp"
+    tar -xOzf "$archive" dcctl | cmp - "${DC_RIG_STAMPED_CLI:?}"
+    info="$("$DC_RIG_STAMPED_CLI" version)"
+    check_version "$info" "$tag" "$GITHUB_SHA" "$CANDIDATE_MANIFEST"
+    ;;
   v117-control) v117_control_cli ;;
   publish)
     check_inventory

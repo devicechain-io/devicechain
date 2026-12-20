@@ -2,10 +2,12 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Part A of the stamped provider-console rig. selftest needs Bash and jq.
+# Stamped provider-console rig. selftest needs Bash, jq, Python 3.11+ and OpenSSL.
 # Fixture functions and the live collector contract are in hack/lib and
 # hack/testdata/provider-console/README.md.
+set +x
 set -euo pipefail
+umask 077
 
 hack_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -89,7 +91,10 @@ databases|a clean database refused by the pending check|.clean.pending.exit = 1
 databases|an unrelated refusal of the contaminated database|.control.pending.problems = ["fleet owner verified TLS connection or authentication failed"]
 databases|a missing relational database result|del(.clean.databases[1])
 CONTROLS
-  printf 'provider-console selftest passed (recorded evidence only)\n'
+  local py=python3
+  command -v python3 >/dev/null || py=python
+  "$py" -B "$hack_dir/testdata/provider-console/collectors.py"
+  printf 'provider-console selftest passed (offline judges, collectors and local TLS)\n'
 )
 
 main() {
@@ -109,12 +114,15 @@ main() {
         esac
       fi
       ;;
-    up|run|all)
-      printf 'provider-console %s unavailable: wire the live installer and evidence collectors after slice 6\n' "$1" >&2
-      return 1
+    up|run|all|down)
+      [[ $# == 1 ]] || return 2
+      # shellcheck source=hack/lib/provider-console-live.sh
+      source "$hack_dir/lib/provider-console-live.sh"
+      provider_live "$1"
+      return
       ;;
   esac
-  echo "usage: bash hack/provider-console-rig.sh selftest | judge <name> <evidence.json> | up | run | all" >&2
+  echo "usage: bash hack/provider-console-rig.sh selftest | judge <name> <evidence.json> | up | run | all | down" >&2
   return 2
 }
 

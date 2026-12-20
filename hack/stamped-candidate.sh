@@ -56,7 +56,17 @@ case "${1:-}" in
           and .digest == $runtime)' >/dev/null
     fi
     ;;
-  record) record "${2:?phase required}" ;;
+  provider-console)
+    set +x
+    [[ ${DC_UPGRADE_CANDIDATE:-0} == 1 && ${DC_RIG_STAMPED_CLI:?} == "${DC_TARGET_CLI:?}" ]]
+    current="$(session)"
+    [[ "$current" == "${PROVIDER_SESSION:?}" && ! -e "${RUNNER_TEMP:?}/provider-console.json" ]]
+    bash hack/provider-console-rig.sh all
+    jq -es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq \
+      "$RUNNER_TEMP/provider-console.json" >/dev/null
+    record provider-console
+    ;;
+  record) [[ ${2:?phase required} != provider-console ]] && record "$2" ;;
   # Wrap an existing upgrade phase. The ordinary drill uses the same commands.
   upgrade)
     phase="${2:?phase required}"

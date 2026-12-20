@@ -192,8 +192,8 @@ before the drills so the stamped clients can pull them.
 The final `v2.0.0` tag runs the release guard before any push. It requires a
 successful `release.yml` RC run at the same commit, including the successful
 candidate verdict job and its receipt check in that attempt.
-The provider-console phase is pending and blocks publication. The no-cluster
-receipt controls run in CI's self-tests.
+The [provider-console rig](testdata/provider-console/README.md) must pass before
+publication. Its candidate job uploads the session receipt and companion JSON.
 
 ## v1.18 bridge to v2.0 candidate snapshot roll
 
