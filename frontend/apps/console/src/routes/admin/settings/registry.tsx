@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/adminSettings';
+
 // The system-settings editor registry (ADR-042 P2). Each setting key gets its own
 // full editor — as simple or as elaborate as that key deserves — behind one small
 // contract: load from JSON, save to JSON, validate. There is deliberately NO

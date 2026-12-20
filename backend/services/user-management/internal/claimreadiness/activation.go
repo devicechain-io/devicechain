@@ -133,9 +133,9 @@ type Collect func(context.Context, Census, cj.ActivationProof, Requirement, *cj.
 
 // A clean advisory result alone is insufficient. The activation path also
 // needs the armed successor guards and a nonempty, unambiguous pod census.
-func (c Census) ActivationBlockers() []cj.ReadinessBlocker {
-	if len(c.Blockers) > 0 {
-		return c.Blockers
+func (c Census) ActivationBlockers(tenant string) []cj.ReadinessBlocker {
+	if blockers := c.ReadinessBlockers(tenant); len(blockers) > 0 {
+		return blockers
 	}
 	return c.RecoveryBlockers()
 }

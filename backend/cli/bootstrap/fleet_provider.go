@@ -210,6 +210,20 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	if err != nil || !fm.Present || fm.SpecNamespace != o.Namespace || requireOwnFleetManager(fm, o.Namespace) != nil {
 		return errTarget
 	}
+	initial := o.Operation == "bootstrap" || o.Operation == "resume"
+	restore := o.Operation == "restore"
+	api := k.CoreV1().Secrets(p.Namespace)
+	if initial || restore {
+		op, err := (dynamicFleetCluster{dyn}).providerOperation(ctx, o.Namespace)
+		if err != nil {
+			return err
+		}
+		if op.Phase == "" {
+			if err := checkProviderHistory(ctx, api); err != nil {
+				return err
+			}
+		}
+	}
 	operator, inputs, err := providerAuthorization(ctx, k, p, o.Operation)
 	if err != nil {
 		return err
@@ -218,19 +232,10 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	initial := o.Operation == "bootstrap" || o.Operation == "resume"
-	restore := o.Operation == "restore"
-	api := k.CoreV1().Secrets(p.Namespace)
 	s := providerSecrets{api: api, cluster: p.ClusterUID, binding: p.binding(), target: p.digest(), request: o.Request}
 	if initial || restore {
 		if err := p.checkTLS(ctx, s, inputs, nil); err != nil {
 			return err
-		}
-		if restore {
-			claims, err := k.CoreV1().PersistentVolumeClaims(o.Namespace).List(ctx, metav1.ListOptions{Limit: 1})
-			if err != nil || len(claims.Items) != 0 {
-				return errors.New("restore requires an isolated namespace with fresh broker storage")
-			}
 		}
 	}
 	ca, err := os.ReadFile(os.Getenv("PGSSLROOTCERT"))
@@ -253,6 +258,9 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	}
 	r := providerRun{o: o, p: p, k: k, s: s, um: um, fleet: fleet, operator: operator, inputs: inputs, temporary: temporary, sid: sid}
 	defer r.close()
+	if initial || restore {
+		return r.offlineLifecycle(ctx, providerInstallCluster{typed: k, dyn: dyn}, out)
+	}
 	if err := r.connect(ctx); err != nil {
 		return err
 	}
@@ -269,6 +277,15 @@ type providerRun struct {
 	um, fleet                *providerConnection
 	operator, temporary, sid string
 	inputs                   map[string][]byte
+	// databaseCheck replaces the real verification in tests.
+	databaseCheck func(context.Context, provider.MarkerStage) provider.DatabaseReport
+}
+
+func (r *providerRun) verifyDatabases(ctx context.Context, stage provider.MarkerStage) provider.DatabaseReport {
+	if r.databaseCheck != nil {
+		return r.databaseCheck(ctx, stage)
+	}
+	return r.p.installDatabases(r.inputs).VerifyDatabases(ctx, stage)
 }
 
 func (r *providerRun) close() {
@@ -276,8 +293,21 @@ func (r *providerRun) close() {
 	r.fleet.close()
 }
 
+// connect is the only way to the databases, so a bootstrap cannot reach the
+// step that consumes a marker without the full verification, whichever command
+// started it. Callers connect again under the lease. The verification comes
+// first because it refuses any other runtime session, this run's included.
 func (r *providerRun) connect(ctx context.Context) error {
 	resume := r.o.Operation == "resume"
+	if resume || r.o.Operation == "bootstrap" {
+		stage := provider.Pending
+		if resume {
+			stage = provider.Resuming
+		}
+		if len(r.verifyDatabases(ctx, stage).Problems) != 0 {
+			return errProviderDB
+		}
+	}
 	for _, d := range []*providerConnection{r.um, r.fleet} {
 		if d.connect(ctx) != nil || d.preflight(r.o.Operation == "bootstrap" || resume, resume) != nil {
 			return errProviderDB
@@ -306,6 +336,39 @@ func (r *providerRun) run(ctx context.Context, out io.Writer, seed func(*provide
 	return seed(r, ctx, key, fp, out)
 }
 
+func (r *providerRun) operators(store secrets.SecretStore, fp string) (identity.ProviderOperator, provider.GrantOperator) {
+	p, um, fleet := r.p, r.um, r.fleet
+	accounts := identity.ProviderOperator{DB: um.db, Store: store, Issuer: p.Issuer, Callback: p.Callback, Client: p.Client, First: p.First, Operator: r.operator, Fingerprint: fp, Cluster: p.ClusterUID, Binding: p.binding()}
+	for _, managed := range p.Managed {
+		accounts.ManagedKids = append(accounts.ManagedKids, managed.Kids...)
+	}
+	grants := provider.GrantOperator{DB: fleet.db, Project: p.Project, Operator: r.operator, Issuer: p.Issuer, ExternalIssuer: p.ExternalIssuer, ExternalClient: p.ExternalClient, Binding: p.binding()}
+	switch r.o.Operation {
+	case "bootstrap", "resume", "restore":
+		accounts.BeforeCommit = r.s.beforeWrite
+		grants.BeforeCommit = r.s.beforeWrite
+		grants.BeforePrepareCommit = r.s.beforeWrite
+	}
+	return accounts, grants
+}
+
+// Keep the two database operations in the same order as finalization.
+// The identity transaction calls back just before rotating authority.
+func (r *providerRun) restore(ctx context.Context, adoption []byte,
+	identityRestore func(context.Context, string, func() error) error,
+	fleetRestore func(context.Context, string, string, []byte) error) error {
+	return identityRestore(ctx, r.o.Request, func() error {
+		if err := r.s.beforeWrite(ctx); err != nil {
+			return err
+		}
+		if err := fleetRestore(ctx, r.o.Request, r.p.ClusterUID, adoption); err != nil {
+			return err
+		}
+		// Fleet quarantine can take time. Recheck both writers after it commits.
+		return r.s.beforeWrite(ctx)
+	})
+}
+
 func (r *providerRun) seed(ctx context.Context, key, fp string, out io.Writer) error {
 	o, p, s := r.o, r.p, r.s
 	um, fleet := r.um, r.fleet
@@ -329,7 +392,7 @@ func (r *providerRun) seed(ctx context.Context, key, fp string, out io.Writer) e
 			if err := s.beforeWrite(ctx); err != nil {
 				return err
 			}
-			if d.migrate(ctx, p.Issuer, s.beforeWrite) != nil {
+			if d.migrate(ctx, p.Issuer, s) != nil {
 				return errors.New("provider migration failed; check markers, owner roles and schema prerequisites")
 			}
 		}
@@ -343,20 +406,14 @@ func (r *providerRun) seed(ctx context.Context, key, fp string, out io.Writer) e
 	if err != nil {
 		return errCustody
 	}
-	accounts := identity.ProviderOperator{DB: um.db, Store: store, Issuer: p.Issuer, Callback: p.Callback, Client: p.Client, First: p.First, Operator: r.operator, Fingerprint: fp, Cluster: p.ClusterUID, Binding: p.binding()}
-	for _, managed := range p.Managed {
-		accounts.ManagedKids = append(accounts.ManagedKids, managed.Kids...)
-	}
-	grants := provider.GrantOperator{DB: fleet.db, Project: p.Project, Operator: r.operator, Issuer: p.Issuer, ExternalIssuer: p.ExternalIssuer, ExternalClient: p.ExternalClient, Binding: p.binding()}
+	accounts, grants := r.operators(store, fp)
 	if initial || restore {
 		adoption, err := providerAdoption(r.inputs["adoption-keys.json"], p.Project)
 		if err != nil {
 			return err
 		}
 		if restore {
-			if err = accounts.Restore(ctx, o.Request, func() error {
-				return grants.Restore(ctx, o.Request, p.ClusterUID, adoption)
-			}); err != nil {
+			if err = r.restore(ctx, adoption, accounts.Restore, grants.Restore); err != nil {
 				return errors.New("provider restore refused, verify both backups, project, adoption key and root key")
 			}
 		} else {
@@ -366,8 +423,6 @@ func (r *providerRun) seed(ctx context.Context, key, fp string, out io.Writer) e
 			if err := s.beforeWrite(ctx); err != nil {
 				return err
 			}
-			accounts.BeforeCommit = s.beforeWrite
-			grants.BeforePrepareCommit = s.beforeWrite
 			if err = accounts.Seed(ctx, o.Request, r.temporary, resume); err != nil {
 				if errors.Is(err, identity.ErrProviderEnrollment) {
 					return errors.New("provider enrollment unavailable. Use the original temporary file if still valid, otherwise run offline provider resolve and recover with a fresh temporary password before retrying")

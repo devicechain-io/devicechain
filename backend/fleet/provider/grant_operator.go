@@ -17,6 +17,8 @@ import (
 // method of PostgresStore or part of the HTTP server's store interface.
 type GrantOperator struct {
 	// BeforePrepareCommit fences the project and verifier as one write.
+	// BeforeCommit covers the project-locked transactions, including restore.
+	BeforeCommit                                                       func(context.Context) error
 	BeforePrepareCommit                                                func(context.Context) error
 	DB                                                                 *gorm.DB
 	Project, Binding, Operator, Issuer, ExternalIssuer, ExternalClient string
@@ -49,7 +51,13 @@ func (g GrantOperator) locked(ctx context.Context, fn func(*gorm.DB) error) erro
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", g.Project).Take(&row).Error; err != nil || row.ID != g.Project {
 			return errGrant
 		}
-		return fn(tx)
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if g.BeforeCommit != nil {
+			return g.BeforeCommit(ctx)
+		}
+		return nil
 	})
 }
 

@@ -65,7 +65,7 @@ func (c providerInstallCluster) preflight(ctx context.Context, p providerPlan, n
 		}
 		if namespaceOK {
 			target, err := c.typed.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
-			if err == nil && target.DeletionTimestamp == nil && target.Status.Phase == corev1.NamespaceActive {
+			if err == nil && target.DeletionTimestamp == nil && !instanceOwned(namespace, target.Labels) && target.Status.Phase == corev1.NamespaceActive {
 				ns = target
 			}
 		}

@@ -146,7 +146,7 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 				controljournal.CommandDelivery:  {{Name: "cd-new", IP: "127.0.0.3", UID: "http://127.0.0.3:8080/graphql", ExpectedArea: true, Trusted: true}},
 			}, nil
 		}, endpoint, endpoint)
-		want := []controljournal.ReadinessBlocker{}
+		want := (Census{}).RouteBlockers("acme")
 		if plant == "old" {
 			want = append([]controljournal.ReadinessBlocker{{Area: controljournal.DeviceManagement, Code: "LIVE_OLD_WRITER", Subject: "dm-old"}}, want...)
 		}
@@ -365,12 +365,12 @@ func TestReadinessRequiresInventoryBeforeReadingStoreEvidence(t *testing.T) {
 		return map[string][]Writer{controljournal.DeviceManagement: {{Name: "partial", UID: "pod", IP: "127.0.0.1"}}}, errors.New("census interrupted")
 	}} {
 		check := New(nil, nil, inventory, endpoint, endpoint)
-		require.Equal(t, []controljournal.ReadinessBlocker{
+		require.Equal(t, append([]controljournal.ReadinessBlocker{
 			{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"},
 			{Area: controljournal.CommandDelivery, Code: "WRITER_INVENTORY_UNAVAILABLE"},
 			{Area: controljournal.DeviceManagement, Code: "STORE_EVIDENCE_UNAVAILABLE"},
 			{Area: controljournal.CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"},
-		}, check(t.Context(), "acme", "1"))
+		}, (Census{}).RouteBlockers("acme")...), check(t.Context(), "acme", "1"))
 	}
 }
 

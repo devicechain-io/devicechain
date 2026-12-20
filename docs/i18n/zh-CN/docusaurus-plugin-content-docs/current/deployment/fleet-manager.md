@@ -79,7 +79,7 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 并使用安装时的上下文和命名空间。
 对于在 v1.18 中通过 Helm Chart 启用的提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，
 其中应包含 `provider.enabled: true` 和目标版本的提供方镜像摘要。请先按 v2.0 升级说明，
-在提供方的数据库 Secret 中加入 `ca.crt`。在此预览版中，暂不支持升级通过
+在提供方的数据库 Secret 中加入 `ca.crt`；该 Secret 的 `dsn` 需要使用 `sslmode=verify-full`，且主机名须与服务器证书匹配。在此预览版中，暂不支持升级通过
 `dcctl fleet-manager provider install` 安装的提供方。
 
 `dcctl fleet-manager install` 会在进行任何更改前拒绝以下情况：
@@ -109,6 +109,7 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
   使用签发方主机名进行验证，并引用一个不可变的 ConfigMap，其中的 `ca.crt` 须与 `--builtin-ca` 匹配。
 
 去掉 `--dry-run` 后运行同一安装命令，准备数据库并以私有方式部署工作负载。
+随后命令会停止，并返回退出状态码 20。
 分别完成 `provider enroll` 和 `provider finalize`。使用相同的计划、请求和密钥托管文件重复安装。
 安装程序确认各端点和 Gateway HTTPS 可用后，会显示登录地址。
 

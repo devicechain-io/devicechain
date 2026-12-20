@@ -546,3 +546,29 @@ func TestOwnerStartupNameSurvivesReconnect(t *testing.T) {
 		}
 	}
 }
+
+// The whole path: a login whose password looks like a time zone setting connects, and keeps the
+// server's zone. With the zone taken from the password the connection fails and names part of it.
+func TestPgxClassicScanPasswordLikeATimeZone(t *testing.T) {
+	const role, password = "tz_password_probe", "aaa timezone=SecretPart bbb"
+	admin, _ := openPgxPair(t, pgxClassicDSN(t, ""), quietGorm)
+	drop := func() { require.NoError(t, admin.Exec("DROP ROLE IF EXISTS "+role).Error) }
+	drop()
+	require.NoError(t, admin.Exec("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'").Error)
+	t.Cleanup(drop)
+	host, port := itServer(t)
+	d, err := newPostgresDialector(postgres.Config{DSN: postgresKeywordDSN(role, password, host, int32(port), pgxClassicDatabase, "disable", nil)})
+	require.NoError(t, err)
+	db, err := gorm.Open(d, quietGorm())
+	if err != nil {
+		require.NotContains(t, err.Error(), "SecretPart")
+	}
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	var zone, want string
+	require.NoError(t, db.Raw("SELECT current_setting('TimeZone')").Scan(&zone).Error)
+	require.NoError(t, admin.Raw("SELECT current_setting('TimeZone')").Scan(&want).Error)
+	assert.Equal(t, want, zone)
+}

@@ -35,10 +35,16 @@ var (
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
 func attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
-	var active control.Activation
 	if !attributeClaimsEnabled {
-		return active, nil
+		return control.Activation{}, nil
 	}
+	return readAttributeActivation(tx, route)
+}
+
+// readAttributeActivation is attributeActivation without the dormant fast path. A writer never
+// calls it directly: a dormant writer must not wait on a policy read.
+func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
+	var active control.Activation
 	ctx := controlFactContext(tx.Statement.Context)
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {

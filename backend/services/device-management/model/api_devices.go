@@ -131,9 +131,18 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		ModelName:           rdb.NullStrOf(request.Model),
 		CommandChannel:      commandChannel,
 	}
-	result := api.RDB.DB(ctx).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
+	if attributeClaimsEnabled && commandChannel.String == CommandChannelHTTPPull {
+		err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
+			}
+			return tx.Create(created).Error
+		})
+	} else {
+		err = api.RDB.DB(ctx).Create(created).Error
+	}
+	if err != nil {
+		return nil, err
 	}
 	return created, nil
 }
@@ -251,6 +260,11 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 
 	repointed := !uintPtrEqual(oldProfileId, profileId)
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
+			}
+		}
 		if repointed {
 			var ids []uint
 			if oldProfileId != nil {
@@ -947,10 +961,11 @@ func (api *Api) UpdateDeviceWithBreakGlass(ctx context.Context, token string, re
 }
 
 func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceUpdateRequest, breakGlassReason *string) (*Device, error) {
-	matches, err := api.DevicesByToken(ctx, []string{token})
+	matches, err := api.deviceRowsByToken(ctx, []string{token})
 	if err != nil {
 		return nil, err
 	}
+	matches = api.withOptionalESIM(ctx, matches)
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -1173,10 +1188,11 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	if len(assignments) == 0 && !aliasesSet {
 		return updated, nil
 	}
-	matches, err = api.DevicesById(ctx, []uint{updated.ID})
+	matches, err = rdb.FindByIds[Device](api.RDB.DB(ctx).Preload("DeviceType"), []uint{updated.ID})
 	if err != nil {
 		return nil, err
 	}
+	matches = api.withOptionalESIM(ctx, matches)
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -1242,6 +1258,17 @@ func (api *Api) DevicesById(ctx context.Context, ids []uint) ([]*Device, error) 
 		return nil, err
 	}
 	return found, nil
+}
+
+// withOptionalESIM fills in the eSIM inventory of devices an update reads back, as an optional
+// part of its answer: a failed read of it must not turn an update into an error (v1.18 had no
+// such part and returned success, including after a commit), so the devices stay without it,
+// logged, the way the other optional parts behave.
+func (api *Api) withOptionalESIM(ctx context.Context, found []*Device) []*Device {
+	if err := loadESIM(api.RDB.DB(ctx), found...); err != nil {
+		log.Warn().Err(err).Msg("Device eSIM inventory could not be read for an update's answer; returning the device without it")
+	}
+	return found
 }
 
 // Get devices by token.

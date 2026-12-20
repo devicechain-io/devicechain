@@ -112,8 +112,13 @@ func cleanCensus() cr.Census {
 			cj.CommandDelivery:  {{Name: "one", UID: "cd1", ExpectedArea: true, Trusted: true, IP: "127.0.0.2"}, {Name: "two", UID: "cd2", ExpectedArea: true, Trusted: true, IP: "127.0.0.3"}},
 			cj.UserManagement:   {{Name: "um", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
-			cj.DeviceManagement: {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
-			cj.CommandDelivery:  {Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},
+			cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{
+				{Route: "HTTP_PULL", Excluded: true}, {Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
+				{Route: "MQTT5", Excluded: true}, {Route: "OTA", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
+			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
+			cj.CommandDelivery: {Tenant: "acme", Routes: []cj.RouteEvidence{
+				{Route: "MARK_COMMAND_SENT", Excluded: true}, {Route: "CONFIRM_COMMAND_DISPATCH", Excluded: true},
+			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},
 		Blockers: []cj.ReadinessBlocker{},
 	}
 }
@@ -136,7 +141,14 @@ func registeredFixture(context.Context, cr.Census, cj.ActivationProof) ([]cj.Sha
 }
 
 func testCoordinator(s *Store) *Coordinator {
-	c := s.Coordinator(func(context.Context, string, string) cr.Census { return cleanCensus() }, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
+	c := s.Coordinator(func(_ context.Context, tenant, _ string) cr.Census {
+		v := cleanCensus()
+		for area, e := range v.Evidence {
+			e.Tenant = tenant
+			v.Evidence[area] = e
+		}
+		return v
+	}, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
 	c.canEnforce = true
 	return c
 }
@@ -148,6 +160,30 @@ func coordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
 	s, _ := activationFixture(t)
 	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}))
 	return testCoordinator(s), requested("acme")
+}
+
+func TestActivationRequiresEveryRouteFence(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	v := cleanCensus()
+	c.scan = func(context.Context, string, string) cr.Census { return v }
+	count := 0
+	for _, e := range v.Evidence {
+		for i, proof := range e.Routes {
+			count++
+			t.Run(proof.Route, func(t *testing.T) {
+				e.Routes[i].Excluded = false
+				got, err := c.Request(t.Context(), in)
+				require.NoError(t, err)
+				require.Equal(t, "BLOCKED", got.Phase)
+				require.Len(t, got.Blockers, 1)
+				require.Equal(t, proof.Route+"_EXCLUSION_UNPROVEN", got.Blockers[0].Code)
+				require.NotEmpty(t, got.Blockers[0].Subject)
+				e.Routes[i] = proof
+			})
+		}
+	}
+	require.Equal(t, 9, count)
+	require.Len(t, v.RouteBlockers("peer"), count)
 }
 
 func TestActivationPreflight(t *testing.T) {
@@ -826,6 +862,39 @@ func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
 	status, err := c.Request(ctx, in)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, status.Revision)
+}
+
+func TestActivationTakeoverLosesRouteExclusion(t *testing.T) {
+	for _, steps := range []int{1, 2, 3, 4, 5} {
+		t.Run(fmt.Sprint(steps), func(t *testing.T) {
+			c, in := coordinatorFixture(t)
+			ctx := t.Context()
+			_, err := c.Request(ctx, in)
+			require.NoError(t, err)
+			for range steps {
+				require.NoError(t, c.Resume(ctx))
+			}
+			before, err := c.Status(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.False(t, before.Active)
+			c = testCoordinator(c.store)
+			c.worker = "replacement"
+			c.scan = func(context.Context, string, string) cr.Census {
+				v := cleanCensus()
+				v.Evidence[cj.DeviceManagement].Routes[0].Subject = "device type meter changed to HTTP_PULL"
+				return v
+			}
+			c.owners = func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				t.Fatal("owner called without a route fence")
+				return cj.ActivationReceipt{}, errActivationFenced
+			}
+			require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
+			after, err := c.Status(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.Equal(t, before.Phase, after.Phase)
+			require.False(t, after.Active)
+		})
+	}
 }
 
 func TestActivationTakeoverAfterPartialAck(t *testing.T) {

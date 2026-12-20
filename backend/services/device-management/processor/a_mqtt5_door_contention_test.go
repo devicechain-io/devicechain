@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
@@ -18,12 +19,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// quarantineStatusApi is fakeAuthApi with the token quarantine read ServeFrontend requires. It is
-// never reached here: ServeFrontend is held on its replay-stream read, before any request.
+// quarantineStatusApi is fakeAuthApi with the token quarantine and control policy reads ServeFrontend
+// requires. They are never reached here: ServeFrontend is held on its replay-stream read, before any request.
 type quarantineStatusApi struct{ fakeAuthApi }
 
 func (quarantineStatusApi) DeviceTokenQuarantineStatus(context.Context, string) (*model.DeviceTokenTombstone, *model.TokenQuarantinedError, error) {
 	return nil, nil, nil
+}
+
+func (quarantineStatusApi) CheckMQTT5Session(context.Context) error { return nil }
+
+func (quarantineStatusApi) DownlinkMode(context.Context) (control.Mode, error) {
+	return control.ModeShadow, nil
 }
 
 // 🔴 A STALLED PREVIEW START MUST NOT STALL DEVICE CONNECTS. ServeFrontend reads the replay stream

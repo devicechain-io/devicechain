@@ -194,6 +194,9 @@ type NatsManager struct {
 	js nats.JetStreamContext
 	// Set before initialize. Guarded command sends cannot queue for reconnect.
 	noReconnectBuffer bool
+	// Shared by the connection and its in-process publish windows. Tests
+	// can shorten the limit and step the wall clock before initialization.
+	outage outagePolicy
 	// connectWait overrides connectWaitTimeout when positive. Only tests set it, so
 	// that a broker that never answers can be shown to fail initialization without
 	// waiting out the production minute.
@@ -3368,7 +3371,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 					"a network partition, or a server that stopped reading). Reconnecting. %s",
 					BrokerMaxPingsOutstanding, BrokerPingInterval, consequence))
 			default:
-				rec.Msg("Disconnected from NATS; retrying indefinitely (MaxReconnects is unlimited). " +
+				rec.Msg("Disconnected from NATS; retrying until the outage limit. " +
 					consequence)
 			}
 		}),
@@ -3518,7 +3521,8 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	if natscfg.Auth.User != "" {
 		opts = append(opts, nats.UserInfo(natscfg.Auth.User, natscfg.Auth.Password))
 	}
-	nc, err := nats.Connect(brokerURLs, opts...)
+	watch := nmgr.publisherWatch("main", requested)
+	nc, err := nats.Connect(brokerURLs, append(opts, watch.option)...)
 	if err != nil {
 		return redactNatsParseError(err)
 	}
@@ -3581,6 +3585,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, natsBrokerAddresses(brokerURLs), err)
 	}
+	watch.attach(nc)
 	js, err := nc.JetStream()
 	if err != nil {
 		closeConn(nc, requested)

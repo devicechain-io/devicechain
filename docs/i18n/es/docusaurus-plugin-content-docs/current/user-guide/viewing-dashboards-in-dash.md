@@ -22,6 +22,11 @@ La página muestra la versión publicada del panel y las lecturas de dispositivo
 enlace sin pedirte que inicies sesión. Consulta [Enlaces públicos de paneles](./dashboards.md#public-dashboard-share-links)
 para configurar la función y crear o revocar enlaces.
 
+Un enlace nuevo conserva el ajuste **Profundidad** o **Profundidad con vidrio** del panel
+publicado. Cuando se activa Profundidad, el visor respeta tus preferencias de tema claro,
+tema oscuro y movimiento reducido. Los enlaces anteriores mantienen el aspecto plano.
+Crea un nuevo enlace para compartir el aspecto Profundidad.
+
 ## Iniciar sesión
 
 El visor tiene su propio formulario de inicio de sesión, con **Correo electrónico**, **Contraseña**,
@@ -184,6 +189,10 @@ pero un panel abierto con `paused=1` muestra igualmente su insignia **En pausa**
 conexión, de modo que una pantalla mural congelada lo dice.
 
 <GuideShot id="dash-kiosk" alt="El panel Widget Lab en modo quiosco: sin cabecera, un indicador En vivo en la esquina superior izquierda, un botón de pantalla completa en la esquina superior derecha, y debajo la tarjeta de título y los mismos widgets en vivo." />
+
+### Reproducir un pase de escenas {#broadcast-kiosk}
+
+Inicia sesión con `dashboard:read` y abre `/dash/?dashboard=<token>&kiosk=1` para un panel publicado con el [pase activado](./dashboards.md#depth-and-broadcast). Las escenas se reproducen en orden. Si están activados los cortes por alarma y tienes `alarm:read`, las nuevas alarmas de los dispositivos vinculados que cumplan los criterios pueden interrumpir una escena. El pase se reanuda después. Los problemas de conexión aparecen en pantalla. El visor respeta la preferencia de movimiento reducido. Mueve el puntero, toca la pantalla, pulsa una tecla o enfoca un control de reproducción para mostrar los botones de anterior, pausa y siguiente.
 
 ## Rotar entre varios paneles {#rotating-boards}
 

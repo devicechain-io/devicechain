@@ -10,7 +10,8 @@
 
 import { NumberField } from '@/components/ui/number-field';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -520,6 +521,15 @@ export function DashboardWorkspace({
   const canEdit = !publishedOnly && mayWrite(claims, 'dashboard:write');
 
   const [mode, setMode] = useState<'view' | 'edit'>('view');
+  const editTrigger = useRef<HTMLButtonElement>(null);
+  const addWidgetTrigger = useRef<HTMLButtonElement>(null);
+  const returnModeFocus = useRef(false);
+  useEffect(() => {
+    if (!returnModeFocus.current) return;
+    returnModeFocus.current = false;
+    const target = mode === 'edit' ? addWidgetTrigger : compact ? actionsTrigger : editTrigger;
+    target.current?.focus();
+  }, [mode, compact]);
   // The working copy, as an undo/redo history (see useEditHistory for when it resets).
   const [working, history] = useEditHistory(loaded);
   // What the last undo, redo, duplicate, copy or paste did, for a screen reader.
@@ -819,6 +829,7 @@ export function DashboardWorkspace({
   useEffect(() => seal(), [selectedId, seal]);
 
   const toggleMode = () => {
+    returnModeFocus.current = true;
     setSelectedId(null);
     resetSelection(); // drop any drill selection so the other mode starts from the defaults
     setMode(mode === 'edit' ? 'view' : 'edit');
@@ -1156,7 +1167,7 @@ export function DashboardWorkspace({
         </DropdownMenuSub>
         {canEdit && mode !== 'edit' && (
           <>
-            <DropdownMenuItem onSelect={toggleMode}>{t('workspaceEdit')}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => { afterActionsClose.current = toggleMode; }}>{t('workspaceEdit')}</DropdownMenuItem>
             <DropdownMenuItem className="text-destructive" onSelect={() => { afterActionsClose.current = remove; }}>
               <Trash2 /> {t('delete')}
             </DropdownMenuItem>
@@ -1191,7 +1202,7 @@ export function DashboardWorkspace({
           {canEdit && (
             <>
               {shareButton}
-              <Button variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
+              <Button ref={editTrigger} variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
                 {t('workspaceEdit')}
               </Button>
               <Button variant="destructive" size="sm" onClick={remove}>
@@ -1232,7 +1243,7 @@ export function DashboardWorkspace({
           <Redo2 size={14} />
         </Button>
       </div>
-      <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} />
+      <AddWidgetMenu registry={registry} onAdd={addWidgetOfType} triggerRef={addWidgetTrigger} />
       <Button variant="outline" size="sm" onClick={() => setBroadcastOpen(true)}>{t('broadcastEdit')}</Button>
       <Button variant="outline" size="sm" onClick={pasteFromToolbar} tooltip={t('workspacePasteHint')} tooltipOnTouch data-testid="paste">
         <ClipboardPaste size={14} /> {t('workspacePaste')}

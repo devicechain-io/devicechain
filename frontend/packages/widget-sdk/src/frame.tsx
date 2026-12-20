@@ -195,7 +195,7 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
         >
           {shownTitle ? (
             <div
-              title={shownTitle}
+              tabIndex={0}
               data-widget-frame-tooltip={shownTitle}
               style={{
                 fontSize: fontVar('sm'),
@@ -211,7 +211,8 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
           ) : null}
           {sub ? (
             <div
-              title={subjectTooltip}
+              tabIndex={0}
+              aria-description={subjectTooltip !== sub ? token : undefined}
               data-widget-frame-tooltip={subjectTooltip}
               style={{
                 fontSize: fontVar('xs'),

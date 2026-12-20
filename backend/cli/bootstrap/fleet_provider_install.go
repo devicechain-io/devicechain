@@ -48,12 +48,30 @@ func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out
 	if out == nil {
 		out = io.Discard
 	}
-	p, planErr := readProviderPlan(o.Plan)
 	var problems []error
+	namespaceOK := validProviderNamespace(o.Namespace)
+	var cluster providerInstallCluster
+	if strings.TrimSpace(o.Context) == "" {
+		problems = append(problems, errors.New("management context: pass --kube-context explicitly"))
+	} else {
+		target, err := connect(o.Context)
+		if err != nil {
+			problems = append(problems, errors.New("management context: check the kubeconfig and credentials for --kube-context"))
+		} else {
+			cluster = target
+		}
+	}
+	// Finish durable route deletion before reading even the plan or
+	// release stamp. Normal preflight still gates any further rollout.
+	if !o.DryRun && !steps.offlineOnly && namespaceOK && cluster.typed != nil {
+		if err := o.recoverPublication(ctx, cluster); err != nil {
+			return err
+		}
+	}
+	p, planErr := readProviderPlan(o.Plan)
 	if planErr != nil {
 		problems = append(problems, errors.New("public plan: supply a readable provider JSON plan with --plan and use only the documented fields"))
 	}
-	namespaceOK := validProviderNamespace(o.Namespace)
 	if !namespaceOK {
 		problems = append(problems, errors.New("namespace: pass a valid management namespace with --namespace"))
 	}
@@ -69,17 +87,6 @@ func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out
 	images, imageProblems := providerInstallImages(manifest, manifestErr)
 	problems = append(problems, imageProblems...)
 
-	var cluster providerInstallCluster
-	if strings.TrimSpace(o.Context) == "" {
-		problems = append(problems, errors.New("management context: pass --kube-context explicitly"))
-	} else {
-		target, err := connect(o.Context)
-		if err != nil {
-			problems = append(problems, errors.New("management context: check the kubeconfig and credentials for --kube-context"))
-		} else {
-			cluster = target
-		}
-	}
 	// A broken listener must not block withdrawal of an interrupted publication.
 	// Live runs diagnose both listeners after checking Helm history.
 	problems = append(problems, cluster.preflight(ctx, p, o.Namespace, namespaceOK, console, o.DryRun || steps.offlineOnly)...)

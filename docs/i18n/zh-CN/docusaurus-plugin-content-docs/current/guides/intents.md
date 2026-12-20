@@ -246,3 +246,15 @@ mutation Publish($token: String!, $digest: String!) {
 此事件源记录生命周期、评估状态和所有者资格的变化，需要租户范围的 `intent:read` 权限。游标可在 24 小时内用于恢复。游标过期或日志已不覆盖其位置时，服务器返回 `CURSOR_EXPIRED`。请显式启动新的监看以获取当前快照，或重新请求可用的历史记录。将游标与签发它的意图和租户一同保存。
 
 `dcctl` 将游标密钥预配到 automation 的运行时 Secret 中，并在恢复关系数据库时更换密钥。若自行管理该 Secret，请在 `intent-event-keys` 中存放用十六进制编码的 32 字节随机密钥。如需平滑轮换，请先将新密钥放在当前密钥之后，用逗号分隔。所有副本均可读取两把密钥后，将新密钥移到首位。旧密钥最后一次使用后请保留 24 小时。自行恢复关系数据库时，请在接收流量之前将整个密钥列表替换为一把新密钥。此前签发的游标需要重新开始读取。
+
+## 审核已发布的意图 {#intent-promotion-review}
+
+意图晋级审核是自动化 GraphQL 端点上的预览功能，每个租户默认关闭。使用拥有租户范围 `intent:actuation-policy` 权限的个人会话调用 `setIntentActuationPolicy(enabled: true)`。使用 `intent:read` 调用 `intentActuationPolicy` 读取策略。重新安装自动化功能区或轮换其令牌签发凭据后，需要重新开启审核。此策略仅开放审核。`activationServed` 为 false，经过审核的意图仍处于 `SHADOW`。
+
+1. 使用租户范围的 `intent:read` 和 `device:read` 权限，对当前发布版本调用 `previewIntentActivation(token, version)`。需要近期已完成的观测，且日志涵盖同一版本和纪元下连续 24 小时的 `SHADOW` 状态。
+2. 使用具有租户范围 `intent:write` 和 `device:read` 权限的个人会话，以相同的令牌和版本调用 `requestIntentActivation`，把预览返回的 `digest` 作为 `evidenceDigest`。审核人可通过带 `approvalDigest` 的 `previewIntentActivation` 读取固定的证据。
+3. 每位审核人使用令牌、版本、`approvalDigest` 和当前审核轮次 `round` 调用 `approveIntentActivation`。审核人需要租户范围的 `fleet:operate`、`intent:read`、`device:read` 和 `device:write`，并在过去一小时内通过 TOTP 验证的个人会话中操作。审核人必须与申请人、所有者、发布者、草稿作者及其他审核人不同。设备组超过 100 台时，需要两位审核人。
+
+每轮审核的投票窗口为 24 小时。批准有效期为七天。最后一天内，如果获批计划仍是当前计划，可使用相同摘要和 `renew: true` 调用 `requestIntentActivation`。续期需要重新投票，总有效期不得超过首次申请起 90 天。使用具有租户范围 `intent:write` 的个人会话调用 `revokeIntentApproval(token, approvalDigest)`，可撤销所有轮次。
+
+等自动化和 user-management 完成升级后，再授予策略权限或使用审核。先发布未处理的 v1.18 草稿。如果发布版本的草稿作者未知，请重新编辑并发布后再申请审核。

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { hasAuthority, isScoped } from '@devicechain/client';
-import { lazy, Suspense, useCallback } from 'react';
+import { Suspense, useCallback } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentUser } from '@/auth/CurrentUserProvider';

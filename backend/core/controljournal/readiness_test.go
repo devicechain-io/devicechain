@@ -16,10 +16,39 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestRouteSubjectCountsWithoutReadingAWholeFleet(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	type holder struct {
+		ID    uint
+		Token string
+	}
+	require.NoError(t, db.AutoMigrate(&holder{}))
+	for _, tc := range []struct {
+		add  int
+		want string
+	}{{0, ""}, {1, "setting: 1"}, {routeCountLimit - 2, "setting: 999"}, {1, "setting: 1000 or more"}, {5, "setting: 1000 or more"}} {
+		if tc.add > 0 {
+			rows := make([]holder, tc.add)
+			for i := range rows {
+				rows[i].Token = "customer-chosen"
+			}
+			require.NoError(t, db.CreateInBatches(rows, 100).Error)
+		}
+		got, err := RouteSubject("setting", db.Model(&holder{}))
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+	}
+	require.NoError(t, db.Migrator().DropTable(&holder{}))
+	_, err = RouteSubject("setting", db.Model(&holder{}))
+	require.Error(t, err, "an unreadable store must not read as no route")
+}
 
 func TestWriterCapabilities(t *testing.T) {
 	t.Setenv("DC_POD_UID", "pod")

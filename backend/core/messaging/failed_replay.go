@@ -117,6 +117,9 @@ func (nmgr *NatsManager) OpenReplayConnection(principal string) (*NatsManager, e
 	if tls != nil {
 		opts = append(opts, nats.Secure(tls))
 	}
+	// Replay has its own credentials and request lifetime. Keep its v1.18
+	// reconnect behavior: an isolated replay failure must not trip shared
+	// liveness and restart a service whose main connection is healthy.
 	conn, err := nats.Connect(nmgr.NatsUrl(), opts...)
 	if err != nil {
 		return nil, err

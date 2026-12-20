@@ -36,6 +36,7 @@ How to choose:
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
+| expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
@@ -117,6 +118,14 @@ How to choose:
 - **Example:** backend/services/command-delivery/processor/CommandDeliveryProcessor.go capture the writer connection before the SHADOW send
 - **Not for:** proving delivery, settlement, or the outcome of a reserved send
 - **Tags:** NATS, reconnect, SHADOW, flush
+
+### expire unsent tenant messages waiting in a local publish queue
+
+- **Use:** `messaging.PublishQueueExpired` (`backend/core/messaging`)
+- **Replaces:** starting a new timeout after dequeue or checking only one clock
+- **Example:** backend/services/event-sources/processor/decode_worker.go messaging.PublishQueueExpired(raw.queuedAt)
+- **Not for:** durable redelivery, event timestamps or acknowledgement deadlines
+- **Tags:** NATS, MQTT, outage, queue, monotonic, wall clock
 
 ### look up rows by a caller-supplied list of tokens or ids
 

@@ -33,9 +33,12 @@ type routeTarget struct {
 }
 
 func (r *providerRollout) route(i int) *unstructured.Unstructured {
-	t := r.routes[i]
+	return r.routes[i].object(r.p.Namespace)
+}
+
+func (t routeTarget) object(ns string) *unstructured.Unstructured {
 	rule := map[string]any{"backendRefs": []any{map[string]any{"name": t.service, "port": int64(9443)}}}
-	if i == 0 {
+	if t.name == issuerRoute {
 		var matches []any
 		for _, path := range oidcPaths {
 			matches = append(matches, map[string]any{"path": map[string]any{"type": "Exact", "value": path}})
@@ -44,14 +47,18 @@ func (r *providerRollout) route(i int) *unstructured.Unstructured {
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": t.gvr.GroupVersion().String(), "kind": t.kind,
-		"metadata": map[string]any{"name": t.name, "namespace": r.p.Namespace},
+		"metadata": map[string]any{"name": t.name, "namespace": ns},
 		"spec":     map[string]any{"hostnames": []any{t.origin.Hostname()}, "parentRefs": []any{map[string]any{"name": providerGateway, "sectionName": t.section}}, "rules": []any{rule}},
 	}}
 }
 
 // Compare the complete spec, allowing only Gateway API defaults.
 func (r *providerRollout) matchesRoute(obj *unstructured.Unstructured, i int) bool {
-	want := r.route(i)
+	return r.routes[i].matches(obj, r.p.Namespace)
+}
+
+func (t routeTarget) matches(obj *unstructured.Unstructured, ns string) bool {
+	want := t.object(ns)
 	if obj == nil || obj.GetName() != want.GetName() || obj.GetNamespace() != want.GetNamespace() || obj.GroupVersionKind() != want.GroupVersionKind() {
 		return false
 	}
@@ -67,11 +74,11 @@ func (r *providerRollout) matchesRoute(obj *unstructured.Unstructured, i int) bo
 			}
 		}
 	}
-	strip(spec["parentRefs"], map[string]any{"group": gatewayGVR.Group, "kind": "Gateway", "namespace": r.p.Namespace})
+	strip(spec["parentRefs"], map[string]any{"group": gatewayGVR.Group, "kind": "Gateway", "namespace": ns})
 	rules, _ := spec["rules"].([]any)
 	for _, item := range rules {
 		rule, _ := item.(map[string]any)
-		strip(rule["backendRefs"], map[string]any{"group": "", "kind": "Service", "namespace": r.p.Namespace, "weight": int64(1)})
+		strip(rule["backendRefs"], map[string]any{"group": "", "kind": "Service", "namespace": ns, "weight": int64(1)})
 	}
 	return reflect.DeepEqual(spec, want.Object["spec"])
 }

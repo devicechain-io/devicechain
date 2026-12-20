@@ -3,7 +3,7 @@
 
 import { Outlet, useLocation, matchPath } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTrigger } from '@/components/ui/sidebar';
 import { AdminSidebar } from '@/routes/admin/AdminSidebar';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
@@ -50,6 +50,7 @@ export default function AdminLayout() {
 
   return (
     <SidebarProvider>
+      <SidebarSkipLink />
       <AdminSidebar />
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
@@ -72,13 +73,13 @@ export default function AdminLayout() {
             </span>
           </div>
         </header>
-        <div data-shot="page" className="app-gradient flex min-h-0 flex-1 flex-col">
+        <SidebarPage>
           <ErrorBoundary key={pathname}>
             <RouteSuspense>
               <Outlet />
             </RouteSuspense>
           </ErrorBoundary>
-        </div>
+        </SidebarPage>
       </SidebarInset>
     </SidebarProvider>
   );

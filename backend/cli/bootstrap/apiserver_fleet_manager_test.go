@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	appsv1 "k8s.io/api/apps/v1"
@@ -160,4 +161,70 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	if err := uninstallFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, ns, false, io.Discard); err != nil {
 		t.Fatalf("second uninstall: %v", err)
 	}
+}
+
+// v1.18.0 and v2.0 use the same Helm library. With an owned FleetManager
+// and a deployed latest revision, v1.18 calls NewUninstall directly.
+func TestProviderV118UninstallOnAPIServer(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	r := f.r
+	ctx, ns := t.Context(), h.p.Namespace
+	c, kubeconfig := renderAPIServer(t)
+	cfg := fleetHelmInto(t, kubeconfig, ns)
+	inst := action.NewInstall(cfg)
+	inst.Namespace, inst.ReleaseName, inst.CreateNamespace = ns, FleetManagerReleaseName, true
+	_, err := inst.RunWithContext(ctx, r.chart, r.phases[providerPrivatePhase].values)
+	require.NoError(t, err)
+	// Use the actual deployed manifest, including the kept console route.
+	require.NoError(t, cfg.Releases.Create(r.last))
+	var routes []*unstructured.Unstructured
+	for i := range r.routes {
+		obj := r.route(i)
+		r.stamp(obj, r.last.Version)
+		require.NoError(t, c.Create(ctx, obj))
+		routes = append(routes, obj)
+	}
+	before := map[string]*corev1.Secret{}
+	for _, name := range append([]string{"fleet-provider-operator", "fleet-tls", "fleet-identity-tls", "fleet-identity-broker-tls"}, providerOutputs...) {
+		secret := h.secret(t, name)
+		secret.UID, secret.ResourceVersion = "", ""
+		require.Empty(t, secret.OwnerReferences)
+		require.NoError(t, c.Create(ctx, secret))
+		before[name] = secret
+	}
+	last, err := cfg.Releases.Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	require.Equal(t, "deployed", string(last.Info.Status))
+	require.Equal(t, r.last.Version, last.Version)
+	// Both PostgreSQL databases (including the signing_keys table) are
+	// external. No delete hook or database resource can retire them.
+	require.Empty(t, last.Hooks)
+	objects, err := manifestObjects(last.Manifest)
+	require.NoError(t, err)
+	console := objects["TLSRoute/"+consoleRoute]
+	require.NotNil(t, console)
+	require.Equal(t, "keep", console.GetAnnotations()["helm.sh/resource-policy"])
+	for _, obj := range objects {
+		require.Contains(t, []string{"FleetManager", "ClusterRole", "ClusterRoleBinding", "ServiceAccount", "Deployment", "NetworkPolicy", "Service", "ConfigMap", "StatefulSet", "TLSRoute"}, obj.GetKind())
+	}
+	un := action.NewUninstall(cfg)
+	un.Wait, un.Timeout = true, helmTimeout
+	_, err = un.Run(FleetManagerReleaseName)
+	require.NoError(t, err)
+	for _, old := range routes {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(old.GroupVersionKind())
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(old), live), old.GetName())
+		require.Equal(t, old.GetUID(), live.GetUID())
+	}
+	for name, old := range before {
+		var live corev1.Secret
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &live))
+		require.Equal(t, old.UID, live.UID)
+		require.True(t, reflect.DeepEqual(old.Data, live.Data), "Secret %s changed", name)
+	}
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: providerService}, &appsv1.Deployment{})))
 }

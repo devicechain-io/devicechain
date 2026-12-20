@@ -25,6 +25,8 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
+    labels:
+      ingress-ready: "true"
     extraPortMappings:
       - containerPort: 443
         hostPort: $host_port
@@ -79,24 +81,29 @@ provider_private_pki() (
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=dc-provider-rig-ca \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
     -keyout ca.key -out ca.crt || return 1
-  for name in fleet-tls fleet-identity-tls fleet-identity-broker-tls; do
+  for name in fleet-tls fleet-identity-tls fleet-identity-broker-tls wrong-leaf; do
     case "$name" in
-      fleet-tls) host="$provider_console_host" ;;
+      fleet-tls|wrong-leaf) host="$provider_console_host" ;;
       fleet-identity-tls) host="$provider_issuer_host" ;;
       fleet-identity-broker-tls) host=devicechain-fleet-identity-nats ;;
     esac
     openssl req -newkey rsa:2048 -nodes -subj "/CN=$host" \
       -keyout "$name.key" -out "$name.csr" || return 1
     san="DNS:$host"
+    if [[ "$name" == fleet-tls ]]; then san+=",DNS:control.provider.test"; fi
     if [[ "$name" == fleet-identity-broker-tls ]]; then
       san+=",DNS:$host.$release_ns.svc.cluster.local"
     fi
     printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san" >leaf.ext || return 1
     openssl x509 -req -in "$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
       -days 2 -extfile leaf.ext -out "$name.crt" || return 1
-    k -n "$release_ns" create secret tls "$name" --cert="$name.crt" --key="$name.key" >/dev/null || return 1
+    if [[ "$name" != wrong-leaf ]]; then
+      k -n "$release_ns" create secret tls "$name" --cert="$name.crt" --key="$name.key" --dry-run=client -o json |
+        jq '.immutable=true' | k -n "$release_ns" create -f - >/dev/null || return 1
+    fi
   done
-  k -n "$release_ns" create configmap provider-rig-ca --from-file=ca.crt=ca.crt >/dev/null
+  k -n "$release_ns" create configmap provider-rig-ca --from-file=ca.crt=ca.crt --dry-run=client -o json |
+    jq '.immutable=true' | k -n "$release_ns" create -f - >/dev/null
 )
 
 provider_install_oidc() {

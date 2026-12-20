@@ -2418,13 +2418,13 @@ observer nor those commands change a managed DeviceChain instance.
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
-* [dcctl fleet-manager install](#dcctl-fleet-manager-install)	 - Install the fleet manager, or upgrade the one this command installed
+* [dcctl fleet-manager install](#dcctl-fleet-manager-install)	 - Install or upgrade the fleet observer
 * [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
 * [dcctl fleet-manager uninstall](#dcctl-fleet-manager-uninstall)	 - Remove the fleet manager, keeping its CustomResourceDefinition and namespace
 
 ## dcctl fleet-manager install {#dcctl-fleet-manager-install}
 
-Install the fleet manager, or upgrade the one this command installed
+Install or upgrade the fleet observer
 
 ### Synopsis
 
@@ -2436,8 +2436,14 @@ observer nor those commands change a managed DeviceChain instance.
 Installs the devicechain-fleet chart carried in this dcctl as the Helm release devicechain-fleet:
 the FleetManager CustomResourceDefinition, the cluster's FleetManager record, and one replica of
 this release's operator image in its fleet-manager mode, pinned by the digest the release
-published. Re-running it upgrades the same release; it refuses a release in another namespace,
-one it did not install, one with an operation in progress, and a downgrade.
+published. Re-running it upgrades the same observer. It refuses another namespace,
+an unrecognized chart, an operation in progress or a downgrade.
+
+dcctl treats an identical observer installed directly with Helm as its own.
+Run one command at a time. Pause automation until Helm finishes.
+An open provider request or provider revision blocks observer changes.
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun
 
 ```
 dcctl fleet-manager install [flags]
@@ -2717,6 +2723,17 @@ Otherwise prepare the databases and trust Secrets, verify adoption isolation
 and start the private workloads. Complete provider enroll and provider finalize
 separately. Repeat install with the same request and escrow to verify every
 endpoint, publish the issuer and console routes and confirm Gateway HTTPS.
+The installer records ownership and progress in the observer namespace.
+Retry with the original request. A live retry withdraws acknowledged routes
+from interrupted publication before checking installation prerequisites.
+
+Exit status: 0 when the console is published and verified, 20 when the private
+workloads are ready and the first operator has to enroll and be finalized, 1 for
+every other result. With status 20 the only line on standard output is
+"provider-install-outcome: awaiting-enrollment".
+
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun
 
 ```
 dcctl fleet-manager provider install [flags]
@@ -3071,6 +3088,12 @@ observer nor those commands change a managed DeviceChain instance.
 Uninstalls the Helm release devicechain-fleet: the FleetManager record, the Deployment, its
 ServiceAccount and permissions. The CustomResourceDefinition and the namespace are kept. A
 namespace with no release is a no-op. Requires --yes.
+
+dcctl treats an identical observer installed directly with Helm as its own.
+Run one command at a time. Pause automation until Helm finishes.
+An open provider request or provider revision blocks observer changes.
+For a Helm-managed provider, keep using helm upgrade with your provider values file.
+See https://docs.devicechain.io/deployment/fleet-manager#rerun
 
 ```
 dcctl fleet-manager uninstall [flags]
