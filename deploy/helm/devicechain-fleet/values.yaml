@@ -49,6 +49,8 @@ provider:
   #   origin: https://fleet.example.org
   #   clientId: fleet
   #   frontendDigest: sha256:...
+  #   standingSecretName: fleet-standing
+  #   trustSecretName: fleet-console-trust
   #   keySecretName: fleet-browser
   #   previousKeySecretName: fleet-browser-old
   #   external:

@@ -23,7 +23,7 @@ import (
 // prevent deployments during the operation. offline must check the live
 // workload inventory, including draining pods, and fail closed on errors.
 func (d InstallDatabases) ActivateAdoption(ctx context.Context, project, key string, offline func(context.Context) bool) DatabaseReport {
-	return d.run(ctx, Prepared, &adoptionCheck{project, key, true, offline})
+	return d.run(ctx, Prepared, &adoptionCheck{project: project, key: key, activate: true, offline: offline})
 }
 
 // VerifyAdoption never creates fixtures or enables policies. It compares
@@ -76,7 +76,7 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	// Row security binds a login to its own rows only while nothing else hands it
 	// the same rows: a view or function running as the owner, TRUNCATE, or a write
 	// to the key table the policy trusts.
-	r.check(exactRuntimeGrants(ctx, runtime), "fleet runtime privileges differ from this release")
+	r.check(exactRuntimeGrants(ctx, runtime, a.grants), "fleet runtime privileges differ from this release")
 	r.check(noOutsideReads(ctx, runtime), "fleet runtime can read relations outside its schema")
 	if a.activate || a.offline != nil {
 		waitForSessions(ctx, owner, runtime)
@@ -204,7 +204,10 @@ func (a adoptionCheck) checkAfterProof(ctx context.Context, r *DatabaseReport, i
 
 // exactRuntimeGrants runs the check a serving pod starts with. Its error names the
 // login and its privileges, so only the verdict leaves here.
-func exactRuntimeGrants(ctx context.Context, runtime *pgx.Conn) bool {
+func exactRuntimeGrants(ctx context.Context, runtime *pgx.Conn, grants []rdb.Grant) bool {
+	if grants == nil {
+		grants = RuntimeGrants()
+	}
 	cfg := runtime.Config()
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 	pool := stdlib.OpenDB(*cfg)
@@ -214,7 +217,7 @@ func exactRuntimeGrants(ctx context.Context, runtime *pgx.Conn) bool {
 	if err != nil {
 		return false
 	}
-	report, err := rdb.VerifyRuntimePrivileges(ctx, db, "fleet", RuntimeGrants())
+	report, err := rdb.VerifyRuntimePrivileges(ctx, db, "fleet", grants)
 	return err == nil && report.StampMatched && len(report.Extras) == 0
 }
 

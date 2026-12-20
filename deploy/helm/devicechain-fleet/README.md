@@ -83,8 +83,8 @@ Starting with the v2.0 Preview, `provider.enabled: true` adds the
 `devicechain-fleet-provider` Deployment and ClusterIP Service. The chart supplies
 HTTPS on port `9443`. Install a new provider with `dcctl fleet-manager provider install`;
 the steps below describe the chart's inputs and the grants it expects, not a separate
-install path. Upgrading a provider installed that way is not available in this Preview yet, and
-`helm upgrade` must not be used on it either.
+install path. Upgrade that console only with [`dcctl fleet-manager provider upgrade`](https://docs.devicechain.io/deployment/fleet-manager#rerun).
+dcctl retains the running observer image and verifies both databases and all endpoints.
 A provider enabled on v1.18 through this chart keeps upgrading with `helm upgrade` and its
 values file; add `ca.crt` to its database Secret first.
 
@@ -267,8 +267,8 @@ The optional provider and its chart settings remain in Preview.
 ## Enable the provider console
 
 Install the console on a new provider with `dcctl fleet-manager provider install`. These steps
-describe what the chart renders. Upgrading a provider installed that way is not available in this
-Preview yet; a provider enabled on v1.18 through this chart keeps its `helm upgrade` steps.
+describe the chart that dcctl renders. Use `dcctl fleet-manager provider upgrade` for that console.
+A provider enabled on v1.18 through this chart keeps its `helm upgrade` steps.
 
 Leave `provider.console` absent for the bearer-only API. Upgrade the Fleet
 database and apply the runtime grants first. Bootstrap the dedicated identity
@@ -292,7 +292,9 @@ For an existing API rollout keep its existing credentials until the switch.
    Fleet during staging. Disable query logging for callbacks.
 3. Use the bootstrap Secrets `fleet-browser` (`cookie-key`) and `fleet-standing`
    (`credential`), each containing distinct base64 text encoding 32 random bytes.
-   Create a dedicated `fleet-console-trust` Secret with `builtin.crt` (the issuer
+   The console's `keySecretName` and `standingSecretName` select these Secrets. Both
+   services use the same standing reference. The console's `trustSecretName` selects
+   a dedicated `fleet-console-trust` Secret with `builtin.crt` (the issuer
    CA bundle) and `managed.json` (the bootstrap plan's Managed array, with exact
    `Issuer` and `Kids` fingerprint lists, or `[]` for an empty inventory).
    Update it before adding or rotating managed issuers. Fleet reads it at each
@@ -311,8 +313,8 @@ For an existing API rollout keep its existing credentials until the switch.
    ```
 
 5. Wait for both rollouts to finish. Check that each provider endpoint returns
-   HTTP 204 for an anonymous `GET /auth/session` over HTTPS. Only then set
-   `provider.console.replicasReady: true` in a second Helm upgrade. This
+   HTTP 204 for an anonymous `GET /auth/session` over HTTPS. Only then does dcctl set
+   `provider.console.replicasReady: true` in the publication revision. This
    publishes the console TLSRoute to `devicechain-fleet-provider:9443`.
    Check that the Gateway accepted the route before directing users to it.
 

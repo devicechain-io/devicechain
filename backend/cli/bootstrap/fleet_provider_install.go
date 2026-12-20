@@ -296,7 +296,7 @@ func (p providerPlan) validManagedInventory() bool {
 }
 
 type providerImages struct {
-	operator                       fleetImage
+	operator, observer             fleetImage
 	provider, identity, broker, ui string
 }
 
@@ -330,6 +330,9 @@ func providerInstallImages(m releasemanifest.Manifest, manifestErr error) (provi
 // Only validated public identifiers and fixed Secret references cross this boundary.
 func providerInstallValues(p providerPlan, img providerImages, phase providerInstallPhase) map[string]interface{} {
 	values := fleetValues(img.operator)
+	if img.observer.Tag != "" {
+		values["observerImage"] = fleetValues(img.observer)["image"]
+	}
 	if phase >= providerIdentityPhase {
 		values["providerIdentity"] = map[string]interface{}{
 			"enabled": true, "imageDigest": img.identity, "brokerImageDigest": img.broker,

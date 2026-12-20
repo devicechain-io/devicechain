@@ -315,12 +315,17 @@ func TestProviderDelayedCreation(t *testing.T) {
 		time.AfterFunc(time.Second, func() { committed <- f.d.Tracker().Create(tlsRouteGVR, o, "fleet") })
 		return true, nil, errors.New("timed out")
 	})
-	require.ErrorContains(t, f.run(), "acknowledgement lost")
+	err := f.run()
+	require.ErrorContains(t, err, "acknowledgement lost")
+	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
 	require.NoError(t, <-committed)
-	for _, target := range f.r.routes {
-		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
-		require.True(t, apierrors.IsNotFound(err), target.name)
-	}
+	// The issuer was acknowledged. A delayed console POST has no
+	// recorded UID, so even a matching operation cannot authorize DELETE.
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err))
+	obj, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.NoError(t, err)
+	require.EqualValues(t, "delayed", obj.(*unstructured.Unstructured).GetUID())
 }
 
 func TestProviderRouteOwnership(t *testing.T) {
@@ -429,13 +434,18 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm.Immutable = frozen
 	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	// Restoring the bytes and immutability changes resourceVersion.
+	// The current attempt must refuse. A fresh attempt can pin it.
+	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
+	r.policyCA = ""
 	require.NoError(t, r.backendTLS(ctx, g))
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)
 	tls["certificateRefs"] = []any{map[string]any{"name": "fleet-identity-tls", "namespace": "other"}}
 	require.NoError(t, f.d.Tracker().Update(gatewayGVR, gw, "fleet"))
 	require.ErrorContains(t, f.run(), "fleet-identity-tls")
-	require.Empty(t, f.writes)
+	// Only the two fixture edits above. No writes by the installer.
+	require.Equal(t, []string{"update issuer-ca", "update issuer-ca"}, f.writes)
 }
 
 type providerSecretRequests struct {

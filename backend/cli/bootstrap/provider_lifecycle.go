@@ -51,7 +51,8 @@ type providerOperation struct {
 	// retain the old UID until absence is confirmed. A revision creation also
 	// pins the intended chart phase.
 	Pending, NextPhase string
-	Withdrawal         *providerWithdrawal `json:",omitempty"`
+	Upgrade            *providerUpgradeReceipt `json:",omitempty"`
+	Withdrawal         *providerWithdrawal     `json:",omitempty"`
 }
 
 func (op providerOperation) conflict() error {
@@ -128,9 +129,21 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 		return err
 	}
 	if l.current == nil {
+		if kind == "upgrade" {
+			if err := checkProviderHistory(ctx, f.k.CoreV1().Secrets(p.Namespace)); err != nil {
+				return err
+			}
+			return errReceipt
+		}
 		l.state = expected
 	} else {
 		s := &l.state
+		if kind == "upgrade" {
+			if err := s.acceptUpgrade(expected.Operation, version); err != nil {
+				return err
+			}
+			request, kind, version = s.Operation.Request, s.Operation.Kind, s.Version
+		}
 		if op := s.Operation; op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target {
 			if op.Phase != completedPhase {
 				return op.conflict()
@@ -170,7 +183,10 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	}
 	s := &l.state
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore") || !validProviderPhase(s.Operation.Phase) {
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "upgrade") || !validProviderPhase(s.Operation.Phase) {
+		return errReceipt
+	}
+	if !s.validUpgrade() {
 		return errReceipt
 	}
 	l.current = cm
@@ -328,7 +344,10 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	if err := l.compare(live); err != nil {
 		return err
 	}
-	if live.Operation.Kind == "install" {
+	if live.Operation.Kind == "upgrade" {
+		live.Version = live.Operation.Upgrade.To
+	}
+	if live.Operation.Kind == "install" || live.Operation.Kind == "upgrade" {
 		for _, key := range []string{"HTTPRoute/" + issuerRoute, "TLSRoute/" + consoleRoute} {
 			if live.Objects[key] == "" {
 				return ownershipError(key)
