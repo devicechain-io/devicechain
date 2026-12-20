@@ -471,6 +471,7 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
  control_activation_stages, control_admission_policies, purged_tenants`).Error)
 	f := newDispatchFixture(t)
 	api.commandBoundary = f.API.commandBoundary
+	api.qualifyAdapterSites = true
 	f.API = api
 	f.db = api.RDB.DB(f.ctx)
 	cmd := pgCommand(t, api, f.ctx, "command", "pump", CommandQueued, time.Time{}, time.Time{}, "")
@@ -578,6 +579,7 @@ func pgDispatchFixtureSeeded(t *testing.T, database string, seed func(*dispatchF
  control_activation_stages, control_admission_policies, purged_tenants`).Error)
 	f := newDispatchFixture(t)
 	api.commandBoundary = f.API.commandBoundary
+	api.qualifyAdapterSites = true
 	f.API = api
 	f.db = api.RDB.DB(f.ctx)
 	requests := make([]h.Envelope[h.ReserveRequest], len(tokens))

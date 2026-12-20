@@ -42,7 +42,10 @@ type reservationClaim struct {
 	out         h.Envelope[h.Reservation]
 }
 
-func validSite(r h.ReserveRequest) bool {
+func (api *Api) validSite(r h.ReserveRequest) bool {
+	if !api.qualifyAdapterSites {
+		return r.Site == h.SiteMQTT && r.Transport == h.MQTT
+	}
 	switch r.Site {
 	case h.SiteMQTT:
 		return r.Transport == h.MQTT
@@ -80,7 +83,7 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	var empty h.Envelope[h.Reservation]
 	req := in.Body
 	b := req.Binding
-	if s == nil || s.Primary == nil || !validSite(req) || req.CommandToken == "" {
+	if s == nil || s.API == nil || s.Primary == nil || !s.API.validSite(req) || req.CommandToken == "" {
 		return empty, errControlDeferred
 	}
 	var hash h.Digest

@@ -83,7 +83,8 @@ Starting with the v2.0 Preview, `provider.enabled: true` adds the
 `devicechain-fleet-provider` Deployment and ClusterIP Service. The chart supplies
 HTTPS on port `9443`. Install a new provider with `dcctl fleet-manager provider install`;
 the steps below describe the chart's inputs and the grants it expects, not a separate
-install path. Upgrading a provider installed that way is not available in this Preview yet.
+install path. Upgrading a provider installed that way is not available in this Preview yet, and
+`helm upgrade` must not be used on it either.
 A provider enabled on v1.18 through this chart keeps upgrading with `helm upgrade` and its
 values file; add `ca.crt` to its database Secret first.
 
@@ -241,6 +242,12 @@ Every other part of the workload — its mode, arguments, replica count and
 permissions — is fixed by the chart. Unknown values are refused.
 
 ## Uninstall
+
+For a console installed by dcctl, use v2.0 dcctl and follow
+[Remove a provider](https://github.com/devicechain-io/devicechain/blob/main/backend/cli/bootstrap/provider-identity.md#remove-a-provider).
+An observer uninstall alone cannot retire the routes, databases, Secrets or storage.
+
+For an observer or a directly managed Helm release:
 
 ```bash
 helm uninstall devicechain-fleet --namespace dc-fleet

@@ -122,6 +122,41 @@ judge_readiness() {
       (.blockers | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))' >/dev/null
 }
 
+# Every command route outside the send count blocks each tenant, and nothing in
+# this build clears one. Require all nine, once each and from the right area, then
+# remove them so the cases judge the rest of the list. A subject names a setting
+# and a count. The seeded tokens all start with "apiprobe-", so one that names a
+# seeded object leaks a customer's identifier to a platform operator.
+route_blockers='[["command-delivery","MARK_COMMAND_SENT"],["command-delivery","CONFIRM_COMMAND_DISPATCH"],
+  ["command-delivery","HTTP_PULL"],["command-delivery","LORAWAN"],["command-delivery","LWM2M"],
+  ["command-delivery","SPARKPLUG"],["update-management","OTA"],["event-sources","MQTT5"],
+  ["device-management","DESIRED_CONFIGURATION"]]'
+without_routes() {
+  jq -ce --argjson routes "$route_blockers" '
+    def route: .code | endswith("_EXCLUSION_UNPROVEN");
+    select(.data.tenantControlAdmissionReadiness | .prepared == false and .ready == false and
+      ([.blockers[] | select(route) | [.area,.code]] | sort) == ([$routes[] | [.[0], .[1]+"_EXCLUSION_UNPROVEN"]] | sort) and
+      all(.blockers[] | select(route); (.subject | length) > 0 and (.subject | contains("apiprobe-") | not))) |
+    .data.tenantControlAdmissionReadiness |= (.blockers |= map(select(route | not)) | .prepared = (.blockers == []) | .ready = .prepared)' <<<"$1" ||
+    { echo "claim rig: wrong command route blockers in $1" >&2; return 1; }
+}
+
+selftest_routes() {
+  local clean full rest change
+  clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","prepared":false,"ready":false,"active":false,"effectiveMode":"SHADOW","blockers":[]}}}'
+  full="$(jq -c --argjson routes "$route_blockers" '.data.tenantControlAdmissionReadiness.blockers =
+    [$routes[] | {area:.[0],code:(.[1]+"_EXCLUSION_UNPROVEN"),subject:"setting: 1"}]' <<<"$clean")"
+  tenant=east judge_readiness '[]' <<<"$(without_routes "$full")" || die "the nine route blockers were refused"
+  rest='[{"area":"device-management","code":"ROUTE_UNRECOGNIZED","subject":"X"}]'
+  tenant=east judge_readiness "$rest" <<<"$(without_routes "$(jq -c --argjson r "$rest" '.data.tenantControlAdmissionReadiness.blockers+=$r' <<<"$full")")" ||
+    die "another blocker was lost with the routes"
+  for change in '.blockers=[]' 'del(.blockers[0])' 'del(.blockers[8])' '.blockers+=[.blockers[0]]' '.blockers[6].area="device-management"' \
+      '.blockers[1].subject=""' '.blockers[7].subject="device apiprobe-device"' '.blockers[0].code="NEW_EXCLUSION_UNPROVEN"' \
+      '.prepared=true' '.ready=true'; do
+    if without_routes "$(jq -c ".data.tenantControlAdmissionReadiness |= ($change)" <<<"$full")" >/dev/null 2>&1; then die "routes: $change"; fi
+  done
+}
+
 selftest_overlap() {
   local tenant=east kind code expected reply
   for kind in bridge v1.18.0 relabeled wrong-uid isolated unreachable terminating; do
@@ -358,11 +393,16 @@ PODS
   (
     local tmp=. admin_url=fixture diagnostics
     blocked="$(jq -c '.data.tenantControlAdmissionReadiness.blockers=[{area:"device-management",code:"STORE_EVIDENCE_UNAVAILABLE",subject:""}]' <<<"$blocked")"
-    curl() { cat >/dev/null; echo "$blocked"; }
+    curl() {
+      cat >/dev/null
+      jq -c --argjson routes "$route_blockers" '.data.tenantControlAdmissionReadiness.blockers +=
+        [$routes[] | {area:.[0],code:(.[1]+"_EXCLUSION_UNPROVEN"),subject:"setting: 1"}]' <<<"$blocked"
+    }
     k() { echo '{"stage":"floor","readiness_error":"command_evidence_busy","detail":"private"}'; }
     diagnostics="$(readiness 2>&1 >/dev/null)"
     [[ "$diagnostics" == *command_evidence_busy* && "$diagnostics" != *private* ]] || die "missing or unsafe readiness diagnostic"
     [[ "$(readiness 2>/dev/null)" == "$blocked" ]] || die "diagnostic changed readiness"
+    if ( curl() { cat >/dev/null; echo "$blocked"; }; readiness >/dev/null 2>&1 ); then die "a reply without the route blockers was accepted"; fi
     if judge_readiness "[$guard]" <<<"$blocked"; then die "unavailable evidence accepted"; fi
     if stale_retry "[$guard]" "$blocked"; then die "unavailable evidence retried"; fi
   )
@@ -452,6 +492,7 @@ PODS
   # The retry must wait out the readiness interval (the journal's is one second).
   (( readiness_gap > 1 )) || die "readiness retries are not spaced"
   [[ "$(declare -f probe)" == *'sleep "$readiness_gap"'* ]] || die "probe retries without waiting"
+  selftest_routes
   selftest_cd
   selftest_policy
   selftest_stale
@@ -1084,7 +1125,7 @@ readiness() {
       jq -Rce 'fromjson? | select(.readiness_error) | {time,stage,readiness_error}' >&2 ||
       echo "claim rig: no recent device-management readiness error available" >&2
   fi
-  printf '%s\n' "$reply"
+  without_routes "$reply"
 }
 
 # Background dispatches keep committing receipts, so a path can become

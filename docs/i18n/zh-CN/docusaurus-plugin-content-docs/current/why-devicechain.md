@@ -46,12 +46,18 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 - **工业现场总线驱动。** 没有 BACnet、Modbus 或 OPC-UA 驱动,项目发布的内容也都不支持这些协议。受支持的做法是使用本地网关与现场总线通信,再通过 MQTT 或 HTTP 转发;协议转换由你自己提供。参见[不可用](./reference/transport-matrix.md#not-available)。
 - **SNMP。** DeviceChain 不从 SNMP 代理采集数据,也不接收 SNMP trap。请使用能通过 MQTT 或 HTTP 转发的采集器。
 - **其他传输方式。** 不支持 WebSocket 设备接入;CoAP 只能通过 LwM2M 到达平台。只有平台自带的 MQTT broker 支持用客户端证书认证设备;HTTP 使用令牌或基本凭据,LwM2M 使用预共享密钥。参见[传输能力矩阵](./reference/transport-matrix.md#not-available)。
+- **证书续期。** 可以在控制台的证书配网配置文件中启用[原地续期](./guides/device-x509.md#renewal)。续期处于预览阶段，需要由你的证书签发方提供替换证书，且设备须通过 MQTT 连接。更换设备密钥或信任锚，或使用已启用 OCSP 的信任锚时，需要手动固定证书。
 - **向网络服务器背后的设备下发命令。** 必须先启用 [LoRaWAN 下行](./guides/inbound-integrations.md#lorawan-downlink)，并为入站集成配置可用的下行连接器。通用发送方可以使用[可配置的 HTTP webhook](./guides/inbound-integrations.md#lorawan-downlink-webhook)作为连接器。如果未启用下行，平台会接受发给最近一次通过集成上报的设备的命令，但命令随后会失败，不会发出。
 - **移动应用。** DeviceChain 提供网页控制台和能适应手机屏幕的仪表板,也提供 [JavaScript](./reference/npm-packages.md) 客户端库,以及仓库 [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) 目录中的 .NET 和 Unity 库。它没有原生移动应用。
-- **空中升级的限制。** 可以选择启用分批发布，并要求在一小组试点设备（金丝雀组）试用后，经人工批准才能进入下一批。发布没有内置的定时功能或维护窗口。托管升级要求设备以普通 MQTT 设备的方式连接。仅使用 HTTP 的设备无法接收托管升级，LwM2M 设备通过普通命令升级固件。Sparkplug 本身没有定义固件升级机制。参见[哪些设备可以升级](./concepts/over-the-air-updates.md#transports)。
+- **eSIM 配置文件。** DeviceChain 记录 eSIM 清单，包括已上报的当前活动配置文件。下发或切换 eSIM 配置文件需要其他工具。
+- **空中升级的限制。** 发布没有内置的定时功能或维护窗口。要创建[分批发布](./concepts/over-the-air-updates.md#rollouts)，操作员必须启用发布安全功能，并通过 GraphQL 定义各批次。批次可以包含金丝雀试点组，并可要求人工批准后再进入下一批。托管升级要求设备以普通 MQTT 设备的方式连接。仅使用 HTTP 的设备无法接收托管升级，LwM2M 设备通过普通命令升级固件。Sparkplug 没有定义固件升级机制。其节点需要另建一个普通 MQTT 设备连接才能接收托管升级。参见[哪些设备可以升级](./concepts/over-the-air-updates.md#transports)。
+- **批量变更。** 控制台支持启动、暂停、恢复和中止变更，也可以准备撤销操作供审批。根据设备快照执行共享配置变更仍处于预览阶段，需要显式启用。通过显式设备列表修改分面、设备启用状态和组成员关系也仍处于预览阶段。参见[批量变更](./guides/bulk-changes.md)。
+- **仪表板场景轮播。** 播放场景轮播需要登录展台模式查看器。公开分享链接打开的是已保存仪表板版本的只读视图。参见[公开仪表板分享链接](./user-guide/dashboards.md#public-dashboard-share-links)。
+- **MCP 操作。** 可选的 [MCP 服务器](./concepts/mcp.md)提供读取工具，以及用于提出告警操作和命令的预览工具。这些提案必须经人工批准才能执行。
+- **Fleet 提供方控制台。** 控制台处于预览阶段。拥有所需项目权限的用户可以查看清单并接受仅用于观察的计划。创建和运维实例需要其他工具。在此预览阶段，通过 `dcctl fleet-manager provider install` 安装的提供方暂无升级途径。参见 [Fleet 管理器](./deployment/fleet-manager.md#rerun)。
 - **Kubernetes 以外的平台。** 平台运行在 Kubernetes 上。本地实例运行在 [kind](./quickstart/first-device.md) 集群中,正式实例运行在你自己的集群中。
 - **外部密钥管理器。** 密钥由实例根密钥加密保存。存储在设计上允许由密钥管理器接管,但目前没有随附任何一个。参见[密钥处理](./concepts/architecture.md#secret-handling)。
-- **兼容性承诺的范围。** 自 v1.0.0 起，受承诺保护的接口（例如设备通信协议、稳定版 GraphQL API 和 npm 包的公开导出）在次版本和补丁版本中不会发生不兼容的变更。预览功能和 Helm chart 配置值等设置仍可能在次版本中变更。参见[版本策略](./deployment/versioning-policy.md)。
+- **兼容性承诺的范围。** 自 v1.0.0 起，受承诺保护的接口（例如设备通信协议、稳定版 GraphQL API 和 npm 包的公开导出）在次版本和补丁版本中不会发生不兼容的变更。预览功能和承诺范围之外的设置仍可能在次版本中变更。参见[版本策略](./deployment/versioning-policy.md)。
 
 ## 下一步 {#next}
 

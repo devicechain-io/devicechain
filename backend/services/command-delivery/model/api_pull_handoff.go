@@ -96,6 +96,9 @@ func (api *Api) ServeReservedPull(ctx context.Context, w http.ResponseWriter, de
 	if !active.Verified || active.PolicyStamp != client.Binding.Activation {
 		return false, errors.New("HTTP pull handoff requires the tenant's current enforcing activation")
 	}
+	if !api.qualifyAdapterSites {
+		return false, errControlDeferred
+	}
 	return api.serveReservedPull(ctx, w, device, limit, client)
 }
 

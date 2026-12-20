@@ -131,9 +131,18 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		ModelName:           rdb.NullStrOf(request.Model),
 		CommandChannel:      commandChannel,
 	}
-	result := api.RDB.DB(ctx).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
+	if attributeClaimsEnabled && commandChannel.String == CommandChannelHTTPPull {
+		err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
+			}
+			return tx.Create(created).Error
+		})
+	} else {
+		err = api.RDB.DB(ctx).Create(created).Error
+	}
+	if err != nil {
+		return nil, err
 	}
 	return created, nil
 }
@@ -251,6 +260,11 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 
 	repointed := !uintPtrEqual(oldProfileId, profileId)
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
+			}
+		}
 		if repointed {
 			var ids []uint
 			if oldProfileId != nil {

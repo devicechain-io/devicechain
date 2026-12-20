@@ -253,6 +253,7 @@ var ao4ConfigurationEntries = map[string]ao4Entry{
 	"graphql/mutations_delete.go:SchemaResolver.DeleteGeoFence":                    {excluded: "GraphQL adapter to tenant geofence deletion."},
 	"graphql/mutations_geofences.go:SchemaResolver.CreateGeoFence":                 {excluded: "GraphQL adapter to tenant geofence creation."},
 	"graphql/mutations_geofences.go:SchemaResolver.UpdateGeoFence":                 {excluded: "GraphQL adapter to tenant geofence updates."},
+	"model/api_configuration_delivery.go:Api.sendDesiredConfiguration":             {excluded: "Checks the current owner before delivering an already committed revision."},
 	"model/api_configuration_delivery.go:Api.publishMintedConfiguration":           {excluded: "Publishes a previously committed desired revision to its device."},
 	"model/api_configuration_delivery.go:Api.publishLatestConfiguration":           {excluded: "Replays the latest already committed desired revision."},
 	"model/api_configuration_delivery.go:Api.SyncDeviceConfiguration":              {excluded: "Refreshes desired state from committed configuration on device sync."},

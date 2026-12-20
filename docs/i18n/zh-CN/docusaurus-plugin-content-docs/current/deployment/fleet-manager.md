@@ -109,6 +109,7 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
   使用签发方主机名进行验证，并引用一个不可变的 ConfigMap，其中的 `ca.crt` 须与 `--builtin-ca` 匹配。
 
 去掉 `--dry-run` 后运行同一安装命令，准备数据库并以私有方式部署工作负载。
+随后命令会停止，并返回退出状态码 20。
 分别完成 `provider enroll` 和 `provider finalize`。使用相同的计划、请求和密钥托管文件重复安装。
 安装程序确认各端点和 Gateway HTTPS 可用后，会显示登录地址。
 

@@ -1,0 +1,344 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+
+	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	typed "k8s.io/client-go/kubernetes/typed/core/v1"
+	strict "sigs.k8s.io/json"
+)
+
+const (
+	lifecycleName   = "fleet-provider-lifecycle"
+	reservationName = "fleet-provider-reservation"
+	lifecycleKey    = "receipt.json"
+	completedPhase  = "complete"
+	brokerClaim     = "store-" + brokerService + "-0"
+)
+
+var providerOutputs = []string{"fleet-provider-intent", consoleTrust, providerRoot, "fleet-identity-db", "fleet-identity-broker", "fleet-db", "fleet-auth", "fleet-browser", "fleet-standing"}
+
+var errReceipt = errors.New("ConfigMap/" + lifecycleName + " missing, changed or invalid. Verify the original provider receipt before retrying")
+
+// One CAS covers both ownership and progress. Only public coordinates, never
+// providerConnection, credential files, Helm values or Secret contents.
+type providerReceipt struct {
+	Schema                                                int
+	Cluster, Namespace, Realm, Project, EscrowFingerprint string
+	NamespaceUID, ReservationUID                          types.UID
+	Identity, Fleet                                       providerDatabase
+	Release, Version                                      string
+	Revision                                              int
+	RevisionUID, PreviousRevisionUID                      types.UID
+	Objects                                               map[string]types.UID // Kind/name, all in Namespace
+	Operation                                             providerOperation
+}
+
+type providerOperation struct {
+	Request, Kind, Target, Phase string
+	// A lost reply can account for exactly this one inventory delta. Deletes
+	// retain the old UID until absence is confirmed. A revision creation also
+	// pins the intended chart phase.
+	Pending, NextPhase string
+	Withdrawal         *providerWithdrawal `json:",omitempty"`
+}
+
+func (op providerOperation) conflict() error {
+	return fmt.Errorf("%s has an open provider %s request %s (%s). Finish it with dcctl fleet-manager provider %s --request %s and the original plan and escrow", lifecycleName, op.Kind, op.Request, op.Phase, op.Kind, op.Request)
+}
+
+type providerLifecycle struct {
+	f   *providerInstallFence
+	api typed.ConfigMapInterface
+	// The exact preflight object, including its UID and resourceVersion.
+	current *v1.ConfigMap
+	state   providerReceipt
+}
+
+func (l *providerLifecycle) unchanged(ctx context.Context) error {
+	ns, err := l.f.k.CoreV1().Namespaces().Get(ctx, l.state.Namespace, metav1.GetOptions{})
+	if err != nil || ns.UID != l.state.NamespaceUID || ns.DeletionTimestamp != nil || instanceOwned(ns.Name, ns.Labels) || ns.Status.Phase != v1.NamespaceActive {
+		return fmt.Errorf("Namespace/%s changed or unreadable", l.state.Namespace)
+	}
+	cm, err := l.api.Get(ctx, lifecycleName, metav1.GetOptions{})
+	if l.current == nil && apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil || l.current == nil || cm.UID != l.current.UID || cm.ResourceVersion != l.current.ResourceVersion || cm.DeletionTimestamp != nil || !maps.Equal(cm.Data, l.current.Data) {
+		return errReceipt
+	}
+	if l.state.ReservationUID != "" {
+		return l.reservation(ctx, false)
+	}
+	return nil
+}
+
+func (l *providerLifecycle) save(ctx context.Context, next providerReceipt) error {
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return errReceipt
+	}
+	if err = l.f.check(ctx); err != nil {
+		return err
+	}
+	cm := l.current
+	if cm != nil && cm.Data[lifecycleKey] == string(raw) {
+		return nil
+	}
+	err = providerWrite(ctx, l.f.claim, "persisting provider progress", func(ctx context.Context) error {
+		var e error
+		if cm == nil {
+			cm, e = l.api.Create(ctx, &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lifecycleName}, Data: map[string]string{lifecycleKey: string(raw)}}, metav1.CreateOptions{})
+		} else {
+			update := cm.DeepCopy()
+			update.Data[lifecycleKey] = string(raw)
+			cm, e = l.api.Update(ctx, update, metav1.UpdateOptions{})
+		}
+		return e
+	})
+	if err != nil || cm == nil || cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || cm.Data[lifecycleKey] != string(raw) || len(cm.Data) != 1 || l.current != nil && cm.UID != l.current.UID {
+		return errReceipt
+	}
+	l.current, l.state = cm, next
+	return nil
+}
+
+// Read before taking the Lease, so another operator gets actionable advice
+// even if this request would fail later Helm or escrow checks.
+func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, request, kind, version string) error {
+	ns, err := f.k.CoreV1().Namespaces().Get(ctx, p.Namespace, metav1.GetOptions{})
+	if err != nil || ns.UID == "" || ns.DeletionTimestamp != nil || instanceOwned(ns.Name, ns.Labels) || ns.Status.Phase != v1.NamespaceActive {
+		return errTarget
+	}
+	l := &providerLifecycle{f: f, api: f.k.CoreV1().ConfigMaps(p.Namespace)}
+	f.lifecycle = l
+	expected := providerReceipt{Schema: 1, Cluster: p.ClusterUID, Namespace: p.Namespace, NamespaceUID: ns.UID, Realm: p.binding(), Project: p.Project, Identity: p.Identity, Fleet: p.Fleet, Release: FleetManagerReleaseName, Version: version, Objects: map[string]types.UID{}, Operation: providerOperation{Kind: kind, Request: request, Target: p.digest(), Phase: "preparing"}}
+	if err := l.load(ctx); err != nil {
+		return err
+	}
+	if l.current == nil {
+		l.state = expected
+	} else {
+		s := &l.state
+		if op := s.Operation; op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target {
+			if op.Phase != completedPhase {
+				return op.conflict()
+			}
+			return fmt.Errorf("%s already records completed provider %s request %s. Check the original request and target", lifecycleName, op.Kind, op.Request)
+		}
+		if s.NamespaceUID != ns.UID || s.Namespace != p.Namespace {
+			return fmt.Errorf("Namespace/%s disagrees with %s", p.Namespace, lifecycleName)
+		}
+		if s.Cluster != p.ClusterUID || s.Realm != expected.Realm || s.Project != p.Project || s.Identity != p.Identity || s.Fleet != p.Fleet {
+			return fmt.Errorf("%s cluster, realm or database identities disagree with plan", lifecycleName)
+		}
+		if s.Version != version || s.Release != FleetManagerReleaseName || s.Revision < 1 || s.RevisionUID == "" {
+			return errRevision
+		}
+		if s.Operation.Phase == completedPhase && (s.Operation.Pending != "" || s.ReservationUID == "") {
+			return errReceipt
+		}
+	}
+	return l.reservation(ctx, false)
+}
+
+func (l *providerLifecycle) load(ctx context.Context) error {
+	cm, err := l.api.Get(ctx, lifecycleName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return errReceipt
+	}
+	return l.decode(cm)
+}
+
+func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
+	if cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || len(cm.Data) != 1 || len(cm.BinaryData) != 0 {
+		return errReceipt
+	}
+	s := &l.state
+	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore") || !validProviderPhase(s.Operation.Phase) {
+		return errReceipt
+	}
+	l.current = cm
+	return nil
+}
+
+func validProviderPhase(phase string) bool {
+	switch phase {
+	case "preparing", "identity", "private", "publishing", "withdrawing", completedPhase:
+		return true
+	}
+	return false
+}
+
+// A separate immutable backlink detects a deleted or replaced receipt. Close the creation gap before any other work.
+func (l *providerLifecycle) reservation(ctx context.Context, create bool) error {
+	cm, err := l.api.Get(ctx, reservationName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && l.state.ReservationUID == "" {
+		if !create {
+			return nil
+		}
+		if err = l.f.check(ctx); err != nil {
+			return err
+		}
+		yes := true
+		err = providerWrite(ctx, l.f.claim, "reserving provider receipt", func(ctx context.Context) error {
+			var e error
+			cm, e = l.api.Create(ctx, &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: reservationName}, Immutable: &yes, Data: map[string]string{"receiptUID": string(l.current.UID)}}, metav1.CreateOptions{})
+			return e
+		})
+	}
+	if err != nil || cm.UID == "" || cm.DeletionTimestamp != nil || cm.Immutable == nil || !*cm.Immutable || l.current == nil || cm.Data["receiptUID"] != string(l.current.UID) || l.state.ReservationUID != "" && l.state.ReservationUID != cm.UID {
+		return fmt.Errorf("ConfigMap/%s conflicts with %w", reservationName, errReceipt)
+	}
+	if create && l.state.ReservationUID == "" {
+		next := l.state
+		next.ReservationUID = cm.UID
+		return l.save(ctx, next)
+	}
+	return nil
+}
+
+func ownershipError(key string) error {
+	return fmt.Errorf("%s ownership, UID or configuration disagrees with %s", key, lifecycleName)
+}
+
+// Only a recorded create or delete can explain a difference on retry.
+// The controller creates the broker claim asynchronously after the StatefulSet.
+func (l *providerLifecycle) compare(live providerReceipt) error {
+	return l.compareInventory(live, false)
+}
+
+func (l *providerLifecycle) compareInventory(live providerReceipt, recovering bool) error {
+	if l.current == nil {
+		if live.Operation.Phase != "preparing" || len(live.Objects) != 0 {
+			return errReceipt
+		}
+		return nil
+	}
+	s := l.state
+	pending := s.Operation.Pending
+	for key, uid := range s.Objects {
+		if recovering && routeKey(key) && live.Objects[key] == "" && (s.Operation.Phase == completedPhase || s.Operation.Phase == "publishing") {
+			continue
+		}
+		if uid == "" || live.Objects[key] != uid && !(pending == "delete "+key && live.Objects[key] == "") {
+			return ownershipError(key)
+		}
+	}
+	for key, uid := range live.Objects {
+		if uid == "" {
+			return ownershipError(key)
+		}
+		// Route ownership comes only from acknowledged UIDs in the current
+		// publication record. Never infer it from a pending receipt entry.
+		if routeKey(key) && s.Operation.Phase == "publishing" {
+			continue
+		}
+		if s.Objects[key] == "" && pending != "create "+key && !(key == "PersistentVolumeClaim/"+brokerClaim && live.Objects["StatefulSet/"+brokerService] != "" && s.Operation.Phase == "identity") {
+			return ownershipError(key)
+		}
+	}
+	if s.EscrowFingerprint != live.EscrowFingerprint && !(s.EscrowFingerprint == "" && pending == "create Secret/fleet-provider-intent") {
+		return ownershipError("Secret/fleet-provider-intent")
+	}
+	if s.Revision != live.Revision || s.RevisionUID != live.RevisionUID {
+		if pending != "create Secret/"+helmReleaseSecretName(s.Release, s.Revision+1) || live.PreviousRevisionUID != s.RevisionUID || live.Revision != s.Revision+1 || live.Operation.Phase != s.Operation.NextPhase {
+			return errRevision
+		}
+	} else if s.PreviousRevisionUID != live.PreviousRevisionUID || s.Operation.Phase != completedPhase && s.Operation.Phase != live.Operation.Phase {
+		return errRevision
+	}
+	return nil
+}
+
+func (l *providerLifecycle) start(ctx context.Context, live providerReceipt) error {
+	if err := l.compareInventory(live, true); err != nil {
+		return err
+	}
+	live.Operation.Pending, live.Operation.NextPhase = "", ""
+	if l.current != nil && l.state.Operation.Phase == completedPhase {
+		live.Operation.Phase = completedPhase
+		expected := l.state
+		expected.Objects = maps.Clone(expected.Objects)
+		for key := range expected.Objects {
+			if routeKey(key) && live.Objects[key] == "" {
+				delete(expected.Objects, key)
+			}
+		}
+		if !reflect.DeepEqual(expected, live) {
+			return errReceipt
+		}
+		return nil
+	}
+	if err := l.save(ctx, live); err != nil {
+		return err
+	}
+	return l.reservation(ctx, true)
+}
+
+func (l *providerLifecycle) plan(ctx context.Context, change, phase string) error {
+	next := l.state
+	if next.Operation.Phase == completedPhase || next.Operation.Pending != "" {
+		return errReceipt
+	}
+	next.Operation.Pending, next.Operation.NextPhase = change, phase
+	if err := l.save(ctx, next); err != nil {
+		return err
+	}
+	return l.f.check(ctx)
+}
+
+func (l *providerLifecycle) observed(ctx context.Context, key string, uid types.UID, fp string) error {
+	next := l.state
+	next.Objects = maps.Clone(next.Objects)
+	if uid == "" {
+		if next.Operation.Pending != "delete "+key {
+			return ownershipError(key)
+		}
+		delete(next.Objects, key)
+	} else {
+		if next.Operation.Pending != "create "+key {
+			return ownershipError(key)
+		}
+		next.Objects[key] = uid
+	}
+	if fp != "" {
+		next.EscrowFingerprint = fp
+	}
+	next.Operation.Pending = ""
+	return l.save(ctx, next)
+}
+
+func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) error {
+	if err := l.compare(live); err != nil {
+		return err
+	}
+	if live.Operation.Kind == "install" {
+		for _, key := range []string{"HTTPRoute/" + issuerRoute, "TLSRoute/" + consoleRoute} {
+			if live.Objects[key] == "" {
+				return ownershipError(key)
+			}
+		}
+	}
+	if l.state.Operation.Pending != "" || live.EscrowFingerprint == "" {
+		return errReceipt
+	}
+	live.Operation.Phase = completedPhase
+	live.Operation.Withdrawal = nil
+	return l.save(ctx, live)
+}

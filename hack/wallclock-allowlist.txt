@@ -288,3 +288,4 @@ backend/tools/apiprobe/tablesweep_test.go:TestTableSweepWaitsForControlFlush # g
 backend/tools/playground/hardening_test.go:TestACancelledCommandDoesNotWaitOnItsChild # grandfathered: bounded-wait/deadline behaviour
 examples/ota-device/internal/download/download_test.go:TestSilentServerIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
 examples/ota-device/internal/download/download_test.go:TestStalledTransferIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
+backend/core/messaging/publish_outage_test.go:TestPublishOutageRestartStillUsesStartupWait # grandfathered: bounded-wait/deadline behaviour

@@ -4,8 +4,10 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -74,6 +76,53 @@ func TestFleetProviderInstallCommand(t *testing.T) {
 	}
 	if err != nil || got != want {
 		t.Fatalf("provider install got %+v, want %+v (err %v)", got, want, err)
+	}
+}
+
+type refusingWriter struct{}
+
+func (refusingWriter) Write([]byte) (int, error) { return 0, errors.New("pipe closed") }
+
+// Scripts wait for this status to enroll the first operator, so nothing else may return it.
+func TestProviderInstallOutcome(t *testing.T) {
+	waiting, lost := bootstrap.ErrAwaitingEnrollment, errors.New("provider cluster lease lost or release unverified")
+	const line = "provider-install-outcome: awaiting-enrollment\n"
+	for name, tc := range map[string]struct {
+		err    error
+		refuse bool
+		status int
+		out    string
+	}{
+		"published":          {nil, false, 0, ""},
+		"awaiting":           {waiting, false, 20, line},
+		"lease lost as well": {errors.Join(waiting, lost), false, 1, ""},
+		"joined alone":       {errors.Join(waiting), false, 1, ""},
+		"wrapped":            {fmt.Errorf("install: %w", waiting), false, 1, ""},
+		"other":              {lost, false, 1, ""},
+		"line not written":   {waiting, true, 1, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			contextName, namespace := "management", "fleet"
+			c := providerInstallCommand(&contextName, &namespace, func(context.Context, bootstrap.ProviderInstallOptions, io.Writer) error { return tc.err })
+			var out bytes.Buffer
+			c.SetArgs(nil)
+			c.SetErr(io.Discard)
+			c.SetOut(&out)
+			if tc.refuse {
+				c.SetOut(refusingWriter{})
+			}
+			err := c.Execute()
+			status := 0
+			if err != nil {
+				status = exitCode(err)
+			}
+			if status != tc.status || out.String() != tc.out {
+				t.Fatalf("status %d, output %q, want %d and %q (err %v)", status, out.String(), tc.status, tc.out, err)
+			}
+			if tc.err != nil && !strings.Contains(err.Error(), tc.err.Error()) {
+				t.Fatalf("the message was lost: %v", err)
+			}
+		})
 	}
 }
 
@@ -160,5 +209,23 @@ func TestFleetManagerUninstallPassesConfirmationAndErrors(t *testing.T) {
 	_ = runFleetManager(fleetManagerUnderTest(rec, nil), "uninstall", "--kube-context", "mgmt")
 	if rec.uninstall == nil || rec.uninstall.Yes {
 		t.Fatalf("without --yes the runner must see Yes=false and refuse: %+v", rec.uninstall)
+	}
+}
+
+func TestObserverHelpForHelmOperators(t *testing.T) {
+	group := fleetManagerUnderTest(&recordedFleetRun{}, nil)
+	for _, verb := range []string{"install", "uninstall"} {
+		c, _, err := group.Find([]string{verb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"Helm-managed provider", "helm upgrade", "values file", "https://docs.devicechain.io/deployment/fleet-manager", "directly with Helm", "one command at a time"} {
+			if !strings.Contains(c.Long, want) {
+				t.Errorf("%s help missing %q", verb, want)
+			}
+		}
+		if strings.Contains(c.Long, "provider-identity.md") {
+			t.Errorf("%s directs Helm users to console retirement", verb)
+		}
 	}
 }

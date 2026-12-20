@@ -72,6 +72,12 @@ const MQTT5DoorWindow = 4 * time.Second
 // store must keep an entry for at least MQTT5DoorWindow + 2*MQTT5DoorClockSkew.
 const MQTT5DoorClockSkew = time.Second
 
+// MQTT5DownlinkPolicyLease is how long a listener may act on one answer about a tenant's control
+// mode, counted from the moment it asked. It also bounds the wait for that answer, so like every
+// door budget it has to exceed MQTT5DoorClockSkew by the responder's working time. Evidence that a
+// staged tenant's listener sessions have drained must wait at least this long after the stage.
+const MQTT5DownlinkPolicyLease = MQTT5DoorClockSkew + 2*time.Second
+
 // MQTT5DoorRequest binds the sealed credentials to a particular requester and inbox.
 type MQTT5DoorRequest struct {
 	Instance string    `json:"instance"`
@@ -82,6 +88,10 @@ type MQTT5DoorRequest struct {
 	Password []byte    `json:"password,omitempty"`
 	ClientID string    `json:"clientId,omitempty"`
 	UserNkey string    `json:"userNkey"` // fresh user key also serves as the nonce
+
+	// PolicyTenant asks for that tenant's control mode in place of a CONNECT decision. Only a
+	// listener that can enforce control claims sets it.
+	PolicyTenant string `json:"policyTenant,omitempty"`
 }
 
 // Valid reports whether r is a current request for this instance and inbox, judged by the

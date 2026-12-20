@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"context"
 	"sync"
 	"testing"
 
@@ -37,5 +38,31 @@ func TestFleetPGProviderFinalizeRace(t *testing.T) {
 	require.NoError(t, db.Table("provider_project_grants").Count(&n).Error)
 	require.EqualValues(t, 2, n)
 	require.NoError(t, db.Table("provider_bootstraps").Count(&n).Error)
+	require.EqualValues(t, 1, n)
+}
+
+func TestFleetPGGrantFences(t *testing.T) {
+	db := pgtest.OpenArea(t, "fleet").Gorm
+	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
+	ctx := t.Context()
+	refuse := func(context.Context) error { return context.Canceled }
+	g := GrantOperator{DB: db, Project: "first", Operator: "operator", Binding: "plan", Issuer: "https://login.example.org", BeforePrepareCommit: refuse}
+	key := make([]byte, 32)
+	require.ErrorIs(t, g.Prepare(ctx, key, false), context.Canceled)
+	var n int64
+	for _, table := range []string{"provider_projects", "provider_adoption_keys"} {
+		require.NoError(t, db.Table(table).Count(&n).Error)
+		require.Zero(t, n)
+	}
+	g.BeforePrepareCommit = nil
+	require.NoError(t, g.Prepare(ctx, key, false))
+	g.BeforeCommit = refuse
+	restore := func() error { return g.Restore(ctx, "restore", "fresh", key) }
+	require.ErrorIs(t, restore(), context.Canceled)
+	require.NoError(t, db.Model(&providerGrantAction{}).Where("request = ?", "restore").Count(&n).Error)
+	require.Zero(t, n)
+	g.BeforeCommit = nil
+	require.NoError(t, restore())
+	require.NoError(t, db.Model(&providerGrantAction{}).Where("request = ?", "restore").Count(&n).Error)
 	require.EqualValues(t, 1, n)
 }

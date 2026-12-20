@@ -108,7 +108,7 @@ func providerInstallFixture(t *testing.T, ready, dry bool) providerInstallCluste
 		objects = append(objects,
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "cluster"}},
 			&corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: "fleet", Annotations: map[string]string{providerPolicyAttestation: "true"}},
+				ObjectMeta: metav1.ObjectMeta{Name: "fleet", UID: "fleet-uid", Annotations: map[string]string{providerPolicyAttestation: "true"}},
 				Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
 			},
 			&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{

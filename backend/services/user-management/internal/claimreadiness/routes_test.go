@@ -1,0 +1,96 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package claimreadiness
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRouteProofRequiresUniqueOwnerEvidence(t *testing.T) {
+	for _, r := range excludedRoutes {
+		t.Run(r.route, func(t *testing.T) {
+			check := func(owner, tenant string, routes ...cj.RouteEvidence) string {
+				c := Census{Evidence: map[string]cj.ReadinessEvidence{
+					owner: {Tenant: tenant, Routes: routes},
+				}}
+				for _, b := range c.RouteBlockers("acme") {
+					if b.Code == r.route+"_EXCLUSION_UNPROVEN" {
+						require.Equal(t, r.area, b.Area)
+						require.NotEmpty(t, b.Subject)
+						return b.Subject
+					}
+				}
+				return ""
+			}
+			proof := cj.RouteEvidence{Route: r.route, Excluded: true}
+			require.Empty(t, check(r.owner, "acme", proof))
+			require.Equal(t, r.setting, check(r.owner, "acme"))
+			require.Equal(t, r.setting, check(r.owner, "peer", proof))
+			require.Equal(t, r.setting, check("unrelated", "acme", proof))
+			require.Equal(t, r.setting, check(r.owner, "acme", proof, proof))
+			require.Equal(t, r.setting, check(r.owner, "acme", cj.RouteEvidence{Route: r.route}))
+			proof.Subject = "device meter"
+			require.Equal(t, proof.Subject, check(r.owner, "acme", proof))
+			require.Equal(t, r.setting, check(r.owner, "peer", proof))
+		})
+	}
+}
+
+func TestOnlyFullReadRequestsRoutes(t *testing.T) {
+	client := queryFunc(func(_ context.Context, _, _, query string, vars map[string]any, out any) error {
+		probe := vars["probe"].(bool)
+		require.Equal(t, !probe, strings.Contains(query, "routes { route subject excluded }"))
+		if probe {
+			return json.Unmarshal([]byte(`{"controlAdmissionReadinessEvidence":{"tenant":"acme"}}`), out)
+		}
+		return json.Unmarshal([]byte(`{"controlAdmissionReadinessEvidence":{"tenant":"acme","routes":[{"route":"HTTP_PULL","subject":"meter","excluded":false}]}}`), out)
+	})
+	for _, probe := range []bool{true, false} {
+		e, err := readEvidence(t.Context(), client, "endpoint", "acme", "token", probe)
+		require.NoError(t, err)
+		if probe {
+			require.Empty(t, e.Routes)
+		} else {
+			require.Equal(t, []cj.RouteEvidence{{Route: "HTTP_PULL", Subject: "meter"}}, e.Routes)
+		}
+	}
+}
+
+// Evidence this build does not recognize names a way to send that nothing here has judged.
+func TestUnrecognizedRouteEvidenceBlocks(t *testing.T) {
+	clear := func() Census {
+		c := Census{Evidence: map[string]cj.ReadinessEvidence{}}
+		for _, r := range excludedRoutes {
+			e := c.Evidence[r.owner]
+			e.Tenant = "acme"
+			e.Routes = append(e.Routes, cj.RouteEvidence{Route: r.route, Excluded: true})
+			c.Evidence[r.owner] = e
+		}
+		return c
+	}
+	require.Empty(t, clear().RouteBlockers("acme"))
+	for name, tc := range map[string]struct{ owner, route string }{
+		"unknown":         {cj.DeviceManagement, "CARRIER_PIGEON"},
+		"empty":           {cj.CommandDelivery, ""},
+		"wrong owner":     {cj.CommandDelivery, "MQTT5"},
+		"unexpected area": {"update-management", "OTA"},
+	} {
+		for _, excluded := range []bool{true, false} {
+			t.Run(name, func(t *testing.T) {
+				c := clear()
+				e := c.Evidence[tc.owner]
+				e.Tenant = "acme"
+				e.Routes = append(e.Routes, cj.RouteEvidence{Route: tc.route, Excluded: excluded})
+				c.Evidence[tc.owner] = e
+				require.Equal(t, []cj.ReadinessBlocker{{Area: tc.owner, Code: "ROUTE_UNRECOGNIZED", Subject: tc.route}}, c.RouteBlockers("acme"))
+			})
+		}
+	}
+}

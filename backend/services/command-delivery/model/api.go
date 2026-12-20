@@ -323,6 +323,8 @@ type Api struct {
 	interlocks             controljournal.InterlockSource
 	dispatchFloor          *dispatchFloor
 	commandBoundary        func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action
+	// Only the isolated protocol fixtures exercise sites outside MQTT.
+	qualifyAdapterSites    bool
 	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names

@@ -153,6 +153,18 @@ func TestProviderRuntimeCannotGrant(t *testing.T) {
 	}
 }
 
+func TestProviderRestoreLeaseRollback(t *testing.T) {
+	g := grantFixture(t)
+	g.BeforeCommit = func(context.Context) error { return context.Canceled }
+	restore := func() error { return g.Restore(t.Context(), "restore", "fresh", make([]byte, 32)) }
+	require.ErrorIs(t, restore(), context.Canceled)
+	var count int64
+	require.NoError(t, g.DB.Model(&providerGrantAction{}).Where("request = ?", "restore").Count(&count).Error)
+	require.Zero(t, count)
+	g.BeforeCommit = nil
+	require.NoError(t, restore())
+}
+
 func TestProviderPrepareLeaseRollback(t *testing.T) {
 	g := grantFixture(t)
 	require.NoError(t, g.DB.Exec("DELETE FROM provider_adoption_keys").Error)
