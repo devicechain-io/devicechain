@@ -256,7 +256,10 @@ describe('Console home', () => {
     expect((await screen.findByRole('link', { name: 'low-flow on pump-2' })).getAttribute('href')).toBe('/devices/pump-2?tab=alarms');
   });
 
-  it('shows key and token, and remembers, when an older service refuses the name fields', async () => {
+  it('shows key and token during cooldown and recovers names after the upgrade', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    const start = Date.now();
+    clock.mockReturnValue(start);
     const refusal = () => new GraphQLRequestError('Request failed', 200, [
       { message: 'Cannot query field "alarmName" on type "Alarm".' }]);
     answer.AlarmsNamed = () => { throw refusal(); };
@@ -270,6 +273,16 @@ describe('Console home', () => {
     renderHome();
     await screen.findByRole('link', { name: 'high-temp on pump-1' });
     expect(calls.some(({ op }) => op === 'AlarmsNamed')).toBe(false);
+    cleanup();
+
+    clock.mockReturnValue(start + 65_000);
+    answer.AlarmsNamed = () => ({ alarms: page([{
+      token: 'a1', alarmKey: 'high-temp', alarmName: 'High temperature', originatorType: 'DEVICE',
+      originatorToken: 'pump-1', originatorName: 'Pump 1', severity: 'CRITICAL', raisedTime: ago(12),
+    }]) });
+    renderHome();
+    await screen.findByRole('link', { name: 'High temperature on Pump 1' });
+    clock.mockRestore();
   });
 
   it('shows approvals the caller can review and excludes expired, self-proposed and already-reviewed rows', async () => {

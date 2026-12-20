@@ -1,14 +1,29 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { storedDefinition, stripDefaultBindings, type DashboardDefinition } from '@devicechain/dashboards';
+import {
+  deleteWidget, storedDefinition, stripDefaultBindings, stripUnknownDefinitionFields, UNKNOWN_WIDGET_TYPE,
+  type DashboardDefinition, type WidgetCatalog,
+} from '@devicechain/dashboards';
+import { stripUnknownOptions } from '@devicechain/widgets';
+import { defaultWidgetRegistry } from './widgetRegistry';
 
 // The JSON a dashboard exports as, and the only form the import flow is specified against.
 //
-// storedDefinition, not the parsed model: a widget of a type this console does not know
-// must be exported as its stored object, exactly as a save writes it. A plain export keeps
-// the slot default bindings (renders as-is); a template strips them so whoever imports it
-// must bind each slot. Pretty-printed for a readable file or paste.
+// Ordinary export uses the same stored JSON as Save, including opaque fields.
 export function exportDefinitionJson(definition: DashboardDefinition, template: boolean): string {
-  return JSON.stringify(storedDefinition(template ? stripDefaultBindings(definition) : definition), null, 2);
+  if (template) return exportTemplate(definition, defaultWidgetRegistry().catalog).json;
+  return JSON.stringify(storedDefinition(definition), null, 2);
+}
+
+export function exportTemplate(definition: DashboardDefinition, catalog: WidgetCatalog): { json: string; omittedUnknown: boolean } {
+  let template = definition;
+  for (const widget of definition.widgets) {
+    if (widget.type === UNKNOWN_WIDGET_TYPE) template = deleteWidget(template, widget.id);
+  }
+  template = stripUnknownDefinitionFields(stripUnknownOptions(template, { catalog }));
+  return {
+    json: JSON.stringify(storedDefinition(stripDefaultBindings(template)), null, 2),
+    omittedUnknown: template !== definition,
+  };
 }

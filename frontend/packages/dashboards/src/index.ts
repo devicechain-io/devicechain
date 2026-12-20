@@ -270,6 +270,7 @@ export {
   parseSlotBinding,
   serializeDefinition,
   storedDefinition,
+  stripUnknownDefinitionFields,
   isDirty,
   withoutConversionMark,
   generateWidgetId,

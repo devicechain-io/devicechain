@@ -2491,6 +2491,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider bootstrap](#dcctl-fleet-manager-provider-bootstrap)	 - Preview. Seed the provider client and a disabled first account
 * [dcctl fleet-manager provider create](#dcctl-fleet-manager-provider-create)	 - Preview. Create a provider account pending enrollment
 * [dcctl fleet-manager provider disable](#dcctl-fleet-manager-provider-disable)	 - Preview. Disable a provider account and invalidate its sessions and grants
+* [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
 * [dcctl fleet-manager provider finalize](#dcctl-fleet-manager-provider-finalize)	 - Preview. Grant the first enrolled administrator project access once
 * [dcctl fleet-manager provider grant](#dcctl-fleet-manager-provider-grant)	 - Preview. Grant one project permission to an exact identity
 * [dcctl fleet-manager provider plan](#dcctl-fleet-manager-provider-plan)	 - Preview. Validate the public plan and show its target and realm digests
@@ -2583,6 +2584,53 @@ dcctl fleet-manager provider disable [flags]
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider enroll {#dcctl-fleet-manager-provider-enroll}
+
+Preview. Enroll a provider account with a new password and TOTP
+
+### Synopsis
+
+Vista previa. El registro usa una conexión privada mediante reenvío de puertos a un pod de identidad del proveedor.
+Usa el plan público y la CA del cliente para el emisor. Necesitas permisos para leer
+el UID del clúster, listar pods y reenviar puertos. No necesitas el Secret del operador.
+
+Usa un terminal privado sin grabación. Las contraseñas y los códigos se introducen sin eco.
+La clave TOTP y los códigos de recuperación aparecen una sola vez en el terminal, salvo que
+elijas archivos nuevos en un directorio privado. Windows solo admite el modo de terminal.
+
+La contraseña temporal dura 15 minutos. Si reinicias antes de confirmar, se sustituye
+la clave pendiente. Usa rutas de salida nuevas. Si se interrumpe la confirmación, conserva
+el autenticador e intenta iniciar sesión con la contraseña nueva y un código reciente
+cuando sea posible. Pide al operador que compare la encarnación obtenida con provider resolve
+antes y después del registro o que ejecute provider recover. Los permisos se conceden por separado.
+
+```
+dcctl fleet-manager provider enroll [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string       Preview. Customer CA bundle for the issuer (PEM)
+  -h, --help[=true|false]       help for enroll
+      --plan string             Preview. Path to the public provider JSON plan
+      --recovery-file string    Preview. New private file for recovery codes (0600)
+      --seed-file string        Preview. New private file for the TOTP key (0600)
+      --subject string          Preview. Exact provider email
+      --temporary-file string   Preview. Private temporary password file (0400 or 0600)
 ```
 
 ### Options inherited from parent commands

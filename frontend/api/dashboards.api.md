@@ -978,7 +978,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private readonly commandReconcilers;
     private readonly streams;
     private readonly groups;
-    private multiDeviceUnsupported;
+    private readonly multiDeviceSchema;
     private readonly alarmDisposers;
     private readonly commandDisposers;
     private readonly locationDisposers;
@@ -4395,6 +4395,12 @@ export declare function storedDefinition(def: DashboardDefinition): StoredDashbo
 
 ```ts
 export declare function stripDefaultBindings(def: DashboardDefinition): DashboardDefinition;
+```
+
+## `.:stripUnknownDefinitionFields`
+
+```ts
+export declare function stripUnknownDefinitionFields(def: DashboardDefinition): DashboardDefinition;
 ```
 
 ## `.:timeRangeFromSearch`
