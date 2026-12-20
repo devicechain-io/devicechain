@@ -1,0 +1,99 @@
+<!--
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# DeviceChain Python device SDK
+
+Connect one device to the DeviceChain MQTT 3.1.1 listener over TLS. Requires Python 3.10+
+and `paho-mqtt` 2.1 or later in the 2.x series. Importing `devicechain` opens no connections.
+
+## Quickstart
+
+From the repository root, install the local package in a virtual environment.
+
+```sh
+python -m pip install ./sdks/python
+```
+
+Use a test device with the default `PUBLISH` command channel. Set `DEVICECHAIN_MQTT_HOST`
+to the hostname on the broker certificate, `DEVICECHAIN_ACCESS_TOKEN` to the device's
+access token and, for a private CA, `DEVICECHAIN_CA_FILE` to its PEM file. Replace `inst`,
+`acme` and `sensor-001` with your instance ID, tenant and device token. The example sends
+three sample events, including an alert, and answers commands for a minute.
+
+```python
+import os
+from threading import Event
+
+from devicechain import Alert, Command, DeviceClient, Location, Measurements, Outcome
+
+
+def handle(command: Command) -> Outcome:
+    if command.name == "ping":
+        return Outcome(True, payload={"status": "online"})
+    return Outcome(False, error="unsupported command")
+
+
+with DeviceClient(
+    os.environ["DEVICECHAIN_MQTT_HOST"], "inst", "acme", "sensor-001",
+    access_token=os.environ["DEVICECHAIN_ACCESS_TOKEN"],
+    ca_file=os.getenv("DEVICECHAIN_CA_FILE"),
+    on_command=handle,
+) as device:
+    device.publish_event(Measurements({"temperature": 21.5}))
+    device.publish_event(Location(33.749, -84.388, speed=0))
+    device.publish_event(Alert("overheat", level=3, message="hot", source="s1"))
+    Event().wait(60)
+```
+
+For an X.509 device, replace `access_token=...` with
+`cert_file="device.pem", key_file="device-key.pem"`. Pass `key_password` for an encrypted key. The certificate
+chain goes in the certificate file, leaf first. The SDK checks the broker hostname and
+uses system trust roots unless you supply `ca_file`. The default TLS port is `1883`.
+
+## Delivery and shutdown
+
+- `connect()` waits for the broker to grant the command subscription. A refusal raises
+  `ConnectionError`. The default timeout is 30 seconds. The client uses a persistent
+  session keyed by `instance:tenant:device`. To run another session for this device,
+  give it a different stable `discriminator`.
+- The MQTT username is `tenant:accessToken` with an empty password or `tenant:@x509`
+  with no password. No event carries a body credential.
+- `publish_event` waits for QoS 1 PUBACK. This acknowledges broker receipt only.
+  The SDK supplies a UUID `altId` and a UTC timestamp by default. To retry an uncertain
+  publish, pass the same `alt_id` and timezone-aware `occurred_time` on **both** calls.
+  The fourth event shape is `NewRelationship("member", "group", "building-7-sensors")`.
+- After a drop, the network loop backs off from 1 to 60 seconds and subscribes again.
+  Check `device.ready` or call `device.wait_ready()` before resuming publication.
+  Publishing while disconnected raises `ConnectionError`.
+- The command worker runs one handler at a time. Return `Outcome` after the action finishes.
+  A handler exception produces a generic failure. The last 256 outcomes are cached in
+  memory by command token. Each reply echoes its delivery's `dispatchNonce`.
+  The SDK holds up to 256 unconfirmed replies in memory, one per token, and retries
+  them on the next grant. A lost acknowledgement can cause a duplicate reply.
+  Keep actions idempotent across restarts and history eviction. Commands are live only.
+  When 256 deliveries are waiting, additional deliveries are dropped with a warning.
+- Exiting the context or calling `close()` stops reconnects, discards queued work and
+  waits up to five seconds for the handler thread. A running action can outlive this wait.
+  Keep handlers bounded. Use a new client after close.
+
+This release covers device MQTT. HTTP telemetry, HTTP command pull, user login,
+GraphQL and parallel command lanes are outside this package. Neither this SDK nor
+the C# MQTT session handles desired/reported configuration.
+
+See the [Python SDK guide](../../docs/docs/reference/python-sdk.md) and
+[device protocol](../../docs/docs/reference/device-protocol.md).
+
+## Tests
+
+After installation, run `python -m unittest discover -s sdks/python/tests -v` from the
+repository root. The unit tests use server fixtures and simulated MQTT callbacks.
+
+The integration test skips unless `DEVICECHAIN_MQTT_HOST` is set. Use a dedicated
+test device. The test opens its session, sends a sample temperature, and rejects
+any incoming command while connected. Set `DEVICECHAIN_INSTANCE`, `DEVICECHAIN_TENANT`
+and `DEVICECHAIN_DEVICE` as well as the host and token above. For X.509, unset the token
+and set `DEVICECHAIN_CERT_FILE` and `DEVICECHAIN_KEY_FILE` (unencrypted test key).
+`DEVICECHAIN_MQTT_PORT` and `DEVICECHAIN_CA_FILE` are optional. The test checks
+subscription and publish acknowledgements. Verify storage separately on the platform.
