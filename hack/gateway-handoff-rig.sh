@@ -548,11 +548,22 @@ cmd_drop() {
   judge_no_ingress "$INST" | tee -a "$EV/judge-no-ingress.txt"
 }
 
+wait_old_pods_gone() { # <deployment>: the rollout is done AND every pod of an older ReplicaSet is gone (the v2.0 gate reads pods)
+  local d=$1 want n i
+  want=$(k -n "$NS" get deploy "$d" -o jsonpath='{.spec.replicas}')
+  for ((i = 0; i < 90; i++)); do
+    n=$(k -n "$NS" get pods -l "devicechain.io/functional-area=$d" --no-headers 2>/dev/null | wc -l)
+    [[ "$n" -eq "$want" ]] && return 0
+    sleep 2
+  done
+  fail "$d still has $n pods after its rollout (wanted $want): an old pod was not gone in 3 minutes"
+}
 cmd_enforce() {
   say "the OAuth enforce step (v20-config-oauth-removals): enforce scopes on v1.18, wait for every replica"
   printf 'functionalAreas:\n  user-management:\n    unscopedClientCredentials: enforce\n' >"$W/enforce.yaml"
   dc enforce-oauth "$V118" upgrade local "$INST" --kube-context "$CTX" --values "$W/enforce.yaml" --yes
   k -n "$NS" rollout status deploy/user-management --timeout=300s
+  wait_old_pods_gone user-management
   local v
   v=$(k -n "$NS" get deploy user-management -o jsonpath='{.spec.template.spec.containers[?(@.name=="user-management")].env[?(@.name=="DC_UNSCOPED_CLIENT_CREDENTIALS")].value}')
   [[ "$v" == enforce ]] || fail "user-management does not carry DC_UNSCOPED_CLIENT_CREDENTIALS=enforce (has '$v')"
@@ -812,6 +823,7 @@ cmd_c5b() {
   printf 'functionalAreas:\n  user-management:\n    unscopedClientCredentials: enforce\n' >"$W/enforce.yaml"
   dc c5b-enforce "$V118" upgrade local "$INST" --kube-context "$CTX" --values "$W/enforce.yaml" --yes
   k -n "$NS" rollout status deploy/user-management --timeout=300s
+  wait_old_pods_gone user-management
   rc=0; dc c5b-v2-install "$V2" install local --cluster "$C" --compact --no-tls=false --yes --registry "$V2_REGISTRY" --version "$V2_TAG" || rc=$?
   echo "v2.0 install rc=$rc" | tee -a "$EV/c5b-result.txt"
   rc=0; dc c5b-v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --yes || rc=$?
