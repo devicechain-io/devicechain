@@ -148,6 +148,10 @@ func TestShadowRecreatedTenantPublishesOnFirstDispatch(t *testing.T) {
 	writer := &recordingWriter{}
 	require.NoError(t, procWith(api, writer).deliverCommand(ctx, cmd, pathNudge, routing{}))
 	require.Equal(t, 1, writer.count())
+	// The claim itself requires the registration, so this send is accounted for.
+	var boots int64
+	require.NoError(t, api.RDB.DB(ctx).Raw("SELECT count(*) FROM command_shadow_boots WHERE tenant_id = ?", "acme").Row().Scan(&boots))
+	require.EqualValues(t, 1, boots)
 }
 
 // Measure the winning claim (including the reset) and the losing replica
