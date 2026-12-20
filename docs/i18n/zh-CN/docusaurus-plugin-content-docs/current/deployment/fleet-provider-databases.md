@@ -1,0 +1,147 @@
+---
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+title: 准备提供商数据库
+---
+
+# 准备提供商数据库 {#fleet-provider-databases}
+
+可选的提供商控制台是供舰队管理器运维人员使用的浏览器登录入口。它把数据保存在你创建并拥有的两个 PostgreSQL 数据库中：一个存放用户身份，一个存放舰队清单。本页说明数据库管理员如何在安装程序接手之前准备好它们。
+
+## 检查清单 {#checklist}
+
+- 向舰队管理器运维人员索取公开的提供商计划。
+- 创建两个空的 PostgreSQL 16 或 17 数据库，以及四个专用登录角色。
+- 要求使用 TLS，验证主机名，并使用密码认证。
+- 按实际计划设置待处理标记。
+- 在观察者所在的命名空间中提供所需的 Secret。
+- 试运行安装命令。分别验证四个登录角色，并关闭测试会话。
+- 商定成对备份和恢复的流程。
+
+提供商控制台处于预览阶段，对受管实例只做观察。
+通过 `dcctl fleet-manager provider install` 安装。
+
+## 确认计划 {#plan}
+
+使用与安装人员相同的公开计划和发行版本对应的 `dcctl`。分别核对 `Identity` 和 `Fleet` 的 `Host`、`Port` 和 `Database`。两个数据库必须使用不同的名称，最多 43 个字符。名称以小写字母或数字开头和结尾，只使用小写字母、数字或连字符。生成的登录角色名称也必须各不相同。
+
+```sh
+dcctl fleet-manager provider plan --kube-context management --namespace dc-fleet --plan provider.json
+```
+
+在授权 Secret 中使用 `Target`。它将计划与管理集群及数据库端点绑定。在舰队数据库注释中使用 `Realm`，在身份数据库注释中使用内置签发方 `Issuer` 的准确值。安装计划须包含 `Managed`。如果没有已知的受管实例验证密钥，请写 `"Managed": []`；省略该键会被拒绝。每次修改计划后都要重新计算摘要。
+
+## 创建数据库和登录角色 {#provision}
+
+以 DBA 身份通过 `psql` 连接到管理数据库，再执行下列语句。每条创建数据库语句都应在事务之外执行。示例使用一台服务器。如果使用两台服务器，请在各自的服务器上执行对应的语句。
+将名称替换为计划中的实际名称。所有者登录角色与其数据库同名。运行时登录角色在身份数据库中为 `<数据库>_user-management`，在舰队数据库中为 `<数据库>_fleet`。使用 `template0` 创建数据库，避免复制 `template1` 中的对象或扩展。
+按 `\password` 的提示输入四个互不相关的随机密码，每个至少 16 字节。
+
+```sql
+CREATE ROLE identity LOGIN;
+CREATE ROLE "identity_user-management" LOGIN;
+CREATE ROLE inventory LOGIN;
+CREATE ROLE inventory_fleet LOGIN;
+\password identity
+\password "identity_user-management"
+\password inventory
+\password inventory_fleet
+
+CREATE DATABASE identity OWNER identity TEMPLATE template0;
+CREATE DATABASE inventory OWNER inventory TEMPLATE template0;
+REVOKE ALL ON DATABASE identity FROM PUBLIC;
+REVOKE ALL ON DATABASE inventory FROM PUBLIC;
+GRANT CONNECT ON DATABASE identity TO "identity_user-management";
+GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
+```
+
+| 登录角色 | 允许的用途 |
+| --- | --- |
+| `identity` | 拥有身份数据库。`dcctl` 在服务离线时使用它执行架构迁移、运行时授权和身份操作。 |
+| `identity_user-management` | 只连接身份数据库。迁移后可读取身份、OAuth、身份域和审计记录。可以完成待处理的注册，并将该注册记录消费掉。可写入的数据仅限登录和 MFA 状态、密封的机密、签名密钥及审计事件。创建账户以及管理 OAuth 客户端和项目授权由离线运维人员执行。 |
+| `inventory` | 拥有舰队数据库。`dcctl` 在服务离线时使用它执行架构迁移、运行时授权、项目与授权操作，以及设置接管策略。 |
+| `inventory_fleet` | 只连接舰队数据库。迁移后可读取清单、项目授权、接管密钥记录和审计事件。可以写入浏览器状态、追加审计事件、锁定项目授权和集群记录行，以及设置清单中的接管标志。在行级策略约束下，可以读取、创建、使用或删除接管计划，并写入接管回执。写入观察数据的进程应使用单独的登录角色。 |
+
+安装前，运行时角色只获得 `CONNECT` 权限。不要让它们拥有对象、获得在架构中创建对象的权限，或手动获得应用权限。安装程序会配置当前发行版所需的运行时权限。四个登录角色都不得成为其他角色的成员，也不得获得 `SUPERUSER`、`BYPASSRLS`、`CREATEROLE`、`CREATEDB` 或 `REPLICATION`。通过服务器的连接规则，将每个角色限制在对应的数据库内。所有者凭据只交给负责离线操作的运维人员。
+
+### 设置待处理注释 {#markers}
+
+将示例 URL 替换为准确的 `Issuer`，将 `REPLACE_WITH_REALM_DIGEST` 替换为命令输出的 `Realm` 值。只给新建的空数据库设置待处理标记。两个数据库都应没有用户架构、扩展、public 架构中的对象或大对象。
+
+```sql
+COMMENT ON DATABASE identity IS 'pending:devicechain-provider-identity:v1:https://login.example.org';
+COMMENT ON DATABASE inventory IS 'pending:devicechain-provider-fleet:v1:REPLACE_WITH_REALM_DIGEST';
+```
+
+准备期间，安装程序会先从各数据库注释中去掉 `pending:`，再迁移相应的数据库。如果安装在准备开始后中断，请保留现有注释和数据。使用相同的计划、请求 ID 和密钥托管文件重试。
+
+## 配置 TLS 和 Secret {#tls-and-secrets}
+
+要求四个登录角色都使用 TLS 和密码认证，例如配置 `hostssl` 和 SCRAM。计划中的主机名必须与各自的服务器证书匹配。`sslmode=verify-full` 同时验证证书链和主机名。向安装人员提供可验证两个数据库端点的 PEM 格式 CA 证书包。将 `PGSSLROOTCERT` 指向一个本地文件，其内容须与运维 Secret 中的 `db-ca.crt` 逐字节相同。安装期间，在两个数据库上禁用 SQL 参数日志，包括错误日志中的参数。将 `log_parameter_max_length` 和 `log_parameter_max_length_on_error` 都设为 `0`。
+
+通过管理集群的机密存储，在观察者的命名空间中提供以下 Secret。按 Secret 名称限制读取权限。
+
+| Secret | 键和值 |
+| --- | --- |
+| `fleet-provider-operator` | `plan` 存放 `Target` 摘要。`identity-owner`、`identity-runtime`、`fleet-owner` 和 `fleet-runtime` 存放四个密码。`db-ca.crt` 和 `broker-ca.crt` 分别存放数据库和 broker 的 CA 证书包。`adoption-keys.json` 将准确的 `Project` 映射到唯一一把密钥。密钥由 32 个独立随机字节组成，并以十六进制编码。 |
+| `fleet-provider-finalizer` | `plan`、`identity-owner`、`identity-runtime`、`fleet-owner`、`fleet-runtime` 和 `db-ca.crt` 使用相同的值。为 `provider finalize` 单独授予访问权限。 |
+| `fleet-identity-tls`、`fleet-tls`、`fleet-identity-broker-tls` | 不可变的 TLS Secret，包含 `tls.crt` 和 `tls.key`，分别供内置签发方、控制台和 `devicechain-fleet-identity-nats` 使用。 |
+
+不要将运维和最终确认用的 Secret 交给工作负载。`dcctl` 会创建服务使用的 `fleet-identity-db`（`host`、`port`、`database`、`username`、`password`、`ca.crt`）和 `fleet-db`（`dsn`、`ca.crt`）。这些 Secret 中的数据库凭据仅限运行时角色。
+
+## 安装前检查 {#preflight}
+
+安装[舰队管理器观察者](./fleet-manager.md#install)后，执行安装试运行。与集群运维人员一起配置[控制台 Gateway](./fleet-manager.md#provider-console)。使用限制访问的文件保存密钥托管口令和一次性注册密码。一次性密码使用 24 至 72 个随机 ASCII 字符。密钥托管文件的目标目录必须已经存在。
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request initial-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --temporary-file /private/first \
+  --builtin-ca /private/login-ca.crt --console-ca /private/console-ca.crt --dry-run
+```
+
+试运行会检查计划、管理集群、必需文件以及提供的外部身份端点配置。它在内存中渲染四个安装阶段。它不会读取 Secret，也不会连接数据库。kubeconfig 中配置的凭据助手仍可能写入自己的缓存。
+
+| 试运行拒绝原因 | 处理方法 |
+| --- | --- |
+| 公开计划、身份域、客户端、HTTPS 源、回调或受管密钥清单 | 使用计划规定的字段。为 `First` 提供规范化电子邮箱，为 `Project` 使用小写名称，提供有效的 `Client` 和不同的 HTTPS 源。回调地址使用准确的控制台源加 `/auth/callback/builtin`。控制台主机使用 DNS 名称。包含 `Managed`。 |
+| 数据库目标无效或冲突 | 检查两个目标的主机、端口和名称。使用两个不同的数据库名称和四个不同的登录角色名称。 |
+| 管理上下文、集群 UID、命名空间或观察者归属 | 选用正确的 kube-context。使计划与实际的 `kube-system` 命名空间 UID 和处于活动状态的观察者命名空间一致。核对集群读取权限及观察者归属记录。 |
+| NetworkPolicy、存储或 Gateway | 确认 NetworkPolicy 生效，再为命名空间添加注解 `devicechain.io/network-policy-enforced=true`。提供一个可用的动态默认 StorageClass，以及处于 Programmed 状态的 `fleet-login-gateway`。其 `fleet-console` TLS 透传监听器须使用准确的控制台主机和端口，并允许 v1 TLSRoute。 |
+| 请求、密钥托管或必需文件 | 首次尝试时使用唯一的小写请求 ID，重试时保留该 ID。使用有效的密钥托管文件路径和非空且可读的输入文件。使用外部登录时，设置 `ExternalIssuer` 和 `ExternalClient`，并提供 `--external-ca` 和 `--external-pins`，配置正确的 HTTPS 端点和 `/auth/callback/external` 回调。 |
+| 正式发行版、镜像或 chart | 使用正式发布的 `dcctl`，并确保发行清单、镜像和内置 chart 与其匹配且完整。 |
+
+另从安装主机分别以四个角色连接数据库。按计划和角色表替换主机、端口、数据库和登录角色。按照提示输入各自的密码。
+
+```sh
+psql -X -W "host=postgres.example.org port=5432 dbname=identity user=identity sslmode=verify-full sslrootcert=/private/db-ca.crt"
+```
+
+```sql
+SELECT current_database(), session_user, shobj_description(oid, 'pg_database') AS marker
+FROM pg_database WHERE datname = current_database();
+```
+
+核对返回的数据库、登录角色和待处理标记。关闭所有测试会话，并让提供商工作负载和使用运行时角色的其他客户端保持离线。正式安装会在准备数据库前验证四个登录角色、标记和角色隔离。
+
+## 排查正式安装中的数据库拒绝 {#refusals}
+
+安装程序可能报告 `provider database preflight failed: check TLS, role isolation, database markers and grants`。该消息不包含数据库诊断信息或连接详情。按下表定位原因。
+
+| 情况 | 处理方法 |
+| --- | --- |
+| 服务器、数据库或登录角色错误，或 PostgreSQL 版本不受支持 | 检查端点以及返回的数据库和登录角色。使用 PostgreSQL 16 或 17。如果运行时登录角色无法连接，请只授予它对自身数据库的 `CONNECT`。如果角色无法读取 PostgreSQL 系统目录，请检查连接和标准系统目录的读取权限。 |
+| CA、TLS 或密码认证无效 | 检查网络访问、证书是否有效、证书链及主机名。Secret 和 `PGSSLROOTCERT` 须使用同一 PEM 证书包。核对各角色的密码，并确认服务器要求密码认证。替换缺失、过短或重复的密码。 |
+| 所有者错误、权限过高、存在角色成员关系，或运行时角色具有 `CREATE`、`TEMP` 或所有权 | 将各数据库交给对应的专用所有者。撤销高权限属性、直接或间接的角色成员关系和多余的授权，包括通过 `PUBLIC` 获得的权限。确保两个运行时角色都不拥有数据库对象。迁移后，检查架构权限是否与发行版要求一致。 |
+| 标记错误，或待处理数据库中有对象 | 核对注释中的签发方和 Realm 是否完全匹配。首次安装时使用新建的空数据库。如果待处理标记已被消耗，请先找回原始计划、请求和密钥托管文件，再重试。保留变更后的标记。已完成的初始化不能作为新的初始化继续。 |
+| 存在并行会话、无法获得激活锁，或提供商写入进程仍在运行 | 停止运行时客户端和其他安装程序。确保离线准备期间不存在提供商 Deployment、ReplicaSet 或 Pod。重试前确认失败的进程及其数据库操作都已停止。 |
+| 授权、Secret 或密钥托管文件被拒绝 | 检查集群 UID、命名空间、Secret 的读取权限和 `plan` 值。检查 CA、TLS 输入和计划中项目唯一的接管密钥。如果操作中断，请找回绑定到原始请求的密钥托管文件。保留安装意向记录。 |
+| 迁移或接管隔离失败，或接管验证仍待完成 | 检查标记、所有者权限、架构前提、发行版要求的授权、行级策略和原始接管密钥。让工作负载保持离线。排除原因后，用相同的请求和密钥托管文件重复安装。 |
+
+## 成对备份和恢复 {#backup-and-restore}
+
+将两个数据库备份为一套恢复集。暂停对两个数据库的写入，或采用能为两者保留同一恢复点的协调备份。保留数据库注释、角色定义及授权、密封的机密、审计记录、接管授权和回执。单独保护密钥托管文件、口令、提供商凭据、接管密钥、公开计划、PKI 和发行清单。
+
+在服务离线时将两份备份恢复到隔离的数据库环境。保留数据库名称、所有者、权限和已去除待处理前缀的注释。使用新的管理集群和观察者，配备新的 broker 存储和浏览器凭据。保留原命名空间的名称。更新计划中的集群 UID 和数据库端点。重新计算 Target 摘要，并在新集群中提供输入 Secret。保留身份域字段，确认 Realm 摘要匹配。
+
+数据库恢复后，由运维人员使用原始密钥托管文件和新的请求 ID 执行[提供商离线恢复命令](../reference/dcctl.md#dcctl-fleet-manager-provider-restore)。中断后重试时沿用该 ID。该命令会验证两个数据库、轮换签名者、使内置授权、会话和待完成的注册失效，并隔离外部授权。批准任何访问之前，检查备份后发生的变更和撤销。离线恢复后，让浏览器登录和外部登录继续保持关闭。

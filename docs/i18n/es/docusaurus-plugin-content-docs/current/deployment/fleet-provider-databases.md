@@ -1,0 +1,147 @@
+---
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+title: Preparar las bases del proveedor
+---
+
+# Preparar las bases del proveedor {#fleet-provider-databases}
+
+La consola del proveedor, opcional, es un inicio de sesión en el navegador para quienes operan un [gestor de flota](./fleet-manager.md). Guarda sus datos en dos bases PostgreSQL que tú creas y administras: una para las identidades de usuario y otra para el inventario de la flota. Esta página explica a quien administra la base de datos cómo prepararlas antes de que las tome el instalador.
+
+## Lista de comprobación {#checklist}
+
+- Pide el plan público del proveedor al operador del gestor de flota.
+- Crea dos bases de datos PostgreSQL 16 o 17 vacías y cuatro roles de inicio de sesión dedicados.
+- Exige TLS con verificación del nombre de host y autenticación por contraseña.
+- Define los comentarios de estado pendiente para el plan exacto.
+- Aprovisiona los Secrets de entrada en el namespace del observador.
+- Ejecuta la simulación de instalación. Comprueba por separado los cuatro roles y cierra las sesiones de prueba.
+- Acuerda un procedimiento para respaldar y restaurar el par de bases de datos.
+
+La consola del proveedor está en vista previa y solo observa las instancias gestionadas.
+Instálala con `dcctl fleet-manager provider install`.
+
+## Confirmar el plan {#plan}
+
+Usa el mismo plan público y la misma versión de `dcctl` que usará el operador para instalar. Comprueba los valores de `Host`, `Port` y `Database` para `Identity` y `Fleet`. Usa dos nombres de base de datos distintos, en minúsculas y de hasta 43 caracteres. Empieza y termina cada nombre con una letra minúscula o un dígito. Usa solo minúsculas, dígitos y guiones. Comprueba también que los nombres de los roles generados sean distintos.
+
+```sh
+dcctl fleet-manager provider plan --kube-context management --namespace dc-fleet --plan provider.json
+```
+
+Usa `Target` en los Secrets de autorización. Vincula el plan al clúster de gestión y a los endpoints de las bases de datos. Usa `Realm` en el comentario de la base de Fleet y el valor exacto de `Issuer`, el emisor integrado, en el comentario de la base de identidad. Incluye `Managed` en el plan de instalación. Escribe `"Managed": []` si no conoces claves de verificación de las instancias gestionadas; si omites la clave, se rechaza. Vuelve a calcular los digests después de cada cambio en el plan.
+
+## Crear las bases de datos y los roles {#provision}
+
+Ejecuta estos comandos en `psql` como DBA, desde una base de datos de administración. Crea cada base fuera de una transacción. El ejemplo usa un servidor. Si usas dos, ejecuta las instrucciones de cada base en su servidor.
+Sustituye los nombres por los del plan. El rol propietario se llama igual que su base. El rol de ejecución es `<base>_user-management` en la base de identidad y `<base>_fleet` en la base de Fleet. Crea las bases a partir de `template0` para evitar copiar objetos o extensiones de `template1`.
+Introduce cuatro contraseñas aleatorias distintas, de al menos 16 bytes cada una, cuando `\password` te las pida.
+
+```sql
+CREATE ROLE identity LOGIN;
+CREATE ROLE "identity_user-management" LOGIN;
+CREATE ROLE inventory LOGIN;
+CREATE ROLE inventory_fleet LOGIN;
+\password identity
+\password "identity_user-management"
+\password inventory
+\password inventory_fleet
+
+CREATE DATABASE identity OWNER identity TEMPLATE template0;
+CREATE DATABASE inventory OWNER inventory TEMPLATE template0;
+REVOKE ALL ON DATABASE identity FROM PUBLIC;
+REVOKE ALL ON DATABASE inventory FROM PUBLIC;
+GRANT CONNECT ON DATABASE identity TO "identity_user-management";
+GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
+```
+
+| Rol | Uso permitido |
+| --- | --- |
+| `identity` | Es propietario de la base de identidad. `dcctl` lo usa sin cargas de trabajo activas para las migraciones de esquema, los permisos de ejecución y las operaciones de identidad. |
+| `identity_user-management` | Solo se conecta a la base de identidad. Tras la migración puede leer registros de identidad, OAuth, dominio de identidad y auditoría. Puede completar un registro pendiente y consumirlo. Sus escrituras se limitan al estado de inicio de sesión y MFA, los secretos sellados, las claves de firma y los eventos de auditoría. El operador crea cuentas y administra los clientes OAuth y los permisos de proyecto sin cargas de trabajo activas. |
+| `inventory` | Es propietario de la base de Fleet. `dcctl` lo usa sin cargas de trabajo activas para las migraciones de esquema, los permisos de ejecución, las operaciones de proyecto y de permisos, y la configuración de políticas de adopción. |
+| `inventory_fleet` | Solo se conecta a la base de Fleet. Tras la migración puede leer el inventario, los permisos de proyecto, los registros de claves de adopción y los eventos de auditoría. Puede escribir el estado del navegador, añadir eventos de auditoría, bloquear filas de permisos de proyecto y de clúster, y marcar inventario como adoptado. Con las políticas por fila puede leer, crear, consumir o eliminar planes de adopción e insertar recibos de adopción. Usa un rol aparte para cada proceso que escriba observaciones. |
+
+Antes de instalar, los roles de ejecución solo reciben `CONNECT`. No les des propiedad de objetos, permisos para crear en esquemas ni permisos manuales de aplicación. El instalador aplica los permisos de ejecución de la versión. No concedas a ninguno de los cuatro roles pertenencia a otros roles, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ni `REPLICATION`. Limita cada rol a su propia base en las reglas de conexión del servidor. Reserva las credenciales de propietario para los operadores que trabajan sin cargas activas.
+
+### Definir los comentarios de estado pendiente {#markers}
+
+Sustituye la URL de ejemplo por el valor exacto de `Issuer` y `REPLACE_WITH_REALM_DIGEST` por el valor de `Realm` que muestra el comando. Marca solo bases de datos recién creadas y vacías. Deja ambas bases sin esquemas de usuario, extensiones, objetos en el esquema público ni objetos grandes.
+
+```sql
+COMMENT ON DATABASE identity IS 'pending:devicechain-provider-identity:v1:https://login.example.org';
+COMMENT ON DATABASE inventory IS 'pending:devicechain-provider-fleet:v1:REPLACE_WITH_REALM_DIGEST';
+```
+
+Durante la preparación, el instalador quita `pending:` de cada comentario antes de migrar esa base. Si la instalación se interrumpe durante la preparación, conserva los comentarios y los datos. Repite la instalación con el mismo plan, ID de solicitud y archivo de custodia.
+
+## Configurar TLS y los Secrets {#tls-and-secrets}
+
+Exige TLS y autenticación por contraseña para los cuatro roles, por ejemplo con `hostssl` y SCRAM. Haz que el nombre de host del plan coincida con el certificado de cada servidor. `sslmode=verify-full` verifica la cadena de certificados y el nombre de host. Proporciona al instalador un paquete de CA en PEM que permita verificar ambos endpoints. Configura `PGSSLROOTCERT` con la ruta a un archivo local idéntico, byte a byte, a `db-ca.crt` en el Secret del operador. Desactiva el registro de parámetros SQL en ambas bases durante la instalación, incluidos los errores. Configura `log_parameter_max_length` y `log_parameter_max_length_on_error` en `0`.
+
+Aprovisiona estos Secrets en el namespace del observador mediante el almacén de secretos del clúster de gestión. Restringe el acceso de lectura por nombre de Secret.
+
+| Secret | Claves y valores |
+| --- | --- |
+| `fleet-provider-operator` | `plan` contiene el digest `Target`. `identity-owner`, `identity-runtime`, `fleet-owner` y `fleet-runtime` contienen las cuatro contraseñas. `db-ca.crt` y `broker-ca.crt` contienen los paquetes de CA de las bases de datos y del broker. `adoption-keys.json` asocia el valor exacto de `Project` con una única clave de 32 bytes aleatorios independientes codificada en hexadecimal. |
+| `fleet-provider-finalizer` | `plan`, `identity-owner`, `identity-runtime`, `fleet-owner`, `fleet-runtime` y `db-ca.crt` usan los mismos valores. Autoriza por separado el acceso para `provider finalize`. |
+| `fleet-identity-tls`, `fleet-tls`, `fleet-identity-broker-tls` | Secrets TLS inmutables con `tls.crt` y `tls.key` para el emisor integrado, la consola y `devicechain-fleet-identity-nats`, respectivamente. |
+
+Mantén los Secrets del operador y de finalización fuera de las cargas de trabajo. `dcctl` crea los Secrets de servicio `fleet-identity-db` (`host`, `port`, `database`, `username`, `password`, `ca.crt`) y `fleet-db` (`dsn`, `ca.crt`). Estos Secrets solo contienen credenciales de base de datos de los roles de ejecución.
+
+## Comprobar antes de instalar {#preflight}
+
+Con el [observador del gestor de flota](./fleet-manager.md#install) instalado, ejecuta la simulación. Configura el [Gateway de la consola](./fleet-manager.md#provider-console) con el operador del clúster. Usa archivos de acceso restringido para la frase de paso del archivo de custodia y para la contraseña de registro de un solo uso. Usa entre 24 y 72 caracteres ASCII aleatorios para la contraseña de un solo uso. El archivo de custodia debe estar en un directorio existente.
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request initial-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --temporary-file /private/first \
+  --builtin-ca /private/login-ca.crt --console-ca /private/console-ca.crt --dry-run
+```
+
+La simulación comprueba el plan, el clúster de gestión, los archivos requeridos y los endpoints externos fijados que hayas proporcionado. Renderiza cuatro fases de instalación en memoria. No lee Secrets ni se conecta a las bases de datos. El auxiliar de credenciales de kubeconfig aún puede escribir en su propia caché.
+
+| Motivo de rechazo en la simulación | Cómo resolverlo |
+| --- | --- |
+| Plan público, dominio de identidad, cliente, orígenes HTTPS, callback o inventario de claves gestionadas | Usa los campos documentados del plan. Proporciona el correo canónico de `First`, `Project` en minúsculas, un `Client` válido, orígenes HTTPS distintos y el origen exacto de la consola seguido de `/auth/callback/builtin`. Usa un nombre DNS para la consola. Incluye `Managed`. |
+| Destinos de base de datos no válidos o en conflicto | Comprueba ambos hosts, puertos y nombres. Usa dos nombres de base de datos y cuatro nombres de rol distintos. |
+| Contexto de gestión, UID del clúster, namespace o propiedad del observador | Selecciona el kube-context correcto. Haz coincidir con el plan el UID real del namespace `kube-system` y el namespace activo del observador. Comprueba el acceso de lectura al clúster y el registro de propiedad del observador. |
+| NetworkPolicy, almacenamiento o Gateway | Comprueba que NetworkPolicy se aplique antes de anotar el namespace con `devicechain.io/network-policy-enforced=true`. Proporciona una única StorageClass dinámica por defecto y un `fleet-login-gateway` programado con un listener `fleet-console` en modo TLS passthrough para el host y puerto exactos de la consola. El listener debe admitir TLSRoute v1. |
+| Solicitud, custodia o archivos requeridos | Usa un ID de solicitud único en minúsculas en el primer intento. Consérvalo en los reintentos. Usa una ruta de custodia válida y archivos de entrada legibles y no vacíos. Para el inicio de sesión externo, configura `ExternalIssuer` y `ExternalClient`. Proporciona `--external-ca` y `--external-pins` con los endpoints HTTPS correctos y el callback `/auth/callback/external`. |
+| Versión publicada, imágenes o chart | Usa una versión publicada de `dcctl` con su manifiesto, imágenes y chart integrado intacto. |
+
+Por separado, conéctate desde el host de instalación con cada uno de los cuatro roles. Sustituye el host, el puerto, la base de datos y el rol por los del plan y la tabla de roles. Introduce cada contraseña cuando se te pida.
+
+```sh
+psql -X -W "host=postgres.example.org port=5432 dbname=identity user=identity sslmode=verify-full sslrootcert=/private/db-ca.crt"
+```
+
+```sql
+SELECT current_database(), session_user, shobj_description(oid, 'pg_database') AS marker
+FROM pg_database WHERE datname = current_database();
+```
+
+Comprueba que la base de datos, el rol y el marcador pendiente devueltos sean los esperados. Cierra todas las sesiones de prueba y mantén inactivos los servicios del proveedor y los demás clientes que usen los roles de ejecución. La instalación real comprueba los cuatro roles, los marcadores y el aislamiento de los permisos antes de preparar las bases.
+
+## Resolver rechazos de la instalación {#refusals}
+
+El instalador puede mostrar `provider database preflight failed: check TLS, role isolation, database markers and grants`. El mensaje omite los diagnósticos de la base de datos y los detalles de conexión. Usa estas comprobaciones para encontrar la causa.
+
+| Condición | Cómo resolverla |
+| --- | --- |
+| Servidor, base de datos o rol incorrectos, o versión de PostgreSQL no compatible | Comprueba el endpoint y la base y el rol devueltos. Usa PostgreSQL 16 o 17. Si un rol de ejecución no puede conectarse, concédele `CONNECT` solo sobre su propia base. Si un rol no puede leer los catálogos de PostgreSQL, comprueba la conectividad y el acceso habitual al catálogo. |
+| CA, TLS o autenticación por contraseña no válidos | Comprueba el acceso de red, la validez y la cadena del certificado y el nombre de host. Usa el mismo paquete PEM para el Secret y `PGSSLROOTCERT`. Comprueba que cada rol tenga la contraseña correspondiente y que el servidor la exija. Sustituye las contraseñas ausentes, cortas o reutilizadas. |
+| Propietario incorrecto, privilegios elevados, pertenencia a otros roles, o permisos de ejecución `CREATE`, `TEMP` o propiedad | Asigna cada base a su propietario dedicado. Retira los atributos elevados, la pertenencia directa o indirecta a otros roles y los permisos adicionales, incluidos los concedidos a través de `PUBLIC`. Comprueba que ningún rol de ejecución sea propietario de objetos. Después de migrar, comprueba que los permisos de esquema coincidan con los de la versión. |
+| Marcador incorrecto o base pendiente con objetos | Compara los comentarios con el emisor y el valor de Realm exactos. Para una instalación nueva, usa destinos vacíos recién aprovisionados. Si ya se consumió un marcador, recupera el plan, la solicitud y el archivo de custodia originales antes de reintentar. Conserva los marcadores consumidos. Una inicialización completada no puede reanudarse como una nueva. |
+| Sesión concurrente, bloqueo de activación no disponible o procesos del proveedor que pueden escribir | Detén los clientes de ejecución y las demás instalaciones en curso. Comprueba que durante la preparación no haya Deployment, ReplicaSets ni pods del proveedor. Antes de reintentar, confirma que cualquier proceso fallido y su actividad en la base de datos se hayan detenido. |
+| Autorización, Secret o archivo de custodia rechazado | Comprueba el UID del clúster, el namespace, el acceso de lectura al Secret y el valor de `plan`. Revisa los datos de CA y TLS y la única clave de adopción del proyecto del plan. Si hubo una interrupción, recupera el archivo de custodia asociado a la solicitud original. Conserva el registro de intención de la instalación. |
+| Migración o aislamiento de adopción fallidos, o comprobación de adopción pendiente | Revisa los marcadores, los derechos del propietario, los requisitos del esquema, los permisos de la versión, las políticas por fila y la clave de adopción original. Mantén inactivas las cargas de trabajo. Cuando soluciones la causa, repite la instalación con la misma solicitud y archivo de custodia. |
+
+## Respaldar y restaurar el par {#backup-and-restore}
+
+Respalda las dos bases como un solo conjunto de recuperación. Detén las escrituras en ambas bases o usa un respaldo coordinado que conserve un punto de recuperación común. Guarda los comentarios de las bases, las definiciones de roles y sus permisos, los secretos sellados, los registros de auditoría, las autorizaciones de adopción y los recibos. Protege por separado el archivo de custodia, la frase de paso, las credenciales del proveedor, la clave de adopción, el plan público, la PKI y el manifiesto de la versión.
+
+Restaura ambas copias sin cargas de trabajo activas en una infraestructura de bases de datos aislada. Conserva los nombres de las bases, sus propietarios, los privilegios y los comentarios con el marcador consumido. Usa un clúster de gestión y un observador nuevos, con almacenamiento nuevo para el broker y credenciales nuevas para el navegador. Conserva el nombre original del namespace. Actualiza el UID del clúster y los endpoints de base de datos en el plan. Vuelve a calcular el digest Target y aprovisiona los Secrets de entrada en el nuevo clúster. Conserva los campos del dominio de identidad y confirma que el digest Realm coincida.
+
+Después de restaurar las bases de datos, pide al operador que ejecute [el comando de restauración del proveedor sin cargas activas](../reference/dcctl.md#dcctl-fleet-manager-provider-restore) con el archivo de custodia original y un nuevo ID de solicitud. Reutiliza ese ID si hay una interrupción. El comando verifica ambas bases, rota el firmante, invalida los permisos integrados, las sesiones y los registros pendientes, y pone en cuarentena los permisos externos. Revisa los cambios y revocaciones posteriores al respaldo antes de aprobar cualquier acceso. Mantén cerrado el inicio de sesión desde el navegador y con proveedores externos después de la restauración.

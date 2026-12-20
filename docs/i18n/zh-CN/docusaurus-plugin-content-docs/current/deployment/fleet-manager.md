@@ -77,8 +77,6 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 要升级仅运行观察器的安装，请使用目标版本的 `dcctl` 运行 `dcctl fleet-manager install`，
 并使用安装时的上下文和命名空间。
-如果 release 启用了提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，其中应包含
-`provider.enabled: true` 和目标版本的提供方镜像摘要。
 
 `dcctl fleet-manager install` 会在进行任何更改前拒绝以下情况：
 
@@ -92,18 +90,23 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 
 ## 发布提供商控制台 {#provider-console}
 
-浏览器登录是可选功能。请使用 Helm 部署提供商服务。
-[`dcctl fleet-manager provider install --dry-run`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
-会检查计划并显示将要安装的内容。准备好专用身份服务、已注册的客户端、
-信任和会话 Secret 以及已签名前端镜像的摘要。配置期间必须能访问签发方。
-在发布所在的命名空间中，为 Gateway `fleet-login-gateway` 配置名为 `fleet-console`
-的 TLS 透传监听器。请勿通过其他路由发布控制台域名。
+浏览器登录是可选功能。先安装观察者，然后
+[准备两个提供商数据库和输入 Secret](./fleet-provider-databases.md)。
+使用与已安装观察者对应的正式发行版二进制文件运行
+[`dcctl fleet-manager provider install`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)。
 
-1. 在 `provider.console` 中设置 `origin`、`clientId` 和 `frontendDigest`，将
-   `replicasReady` 保持为 `false`。等待身份服务和提供商服务完成滚动更新。
-   确认提供商服务的每个副本都对匿名请求 `GET /auth/session` 返回 HTTP 204。
-2. 在第二次升级时将 `provider.console.replicasReady` 设为 `true`，发布 TLSRoute。
-   确认 Gateway 已接受该路由，然后登录。
+在观察者的命名空间中配置处于 Programmed 状态的 `fleet-login-gateway`。
+使用计划中的准确主机名和端口，避免其他路由使用这些地址。
+
+- `fleet-console` 使用 TLS 透传，接受 v1 TLSRoute。
+- `fleet-issuer` 使用 `fleet-identity-tls` 终止 HTTPS，接受 v1 HTTPRoute。
+  为 Gateway 的命名空间和 Pod 添加标签 `devicechain.io/fleet-login-gateway=true`。
+  为整个 `devicechain-fleet-identity` Service 配置已获接受的 v1 BackendTLSPolicy。
+  使用签发方主机名进行验证，并引用一个不可变的 ConfigMap，其中的 `ca.crt` 须与 `--builtin-ca` 匹配。
+
+去掉 `--dry-run` 后运行同一安装命令，准备数据库并以私有方式部署工作负载。
+分别完成 `provider enroll` 和 `provider finalize`。使用相同的计划、请求和密钥托管文件重复安装。
+安装程序确认各端点和 Gateway HTTPS 可用后，会显示登录地址。
 
 如果使用外部身份提供商，请将控制台的完整源地址加上 `/auth/callback/external`
 注册为回调地址。启动时无法验证远端注册信息。请先实际测试外部登录，再投入使用。

@@ -139,8 +139,12 @@
       "translationSha256": "32f3beab4532680faea4b7f22098229fdb18527545985845b3948a6a7745d206"
     },
     "deployment/fleet-manager.md": {
-      "sourceSha256": "c856dcc7995aaf1163161cdc8a26becd861958849822ed7413964084a0803da5",
-      "translationSha256": "e5c032fbeb17eaf9bdbe4e78620473ac9a2b65a64faeb0038cdae2b49f6c751e"
+      "sourceSha256": "50d656ad21087e03559f8ffacca3fe116b37c6b478959dc8690413c841b923db",
+      "translationSha256": "64f584e56c51c649a3956e6333f8edd62d0d010ad110b3e9ad0738aa0244c9c9"
+    },
+    "deployment/fleet-provider-databases.md": {
+      "sourceSha256": "4f6f828ed08936db94333c2628bf015319521136807e1fc6fdc390298df9e3cf",
+      "translationSha256": "7bcf9ea59be75a3b3ced13e9a40fb999e89bd0231f5fe0a90d76c66963898ee6"
     },
     "deployment/grafana-boards.md": {
       "sourceSha256": "0d20a34df9b0fe9f8b8f181a58de8439942aabaafbde3a7a6b319afa6da2168f",

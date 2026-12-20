@@ -83,8 +83,6 @@ The fleet manager writes a log line each time it observes the `FleetManager` rec
 
 To upgrade an observer-only installation, run `dcctl fleet-manager install` with the `dcctl`
 binary for the target version and the same context and namespace you used to install it.
-For a provider-enabled release, use `helm upgrade` and pass your provider values file again,
-including `provider.enabled: true` and the provider image digest for the target release.
 
 `dcctl fleet-manager install` refuses the following before changing anything:
 
@@ -98,19 +96,25 @@ Only one fleet manager can run on a cluster.
 
 ## Publish the provider console {#provider-console}
 
-Browser sign-in is optional. Use Helm for the provider release.
-[`dcctl fleet-manager provider install --dry-run`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
-checks the plan and shows what would be installed. Prepare the dedicated identity service,
-the seeded client, the trust and session Secrets, and the signed
-frontend image digest. The issuer must be reachable during setup. In the release
-namespace, configure the Gateway `fleet-login-gateway` with a TLS passthrough listener
-named `fleet-console`. Keep the console hostname off other routes.
+Browser sign-in is optional. Install the observer first, then
+[prepare the two provider databases and input Secrets](./fleet-provider-databases.md).
+Use [`dcctl fleet-manager provider install`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
+with the released binary for the installed observer.
 
-1. Configure `provider.console` with `origin`, `clientId` and `frontendDigest`. Leave
-   `replicasReady` false. Wait for the identity and provider rollouts to finish. Check
-   that an anonymous `GET /auth/session` returns HTTP 204 on every provider endpoint.
-2. In a second upgrade, set `provider.console.replicasReady` to `true`. This publishes
-   the TLSRoute. Check that the Gateway accepted it, then sign in.
+In the observer namespace, configure a programmed `fleet-login-gateway`.
+Use the exact hostnames and ports from the plan and keep them off other routes.
+
+- `fleet-console` uses TLS passthrough and accepts v1 TLSRoute.
+- `fleet-issuer` terminates HTTPS with `fleet-identity-tls` and accepts v1 HTTPRoute.
+  Label the Gateway namespace and pods `devicechain.io/fleet-login-gateway=true`.
+  Configure an accepted v1 BackendTLSPolicy for the whole `devicechain-fleet-identity` Service.
+  Use the issuer hostname for verification and a single immutable ConfigMap with `ca.crt`
+  matching `--builtin-ca`.
+
+Run the same install command without `--dry-run` to prepare the databases and stage the
+workloads privately. Complete `provider enroll` and `provider finalize` separately.
+Repeat install with the same plan, request and escrow. The installer displays the
+sign-in address after endpoint checks and Gateway HTTPS verification.
 
 For an external issuer, register the exact console origin followed by
 `/auth/callback/external`. Startup cannot verify the remote registration. Test an
