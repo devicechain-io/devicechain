@@ -7,6 +7,7 @@
 // alarm. The derived-token rule (`pv-` plus the certificate CN) is stated where devices are
 // earmarked. Only the transport is faked.
 
+import { selectedLabel, selectOption } from '@/test/select';
 import '@/i18n/config';
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -183,7 +184,8 @@ describe('creating a certificate profile', () => {
 describe('a certificate profile on screen', () => {
   const renewalEnabled = 'Allow in-place certificate renewal';
   const retirement = 'Retire the old certificate when the replacement first connects successfully.';
-  const graceLabel = 'Grace period (seconds)';
+  const graceLabel = 'Grace period';
+  const unitLabel = 'Unit for the grace period';
   const renewalWrites = () => sent.filter(({ op }) => op === 'SetProvisioningProfileRenewal');
   const renewalSave = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save renewal settings' });
 
@@ -205,7 +207,8 @@ describe('a certificate profile on screen', () => {
     expect(await screen.findByRole('heading', { name: 'Certificate renewal' })).toBeTruthy();
     expect(screen.getByText('Preview')).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: renewalEnabled }).getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: graceLabel }).value).toBe('0');
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: graceLabel }).value).toBe('0');
+    expect(selectedLabel(screen.getByRole('combobox', { name: unitLabel }))).toBe('Hours');
     expect(screen.getByRole('checkbox', { name: retirement }).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByText(/The grace period never extends authentication/)).toBeTruthy();
     expect(renewalSave().disabled).toBe(true);
@@ -231,8 +234,9 @@ describe('a certificate profile on screen', () => {
   it('sends explicit zero when clearing a configured grace period', async () => {
     profiles = [{ ...CERT_PROFILE, x509RenewalEnabled: true, x509RenewalGraceSeconds: 86_400 }];
     renderDetail();
-    const grace = await screen.findByRole<HTMLInputElement>('spinbutton', { name: graceLabel });
-    expect(grace.value).toBe('86400');
+    const grace = await screen.findByRole<HTMLInputElement>('textbox', { name: graceLabel });
+    expect(grace.value).toBe('1');
+    expect(selectedLabel(screen.getByRole('combobox', { name: unitLabel }))).toBe('Days');
     fireEvent.change(grace, { target: { value: '0' } });
     fireEvent.click(renewalSave());
     await waitFor(() => expect(renewalWrites().map(({ variables }) => variables)).toEqual([
@@ -246,9 +250,9 @@ describe('a certificate profile on screen', () => {
     profiles = [{ ...CERT_PROFILE, x509RenewalGraceSeconds: 86_400, x509RetireOnFirstUse: true }];
     renderDetail();
     const enabled = await screen.findByRole('checkbox', { name: renewalEnabled });
-    const grace = screen.getByRole('spinbutton', { name: graceLabel });
+    const grace = screen.getByRole('textbox', { name: graceLabel });
     fireEvent.change(grace, { target: { value: '7' } });
-    fireEvent.change(grace, { target: { value: '86400' } });
+    fireEvent.change(grace, { target: { value: '1' } });
     expect(renewalSave().disabled).toBe(true);
     fireEvent.click(enabled);
     fireEvent.click(renewalSave());
@@ -257,15 +261,38 @@ describe('a certificate profile on screen', () => {
     ]));
   });
 
+  it('stores the same seconds whether the grace period is typed in hours or days', async () => {
+    profiles = [{ ...CERT_PROFILE, x509RenewalEnabled: true, x509RenewalGraceSeconds: 5_400 }];
+    renderDetail();
+    const grace = await screen.findByRole<HTMLInputElement>('textbox', { name: graceLabel });
+    const unit = screen.getByRole('combobox', { name: unitLabel });
+    expect(grace.value).toBe('1.5');
+    expect(selectedLabel(unit)).toBe('Hours');
+    fireEvent.change(grace, { target: { value: '36' } });
+    fireEvent.click(renewalSave());
+    await waitFor(() => expect(renewalWrites().map(({ variables }) => variables)).toEqual([
+      { token: 'cert-fleet', input: { graceSeconds: 129_600 } },
+    ]));
+    // 129600 s is a whole number of days only at 1.5; switching the unit keeps the length of time.
+    await selectOption(screen.getByRole('combobox', { name: unitLabel }), 'Days');
+    expect(grace.value).toBe('1.5');
+    fireEvent.change(grace, { target: { value: '2' } });
+    expect(renewalSave().disabled).toBe(false);
+    fireEvent.click(renewalSave());
+    await waitFor(() => expect(renewalWrites().map(({ variables }) => variables)[1]).toEqual(
+      { token: 'cert-fleet', input: { graceSeconds: 172_800 } },
+    ));
+  });
+
   it('blocks an empty grace period and values outside the server range', async () => {
     renderDetail();
-    const grace = await screen.findByRole('spinbutton', { name: graceLabel });
-    for (const value of ['', '-1', '3.5', '604801']) {
+    const grace = await screen.findByRole('textbox', { name: graceLabel });
+    for (const value of ['', '-1', 'abc', '0.0001', '169']) {
       fireEvent.change(grace, { target: { value } });
       expect(grace.getAttribute('aria-invalid')).toBe('true');
       expect(renewalSave().disabled).toBe(true);
     }
-    fireEvent.change(grace, { target: { value: '604800' } });
+    fireEvent.change(grace, { target: { value: '168' } });
     expect(renewalSave().disabled).toBe(false);
     expect(renewalWrites()).toHaveLength(0);
   });
@@ -275,7 +302,7 @@ describe('a certificate profile on screen', () => {
     renderDetail();
     await screen.findByRole('button', { name: 'Rotate secret' });
     expect(screen.queryByRole('heading', { name: 'Certificate renewal' })).toBeNull();
-    expect(screen.queryByRole('spinbutton', { name: graceLabel })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: graceLabel })).toBeNull();
   });
 
   it('shows the policy without editable controls to a member without device:write', async () => {
@@ -283,7 +310,7 @@ describe('a certificate profile on screen', () => {
     renderDetail();
     const enabled = await screen.findByRole<HTMLButtonElement>('checkbox', { name: renewalEnabled });
     expect(enabled.disabled).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: graceLabel }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: graceLabel }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: retirement }).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Save renewal settings' })).toBeNull();
     fireEvent.click(enabled);

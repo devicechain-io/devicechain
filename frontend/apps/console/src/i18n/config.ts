@@ -81,7 +81,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'audit', 'automationReview', 'basemap', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'dashboards', 'deviceProfiles', 'devices', 'entities', 'facets', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'audit', 'automationReview', 'basemap', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceProfiles', 'devices', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -103,6 +103,7 @@ export const NAMESPACES = [
   'alarmMaintenance',
   'bulkChanges',
   'common',
+  'home',
   'login',
   'nav',
   // The admin console's chrome. Lazy English (see lazyEnglish.ts): imported by routes/admin/catalog.ts,
@@ -119,6 +120,7 @@ export const NAMESPACES = [
   'tenants',
   'tiers',
   'connectors',
+  'consoleSearch',
   'provisioning',
   'trustAnchors',
   'integrations',

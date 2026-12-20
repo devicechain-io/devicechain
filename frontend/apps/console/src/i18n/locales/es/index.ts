@@ -7,6 +7,8 @@ import alarmMaintenance from './alarmMaintenance.json';
 // ../catalogLoaders.ts) instead of folding ~70 kB gzip into the first download.
 
 import esCommon from './common.json';
+import esHome from './home.json';
+import consoleSearch from './consoleSearch.json';
 import esLogin from './login.json';
 import esNav from './nav.json';
 import esAdminNav from './adminNav.json';
@@ -51,6 +53,8 @@ import esExplorer from './explorer.json';
 const es = {
     alarmMaintenance,
     common: esCommon,
+    home: esHome,
+  consoleSearch,
     login: esLogin,
     nav: esNav,
     adminNav: esAdminNav,

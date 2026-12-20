@@ -57,11 +57,12 @@ func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
 	signer := NewActivationSigner(&rdb.RdbManager{Database: db}, store)
 	for range 2 {
 		require.NoError(t, signer.Check(ctx), "an empty registry is the normal state")
+		require.ErrorIs(t, signer.Active(ctx), claimreadiness.ErrNoKey)
 	}
 	_, err := signer.Sign(ctx, controljournal.PurposeStoredReceipt, []byte("x"))
-	require.ErrorIs(t, err, errNoActivationKey)
+	require.ErrorIs(t, err, claimreadiness.ErrNoKey)
 	_, err = signer.Rotate(ctx)
-	require.ErrorIs(t, err, errNoActivationKey)
+	require.ErrorIs(t, err, claimreadiness.ErrNoKey)
 	old := thisRelease()
 	old.Writers[controljournal.UserManagement] = append(old.Writers[controljournal.UserManagement],
 		claimreadiness.Writer{Name: "um-old", UID: "um-old", ExpectedArea: true})
@@ -76,9 +77,33 @@ func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
 	// With a key in place nothing is created, so nothing needs to be proved again.
 	restarted := NewActivationSigner(signer.db, store)
 	require.NoError(t, restarted.Check(ctx))
+	require.NoError(t, restarted.Active(ctx))
 	require.NoError(t, restarted.Mint(ctx, claimreadiness.Census{}))
 	require.EqualValues(t, 1, keyCount(t, restarted))
 	require.Len(t, storedSecrets(t, db), 1)
+}
+
+// An answer in use needs the active key. Evidence from before a rotation finds its own.
+func TestCollectorKeysTellARetiredKeyApart(t *testing.T) {
+	db, ctx := keysTestDB(t), t.Context()
+	_, store := keysTestManager(t, db, rootKeyConfig(t))
+	signer := mintedSigner(t, &rdb.RdbManager{Database: db}, store)
+	var first activationSigningKey
+	require.NoError(t, registry(ctx, signer).Take(&first).Error)
+	keys := signer.CollectorKeys(registry(ctx, signer))
+	_, err := keys.Live(first.KeyID)
+	require.NoError(t, err)
+	second, err := signer.Rotate(ctx)
+	require.NoError(t, err)
+	_, err = keys.Live(first.KeyID)
+	require.ErrorIs(t, err, ErrUnknownActivationKey)
+	for _, kid := range []string{first.KeyID, second} {
+		key, err := keys.Stored(kid)
+		require.NoError(t, err)
+		require.Equal(t, kid, controljournal.ActivationKeyID(key))
+	}
+	_, err = keys.Live(second)
+	require.NoError(t, err)
 }
 
 // The three ways to lack a key read differently, and none of them creates another.

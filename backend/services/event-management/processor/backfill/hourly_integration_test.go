@@ -71,7 +71,6 @@ func TestIntegrationHourlyBackfillEqualsMinuteAggregate(t *testing.T) {
 	// Interrupt after the first previously absent hour refresh, before publishing
 	// its marker. Restart must repeat that hour; the second hour is still absent.
 	err = r.mgr.SingletonPassSession(context.Background(), lockName, func(db *gorm.DB) error {
-		defer func() { _ = db.Exec(`RESET statement_timeout`).Error }()
 		p := &interruptedHourlyProgress{hourlyDBProgress: &hourlyDBProgress{db: db}}
 		return s.pass(context.Background(), p)
 	})

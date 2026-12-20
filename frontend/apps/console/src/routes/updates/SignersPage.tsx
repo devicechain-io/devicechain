@@ -15,6 +15,7 @@
 // artifacts have no other ACTIVE signer and become UNVERIFIED. Assignments already sent
 // are unaffected — they keep the signature pinned when they were made.
 
+import { TruncatedText } from '@/components/ui/tooltip';
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -153,9 +154,7 @@ function SignersList({ canTrust }: { canTrust: boolean }) {
                 <DataTableRow key={s.id}>
                   <DataTableCell className="font-medium text-foreground">{s.name}</DataTableCell>
                   <DataTableCell className="max-w-48 font-mono text-xs">
-                    <span className="block truncate" title={s.keyId}>
-                      {s.keyId}
-                    </span>
+                    <TruncatedText>{s.keyId}</TruncatedText>
                   </DataTableCell>
                   <DataTableCell className="whitespace-nowrap text-muted-foreground">{s.algorithm}</DataTableCell>
                   <DataTableCell>

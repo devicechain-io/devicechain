@@ -40,22 +40,28 @@ el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 ## Crear un panel
 
-**Nuevo panel** abre un panel lateral con dos formas de empezar.
+**Nuevo panel** abre una galería con vistas previas, descripciones y los dispositivos que usa cada plantilla.
 
-<GuideShot id="dashboards-new" alt="El panel lateral Nuevo panel con los campos Token, Nombre y Descripción y un botón Crear panel. Debajo, bajo O empieza desde una plantilla, se ofrecen tres plantillas: Resumen de la flota, Detalle de dispositivo y Panel de alarmas, cada una con una descripción de una línea." />
+<GuideShot id="dashboards-new" alt="La galería Nuevo panel muestra plantillas con datos de ejemplo y un botón para empezar con un panel en blanco." />
 
-- **Desde cero.** Escribe un token, el identificador permanente del panel, o usa el botón junto al
-  campo para generar uno. El token es el único campo obligatorio; el nombre y la descripción son
-  opcionales. El campo marca un token que ya está en uso. Elige **Crear panel** y se abre el panel vacío.
-- **Desde una plantilla.** Bajo **O empieza desde una plantilla**, elige **Resumen de la flota**
-  (recuentos de alarmas por severidad, una tabla de alarmas y un dispositivo destacado), **Detalle de
-  dispositivo** (últimos valores, un indicador, un gráfico de telemetría, la ubicación y las alarmas
-  de un dispositivo) o **Panel de alarmas** (recuentos y tablas de alarmas de todo el inquilino). La
-  plantilla se abre en la revisión de importación que se describe más abajo, donde la vinculas a tus
-  propios dispositivos antes de crearla.
+- **Desde cero.** Elige **Empezar con un panel en blanco**. Introduce un token único, el
+  identificador permanente del panel. El nombre y la descripción son opcionales. Elige **Crear panel**.
+- **Desde una plantilla.** Elige una plantilla para abrir la revisión de importación. Puedes vincular
+  tus dispositivos en ese paso o crear primero el borrador y vincularlos después. Las vistas previas
+  muestran datos de ejemplo.
 
-Los nombres de medición de las plantillas, como `temperature` y `humidity`, son ejemplos. Cámbialos
-en el editor por los que informan tus dispositivos.
+Si tu dispositivo informa otras claves de medición o unidades, cambia los ajustes de los widgets en el editor.
+
+| Plantilla | Dispositivo y claves de medición |
+| --- | --- |
+| Resumen de la flota | Un dispositivo destacado con `temperature` (°C) y ubicación opcional. |
+| Detalle de dispositivo | Un dispositivo con `temperature` (°C), `humidity` (%) y ubicación opcional. |
+| Panel de alarmas | Usa las alarmas del inquilino. No requiere vincular dispositivos. |
+| Edificio inteligente | Un termostato de ambiente con `temperature` y `setpoint` (°C), y `humidity` (%). |
+| Energía | Un contador eléctrico con `power_kw` (kW), `energy_kwh` acumulada (kWh) y `voltage` (V). |
+| Cadena de frío | Un registrador con `temperature` (°C) y `battery` (%). El panel muestra las alarmas activas del dispositivo. |
+| Calidad del aire interior | Un medidor con `co2` (ppm), `pm25` (µg/m³) y `humidity` (%). |
+| Panel de operaciones | Dos dispositivos para vigilar su conexión. Los widgets de alarmas muestran las del inquilino. |
 
 ## Crear un panel a partir de un tipo de dispositivo {#from-a-device-type}
 
@@ -331,10 +337,10 @@ Los ajustes dependen del widget. Los más comunes:
   **Estrategia** decide si sigue al **Primer miembro** del principal o a un miembro que tú eliges
   (**Selección manual**).
 - **Fuente de datos** elige el dispositivo o la entidad que lee el widget. En un widget que sigue a
-  un principal, explica que el widget lo sigue. Solo la tabla de flota, el recuento de flota, el anillo de conexión, un gráfico de barras con una
-  barra por dispositivo y un gráfico de series temporales con una línea por dispositivo pueden leer un grupo de dispositivos; cualquier otro widget de telemetría
-  muestra un solo dispositivo y, vinculado a un grupo, lo indica en lugar de mezclar las lecturas de
-  varios dispositivos.
+  un principal, explica que el widget lo sigue. La tabla de flota, el recuento de flota y la cuadrícula de estado pueden
+  leer las mediciones de los miembros de un grupo de dispositivos. Un gráfico de barras puede mostrar una
+  barra por dispositivo y un gráfico de series temporales puede mostrar una línea por dispositivo. El anillo
+  de conexión muestra el estado de conexión de los miembros.
 - **Medición** y opciones de presentación como unidades, rango y precisión.
 - **Intervalo de tiempo** (gráfico de series temporales): cuánto historial dibuja el gráfico, en
   segundos, de 60 a 604800. Si lo dejas vacío, el gráfico sigue el intervalo de tiempo del panel,
@@ -595,21 +601,36 @@ mutation {
 
 ## Enlaces públicos de paneles {#public-dashboard-share-links}
 
-Los enlaces públicos de paneles están en Preview en la v1.14. Están disponibles por API y
-desactivados de forma predeterminada. Con `dcctl`, define
-`functionalAreas.dashboard-management.shareLinks.tenants` como una lista YAML de tokens de tenant
-en el archivo de `--values` y aplícalo con `dcctl upgrade --values`. Incluye también los ajustes
-personalizados que ya tengas. Con Helm directamente, también puedes definir
-`DC_DASHBOARD_SHARE_LINK_TENANTS` como una lista separada por comas mediante
-`functionalAreas.dashboard-management.extraEnv`. Antes de activar la función, sigue los
-[requisitos de proxies de confianza y del puerto TCP 8082](../deployment/releases-and-upgrades.md#v1140-before-upgrade).
+Los enlaces públicos de paneles están disponibles a través de la API y desactivados de forma
+predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
+
+- **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
+  como una lista YAML de tokens de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
+  los ajustes que quieras conservar, incluidas las entradas existentes en la lista.
+  Una entrada `DC_DASHBOARD_SHARE_LINK_TENANTS` con valores separados
+  por comas en `functionalAreas.dashboard-management.extraEnv` tiene prioridad sobre la lista YAML.
+- **Proxies de confianza.** Incluye los rangos CIDR del Gateway o controlador de Ingress y de los
+  proxies anteriores que reenvían la dirección del cliente. Dashboard-management necesita estos
+  rangos al arrancar con la función habilitada para aplicar los límites por dirección del visitante.
+  Usa `--trusted-proxies` con `dcctl bootstrap` o `dcctl upgrade`.
+- **Puerto TCP 8082 privado.** Permite que dashboard-management acceda al puerto `internal-share`
+  de device-management y event-management. Con `networkPolicy.enabled`, el chart permite el
+  tráfico a ese puerto desde el espacio de nombres de la instancia. Mantén el puerto privado y
+  deja TCP 8082 fuera de `extraPorts`.
+- **Montaje de la clave raíz.** Dashboard-management monta el Secret `dci-<id>-root-key` y el
+  documento de configuración `instance` completo incluso con la función desactivada. Conserva ambos
+  montajes y mantén la entrada `instance` si administras `dci-<id>-config` directamente. El servicio
+  deriva la clave de firma de los enlaces a partir de la clave raíz de la instancia.
+- **Después de restaurar una copia de seguridad.** Antes de volver a abrir los enlaces, asigna
+  un valor nuevo a `DC_DASHBOARD_SHARE_LINK_EPOCH` (por ejemplo, `2` si era `1`) para invalidar
+  los enlaces de la copia restaurada. Configúralo mediante
+  `functionalAreas.dashboard-management.extraEnv` y aplica el cambio a todos los pods de
+  dashboard-management.
 
 Un administrador del tenant puede crear un enlace de solo lectura para un cliente con el que ya se
 comparte el panel. Cualquiera que tenga el enlace puede abrir `/dash/share.html#<credential>` y ver
 el panel y las lecturas de dispositivos a las que da acceso, sin iniciar sesión. Consulta
 [Abrir un enlace público](./viewing-dashboards-in-dash.md#opening-a-public-share-link).
-
-Active los enlaces públicos solo cuando la actualización a v1.14 haya terminado en todos los pods, y no en la misma actualización: un pod v1.13 de dashboard-management que vuelva a guardar la audiencia de un panel puede terminar sus enlaces sin avisar.
 
 Al publicar una nueva versión del panel, los enlaces existentes siguen activos. Cada enlace
 sigue mostrando la versión para la que se creó. Para quitar un widget de la vista que abre el

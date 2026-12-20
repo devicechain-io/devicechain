@@ -62,6 +62,7 @@ import {
   OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
+  WidgetDepthProvider,
   WidgetFrameStyleProvider,
   WidgetTimeRangeProvider,
   WidgetTokenStyles,
@@ -88,6 +89,7 @@ import type { EventPageReader } from './event-page';
 import { DefaultImageHotspotActions } from './image-hotspot-actions';
 import { IncidentContext } from './incident-context';
 import type { TimeRangeControls } from './time-range-bar';
+import { BroadcastMotionContext } from './broadcast-motion';
 
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
@@ -152,6 +154,8 @@ export interface DashboardRendererProps {
   setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
   /** Read one page for the event log. Omit when the host has no device event history. */
   readEventPage?: EventPageReader;
+  /** Add motion decoration to the widgets in a visible broadcast scene. */
+  broadcastMotion?: boolean;
 }
 
 export function DashboardRenderer({
@@ -172,6 +176,7 @@ export function DashboardRenderer({
   timeRange,
   setAbsoluteTimeRange,
   readEventPage,
+  broadcastMotion = false,
 }: DashboardRendererProps) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
@@ -221,12 +226,15 @@ export function DashboardRenderer({
   const { breakpoint, columns } = layout;
   const lengths = gridCss(grid, columns);
   // The board element, once mounted: an operator board is its own theme root (see `palette`).
-  // Captured only for an operator board, so a standard board's renders are exactly what they were.
+  // Operator and Depth boards resolve their scoped colours at this element.
+  const scopedTheme = operator || canvas.depth !== undefined;
   const [boardEl, setBoardEl] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (operator) setBoardEl(boardRef.current);
-  }, [operator, boardRef]);
-  const scopedRoot = operator ? (boardEl ?? themeRoot) : themeRoot;
+    if (scopedTheme) setBoardEl(boardRef.current);
+  }, [scopedTheme, boardRef]);
+  const scopedRoot = operator || (scopedTheme && boardEl && (!themeRoot || themeRoot.contains(boardEl)))
+    ? (boardEl ?? themeRoot)
+    : themeRoot;
 
   return (
     <div
@@ -235,12 +243,15 @@ export function DashboardRenderer({
       data-columns={columns}
       data-time-paused={range.paused ? '' : undefined}
       data-palette={effectivePalette}
+      data-dc-depth={canvas.depth}
       className={operator ? OPERATOR_THEME_CLASS : undefined}
       style={{ ...sizingStyle(effectiveSizing, bg), ...paletteStyle(operator, bg), ...tokenStyle(scale) }}
     >
       <WidgetTokenStyles />
       {operator && <OperatorThemeStyles />}
+      <WidgetDepthProvider depth={canvas.depth}>
       <WidgetDensityProvider scale={scale}>
+      <BroadcastMotionContext.Provider value={broadcastMotion}>
       <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
       <WidgetTimeRangeProvider range={range}>
@@ -302,7 +313,9 @@ export function DashboardRenderer({
       </WidgetTimeRangeProvider>
       </WidgetTimeZoneProvider>
       </WidgetThemeRootProvider>
+      </BroadcastMotionContext.Provider>
       </WidgetDensityProvider>
+      </WidgetDepthProvider>
     </div>
   );
 }

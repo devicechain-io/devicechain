@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // marker's [lng, lat]), so the map's CONFIGURATION is exercised even though nothing is
 // painted. `m` is the recording registry the stub writes into.
 const m = vi.hoisted(() => ({
-  maps: [] as Array<{ style: unknown; removed: boolean }>,
+  maps: [] as Array<{ style: unknown; removed: boolean; paint: ReturnType<typeof vi.fn> }>,
   markers: [] as Array<{ lngLat: [number, number]; element: HTMLElement; removed: boolean }>,
   // The worker URL the loader handed MapLibre. Recorded rather than ignored: see
   // the test at the bottom of this file for why a fake that swallowed this call
@@ -32,10 +32,11 @@ vi.mock('maplibre-gl', () => {
   class FakeMap {
     style: unknown;
     container: HTMLElement;
+    setPaintProperty = vi.fn();
     constructor(options: { container: HTMLElement; style: unknown }) {
       this.style = options.style;
       this.container = options.container;
-      m.maps.push({ style: options.style, removed: false });
+      m.maps.push({ style: options.style, removed: false, paint: this.setPaintProperty });
       // Attach something to the container so a "the map mounted" assertion is possible.
       const canvas = document.createElement('div');
       canvas.setAttribute('data-testid', 'fake-maplibre-canvas');
@@ -44,7 +45,8 @@ vi.mock('maplibre-gl', () => {
     jumpTo() { m.jump(); }
     fitBounds() { m.fit(); }
     getBearing() { return 0; }
-    on() {}
+    getContainer() { return this.container; }
+    on(event: string, handler: () => void) { if (event === 'load') queueMicrotask(handler); }
     off() {}
     remove() {
       const entry = m.maps.find((x) => x.style === this.style);
@@ -401,6 +403,66 @@ describe('the projection is the same on both styles', () => {
     // The one that matters: not "each is mercator" checked twice, but that the two
     // AGREE. This is what fails if a later edit gives one of them a globe.
     expect(bundled.projection).toEqual(tiled.projection);
+  });
+});
+
+describe('MapWidget basemap theme', () => {
+  const renderMap = (tileUrl?: string) => {
+    const view = render(
+      <section data-testid="map-board" data-theme="light" data-dc-depth="solid">
+        <TenantBasemapProvider basemap={tileUrl ? { tileUrl, attribution: 'Provider credit' } : null}>
+          <MapWidget widget={widget()} data={twoDevices()} />
+        </TenantBasemapProvider>
+      </section>,
+    );
+    return { ...view, board: screen.getByTestId('map-board'), scope: screen.getByTestId('map-canvas').parentElement! };
+  };
+
+  it('starts with the board theme inside a dark page and resolves tenant tokens', async () => {
+    document.documentElement.classList.add('dark');
+    try {
+      const { scope } = renderMap();
+      scope.style.setProperty('--background', '200 20% 97%');
+      scope.style.setProperty('--muted', '42 20% 93%');
+      await waitFor(() => expect(m.maps).toHaveLength(1));
+      expect(m.maps[0].style).toMatchObject({ layers: [
+        { id: 'ocean', paint: { 'background-color': 'hsl(200, 30%, 85%)' } },
+        { id: 'land', paint: { 'fill-color': 'hsl(42, 20%, 93%)' } },
+        { id: 'boundaries' },
+      ] });
+    } finally {
+      document.documentElement.classList.remove('dark');
+    }
+  });
+
+  it('repaints in place when the board theme switches and keeps the map and markers', async () => {
+    m.fit.mockClear();
+    const { board } = renderMap();
+    await waitFor(() => expect(m.markers).toHaveLength(2));
+    const markers = m.markers.map(({ element }) => element);
+    const map = m.maps[0];
+    expect(map.style).toMatchObject({ layers: [
+      { id: 'ocean', paint: { 'background-color': '#dce7f1' } }, { id: 'land' }, { id: 'boundaries' },
+    ] });
+    board.dataset.theme = 'dark';
+    await waitFor(() => expect(map.paint).toHaveBeenCalledWith('ocean', 'background-color', '#0b1220'));
+    expect(map.paint).toHaveBeenCalledWith('land', 'fill-color', '#1e293b');
+    expect(m.maps).toEqual([map]);
+    expect(map.removed).toBe(false);
+    expect(m.markers.map(({ element }) => element)).toEqual(markers);
+    expect(m.markers.every(({ removed }) => !removed)).toBe(true);
+    expect(m.fit).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the tenant provider style and never paints it on a theme switch', async () => {
+    const { board } = renderMap(TILE_URL);
+    await waitFor(() => expect(m.markers).toHaveLength(2));
+    const map = m.maps[0];
+    expect(map.style).toEqual(rasterStyleFor(TILE_URL, 'Provider credit'));
+    await act(async () => { board.dataset.theme = 'dark'; });
+    expect(map.paint).not.toHaveBeenCalled();
+    expect(m.maps).toEqual([map]);
+    expect(map.removed).toBe(false);
   });
 });
 

@@ -152,7 +152,7 @@ func censusRender(t *testing.T, input string) ([]corev1.ConfigMap, map[string]co
 
 // The release catalogue travels only to user-management, read-only, inside the census volume
 // it already mounts, in an immutable ConfigMap named by its content, and only when the census
-// is on. Nothing about the census's RBAC changes.
+// is on. Enrolment separately adds get on pods and create on TokenReviews.
 func TestClaimReadinessReleaseCatalogueIsProjectedOnlyIntoTheCensus(t *testing.T) {
 	const base = "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\n"
 	const catalogue = `{"schema":1,"release":"v2.0.0"}`
@@ -218,5 +218,51 @@ func TestClaimReadinessReleaseCatalogueIsProjectedOnlyIntoTheCensus(t *testing.T
 	otherMaps, otherPods := censusRender(t, withRelease(true, other))
 	if len(otherMaps) != 1 || otherMaps[0].Name == cm.Name || censusSources(otherPods["user-management"])[3].ConfigMap.Name != otherMaps[0].Name {
 		t.Fatalf("a changed catalogue reused the ConfigMap name %s", cm.Name)
+	}
+}
+
+func TestOwnerEnrolmentProjections(t *testing.T) {
+	const base = "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\nclaimReadinessCensus:\n  enabled: true\n  release: catalogue\n"
+	for _, snapshot := range []bool{false, true} {
+		input := base
+		dm := "dc-devicechain-owner-device-management"
+		if snapshot {
+			input += "fleetSnapshotScalePreview:\n  enabled: true\n"
+			dm = "dc-devicechain-snapshot-scale"
+		}
+		_, pods := censusRender(t, input)
+		owners := map[string]string{"device-management": dm, "command-delivery": "dc-devicechain-owner-command-delivery"}
+		for area, account := range owners {
+			p := pods[area]
+			if p.ServiceAccountName != account || p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken {
+				t.Fatalf("wrong account for %s", area)
+			}
+		}
+		for area, p := range pods {
+			found := false
+			for _, v := range p.Volumes {
+				if v.Name != "owner-enrolment" {
+					continue
+				}
+				found = true
+				if area == "user-management" {
+					if v.Secret == nil || v.Secret.SecretName != "dc-devicechain-owner-tls" {
+						t.Fatal("issuer TLS mount missing")
+					}
+					continue
+				}
+				if owners[area] == "" || v.Projected == nil || len(v.Projected.Sources) != 2 {
+					t.Fatalf("unexpected owner projection for %s", area)
+				}
+				token := v.Projected.Sources[0].ServiceAccountToken
+				ca := v.Projected.Sources[1].ConfigMap
+				if token == nil || token.Path != "token" || token.Audience != "devicechain/claims/v2/enrol" || token.ExpirationSeconds == nil || *token.ExpirationSeconds != 600 || ca == nil || ca.Name != "dc-devicechain-owner-ca" {
+					t.Fatalf("incorrect owner credential for %s", area)
+				}
+			}
+			if found != (area == "user-management" || owners[area] != "") {
+				t.Fatalf("wrong owner mount for %s", area)
+			}
+		}
 	}
 }

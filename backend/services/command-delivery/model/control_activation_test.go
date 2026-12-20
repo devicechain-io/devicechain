@@ -37,6 +37,13 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
 	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeEnforce, Effective: control.ModeEnforce, Revision: 3}).Error)
 	require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").UpdateColumn("activation_epoch", 17).Error)
+	// Some tests present SQLite as PostgreSQL. It has no database clock: any stored time does.
+	require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:clock", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SELECT clock_timestamp()" {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT synced_at FROM control_admission_policies LIMIT 1")
+		}
+	}))
 	installReleasedCommandOwner(t, db, 17, 3)
 	now := time.Now().UTC()
 	require.NoError(t, db.Create(&commandControlFloor{TenantId: "acme", Generation: 7, CoverageEpoch: 4,
@@ -678,17 +685,17 @@ func TestPreparedCommandGrantsMustSettle(t *testing.T) {
 	require.True(t, won)
 	stamp := control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4}
 	require.NoError(t, api.RDB.DB(ctx).Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
-	clear, err := api.CommandGrantsClear(ctx, stamp)
+	_, clear, err := api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.False(t, clear)
 	_, won, err = api.ParkClaim(ctx, cmd.Token, nonce)
 	require.NoError(t, err)
 	require.True(t, won)
-	clear, err = api.CommandGrantsClear(ctx, stamp)
+	_, clear, err = api.CommandGrantsClear(ctx, stamp)
 	require.NoError(t, err)
 	require.True(t, clear)
 	stamp.Epoch--
-	clear, err = api.CommandGrantsClear(ctx, stamp)
+	_, clear, err = api.CommandGrantsClear(ctx, stamp)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, clear)
 }
@@ -703,7 +710,7 @@ func TestCommandDrainRequiresTableLock(t *testing.T) {
 		require.Equal(t, `LOCK TABLE "command-delivery".commands IN SHARE MODE`, tx.Statement.SQL.String())
 		tx.AddError(context.DeadlineExceeded)
 	}))
-	clear, err := api.CommandGrantsClear(ctx, stamp)
+	_, clear, err := api.CommandGrantsClear(ctx, stamp)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, clear)
 }

@@ -1,15 +1,15 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { bulkAccess } from '@/routes/bulk-changes/access';
 import { lazy } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
-import { hasAuthority, isScoped } from '@devicechain/client';
+import { isScoped } from '@devicechain/client';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { LoadingState } from '@/components/ui/loading-state';
 import LoginPage from '@/routes/Login';
 import AppLayout from '@/routes/AppLayout';
-import Home from '@/routes/Home';
 import { AreaGate } from '@/components/AreaUnavailable';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { AREA } from '@/lib/capabilities';
@@ -21,6 +21,7 @@ import { scopedRouteAllowed } from '@/lib/scope';
 // on first visit, so the first download carries only what those three need.
 const LoginSsoCompletePage = lazy(() => import('@/routes/LoginSsoComplete'));
 const SecurityPage = lazy(() => import('@/routes/SecurityPage'));
+const Home = lazy(() => import('@/routes/Home'));
 const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
@@ -116,7 +117,7 @@ function ProtectedRoute() {
 
 function BulkChangesGate() {
   const { claims } = useAuth();
-  return hasAuthority(claims, 'device:read') ? <Outlet /> : <Navigate to="/" replace />;
+  return bulkAccess(claims).read ? <Outlet /> : <Navigate to="/" replace />;
 }
 
 export default function App() {

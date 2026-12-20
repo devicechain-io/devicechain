@@ -19,26 +19,31 @@
 
 import * as React from 'react';
 
+import { TextTooltip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 export interface ToggleButtonProps
-  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'aria-pressed'> {
+  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'aria-pressed' | 'title'> {
   pressed: boolean;
+  tooltip?: string;
 }
 
 export const ToggleButton = React.forwardRef<HTMLButtonElement, ToggleButtonProps>(
-  ({ pressed, className, ...props }, ref) => (
-    <button
-      ref={ref}
-      type="button"
-      aria-pressed={pressed}
-      className={cn(
-        'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        className,
-      )}
-      {...props}
-    />
-  ),
+  ({ pressed, tooltip, className, ...props }, ref) => {
+    const button = (
+      <button
+        ref={ref}
+        type="button"
+        aria-pressed={pressed}
+        className={cn(
+          'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          'disabled:cursor-not-allowed disabled:opacity-50',
+          className,
+        )}
+        {...props}
+      />
+    );
+    return tooltip ? <TextTooltip text={tooltip}>{button}</TextTooltip> : button;
+  },
 );
 ToggleButton.displayName = 'ToggleButton';

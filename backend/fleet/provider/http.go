@@ -110,24 +110,34 @@ func BuildCatalog(buildRelease string) ResolveAreas {
 }
 
 type handler struct {
-	store  Store
-	verify VerifyToken
-	areas  ResolveAreas
-	maxAge time.Duration
-	now    func() time.Time
+	store   Store
+	verify  VerifyToken
+	browser *BrowserLogin
+	areas   ResolveAreas
+	maxAge  time.Duration
+	now     func() time.Time
 }
 
 // releaseTag is a release tag with a leading v and no leading zeros. It is spelled here
 // rather than borrowed from the rollout fence, which the provider does not consume.
 var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
 
-// NewReleaseHandler serves the released fleet-provider binary. Prereleases can serve
-// inventory, but they cannot resolve declarations against the stable release catalog.
+// NewReleaseHandler serves the released fleet-provider binary without a browser login.
 func NewReleaseHandler(store Store, validate func(token string) (*auth.Claims, error),
 	issuer, release string, maxAge time.Duration) (http.Handler, error) {
+	return NewConsoleHandler(store, validate, issuer, release, maxAge, nil)
+}
+
+// NewConsoleHandler optionally adds the same-origin console to the provider API.
+func NewConsoleHandler(store Store, validate func(token string) (*auth.Claims, error),
+	issuer, release string, maxAge time.Duration, browser *BrowserLogin) (http.Handler, error) {
 	base, _, prerelease := strings.Cut(release, "-")
 	if !prerelease {
-		return NewStockHandler(store, validate, issuer, release, maxAge)
+		areas, err := StockCatalog(release)
+		if err != nil {
+			return nil, err
+		}
+		return newIdentityHandler(store, validate, issuer, areas, maxAge, browser)
 	}
 	if _, err := version.ParseSemantic(release); err != nil || !releaseTag.MatchString(release) {
 		return nil, errors.New("invalid provider prerelease tag")
@@ -135,9 +145,7 @@ func NewReleaseHandler(store Store, validate func(token string) (*auth.Claims, e
 	if err := checkBuildRelease(base); err != nil {
 		return nil, err
 	}
-	return newIdentityHandler(store, validate, issuer, func(string, string, []string) ([]string, error) {
-		return nil, ErrUnknownRelease
-	}, maxAge)
+	return newIdentityHandler(store, validate, issuer, releaseResolver(release), maxAge, browser)
 }
 
 // NewStockHandler admits identity tokens and resolves declarations against StockCatalog
@@ -148,12 +156,12 @@ func NewStockHandler(store Store, validate func(token string) (*auth.Claims, err
 	if err != nil {
 		return nil, err
 	}
-	return newIdentityHandler(store, validate, issuer, areas, maxAge)
+	return newIdentityHandler(store, validate, issuer, areas, maxAge, nil)
 }
 
 func newIdentityHandler(store Store, validate func(token string) (*auth.Claims, error),
-	issuer string, areas ResolveAreas, maxAge time.Duration) (http.Handler, error) {
-	if validate == nil || issuer == "" {
+	issuer string, areas ResolveAreas, maxAge time.Duration, browser *BrowserLogin) (http.Handler, error) {
+	if validate == nil || issuer == "" || (browser != nil && browser.issuers[IdentityIssuerBuiltin].issuer != issuer) {
 		return nil, errors.New("provider requires a token validator and issuer")
 	}
 	verify := func(_ context.Context, token string) (Actor, error) {
@@ -163,15 +171,22 @@ func newIdentityHandler(store Store, validate func(token string) (*auth.Claims, 
 		}
 		return ActorFromIdentity(claims, issuer)
 	}
-	return NewHandler(store, verify, areas, maxAge)
+	return newHandler(store, verify, areas, maxAge, browser)
 }
 
 func NewHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time.Duration) (http.Handler, error) {
+	return newHandler(store, verify, areas, maxAge, nil)
+}
+
+func newHandler(store Store, verify VerifyToken, areas ResolveAreas, maxAge time.Duration, browser *BrowserLogin) (http.Handler, error) {
 	if store == nil || verify == nil || areas == nil || maxAge <= 0 {
 		return nil, errors.New("provider requires a store, token verifier, release catalog and observation lifetime")
 	}
 	mux := http.NewServeMux()
-	(&handler{store: store, verify: verify, areas: areas, maxAge: maxAge, now: time.Now}).registerRoutes(mux.HandleFunc)
+	(&handler{store: store, verify: verify, browser: browser, areas: areas, maxAge: maxAge, now: time.Now}).registerRoutes(mux.HandleFunc)
+	if browser != nil {
+		return browser.console(mux), nil
+	}
 	return mux, nil
 }
 
@@ -196,13 +211,17 @@ type projectHandler func(http.ResponseWriter, *http.Request, string, Actor)
 func (h *handler) require(permission string, next projectHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := auth.BearerToken(r.Header)
-		if !ok {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			fail(w, http.StatusUnauthorized, CodeUnauthorized)
-			return
+		var actor Actor
+		var err error
+		if h.browser != nil && (len(r.CookiesNamed(sessionCookie)) != 0 || len(r.Header.Values("X-Fleet-Session")) != 0) {
+			actor, err = h.browser.actor(w, r)
+			if errors.Is(err, errStandingUnavailable) {
+				fail(w, http.StatusServiceUnavailable, "StandingUnavailable")
+				return
+			}
+		} else if token, ok := auth.BearerToken(r.Header); ok {
+			actor, err = h.verify(r.Context(), token)
 		}
-		actor, err := h.verify(r.Context(), token)
 		if err != nil || actor.Issuer == "" || actor.Subject == "" || actor.Incarnation == "" || actor.Sid == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			fail(w, http.StatusUnauthorized, CodeUnauthorized)
@@ -352,6 +371,7 @@ type areaDiff struct {
 }
 
 type releaseCatalogRefusal struct {
+	Reason  string `json:"reason,omitempty"`
 	Code    string `json:"code"`
 	Release string `json:"release"`
 }
@@ -407,9 +427,11 @@ func (h *handler) plan(w http.ResponseWriter, r *http.Request, project string, a
 	}
 	plan, err := h.store.RecordPlan(r.Context(), record, actor, h.areas)
 	if errors.Is(err, ErrUnknownRelease) {
-		writeJSON(w, http.StatusUnprocessableEntity, releaseCatalogRefusal{
-			Code: "ReleaseCatalogUnavailable", Release: record.Spec.ImageVersion,
-		})
+		refusal := releaseCatalogRefusal{Code: "ReleaseCatalogUnavailable", Release: record.Spec.ImageVersion}
+		if errors.Is(err, errCandidateMismatch) {
+			refusal.Reason = "PrereleaseCatalogMismatch"
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, refusal)
 		return
 	}
 	if errors.Is(err, errUnresolvedDeclaration) {

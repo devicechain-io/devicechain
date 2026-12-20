@@ -76,6 +76,7 @@ export { TenantBasemapProvider, useTenantBasemap } from './basemap-context';
 // The alternative to a host-supplied worker URL is MapLibre's own runtime derivation,
 // which no bundler can follow, and which fails as a map that renders nothing at all.
 export { MapRuntimeProvider, useMapRuntime, type MapRuntime } from './map-runtime-context';
+export { Sparkline, type TrendPoint } from './sparkline';
 
 // The typed schema for each widget's options bag: what the renderer reads, at what type,
 // with what legal values. WidgetOptions<T> types code that BUILDS options;
@@ -133,6 +134,7 @@ export { MapWidget } from './widgets/map';
 // is configured. Exported so the console's fence editor and this package's map
 // widget cannot end up drawing two different worlds; the geometry itself stays
 // behind a dynamic import inside that module, so naming it here costs nothing.
+// themeLandStyle lets separately hosted maps use the same local palette and repaint in place.
 export {
   placeable,
   projectToPanel,
@@ -140,6 +142,7 @@ export {
   formatDegrees,
   rasterStyleFor,
   landStyleFrom,
+  themeLandStyle,
   loadLandStyle,
   BUNDLED_BASEMAP_ATTRIBUTION,
   type PlaceableLocation,

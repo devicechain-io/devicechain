@@ -363,6 +363,8 @@ export const FRAME_BORDER_WIDTHS = [0, 1, 2, 3] as const;
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
 export const FRAME_HEADERS = ['auto', 'show', 'hide'] as const;
 export type FrameHeader = (typeof FRAME_HEADERS)[number];
+export type FrameElevation = 'flat' | 'raised' | 'floating';
+export type CanvasDepth = 'solid' | 'glass';
 
 export interface FrameBorder {
   width?: FrameBorderWidth;
@@ -382,6 +384,8 @@ export interface WidgetFrameSpec {
   padding?: SpaceTokenName;
   background?: ThemeColorToken | 'transparent';
   header?: FrameHeader;
+  /** Resting elevation on a Depth board. */
+  elevation?: FrameElevation;
 }
 
 // A frame with every field decided: what the renderer hands the widget frame.
@@ -391,6 +395,7 @@ export interface ResolvedFrame {
   padding: SpaceTokenName;
   background: ThemeColorToken | 'transparent';
   header: FrameHeader;
+  elevation?: FrameElevation;
 }
 
 // The type a widget is given when its stored type is not one this build knows — one a
@@ -578,6 +583,8 @@ export interface Canvas {
   density?: CanvasDensity;
   // Absent = `standard`.
   palette?: CanvasPalette;
+  /** Optional presentation hint. Older viewers can draw the board without it. */
+  depth?: CanvasDepth;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -716,6 +723,8 @@ export interface DashboardDefinition {
   slots?: Record<string, SlotDefinition>;
   // The board's time range (D-1). Optional: a board that names none draws the default hour.
   timeRange?: BoardTimeRange;
+  /** Optional presentation for the kiosk viewer. The authored board layout remains independent. */
+  broadcast?: import('./broadcast').BroadcastShow;
   // Set by the parser, NEVER stored: the schemaVersion of the document this definition was
   // converted from, when it was stored in an older format and its layout was mapped onto the
   // current grid approximately. An editor shows a "review the layout" notice while it is set;

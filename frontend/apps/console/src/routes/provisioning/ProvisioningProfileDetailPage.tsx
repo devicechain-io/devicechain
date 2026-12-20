@@ -179,7 +179,6 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
       titleAdornment={profile.name ? <CopyToken value={profile.token} className="max-sm:max-w-24" /> : undefined}
       banner="devices"
       description={<ProfileBadges profile={profile} />}
-      stackActionsOnMobile
       action={
         canWrite ? (
           <div className="flex flex-wrap items-center gap-2">

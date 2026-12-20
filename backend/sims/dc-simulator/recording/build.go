@@ -37,7 +37,8 @@ const (
 	// was written by version 2 and its `declaredMetrics` added afterwards from DeclaredByType over
 	// the same sitepulse manifest, which is exactly what version 3 writes; its converter.version
 	// still says 2, because version 2 is what read its rows back from the platform.
-	ProducerVersion = 3
+	// Version 4 preserves elevation when the source positions include it.
+	ProducerVersion = 4
 )
 
 // BoardMeasurements are the measurements the sitepulse board shows, and the only ones a
@@ -72,10 +73,10 @@ type Row struct {
 
 // Fix is one stored position read back from the platform.
 type Fix struct {
-	Device              string
-	At                  time.Time
-	Latitude, Longitude float64
-	Heading, Speed      *float64
+	Device                    string
+	At                        time.Time
+	Latitude, Longitude       float64
+	Elevation, Heading, Speed *float64
 }
 
 // Platform is what Build reads from the running instance: the stored measurements and
@@ -248,12 +249,13 @@ type Recording struct {
 		Events    []recAlarmEvent `json:"events"`
 	} `json:"alarms"`
 	Locations struct {
-		D   []int      `json:"d"`
-		T   []int64    `json:"t"`
-		Lat []float64  `json:"lat"`
-		Lon []float64  `json:"lon"`
-		Hdg []*float64 `json:"hdg"`
-		Spd []*float64 `json:"spd"`
+		D    []int      `json:"d"`
+		T    []int64    `json:"t"`
+		Lat  []float64  `json:"lat"`
+		Lon  []float64  `json:"lon"`
+		Elev []*float64 `json:"elev,omitempty"`
+		Hdg  []*float64 `json:"hdg"`
+		Spd  []*float64 `json:"spd"`
 	} `json:"locations"`
 }
 
@@ -511,8 +513,11 @@ func Build(ctx context.Context, p Platform, o Options) (*Recording, Report, erro
 			if !ok {
 				return nil, rep, refuse("the platform holds a %s position at %s that the device never sent", f.Device, f.At.Format(time.RFC3339Nano))
 			}
+			elevation, sentElevation := pub.values["elevation"]
 			if !sameNumber(pub.values["latitude"], f.Latitude, coordinateTolerance) ||
 				!sameNumber(pub.values["longitude"], f.Longitude, coordinateTolerance) ||
+				(sentElevation != (f.Elevation != nil)) ||
+				(f.Elevation != nil && !sameNumber(elevation, *f.Elevation, columnTolerance)) ||
 				(f.Heading != nil && !sameNumber(pub.values["heading"], *f.Heading, columnTolerance)) ||
 				(f.Speed != nil && !sameNumber(pub.values["speed"], *f.Speed, columnTolerance)) {
 				return nil, rep, refuse("the platform's %s position at %s is not the one the device sent", f.Device, f.At.Format(time.RFC3339Nano))
@@ -541,6 +546,12 @@ func Build(ctx context.Context, p Platform, o Options) (*Recording, Report, erro
 		rec.Locations.T = append(rec.Locations.T, f.t)
 		rec.Locations.Lat = append(rec.Locations.Lat, f.fix.Latitude)
 		rec.Locations.Lon = append(rec.Locations.Lon, f.fix.Longitude)
+		if f.fix.Elevation != nil && rec.Locations.Elev == nil {
+			rec.Locations.Elev = make([]*float64, len(rec.Locations.T)-1)
+		}
+		if rec.Locations.Elev != nil {
+			rec.Locations.Elev = append(rec.Locations.Elev, f.fix.Elevation)
+		}
 		rec.Locations.Hdg = append(rec.Locations.Hdg, f.fix.Heading)
 		rec.Locations.Spd = append(rec.Locations.Spd, f.fix.Speed)
 	}

@@ -60,8 +60,9 @@ Subject is the actual pod UID for HANDOFFS_CLEAR and ISSUER_IDLE, otherwise `sto
 | --- | --- | --- |
 | `stored-receipt` | user-management | every receipt in the journal except a release |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
-| `key-endorsement`, `activation-binding` | user-management | reserved for owner enrolment and owner operations |
-| `owner-operation` | an owner's per-boot key | reserved for owner endpoints |
+| `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
+| `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
+| `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
 
 user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
 
@@ -70,6 +71,44 @@ A start only reads the key. A missing or unreadable key blocks activation (`ACTI
 The signature does not name the instance. A database restored under another name must still verify its own receipts, so a copied database is the same trust domain as its original. Owner enrolment binds the instance on its own channel.
 
 `iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
+
+## Owner enrolment
+
+Each device-management and command-delivery process makes an Ed25519 key at start and keeps it only in memory. No table holds it. With the optional census and a release catalogue, the process enrols that key every 30 seconds over TLS 1.3 on port 8444. Where a NetworkPolicy is enabled and enforced, only those two areas can reach it. Everywhere else any pod can dial it, so the listener limits connections and requests per source address and in total, and refuses what it can before it reads the registry or asks Kubernetes. Its projected token has an audience of its own.
+
+user-management asks Kubernetes to review the token, then reads the live pod: namespace, account, UIDs, labels, one container, and an image digest that the catalogue gives to that area. It answers a challenge that is good once, for 15 seconds, on that replica, for that token. After the proof of possession it reviews the workload again. The registry key then signs a statement that names the instance and the running container (`OwnerBoot`). It lasts two minutes at most and never outlives the token.
+
+Enrolment never creates the registry key. Until the first activation makes one, the endpoint answers 503 before it reviews anything, and the owner treats that as normal. Nothing gates on enrolment. A verifier supplies the boot it expects from its own reading of the cluster, never from the statement.
+
+## Owner operations
+
+user-management asks for each receipt with a signed `OwnerOperation`. It names the round, the receipt, the one process that must answer (`OwnerBoot`) and a deadline at most 15 minutes ahead. `OwnerProcess.Answer` opens it with the registry key of the last enrolment, hands it to the service to apply, and signs an `OwnerReceipt` over the exact request with the process key. After a key rotation an owner refuses until it has enrolled again. `OwnerOperation.VerifyReceipt` is the collector's side.
+
+Each caller has one registry lookup for each kind of evidence:
+
+| Caller | Evidence | Lookup |
+| --- | --- | --- |
+| owner, `Answer` | the request | only the key of its last enrolment |
+| collector, `VerifyReceipt` | the request and the owner's endorsement | `CollectorKeys.Live`: the active key. A retired key is refused, so after a rotation the collector signs a new request and waits for the owner to enrol again |
+| collector, `VerifyReceipt` | the RELEASE inside a RELEASED request | `CollectorKeys.Stored`: retired keys too |
+| coordinator and journal | stored receipts | `ActivationSigner.Verify`: retired keys too |
+
+The signature makes a request authentic, not applicable. The owner still compares tenant, placement, erasure floor, deadline and its own state under its exclusive lock, and returns the database time of that transaction. A receipt given before COMMIT expires at the deadline. ACK and RELEASED do not expire.
+
+| Receipt | device-management | command-delivery |
+| --- | --- | --- |
+| STAGED | stage and identity written together | the same, and no open attempt |
+| WRITERS_IDLE | stage read back under the exclusive lock | the same. It never creates a stage |
+| GRANTS_CLEAR | never | no SENT command behind the stage, dated by the transaction that checked |
+| HANDOFFS_CLEAR | never | **refused**: while a tenant is in SHADOW no table accounts for a handoff in progress |
+| ACK | commit, then read back | the same, with the dispatch gate bound to device-management's purge floor |
+| RELEASED | release stored, stage removed | the same |
+
+A RELEASED request carries user-management's stored RELEASE evidence, and the owner stores those bytes. Its signer may be a rotated key that the owner cannot look up, so the signature on the request vouches for it. The owner checks that it states this operation, round and census.
+
+**A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
+
+No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
 
 ## Owner state
 

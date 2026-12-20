@@ -6,7 +6,9 @@ package bootstrap
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,6 +28,26 @@ func validProviderPlan() providerPlan {
 
 func providerTestInputs() map[string][]byte {
 	return map[string][]byte{"identity-owner": []byte(rand.Text()), "identity-runtime": []byte(rand.Text()), "fleet-owner": []byte(rand.Text()), "fleet-runtime": []byte(rand.Text())}
+}
+
+func TestProviderPlanRequiresIssuerOrigin(t *testing.T) {
+	p := validProviderPlan()
+	p.Issuer += ":8443"
+	p.ExternalIssuer, p.ExternalClient = "https://external.example.org/realms/fleet", "external-fleet"
+	path := filepath.Join(t.TempDir(), "plan.json")
+	options := ProviderOptions{Operation: "plan", Plan: path, Context: "management", Namespace: "fleet"}
+	check := func(plan providerPlan) error {
+		data, err := json.Marshal(plan)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0600))
+		return RunProvider(t.Context(), options, io.Discard)
+	}
+	require.NoError(t, check(p))
+	for _, suffix := range []string{"/um", "/", "/%75m", "?", "#"} {
+		copy := p
+		copy.Issuer += suffix
+		require.ErrorContains(t, check(copy), "https://host[:port]")
+	}
 }
 
 func TestProviderTarget(t *testing.T) {

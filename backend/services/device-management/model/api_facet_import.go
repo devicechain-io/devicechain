@@ -120,7 +120,7 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 		}
 		*created = *receipt.Changes[0].After
 		audit = receipt
-		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, created.EntityType, created.EntityId, created.AttrKey, created.Scope)
+		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, created.EntityType, created.EntityId, created.AttrKey, created.Scope, stamp)
 		return err
 	})
 	if errors.Is(err, errMembershipReplayed) {
@@ -152,6 +152,10 @@ func (r *FacetValueImportRowResult) refuse(err error) {
 			return
 		case CodeConfigurationTooLarge:
 			r.fail("REFUSED", refusal.Code, "facet value would exceed the device configuration document limit; reduce the configuration values")
+			return
+		case control.CodeControlHold, control.CodeControlClaim:
+			// The message names the key, which may be another one than this row's.
+			r.fail("REFUSED", refusal.Code, refusal.Message+"; import this row again once the claim is released")
 			return
 		}
 	}

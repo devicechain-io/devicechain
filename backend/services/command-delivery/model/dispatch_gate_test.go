@@ -309,7 +309,7 @@ func TestDispatchGrantInspection(t *testing.T) {
 	a := f.reserve(t).Body.Attempts[0]
 	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", a.CommandID).UpdateColumn("status", CommandTimeout.String()).Error)
 	require.NoError(t, f.db.Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
-	clear, err := f.API.CommandGrantsClear(f.ctx, control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4})
+	_, clear, err := f.API.CommandGrantsClear(f.ctx, control.PolicyStamp{Tenant: "acme", Epoch: 18, Revision: 4})
 	require.NoError(t, err)
 	require.False(t, clear)
 }
@@ -448,8 +448,8 @@ func TestDispatchReservationJournal(t *testing.T) {
 func TestDispatchGateActivationReadback(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	op := commandOperation{Binding: controljournal.ActivationBinding{TenantId: "acme", Incarnation: 1, ErasureEpoch: new(int64),
-		Epoch: 18, Revision: 4, Target: control.ModeEnforce, RequestID: "provision"}, SignedBinding: []byte("signed"), Phase: controljournal.OwnerPrepared}
-	apply := func() error { return api.applyCommandOperation(ctx, op, func(commandOperation) error { return nil }) }
+		Epoch: 18, Revision: 4, Target: control.ModeEnforce, RequestID: "provision"}, SignedBinding: []byte("signed"), Phase: controljournal.OwnerPrepared, Deadline: time.Now().Add(time.Minute)}
+	apply := func() error { _, err := api.applyCommandOperation(ctx, op); return err }
 	require.NoError(t, apply())
 	op.Phase = controljournal.OwnerCommitted
 	require.ErrorIs(t, apply(), errControlDeferred)

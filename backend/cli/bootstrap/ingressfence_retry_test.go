@@ -5,9 +5,11 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +48,7 @@ case "$1" in
     for arg in "$@"; do case "$arg" in -out=*) : > "${arg#-out=}" ;; esac; done
     ;;
   apply)
+    printf "%s\n" "$@" >> "$0.apply-args"
     echo x >> "$0.applies"
     if [ "$(wc -l < "$0.applies")" = 1 ]; then
       ` + firstApply + `
@@ -71,6 +74,99 @@ func applyCount(t *testing.T, bin string) int {
 		t.Fatal(err)
 	}
 	return strings.Count(string(b), "x")
+}
+
+func TestApplyRechecksClusterAndLease(t *testing.T) {
+	for _, root := range []string{"cluster", "instance"} {
+		for _, change := range []string{"server", "holder", "before first apply", "during admission wait"} {
+			t.Run(root+"/"+change, func(t *testing.T) {
+				inHome(t)
+				failure := fenceChartDownloadFailure
+				if change == "during admission wait" {
+					failure = realThroughHelm
+				}
+				bin := fenceTofu(t, `echo '`+failure+`' >&2; exit 1`)
+				st, steal := heldState(t, &State{KubeContext: testKubeContext, ClusterUID: testClusterUID})
+				want := 1
+				if change == "before first apply" {
+					steal()
+					want = 0
+				}
+				prev, prevWait := chartDownloadSleep, waitForCNPGAdmission
+				t.Cleanup(func() { chartDownloadSleep, waitForCNPGAdmission = prev, prevWait })
+				waitForCNPGAdmission = func(context.Context, string, time.Duration) error {
+					steal()
+					return nil
+				}
+				chartDownloadSleep = func(context.Context, time.Duration) error {
+					if change == "server" {
+						kubeFixture(t, filepath.Dir(bin), "kubeconfig", testKubeContext, map[string]string{testKubeContext: "other.invalid"})
+					} else {
+						steal()
+					}
+					return nil
+				}
+				var err error
+				if root == "cluster" {
+					writeClusterState(t, testClusterUID, nginxStateJSON(false, "", ""))
+					vars := []string{"enable_ingress_nginx=false", "ingress_nginx_is_foreign=true"}
+					tf, openErr := prepareClusterPrereqs(t.Context(), st, vars)
+					if openErr != nil {
+						t.Fatal(openErr)
+					}
+					_, err = applyClusterPrereqs(t.Context(), st, tf, vars, infraNamespace)
+				} else {
+					tf, openErr := newTofuExec(t.TempDir(), bin, testKubeContext)
+					if openErr != nil {
+						t.Fatal(openErr)
+					}
+					err = applyInstanceInfra(t.Context(), st, tf, nil)
+				}
+				if n := applyCount(t, bin); n != want || err == nil ||
+					change == "server" && !strings.Contains(err.Error(), "refusing to run OpenTofu") ||
+					change != "server" && !errors.Is(err, ErrClaimLost) {
+					t.Fatalf("expected refusal after %d applies, got %d applies and %v", want, n, err)
+				}
+			})
+		}
+	}
+}
+
+func TestApplyRebuildsTheArgumentsAfterChartDownloadBackoff(t *testing.T) {
+	bin := fenceTofu(t, "echo '"+fenceChartDownloadFailure+"' >&2; exit 1")
+	first := os.Getenv("KUBECONFIG")
+	second := kubeFixture(t, filepath.Dir(bin), "replacement", testKubeContext, map[string]string{testKubeContext: "unused.invalid"})
+	tf, err := newTofuExec(t.TempDir(), bin, testKubeContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := chartDownloadSleep
+	t.Cleanup(func() { chartDownloadSleep = prev })
+	chartDownloadSleep = func(context.Context, time.Duration) error {
+		t.Setenv("KUBECONFIG", second)
+		return nil
+	}
+	err = tf.Apply(t.Context(), applyVar("example=kept"))
+	if applyCount(t, bin) != 2 || err == nil || !strings.Contains(err.Error(), "second attempt ran") {
+		t.Fatalf("expected two attempts against the same cluster, got %v", err)
+	}
+	b, err := os.ReadFile(bin + ".apply-args")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, arg := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(arg, "kubeconfig_") || strings.HasPrefix(arg, "example=") {
+			got = append(got, arg)
+		}
+	}
+	want := []string{
+		"example=kept", "kubeconfig_path=" + first, "kubeconfig_context=" + testKubeContext,
+		"example=kept", "kubeconfig_path=" + second, "kubeconfig_context=" + testKubeContext,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("apply variables = %q, want %q", got, want)
+	}
 }
 
 // runFencedApply drives the real apply with the variables of a plain install of a cluster with a

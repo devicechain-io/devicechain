@@ -14,11 +14,11 @@
   "schemaVersion": 3,
   "slots": {
     "focus": {
-      "label": "Featured device",
+      "label": "templateLabelFeaturedDevice",
       "type": "device"
     }
   },
-  "title": "Fleet overview",
+  "title": "templateFleetOverviewName",
   "widgets": [
     {
       "id": "w-title",
@@ -34,7 +34,7 @@
       "options": {
         "align": "left",
         "fontSize": 20,
-        "text": "Fleet overview"
+        "text": "templateFleetOverviewName"
       },
       "type": "label"
     },
@@ -52,7 +52,7 @@
       "options": {
         "severity": "CRITICAL",
         "state": "ACTIVE",
-        "title": "Critical"
+        "title": "templateLabelCritical"
       },
       "type": "alarm-count"
     },
@@ -70,7 +70,7 @@
       "options": {
         "severity": "MAJOR",
         "state": "ACTIVE",
-        "title": "Major"
+        "title": "templateLabelMajor"
       },
       "type": "alarm-count"
     },
@@ -88,7 +88,7 @@
       "options": {
         "severity": "MINOR",
         "state": "ACTIVE",
-        "title": "Minor"
+        "title": "templateLabelMinor"
       },
       "type": "alarm-count"
     },
@@ -106,7 +106,7 @@
       "options": {
         "severity": "WARNING",
         "state": "ACTIVE",
-        "title": "Warning"
+        "title": "templateLabelWarning"
       },
       "type": "alarm-count"
     },
@@ -125,7 +125,7 @@
         "maxRows": 50,
         "selectionTarget": "focus",
         "state": "ACTIVE",
-        "title": "Active alarms - select one to focus"
+        "title": "templateLabelSelectAlarm"
       },
       "type": "alarm-table"
     },
@@ -148,7 +148,10 @@
         }
       },
       "options": {
-        "title": "Featured device"
+        "title": "templateLabelFeaturedDevice",
+        "unit": "°C",
+        "min": 15,
+        "max": 30
       },
       "type": "timeseries-chart"
     },
@@ -172,7 +175,7 @@
         }
       },
       "options": {
-        "title": "Where it is"
+        "title": "templateLabelLocation"
       },
       "type": "map"
     }

@@ -332,6 +332,7 @@ export async function listCommands(opts: {
   deviceToken: string;
   pageNumber: number;
   pageSize: number;
+  statuses?: string[];
 }): Promise<CommandSearchResults> {
   return (
     await gql('command-delivery', COMMANDS, {
@@ -339,6 +340,7 @@ export async function listCommands(opts: {
         pageNumber: opts.pageNumber,
         pageSize: opts.pageSize,
         deviceToken: opts.deviceToken,
+        ...(opts.statuses ? { statuses: opts.statuses } : {}),
       },
     })
   ).commands;

@@ -7,6 +7,7 @@
 // authoring in the console gets real pickers). Selection stores the entity TOKEN
 // — the value dashboard datasources reference.
 
+import { isForbiddenError } from '@devicechain/client';
 import { listAll } from '@/lib/api/list-all';
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -141,7 +142,14 @@ export function EntityPicker(props: PickerProps) {
 }
 
 function FetchingPicker(props: PickerProps) {
-  const { current, error, loading } = useQuery(() => loadEntities(props.kind), [props.kind]);
+  const { current, error, loading } = useQuery(
+    () => loadEntities(props.kind).catch((err: unknown) => {
+      if (isForbiddenError(err)) return null;
+      throw err;
+    }),
+    [props.kind],
+  );
+  if (current === null) return null;
   return <PickerBody {...props} catalogue={{ current, error, loading }} />;
 }
 

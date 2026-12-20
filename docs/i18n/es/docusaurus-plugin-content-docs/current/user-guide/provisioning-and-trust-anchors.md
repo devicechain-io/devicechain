@@ -174,8 +174,8 @@ Abre un perfil por certificado y busca **Renovación de certificados** (Vista pr
 con el permiso `device:write` pueden cambiar la política con **Guardar configuración de renovación**.
 
 - **Permitir la renovación de certificados en el dispositivo** está desactivado por defecto.
-- **Periodo de gracia (segundos)** vale cero por defecto. Permite renovar hasta siete días después
-  de que caduque el certificado anterior. El periodo de gracia nunca amplía la validez para autenticarse.
+- **Periodo de gracia** vale cero por defecto. Se introduce en horas o días, hasta siete días, y se
+  guarda en segundos enteros. Permite renovar durante ese tiempo después de que caduque el certificado anterior. El periodo de gracia nunca amplía la validez para autenticarse.
 - **Retirar el certificado anterior cuando el de reemplazo se conecte correctamente por primera vez**
   está desactivado por defecto. Si está desactivado, el certificado anterior caduca en la fecha prevista.
 

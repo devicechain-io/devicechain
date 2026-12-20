@@ -5232,7 +5232,7 @@ dcctl sim create <name> [flags]
   -h, --help[=true|false]            help for create
       --host-header string           Host the instance Gateway routes on, when --server is an address (an IP or localhost) rather than that host; the sim presents it too (default: the instance's recorded host)
       --ingress string               device-plane HTTP ingress base URL (default http(s)://<server>:8081)
-      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse, officepulse) (default "devicepulse")
+      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse, officepulse, drone-race) (default "devicepulse")
       --mqtt-broker string           NATS MQTT gateway a scenario's command far end dials (default: the local cluster's published MQTT port on a loopback --server, else ssl://<server>:1883; set it explicitly for any other topology)
       --mqtt-insecure[=true|false]   skip verification of the MQTT gateway's certificate (defaults ON without --tls, since a local bring-up's gateway cert is self-signed; pass --mqtt-insecure=false to force verification)
       --seed int                     deterministic generation seed for the sim's populations (default 1)
@@ -5284,17 +5284,9 @@ The shared owner address an earlier simulator attached loses its membership here
 never deleted. Anyone else -- including an account that merely carries the sim's tag -- is not
 touched, and the tenant delete will say so.
 
-🔴 THE NAME STAYS TAKEN UNTIL THE PURGE FINISHES. 'dcctl sim create \<name>' refuses a
-name whose tenant is still being deleted, and that refusal is the point: the tenant
-token is the key every functional area stores its rows under, so a sim recreated at a
-name whose data is still there would attach to the previous run's devices, dashboards
-and telemetry instead of starting clean. Once every area reports its rows reclaimed the
-name is free again.
-
-What this does NOT delete, yet: those rows in the other functional areas. Nothing
-cascades a tenant delete to them today, so they are kept (telemetry too, unless the
-instance opted in to a retention policy) until the tenant purge reclaims them — which
-means, until that sweep exists, the name does not come back.
+Destroying the simulator starts a background purge of its tenant data, including devices,
+dashboards and telemetry. You can reuse the simulator name when the purge is complete and
+the tenant token is released.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if
@@ -5729,10 +5721,12 @@ Upgrades an existing instance: its message broker and event store, applied
 from this release's OpenTofu configuration; the configuration document its
 services read; and the Helm release that runs them.
 
-For an instance installed directly with the Helm chart, use 'helm upgrade' and carry
-forward the existing Helm values. If you use instance.existingSecret, keep the external
-configuration Secret and its checksum current. Create any versioned mount copy yourself
-before setting instance.configMountSecret.
+For a new instance, use 'dcctl install' and 'dcctl bootstrap' or their terminal UI.
+Install guide: https://docs.devicechain.io/deployment/bootstrap
+
+If you already installed the instance directly with Helm, follow the upgrade
+procedure for existing Helm installations:
+https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade
 
 A DeviceChain release is one version across the service images, the Helm chart,
 the operator and dcctl — but this command moves ONE INSTANCE, not the cluster.

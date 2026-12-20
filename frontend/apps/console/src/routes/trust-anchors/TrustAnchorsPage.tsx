@@ -4,6 +4,7 @@
 // The tenant's trust anchors: the CA certificates it trusts to vouch for its devices' client
 // certificates. This page lists them and hosts the create drawer.
 
+import { TruncatedText } from '@/components/ui/tooltip';
 import '@/routes/trust-anchors/catalog';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -97,8 +98,8 @@ export default function TrustAnchorsPage() {
                   <DataTableCell>
                     <span className="font-mono text-xs text-foreground">{a.token}</span>
                   </DataTableCell>
-                  <DataTableCell className="max-w-64 truncate text-muted-foreground">
-                    <span title={a.subject}>{a.subject}</span>
+                  <DataTableCell className="max-w-64 text-muted-foreground">
+                    <TruncatedText>{a.subject}</TruncatedText>
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{formatTime(a.notAfter)}</DataTableCell>
                   <DataTableCell className="tabular-nums text-muted-foreground">

@@ -52,12 +52,21 @@ func (api *Api) currentActuationPolicy(db *gorm.DB, tenant string) (IntentActuat
 	if err != nil || !policy.Enabled {
 		return policy, err
 	}
-	policy.Enabled = false
-	if api.PromotionInstallation != nil {
-		installation, err := api.PromotionInstallation()
-		policy.Enabled = err == nil && installation != "" && installation == policy.Installation
+	installation, err := api.verifiedInstallation()
+	if err != nil {
+		return IntentActuationPolicy{}, err
 	}
+	policy.Enabled = installation == policy.Installation
 	return policy, nil
+}
+
+func (api *Api) verifiedInstallation() (string, error) {
+	if api.PromotionInstallation != nil {
+		if installation, err := api.PromotionInstallation(); err == nil && installation != "" {
+			return installation, nil
+		}
+	}
+	return "", refuse(CodeDependencyUnavailable, "this automation installation could not be verified")
 }
 
 func (api *Api) IntentActuationPolicy(ctx context.Context) (IntentActuationPolicy, error) {
@@ -84,11 +93,9 @@ func (api *Api) SetIntentActuationPolicy(ctx context.Context, enabled bool, acto
 		}
 		installation := ""
 		if enabled {
-			if api.PromotionInstallation != nil {
-				installation, err = api.PromotionInstallation()
-			}
-			if err != nil || installation == "" {
-				return refuse(CodeDependencyUnavailable, "this automation installation could not be verified")
+			installation, err = api.verifiedInstallation()
+			if err != nil {
+				return err
 			}
 		}
 		if out.Enabled == enabled && (!enabled || installation == out.Installation) {

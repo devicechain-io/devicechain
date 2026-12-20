@@ -16,7 +16,7 @@ DeviceChain 从头重建了 SiteWhere 平台。它保留了 SiteWhere 经过实�
 
 一辆卡车的油量降到 15% 以下，DeviceChain 自动派它去加油，无需人工干预。随后另一辆卡车的胎压开始下降，这一次由调度员决定把它派往哪里。
 
-<YouTubeLite id="VMoWwXf4IAI" title="模拟采石场中的 DeviceChain：油量不足的卡车与胎压告警" />
+<YouTubeLite id="O10OgjK8fLw" title="一辆卡车自己解决了问题，另一辆在等一声“可以”。" />
 
 ## 为什么选择 DeviceChain {#why-devicechain}
 

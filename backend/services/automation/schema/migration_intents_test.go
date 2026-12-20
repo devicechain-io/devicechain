@@ -106,7 +106,7 @@ func TestTheManifestValidatesForTheArea(t *testing.T) {
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
 	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions",
 		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue", "intent_configuration_counts",
-		"intent_actuation_policies", "intent_promotions"}
+		"intent_actuation_policies", "intent_promotions", "intent_authorship"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)

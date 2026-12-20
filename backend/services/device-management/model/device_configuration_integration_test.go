@@ -51,6 +51,17 @@ func TestPostgresRestoreAndCopyAdmission(t *testing.T) {
 	}
 }
 
+// The database sees only that a writer passed admission, not for which keys, so the check
+// that a write sends no other held key is the writer's own.
+func TestClaimsV20DMWriteDoesNotSendAnotherHeldKey(t *testing.T) {
+	for _, path := range heldKeyPaths {
+		t.Run(path, func(t *testing.T) {
+			tenant := fmt.Sprintf("heldkey%d", time.Now().UnixNano())
+			exerciseHeldKeyMint(t, NewApi(newPostgresRdbManager(t)), attributeTestTenant(tenant), tenant, path)
+		})
+	}
+}
+
 // A document read back from Postgres still hashes to its digest, and is still the exact
 // canonical text: sorted keys, no whitespace, nested JSON canonicalized.
 func TestConfigurationDocumentReadsBackByteForByteOnPostgres(t *testing.T) {

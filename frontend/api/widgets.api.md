@@ -278,6 +278,7 @@ export interface DashboardRendererProps {
     timeRange?: TimeRangeState;
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
+    broadcastMotion?: boolean;
 }
 ```
 
@@ -480,6 +481,17 @@ export interface PlaceableLocation extends LocationSample {
 }
 ```
 
+## `.:Sparkline`
+
+```ts
+export declare function Sparkline(props: {
+    points: readonly TrendPoint[];
+    height: number;
+    bucketSeconds: number;
+    label: string;
+}): import("react").JSX.Element | null;
+```
+
 ## `.:StringOptionSpec`
 
 ```ts
@@ -543,6 +555,15 @@ export interface TimeRangeLabels {
 export declare function TimeSeriesChart(props: TimeSeriesProps): import("react").JSX.Element;
 export declare namespace TimeSeriesChart {
     export { loadChartEngine as preload };
+}
+```
+
+## `.:TrendPoint`
+
+```ts
+export interface TrendPoint {
+    at: number;
+    value: number;
 }
 ```
 
@@ -12457,6 +12478,16 @@ export declare function severityRank(severity: string): number;
 
 ```ts
 export declare function stripUnknownOptions<T extends WidgetCarrier>(definition: T, options?: DefinitionValidationOptions): T;
+```
+
+## `.:themeLandStyle`
+
+```ts
+export declare function themeLandStyle(style: unknown, scope: Element): {
+    style: StyleSpecification;
+    dark: boolean;
+    watch: (map: Pick<MapLibreMap, 'on' | 'off' | 'getContainer' | 'setPaintProperty'>, onModeChange?: (dark: boolean) => void) => () => void;
+};
 ```
 
 ## `.:useBoardTimeRange`

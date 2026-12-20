@@ -262,6 +262,64 @@ export declare const BASE_BREAKPOINT = "base";
 export declare const BIND_PARAM_PREFIX = "bind.";
 ```
 
+## `.:BROADCAST_ALARM_QUEUE`
+
+```ts
+export declare const BROADCAST_ALARM_QUEUE = 4;
+```
+
+## `.:BROADCAST_HOLD_SECONDS`
+
+```ts
+export declare const BROADCAST_HOLD_SECONDS: readonly [
+    3,
+    60
+];
+```
+
+## `.:BROADCAST_MAX_SCENES`
+
+```ts
+export declare const BROADCAST_MAX_SCENES = 24;
+```
+
+## `.:BROADCAST_MAX_WIDGETS`
+
+```ts
+export declare const BROADCAST_MAX_WIDGETS = 4;
+```
+
+## `.:BROADCAST_SCENE_SECONDS`
+
+```ts
+export declare const BROADCAST_SCENE_SECONDS: readonly [
+    3,
+    300
+];
+```
+
+## `.:BROADCAST_SEVERITIES`
+
+```ts
+export declare const BROADCAST_SEVERITIES: readonly [
+    'INDETERMINATE',
+    'WARNING',
+    'MINOR',
+    'MAJOR',
+    'CRITICAL'
+];
+```
+
+## `.:BROADCAST_TRANSITIONS`
+
+```ts
+export declare const BROADCAST_TRANSITIONS: readonly [
+    'push',
+    'pan',
+    'reveal'
+];
+```
+
 ## `.:BindCheck`
 
 ```ts
@@ -418,6 +476,85 @@ export type BreakpointSpec = number | {
 export type Breakpoints = Record<string, BreakpointSpec>;
 ```
 
+## `.:BroadcastAlarm`
+
+```ts
+export interface BroadcastAlarm {
+    row: AlarmRow;
+    scene: number;
+}
+```
+
+## `.:BroadcastAlarmScope`
+
+```ts
+export interface BroadcastAlarmScope {
+    datasource: AlarmDatasource;
+    frames: {
+        scene: number;
+        focusSize?: number;
+        measurements: readonly string[];
+    }[];
+}
+```
+
+## `.:BroadcastEvent`
+
+```ts
+export type BroadcastEvent = {
+    type: 'tick' | 'pause' | 'next' | 'previous';
+} | {
+    type: 'alarms';
+    alarms: readonly BroadcastAlarm[];
+};
+```
+
+## `.:BroadcastScene`
+
+```ts
+export interface BroadcastScene {
+    title: string;
+    caption?: string;
+    widgetIds?: string[];
+    durationSeconds: number;
+    transition: (typeof BROADCAST_TRANSITIONS)[number];
+}
+```
+
+## `.:BroadcastShow`
+
+```ts
+export interface BroadcastShow {
+    site?: string;
+    scenes: BroadcastScene[];
+    alarm?: {
+        minimumSeverity: (typeof BROADCAST_SEVERITIES)[number];
+        holdSeconds: number;
+    };
+}
+```
+
+## `.:BroadcastState`
+
+```ts
+export interface BroadcastState {
+    scene: number;
+    deadline: number;
+    remaining: number;
+    paused: boolean;
+    cut: (Cue & {
+        until: number;
+    }) | null;
+    queue: readonly Cue[];
+    overflow: readonly string[];
+    seen: readonly {
+        id: string;
+        raised: number;
+    }[];
+    cutoff: number;
+}
+```
+
 ## `.:BuiltinWidgetId`
 
 ```ts
@@ -472,6 +609,7 @@ export interface Canvas {
     background?: CanvasBackground;
     density?: CanvasDensity;
     palette?: CanvasPalette;
+    depth?: CanvasDepth;
     grid: CanvasGrid;
     sizing: CanvasSizing;
     breakpoints: Breakpoints;
@@ -492,6 +630,12 @@ export interface CanvasBackground {
 
 ```ts
 export type CanvasDensity = (typeof CANVAS_DENSITIES)[number];
+```
+
+## `.:CanvasDepth`
+
+```ts
+export type CanvasDepth = 'solid' | 'glass';
 ```
 
 ## `.:CanvasGrid`
@@ -805,6 +949,7 @@ export interface DashboardDefinition {
     widgets: WidgetInstance[];
     slots?: Record<string, SlotDefinition>;
     timeRange?: BoardTimeRange;
+    broadcast?: import('./broadcast').BroadcastShow;
     convertedFrom?: number;
     convertedWindows?: string[];
 }
@@ -1393,6 +1538,12 @@ export interface FrameBorder {
 
 ```ts
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
+```
+
+## `.:FrameElevation`
+
+```ts
+export type FrameElevation = 'flat' | 'raised' | 'floating';
 ```
 
 ## `.:FrameHeader`
@@ -2373,6 +2524,7 @@ export interface RecordedLocationColumns {
     t: number[];
     lat: number[];
     lon: number[];
+    elev?: Array<number | null>;
     hdg: Array<number | null>;
     spd: Array<number | null>;
 }
@@ -2514,6 +2666,7 @@ export interface ResolvedFrame {
     padding: SpaceTokenName;
     background: ThemeColorToken | 'transparent';
     header: FrameHeader;
+    elevation?: FrameElevation;
 }
 ```
 
@@ -3101,6 +3254,7 @@ export interface WidgetFrameSpec {
     padding?: SpaceTokenName;
     background?: ThemeColorToken | 'transparent';
     header?: FrameHeader;
+    elevation?: FrameElevation;
 }
 ```
 
@@ -3318,6 +3472,24 @@ export declare function breakpointColumns(canvas: Pick<Canvas, 'grid' | 'breakpo
 export declare function breakpointMinWidth(spec: BreakpointSpec): number;
 ```
 
+## `.:broadcastAlarmPriority`
+
+```ts
+export declare function broadcastAlarmPriority(alarm: BroadcastAlarm, focusSize: number | undefined, exactDevice: boolean, measurements: readonly string[]): number;
+```
+
+## `.:broadcastAlarmScopes`
+
+```ts
+export declare function broadcastAlarmScopes(definition: DashboardDefinition, show: BroadcastShow, bindings: Record<string, SlotBinding> | undefined): BroadcastAlarmScope[];
+```
+
+## `.:broadcastFrame`
+
+```ts
+export declare function broadcastFrame(definition: DashboardDefinition, scene: BroadcastScene): DashboardDefinition;
+```
+
 ## `.:bucketSecondsFor`
 
 ```ts
@@ -3406,6 +3578,15 @@ export declare function containerWidthFor(grid: CanvasGrid, cell: number, column
 
 ```ts
 export declare function copyWidget(def: DashboardDefinition, id: string, origin: ClipboardOrigin): WidgetClipboard | undefined;
+```
+
+## `.:createBroadcastDirector`
+
+```ts
+export declare function createBroadcastDirector(show: BroadcastShow, clock: () => number): {
+    start: () => BroadcastState;
+    reduce: (previous: BroadcastState, event: BroadcastEvent) => BroadcastState;
+};
 ```
 
 ## `.:createDeviceResolver`
@@ -3557,6 +3738,12 @@ export declare const fleetRequestKey: (r: FleetLatestRequest) => string;
 
 ```ts
 export declare const fleetRetryOf: (code: FleetRefusalCode) => FleetRetry;
+```
+
+## `.:fleetViewerKey`
+
+```ts
+export declare function fleetViewerKey(token: string | null): string | null;
 ```
 
 ## `.:formatSpan`
@@ -3794,6 +3981,12 @@ export declare function parseBindingManifest(raw: unknown): ParsedBindingManifes
 
 ```ts
 export declare function parseBoardRecording(input: unknown): BoardRecording;
+```
+
+## `.:parseBroadcastShow`
+
+```ts
+export declare function parseBroadcastShow(raw: unknown): BroadcastShow | undefined;
 ```
 
 ## `.:parseDashboardDefinition`
@@ -4309,6 +4502,23 @@ types: ./dist/index.d.ts
 
 ```ts
 default: ./package.json
+```
+
+## `~broadcast-director:Cue`
+
+```ts
+interface Cue extends BroadcastAlarm {
+    id: string;
+    raised: number;
+}
+```
+
+## `~broadcast:AlarmDatasource`
+
+```ts
+type AlarmDatasource = Extract<DatasourceSelector, {
+    kind: 'device' | 'anchor';
+}>;
 ```
 
 ## `~definition:StoredDashboardDefinition`

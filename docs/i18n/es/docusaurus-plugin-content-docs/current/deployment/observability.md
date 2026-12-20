@@ -2084,8 +2084,8 @@ functionalAreas:
       enabled: true
 ```
 
-- **Instalada directamente con el chart de Helm:** añade el bloque a tus valores y ejecuta
-  `helm upgrade` como de costumbre.
+- **Instalación existente de Helm:** conserva el bloque junto con los demás valores al seguir
+  [el procedimiento de actualización con Helm](./releases-and-upgrades.md#chart-only-upgrade).
 - **Instalada con `dcctl`:** pon el bloque en un archivo de valores y pásalo con `--values`
   (`dcctl bootstrap` o `dcctl upgrade`). `dcctl` acepta `enabled`, `blockRate` y
   `mutexFraction` bajo `functionalAreas.<area>.profiler`; la `address` del listener no se puede

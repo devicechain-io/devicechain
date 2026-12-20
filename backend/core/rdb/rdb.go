@@ -574,9 +574,9 @@ func (rdb *RdbManager) TryAdvisoryLock(ctx context.Context, key int64, fn func()
 // per-transaction memo, which wraps the pool and not a bare connection; a transaction on this
 // handle reads the fence on each write instead of once, which is slower and never wrong.
 //
-// fn must not use the handle after it returns. Session settings fn makes (SET statement_timeout)
-// persist on the connection, so it must undo them before it returns: the connection goes back
-// to the pool.
+// fn must not use the handle after it returns. The session is discarded if its statement_timeout
+// changed or if cleanup cannot confirm that the lock was released. fn must undo any other session
+// settings it changes.
 func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn func(db *gorm.DB) error) (bool, error) {
 	sqldb, err := rdb.Database.DB()
 	if err != nil {
@@ -589,7 +589,10 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 	defer conn.Close()
 
 	var acquired bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
+	var statementTimeout string
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1), current_setting('statement_timeout')", key).
+		Scan(&acquired, &statementTimeout); err != nil {
+		discardConn(conn) // The server may have acquired the lock before the error.
 		return false, fmt.Errorf("try advisory lock: %w", err)
 	}
 	if !acquired {
@@ -598,8 +601,16 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key); err != nil {
-			log.Warn().Err(err).Msg("Failed to release advisory lock; it clears when the session ends.")
+		// RESET would itself run under the statement_timeout left by fn. End
+		// the session if it changed or if even this check cannot complete.
+		var released bool
+		err := conn.QueryRowContext(unlockCtx, `SELECT CASE WHEN current_setting('statement_timeout') = $2
+			THEN pg_advisory_unlock($1) ELSE false END`, key, statementTimeout).Scan(&released)
+		if err != nil || !released {
+			discardConn(conn)
+		}
+		if err != nil {
+			log.Warn().Err(err).Msg("Could not confirm advisory session cleanup. Discarded the connection.")
 		}
 	}()
 

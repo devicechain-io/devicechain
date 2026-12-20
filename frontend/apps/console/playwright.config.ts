@@ -14,12 +14,16 @@
 
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 5177;
+const PORT = Number(process.env.CONSOLE_REVIEW_PORT ?? 5177);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
+const reviewPreview = process.env.CONSOLE_REVIEW_PREVIEW;
 
 export default defineConfig({
   testDir: './e2e',
   testMatch: '*.e2e.ts',
+  // The design-review captures and checks are opt-in (CONSOLE_REVIEW=...): the layout gate in CI
+  // never loads them, so they add no time to it.
+  testIgnore: process.env.CONSOLE_REVIEW ? undefined : '**/console-review.e2e.ts',
   outputDir: './test-results',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
@@ -33,11 +37,15 @@ export default defineConfig({
     timezoneId: 'UTC',
     locale: 'en-US',
     reducedMotion: 'reduce',
+    launchOptions: process.env.CONSOLE_CHROMIUM_PATH ? { executablePath: process.env.CONSOLE_CHROMIUM_PATH } : {},
   },
   webServer: {
-    command: `npx vite --port ${PORT} --strictPort --host 127.0.0.1`,
-    url: `${BASE_URL}/e2e/page/layout.html`,
-    reuseExistingServer: !process.env.CI,
+    command: reviewPreview
+      ? `node ../../node_modules/vite/bin/vite.js preview --bypass-lock --port ${PORT} --strictPort --host 127.0.0.1${reviewPreview === 'baseline' ? ' --outDir review-evidence/baseline-build' : ''}`
+      : `node ../../node_modules/vite/bin/vite.js --port ${PORT} --strictPort --host 127.0.0.1`,
+    env: process.env.CONSOLE_REVIEW ? { VITE_SCHEMA_NEGOTIATION: 'off' } : {},
+    url: `${BASE_URL}${reviewPreview ? '/' : '/e2e/page/layout.html'}`,
+    reuseExistingServer: !process.env.CI && !process.env.CONSOLE_REVIEW,
     timeout: 120_000,
   },
 });

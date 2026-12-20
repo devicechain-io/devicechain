@@ -300,12 +300,12 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 		require.NoError(t, prepare.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", who).Scan(&acquired).Error)
 		require.Equal(t, who != tenant, acquired)
 	}
-	verify := ownerFixture(ctx, 17, 3, control.ModeEnforce)
-	_, err := api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), verify)
+	op := ownerFixture(ctx, 17, 3, control.ModeEnforce)
+	err := ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.Equal(t, "55P03", rdb.SQLState(err))
 	require.NoError(t, writer.Rollback().Error)
 	require.NoError(t, prepare.Rollback().Error)
-	_, err = api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), verify)
+	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.NoError(t, err)
 	sys := core.WithSystemContext(ctx)
 	db = api.RDB.DB(sys)
@@ -327,18 +327,14 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 	completed, err := controlClaimNow(db)
 	require.NoError(t, err)
 	require.NoError(t, tenantpurge.LiftFence(sys, db, plan, tenant, completed, nil))
-	_, err = api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), verify)
+	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.ErrorIs(t, err, errControlDeferred)
 	// A new UM incarnation and the actual local erasure epoch must work
 	// even when the recreated tenant reuses the old request and epoch.
-	recreated := func(ctx context.Context, step controljournal.ReceiptKind, env []byte) (controljournal.ActivationProof, []byte, error) {
-		proof, binding, err := verify(ctx, step, env)
-		proof.Incarnation++
-		erased := epoch.UnixMicro()
-		proof.ErasureEpoch = &erased
-		return proof, append(binding, '-', '2'), err
-	}
-	_, err = api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), recreated)
+	erased := epoch.UnixMicro()
+	op.Incarnation++
+	op.ErasureEpoch = &erased
+	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.NoError(t, err)
 }
 
@@ -421,7 +417,7 @@ func TestClaimsV20DMConfigurationRevisionGuard(t *testing.T) {
 	require.NoError(t, fence.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))`, tenant).Error)
 	refused(run(marker, insert), "a transition in progress")
 	require.NoError(t, fence.Rollback().Error)
-	_, err := api.applyControlOwner(ctx, controljournal.ReceiptStaged, []byte("STAGED"), ownerFixture(ctx, 18, 4, control.ModeShadow))
+	err := ownerStep(api, ctx, controljournal.ReceiptStaged, ownerFixture(ctx, 18, 4, control.ModeShadow))
 	require.NoError(t, err)
 	refused(run(marker, insert), "a staged transition")
 	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
@@ -611,5 +607,56 @@ func TestClaimsV20DMReadinessKeepsDatabaseFailures(t *testing.T) {
 			require.ErrorIs(t, err, failed)
 			require.Empty(t, state)
 		})
+	}
+}
+
+// Every step of a served operation is dated and judged by the database, and refuses
+// without the guard. The database's clock is an hour ahead of this process.
+func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	forceClaimsWriter(t, tenant)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, db.Exec(`CREATE SCHEMA IF NOT EXISTS skew;
+		CREATE OR REPLACE FUNCTION skew.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+		$fn$SELECT pg_catalog.clock_timestamp() + interval '1 hour'$fn$;
+		SET search_path = skew, "device-management", pg_catalog`).Error)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const guard = `ALTER TABLE "device-management".entity_attributes %s TRIGGER dc_enforce_attr_protocol`
+	for _, target := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
+		op := ownerFixture(ctx, 18, 4, target)
+		if target == control.ModeShadow {
+			op = ownerFixture(ctx, 19, 5, target)
+		}
+		apply := func(kind controljournal.ReceiptKind) error {
+			r := op
+			r.Action = kind
+			if kind == controljournal.ReceiptReleased {
+				r.Release = ownerRelease(op.ActivationProof, "issuer")
+			}
+			at, err := api.ApplyControlOperation(ctx, r)
+			if err == nil {
+				require.True(t, at.After(now.Add(59*time.Minute)), "%s was dated by this pod: %s", kind, at)
+			}
+			return err
+		}
+		// Ten minutes from now by this pod is fifty minutes ago in the database.
+		require.ErrorIs(t, apply(controljournal.ReceiptStaged), errControlDeferred, "past its deadline")
+		op.Deadline = now.Add(2 * time.Hour)
+		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+			require.NoError(t, db.Exec(fmt.Sprintf(guard, "DISABLE")).Error)
+			require.Error(t, apply(kind), "%s %s without the write guard", target, kind)
+			require.NoError(t, db.Exec(fmt.Sprintf(guard, "ENABLE ALWAYS")).Error)
+			for range 2 {
+				require.NoError(t, apply(kind), "%s %s", target, kind)
+			}
+		}
+		require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+			require.Equal(t, target == control.ModeEnforce, active.Verified)
+			return err
+		}))
 	}
 }

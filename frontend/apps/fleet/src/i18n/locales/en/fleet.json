@@ -3,14 +3,14 @@
   "language": "Language",
   "dark": "Use dark theme",
   "light": "Use light theme",
-  "signedOut": "Sign-in is not available yet",
-  "access": "You’ll need a provider account to view projects and their instances. Sign-in is still in development.",
+  "signedOut": "Sign in to the provider console",
+  "access": "Use your provider account to view the instances in your project.",
   "projects": "Projects",
   "selectProject": "Select a project",
   "projectId": "Project ID",
   "open": "View instances",
   "loading": "Loading…",
-  "instances": "Instances",
+  "instances": "Enrolled instances",
   "instance": "Instance",
   "readiness": "Readiness",
   "cluster": "Cluster ID",
@@ -36,7 +36,7 @@
   "mode": "Mode",
   "review": "Review adoption plan",
   "plan": "Adoption plan",
-  "observeOnly": "This plan is for review only. Viewing it does not adopt the instance or change its configuration.",
+  "observeOnly": "Accepting this plan records the instance for observation only. It does not change configuration or grant management rights.",
   "expired": "This plan has expired.",
   "expires": "Expires at",
   "digest": "SHA-256 digest",
@@ -57,14 +57,22 @@
     "pendingLaunch": "Pending launch"
   },
   "error": {
-    "unauthorized": "Your provider session is missing or has expired.",
+    "unauthorized": "Your session is no longer valid. Sign in again to continue.",
     "forbidden": "You don’t have permission to view this information.",
-    "notFound": "This project or resource could not be found with your current access.",
+    "notFound": "Check the project ID or ask your administrator for access.",
     "staleBinding": "The instance or its enrollment has changed or is out of date. Check the latest inventory.",
     "catalog": "The release catalog for this instance is unavailable.",
     "declaration": "The provider could not resolve the instance configuration.",
+    "issuer": "The external provider refused sign-in ({{code}}). Ask your administrator to check the client registration.",
     "disabled": "This build cannot run instance operations.",
     "unavailable": "Could not load provider data. Try again later.",
-    "invalidId": "Enter a valid project or instance ID."
-  }
+    "invalidId": "Enter a valid project or instance ID.",
+    "signIn": "We couldn’t sign you in. Try again with your provider account. If this continues, contact your administrator.",
+    "candidate": "This prerelease cannot resolve the final release or a different candidate. Use a provider with the exact catalog."
+  },
+  "signIn": "Use DeviceChain",
+  "signOut": "Sign out",
+  "accept": "Accept for observation only",
+  "signInExternal": "Use an external account",
+  "retry": "Try again"
 }

@@ -34,12 +34,6 @@ function isLegacyEventListError(error: unknown): boolean {
     !!error.errors?.some(({ message }) => LEGACY_REFUSALS.some((refusal) => refusal.test(message)));
 }
 
-type EventListOptions = {
-  deviceToken: string;
-  pageNumber: number;
-  pageSize: number;
-};
-
 /** A relationship anchor: events recorded against this entity (asset, area, customer or group). */
 export type EventAnchorFilter = { type: string; token: string };
 
@@ -172,8 +166,10 @@ export async function listEvents(search: EventSearchOptions): Promise<EventsQuer
   };
 }
 
-// A device's presence history, newest first. Requires event:read.
-export async function listPresenceTransitions(opts: EventListOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
+// Presence history, newest first. Omit the device to read the tenant's visible history.
+// Requires event:read.
+export async function listPresenceTransitions(search: EventSearchOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
+  const opts = eventCriteria(search);
   if (!useLegacyEventLists) {
     try {
       return (await gql('event-management', STATE_CHANGE_EVENTS, {
@@ -373,6 +369,31 @@ export type HourlyCount = { bucketStart: string; count: number };
 export async function getHourlyCounts(name: string, startTime: Date): Promise<HourlyCount[]> {
   const data = await gql('event-management', HOURLY_COUNTS, {
     criteria: { name, startTime: startTime.toISOString(), intervalSeconds: 3600 },
+  });
+  return data.bucketedMeasurements;
+}
+
+const DEVICE_READING_TRENDS = graphql(`
+  query DeviceReadingTrends($criteria: MeasurementAggregationCriteria!) {
+    bucketedMeasurements(criteria: $criteria) {
+      name
+      bucketStart
+      avg
+    }
+  }
+`);
+
+export const DEVICE_TREND_HOURS = 6;
+export const DEVICE_TREND_BUCKET_SECONDS = 900;
+
+export async function getDeviceReadingTrends(deviceToken: string, now: number) {
+  const data = await gql('event-management', DEVICE_READING_TRENDS, {
+    criteria: {
+      deviceToken,
+      startTime: new Date(now - DEVICE_TREND_HOURS * 3600000).toISOString(),
+      endTime: new Date(now).toISOString(),
+      intervalSeconds: DEVICE_TREND_BUCKET_SECONDS,
+    },
   });
   return data.bucketedMeasurements;
 }

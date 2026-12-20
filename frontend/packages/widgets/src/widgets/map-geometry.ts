@@ -10,6 +10,7 @@
 // inferred from a rendered `style` string.
 
 import type { LocationSample } from '@devicechain/dashboards';
+import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 
 // A sample that actually has coordinates. A LocationSample's latitude/longitude are
 // nullable (the projection's columns are), and a sample missing either is not a
@@ -179,14 +180,19 @@ const PROJECTION = { type: 'mercator' } as const;
 // provider, or "no tiles" reads as "broken" all over again.
 export const BUNDLED_BASEMAP_ATTRIBUTION = 'Made with Natural Earth';
 
-// The bundled style's palette. Literal colours, not theme tokens: a MapLibre style
-// document is JSON handed to a WebGL renderer, and it does not resolve the CSS
-// custom properties the rest of this package themes with. These sit close to the
-// dark surface the fence editor already drew, so the change reads as "the void
-// grew continents" rather than as a new skin.
-const OCEAN = '#0b1220';
-const LAND = '#1e293b';
-const BOUNDARY = '#475569';
+const DARK_LAND = { ocean: '#0b1220', land: '#1e293b', boundaries: '#475569' };
+const LIGHT_LAND = { ocean: '#dce7f1', land: '#f4f4f5', boundaries: '#a0a5af' };
+
+function landLayers(colors: typeof DARK_LAND): StyleSpecification['layers'] {
+  return [
+    { id: 'ocean', type: 'background', paint: { 'background-color': colors.ocean } },
+    { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': colors.land } },
+    {
+      id: 'boundaries', type: 'line', source: 'boundaries',
+      paint: { 'line-color': colors.boundaries, 'line-width': 0.5 },
+    },
+  ];
+}
 
 // landStyleFrom builds the bundled world style from Natural Earth geometry.
 //
@@ -204,16 +210,7 @@ export function landStyleFrom(land: unknown, boundaries: unknown, attribution = 
       land: { type: 'geojson', data: land, attribution },
       boundaries: { type: 'geojson', data: boundaries },
     },
-    layers: [
-      { id: 'ocean', type: 'background', paint: { 'background-color': OCEAN } },
-      { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': LAND } },
-      {
-        id: 'boundaries',
-        type: 'line',
-        source: 'boundaries',
-        paint: { 'line-color': BOUNDARY, 'line-width': 0.5 },
-      },
-    ],
+    layers: landLayers(DARK_LAND),
   };
 }
 
@@ -248,4 +245,88 @@ export function loadLandStyle(attribution = BUNDLED_BASEMAP_ATTRIBUTION): Promis
     landStylePromises.set(attribution, pending);
   }
   return pending;
+}
+
+function readLandPalette(scope: Element) {
+  const style = getComputedStyle(scope);
+  // Theme tokens contain HSL channels. MapLibre needs concrete, comma-form HSL.
+  const read = (token: string) => {
+    const raw = style.getPropertyValue(`--${token}`).trim();
+    const match = /^(-?[\d.]+)\s+([\d.]+)%\s+([\d.]+)%$/.exec(raw);
+    const channels = match?.slice(1).map(Number);
+    return channels?.every(Number.isFinite) ? channels : undefined;
+  };
+  const hsl = (h: number, s: number, l: number) => `hsl(${h}, ${s}%, ${l}%)`;
+  const background = read('background');
+  const muted = read('muted');
+  const primary = read('primary');
+  const ink = read('muted-foreground');
+  const ground = background ?? read('card') ?? muted;
+  const mode = scope.closest('[data-theme="light"], [data-theme="dark"], .light, .dark');
+  const dark = ground ? ground[2] < 50
+    : style.colorScheme === 'dark' || (style.colorScheme !== 'light' &&
+      mode?.getAttribute('data-theme') !== 'light' && !mode?.classList.contains('light'));
+  const fallback = dark ? DARK_LAND : LIGHT_LAND;
+  // The light ground needs a deeper water tone to distinguish it from land.
+  // Borrow the local accent hue on neutral grounds, preserving achromatic palettes.
+  const ocean = background && (dark ? hsl(background[0], background[1], background[2])
+    : hsl(background[1] ? background[0] : (primary?.[0] ?? 205),
+      primary?.[1] === 0 ? background[1] : Math.max(background[1], 30), Math.max(0, background[2] - 12)));
+  return {
+    dark,
+    colors: {
+      ocean: ocean ?? fallback.ocean,
+      land: muted ? hsl(muted[0], muted[1], muted[2]) : fallback.land,
+      boundaries: ink && muted ? hsl(ink[0], ink[1], (ink[2] + muted[2]) / 2) : fallback.boundaries,
+    },
+  };
+}
+
+/** Theme the result of loadLandStyle for a local DOM scope. Attach watch to its map before load. */
+export function themeLandStyle(style: unknown, scope: Element): {
+  style: StyleSpecification;
+  dark: boolean;
+  watch: (map: Pick<MapLibreMap, 'on' | 'off' | 'getContainer' | 'setPaintProperty'>, onModeChange?: (dark: boolean) => void) => () => void;
+} {
+  const initial = readLandPalette(scope);
+  return {
+    style: { ...(style as StyleSpecification), layers: landLayers(initial.colors), transition: { duration: 0 } },
+    dark: initial.dark,
+    watch(map, onModeChange) {
+      let current = initial;
+      let ready = false;
+      const refresh = () => {
+        if (!ready) return;
+        const next = readLandPalette(scope);
+        if (next.colors.ocean !== current.colors.ocean) map.setPaintProperty('ocean', 'background-color', next.colors.ocean);
+        if (next.colors.land !== current.colors.land) map.setPaintProperty('land', 'fill-color', next.colors.land);
+        if (next.colors.boundaries !== current.colors.boundaries) map.setPaintProperty('boundaries', 'line-color', next.colors.boundaries);
+        if (next.dark !== current.dark) onModeChange?.(next.dark);
+        current = next;
+      };
+      const loaded = () => {
+        // MapLibre's expanded credit normally inherits the page's text color over
+        // a translucent white surface. Use a solid, readable pair in both modes.
+        const credit = map.getContainer().querySelector<HTMLElement>('.maplibregl-ctrl-attrib');
+        if (credit) {
+          credit.style.backgroundColor = '#f8fafc';
+          credit.style.color = '#17212d';
+        }
+        ready = true;
+        refresh();
+      };
+      map.on('load', loaded);
+      const observer = new MutationObserver(refresh);
+      for (let el: Element | null = scope; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? null) {
+        observer.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-palette', 'data-dc-depth'] });
+      }
+      const system = scope.ownerDocument.defaultView?.matchMedia?.('(prefers-color-scheme: dark)');
+      system?.addEventListener('change', refresh);
+      return () => {
+        observer.disconnect();
+        system?.removeEventListener('change', refresh);
+        map.off('load', loaded);
+      };
+    },
+  };
 }

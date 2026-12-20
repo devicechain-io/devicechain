@@ -11,7 +11,16 @@ import (
 )
 
 func TestRecordedEvidence(t *testing.T) {
-	data, err := os.ReadFile("testdata/evidence.json")
+	testRecordedEvidence(t, "testdata/evidence.json")
+}
+
+func TestV20RecordedEvidence(t *testing.T) {
+	testRecordedEvidence(t, "testdata/v20.json")
+}
+
+func testRecordedEvidence(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +45,8 @@ func TestRecordedEvidence(t *testing.T) {
 }
 
 func TestMissingEvidence(t *testing.T) {
-	for _, mode := range []string{"rc-first", "old-first", "legacy", "striped", "fleet-refusal", "oauth", "oauth-restart", "command", "keep"} {
+	for _, mode := range []string{"rc-first", "old-first", "legacy", "striped", "fleet-refusal", "oauth", "oauth-restart", "command", "keep",
+		"interrupted-upgrade", "held-replay", "signed-carry", "automation-carry"} {
 		if reason, err := judge(mode, bytes.NewBufferString("{}")); err != nil || reason == "" {
 			t.Errorf("%s: missing fields must give a red verdict, got %q, %v", mode, reason, err)
 		}

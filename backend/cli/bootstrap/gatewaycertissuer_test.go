@@ -129,7 +129,7 @@ func TestAReadyCertificateSignedByTheWrongIssuerIsNotUsable(t *testing.T) {
 	ready := cert("gw", secret, true, "True")
 
 	stale := issuedSecret("dci-prod", secret, staleMaterial())
-	vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(gw, &ready, stale), "prod")
+	vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(gw, &ready, stale), "prod", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestAReadyCertificateSignedByTheWrongIssuerIsNotUsable(t *testing.T) {
 
 	// The counterweight: the same objects with a CA-signed Secret pass.
 	okSecret := issuedSecret("dci-prod", secret, caSignedMaterial())
-	vs, err = gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(gw, &ready, okSecret), "prod")
+	vs, err = gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(gw, &ready, okSecret), "prod", nil)
 	if err != nil || len(vs) != 1 || !vs[0].Ready {
 		t.Fatalf("a CA-signed certificate was refused: %+v %v", vs, err)
 	}
@@ -169,7 +169,7 @@ func TestAReadyCertificateWithNoSecretIsNotUsable(t *testing.T) {
 	if _, err := dyn.Resource(certificateGVR).Namespace("dci-prod").Create(t.Context(), &ready, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	vs, err := gatewayCertificatesFrom(t.Context(), dyn, "prod")
+	vs, err := gatewayCertificatesFrom(t.Context(), dyn, "prod", nil)
 	if err != nil || len(vs) != 1 || vs[0].Ready || !strings.Contains(vs[0].Why, "does not exist") {
 		t.Fatalf("a Ready Certificate whose Secret is missing passed: %+v %v", vs, err)
 	}

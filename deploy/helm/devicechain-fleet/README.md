@@ -52,7 +52,7 @@ so a second release collides with the first and Helm refuses it.
 Set `providerIdentity.enabled` to `true` independently of the API. Supply
 `issuer` (a dedicated HTTPS origin), `imageDigest` for `user-management` and
 `brokerImageDigest` for `dc-nats-server` under `providerIdentity`. Both use the
-release registry and tag. Only the fleet provider can reach its HTTPS
+release registry and tag. With the console off, only the fleet provider can reach its HTTPS
 Service on port 9443 under the supplied NetworkPolicy. Use a cluster with
 NetworkPolicy enforcement and a default storage class for the single 2 GiB
 broker volume. A broker outage interrupts authentication.
@@ -63,8 +63,7 @@ restricted runtime role. Startup verifies the migrations and privileges.
 For a seeded realm set `providerIdentity.login.clientId` and
 `providerIdentity.login.callback` to the exact plan values. This enables the
 private enrollment and OpenID routes. Without `login`, only public keys are
-served and any registered client prevents startup. Keep `provider.enabled`
-off for a seeded realm until Fleet supports browser sign-in and key trust.
+served and any registered client prevents startup. Keep the seeded provider off until you complete the console setup below.
 
 Create five independent Secrets in the release namespace. Pass only their
 names in Helm values. Keep the root key in separate escrow alongside backups
@@ -102,6 +101,7 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
        instance_uid, generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
        ON fleet.provider_adoptions TO fleet_provider;
    GRANT UPDATE (adopted) ON fleet.provider_instances TO fleet_provider;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON fleet.provider_browser_states TO fleet_provider;
    ```
 
    PostgreSQL requires an UPDATE privilege for row locks. The two `adoption_lock`
@@ -134,6 +134,15 @@ HTTPS on port `9443`. Use direct Helm management for a provider-enabled release.
    | `fleet-db` | `dsn` contains the PostgreSQL connection string with `sslmode=verify-full`. Supply the database CA bundle as `ca.crt` for `PGSSLROOTCERT`. |
    | `fleet-auth` | `public.pem` contains the issuer's RS256 public key in PKIX PEM format. `adoption-keys.json` maps adoption-enabled project IDs to their keys. |
    | `fleet-tls` | `tls.crt` contains the HTTPS certificate chain and `tls.key` its private key. |
+
+   Set `sslmode=verify-full` in `dsn` to verify the PostgreSQL server certificate
+   and hostname. The `ca.crt` bundle supplies the trusted CA. Use a database
+   hostname that matches the server certificate.
+
+   When upgrading from v1.18, create a new database Secret with both keys before
+   upgrading the chart. Set `provider.databaseSecretName` to the new Secret in
+   the chart upgrade so the new pod starts with the CA and the matching DSN.
+   Keep the old Secret in place until the rollout finishes.
 
    The provider logs a startup warning if `adoption-keys.json` is missing or
    empty. Inventory remains available. After RLS activation, adoption requests
@@ -242,3 +251,69 @@ database remain under their owners' control.
 
 The fleet manager, this chart and its values are **Preview**: they may change in a
 minor release, and any such change is listed in that release's notes.
+
+## Enable the provider console
+
+Leave `provider.console` absent for the bearer-only API. Upgrade the Fleet
+database and apply the runtime grants first. Bootstrap the dedicated identity
+realm and configure `providerIdentity.login` from the seed plan. The prepared
+`fleet-auth` marker deliberately prevents serving a seeded realm in PEM mode.
+For an existing API rollout keep its existing credentials until the switch.
+
+1. Upgrade the images with the console off. Start identity first on a new
+   installation. Prepare a Gateway named `fleet-login-gateway` in the release
+   namespace with a TLS passthrough listener named `fleet-console` on the
+   console port. The Gateway must support Gateway API v1 TLSRoute. The
+   provider certificate must cover the console hostname. Keep the browser
+   origin off existing routes, including any route to the API Service.
+2. Route the issuer’s exact `/oauth/authorize`, `/oauth/token`, `/oauth/jwks`,
+   `/oauth/userinfo` and `/.well-known/openid-configuration` paths through your
+   HTTPS gateway to `devicechain-fleet-identity:9443` over verified TLS.
+   Label both the gateway namespace and its pods
+   `devicechain.io/fleet-login-gateway=true`. Keep `/private/fleet/standing` and
+   enrollment off public routes. Fleet connects directly to the identity Service
+   for standing, verifying the issuer hostname. The issuer must also resolve from
+   Fleet during staging. Disable query logging for callbacks.
+3. Use the bootstrap Secrets `fleet-browser` (`cookie-key`) and `fleet-standing`
+   (`credential`), each containing distinct base64 text encoding 32 random bytes.
+   Create a dedicated `fleet-console-trust` Secret with `builtin.crt` (the issuer
+   CA bundle) and `managed.json` (the bootstrap plan's Managed array, with exact
+   `Issuer` and `Kids` fingerprint lists, or `[]` for an empty inventory).
+   Update it before adding or rotating managed issuers. Fleet reads it at each
+   key refresh. Use the same issuer on both workloads.
+4. Stage sign-in by adding the following under `provider`, using the signed frontend image digest.
+   Omit the default HTTPS port. Set `providerIdentity.login.clientId` to the same
+   client and `providerIdentity.login.callback` to
+   `https://fleet.example.org/auth/callback/builtin` exactly.
+
+   ```yaml
+   console:
+     replicasReady: false
+     origin: https://fleet.example.org
+     clientId: fleet
+     frontendDigest: <frontend-sha256-digest>
+   ```
+
+5. Wait for both rollouts to finish. Check that each provider endpoint returns
+   HTTP 204 for an anonymous `GET /auth/session` over HTTPS. Only then set
+   `provider.console.replicasReady: true` in a second Helm upgrade. This
+   publishes the console TLSRoute to `devicechain-fleet-provider:9443`.
+   Check that the Gateway accepted the route before directing users to it.
+
+For an optional external public PKCE client, register the exact
+`https://fleet.example.org/auth/callback/external` redirect with the issuer.
+Set `provider.console.external.issuer` and `.clientId` and add `external.crt`
+and `external.json` to the trust Secret. Supply exact HTTPS pins named
+`DiscoveryURL`, `JWKSURL`, `AuthorizationURL`, `TokenURL`, `UserinfoURL`
+(omit if absent) and `Callback` in that JSON object. Fleet checks the installed
+callback and discovery pins before serving. Test an actual external sign-in before relying on it. If the issuer refuses
+the client, check the error code on the sign-in page and the registered redirect. The issuer must never reassign subjects.
+
+### Rotate the cookie key
+
+1. Create a fresh Secret with a new `cookie-key`. Keep `keySecretName` on the
+   old Secret (default `fleet-browser`) and set `previousKeySecretName` to the
+   new Secret. Wait for rollout completion. Every pod can now read either key.
+2. Swap those two Secret names and roll again. Only the current key seals new
+   cookies. Keep the old key for at least 15 minutes after the last old writer
+   stops before removing `previousKeySecretName`.

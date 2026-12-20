@@ -25,7 +25,7 @@ import {
   type WidgetProps,
 } from '@devicechain/widget-sdk';
 
-import { highestSeverity, severityColor, severityLabel } from './severity';
+import { activeAlarmSeverity, highestSeverity, severityColor, severityLabel } from './severity';
 import { alarmStrings } from '../alarm-strings';
 import { LevelEmpty } from '../level-readout';
 
@@ -112,7 +112,7 @@ function AlarmCountBody({ data }: { data: AlarmStreamState }) {
 
 export function AlarmCount({ widget, data }: WidgetProps<AlarmStreamState>) {
   const frame = (
-    <WidgetFrame title={optString(widget.options, 'title')}>
+    <WidgetFrame title={optString(widget.options, 'title')} severity={data.error == null && data.total > 0 ? activeAlarmSeverity(data.alarms) : undefined}>
       {data.error != null ? <LevelEmpty message={alarmStrings().breakdown.failed} /> : <AlarmCountBody data={data} />}
     </WidgetFrame>
   );

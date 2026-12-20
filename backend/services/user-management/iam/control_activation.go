@@ -244,6 +244,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: "BLOCKED", Target: in.Target, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil
 		}
 	}
+	var noOp bool
 	err = c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
 		var prior journalRequest
 		err := key.request(tx).Take(&prior).Error
@@ -292,7 +293,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		// release on an untouched tenant. Preserve its first audited return.
 		local := in.Target == control.ModeShadow && !last.needsOwners(p.Requested)
 		if local && p.Requested == control.ModeShadow {
-			key.id = ""
+			noOp = true
 			return nil
 		}
 		var event activationEvent
@@ -332,9 +333,8 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	if err != nil {
 		return nil, err
 	}
-	status, err := c.status(ctx, key)
-	if err == nil && status == nil {
+	if noOp {
 		return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: completeActivation, Target: control.ModeShadow, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision}, nil
 	}
-	return status, err
+	return c.status(ctx, key)
 }

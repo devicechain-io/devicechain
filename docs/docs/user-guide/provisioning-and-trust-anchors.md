@@ -162,8 +162,8 @@ Open a certificate profile and find **Certificate renewal** (Preview). Members w
 can change the policy using **Save renewal settings**.
 
 - **Allow in-place certificate renewal** is off by default.
-- **Grace period (seconds)** is zero by default. Allow renewal for up to seven days after the old
-  certificate expires. The grace period never extends authentication.
+- **Grace period** is zero by default. Enter it in hours or days, up to seven days; it is stored as
+  whole seconds. It allows renewal for that long after the old certificate expires. The grace period never extends authentication.
 - **Retire the old certificate when the replacement first connects successfully** is off by
   default. When off, the old certificate expires on schedule.
 
