@@ -16,8 +16,8 @@ provider_owned_name() {
     mutant.go|overlay.json|check|mutant|clean.json|control.json|clean.plan|control.plan) ;;
     clean.realm|control.realm|verdict.json|companion.json|private.log|started) ;;
     provider-pki|db-clean|db-control|ordinary.crt|body|target|adoption|passphrase|temporary) ;;
-    password|pins|seed|abort-seed|ca.crt) ;;
-    .cache|.config|.docker|.kube|.local|.npm|.pki) ;;
+    password|pins|seed|abort-seed|ca.crt|ca.key|ca.srl|san.ext|tls.crt|tls.csr|tls.key|provider.escrow) ;;
+    .cache|.config|.docker|.kube|.local|.npm|.pki|.devicechain|.terraform|.terraform.d) ;;
     *) return 1 ;;
   esac
 }
