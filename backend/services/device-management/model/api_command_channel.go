@@ -37,7 +37,9 @@ func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 	mode := control.ModeShadow
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), true)
+		// The delivery hold is checked only by a build that can enforce: a dormant build never
+		// writes one, and its policy read must not depend on the hold's table.
+		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
 		if active.Verified {
 			mode = active.Mode
 		}
