@@ -739,6 +739,91 @@ cmd_c4b() {
   echo "instance served through Traefik: $(curl -s -o /dev/null -w '%{http_code}' --cacert "$CA" --resolve "$HOST:443:$ADDR_B" "https://$HOST/")" | tee -a "$EV/c4b-result.txt"
 }
 
+# C5: the routes that keep an operator's own ingress-nginx (same Helm release name) out of dcctl's way.
+#   c5a <nodeport|hostport>: foreign ingress-nginx, no instance: v1.18.0 `install --remove-legacy-ingress`
+#       (route 1), then one foreign application Ingress and the same command (route 3).
+#   c5b: v1.18.0 install and an instance served by the Gateway, THEN the foreign ingress-nginx, then enforce and
+#       the v2.0 candidate's install, `install --remove-legacy-ingress` and upgrade (route 2).
+foreign_fp() { # uids and resource versions of everything the operator's ingress-nginx is made of
+  { k get ns ingress-nginx -o jsonpath='ns {.metadata.uid}{"\n"}'
+    k get ingressclass nginx -o jsonpath='ingressclass {.metadata.uid} {.metadata.resourceVersion}{"\n"}'
+    k -n ingress-nginx get deploy,svc,cm,sa -o jsonpath='{range .items[*]}{.kind} {.metadata.name} {.metadata.uid}{"\n"}{end}'
+    k -n ingress-nginx get pods -o jsonpath='{range .items[*]}pod {.metadata.name} {.metadata.uid}{"\n"}{end}'
+    k -n ingress-nginx get secret -o name | grep 'sh.helm.release.v1.ingress-nginx' | sort
+    helm --kube-context "$CTX" list -A -o json | jq -r '.[]|select(.name=="ingress-nginx")|"release \(.name) rev \(.revision) \(.status)"'
+  } 2>&1 | sort
+}
+foreign_nginx() { # <hostport|nodeport>
+  sed 's/hostPort: {enabled: true}/hostPort: {enabled: '"$([[ $1 == hostport ]] && echo true || echo false)"'}/' "$W/nginx-values.yaml" >"$W/nginx-values-$1.yaml"
+  helm --kube-context "$CTX" upgrade --install ingress-nginx ingress-nginx --repo https://kubernetes.github.io/ingress-nginx \
+    --version 4.15.1 -n ingress-nginx --create-namespace -f "$W/nginx-values-$1.yaml" --wait --timeout 6m 2>&1 | scrub | tail -1
+}
+cmd_c5a() {
+  local mode=${1:-nodeport} C=gwc5a rc
+  CLUSTER=$C CTX=kind-$C
+  say "C5a ($mode): foreign ingress-nginx, no instance, v1.18.0 install --remove-legacy-ingress"
+  : >"$W/timeline"
+  kind delete cluster --name "$C" >/dev/null 2>&1 || true
+  kind create cluster --name "$C" --config "$SRC/deploy/local/kind-cluster.yaml" --wait 120s >/dev/null 2>&1
+  foreign_nginx "$mode"
+  foreign_fp >"$EV/c5a-$mode-fp-before.txt"
+  rc=0; dc c5a-$mode-1-remove-legacy "$V118" install local --cluster "$C" --compact --no-tls=false --yes --remove-legacy-ingress || rc=$?
+  foreign_fp >"$EV/c5a-$mode-fp-after1.txt"
+  {
+    echo "ROUTE 1 ($mode): v1.18.0 install --remove-legacy-ingress rc=$rc"
+    diff "$EV/c5a-$mode-fp-before.txt" "$EV/c5a-$mode-fp-after1.txt" >/dev/null && echo "foreign ingress-nginx fingerprint UNCHANGED" || { echo "foreign ingress-nginx fingerprint CHANGED:"; diff "$EV/c5a-$mode-fp-before.txt" "$EV/c5a-$mode-fp-after1.txt"; }
+    echo "pods: $(k get pods -A --no-headers | grep -E 'ingress-nginx|traefik' | awk '{print $1"/"$2" "$4}' | tr '\n' ';')"
+    echo "helm: $(helm --kube-context "$CTX" list -A --no-headers | awk '{print $1"/"$2"="$8}' | tr '\n' ';')"
+  } | tee "$EV/c5a-$mode-result.txt"
+  k create ns foreign-app >/dev/null 2>&1 || true
+  k apply -f - <<'EOF2'
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: operators-app, namespace: foreign-app}
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: app.example.test
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: app, port: {number: 80}}}}]}
+EOF2
+  rc=0; dc c5a-$mode-3-foreign-ingress "$V118" install local --cluster "$C" --compact --no-tls=false --yes --remove-legacy-ingress || rc=$?
+  foreign_fp >"$EV/c5a-$mode-fp-after3.txt"
+  {
+    echo "ROUTE 3 ($mode): with one foreign application Ingress, v1.18.0 install --remove-legacy-ingress rc=$rc"
+    diff "$EV/c5a-$mode-fp-before.txt" "$EV/c5a-$mode-fp-after3.txt" >/dev/null && echo "foreign ingress-nginx fingerprint UNCHANGED" || echo "foreign ingress-nginx fingerprint CHANGED"
+    echo "refusal: $(grep -E '^Error|Error:' "$L/c5a-$mode-3-foreign-ingress.log" | head -3)"
+  } | tee -a "$EV/c5a-$mode-result.txt"
+}
+cmd_c5b() {
+  local C=gwc5b rc
+  CLUSTER=$C CTX=kind-$C INST=c5 NS=dci-c5 HOST=c5.rig.test
+  say "C5b: v1.18.0 install and a Gateway-served instance, THEN a foreign ingress-nginx, then the v2.0 path"
+  : >"$W/timeline"
+  kind delete cluster --name "$C" >/dev/null 2>&1 || true
+  kind create cluster --name "$C" --config "$SRC/deploy/local/kind-cluster.yaml" --wait 120s >/dev/null 2>&1
+  connect_registry
+  dc c5b-v118-install "$V118" install local --cluster "$C" --compact --no-tls=false --yes
+  dc c5b-bootstrap "$V118" bootstrap local "$INST" --cluster "$C" --host "$HOST" --no-escrow --yes
+  k -n "$NS" wait --timeout=300s --for=condition=Programmed gateway/devicechain
+  echo "instance: Ingress objects $(k -n "$NS" get ingress -o name | wc -l), Gateways $(k -n "$NS" get gateway -o name | wc -l)" | tee "$EV/c5b-result.txt"
+  foreign_nginx nodeport
+  foreign_fp >"$EV/c5b-fp-before.txt"
+  echo "foreign nginx added after the install: $(foreign_fp | wc -l) objects fingerprinted" | tee -a "$EV/c5b-result.txt"
+  printf 'functionalAreas:\n  user-management:\n    unscopedClientCredentials: enforce\n' >"$W/enforce.yaml"
+  dc c5b-enforce "$V118" upgrade local "$INST" --kube-context "$CTX" --values "$W/enforce.yaml" --yes
+  k -n "$NS" rollout status deploy/user-management --timeout=300s
+  rc=0; dc c5b-v2-install "$V2" install local --cluster "$C" --compact --no-tls=false --yes --registry "$V2_REGISTRY" --version "$V2_TAG" || rc=$?
+  echo "v2.0 install rc=$rc" | tee -a "$EV/c5b-result.txt"
+  rc=0; dc c5b-v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --yes || rc=$?
+  echo "v2.0 upgrade rc=$rc" | tee -a "$EV/c5b-result.txt"
+  rc=0; dc c5b-v2-remove-legacy "$V2" install local --cluster "$C" --compact --no-tls=false --yes --registry "$V2_REGISTRY" --version "$V2_TAG" --remove-legacy-ingress || rc=$?
+  echo "v2.0 install --remove-legacy-ingress rc=$rc" | tee -a "$EV/c5b-result.txt"
+  foreign_fp >"$EV/c5b-fp-after.txt"
+  diff "$EV/c5b-fp-before.txt" "$EV/c5b-fp-after.txt" >/dev/null && echo "foreign ingress-nginx fingerprint UNCHANGED" | tee -a "$EV/c5b-result.txt" || { echo "foreign ingress-nginx fingerprint CHANGED" | tee -a "$EV/c5b-result.txt"; diff "$EV/c5b-fp-before.txt" "$EV/c5b-fp-after.txt" | tee -a "$EV/c5b-result.txt"; }
+  echo "pods: $(k get pods -A --no-headers | grep -E 'ingress-nginx|traefik' | awk '{print $1"/"$2" "$4}' | tr '\n' ';')" | tee -a "$EV/c5b-result.txt"
+  echo "instance via Traefik host port: $(curl -sk -o /dev/null -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" "https://$HOST/")" | tee -a "$EV/c5b-result.txt"
+}
+
 cmd_down() {
   stop_clients || true
   sudo pkill -f gateway-handoff-fwd.py 2>/dev/null || true
@@ -771,7 +856,7 @@ main() {
   shift || true
   case "$c" in
     selftest) cmd_selftest ;;
-    prep | cluster | nginx | bootstrap | seed | clients | c1 | prepare | checks | c3 | move-dns | drop | enforce | storage | v2-install | v2-upgrade | remnants | judge | c2 | c4 | c4b | down | all)
+    prep | cluster | nginx | bootstrap | seed | clients | c1 | prepare | checks | c3 | move-dns | drop | enforce | storage | v2-install | v2-upgrade | remnants | judge | c2 | c4 | c4b | c5a | c5b | down | all)
       "cmd_${c//-/_}" "$@" ;;
     *) echo "usage: $0 selftest|prep|cluster|nginx|bootstrap|seed|clients|c1|prepare|checks|c3|move-dns|drop|enforce|storage|v2-install|v2-upgrade|remnants|judge|c2|down|all" >&2; exit 2 ;;
   esac
