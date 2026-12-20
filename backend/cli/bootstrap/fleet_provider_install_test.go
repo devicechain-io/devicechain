@@ -86,7 +86,7 @@ func providerInstallTestGateway() *unstructured.Unstructured {
 		"status": map[string]interface{}{
 			"conditions": []interface{}{condition("Programmed")},
 			"listeners": []interface{}{map[string]interface{}{
-				"name": "fleet-console", "conditions": []interface{}{condition("Accepted"), condition("ResolvedRefs")},
+				"name": "fleet-console", "conditions": []interface{}{condition("Accepted"), condition("ResolvedRefs"), condition("Programmed")},
 				"supportedKinds": []interface{}{map[string]interface{}{"group": gatewayGVR.Group, "kind": "TLSRoute"}},
 			}},
 		},
@@ -199,6 +199,8 @@ func TestProviderInstallConflictingTargets(t *testing.T) {
 	}{
 		{"HTTPS origins", func(p *providerPlan) { p.Issuer = "https://fleet.example.org:8443" }},
 		{"HTTPS origins", func(p *providerPlan) { p.Issuer += "/realm" }},
+		{"console hostname", func(p *providerPlan) { p.Callback = "https://192.0.2.10/auth/callback/builtin" }},
+		{"console hostname", func(p *providerPlan) { p.Callback = "https://fleet..example.org/auth/callback/builtin" }},
 		{"callback", func(p *providerPlan) { p.Callback += "#" }},
 		{"managed-key inventory", func(p *providerPlan) { p.Managed[0].Issuer = p.ExternalIssuer }},
 		{"managed-key inventory", func(p *providerPlan) { p.Managed[0].Kids[0] = "kid" }},
@@ -244,7 +246,7 @@ func TestProviderInstallClusterConflicts(t *testing.T) {
 
 	p.ClusterUID = "wrong"
 	gw := providerInstallTestGateway()
-	gw.SetGeneration(2) // The programmed status is stale.
+	gw.SetGeneration(2) // Every status is stale.
 	c.dyn.(*dynamicfake.FakeDynamicClient).PrependReactor("get", "gateways", func(kt.Action) (bool, runtime.Object, error) {
 		return true, gw, nil
 	})
@@ -257,6 +259,60 @@ func TestProviderInstallClusterConflicts(t *testing.T) {
 	for _, name := range []string{"cluster UID:", "Gateway:", "observer ownership:"} {
 		require.ErrorContains(t, err, name)
 	}
+}
+
+// One condition at a time: they are refused for the same reason, so any one of them
+// hides a check that is missing for another.
+func TestProviderInstallGatewayConditions(t *testing.T) {
+	p := providerInstallTestPlan()
+	console, problems := p.installProblems(p.Namespace)
+	require.Empty(t, problems)
+	c := providerInstallReadyCluster(t)
+	ns := &corev1.Namespace{}
+	gw := providerInstallTestGateway()
+	c.dyn.(*dynamicfake.FakeDynamicClient).PrependReactor("get", "gateways", func(kt.Action) (bool, runtime.Object, error) {
+		return true, gw, nil
+	})
+	require.True(t, c.hasProviderGateway(t.Context(), p.Namespace, ns, console))
+	for _, where := range []struct {
+		listener bool
+		types    []string
+	}{{false, []string{"Programmed"}}, {true, []string{"Accepted", "ResolvedRefs", "Programmed"}}} {
+		for _, kind := range where.types {
+			for field, value := range map[string]interface{}{"status": "False", "observedGeneration": int64(0)} {
+				gw = providerInstallTestGateway()
+				status := gw.Object["status"].(map[string]interface{})
+				if where.listener {
+					status = status["listeners"].([]interface{})[0].(map[string]interface{})
+				}
+				changed := 0
+				for _, item := range status["conditions"].([]interface{}) {
+					if cond := item.(map[string]interface{}); cond["type"] == kind {
+						cond[field] = value
+						changed++
+					}
+				}
+				require.Equal(t, 1, changed)
+				require.False(t, c.hasProviderGateway(t.Context(), p.Namespace, ns, console), "listener=%t %s %s", where.listener, kind, field)
+			}
+		}
+	}
+}
+
+// The guide's example has to satisfy the command the guide gives it to.
+func TestProviderInstallAcceptsDocumentedPlan(t *testing.T) {
+	guide, err := os.ReadFile("provider-identity.md")
+	require.NoError(t, err)
+	_, rest, found := strings.Cut(string(guide), "```json\n")
+	require.True(t, found)
+	example, _, found := strings.Cut(rest, "```")
+	require.True(t, found)
+	path := filepath.Join(t.TempDir(), "provider.json")
+	require.NoError(t, os.WriteFile(path, []byte(example), 0600))
+	p, err := readProviderPlan(path)
+	require.NoError(t, err)
+	_, problems := p.installProblems("dc-fleet")
+	require.Empty(t, problems)
 }
 
 func TestProviderInstallDryRunWritesNothing(t *testing.T) {
@@ -283,6 +339,7 @@ func TestProviderInstallDryRunWritesNothing(t *testing.T) {
 		require.Contains(t, out.String(), "Rendered phase "+name)
 	}
 	require.Contains(t, out.String(), "Still required before serving")
+	require.Contains(t, out.String(), "helm status devicechain-fleet")
 	require.Contains(t, out.String(), "Target "+p.digest()+"\nRealm "+p.binding())
 	require.NotContains(t, out.String(), providerDryRunCanary)
 	require.Equal(t, before, snapshot(), "dry run modified input directory")

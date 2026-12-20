@@ -141,6 +141,7 @@ func (c providerInstallCluster) hasProviderGateway(ctx context.Context, namespac
 		conds, _, _ := unstructured.NestedSlice(status, "conditions")
 		kinds, _, _ := unstructured.NestedSlice(status, "supportedKinds")
 		return status["name"] == "fleet-console" && conditionCurrentTrue(conds, "Accepted", gw.GetGeneration()) &&
+			conditionCurrentTrue(conds, "Programmed", gw.GetGeneration()) &&
 			conditionCurrentTrue(conds, "ResolvedRefs", gw.GetGeneration()) && slices.ContainsFunc(kinds, isTLSRouteKind)
 	})
 }

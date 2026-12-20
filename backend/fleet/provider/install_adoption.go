@@ -8,8 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // ActivateAdoption requires an exclusive offline rollout. The caller must
@@ -35,6 +41,14 @@ const adoptionPredicate = `(project_id = ( SELECT k.project_id
 
 func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *DatabaseReport) {
 	r.State = "activation not verified"
+	// Row security binds a login to its own rows only while nothing else hands it
+	// the same rows: a view or function running as the owner, TRUNCATE, or a write
+	// to the key table the policy trusts.
+	r.check(exactRuntimeGrants(ctx, runtime), "fleet runtime privileges differ from this release")
+	r.check(noOutsideReads(ctx, runtime), "fleet runtime can read relations outside its schema")
+	if a.activate {
+		waitForSessions(ctx, owner, runtime)
+	}
 	tx, err := owner.Begin(ctx)
 	if err != nil {
 		r.check(false, "fleet transaction unavailable")
@@ -50,15 +64,16 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	}
 	var disabled []string
 	for _, table := range []string{"provider_adoption_plans", "provider_adoptions"} {
-		var enabled, shape bool
+		var enabled, shape, owned bool
 		var predicate string
 		err = tx.QueryRow(ctx, `SELECT c.relrowsecurity,
    count(p.oid)=1 AND coalesce(bool_and(p.polname='adoption_project' AND p.polcmd='*'
     AND p.polpermissive AND p.polroles='{0}'::oid[] AND p.polwithcheck IS NULL),false),
-   coalesce(min(pg_get_expr(p.polqual,p.polrelid)),'')
+   coalesce(min(pg_get_expr(p.polqual,p.polrelid)),''), pg_get_userbyid(c.relowner)=session_user
    FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
    WHERE c.relnamespace='fleet'::regnamespace AND c.relname=$1 AND c.relkind='r'
-   GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate)
+   GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate, &owned)
+		r.check(err == nil && owned, table+" wrong owner")
 		r.check(err == nil && shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
 		if !enabled {
 			disabled = append(disabled, table)
@@ -80,9 +95,7 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	if !a.activate {
 		r.check(len(disabled) == 0, "adoption RLS inactive")
 	} else {
-		var idle bool
-		err = tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND pid<>$2)`, runtime.Config().User, int32(runtime.PgConn().PID())).Scan(&idle)
-		r.check(err == nil && idle, "another fleet runtime session exists")
+		r.check(onlyRuntimeSession(ctx, tx, runtime), "another fleet runtime session exists")
 		r.check(a.offline != nil && a.offline(ctx), "provider writers not confirmed offline")
 	}
 	if len(r.Problems) > 0 {
@@ -98,7 +111,13 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 		// Fresh sites have no inventory or second project. Plans have no FK.
 		// Reserve two non-digest names and never overwrite a conflicting row.
 		// These expired receipts cannot authorize adoption. They survive a crash
-		// between DDL and proof so a retry can recognize and remove them.
+		// between DDL and proof so a retry can recognize and remove them. The retry
+		// can be another project's, so replace any project's inert pair. This holds
+		// the activation lock: no other activation is using it.
+		if _, err = tx.Exec(ctx, "DELETE FROM fleet.provider_adoption_plans WHERE digest IN ('dcctl:probe:a','dcctl:probe:b') AND "+inertProbe); err != nil {
+			r.check(false, "adoption probe preparation failed")
+			return
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO fleet.provider_adoption_plans
    (digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at)
    VALUES ('dcctl:probe:a',$1,'','','','-infinity'),('dcctl:probe:b','dcctl:foreign','','','','-infinity')
@@ -135,12 +154,83 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	r.State = "adoption verified"
 }
 
-const probePair = `cluster_id='' AND instance_id='' AND actor_incarnation='' AND expires_at='-infinity' AND consumed_at IS NULL AND
+// exactRuntimeGrants runs the check a serving pod starts with. Its error names the
+// login and its privileges, so only the verdict leaves here.
+func exactRuntimeGrants(ctx context.Context, runtime *pgx.Conn) bool {
+	cfg := runtime.Config()
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+	pool := stdlib.OpenDB(*cfg)
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		return false
+	}
+	report, err := rdb.VerifyRuntimePrivileges(ctx, db, "fleet", RuntimeGrants())
+	return err == nil && report.StampMatched && len(report.Extras) == 0
+}
+
+// noOutsideReads covers what the runtime grants check leaves alone: SELECT outside
+// the area's schema. A view there reads the adoption tables as its owner. Views an
+// extension installs are its own.
+func noOutsideReads(ctx context.Context, runtime *pgx.Conn) bool {
+	var none bool
+	err := runtime.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname NOT IN ('fleet','information_schema') AND n.nspname !~ '^pg_' AND c.relkind IN ('r','p','v','m','f')
+ AND (has_table_privilege(c.oid,'SELECT') OR has_any_column_privilege(c.oid,'SELECT'))
+ AND NOT EXISTS(SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e'))`).Scan(&none)
+	return err == nil && none
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func onlyRuntimeSession(ctx context.Context, q rowQuerier, runtime *pgx.Conn) bool {
+	var idle bool
+	err := q.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND pid<>$2)`,
+		runtime.Config().User, int32(runtime.PgConn().PID())).Scan(&idle)
+	return err == nil && idle
+}
+
+// waitForSessions lets sessions that were already closed disappear. A client does not
+// wait for its server process to exit, so the bootstrap's, the last verifier's and
+// the grants check's can outlive them briefly. The caller decides, under its lock.
+func waitForSessions(ctx context.Context, owner, runtime *pgx.Conn) {
+	// Bound the wait and not a query: cancelling one closes the owner's connection,
+	// and the activation lock with it.
+	limit := time.NewTimer(3 * time.Second)
+	defer limit.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for !onlyRuntimeSession(ctx, owner, runtime) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-limit.C:
+			return
+		case <-poll.C:
+		}
+	}
+}
+
+const inertProbe = `cluster_id='' AND instance_id='' AND actor_incarnation='' AND expires_at='-infinity' AND consumed_at IS NULL`
+
+const probePair = inertProbe + ` AND
  ((digest='dcctl:probe:a' AND project_id=$1) OR (digest='dcctl:probe:b' AND project_id='dcctl:foreign'))`
 
 func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *DatabaseReport) {
+	// Both connections count in one snapshot. A serving provider issues plans and
+	// removes expired ones between any two statements.
+	whole, err := owner.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		r.check(false, "fleet transaction unavailable")
+		return
+	}
+	defer whole.Rollback(context.Background())
+	var snapshot string
 	var own, probes int64
-	err := owner.QueryRow(ctx, `SELECT count(*) FILTER (WHERE project_id=$1), count(*) FILTER (WHERE `+probePair+`) FROM fleet.provider_adoption_plans`, a.project).Scan(&own, &probes)
+	err = whole.QueryRow(ctx, `SELECT pg_export_snapshot(), count(*) FILTER (WHERE project_id=$1), count(*) FILTER (WHERE `+probePair+`) FROM fleet.provider_adoption_plans`, a.project).Scan(&snapshot, &own, &probes)
 	r.check(err == nil && (a.activate && probes == 2 || !a.activate && probes == 0), "adoption probe pair incomplete or cleanup pending")
 	tx, err := runtime.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -148,6 +238,11 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
 		return
 	}
 	defer tx.Rollback(context.Background())
+	// The statement takes no bind parameter. The server generated this name.
+	if _, err = tx.Exec(ctx, "SET TRANSACTION SNAPSHOT '"+strings.ReplaceAll(snapshot, "'", "''")+"'"); err != nil {
+		r.check(false, "runtime proof unavailable")
+		return
+	}
 	var active, empty bool
 	err = tx.QueryRow(ctx, `SELECT row_security_active('fleet.provider_adoption_plans') AND row_security_active('fleet.provider_adoptions'),
  coalesce(current_setting('devicechain.adoption_key',true),'')='' AND NOT EXISTS(SELECT FROM fleet.provider_adoption_plans)`).Scan(&active, &empty)

@@ -196,13 +196,22 @@ func TestInstallFleetManagerLifecycle(t *testing.T) {
 
 func TestObserverUpgradeProtectsProviderValues(t *testing.T) {
 	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v2.0.0", Digest: testOperatorDigest}
-	for _, area := range []string{"provider", "providerIdentity"} {
+	for _, tc := range []struct {
+		area      string
+		byDefault bool // the chart's own values enable it, not the release's
+	}{{"provider", false}, {"providerIdentity", false}, {"provider", true}, {"providerIdentity", true}} {
+		area := tc.area
 		for _, failed := range []bool{false, true} {
 			cfg := fleetTestConfig()
+			enabled := map[string]interface{}{area: map[string]interface{}{"enabled": true, "legacySecretValue": providerDryRunCanary}}
 			active := &release.Release{
 				Name: FleetManagerReleaseName, Namespace: "dc-fleet", Version: 1,
 				Info:   &release.Info{Status: release.StatusDeployed},
-				Config: map[string]interface{}{area: map[string]interface{}{"enabled": true, "legacySecretValue": providerDryRunCanary}},
+				Config: enabled,
+			}
+			if tc.byDefault {
+				active.Config = nil
+				active.Chart = &chart.Chart{Metadata: &chart.Metadata{AppVersion: "v1.18.0"}, Values: enabled}
 			}
 			if err := cfg.Releases.Create(active); err != nil {
 				t.Fatal(err)

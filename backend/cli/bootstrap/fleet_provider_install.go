@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	"k8s.io/apimachinery/pkg/util/validation"
 	strict "sigs.k8s.io/json"
 )
 
@@ -89,6 +91,10 @@ func installProvider(ctx context.Context, o ProviderInstallOptions, out io.Write
 				problems = append(problems, err)
 			}
 		}
+	}
+	// Helm keeps its release record in a Secret, and a dry run reads none.
+	if _, err := fmt.Fprintf(out, "Not checked: whether Helm still holds the observer's release record. Confirm it with `helm status %s` in the observer namespace.\n", FleetManagerReleaseName); err != nil {
+		return errors.New("could not write the provider dry-run summary")
 	}
 	if _, err := fmt.Fprintln(out, "Still required before serving: verify database access and markers, bootstrap the realm and trust Secrets, stage issuer routing, enroll and finalize the first account, and verify readiness and Gateway acceptance before publication."); err != nil {
 		return errors.New("could not write the provider dry-run summary")
@@ -192,6 +198,9 @@ func (p providerPlan) installProblems(namespace string) (*url.URL, []error) {
 		console == nil || issuer.Hostname() == console.Hostname() {
 		problems = append(problems, errors.New("HTTPS origins: use a dedicated HTTPS issuer origin and a different HTTPS console hostname, with no default port"))
 	}
+	if console != nil && !validTLSRouteHostname(console.Hostname()) {
+		problems = append(problems, errors.New("console hostname: use a DNS name in Callback, because a Gateway TLSRoute refuses an IP address"))
+	}
 	if console == nil || p.Callback != console.String()+builtinProviderCallback {
 		problems = append(problems, errors.New("callback: set Callback to the exact console HTTPS origin followed by /auth/callback/builtin"))
 	}
@@ -215,6 +224,12 @@ func (p providerPlan) installProblems(namespace string) (*url.URL, []error) {
 		problems = append(problems, errors.New("public plan: correct the plan until dcctl fleet-manager provider plan validates it"))
 	}
 	return console, problems
+}
+
+// The login checks also allow an IPv4 address and names DNS refuses. The console is
+// published on a TLSRoute, whose schema allows neither.
+func validTLSRouteHostname(host string) bool {
+	return net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(host)) == 0
 }
 
 func (p providerPlan) validManagedInventory() bool {

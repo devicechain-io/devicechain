@@ -34,14 +34,17 @@ Create a public plan file, for example `provider.json`.
   "Client": "fleet",
   "Callback": "https://fleet.example.org/auth/callback/builtin",
   "Identity": {"Host": "postgres.example.org", "Port": 5432, "Database": "identity"},
-  "Fleet": {"Host": "postgres.example.org", "Port": 5432, "Database": "inventory"}
+  "Fleet": {"Host": "postgres.example.org", "Port": 5432, "Database": "inventory"},
+  "Managed": []
 }
 ```
 
 Use the console HTTPS origin followed by exactly `/auth/callback/builtin`, with no query or fragment. For external
-login also set `ExternalIssuer` and `ExternalClient`. Supply known managed verification keys as a deny list in the optional
+login also set `ExternalIssuer` and `ExternalClient`. Supply known managed verification keys as a deny list in the
 `Managed` array, with an `Issuer` and a `Kids` array of signing-key
-thumbprints per entry. Use independent issuer,
+thumbprints per entry. `provider install` requires the array, and an empty
+one states that no managed keys are known. The other commands also accept a
+plan without it. Adding it later changes the Target digest. Use independent issuer,
 signing and TLS trust roots for managed instances. The portable Realm digest binds escrow to the realm, client, project and
 database names. The Target digest also pins the cluster UID, database hosts
 and ports and managed verification list for authorization and resume.
@@ -148,8 +151,9 @@ when there are no managed signing keys. The cluster administrator must
 verify NetworkPolicy enforcement in the observer namespace before adding the
 `devicechain.io/network-policy-enforced=true` annotation. The dry run
 checks that input files exist, compares the external callback when supplied
-and renders the chart in memory. Database
-verification, trust publication, enrollment and rollout remain separate steps.
+and renders the chart in memory. It reads no Secrets, so confirm the
+observer's Helm release separately with `helm status devicechain-fleet`.
+Database verification, trust publication, enrollment and rollout remain separate steps.
 
 ## Enrollment and grants
 

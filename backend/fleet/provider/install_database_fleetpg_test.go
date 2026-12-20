@@ -16,14 +16,17 @@ import (
 	"net"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
 	"github.com/devicechain-io/dc-fleet/schema"
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -208,24 +211,30 @@ const installKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab
 func (f installFixture) prepare(t *testing.T) {
 	t.Helper()
 	owner := f.Fleet.Database
-	role := owner + "_fleet"
 	require.NoError(t, f.um.Gorm.Exec("COMMENT ON DATABASE "+f.Identity.Database+" IS '"+f.Identity.Marker+"'").Error)
 	require.NoError(t, f.fleet.Gorm.Exec("COMMENT ON DATABASE "+owner+" IS '"+f.Fleet.Marker+"'").Error)
-	require.NoError(t, f.fleet.Gorm.Exec("CREATE SCHEMA fleet").Error)
-	db := f.fleet.ConnectArea(t, "fleet")
-	require.NoError(t, gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate())
-	for _, q := range []string{
-		"GRANT USAGE ON SCHEMA fleet TO " + owner + ", " + role,
-		"ALTER TABLE provider_adoption_plans OWNER TO " + owner,
-		"ALTER TABLE provider_adoptions OWNER TO " + owner,
-		"GRANT SELECT ON provider_adoption_keys TO " + owner + ", " + role,
-		"GRANT SELECT ON provider_adoption_plans TO " + role,
-		"INSERT INTO provider_projects(id) VALUES ('a')",
-	} {
-		require.NoError(t, db.Exec(q).Error)
-	}
-	hash := sha256.Sum256([]byte(installKey))
-	require.NoError(t, db.Exec("INSERT INTO provider_adoption_keys (project_id,key_hash) VALUES ('a', ?)", hash[:]).Error)
+	// Migrate as the bootstrap does: the owner login builds the schema, owns it, and
+	// grants the runtime login exactly this release's manifest.
+	u, err := url.Parse(f.fleet.DSN)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(u.Port())
+	require.NoError(t, err)
+	ms := &core.Microservice{InstanceId: owner, FunctionalArea: "fleet"}
+	cfg := config.DatastoreConfiguration{Type: "postgres", Configuration: map[string]any{
+		"hostname": u.Hostname(), "port": port, "username": owner, "password": f.Fleet.OwnerPassword, "sslMode": "disable"}}
+	ms.InstanceConfiguration.Persistence.Rdb = cfg
+	ms.InstanceConfiguration.ApplyDefaults()
+	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg, config.MicroserviceDatastoreConfiguration{})
+	manager.RuntimeGrants = RuntimeGrants()
+	require.NoError(t, manager.RunMigrate(t.Context()))
+	f.addProject(t, "a", installKey)
+}
+
+func (f installFixture) addProject(t *testing.T, project, key string) {
+	t.Helper()
+	hash := sha256.Sum256([]byte(key))
+	require.NoError(t, f.fleet.Gorm.Exec("INSERT INTO fleet.provider_projects(id) VALUES (?)", project).Error)
+	require.NoError(t, f.fleet.Gorm.Exec("INSERT INTO fleet.provider_adoption_keys (project_id,key_hash) VALUES (?, ?)", project, hash[:]).Error)
 }
 
 func TestFleetPGInstallActivation(t *testing.T) {
@@ -253,20 +262,15 @@ func TestFleetPGInstallActivation(t *testing.T) {
 	const plans = "fleet.provider_adoption_plans"
 	require.NoError(t, db.Exec("ALTER TABLE "+plans+" ENABLE ROW LEVEL SECURITY").Error)
 	require.Equal(t, "partially enabled", verify().State)
-	// Interrupt the proof after both activations commit.
-	role := f.Fleet.Database + "_fleet"
-	require.NoError(t, db.Exec("REVOKE SELECT ON "+plans+" FROM "+role).Error)
-	interrupted := activate()
-	require.Equal(t, "enabled, proof pending", interrupted.State)
-	require.Contains(t, interrupted.Problems, "unscoped adoption read failed")
-	require.NoError(t, db.Exec("GRANT SELECT ON "+plans+" TO "+role).Error)
-	require.Contains(t, verify().Problems, "adoption probe pair incomplete or cleanup pending")
 	checks := 0
 	overlap := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool {
 		checks++
 		return checks == 1
 	})
+	// Both activations committed and the probes survived.
+	require.Equal(t, "enabled, proof pending", overlap.State)
 	require.Contains(t, overlap.Problems, "provider writers returned during adoption proof")
+	require.Contains(t, verify().Problems, "adoption probe pair incomplete or cleanup pending")
 	for range 2 {
 		r := activate()
 		require.Empty(t, r.Problems)
@@ -322,4 +326,157 @@ func TestFleetPGInstallProof(t *testing.T) {
 	require.Contains(t, proof(), "own adoption plans not visible")
 	require.NoError(t, db.Exec("ALTER TABLE fleet.provider_adoptions DISABLE ROW LEVEL SECURITY").Error)
 	require.Contains(t, proof(), "runtime row security inactive")
+}
+
+const otherInstallKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+func alwaysOffline(context.Context) bool { return true }
+
+// The probes an interrupted activation leaves behind name its project. The next
+// activation may be for another one, and must replace them without touching a row
+// that only shares their names.
+func TestFleetPGInstallInterruptedByOtherProject(t *testing.T) {
+	ctx := t.Context()
+	f := newInstallFixture(t)
+	f.prepare(t)
+	f.addProject(t, "b", otherInstallKey)
+	checks := 0
+	interrupted := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool { checks++; return checks == 1 })
+	require.Equal(t, "enabled, proof pending", interrupted.State)
+	require.Empty(t, f.ActivateAdoption(ctx, "b", otherInstallKey, alwaysOffline).Problems)
+	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+	db := f.fleet.Gorm
+	require.NoError(t, db.Exec(`INSERT INTO fleet.provider_adoption_plans
+	(digest,project_id,cluster_id,instance_id,actor_incarnation,expires_at) VALUES ('dcctl:probe:a','a','c','i','actor','-infinity')`).Error)
+	require.Contains(t, f.ActivateAdoption(ctx, "b", otherInstallKey, alwaysOffline).Problems, "adoption probe pair incomplete or cleanup pending")
+	var kept int
+	require.NoError(t, db.Raw("SELECT count(*) FROM fleet.provider_adoption_plans WHERE cluster_id='c'").Row().Scan(&kept))
+	require.Equal(t, 1, kept)
+}
+
+type beginTracer func()
+
+func (f beginTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(q.SQL, "begin") {
+		f()
+	}
+	return ctx
+}
+func (beginTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A serving provider issues plans while a verification runs.
+func TestFleetPGInstallVerifyDuringIssue(t *testing.T) {
+	ctx := t.Context()
+	f := newInstallFixture(t)
+	f.prepare(t)
+	require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+	owner := f.login(t, false)
+	cfg := f.login(t, true).Config()
+	issued := 0
+	cfg.Tracer = beginTracer(func() {
+		issued++
+		require.NoError(t, f.fleet.Gorm.Exec(`INSERT INTO fleet.provider_adoption_plans
+	(digest,project_id,cluster_id,instance_id,actor_incarnation,expires_at) VALUES ('raced','a','c','i','actor',now())`).Error)
+	})
+	runtime, err := pgx.ConnectConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer runtime.Close(ctx)
+	var r DatabaseReport
+	adoptionCheck{project: "a", key: installKey}.prove(ctx, owner, runtime, &r)
+	require.Equal(t, 1, issued)
+	require.Empty(t, r.Problems)
+}
+
+// An activation refuses any other runtime session, and a verification reports its
+// probes. Each waits for the other. Verifications do not wait for each other.
+func TestFleetPGInstallVerifyExcludesActivation(t *testing.T) {
+	ctx := t.Context()
+	f := newInstallFixture(t)
+	f.prepare(t)
+	require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+	key := rdb.AdvisoryLockKey("fleet.provider.adoption.activation")
+	activate := func() DatabaseReport { return f.ActivateAdoption(ctx, "a", installKey, alwaysOffline) }
+	verify := func() DatabaseReport { return f.VerifyAdoption(ctx, "a", installKey) }
+	databases := func() DatabaseReport { return f.VerifyDatabases(ctx, Prepared) }
+	for _, tc := range []struct {
+		name, held string
+		run        func() DatabaseReport
+		waits      bool
+	}{
+		{"verify behind an activation", "pg_advisory_lock", verify, true},
+		{"database check behind an activation", "pg_advisory_lock", databases, true},
+		{"activation behind a verification", "pg_advisory_lock_shared", activate, true},
+		{"verify beside a verification", "pg_advisory_lock_shared", verify, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			holder := f.login(t, false)
+			_, err := holder.Exec(ctx, "SELECT "+tc.held+"($1)", key)
+			require.NoError(t, err)
+			done := make(chan DatabaseReport, 1)
+			go func() { done <- tc.run() }()
+			waiting := func() bool {
+				var n int
+				return f.fleet.Gorm.Raw("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())").Row().Scan(&n) == nil && n == 1
+			}
+			if tc.waits {
+				require.Eventually(t, waiting, 10*time.Second, 20*time.Millisecond)
+				require.Empty(t, done)
+			} else {
+				require.Eventually(t, func() bool { return len(done) == 1 }, 10*time.Second, 20*time.Millisecond)
+			}
+			require.NoError(t, holder.Close(ctx))
+			require.Empty(t, (<-done).Problems)
+		})
+	}
+}
+
+// A closed client does not wait for its server process. One that is already going
+// away is not an old provider.
+func TestFleetPGInstallWaitsForClosedSessions(t *testing.T) {
+	ctx := t.Context()
+	f := newInstallFixture(t)
+	f.prepare(t)
+	leaving := f.login(t, true)
+	timer := time.AfterFunc(time.Second, func() { leaving.Close(context.Background()) })
+	defer timer.Stop()
+	require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+}
+
+// Each case gives the runtime login a way round the policies that the policies and
+// the read proof cannot see.
+func TestFleetPGInstallRefusesPolicyBypass(t *testing.T) {
+	ctx := t.Context()
+	f := newInstallFixture(t)
+	f.prepare(t)
+	require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
+	const grants, outside = "fleet runtime privileges differ from this release", "fleet runtime can read relations outside its schema"
+	const view = "VIEW public.every_plan AS SELECT * FROM fleet.provider_adoption_plans"
+	for _, tc := range []struct{ name, apply, undo, problem string }{
+		{"write keys", "GRANT INSERT ON fleet.provider_adoption_keys TO " + role, "REVOKE INSERT ON fleet.provider_adoption_keys FROM " + role, grants},
+		{"truncate", "GRANT TRUNCATE ON fleet.provider_adoption_plans TO " + role, "REVOKE TRUNCATE ON fleet.provider_adoption_plans FROM " + role, grants},
+		{"read adoptions", "GRANT SELECT ON fleet.provider_adoptions TO PUBLIC", "REVOKE SELECT ON fleet.provider_adoptions FROM PUBLIC", grants},
+		{"view in the area", "CREATE VIEW fleet.every_plan AS SELECT * FROM fleet.provider_adoption_plans; GRANT SELECT ON fleet.every_plan TO " + role, "DROP VIEW fleet.every_plan", grants},
+		{"owner-run function", "CREATE FUNCTION public.every_plan() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS 'SELECT count(*) FROM fleet.provider_adoption_plans'", "DROP FUNCTION public.every_plan()", grants},
+		{"missing grant", "REVOKE DELETE ON fleet.provider_adoption_plans FROM " + role, "GRANT DELETE ON fleet.provider_adoption_plans TO " + role, grants},
+		{"another release's grants", "COMMENT ON SCHEMA fleet IS 'devicechain runtime grants digest=" + strings.Repeat("0", 64) + "'", "", grants},
+		{"view outside", "CREATE " + view + "; GRANT SELECT ON public.every_plan TO PUBLIC", "DROP VIEW public.every_plan", outside},
+		{"materialized view column", "CREATE MATERIALIZED " + view + "; GRANT SELECT (digest) ON public.every_plan TO " + role, "DROP MATERIALIZED VIEW public.every_plan", outside},
+		{"table owner", "ALTER TABLE fleet.provider_adoptions OWNER TO CURRENT_USER", "ALTER TABLE fleet.provider_adoptions OWNER TO " + f.Fleet.Database, "provider_adoptions wrong owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := f.fleet.Gorm
+			var stamp string
+			require.NoError(t, db.Raw("SELECT obj_description('fleet'::regnamespace,'pg_namespace')").Row().Scan(&stamp))
+			require.NoError(t, db.Exec(tc.apply).Error)
+			require.Contains(t, f.VerifyAdoption(ctx, "a", installKey).Problems, tc.problem)
+			// Another owner's table refuses the activation's lock before any check.
+			require.NotEmpty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+			if tc.undo != "" {
+				require.NoError(t, db.Exec(tc.undo).Error)
+			}
+			require.NoError(t, db.Exec("COMMENT ON SCHEMA fleet IS '"+stamp+"'").Error)
+			require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+		})
+	}
 }

@@ -97,10 +97,16 @@ func (d InstallDatabases) run(ctx context.Context, stage MarkerStage, adoption *
 			defer conn.Close(context.Background())
 			if i == 0 {
 				owner = conn
-				// Serialize installers before opening their runtime sessions. This
-				// private owner connection releases the lock even on a lost reply.
-				if area == "fleet" && adoption != nil && adoption.activate {
-					_, err = owner.Exec(ctx, "SELECT pg_advisory_lock($1)", rdb.AdvisoryLockKey("fleet.provider.adoption.activation"))
+				// Serialize installers before opening their runtime sessions. Checks
+				// share the lock: an activation refuses their sessions, and they
+				// would report its probes. This private owner connection releases
+				// the lock even on a lost reply.
+				if area == "fleet" {
+					lock := "SELECT pg_advisory_lock_shared($1)"
+					if adoption != nil && adoption.activate {
+						lock = "SELECT pg_advisory_lock($1)"
+					}
+					_, err = owner.Exec(ctx, lock, rdb.AdvisoryLockKey("fleet.provider.adoption.activation"))
 					r.check(err == nil, "fleet activation lock unavailable")
 				}
 			} else {
