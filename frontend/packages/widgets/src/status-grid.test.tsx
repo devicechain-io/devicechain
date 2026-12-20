@@ -105,7 +105,7 @@ describe('rendering and binding', () => {
     const { container } = show(fleet([member('a', 'A', 20), member('b', 'B', 85)]));
     expect(tile(container, 'b').querySelector('[data-tile-state]')?.textContent).toBe('Hot');
     expect(tile(container, 'a').querySelector('[data-tile-state]')).toBeNull();
-    expect(tile(container, 'b').getAttribute('title')).toContain('Hot');
+    expect(tile(container, 'b').getAttribute('aria-description')).toContain('Hot');
   });
 
   it('keeps two devices reporting the same name apart', () => {

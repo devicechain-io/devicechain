@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from './controls/base';
+import { Modal } from './controls/modal';
 import type { CommandParameter, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
@@ -83,22 +85,13 @@ function CommandReviewDialog({
   const strings = commandReviewStrings();
   const title = useId();
   const details = useId();
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    // A native modal makes the rest of the document inert, takes keyboard focus
-    // into the dialog and returns it to the invoking control on close.
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
 
   const values = payload === undefined ? [] : Object.entries(JSON.parse(payload) as Record<string, unknown>);
   return (
-    <dialog
-      ref={ref}
+    <Modal
       aria-labelledby={title}
       aria-describedby={details}
-      onCancel={(e) => { e.preventDefault(); onCancel(); }}
+      onDismiss={onCancel}
       style={{
         maxWidth: 'min(28rem, calc(100% - 2rem))', overflowWrap: 'anywhere',
         padding: spaceVar(4), borderRadius: 8, border: `1px solid ${css('border')}`,
@@ -118,15 +111,15 @@ function CommandReviewDialog({
         </dd>
       </dl>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'end', gap: spaceVar(2) }}>
-        <button type="button" onClick={onCancel} style={{
+        <Button type="button" onClick={onCancel} style={{
           padding: spaceVar(2), borderRadius: 4, border: `1px solid ${css('border')}`,
           color: css('foreground'), background: css('background'),
-        }}>{strings.cancel}</button>
-        <button type="button" onClick={onConfirm} style={{
+        }}>{strings.cancel}</Button>
+        <Button type="button" onClick={onConfirm} style={{
           padding: spaceVar(2), borderRadius: 4, border: `1px solid ${css('primary')}`,
           color: css('primary-foreground'), background: css('primary'),
-        }}>{strings.confirm}</button>
+        }}>{strings.confirm}</Button>
       </div>
-    </dialog>
+    </Modal>
   );
 }

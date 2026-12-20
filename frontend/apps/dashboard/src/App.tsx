@@ -87,6 +87,8 @@ import {
 } from './sso';
 import { useTheme } from './theme';
 import { useBoardNavigation } from './useBoardNavigation';
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { TextAreaField, TextField } from '../../../packages/widgets/src/controls/base';
 
 const BroadcastView = lazy(() => import('./BroadcastView'));
 
@@ -1000,7 +1002,7 @@ function ListItemButton({
   disabled: boolean;
 }) {
   return (
-    <button
+    <Button
       type="button"
       data-shot="dash-list-item"
       onClick={onClick}
@@ -1021,7 +1023,7 @@ function ListItemButton({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -1430,12 +1432,12 @@ function LocaleSwitcher() {
     <div
       role="group"
       aria-label={t('common:languagePicker')}
-      style={{ display: 'flex', gap: 4, flex: '0 0 auto' }}
+      style={{ display: 'flex', flexWrap: 'wrap', gap: 4, flex: '0 0 auto', maxWidth: '100%' }}
     >
       {SUPPORTED_LOCALES.map(({ code, label, badge }) => {
         const current = code === active;
         return (
-          <button
+          <Button
             key={code}
             type="button"
             onClick={() => setUserLocale(code)}
@@ -1457,7 +1459,7 @@ function LocaleSwitcher() {
               {badge}
             </span>
             <span>{label}</span>
-          </button>
+          </Button>
         );
       })}
     </div>
@@ -1543,7 +1545,7 @@ function TextInput({
   'data-shot'?: string;
 }) {
   return (
-    <input
+    <TextField
       data-shot={shot}
       type={type}
       value={value}
@@ -1581,7 +1583,7 @@ function TextArea({
   placeholder?: string;
 }) {
   return (
-    <textarea
+    <TextAreaField
       value={value}
       onChange={(e) => onChange(e.target.value)}
       rows={rows}
@@ -1595,7 +1597,6 @@ function TextArea({
         border: '1px solid hsl(var(--input))',
         background: 'hsl(var(--background))',
         color: 'hsl(var(--foreground))',
-        resize: 'vertical',
       }}
     />
   );
@@ -1621,7 +1622,7 @@ function HeaderButton({
   'data-shot'?: string;
 }) {
   return (
-    <button
+    <Button
       data-shot={shot}
       type={type}
       onClick={onClick}
@@ -1639,6 +1640,6 @@ function HeaderButton({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }

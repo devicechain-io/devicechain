@@ -33,6 +33,8 @@ import {
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { AlarmTypeTabsStrip, panelDomId, tabDomId } from './alarm-type-tabs';
 import { activeAlarmSeverity, severityColor, severityLabel } from './severity';
+import { Button } from '../controls/base';
+import { Tooltip, TooltipButton } from '../controls/tooltip';
 
 const cell: CSSProperties = { padding: '6px 10px', textAlign: 'left', whiteSpace: 'nowrap' };
 const headCell: CSSProperties = {
@@ -207,7 +209,7 @@ function FilterChips({ label, choices, selected, setSelected }: {
     <div role="group" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1), alignItems: 'center' }}>
       <span style={{ fontSize: fontVar('sm') }}>{label}</span>
       {Object.entries(choices).map(([key, word]) => (
-        <button
+        <Button
           key={key}
           type="button"
           aria-pressed={selected === key}
@@ -219,7 +221,7 @@ function FilterChips({ label, choices, selected, setSelected }: {
           }}
         >
           {word}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -452,9 +454,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                           {alarm.deviceType ? (alarm.deviceType.name ?? alarm.deviceType.token) : '—'}
                         </td>
                       ) : null}
-                      <td style={text} title={alarm.alarmKey}>
+                      <Tooltip text={alarm.alarmKey}><td style={text}>
                         {hyphenBreaks(alarm.alarmName?.trim() || alarm.alarmKey)}
-                      </td>
+                      </td></Tooltip>
                       <td style={{ ...text, textAlign: 'right' }}>
                         <FlashValue
                           value={alarm.lastValue}
@@ -523,10 +525,10 @@ function OriginatorCell({
   const label = alarm.originatorName?.trim() || token;
   if (drillTo && alarm.originatorType === 'device' && alarm.originatorToken) {
     return (
-      <button
+      <TooltipButton
         type="button"
         onClick={() => drillTo(token)}
-        title={openBoard ? `${openBoardLabel()} · ${token}` : strings.drill(token)}
+        tip={openBoard ? `${openBoardLabel()} · ${token}` : strings.drill(token)}
         style={{
           padding: 0,
           border: 'none',
@@ -539,10 +541,10 @@ function OriginatorCell({
         }}
       >
         {hyphenBreaks(label)}
-      </button>
+      </TooltipButton>
     );
   }
-  return <span title={token}>{hyphenBreaks(label)}</span>;
+  return <Tooltip text={token}><span>{hyphenBreaks(label)}</span></Tooltip>;
 }
 
 const actionButton: CSSProperties = {
@@ -592,17 +594,16 @@ function AlarmRowActions({ alarm, actions, strings }: {
   return (
     <span style={{ display: 'inline-flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center' }}>
       {failed ? (
-        <span
+        <Tooltip text={strings.failed}><span
           role="img"
           aria-label={strings.failed}
-          title={strings.failed}
           style={{ color: severityColor(severity, 'CRITICAL'), fontSize: fontVar('sm') }}
         >
           ⚠
-        </span>
+        </span></Tooltip>
       ) : null}
       {!alarm.acknowledged ? (
-        <button
+        <Button
           type="button"
           style={{ ...actionButton, opacity: pending ? 0.6 : 1 }}
           disabled={pending !== null}
@@ -611,9 +612,9 @@ function AlarmRowActions({ alarm, actions, strings }: {
           onClick={() => run('ack', () => actions.acknowledgeAlarm(alarm.token))}
         >
           {pending === 'ack' ? '…' : strings.acknowledge}
-        </button>
+        </Button>
       ) : null}
-      <button
+      <Button
         type="button"
         style={{ ...actionButton, opacity: pending ? 0.6 : 1 }}
         disabled={pending !== null}
@@ -622,7 +623,7 @@ function AlarmRowActions({ alarm, actions, strings }: {
         onClick={() => run('clear', () => actions.clearAlarm(alarm.token))}
       >
         {pending === 'clear' ? '…' : strings.clear}
-      </button>
+      </Button>
     </span>
   );
 }

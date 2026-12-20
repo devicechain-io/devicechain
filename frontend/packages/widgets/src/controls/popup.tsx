@@ -1,0 +1,72 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { useLayoutEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+
+import { colors } from './base';
+
+export const popupStyle: CSSProperties = {
+  boxSizing: 'border-box', color: colors.foreground, background: colors.card,
+  border: `1px solid ${colors.border}`, borderRadius: 7, boxShadow: '0 6px 24px #0004',
+  font: 'inherit',
+};
+
+function rootFor(anchor: Element) {
+  const root = anchor.getRootNode();
+  // Keep overlays under the fullscreen element and within the embedding shadow tree.
+  if (root instanceof ShadowRoot) return root.fullscreenElement ?? root;
+  return anchor.ownerDocument.fullscreenElement ?? anchor.ownerDocument.body;
+}
+
+export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
+  anchor: Element;
+  children: ReactNode;
+  tooltip?: boolean;
+  style?: CSSProperties;
+  popupRef?: RefObject<HTMLDivElement | null>;
+}) {
+  const ownRef = useRef<HTMLDivElement>(null);
+  const ref = popupRef ?? ownRef;
+  useLayoutEffect(() => {
+    const panel = ref.current!;
+    const doc = anchor.ownerDocument;
+    const view = doc.defaultView!;
+    const inherited = view.getComputedStyle(anchor);
+    for (const name of ['foreground', 'muted-foreground', 'background', 'card', 'border', 'input', 'primary', 'primary-foreground']) {
+      const value = inherited.getPropertyValue(`--${name}`);
+      if (value) panel.style.setProperty(`--${name}`, value);
+    }
+    panel.style.fontFamily = inherited.fontFamily;
+    panel.style.direction = inherited.direction;
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      const width = panel.offsetWidth;
+      const height = panel.offsetHeight;
+      const left = tooltip ? rect.left + (rect.width - width) / 2 : rect.left;
+      const top = rect.bottom + 5 + height > view.innerHeight - 8 && rect.top - 5 - height >= 8
+        ? rect.top - 5 - height : rect.bottom + 5;
+      panel.style.left = `${Math.max(8, Math.min(left, view.innerWidth - width - 8))}px`;
+      panel.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place);
+    observer?.observe(panel);
+    view.addEventListener('resize', place);
+    // Scroll events inside a shadow tree don't cross its boundary.
+    const tree = anchor.getRootNode();
+    tree.addEventListener('scroll', place, true);
+    view.addEventListener('scroll', place, true);
+    return () => {
+      observer?.disconnect();
+      tree.removeEventListener('scroll', place, true);
+      view.removeEventListener('scroll', place, true);
+      view.removeEventListener('resize', place);
+    };
+  }, [anchor, ref, tooltip]);
+
+  return createPortal(<div ref={ref} style={{
+    ...popupStyle, position: 'fixed', inset: 'auto', margin: 0, zIndex: tooltip ? 1100 : 1000,
+    maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100dvh - 16px)', overflow: 'auto', ...style,
+  }}>{children}</div>, rootFor(anchor));
+}

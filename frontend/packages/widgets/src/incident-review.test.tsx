@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { moveSlider, releaseSlider } from '../tools/test-slider';
 import { gql } from '@devicechain/client';
 import { parseDashboardDefinition, timeRangeLinkFromSearch, type AbsoluteRange, type SlotBinding, type WidgetDataSource } from '@devicechain/dashboards';
 import { createWidgetRegistry } from '@devicechain/widget-sdk';
@@ -97,10 +98,12 @@ it('applies both keyboard-adjustable handles to the chart, the event filter and 
   const to = screen.getByRole('slider', { name: 'Selection end' });
   from.focus();
   expect(document.activeElement).toBe(from);
-  fireEvent.change(from, { target: { value: fromMs / 1000 } });
+  moveSlider(from, fromMs / 1000);
+  releaseSlider(from);
   to.focus();
   expect(document.activeElement).toBe(to);
-  fireEvent.change(to, { target: { value: toMs / 1000 } });
+  moveSlider(to, toMs / 1000);
+  releaseSlider(to);
   expect(JSON.parse(screen.getByTestId('chart').getAttribute('data-option')!).series[0].markArea.data.at(-1)).toEqual([
     expect.objectContaining({ xAxis: fromMs }), { xAxis: toMs },
   ]);

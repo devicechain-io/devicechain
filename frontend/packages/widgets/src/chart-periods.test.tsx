@@ -124,7 +124,7 @@ it('keeps a missing bucket distinct from zero in the plot, the keyboard readout 
   fireEvent.click(screen.getByText('Current period · meter'));
   const slider = screen.getByRole('slider', { name: 'Bucket' });
   expect(slider.getAttribute('aria-valuetext')).toMatch(/ · 0$/);
-  fireEvent.change(slider, { target: { value: '1' } });
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
   expect(slider.getAttribute('aria-valuetext')).toMatch(/ · No reading$/);
   const frame = container.querySelector('[data-widget-body]')!.parentElement!;
   vi.spyOn(frame, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList);
@@ -310,8 +310,8 @@ it('puts the comparison ranges on one line with full accessible dates and board-
   await screen.findByTestId('chart');
   const summary = container.querySelector<HTMLElement>('[data-period-summary]')!;
   expect(summary.style.whiteSpace).toBe('nowrap');
-  expect(summary.title).toContain('Sum · 1h');
-  expect(summary.title).toMatch(/Current period.*EST.*Earlier period.*EDT/);
+  expect(summary.getAttribute('aria-description')).toContain('Sum · 1h');
+  expect(summary.getAttribute('aria-description')).toMatch(/Current period.*EST.*Earlier period.*EDT/);
   const full = screen.getByRole('list', { name: 'Chart periods' });
   expect(within(full).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
     expect.stringContaining('EST'), expect.stringContaining('EDT'),
