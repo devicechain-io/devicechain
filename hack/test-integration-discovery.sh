@@ -103,9 +103,11 @@ export RUNNER_TEMP="$tmp" GITHUB_JOB=integration INTEGRATION_PG17_PLAN='[]'
 # Windows MSYS paths do not reach native Python correctly through environment variables.
 if command -v cygpath >/dev/null; then RUNNER_TEMP=$(cygpath -am "$tmp"); fi
 export INTEGRATION_PLAN='[{"name":"a","modules":"a"},{"name":"b","modules":"b"}]'
-mkdir -p "$tmp/integration-evidence"/{a,b}
+# download-artifact names one directory per artifact: integration-receipt-<run>-<job>-<index>-<attempt>.
+declare -A artifact=([a]=integration-receipt-9-integration-0-1 [b]=integration-receipt-9-integration-1-1)
+mkdir -p "$tmp/integration-evidence/${artifact[a]}" "$tmp/integration-evidence/${artifact[b]}"
 for leg in a b; do
-  export DC_IT_LEG="$leg" DC_IT_RECEIPT="$tmp/integration-evidence/$leg/integration-receipt.json"
+  export DC_IT_LEG="$leg" DC_IT_RECEIPT="$tmp/integration-evidence/${artifact[$leg]}/integration-receipt.json"
   run false 'a b' ok "$leg" || fail "receipt for $leg"
 done
 bash -c "$verdict" || fail 'complete receipts'
