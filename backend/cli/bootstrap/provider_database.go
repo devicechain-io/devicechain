@@ -121,7 +121,8 @@ func (d *providerConnection) accepts(marker string, initial, resume bool) bool {
 	return initial && marker == "pending:"+d.marker || (!initial || resume) && marker == d.marker
 }
 
-func (d *providerConnection) migrate(ctx context.Context, issuer string, beforeWrite func(context.Context) error) error {
+func (d *providerConnection) migrate(ctx context.Context, issuer string, s providerSecrets) error {
+	beforeWrite := s.beforeWrite
 	// The comment cannot take a bind parameter. Quote the public marker
 	// independently of the identifier, and read it back before RunMigrate.
 	if err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -138,16 +139,29 @@ func (d *providerConnection) migrate(ctx context.Context, issuer string, beforeW
 	if err := beforeWrite(ctx); err != nil {
 		return err
 	}
+	manager := d.migrationManager(s)
+	if d.area == providerdb.Area {
+		if err := providerdb.CheckMigrationTarget(ctx, manager.Microservice, issuer); err != nil {
+			return err
+		}
+	}
+	return manager.RunMigrate(ctx)
+}
+
+func (d *providerConnection) migrationManager(s providerSecrets) *rdb.RdbManager {
 	ms := &core.Microservice{InstanceId: d.Database, FunctionalArea: d.area}
 	cfg := config.DatastoreConfiguration{Type: "postgres", Configuration: map[string]any{"hostname": d.Host, "port": d.Port, "username": d.owner, "password": d.ownerPass, "sslMode": "verify-full"}}
 	ms.InstanceConfiguration.Persistence.Rdb = cfg
 	ms.InstanceConfiguration.ApplyDefaults()
+	var manager *rdb.RdbManager
 	if d.area == providerdb.Area {
-		return providerdb.Migrate(ctx, ms, issuer)
+		manager = providerdb.MigrationManager(ms)
+	} else {
+		manager = rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), fleetschema.Migrations, cfg, config.MicroserviceDatastoreConfiguration{})
+		manager.RuntimeGrants = provider.RuntimeGrants()
 	}
-	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), fleetschema.Migrations, cfg, config.MicroserviceDatastoreConfiguration{})
-	manager.RuntimeGrants = provider.RuntimeGrants()
-	return manager.RunMigrate(ctx)
+	manager.BeforeMigrationCommit = s.beforeWrite
+	return manager
 }
 
 func (d *providerConnection) verify(ctx context.Context) error {

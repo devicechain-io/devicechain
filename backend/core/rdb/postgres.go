@@ -188,7 +188,8 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 	// information_schema.schemata, which hides schemas the caller has no privilege on — a
 	// role that owns nothing would read its own area's schema as absent and try to create it.
 	// The verify-only start finds the schema in pg_namespace instead.
-	if rdb.Mode != ModeVerifyOnly {
+	// A fenced migration creates the schema inside its transaction.
+	if rdb.Mode != ModeVerifyOnly && rdb.BeforeMigrationCommit == nil {
 		if err := core.RetryInfraConnect(ctx, "postgres", func(ctx context.Context) error {
 			return rdb.bootstrapPostgres(ctx, pgconf)
 		}); err != nil {

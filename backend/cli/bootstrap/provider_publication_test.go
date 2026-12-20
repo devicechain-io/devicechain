@@ -5,9 +5,14 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -263,6 +268,11 @@ func TestProviderRouteRecovery(t *testing.T) {
 					require.NoError(t, f.d.Tracker().Delete(target.gvr, "fleet", target.name))
 				}
 			}
+			if mask&2 != 0 {
+				f.bad = ""
+				require.ErrorContains(t, f.run(), "API audit logs")
+				require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+			}
 			f.bad = "receipt"
 			f.judge("finalization")
 			f.bad = ""
@@ -316,7 +326,7 @@ func TestProviderDelayedCreation(t *testing.T) {
 func TestProviderRouteOwnership(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
-	for _, which := range []string{"acknowledged", "lost operation", "lost spec"} {
+	for _, which := range []string{"acknowledged", "lost operation", "lost spec", "copied stamp"} {
 		t.Run(which, func(t *testing.T) {
 			f := newRolloutFixture(t, h)
 			f.bad = "interrupt"
@@ -346,7 +356,11 @@ func TestProviderRouteOwnership(t *testing.T) {
 			require.EqualValues(t, "replacement", saved.GetUID())
 			other := f.r.routes[1-i]
 			_, e = f.d.Tracker().Get(other.gvr, "fleet", other.name)
-			require.True(t, apierrors.IsNotFound(e))
+			if i == 0 {
+				require.NoError(t, e)
+			} else {
+				require.True(t, apierrors.IsNotFound(e))
+			}
 		})
 	}
 }
@@ -471,4 +485,230 @@ func TestProviderBoundedWrites(t *testing.T) {
 		return nil
 	}))
 	require.Error(t, providerWrite(work, claim, "test", func(context.Context) error { t.Fatal("write after loss"); return errors.New("lost") }))
+}
+
+func TestProviderFinalInventoryNeedsBothRoutes(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for i, name := range []string{issuerRoute, consoleRoute} {
+		t.Run(name, func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			target := f.r.routes[i]
+			removed := false
+			f.d.PrependReactor("get", target.gvr.Resource, func(a kt.Action) (bool, runtime.Object, error) {
+				if !removed && f.r.phase == providerPublishPhase && f.r.last.Info.Status == "deployed" {
+					require.NoError(t, f.d.Tracker().Delete(target.gvr, "fleet", name))
+					removed = true
+				}
+				return false, nil, nil
+			})
+			f.judge(name)
+			require.True(t, removed)
+			require.NotEqual(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+		})
+	}
+}
+
+func TestProviderWithdrawalBeforePreflight(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	ctx := t.Context()
+	// Crash after the console delete, before the issuer delete.
+	f.d.PrependReactor("delete", "httproutes", func(kt.Action) (bool, runtime.Object, error) {
+		panic("interrupted withdrawal")
+	})
+	require.PanicsWithValue(t, "interrupted withdrawal", func() { _ = f.r.withdraw(ctx) })
+	f.d.ReactionChain = f.d.ReactionChain[1:]
+	require.NoError(t, f.r.fence.claim.ReleaseChecked(ctx))
+	_, err := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.NoError(t, err)
+	ns, err := f.k.CoreV1().Namespaces().Get(ctx, "fleet", metav1.GetOptions{})
+	require.NoError(t, err)
+	delete(ns.Annotations, providerPolicyAttestation)
+	require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
+	f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("storage offline")
+	})
+	f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
+		t.Fatal("withdrawal depended on Helm or database credentials")
+		return false, nil, nil
+	})
+	setPinTestStamp(t, "v2.0.0", "")
+	o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: h.o.Request}}
+	retry := func() error {
+		return installProvider(ctx, o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
+	}
+	o.DryRun = true
+	require.Error(t, retry())
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.NoError(t, err)
+	o.DryRun = false
+	require.ErrorContains(t, retry(), "broker storage")
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+}
+
+// Replay each durable boundary from the first route POST through receipt
+// completion or rollback. Only the API, original selectors and lease remain.
+func TestProviderPublicationBeforePreflight(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, failure := range []string{"", "last"} {
+		sample := newRolloutFixture(t, h)
+		sample.bad = failure
+		if failure == "" {
+			sample.judge("")
+		} else {
+			sample.judge("final check failed")
+		}
+		publishing := false
+		for i, write := range sample.writes {
+			publishing = publishing || write == "create "+issuerRoute
+			if !publishing {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s-cut-%02d-%s", failure, i, write), func(t *testing.T) {
+				f := newRolloutFixture(t, h)
+				f.bad, f.cut = failure, i+1
+				require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
+				f.cut = 0
+				ctx := t.Context()
+				chain := f.k.ReactionChain
+				require.NoError(t, f.r.fence.claim.ReleaseChecked(ctx))
+				ns, err := f.k.CoreV1().Namespaces().Get(ctx, "fleet", metav1.GetOptions{})
+				require.NoError(t, err)
+				delete(ns.Annotations, providerPolicyAttestation)
+				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
+				f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("storage offline")
+				})
+				f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
+					t.Fatal("recovery required Helm or database credentials")
+					return false, nil, nil
+				})
+				o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: h.o.Request}}
+				synctest.Test(t, func(t *testing.T) {
+					err = installProvider(t.Context(), o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
+				})
+				completed := failure == "" && i == len(sample.writes)-1
+				for _, target := range f.r.routes {
+					_, e := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+					if write == "create "+target.name {
+						require.NoError(t, e, "deleted route without durable acknowledgement")
+						require.ErrorContains(t, err, "API audit logs")
+					} else if completed {
+						require.NoError(t, e, "withdrew verified installation")
+					} else {
+						require.True(t, apierrors.IsNotFound(e), "%s still public after %v", target.name, err)
+					}
+				}
+				if write != "create "+issuerRoute && write != "create "+consoleRoute {
+					require.ErrorContains(t, err, "broker storage")
+					require.ErrorContains(t, err, "NetworkPolicy enforcement")
+				}
+				// With the prerequisites back, the same request must still finish.
+				f.k.ReactionChain = chain
+				ns.Annotations[providerPolicyAttestation] = "true"
+				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
+				for _, target := range f.r.routes {
+					if write == "create "+target.name {
+						require.NoError(t, f.d.Tracker().Delete(target.gvr, "fleet", target.name))
+					}
+				}
+				f.bad = ""
+				f.judge("")
+			})
+		}
+		require.True(t, publishing)
+	}
+}
+
+// The command compares the planned stop with ==, so it must arrive unwrapped from a private rollout,
+// on the first run and on a repeat, and never unaccompanied once something else went wrong.
+func TestProviderAwaitingEnrollment(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	var out strings.Builder
+	deploy := func() error {
+		out.Reset()
+		return f.r.report(&out, f.run())
+	}
+	f.bad = "awaiting"
+	for range 2 {
+		require.True(t, deploy() == ErrAwaitingEnrollment)
+		require.Equal(t, providerPrivatePhase, f.r.phase)
+		require.Empty(t, out.String())
+	}
+	f.bad = ""
+	f.judge("")
+	// A published console whose receipt vanished is a failure, not the planned stop.
+	f.bad = "awaiting"
+	err := deploy()
+	require.ErrorIs(t, err, ErrAwaitingEnrollment)
+	require.False(t, err == ErrAwaitingEnrollment)
+}
+
+func TestProviderPolicyLossBeforeWithdrawal(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.afterOpen = func() {
+		ns, err := f.k.CoreV1().Namespaces().Get(t.Context(), "fleet", metav1.GetOptions{})
+		require.NoError(t, err)
+		delete(ns.Annotations, providerPolicyAttestation)
+		require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
+	}
+	require.ErrorIs(t, f.run(), errTarget)
+	for _, target := range f.r.routes {
+		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+		require.True(t, apierrors.IsNotFound(err), "%s still public", target.name)
+	}
+}
+
+func TestProviderCrashBeforeWithdrawalIntent(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.bad = "last"
+	f.k.PrependReactor("update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
+		cm := a.(kt.UpdateAction).GetObject().(*v1.ConfigMap)
+		var receipt providerReceipt
+		require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &receipt))
+		if receipt.Operation.Phase == "withdrawing" {
+			panic("verification failed before intent")
+		}
+		return false, nil, nil
+	})
+	require.PanicsWithValue(t, "verification failed before intent", func() { _ = f.run() })
+	f.k.ReactionChain = f.k.ReactionChain[1:]
+	require.Equal(t, "publishing", f.r.fence.lifecycle.state.Operation.Phase)
+	require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+	for _, target := range f.r.routes {
+		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+		require.NoError(t, err)
+	}
+
+	// Valid plan, storage and policy. An unavailable database must only
+	// matter after withdrawal. Stop at the database CA check before dialing.
+	t.Setenv("PGSSLROOTCERT", "")
+	connect := func(string) (providerInstallCluster, error) { return f.r.c, nil }
+	wrong := h.o
+	wrong.Request = "different"
+	require.ErrorContains(t, installProvider(t.Context(), wrong, io.Discard, connect), "provider install --request "+h.o.Request)
+	for _, target := range f.r.routes {
+		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+		require.NoError(t, err)
+	}
+	require.ErrorIs(t, installProvider(t.Context(), h.o, io.Discard, connect), errProviderDB)
+	for _, target := range f.r.routes {
+		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+		require.True(t, apierrors.IsNotFound(err), "%s still public", target.name)
+	}
+	// A subsequent healthy rollout must still reconcile the Helm revision.
+	t.Setenv("PGSSLROOTCERT", h.o.BuiltinCA)
+	f.bad = ""
+	f.judge("")
 }

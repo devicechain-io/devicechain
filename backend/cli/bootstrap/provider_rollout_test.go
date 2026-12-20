@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -105,11 +106,19 @@ func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
 	t.Cleanup(func() { r.fence.claim.Release(context.Background()) })
 	k.PrependReactor("create", "secrets", f.record)
 	k.PrependReactor("update", "secrets", f.record)
+	k.PrependReactor("create", "configmaps", f.record)
+	k.PrependReactor("update", "configmaps", f.record)
 	for _, verb := range []string{"create", "update", "delete"} {
 		d.PrependReactor(verb, "*", f.record)
 	}
 	observer := r.phases[0]
 	require.NoError(t, r.history(ctx, nil).Create(&release.Release{Name: FleetManagerReleaseName, Namespace: "fleet", Version: 1, Chart: r.chart, Config: observer.values, Manifest: observer.manifest, Info: &release.Info{Status: release.StatusDeployed}}))
+	// The rollout starts after the separately tested preparation phase.
+	require.NoError(t, r.fence.inspect(ctx, r.p, r.o.Request, "install", r.img.operator.Tag))
+	live, err := r.fence.lifecycle.inventory(ctx, 1, "preparing", true)
+	require.NoError(t, err)
+	require.NoError(t, r.fence.lifecycle.save(ctx, live))
+	require.NoError(t, r.fence.lifecycle.reservation(ctx, true))
 	f.writes = nil
 	return f
 }
@@ -205,6 +214,13 @@ func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
 	var name string
 	if a.GetVerb() == "delete" {
 		name = a.(kt.DeleteAction).GetName()
+		saved, e := f.k.Tracker().Get(v1.SchemeGroupVersion.WithResource("configmaps"), "fleet", lifecycleName)
+		require.NoError(t, e)
+		var receipt providerReceipt
+		require.NoError(t, json.Unmarshal([]byte(saved.(*v1.ConfigMap).Data[lifecycleKey]), &receipt))
+		require.Equal(t, "withdrawing", receipt.Operation.Phase, "route deletion preceded durable withdrawal intent")
+		require.NotNil(t, receipt.Operation.Withdrawal)
+		require.Equal(t, r.record.Operation, receipt.Operation.Withdrawal.Operation)
 		require.Contains(t, []string{issuerRoute, consoleRoute}, name)
 		live, e := tracker.Get(gvr, "fleet", name)
 		if e != nil {
@@ -218,14 +234,16 @@ func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
 		if *pre.UID != obj.GetUID() || *pre.ResourceVersion != obj.GetResourceVersion() {
 			return true, nil, apierrors.NewConflict(gvr.GroupResource(), name, errors.New("delete precondition failed"))
 		}
-		// The stored release must already say the pair is closing.
-		stored, e := r.history(t.Context(), nil).Last(FleetManagerReleaseName)
-		require.NoError(t, e)
-		require.Equal(t, release.StatusPendingUpgrade, stored.Info.Status)
 		err = tracker.Delete(gvr, "fleet", name)
 	} else {
 		obj = a.(kt.CreateAction).GetObject()
 		switch o := obj.(type) {
+		case *v1.ConfigMap:
+			tracker = f.k.Tracker()
+			name = o.Name
+			o.Namespace = "fleet"
+			o.UID = types.UID(name)
+			o.ResourceVersion = fmt.Sprint(len(f.writes) + 1)
 		case *v1.Secret:
 			tracker = f.k.Tracker()
 			name = o.Name
@@ -239,6 +257,11 @@ func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
 			o.SetGeneration(1)
 			if o.GetKind() == "Deployment" {
 				f.installTemplate(o)
+			}
+			if o.GetKind() == "StatefulSet" && a.GetVerb() == "create" {
+				require.NoError(t, f.k.Tracker().Add(&v1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: brokerClaim, Namespace: "fleet", UID: "pvc", Labels: map[string]string{"app.kubernetes.io/name": brokerService}}}))
+				yes := true
+				require.NoError(t, f.k.Tracker().Add(&v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: brokerService + "-0", Namespace: "fleet", UID: "broker", OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", APIVersion: "apps/v1", Name: brokerService, UID: o.GetUID(), Controller: &yes}}}, Spec: v1.PodSpec{Volumes: []v1.Volume{{Name: "store", VolumeSource: v1.VolumeSource{PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: brokerClaim}}}}}}))
 			}
 			if name == issuerRoute || name == consoleRoute {
 				if r.phase != providerPublishPhase {
@@ -293,6 +316,13 @@ func (f *rolloutFixture) run() error { return f.runFor(300 * time.Millisecond) }
 
 func (f *rolloutFixture) runFor(timeout time.Duration) error {
 	r := f.r
+	if r.last != nil {
+		prior := r.fence.claim.Holder()
+		require.NoError(f.t, r.fence.claim.ReleaseChecked(f.t.Context()))
+		r.fence = &providerInstallFence{k: f.k, uid: r.p.ClusterUID}
+		require.NoError(f.t, r.fence.acquire(f.t.Context(), r.o.Context))
+		require.NotEqual(f.t, prior, r.fence.claim.Holder())
+	}
 	f.checked = map[string]bool{}
 	f.final, f.https = false, false
 	r.certs = [2]servingCertificate{}
@@ -306,6 +336,9 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 		}
 		if final && f.bad == "receipt" {
 			return errors.New("finalization receipt missing")
+		}
+		if final && f.bad == "awaiting" {
+			return ErrAwaitingEnrollment
 		}
 		f.final = final
 		return nil
@@ -360,6 +393,14 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 		}
 		return nil
 	}
+	if err := r.inspect(f.t.Context()); err != nil {
+		return err
+	}
+	if r.phase == providerObserverPhase {
+		if err := r.exposure(f.t.Context(), 0); err != nil {
+			return err
+		}
+	}
 	return r.run(f.t.Context())
 }
 
@@ -382,7 +423,9 @@ func (f *rolloutFixture) judge(want string) {
 		switch f.bad {
 		case "adoption", "foreign", "direct", "wrong host", "wrong CA", "wrong SAN", "unprogrammed", "stale gateway", "overlap":
 			require.Empty(t, f.writes)
-		case "lost", "rejected", "stale", "refs", "controller", "section", "https":
+		case "lost":
+			require.ErrorContains(t, err, "API audit logs")
+		case "rejected", "stale", "refs", "controller", "section", "https":
 			require.Equal(t, providerPrivatePhase, r.phase)
 			require.Equal(t, release.StatusDeployed, r.last.Info.Status)
 		}
@@ -391,6 +434,10 @@ func (f *rolloutFixture) judge(want string) {
 		require.NotContains(t, err.Error(), "https://")
 		for i, target := range r.routes {
 			live, e := f.d.Resource(target.gvr).Namespace("fleet").Get(t.Context(), target.name, metav1.GetOptions{})
+			if f.bad == "lost" && i == 1 {
+				require.NoError(t, e)
+				continue
+			}
 			if f.bad == "foreign" && i == 1 {
 				require.NoError(t, e)
 				require.Equal(t, types.UID("customer"), live.GetUID())
@@ -420,6 +467,12 @@ func TestProviderPublicationInterruptions(t *testing.T) {
 			f.cut = i + 1
 			require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
 			f.cut = 0
+			for _, target := range f.r.routes {
+				if write == "create "+target.name {
+					require.ErrorContains(t, f.run(), "API audit logs")
+					require.NoError(t, f.d.Tracker().Delete(target.gvr, "fleet", target.name))
+				}
+			}
 			f.judge("")
 		})
 	}
@@ -427,7 +480,7 @@ func TestProviderPublicationInterruptions(t *testing.T) {
 	failed.bad = "https"
 	failed.judge("Gateway HTTPS")
 	for i, write := range failed.writes {
-		if strings.HasPrefix(write, "delete ") || i >= count-2 {
+		if strings.HasPrefix(write, "delete ") || i >= count-3 {
 			t.Run(fmt.Sprintf("cleanup-%02d-%s", i, write), func(t *testing.T) {
 				f := newRolloutFixture(t, h)
 				f.bad = "https"

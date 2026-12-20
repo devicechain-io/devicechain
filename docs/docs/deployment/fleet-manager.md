@@ -117,7 +117,8 @@ Use the exact hostnames and ports from the plan and keep them off other routes.
   matching `--builtin-ca`.
 
 Run the same install command without `--dry-run` to prepare the databases and stage the
-workloads privately. Complete `provider enroll` and `provider finalize` separately.
+workloads privately. The command then stops with exit status 20. Complete `provider enroll`
+and `provider finalize` separately.
 Repeat install with the same plan, request and escrow. The installer displays the
 sign-in address after endpoint checks and Gateway HTTPS verification.
 

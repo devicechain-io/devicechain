@@ -189,7 +189,9 @@ func (r *DatabaseReport) inspect(ctx context.Context, c *pgx.Conn, d InstallData
   AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
   AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)
   AND NOT EXISTS (SELECT FROM pg_largeobject_metadata)`).Scan(&empty)
-		r.check(err == nil && empty, label+"pending database not empty")
+		// An unanswered question is not a finding about the database.
+		r.check(err == nil, label+"pending database emptiness not determined")
+		r.check(err != nil || empty, label+"pending database not empty")
 	}
 }
 

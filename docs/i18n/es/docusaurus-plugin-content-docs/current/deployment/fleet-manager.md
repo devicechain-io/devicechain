@@ -119,8 +119,8 @@ Usa los nombres de host y puertos exactos del plan y mantenlos fuera de otras ru
   con `ca.crt` que coincida con `--builtin-ca`.
 
 Ejecuta el mismo comando sin `--dry-run` para preparar las bases de datos y desplegar
-las cargas de trabajo en privado. Completa `provider enroll` y `provider finalize`
-por separado. Repite la instalación con el mismo plan, solicitud y archivo de custodia.
+las cargas de trabajo en privado. El comando se detiene entonces con el código de salida 20.
+Completa `provider enroll` y `provider finalize` por separado. Repite la instalación con el mismo plan, solicitud y archivo de custodia.
 El instalador muestra la dirección de inicio de sesión tras verificar los endpoints y HTTPS a través del Gateway.
 
 Si usas un emisor externo, registra el origen exacto de la consola seguido de
