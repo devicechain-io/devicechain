@@ -18,7 +18,7 @@ import (
 func TestDesiredConfigurationExclusion(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
 	setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "value")
 	rev := readConfig(t, api, ctx).Desired

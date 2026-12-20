@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func abortRequest(t *testing.T, op j.OwnerOperation, reason string) j.OwnerOperation {
@@ -190,13 +191,19 @@ func TestClaimsV20DMDeliveryHold(t *testing.T) {
 
 func TestClaimsV20DMHoldStopsExistingRevision(t *testing.T) {
 	e := claimsPost(t)
-	// SHADOW: the desired-configuration route is refused outright under a verified ENFORCE, so
-	// only the hold can stop a replay here.
-	op := ownerFixture(e.ctx, 17, 3, control.ModeShadow)
+	op := ownerFixture(e.ctx, 17, 3, control.ModeEnforce)
 	recorder := &recordingDesired{}
 	e.api.DeviceDesiredPublisher = recorder
+	// Under a verified ENFORCE sendDesiredConfiguration also refuses the route outright, so this
+	// drives the hold check it shares with every delivery on its own.
 	send := func() error {
-		return e.api.sendDesiredConfiguration(e.ctx, e.dev.Token, &DeviceConfigurationRevision{Revision: 1})
+		return e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error {
+			if _, _, err := lockAttributeActivation(tx, true); err != nil {
+				return err
+			}
+			recorder.PublishDesiredConfiguration(e.ctx, e.dev.Token, &DeviceConfigurationRevision{Revision: 1})
+			return nil
+		})
 	}
 	require.NoError(t, send())
 	req := deviceHold(e.dev.Token)

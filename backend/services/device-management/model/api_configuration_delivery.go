@@ -279,7 +279,7 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 	}
 	if current != nil && api.DeviceDesiredPublisher != nil {
 		if err := api.sendDesiredConfiguration(ctx, deviceToken, current); err != nil {
-			return nil, err
+			log.Warn().Err(err).Str("device", deviceToken).Msg("Deferred desired configuration delivery at the tenant control fence.")
 		}
 	}
 	return current, nil

@@ -180,7 +180,7 @@ func TestAuthenticateCommandChannelIsTenantScoped(t *testing.T) {
 func TestCommandRoutesCannotReopenAfterActivation(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "plain"})
 	require.NoError(t, err)
 	forceClaimsWriter(t, "acme")
