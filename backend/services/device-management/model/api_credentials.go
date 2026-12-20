@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -788,12 +789,7 @@ var (
 // compares the secret itself, may read through this finder.
 func (api *Api) deviceCredentialForConnect(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(connectDeviceFields)
-	replacement, err := api.replacementColumn()
-	if err != nil {
-		return nil, err
-	}
-	found, result := api.presentedCredentials(ctx, credentialType, credentialId,
-		append([]string{replacement}, connectCredentialColumns...), device)
+	found, result := api.presentedCredentials(ctx, credentialType, credentialId, connectCredentialColumns, device)
 	markMetadataUnread(found)
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
@@ -834,50 +830,65 @@ var (
 // It is the same statement as the full finder, tenant-scoped by the same callback on the
 // credential's own table and with the same soft-delete predicate on the device join.
 func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
-	return api.authCredential(ctx, credentialType, credentialId, authCredentialColumns)
-}
-
-// deviceCredentialForTokenConnect is deviceCredentialForAuth reading the device's latest
-// hardware replacement as well. Only a connect needs it, so the per-event check does not pay.
-func (api *Api) deviceCredentialForTokenConnect(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
-	replacement, err := api.replacementColumn()
-	if err != nil {
-		return nil, err
-	}
-	return api.authCredential(ctx, credentialType, credentialId, append([]string{replacement}, authCredentialColumns...))
-}
-
-func (api *Api) authCredential(ctx context.Context, credentialType, credentialId string, columns []string) (*DeviceCredential, error) {
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(authDeviceFields)
-	found, result := api.presentedCredentials(ctx, credentialType, credentialId, columns, device)
+	found, result := api.presentedCredentials(ctx, credentialType, credentialId, authCredentialColumns, device)
 	markMetadataUnread(found)
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
 
-// replacementColumn selects DeviceCredential.ReplacementID: the id of the latest hardware
-// replacement of the credential's device.
+// connectReplacement is the id of the latest hardware replacement of the device cred
+// authenticates, for the grant of the session it opens (natsauth.WithReplacement): zero for a
+// device never replaced, for a credential of earlier hardware, and when the read fails.
 //
-// 🔑 IT IS PART OF THE CREDENTIAL'S OWN STATEMENT, so a connect costs no extra round trip, and
-// the id and the credential's eligibility come from one snapshot. ReplaceDevice retires every
-// credential and writes the journal row in one transaction, so a credential of the outgoing unit
-// can never be read with the incoming unit's id. A second read could pair them.
+// 🔑 ONE SNAPSHOT DECIDES. The statement reads the credential's own PriorUnit and the journal
+// together, and the trigger that marks a replaced unit's credentials (PriorUnit) runs in the
+// transaction that writes the journal row. So the swap is either visible with its mark or not at
+// all: a credential of the outgoing unit is never paired with the incoming unit's id, even when
+// the swap commits between the lookup that found the credential and this read.
 //
 // 🔴 A CREDENTIAL OF EARLIER HARDWARE GETS ZERO. An operator may enable a credential a replacement
 // retired, and its unit then connects as before, but it must not be granted the topic of the unit
 // that took its place. What decides is whether the credential existed at the swap (PriorUnit), not
 // whether the swap retired it: one that was already disabled is the outgoing unit's as well.
 //
-// "id + 0" keeps the planner on the device_id index. A bare MAX(id) may be answered by walking
-// the primary key backwards, which for a device that was never replaced reads the whole journal.
-func (api *Api) replacementColumn() (string, error) {
-	db := api.RDB.Database
-	table, err := journalTable(db, &DeviceReplacement{})
+// 🔴 IT IS NOT A COLUMN OF THE CREDENTIAL'S OWN LOOKUP, though that would save the round trip: a
+// gorm field the lookup could select is listed by every joined read of credentials that names no
+// columns, and Postgres refuses those reads. It is one primary-key read with one index probe
+// ("id + 0" keeps the planner on the device_id index; a bare MAX(id) may walk the primary key
+// backwards, which for a device never replaced reads the whole journal).
+//
+// A failure is zero, never a refusal: the session is granted as if no replacement happened, which
+// is everything a device never replaced needs, and a replaced unit is still accepted on its
+// ordinary topic once outgoingSessionLimit has passed. It is logged so it is not silent.
+func (api *Api) connectReplacement(ctx context.Context, cred *DeviceCredential) uint {
+	query, err := connectReplacementQuery(api.RDB.Database)
+	var id uint
+	if err == nil {
+		err = api.RDB.DB(ctx).Raw(query, cred.ID, cred.TenantId, cred.DeviceId).Scan(&id).Error
+	}
+	if err != nil {
+		log.Warn().Err(err).Str("tenant", cred.TenantId).
+			Msg("Device connect could not read the device's latest hardware replacement; the session is granted without a replacement id.")
+		return 0
+	}
+	return id
+}
+
+// connectReplacementQuery is connectReplacement's statement; its arguments are the credential's
+// id, tenant and device.
+func connectReplacementQuery(db *gorm.DB) (string, error) {
+	journal, err := journalTable(db, &DeviceReplacement{})
 	if err != nil {
 		return "", err
 	}
-	return "CASE WHEN device_credentials.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " + (&gorm.Statement{DB: db}).Quote(table) +
-		" AS swap WHERE swap.device_id = device_credentials.device_id" +
-		" AND swap.tenant_id = device_credentials.tenant_id AND swap.deleted_at IS NULL), 0) END AS replacement_id", nil
+	creds, err := journalTable(db, &DeviceCredential{})
+	if err != nil {
+		return "", err
+	}
+	quote := (&gorm.Statement{DB: db}).Quote
+	return "SELECT CASE WHEN c.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " + quote(journal) +
+		" AS swap WHERE swap.device_id = c.device_id AND swap.tenant_id = c.tenant_id AND swap.deleted_at IS NULL), 0) END" +
+		" FROM " + quote(creds) + " AS c WHERE c.id = ? AND c.tenant_id = ? AND c.device_id = ?", nil
 }
 
 // markMetadataUnread marks the device of each row a narrow lookup found as read without
@@ -928,8 +939,6 @@ func (api *Api) credentialsWithDevice(ctx context.Context, where func(*gorm.DB) 
 	st := where(api.RDB.DB(ctx).Joins("Device", deviceJoin...))
 	if len(columns) > 0 {
 		st = st.Select(columns)
-	} else {
-		st = st.Omit("ReplacementID") // not a column; a joined read lists the fields by name
 	}
 	result := st.Find(&found)
 	if result.Error != nil {

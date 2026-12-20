@@ -22,7 +22,7 @@ func TestTheEventCredentialLookupReadsOnlyWhatResolutionUses(t *testing.T) {
 	f := newSQLiteCredentialFixture(t)
 	storeVariableWidthColumns(t, f)
 
-	cred, dev, err := f.api.authenticateCredential(f.ctx, basic("cred-1", "s3cret-0123456789"), time.Now(), f.api.deviceCredentialForAuth)
+	cred, dev, err := f.api.authenticateCredential(f.ctx, basic("cred-1", "s3cret-0123456789"), time.Now())
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}

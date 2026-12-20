@@ -616,7 +616,9 @@ func TestESIMFirstReportOfANamedUnitIgnoresClocks(t *testing.T) {
 	for name, skew := range map[string]time.Duration{"broker far ahead": time.Hour, "broker far behind": -100 * time.Hour} {
 		t.Run(name, func(t *testing.T) {
 			api, ctx, device, _ := esimFixture(t)
-			res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", time.Now())
+			// A second back: SQLite stamps the swap with this value as is, and a seed within the same
+			// microsecond would be dated before it (Postgres stamps both with clock_timestamp()).
+			res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", time.Now().Add(-time.Second))
 			require.NoError(t, err)
 			seeded, err := api.SeedDeviceESIM(ctx, device.Token, ESIMInventory{ICCID: strp("8947010000123456792")})
 			require.NoError(t, err)

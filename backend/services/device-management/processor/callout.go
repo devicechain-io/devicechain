@@ -910,8 +910,8 @@ func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.Authorizati
 			return "", grantRefusedSessionBound
 		}
 	}
-	// The unit this session belongs to: read in the statement that found its credential enabled, so
-	// a replacement that commits while the password is compared leaves it the outgoing unit's id.
+	// The unit this session belongs to, as its credential sees it (model.Api.connectReplacement): a
+	// credential the replacement retired, or one re-enabled after it, never gets the incoming unit's id.
 	options = append(options, natsauth.WithReplacement(device.ConnectReplacementID), natsauth.WithDeviceUplink(c.deviceUplinks))
 	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl, options...)
 	if err != nil {

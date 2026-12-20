@@ -603,7 +603,7 @@ func TestESIMPriorUnitMigrationPostgres(t *testing.T) {
 	require.False(t, marks()["old"])
 }
 
-// The replacement is read by the device_id index inside the credential's own statement, so a
+// The replacement is read by the credential's primary key and the device_id index, so a
 // connect's cost does not grow with the journal.
 func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcconnectplan%d", time.Now().UnixNano()), schema.Migrations)
@@ -611,7 +611,7 @@ func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 	api.DeviceSecretKey = testSecretKey
 	ctx := core.WithTenant(t.Context(), "connect-plan")
 	a, b := esimPostgresDevices(t, api, ctx)
-	seedCredential(t, api, ctx, b.Token, "never", "never-credential-0123456789abcdefghij", true, nil)
+	never := seedCredential(t, api, ctx, b.Token, "never", "never-credential-0123456789abcdefghij", true, nil)
 	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
 	require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (tenant_id, token, device_type_id, created_at, updated_at)
 		SELECT tenant_id, 'bulk-' || n, device_type_id, now(), now() FROM "device-management".devices, generate_series(1, 20000) n WHERE id = ?`, a.ID).Error)
@@ -619,11 +619,10 @@ func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
 		SELECT tenant_id, id, now(), '[]', 'x', 'ACCESS_TOKEN' FROM "device-management".devices WHERE token LIKE 'bulk-%'`).Error)
 	require.NoError(t, db.Exec(`ANALYZE`).Error)
-	column, err := api.replacementColumn()
+	query, err := connectReplacementQuery(mgr.Database)
 	require.NoError(t, err)
 	var plan []string
-	require.NoError(t, db.Raw(`EXPLAIN (ANALYZE, BUFFERS) SELECT id, `+column+` FROM "device-management".device_credentials
-		AS device_credentials WHERE device_id = ?`, b.ID).Scan(&plan).Error)
+	require.NoError(t, db.Raw(`EXPLAIN (ANALYZE, BUFFERS) `+query, never.ID, never.TenantId, never.DeviceId).Scan(&plan).Error)
 	text := strings.Join(plan, "\n")
 	t.Log("\n" + text)
 	require.Contains(t, text, "idx_device-management_device_replacements_device_id")

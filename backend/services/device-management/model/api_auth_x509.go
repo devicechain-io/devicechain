@@ -77,14 +77,10 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 		return nil, ErrCredentialNotPresented
 	}
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(append([]string{"StateGeneration"}, connectDeviceFields...))
-	replacement, err := api.replacementColumn()
-	if err != nil {
-		return nil, err
-	}
 	found, result := api.credentialsWithDevice(ctx, func(db *gorm.DB) *gorm.DB {
 		return db.Where("device_credentials.credential_type = ? AND device_credentials.credential_id = ?",
 			string(CredentialX509Certificate), fingerprint)
-	}, append([]string{replacement}, x509ConnectColumns...), device)
+	}, x509ConnectColumns, device)
 	markMetadataUnread(found)
 	cred, err := oneLiveCredential(result, found, string(CredentialX509Certificate), fingerprint)
 	if err != nil {
@@ -119,7 +115,7 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if err != nil {
 		return nil, err
 	}
-	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
+	out := &X509Connect{Device: withConnectExpiry(dev, cred, api.connectReplacement(ctx, cred)), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
 		RenewalPending: cred.CertificateRenewalPending, RenewalIssued: cred.CertificateRenewalPending}
 	if !out.RenewalIssued && cred.Token == "pc-renew-"+fingerprint {
 		var issued int64
