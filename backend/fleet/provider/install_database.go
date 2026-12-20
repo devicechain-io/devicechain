@@ -187,7 +187,8 @@ func (r *DatabaseReport) inspect(ctx context.Context, c *pgx.Conn, d InstallData
 		err = c.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('public','information_schema'))
   AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
   AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
-  AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)`).Scan(&empty)
+  AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)
+  AND NOT EXISTS (SELECT FROM pg_largeobject_metadata)`).Scan(&empty)
 		r.check(err == nil && empty, label+"pending database not empty")
 	}
 }

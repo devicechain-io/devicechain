@@ -244,6 +244,42 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	check(f.InstallDatabases, Prepared, "user-management runtime wrong database marker")
 }
 
+// Console trust is replaced only while this check passes, so one object in either
+// database, or one consumed marker, has to refuse it.
+func TestFleetPGPendingRefusesAnyContent(t *testing.T) {
+	f := newInstallFixture(t)
+	for _, target := range []struct {
+		area string
+		env  *pgtest.Env
+		db   InstallDatabase
+	}{{"user-management", f.um, f.Identity}, {"fleet", f.fleet, f.Fleet}} {
+		marker := func(text string) string { return "COMMENT ON DATABASE " + target.db.Database + " IS '" + text + "'" }
+		const empty = " owner pending database not empty"
+		for _, tc := range []struct{ name, apply, undo, problem string }{
+			{"consumed marker", marker(target.db.Marker), marker("pending:" + target.db.Marker), " owner wrong database marker"},
+			{"cleared marker", marker(""), marker("pending:" + target.db.Marker), " owner wrong database marker"},
+			{"area schema", `CREATE SCHEMA "` + target.area + `"`, `DROP SCHEMA "` + target.area + `"`, empty},
+			{"foreign schema", "CREATE SCHEMA another", "DROP SCHEMA another", empty},
+			{"table", "CREATE TABLE public.t(id int)", "DROP TABLE public.t", empty},
+			{"view", "CREATE VIEW public.v AS SELECT 1", "DROP VIEW public.v", empty},
+			{"sequence", "CREATE SEQUENCE public.s", "DROP SEQUENCE public.s", empty},
+			{"function", "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'", "DROP FUNCTION public.f()", empty},
+			{"type", "CREATE TYPE public.e AS ENUM ('a')", "DROP TYPE public.e", empty},
+			{"domain", "CREATE DOMAIN public.d AS int", "DROP DOMAIN public.d", empty},
+			{"large object", "SELECT lo_create(4242)", "SELECT lo_unlink(4242)", empty},
+		} {
+			t.Run(target.area+" "+tc.name, func(t *testing.T) {
+				require.Empty(t, f.VerifyDatabases(t.Context(), Pending).Problems)
+				require.NoError(t, target.env.Gorm.Exec(tc.apply).Error)
+				report := f.VerifyDatabases(t.Context(), Pending)
+				require.Contains(t, report.Problems, target.area+tc.problem)
+				require.NotEqual(t, "databases verified", report.State)
+				require.NoError(t, target.env.Gorm.Exec(tc.undo).Error)
+			})
+		}
+	}
+}
+
 func (f installFixture) login(t *testing.T, runtime bool) *pgx.Conn {
 	t.Helper()
 	roots := x509.NewCertPool()

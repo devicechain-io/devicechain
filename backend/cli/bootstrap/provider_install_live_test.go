@@ -432,8 +432,9 @@ func TestInstallPendingTrust(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err))
 }
 
-func TestInstallTrustCorrection(t *testing.T) {
-	h := newInstallHarness(t)
+// stampTrust gives the trust Secret the identity a real API server assigns. The
+// replacement's delete preconditions name it.
+func (h *installHarness) stampTrust() {
 	h.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		obj := a.(kt.CreateAction).GetObject().(*v1.Secret)
 		if obj.Name == consoleTrust {
@@ -442,6 +443,11 @@ func TestInstallTrustCorrection(t *testing.T) {
 		}
 		return false, nil, nil
 	})
+}
+
+func TestInstallTrustCorrection(t *testing.T) {
+	h := newInstallHarness(t)
+	h.stampTrust()
 	h.stop = "bootstrap"
 	require.Error(t, h.run(t))
 	old := h.secret(t, consoleTrust)
@@ -459,6 +465,99 @@ func TestInstallTrustCorrection(t *testing.T) {
 	require.ErrorIs(t, h.run(t), errProviderDB)
 	h.noWrites(t)
 	require.True(t, bytes.Equal(corrected, h.secret(t, consoleTrust).Data["external.crt"]))
+}
+
+// The first look at the databases happens before the Lease. A second installer can
+// complete in between, so only the look under the Lease may permit a replacement.
+func TestInstallPendingTrustRecheckedUnderLease(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		h := newInstallHarness(t)
+		h.stampTrust()
+		h.stop = "bootstrap"
+		require.Error(t, h.run(t))
+		h.stop = ""
+		original := h.secret(t, consoleTrust)
+		if missing {
+			// Lost trust goes through the same refusal as a replacement.
+			require.NoError(t, h.k.Tracker().Delete(v1.SchemeGroupVersion.WithResource("secrets"), h.p.Namespace, consoleTrust))
+		} else {
+			h.o.ReplacePendingTrust = true
+			require.NoError(t, os.WriteFile(h.o.ExternalCA, append(bytes.Clone(original.Data["external.crt"]), '\n'), 0600))
+		}
+		verify, looks := h.steps.verify, 0
+		h.steps.verify = func(ctx context.Context, r *providerRun, stage provider.MarkerStage) provider.DatabaseReport {
+			require.Equal(t, provider.Pending, stage)
+			looks++
+			held := r.s.install.claim != nil
+			require.Equal(t, looks == 2, held)
+			if held {
+				require.NoError(t, r.s.install.check(ctx))
+				return provider.DatabaseReport{Problems: []string{providerDryRunCanary}}
+			}
+			return verify(ctx, r, stage)
+		}
+		require.ErrorIs(t, h.run(t), errProviderDB)
+		require.Equal(t, 2, looks)
+		for _, a := range h.k.Actions() {
+			if a.GetResource().Resource == "secrets" {
+				require.Equal(t, "get", a.GetVerb())
+			}
+		}
+		if !missing {
+			require.Equal(t, original.Data, h.secret(t, consoleTrust).Data)
+		}
+	}
+}
+
+// Replacement corrects trust files. It never moves the install to another issuer,
+// destination or request, and never adopts a Secret that dcctl did not write.
+func TestInstallReplacementRefusesOtherRealm(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *installHarness){
+		"built-in issuer":  func(_ *testing.T, h *installHarness) { h.p.Issuer = "https://login.example.net" },
+		"look-alike":       func(_ *testing.T, h *installHarness) { h.p.ExternalIssuer = "https://external.examp1e.org/realm" },
+		"issuer path":      func(_ *testing.T, h *installHarness) { h.p.ExternalIssuer += "2" },
+		"external client":  func(_ *testing.T, h *installHarness) { h.p.ExternalClient = "other" },
+		"managed issuer":   func(_ *testing.T, h *installHarness) { h.p.Managed[0].Issuer = "https://managed.example.net" },
+		"database address": func(_ *testing.T, h *installHarness) { h.p.Fleet.Host = "other.example.org" },
+		"request":          func(_ *testing.T, h *installHarness) { h.o.Request = "other" },
+		"foreign Secret": func(t *testing.T, h *installHarness) {
+			s := h.secret(t, consoleTrust)
+			s.Annotations, s.Labels = nil, nil
+			require.NoError(t, h.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), s, h.p.Namespace))
+		},
+		"mutable Secret": func(t *testing.T, h *installHarness) {
+			s := h.secret(t, consoleTrust)
+			s.Immutable = nil
+			require.NoError(t, h.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), s, h.p.Namespace))
+		},
+		"another escrow": func(t *testing.T, h *installHarness) {
+			s := h.secret(t, "fleet-provider-intent")
+			s.Data["fingerprint"] = []byte("another")
+			require.NoError(t, h.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), s, h.p.Namespace))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newInstallHarness(t)
+			h.stampTrust()
+			h.stop = "bootstrap"
+			require.Error(t, h.run(t))
+			h.stop = ""
+			h.o.ReplacePendingTrust = true
+			change(t, h)
+			// The operator authorized the changed plan, so only custody can refuse it.
+			raw, err := json.Marshal(h.p)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(h.o.Plan, raw, 0600))
+			inputs := h.secret(t, "fleet-provider-operator")
+			inputs.Data["plan"] = []byte(h.p.digest())
+			require.NoError(t, h.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), inputs, h.p.Namespace))
+			before := h.secret(t, consoleTrust)
+			require.Error(t, h.run(t))
+			h.noWrites(t)
+			require.Empty(t, h.phases)
+			require.Equal(t, before, h.secret(t, consoleTrust))
+		})
+	}
 }
 
 func TestInstallPublishLockRecovery(t *testing.T) {
