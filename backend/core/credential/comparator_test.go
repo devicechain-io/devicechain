@@ -119,7 +119,7 @@ func TestDummyAfterThrottleComparesTheDummyOnceAndTouchesNoStore(t *testing.T) {
 	c := newCheckerFor(t, store, map[credential.Kind]credential.Policy{credential.KindIdentity: testPolicy})
 	var seen [][]byte
 	credential.ObserveCompares(c, func(hash []byte) { seen = append(seen, hash) })
-	c.CompareDummyIdentityPasswordAfterThrottle("any password")
+	c.CompareDummyIdentityPasswordAfterAdmissionRefusal("any password")
 	require.Equal(t, [][]byte{credential.Dummy(c, credential.KindIdentity)}, seen)
 	require.Empty(t, store.Ops())
 }
