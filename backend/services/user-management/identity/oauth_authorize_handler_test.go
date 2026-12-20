@@ -13,7 +13,12 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
+	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // fakeAuthorizeSvc is an injectable AuthorizeService for driving the handler.
@@ -94,6 +99,74 @@ func postAuthorize(svc AuthorizeService, form url.Values) *httptest.ResponseReco
 	rec := httptest.NewRecorder()
 	AuthorizeHandler(svc).ServeHTTP(rec, req)
 	return rec
+}
+
+func TestOAuthAuthorizeLoginComparesOnceForEveryAccountState(t *testing.T) {
+	testAuthorizeLoginCompares(t, false)
+}
+
+func TestProviderAuthorizeLoginComparesOnceForEveryAccountState(t *testing.T) {
+	testAuthorizeLoginCompares(t, true)
+}
+
+func testAuthorizeLoginCompares(t *testing.T, provider bool) {
+	t.Helper()
+	e := newMfaEnv(t)
+	form := openIDRequest()
+	var h http.Handler = AuthorizeHandler(e.m)
+	if provider {
+		configureOpenID(t, e.sessionEnv)
+		mux := http.NewServeMux()
+		require.NoError(t, e.m.RegisterProviderOpenID(t.Context(), mux, sessClient, sessRedirect))
+		h = mux
+	} else {
+		form.Set("scope", "read-only")
+		form.Del("nonce")
+	}
+	const known = "known@example.org"
+	id, err := e.admin.CreateIdentity(t.Context(), admin.CreateIdentityInput{
+		Email: known, Enabled: true, Password: "correct-horse-battery-staple",
+	})
+	require.NoError(t, err)
+	storedCost, err := bcrypt.Cost([]byte(id.PasswordHash))
+	require.NoError(t, err)
+	require.NoError(t, e.store.CreateIdentity(t.Context(), &iam.Identity{
+		Email: "disabled@example.org", PasswordHash: id.PasswordHash,
+	}))
+	require.NoError(t, e.store.CreateIdentity(t.Context(), &iam.Identity{
+		Email: "passwordless@example.org", Enabled: true,
+	}))
+	var hashes []string
+	e.m.credentials, err = credential.NewChecker(credentialtest.NewStore(), map[credential.Kind]credential.Policy{
+		credential.KindIdentity: CredentialPolicies[credential.KindIdentity],
+	},
+		credential.WithCompareObserver(func(hash []byte) { hashes = append(hashes, string(hash)) }))
+	require.NoError(t, err)
+	form.Set("step", "login")
+	form.Set("password", "wrong password")
+	var dummy string
+	for _, email := range []string{known, "unknown@example.org", "disabled@example.org", "passwordless@example.org"} {
+		t.Run(email, func(t *testing.T) {
+			hashes = nil
+			form.Set("email", email)
+			w := postProvider(h, form, nil)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), "Invalid email or password.")
+			require.Len(t, hashes, 1)
+			cost, err := bcrypt.Cost([]byte(hashes[0]))
+			require.NoError(t, err)
+			require.Equal(t, storedCost, cost)
+			if email == known {
+				require.Equal(t, id.PasswordHash, hashes[0])
+			} else {
+				require.NotEqual(t, id.PasswordHash, hashes[0])
+				if dummy == "" {
+					dummy = hashes[0]
+				}
+				require.Equal(t, dummy, hashes[0])
+			}
+		})
+	}
 }
 
 func TestAuthorize_MethodNotAllowed(t *testing.T) {
