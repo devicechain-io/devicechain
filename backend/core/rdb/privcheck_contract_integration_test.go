@@ -324,7 +324,10 @@ func TestVerifyOnlyWaitHonoursItsBudget(t *testing.T) {
 	// Two budgets: one shorter than the poll interval, and one longer but not a multiple of it,
 	// whose last poll must come at the deadline rather than one interval early.
 	for _, budget := range []time.Duration{3 * time.Second, 7 * time.Second} {
-		land := budget - 1500*time.Millisecond
+		// The job is released soon after the start is seen pending, and its commit time is logged, so a
+		// slow runner cannot push the commit past the budget. The end-of-budget timing is judged by the
+		// clock-controlled tests in mode_test.go.
+		land := 500 * time.Millisecond
 		t.Run(fmt.Sprintf("%v grants: stays pending, then runs out", budget), func(t *testing.T) {
 			f := newGrantFixture(t)
 			require.NoError(t, f.migrate(1, fxManifest()))
@@ -344,10 +347,12 @@ func TestVerifyOnlyWaitHonoursItsBudget(t *testing.T) {
 			f := newGrantFixture(t)
 			require.NoError(t, f.migrate(1, fxManifest()))
 			unblock, job := f.blockedGrantsJob(newer)
+			began := time.Now()
 			pod := start(f, 2, newer, budget)
 			pending(t, pod, land)
 			unblock()
 			require.NoError(t, <-job)
+			t.Logf("grants committed %s after the start, budget %s", time.Since(began), budget)
 			select {
 			case err := <-pod:
 				require.NoError(t, err, "grants landed inside the budget: the start must serve")
@@ -372,10 +377,12 @@ func TestVerifyOnlyWaitHonoursItsBudget(t *testing.T) {
 		t.Run(fmt.Sprintf("%v chain: lands inside the budget", budget), func(t *testing.T) {
 			f := newGrantFixture(t)
 			release, job := f.pausedJob()
+			began := time.Now()
 			pod := start(f, 2, fxManifest(), budget)
 			pending(t, pod, land)
 			release()
 			require.NoError(t, <-job)
+			t.Logf("chain committed %s after the start, budget %s", time.Since(began), budget)
 			select {
 			case err := <-pod:
 				require.NoError(t, err, "the job finished inside the budget: the start must serve")
