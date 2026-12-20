@@ -19,7 +19,6 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 SQL = Path(__file__).with_suffix(".sql")
 TARGETS = 100_000
-BASELINE = "v1.18.0"
 SELECTOR = "devicechain.io/functional-area"
 DM = re.compile(r"(^|/)device-management([:@]|$)")
 PASSES = re.compile(r'^devicechain_devicemanagement_bulk_change_driver_passes_total\{outcome="complete"\}\s+(\S+)', re.M)
@@ -79,15 +78,19 @@ def verify(directory):
     expected = {"PGMajor": supplied["PGMajor"]}
     for side, prefix in (("Baseline", "DC_BASELINE"), ("Candidate", "DC_TARGET")):
         release = supplied[side]
-        require(set(release) == {"Tag", "Commit", "CLIArchive", "CLIBinary", "Chart", "Image", "ImageDigest"},
+        require(set(release) - {"ImageIndex"} == {"Tag", "Commit", "CLIArchive", "CLIBinary", "Chart", "Image", "ImageDigest"},
                 f"{side} release manifest has missing or unexpected fields")
         tag = release["Tag"]
-        require(tag == BASELINE if side == "Baseline" else re.fullmatch(r"v2\.0\.0-rc\.[1-9][0-9]*", tag),
-                f"unexpected {side} tag")
+        pattern = r"v1\.18\.(0|[1-9][0-9]*)" if side == "Baseline" else r"v2\.0\.0-rc\.(0|[1-9][0-9]*)"
+        require(re.fullmatch(pattern, tag), f"unexpected {side} tag")
+        if side == "Baseline":
+            require(tag == os.environ["DC_BASELINE_TAG"], "baseline tag differs from the selected bridge")
         if side == "Candidate":
             require(tag == os.environ["DC_UPGRADE_TAG"], "candidate tag differs from the selected upgrade")
         require(release["Image"] == "ghcr.io/devicechain-io/device-management:" + tag and
                 re.fullmatch(r"sha256:[a-f0-9]{64}", release["ImageDigest"]), "invalid expected writer image")
+        if "ImageIndex" in release:
+            require(re.fullmatch(r"sha256:[a-f0-9]{64}", release["ImageIndex"]), "invalid signed writer index")
         require(output("git", "-C", str(ROOT), "rev-parse", f"refs/tags/{tag}^{{commit}}") ==
                 release["Commit"], f"{side} tag commit differs")
         for field, suffix in (("CLIArchive", "ARCHIVE"), ("CLIBinary", "CLI"), ("Chart", "CHART")):

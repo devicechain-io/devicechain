@@ -60,10 +60,9 @@ type issuerKeyTrust struct {
 	inflight    *keyRefresh
 }
 
-func newIssuerKeyTrust(pins IssuerPins, mode IdentityIssuerMode) (*issuerKeyTrust, error) {
-	if pins.Roots == nil || strings.TrimSpace(pins.ClientID) == "" {
-		return nil, errors.New("TLS roots and an exact client ID are required")
-	}
+// ValidateURLs is the check a serving console applies before it fetches anything.
+// Its errors name a pin and never its value.
+func (pins IssuerPins) ValidateURLs() error {
 	for name, raw := range map[string]string{
 		"issuer": pins.Issuer, "discovery": pins.DiscoveryURL, "JWKS": pins.JWKSURL,
 		"authorization": pins.AuthorizationURL, "token": pins.TokenURL, "userinfo": pins.UserinfoURL,
@@ -74,8 +73,18 @@ func newIssuerKeyTrust(pins IssuerPins, mode IdentityIssuerMode) (*issuerKeyTrus
 		u, err := url.Parse(raw)
 		if err != nil || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" ||
 			u.User != nil || strings.Contains(raw, "#") || (name == "issuer" && strings.Contains(raw, "?")) {
-			return nil, fmt.Errorf("invalid absolute HTTPS %s pin", name)
+			return fmt.Errorf("invalid absolute HTTPS %s pin", name)
 		}
+	}
+	return nil
+}
+
+func newIssuerKeyTrust(pins IssuerPins, mode IdentityIssuerMode) (*issuerKeyTrust, error) {
+	if pins.Roots == nil || strings.TrimSpace(pins.ClientID) == "" {
+		return nil, errors.New("TLS roots and an exact client ID are required")
+	}
+	if err := pins.ValidateURLs(); err != nil {
+		return nil, err
 	}
 	transport := httptransport.New()
 	transport.TLSClientConfig = &tls.Config{RootCAs: pins.Roots.Clone(), MinVersion: tls.VersionTLS12}

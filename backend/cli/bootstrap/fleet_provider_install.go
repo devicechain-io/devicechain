@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	umconfig "github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dcctl/releasemanifest"
@@ -130,21 +131,35 @@ func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, con
 		info, err := os.Stat(file.path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			problems = append(problems, fmt.Errorf("%s: supply a non-empty file containing %s", file.flag, file.purpose))
-		} else if file.flag == "--external-pins" && console != nil && !externalProviderCallbackMatches(file.path, console.String()) {
-			problems = append(problems, errors.New("external callback: set Callback in --external-pins to the exact console HTTPS origin followed by /auth/callback/external"))
+		} else if file.flag == "--external-pins" {
+			problems = append(problems, externalPinProblems(file.path, console)...)
 		}
 	}
 	return problems
 }
 
-func externalProviderCallbackMatches(path, origin string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
+func externalPinProblems(path string, console *url.URL) []error {
 	var pins struct{ DiscoveryURL, JWKSURL, AuthorizationURL, TokenURL, UserinfoURL, Callback string }
-	issues, err := strict.UnmarshalStrict(raw, &pins)
-	return err == nil && len(issues) == 0 && pins.Callback == origin+"/auth/callback/external"
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var issues []error
+		if issues, err = strict.UnmarshalStrict(raw, &pins); len(issues) != 0 {
+			err = issues[0]
+		}
+	}
+	if err != nil {
+		return []error{errors.New("external pins: supply a JSON object in --external-pins with only the documented fields")}
+	}
+	var problems []error
+	// The plan's own check covers the issuer. Use a valid one, to report only pins.
+	if err := (provider.IssuerPins{Issuer: providerExampleIssuer, DiscoveryURL: pins.DiscoveryURL, JWKSURL: pins.JWKSURL,
+		AuthorizationURL: pins.AuthorizationURL, TokenURL: pins.TokenURL, UserinfoURL: pins.UserinfoURL}).ValidateURLs(); err != nil {
+		problems = append(problems, fmt.Errorf("external pins: the console refuses --external-pins: %w", err))
+	}
+	if console != nil && pins.Callback != console.String()+"/auth/callback/external" {
+		problems = append(problems, errors.New("external callback: set Callback in --external-pins to the exact console HTTPS origin followed by /auth/callback/external"))
+	}
+	return problems
 }
 
 func providerEscrowTarget(path string) bool {

@@ -452,6 +452,7 @@ export async function deleteDashboard(token: string, options?: RequestOptions): 
 const DASHBOARD_SHARING = graphql(`
   query DashboardSharing($token: String!) {
     dashboard(token: $token) {
+      publishedVersion
       token
       sharedWith {
         kind
@@ -475,10 +476,10 @@ function shareTargetsOf(anchors: readonly { kind: ScopeAnchorKind; token: string
 }
 
 /** The customers and groups the dashboard is shared with, or null when there is no such dashboard. */
-export async function getDashboardSharing(token: string): Promise<DashboardShareTargets | null> {
+export async function getDashboardSharing(token: string): Promise<(DashboardShareTargets & { publishedVersion: number | null }) | null> {
   const data = await gql('dashboard-management', DASHBOARD_SHARING, { token });
   if (!data.dashboard) return null;
-  return shareTargetsOf(data.dashboard.sharedWith);
+  return { ...shareTargetsOf(data.dashboard.sharedWith), publishedVersion: data.dashboard.publishedVersion ?? null };
 }
 
 const SHARE_DASHBOARD = graphql(`

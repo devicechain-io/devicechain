@@ -10,7 +10,9 @@ import {
 import { locales, setLocale } from './i18n/config';
 import { browserSession, type ProviderSession, segment } from './provider';
 import { inventoryRoutes } from './inventory';
-import { Button } from './ui';
+import { Button } from './components/ui/button';
+import { HiddenField, TextField } from './components/ui/fields';
+import { Select } from './components/ui/select';
 
 export function routes(session: ProviderSession): RouteObject[] {
   const signedIn = Boolean(session.identityToken() || session.binding);
@@ -26,25 +28,22 @@ export function routes(session: ProviderSession): RouteObject[] {
 
 function Preferences() {
   const { t, i18n } = useTranslation();
-  const language = i18n.resolvedLanguage === 'zh' ? 'zh-CN' : i18n.resolvedLanguage;
+  const language = i18n.resolvedLanguage === 'zh' ? 'zh-CN' : i18n.resolvedLanguage ?? 'en';
   const [dark, setDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
   }, [dark]);
   return (
     <div className="ml-auto flex items-center gap-2">
-      <label className="flex items-center gap-1">
+      <div className="flex items-center gap-1">
         <Globe size={16} aria-hidden />
-        <span className="sr-only">{t('language')}</span>
-        <select className="bg-background py-2" value={language}
-          onChange={event => setLocale(event.target.value)}>
-          {Object.entries(locales).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-        </select>
-      </label>
-      <button className="rounded-md p-2 hover:bg-muted" aria-label={t(dark ? 'light' : 'dark')}
+        <Select compact label={t('language')} value={language} onValueChange={setLocale}
+          options={Object.entries(locales).map(([value, label]) => ({ value, label }))} />
+      </div>
+      <Button variant="icon" aria-label={t(dark ? 'light' : 'dark')}
         onClick={() => setDark(!dark)}>
         {dark ? <Sun size={18} /> : <Moon size={18} />}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -96,11 +95,11 @@ function Shell({ session }: { session: ProviderSession }) {
           </Link>
           <Preferences />
           {session.subject && !expired && (
-            <span className="max-w-48 truncate text-sm" title={session.subject}>{session.subject}</span>
+            <span className="max-w-48 text-sm wrap-anywhere">{session.subject}</span>
           )}
           {session.binding && !expired && (
             <form method="post" action="/auth/logout">
-              <Button variant="outline">{t('signOut')}</Button>
+              <Button type="submit" variant="outline">{t('signOut')}</Button>
             </form>
           )}
         </div>
@@ -144,12 +143,12 @@ function SignedOut({ error, external, issuerError }: Pick<ProviderSession, 'erro
         {error && <p role="alert" className="text-destructive">{issuerError ? t('error.issuer', { code: issuerError }) : t('error.' + error)}</p>}
         <p className="leading-relaxed text-muted-foreground">{t('access')}</p>
         <form method="post" action="/auth/login/builtin">
-          <input type="hidden" name="returnTo" value={pathname} />
+          <HiddenField name="returnTo" value={pathname} />
           <Button type="submit">{t('signIn')}<ArrowRight size={16} /></Button>
         </form>
         {external && (
           <form method="post" action="/auth/login/external">
-            <input type="hidden" name="returnTo" value={pathname} />
+            <HiddenField name="returnTo" value={pathname} />
             <Button type="submit" variant="outline">{t('signInExternal')}<ArrowRight size={16} /></Button>
           </form>
         )}
@@ -180,7 +179,13 @@ function ProjectPicker() {
           setInvalid(true);
         }
       }}>
-        <label>{t('projectId')}<input name="project" className="field" required aria-invalid={invalid} /></label>
+        <label>{t('projectId')}
+          <TextField name="project" required aria-invalid={invalid} onInvalid={event => {
+            event.preventDefault();
+            event.currentTarget.focus();
+            setInvalid(true);
+          }} />
+        </label>
         {invalid && <p role="alert">{t('error.invalidId')}</p>}
         <Button type="submit">{t('open')}<ArrowRight size={16} /></Button>
       </form>

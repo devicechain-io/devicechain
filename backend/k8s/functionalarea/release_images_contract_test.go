@@ -568,7 +568,10 @@ func TestPublishedChartsAreVerified(t *testing.T) {
 	}
 }
 
-func guardStep(t *testing.T, id string) string {
+func guardStep(t *testing.T, id string) string { return jobStep(t, "guard", id) }
+
+// jobStep returns the run script of the step with this id in the named release.yml job.
+func jobStep(t *testing.T, job, id string) string {
 	t.Helper()
 	var wf struct {
 		Jobs map[string]struct{ Steps []struct{ ID, Run string } }
@@ -576,12 +579,12 @@ func guardStep(t *testing.T, id string) string {
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github/workflows/release.yml")), &wf); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range wf.Jobs["guard"].Steps {
+	for _, s := range wf.Jobs[job].Steps {
 		if s.ID == id && s.Run != "" {
 			return s.Run
 		}
 	}
-	t.Fatalf("release.yml's guard job has no step %q", id)
+	t.Fatalf("release.yml's %s job has no step %q", job, id)
 	return ""
 }
 
@@ -589,7 +592,7 @@ func guardStep(t *testing.T, id string) string {
 // have no fleet chart: the verifier exempts those, so publishing one there would go unchecked.
 func TestReleaseTagGrammar(t *testing.T) {
 	requireTools(t)
-	guard := guardStep(t, "semver")
+	guard := jobStep(t, "release-tag", "route")
 	script := readRepoFile(t, "hack/verify-release-signatures.sh")
 	for _, tc := range []struct {
 		tag           string

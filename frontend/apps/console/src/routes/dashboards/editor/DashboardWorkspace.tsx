@@ -8,11 +8,13 @@
 // cell-snapped canvas + the widget config panel. Editing is gated on dashboard:write
 // (the server enforces it too — this just hides a button the caller can't use).
 
+import { NumberField } from '@/components/ui/number-field';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ClipboardPaste, Download, FlaskConical, History, Redo2, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, Download, FlaskConical, History, Redo2, Share2, Trash2, Undo2 } from 'lucide-react';
 import { mayWrite } from '@/lib/scope';
 import {
   addWidget,
@@ -113,6 +115,7 @@ import { inlineFindings, layoutFindingsOf, LAYOUT_FINDING_KEYS, publishLayoutBlo
 import { WorkspaceConnection } from './WorkspaceConnection';
 import { exportDefinitionJson, exportTemplate } from './exportDefinition';
 import { DashboardImportDrawer } from '../import/DashboardImportDrawer';
+import { ShareDashboardDrawer } from '../ShareDashboardDrawer';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
 import { useEditHistory, type EditAction, type EditLabel } from './useEditHistory';
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
@@ -171,25 +174,25 @@ function CanvasSettings({
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceColumns')}
         value={grid.columns}
         min={1}
         onChange={(v) => commit(setCanvasGrid(definition, { columns: v }), 'columns')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceMinCellSize')}
         value={grid.minCellSize}
         min={1}
         onChange={(v) => commit(setCanvasGrid(definition, { minCellSize: v }), 'minCellSize')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceGutter')}
         value={gutter}
         min={0}
         onChange={(v) => commit(setCanvasGrid(definition, { gutter: v }), 'gutter')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspacePadding')}
         value={padding}
         min={0}
@@ -214,7 +217,7 @@ function CanvasSettings({
           className="h-9 w-36"
         />
         {mode !== 'fill' && (
-          <NumberField label={t('workspacePx')} value={fixedPx} min={1} onChange={setFixedPx} />
+          <WorkspaceNumberField label={t('workspacePx')} value={fixedPx} min={1} onChange={setFixedPx} />
         )}
       </div>
       <div className="flex items-center gap-2">
@@ -294,9 +297,9 @@ function CanvasSettings({
   );
 }
 
-// NumberField — a labelled compact integer input that only commits finite values (a
+// WorkspaceNumberField — a labelled compact integer input that only commits finite values (a
 // transient empty/NaN input keeps the last good value rather than writing a 0/NaN box).
-function NumberField({
+function WorkspaceNumberField({
   label,
   value,
   min,
@@ -309,17 +312,17 @@ function NumberField({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <label className="whitespace-nowrap text-sm text-muted-foreground">{label}</label>
-      <Input
-        type="number"
+      <span className="whitespace-nowrap text-sm text-muted-foreground">{label}</span>
+      <NumberField
+        aria-label={label}
         min={min}
         value={value}
-        onChange={(e) => {
+        onValueChange={(raw) => {
           // An empty field is a transient edit state, not a value — committing it
           // would read `Number('') === 0` and (for a min-0 field like Gap) snap 0 back
           // into the box the user just cleared. Only commit a real in-range number.
-          if (e.target.value === '') return;
-          const v = Number(e.target.value);
+          if (raw === '') return;
+          const v = Number(raw);
           if (Number.isFinite(v) && v >= min) onChange(v);
         }}
         className="h-9 w-20"
@@ -554,6 +557,7 @@ export function DashboardWorkspace({
   // Advanced after every save/rollback so a subsequent save doesn't self-conflict.
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | null>(updatedAt);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [shareTrigger, setShareTrigger] = useState<HTMLButtonElement | null>(null);
   // A rollback landed on a board saved by a newer release: nothing here may draw or save it.
   const [newerBoard, setNewerBoard] = useState(false);
   // Clone hands the board on screen to the import flow: a new token, checked, saved as a draft.
@@ -600,6 +604,9 @@ export function DashboardWorkspace({
   const dataHub = preview ? synthetic : liveHub;
 
   const dirty = isDirty(working, saved);
+  // A number box holding text that is not a number leaves the board on its previous value, so
+  // Save waits until it is fixed rather than storing a number the person has already replaced.
+  const numbers = useNumberValidity();
   // The board was stored in the previous grid format and its layout was mapped onto the current
   // one approximately when it loaded. Saving writes the current format, which is what retires the
   // notice, so a converted board can be saved even before anything else is edited.
@@ -806,6 +813,7 @@ export function DashboardWorkspace({
   };
 
   const save = () => {
+    if (numbers.unreadable) return;
     const snapshot = working; // persist exactly what we serialize; later edits stay dirty
     setSaveState({ kind: 'saving' });
     // name tracks the (editable) title so a save never orphans the list label. The
@@ -930,7 +938,8 @@ export function DashboardWorkspace({
     ) : null;
 
   const saveButton = (
-    <Button size="sm" onClick={save} disabled={!(dirty || converted) || saveState.kind === 'saving'}>
+    <Button size="sm" onClick={save} disabled={!(dirty || converted) || saveState.kind === 'saving' || numbers.unreadable}
+      disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
       {saveState.kind === 'saving' ? t('workspaceSaving') : t('common:save')}
     </Button>
   );
@@ -1036,6 +1045,12 @@ export function DashboardWorkspace({
     absolute: timeRangeAbsoluteLabels(t),
   };
 
+  const shareButton = (
+    <Button variant="outline" size="sm" onClick={(event) => setShareTrigger(event.currentTarget)}>
+      <Share2 size={14} /> {t('share')}
+    </Button>
+  );
+
   const viewActions = (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <TimeRangeBar
@@ -1058,6 +1073,7 @@ export function DashboardWorkspace({
           browser, and make no request of their own. */}
       {canEdit && (
         <>
+          {shareButton}
           <Button variant="outline" size="sm" onClick={toggleMode} data-shot="dashboard-edit">
             {t('workspaceEdit')}
           </Button>
@@ -1117,6 +1133,7 @@ export function DashboardWorkspace({
       {previewControl}
       {exportMenu}
       {historyButton}
+      {shareButton}
       {saveButton}
       <Button variant="outline" size="sm" onClick={toggleMode}>
         {t('workspaceDone')}
@@ -1133,6 +1150,7 @@ export function DashboardWorkspace({
   }
 
   return (
+    <NumberValidityScope validity={numbers}>
     <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
@@ -1401,6 +1419,18 @@ export function DashboardWorkspace({
         }}
       />
     )}
+    {canEdit && shareTrigger && (
+      <ShareDashboardDrawer
+        token={token}
+        name={heading}
+        trigger={shareTrigger}
+        onClose={() => setShareTrigger(null)}
+        onShared={(count) => {
+          toast(count === 0 ? t('sharedWithNobody', { name: heading }) : t('sharedToast', { name: heading, count }));
+          setShareTrigger(null);
+        }}
+      />
+    )}
     <VersionHistorySheet
       token={token}
       open={historyOpen}
@@ -1418,5 +1448,6 @@ export function DashboardWorkspace({
       registry={registry}
     />
     </div>
+    </NumberValidityScope>
   );
 }

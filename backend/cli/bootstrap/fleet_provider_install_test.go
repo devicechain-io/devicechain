@@ -26,6 +26,9 @@ import (
 	kt "k8s.io/client-go/testing"
 )
 
+const providerTestPins = `{"DiscoveryURL":"https://external.example.org/discovery","JWKSURL":"https://external.example.org/jwks",
+"AuthorizationURL":"https://external.example.org/authorize","TokenURL":"https://external.example.org/token","Callback":"https://fleet.example.org/auth/callback/external"}`
+
 const providerDryRunCanary = "provider-dry-run-credential-canary"
 
 func providerInstallTestPlan() providerPlan {
@@ -68,7 +71,7 @@ func providerInstallTestOptions(t *testing.T, p providerPlan) ProviderInstallOpt
 			PassphraseFile: write("pass", []byte(providerDryRunCanary)), TemporaryFile: write("temporary", []byte(providerDryRunCanary)),
 		},
 		DryRun: true, BuiltinCA: write("builtin.crt", []byte(providerDryRunCanary)),
-		ExternalPins: write("external.json", []byte(`{"Callback":"https://fleet.example.org/auth/callback/external"}`)), ExternalCA: write("external.crt", []byte(providerDryRunCanary)),
+		ExternalPins: write("external.json", []byte(providerTestPins)), ExternalCA: write("external.crt", []byte(providerDryRunCanary)),
 	}
 }
 
@@ -223,6 +226,21 @@ func TestProviderInstallExternalCallback(t *testing.T) {
 	err := errors.Join(o.inputProblems(p, true, console)...)
 	require.ErrorContains(t, err, "external callback:")
 	require.NotContains(t, err.Error(), providerDryRunCanary)
+	// The console refuses to start without these four. Userinfo is optional.
+	for _, pin := range []string{"DiscoveryURL", "JWKSURL", "AuthorizationURL", "TokenURL"} {
+		for _, replacement := range []string{"", "http://" + providerDryRunCanary} {
+			var fields map[string]string
+			require.NoError(t, json.Unmarshal([]byte(providerTestPins), &fields))
+			fields[pin] = replacement
+			raw, err := json.Marshal(fields)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(o.ExternalPins, raw, 0600))
+			problems := o.inputProblems(p, true, console)
+			require.Len(t, problems, 1, pin)
+			require.ErrorContains(t, problems[0], "external pins:")
+			require.NotContains(t, problems[0].Error(), providerDryRunCanary)
+		}
+	}
 }
 
 func TestProviderInstallRequiresEachStampedImage(t *testing.T) {

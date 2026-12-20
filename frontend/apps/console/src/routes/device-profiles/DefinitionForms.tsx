@@ -9,9 +9,11 @@
 // ADR-045 slice a hit. Alarm authoring is no longer a profile definition form: it
 // moved to the DETECT DetectionRule path (ADR-057), whose console form is slice 7.
 
+import { NumberField } from '@/components/ui/number-field';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { TokenField } from '@/components/ui/token-field';
@@ -46,6 +48,7 @@ function SubmitRow({
   createLabel,
   busy,
   disabled,
+  disabledReason,
   onClick,
 }: {
   editing: boolean;
@@ -53,12 +56,13 @@ function SubmitRow({
   createLabel: string;
   busy: boolean;
   disabled: boolean;
+  disabledReason?: string | null;
   onClick: () => void;
 }) {
   const { t } = useTranslation('common');
   return (
     <div className="flex gap-2 pt-1">
-      <Button onClick={onClick} loading={busy} disabled={disabled}>
+      <Button onClick={onClick} loading={busy} disabled={disabled} disabledReason={disabledReason}>
         {editing ? t('saveChanges') : createLabel}
       </Button>
     </div>
@@ -87,6 +91,9 @@ export function MetricDefinitionForm({
   entity?: MetricDefinition;
   onDone: (message: string) => void;
 }) {
+  // A number box holding text that is not a number reads as blank, which would drop the bound.
+  // Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation(['deviceProfiles', 'common']);
   const editing = entity != null;
   const [metricKey, setMetricKey] = useState(entity?.metricKey ?? '');
@@ -115,6 +122,7 @@ export function MetricDefinitionForm({
   };
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
     try {
@@ -162,90 +170,93 @@ export function MetricDefinitionForm({
   const kindOptions = metricKindOptions(t, editing, isText);
 
   return (
-    <div className="space-y-4">
-      {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField
-        label={t('deviceProfiles:metricKindLabel')}
-        description={editing ? t('deviceProfiles:metricKindLockedHint') : t('deviceProfiles:metricKindHint')}
-      >
-        <SegmentedControl
-          ariaLabel={t('deviceProfiles:metricKindLabel')}
-          value={calculated ? 'calculated' : 'measured'}
-          onValueChange={(v) => setCalculated(v === 'calculated')}
-          options={kindOptions}
-        />
-      </FormField>
-      <FormField label={t('deviceProfiles:defMetricKeyLabel')} htmlFor="m-key" description={t('deviceProfiles:defMetricKeyHint')}>
-        <Input
-          id="m-key"
-          value={metricKey}
-          onChange={(e) => setMetricKey(e.target.value)}
-          placeholder={t('deviceProfiles:defMetricKeyPlaceholder')}
-        />
-      </FormField>
-      <FormField label={t('common:colToken')} htmlFor="m-token" description={editing ? t('deviceProfiles:defTokenLockedHint') : undefined}>
-        {editing ? (
-          <Input id="m-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="m-token"
-            entityType="metric-definition"
-            value={token}
-            onChange={setToken}
-            seed={metricKey}
-            placeholder={t('deviceProfiles:defMetricTokenPlaceholder')}
+    <NumberValidityScope validity={numbers}>
+      <div className="space-y-4">
+        {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+        <FormField
+          label={t('deviceProfiles:metricKindLabel')}
+          description={editing ? t('deviceProfiles:metricKindLockedHint') : t('deviceProfiles:metricKindHint')}
+        >
+          <SegmentedControl
+            ariaLabel={t('deviceProfiles:metricKindLabel')}
+            value={calculated ? 'calculated' : 'measured'}
+            onValueChange={(v) => setCalculated(v === 'calculated')}
+            options={kindOptions}
+          />
+        </FormField>
+        <FormField label={t('deviceProfiles:defMetricKeyLabel')} htmlFor="m-key" description={t('deviceProfiles:defMetricKeyHint')}>
+          <Input
+            id="m-key"
+            value={metricKey}
+            onChange={(e) => setMetricKey(e.target.value)}
+            placeholder={t('deviceProfiles:defMetricKeyPlaceholder')}
+          />
+        </FormField>
+        <FormField label={t('common:colToken')} htmlFor="m-token" description={editing ? t('deviceProfiles:defTokenLockedHint') : undefined}>
+          {editing ? (
+            <Input id="m-token" value={token} disabled />
+          ) : (
+            <TokenField
+              id="m-token"
+              entityType="metric-definition"
+              value={token}
+              onChange={setToken}
+              seed={metricKey}
+              placeholder={t('deviceProfiles:defMetricTokenPlaceholder')}
+            />
+          )}
+        </FormField>
+        <div className={isText ? 'grid grid-cols-1 gap-4' : 'grid grid-cols-1 gap-4 sm:grid-cols-3'}>
+          <FormField
+            label={t('deviceProfiles:defDataTypeLabel')}
+            htmlFor="m-type"
+            description={isText ? t('deviceProfiles:defStringMetricHint') : undefined}
+          >
+            <Combobox id="m-type" value={dataType} onChange={chooseDataType} options={METRIC_DATA_TYPES} allowClear={false} />
+          </FormField>
+          {!isText && (
+            <>
+              <FormField label={t('deviceProfiles:defColUnit')} htmlFor="m-unit" description={t('deviceProfiles:defUnitHint')}>
+                <Input id="m-unit" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder={t('deviceProfiles:defUnitPlaceholder')} />
+              </FormField>
+              <div className="grid grid-cols-2 gap-2">
+                <FormField label={t('deviceProfiles:defMinLabel')} htmlFor="m-min">
+                  <NumberField emptyOnInvalid inputMode="decimal" id="m-min" value={minValue} onValueChange={(raw) => setMinValue(raw)} />
+                </FormField>
+                <FormField label={t('deviceProfiles:defMaxLabel')} htmlFor="m-max">
+                  <NumberField emptyOnInvalid inputMode="decimal" id="m-max" value={maxValue} onValueChange={(raw) => setMaxValue(raw)} />
+                </FormField>
+              </div>
+            </>
+          )}
+        </div>
+        {calculated && !isText && (
+          <FormulaEditor
+            profileToken={profileToken}
+            metricKey={metricKey}
+            dataType={dataType}
+            minValue={minValue}
+            maxValue={maxValue}
+            expression={expression}
+            onChange={setExpression}
           />
         )}
-      </FormField>
-      <div className={isText ? 'grid grid-cols-1 gap-4' : 'grid grid-cols-1 gap-4 sm:grid-cols-3'}>
-        <FormField
-          label={t('deviceProfiles:defDataTypeLabel')}
-          htmlFor="m-type"
-          description={isText ? t('deviceProfiles:defStringMetricHint') : undefined}
-        >
-          <Combobox id="m-type" value={dataType} onChange={chooseDataType} options={METRIC_DATA_TYPES} allowClear={false} />
+        <FormField label={t('common:colName')} htmlFor="m-name">
+          <Input id="m-name" value={name} onChange={(e) => setName(e.target.value)} />
         </FormField>
-        {!isText && (
-          <>
-            <FormField label={t('deviceProfiles:defColUnit')} htmlFor="m-unit" description={t('deviceProfiles:defUnitHint')}>
-              <Input id="m-unit" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder={t('deviceProfiles:defUnitPlaceholder')} />
-            </FormField>
-            <div className="grid grid-cols-2 gap-2">
-              <FormField label={t('deviceProfiles:defMinLabel')} htmlFor="m-min">
-                <Input id="m-min" type="number" value={minValue} onChange={(e) => setMinValue(e.target.value)} />
-              </FormField>
-              <FormField label={t('deviceProfiles:defMaxLabel')} htmlFor="m-max">
-                <Input id="m-max" type="number" value={maxValue} onChange={(e) => setMaxValue(e.target.value)} />
-              </FormField>
-            </div>
-          </>
-        )}
-      </div>
-      {calculated && !isText && (
-        <FormulaEditor
-          profileToken={profileToken}
-          metricKey={metricKey}
-          dataType={dataType}
-          minValue={minValue}
-          maxValue={maxValue}
-          expression={expression}
-          onChange={setExpression}
+        <FormField label={t('common:colDescription')} htmlFor="m-desc">
+          <Textarea id="m-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </FormField>
+        <SubmitRow
+          editing={editing}
+          createLabel={t('deviceProfiles:defMetricCreateButton')}
+          busy={busy}
+          disabled={busy || !metricKey.trim() || (!editing && !token.trim()) || (calculated && !isText && !expression.trim()) || numbers.unreadable}
+          disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
+          onClick={submit}
         />
-      )}
-      <FormField label={t('common:colName')} htmlFor="m-name">
-        <Input id="m-name" value={name} onChange={(e) => setName(e.target.value)} />
-      </FormField>
-      <FormField label={t('common:colDescription')} htmlFor="m-desc">
-        <Textarea id="m-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
-      </FormField>
-      <SubmitRow
-        editing={editing}
-        createLabel={t('deviceProfiles:defMetricCreateButton')}
-        busy={busy}
-        disabled={busy || !metricKey.trim() || (!editing && !token.trim()) || (calculated && !isText && !expression.trim())}
-        onClick={submit}
-      />
-    </div>
+      </div>
+    </NumberValidityScope>
   );
 }
 

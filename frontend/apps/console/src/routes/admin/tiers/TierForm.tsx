@@ -1,10 +1,12 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { NumberField } from '@/components/ui/number-field';
 import { useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
@@ -68,6 +70,9 @@ export function TierForm({
   // When provided (edit only), the form renders tabbed and this is the AI-models tab.
   aiModelsPanel?: ReactNode;
 }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('tiers');
   const editing = tier != null;
   const { data: dimensions, error: dimensionsError } = useQuery(listGovernanceDimensions, []);
@@ -94,6 +99,7 @@ export function TierForm({
   const settingsEditorReady = dimensions != null && dimensions.length > 0;
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     // Compare the serialized values, including flag and blank-vs-zero semantics.
     const config = buildTierConfigPatch(dimensions, settings, limits.saved?.config);
@@ -226,6 +232,7 @@ export function TierForm({
 
   // The ceilings fields (Settings tab / lower half of the create form).
   const ceilingsFields = (
+    <NumberValidityScope validity={numbers}>
     <div className="space-y-3">
       <div>
         <h3 className="text-sm font-medium">{t('ceilingsHeading')}</h3>
@@ -262,15 +269,14 @@ export function TierForm({
               htmlFor={`tier-${s.key}`}
               description={t(s.descriptionKey, { min: tierScalarMin(s), max: s.max })}
             >
-              <Input
+              <NumberField emptyOnInvalid
                 id={`tier-${s.key}`}
-                type="number"
                 min={tierScalarMin(s)}
                 max={s.max}
                 step="1"
                 value={settings[s.key] ?? ''}
                 placeholder={t('platformDefaultPlaceholder')}
-                onChange={(e) => setSetting(s.key, e.target.value)}
+                onValueChange={(raw) => setSetting(s.key, raw)}
               />
             </FormField>
           ))}
@@ -291,12 +297,14 @@ export function TierForm({
         </div>
       )}
     </div>
+    </NumberValidityScope>
   );
 
   // One handler, so the button is the same act wherever it is rendered (both edit tabs).
   const saveButton = (
     <div className="flex gap-2">
-      <Button onClick={submit} loading={busy} disabled={busy || (!editing && !token.trim())}>
+      <Button onClick={submit} loading={busy} disabled={busy || (!editing && !token.trim()) || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTierButton')}
       </Button>
     </div>
@@ -401,24 +409,22 @@ function FormFieldPair({
   return (
     <>
       <FormField label={t('common:dimensionRateLabel', { label, unit })} htmlFor={`tier-${rateField}`}>
-        <Input
+        <NumberField emptyOnInvalid inputMode="decimal"
           id={`tier-${rateField}`}
-          type="number"
           min="0"
           value={rate}
           placeholder={t('platformDefaultPlaceholder')}
-          onChange={(e) => onRate(e.target.value)}
+          onValueChange={(raw) => onRate(raw)}
         />
       </FormField>
       <FormField label={t('common:dimensionBurstLabel', { label })} htmlFor={`tier-${burstField}`}>
-        <Input
+        <NumberField emptyOnInvalid
           id={`tier-${burstField}`}
-          type="number"
           min="0"
           step="1"
           value={burst}
           placeholder={t('platformDefaultPlaceholder')}
-          onChange={(e) => onBurst(e.target.value)}
+          onValueChange={(raw) => onBurst(raw)}
         />
       </FormField>
     </>

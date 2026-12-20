@@ -212,6 +212,27 @@ describe('viewport preview', () => {
     expect(screen.getByTestId('undo').hasAttribute('disabled')).toBe(false);
   });
 
+  // A number box holding text that is not a number leaves the board on its previous number, and
+  // the workspace has no form to refuse the submit, so Save has to refuse it.
+  it('turns Save off while a setting holds text that is not a number', async () => {
+    vi.mocked(updateDashboard).mockResolvedValue({ token: 'd', updatedAt: '2026-11-24T00:00:00Z' });
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
+    const save = () => screen.getByRole('button', { name: /^save$/i });
+    expect(save().hasAttribute('disabled')).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('Columns'), { target: { value: '1e' } });
+    expect(save().hasAttribute('disabled')).toBe(true);
+    fireEvent.click(save());
+    expect(updateDashboard).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Columns'), { target: { value: '10' } });
+    expect(save().hasAttribute('disabled')).toBe(false);
+    await act(async () => { fireEvent.click(save()); });
+    expect(updateDashboard).toHaveBeenCalledTimes(1);
+  });
+
   it('supports keyboard selection and preserves the live selection across preview and reset', () => {
     mount();
     const select = h.renderer?.select as (target: SelectionTarget) => void;

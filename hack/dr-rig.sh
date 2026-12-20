@@ -791,7 +791,7 @@ unset _store _lookup
 export DCCTL_ESCROW_PASSPHRASE="${DCCTL_ESCROW_PASSPHRASE:-dr-rig-throwaway-passphrase}"
 
 # GOEXE is ".exe" on Windows and empty elsewhere, matching backend/cli/Makefile.
-dcctl="$repo_root/backend/cli/build/dcctl$(go env GOEXE)"
+dcctl="${DC_RIG_STAMPED_CLI:-$repo_root/backend/cli/build/dcctl$(go env GOEXE)}"
 drdrill="$work/bin/drdrill"
 
 # load_exit_codes imports drdrill's exit-code taxonomy instead of repeating it.
@@ -1106,7 +1106,7 @@ area_login_plant_control() {
 
 build_tools() {
   say "building dcctl and drdrill"
-  make -C "$repo_root/backend/cli" build >/dev/null
+  [[ -n "${DC_RIG_STAMPED_CLI:-}" ]] || make -C "$repo_root/backend/cli" build >/dev/null
   [[ -x "$dcctl" ]] || fail "dcctl was not built at $dcctl"
   mkdir -p "$work/bin"
   (cd "$repo_root/backend/tools/drdrill" && go build -o "$drdrill" .)

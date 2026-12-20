@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Textarea } from '@/components/ui/textarea';
@@ -24,6 +25,8 @@ import { AlarmKeysEditor } from './AlarmKeysEditor';
 const DATE_FIELDS = { validFrom: 'am-valid-from', validUntil: 'am-valid-until', start: 'am-start', end: 'am-end' };
 
 export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onDone: (token: string) => void }) {
+  // A number box holding text that is not a number reads as blank, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t, i18n } = useTranslation('alarmMaintenance');
   const { claims } = useAuth();
   const [token, setToken] = useState(entity?.token ?? '');
@@ -73,6 +76,7 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
   const allowed = hasAuthority(claims, 'alarm:write') && (!needsBroad || hasAuthority(claims, 'notification:write'));
   const changes = baseline ? partialUpdate(baseline, request) : request;
   const submit = async () => {
+    if (numbers.unreadable) return;
     if (!allowed || !valid || busy) return;
     setBusy(true); setError(null);
     try {
@@ -90,7 +94,7 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
         onInvalidChange={invalid => setInvalidDates(old => !!old[id] === invalid ? old : { ...old, [id]: invalid })} />
     </FormField>
   );
-  return <div className="space-y-4">
+  return <NumberValidityScope validity={numbers}><div className="space-y-4">
     {error && <ErrorBanner message={error} />}
     {unreadable && <ErrorBanner message={t('unreadable')} />}
     {entity ? <div className="space-y-1" data-testid="alarm-maintenance-openings"><h3>{t('openings')}</h3>
@@ -126,8 +130,8 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
     </>}
     <p className="text-sm text-muted-foreground">{t(needsBroad ? 'broad' : 'narrow')}</p>
     {!allowed && <p role="status">{t('missingAuthority')}</p>}
-    <Button loading={busy} disabled={!valid || !allowed || (!entity && !token.trim()) || (!!entity && Object.keys(changes).length === 0)} onClick={submit}>{t(entity ? 'save' : 'create')}</Button>
-  </div>;
+    <Button loading={busy} disabled={!valid || !allowed || (!entity && !token.trim()) || (!!entity && Object.keys(changes).length === 0) || numbers.unreadable} disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null} onClick={submit}>{t(entity ? 'save' : 'create')}</Button>
+  </div></NumberValidityScope>;
 }
 
 function TextField({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) {

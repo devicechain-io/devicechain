@@ -39,6 +39,28 @@ const adoptionPredicate = `(project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
  WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name)))))`
 
+// checkPolicies returns the tables without row security.
+func (r *DatabaseReport) checkPolicies(ctx context.Context, q rowQuerier) []string {
+	var disabled []string
+	for _, table := range []string{"provider_adoption_plans", "provider_adoptions"} {
+		var enabled, shape, owned bool
+		var predicate string
+		err := q.QueryRow(ctx, `SELECT c.relrowsecurity,
+   count(p.oid)=1 AND coalesce(bool_and(p.polname='adoption_project' AND p.polcmd='*'
+    AND p.polpermissive AND p.polroles='{0}'::oid[] AND p.polwithcheck IS NULL),false),
+   coalesce(min(pg_get_expr(p.polqual,p.polrelid)),''), pg_get_userbyid(c.relowner)=session_user
+   FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
+   WHERE c.relnamespace='fleet'::regnamespace AND c.relname=$1 AND c.relkind='r'
+   GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate, &owned)
+		r.check(err == nil && owned, table+" wrong owner")
+		r.check(err == nil && shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
+		if !enabled {
+			disabled = append(disabled, table)
+		}
+	}
+	return disabled
+}
+
 func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *DatabaseReport) {
 	r.State = "activation not verified"
 	// Row security binds a login to its own rows only while nothing else hands it
@@ -62,23 +84,7 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 			return
 		}
 	}
-	var disabled []string
-	for _, table := range []string{"provider_adoption_plans", "provider_adoptions"} {
-		var enabled, shape, owned bool
-		var predicate string
-		err = tx.QueryRow(ctx, `SELECT c.relrowsecurity,
-   count(p.oid)=1 AND coalesce(bool_and(p.polname='adoption_project' AND p.polcmd='*'
-    AND p.polpermissive AND p.polroles='{0}'::oid[] AND p.polwithcheck IS NULL),false),
-   coalesce(min(pg_get_expr(p.polqual,p.polrelid)),''), pg_get_userbyid(c.relowner)=session_user
-   FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
-   WHERE c.relnamespace='fleet'::regnamespace AND c.relname=$1 AND c.relkind='r'
-   GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate, &owned)
-		r.check(err == nil && owned, table+" wrong owner")
-		r.check(err == nil && shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
-		if !enabled {
-			disabled = append(disabled, table)
-		}
-	}
+	disabled := r.checkPolicies(ctx, tx)
 	switch len(disabled) {
 	case 0:
 		r.State = "enabled, proof pending"
@@ -232,6 +238,8 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
 	var own, probes int64
 	err = whole.QueryRow(ctx, `SELECT pg_export_snapshot(), count(*) FILTER (WHERE project_id=$1), count(*) FILTER (WHERE `+probePair+`) FROM fleet.provider_adoption_plans`, a.project).Scan(&snapshot, &own, &probes)
 	r.check(err == nil && (a.activate && probes == 2 || !a.activate && probes == 0), "adoption probe pair incomplete or cleanup pending")
+	// The first check ended with its transaction. Reads prove only one of the tables.
+	r.check(len(r.checkPolicies(ctx, whole)) == 0, "adoption policies changed during the proof")
 	tx, err := runtime.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		r.check(false, "runtime proof unavailable")

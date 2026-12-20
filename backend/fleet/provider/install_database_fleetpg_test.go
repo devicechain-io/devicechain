@@ -365,6 +365,11 @@ func TestFleetPGInstallProof(t *testing.T) {
 	}
 	require.Empty(t, proof())
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+	require.NoError(t, db.Exec("ALTER POLICY adoption_project ON fleet.provider_adoptions WITH CHECK (true)").Error)
+	require.Contains(t, proof(), "provider_adoptions missing or unexpected policy")
+	require.NoError(t, db.Exec("DROP POLICY adoption_project ON fleet.provider_adoptions").Error)
+	require.NoError(t, db.Exec("CREATE POLICY adoption_project ON fleet.provider_adoptions USING "+adoptionPredicate).Error)
+	require.Empty(t, proof())
 	require.NoError(t, db.Exec("CREATE POLICY extra ON fleet.provider_adoption_plans USING (true)").Error)
 	require.Contains(t, f.VerifyAdoption(ctx, "a", installKey).Problems, "provider_adoption_plans missing or unexpected policy")
 	wide := proof()

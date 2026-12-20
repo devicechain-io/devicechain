@@ -7,6 +7,7 @@
 // mutates the opaque node config; the server-authoritative compileCanvas is what validates it,
 // so this panel is permissive and the diagnostics land on the node.
 
+import { NumberField } from '@/components/ui/number-field';
 import { AreaUnavailableInline } from '@/components/AreaUnavailable';
 import { AREA, useAreaAbsent } from '@/lib/capabilities';
 import { useState } from 'react';
@@ -49,14 +50,14 @@ function DurationField({ label, id, ms, onChange }: { label: string; id: string;
   return (
     <FormField label={label} htmlFor={id}>
       <div className="flex gap-2">
-        <Input
+        <NumberField
+          inputMode="decimal"
           id={id}
-          type="number"
           min={0}
           value={Number.isFinite(shown) ? shown : 0}
           // Round to whole milliseconds — the Go config fields are int64, so a fractional ms
           // (e.g. 90.5 ms) would fail to decode and surface an opaque compile error.
-          onChange={(e) => onChange(Math.round(Math.max(0, Number(e.target.value)) * factor))}
+          onValueChange={(raw) => onChange(Math.round(Math.max(0, Number(raw)) * factor))}
         />
         <Select value={unit} onChange={(u) => onChange(Math.round(shown * (u === 'h' ? 3_600_000 : u === 'm' ? 60_000 : u === 's' ? 1000 : 1)))}>
           <SelectItem value="ms">{t('inspectorUnitMs')}</SelectItem>
@@ -131,7 +132,7 @@ function LeafEditor({ leaf, allowNone, onChange }: { leaf: unknown; allowNone: b
           {boundKind === 'literal' ? (
             <FormField label={t('inspectorValueLabel')} htmlFor="leaf-value">
               {/* eslint-disable-next-line i18next/no-literal-string -- 'literal' is the Bound.kind discriminant, not user text. */}
-              <Input id="leaf-value" type="number" value={numVal(bound.value)} onChange={(e) => onChange({ ...l, threshold: { kind: 'literal', value: Number(e.target.value) } })} />
+              <NumberField inputMode="decimal" id="leaf-value" value={numVal(bound.value)} onValueChange={(raw) => onChange({ ...l, threshold: { kind: 'literal', value: Number(raw) } })} />
             </FormField>
           ) : (
             <FormField label={t('inspectorAttributeLabel')} htmlFor="leaf-attr">
@@ -280,7 +281,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
           {mode === 'session' && <DurationField label={t('inspectorSessionGapLabel')} id="cfg-gap" ms={numVal(config.gapMs)} onChange={(ms) => set({ gapMs: ms })} />}
           {mode === 'count' && (
             <FormField label={t('inspectorWindowSizeEventsLabel')} htmlFor="cfg-count">
-              <Input id="cfg-count" type="number" min={1} value={numVal(config.count)} onChange={(e) => set({ count: Number(e.target.value) })} />
+              <NumberField id="cfg-count" min={1} value={numVal(config.count)} onValueChange={(raw) => set({ count: Number(raw) })} />
             </FormField>
           )}
           <div className="grid grid-cols-2 gap-2">
@@ -290,7 +291,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
               </Select>
             </FormField>
             <FormField label={t('inspectorThresholdLabel')} htmlFor="cfg-threshold">
-              <Input id="cfg-threshold" type="number" value={numVal(config.threshold)} onChange={(e) => set({ threshold: Number(e.target.value) })} />
+              <NumberField inputMode="decimal" id="cfg-threshold" value={numVal(config.threshold)} onValueChange={(raw) => set({ threshold: Number(raw) })} />
             </FormField>
           </div>
         </div>
@@ -314,7 +315,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
               </Select>
             </FormField>
             <FormField label={t('inspectorThresholdLabel')} htmlFor="cfg-threshold">
-              <Input id="cfg-threshold" type="number" value={numVal(config.threshold)} onChange={(e) => set({ threshold: Number(e.target.value) })} />
+              <NumberField inputMode="decimal" id="cfg-threshold" value={numVal(config.threshold)} onValueChange={(raw) => set({ threshold: Number(raw) })} />
             </FormField>
           </div>
         </div>
@@ -326,7 +327,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
           <LeafEditor leaf={config.when} allowNone onChange={setLeaf} />
           <div className="grid grid-cols-2 gap-2">
             <FormField label={t('inspectorCountLabel')} htmlFor="cfg-count">
-              <Input id="cfg-count" type="number" min={1} value={numVal(config.count)} onChange={(e) => set({ count: Number(e.target.value) })} />
+              <NumberField id="cfg-count" min={1} value={numVal(config.count)} onValueChange={(raw) => set({ count: Number(raw) })} />
             </FormField>
             <DurationField label={t('inspectorWithinLabel')} id="cfg-window" ms={numVal(config.windowMs)} onChange={(ms) => set({ windowMs: ms })} />
           </div>
@@ -341,7 +342,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
           </FormField>
           <div className="grid grid-cols-2 gap-2">
             <FormField label={t('inspectorDistinctDevicesLabel')} htmlFor="cfg-count">
-              <Input id="cfg-count" type="number" min={1} value={numVal(config.count)} onChange={(e) => set({ count: Number(e.target.value) })} />
+              <NumberField id="cfg-count" min={1} value={numVal(config.count)} onValueChange={(raw) => set({ count: Number(raw) })} />
             </FormField>
             <DurationField label={t('inspectorWithinLabel')} id="cfg-window" ms={numVal(config.windowMs)} onChange={(ms) => set({ windowMs: ms })} />
           </div>

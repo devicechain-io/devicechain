@@ -93,7 +93,7 @@ namespace with no release is a no-op. Requires --yes.`,
 }
 
 func providerCommand(kubeContext, namespace *string) *cobra.Command {
-	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in requires a configured provider console and trust. Managed instances are unchanged.", Args: cobra.NoArgs}
+	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. To enable it, stage the provider console with the Fleet chart, verify every provider endpoint, then publish the console route. Managed instances are unchanged.", Args: cobra.NoArgs}
 	group.AddCommand(providerEnrollCommand(kubeContext, namespace))
 	group.AddCommand(providerInstallCommand(kubeContext, namespace, bootstrap.InstallProvider))
 	for op, description := range map[string]string{
@@ -151,7 +151,9 @@ func providerInstallCommand(kubeContext, namespace *string, run func(context.Con
 		Short: "Preview. Check and render a staged fleet provider install",
 		Long: `Preview. Check the public provider plan, stamped release and management cluster.
 With --dry-run, render each Helm phase and report outstanding prerequisites
-without writing to the cluster or disk. This build supports dry run only.`,
+without writing to the cluster or disk. A credential helper named in your
+kubeconfig runs as usual and can write its own cache or messages. This build
+supports dry run only.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

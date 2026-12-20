@@ -34,15 +34,17 @@ describe('TenantDeletionPanel storage rows', () => {
     const lead = await screen.findByText(
       "the object store still holds 2 of this tenant's uploaded asset(s), and this instance has no object storage configured…",
     );
-    expect(lead.closest('details')).toBeNull();
-    expect(screen.getByText(LONG).closest('details')).not.toBeNull();
-    expect(screen.getByText('Full explanation')).toBeTruthy();
+    const trigger = screen.getByRole('button', { name: 'Full explanation' });
+    const disclosure = trigger.parentElement!;
+    expect(disclosure.contains(lead)).toBe(false);
+    expect(disclosure.contains(screen.getByText(LONG))).toBe(true);
+    expect(trigger).toBeTruthy();
   });
 
   it('shows a short explanation as written, with no disclosure', async () => {
     getTenantDeletionMock.mockResolvedValue(record([store({ retaining: 'an object remains' })]));
     const { container } = render(<TenantDeletionPanel token="acme" />);
     expect(await screen.findByText(/an object remains/)).toBeTruthy();
-    expect(container.querySelector('details')).toBeNull();
+    expect(container.querySelector('button[aria-expanded]')).toBeNull();
   });
 });
