@@ -11,10 +11,10 @@
 #   hack/check-deprecation-window.sh --self-test     # prove the check can fail, through this script
 #
 # THE RULE (the versioning policy's deprecation window): an element may be REMOVED only if it was
-# marked `@deprecated` in a release at least TWO MINOR versions before the baseline. A declared
+# marked deprecated in a release at least TWO MINOR versions before the baseline. A declared
 # removal (hack/api-declared-breaks.sh lists them across every surface) is therefore checked by
-# looking up the earliest release in which the element was deprecated, continuously, up to the
-# baseline: git history is the source, not a field the author fills in.
+# looking up the earliest release in which the element was deprecated continuously up to the
+# baseline, or verifying reviewed evidence against the published upgrade notes in that release.
 #
 #   deprecated in v1.1.0, baseline v1.3.0   2 minors   ok
 #   deprecated in v1.2.0, baseline v1.3.0   1 minor    FAIL: deprecate it one more release first
@@ -27,12 +27,9 @@
 # to. The arming is the baseline's major, not a date: the day 1.0.0 is tagged the rule applies to
 # the next release without anyone remembering to switch it on.
 #
-# WHAT IT CHECKS. GraphQL: fields, arguments, input fields and enum values, by reading the served
-# schemas at every stable tag back to the first where the element stops being deprecated. The other
-# surfaces cannot be read that way at a reasonable cost (a dcctl flag's deprecation needs the
-# command tree BUILT at each tag; a C# [Obsolete] or an npm @deprecated tag is in source the reports
-# do not record), so a removal declared there is printed as `window-unchecked`: the rule applies and
-# a reviewer applies it. It is a visible gap, not a silent pass.
+# WHAT IT CHECKS. Read GraphQL directives from served schemas and npm, dcctl and C# markers from
+# tagged source. Removals whose markers cannot be found there need a reviewed quotation from the
+# first release's published upgrade notes in hack/deprecation-evidence.tsv.
 #
 # Exit 1: a removal outside the window (armed), or a tree the check could not read. Anything that
 # stops the comparison from happening is a different message.
@@ -46,8 +43,7 @@ TOOL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # outright: a major is the point at which removal is allowed at all.
 WINDOW_MINORS=2
 
-# The kinds of removal whose element can carry @deprecated. Removing a type, a union member or a
-# schema cannot have been preceded by a deprecation of that thing, so those are `window-unchecked`.
+# The GraphQL removal kinds whose element can carry @deprecated. Other kinds need notes evidence.
 DEPRECATABLE='^(field-removed|argument-removed|input-field-removed|enum-value-removed)$'
 
 minor_of() { local v="${1#v}"; v="${v#*.}"; echo "${v%%.*}"; }
@@ -109,7 +105,7 @@ deprecated_since() {
 
 # check <baseline> <data-root> <enforce 0|1>
 check() {
-  local baseline="$1" root="$2" enforce="$3" armed=0 declared cache failed=0 checked=0 unchecked=0
+  local baseline="$1" root="$2" enforce="$3" armed=0 declared cache failed=0 checked=0
   if [ "$enforce" = 1 ] || [ "$(major_of "$baseline")" -ge 1 ]; then armed=1; fi
 
   declared="$("$TOOL_ROOT/hack/api-declared-breaks.sh" "$baseline" "$root")" || {
@@ -117,18 +113,15 @@ check() {
     return 1
   }
   cache="$(mktemp -d)"
-  local surface rest schema coord kind since line
+  local surface rest schema coord kind since line other="" results python problem
   while IFS=$'\t' read -r surface rest; do
     [ -n "$surface" ] || continue
     # rest: <baseline> <schema|surface> <coordinate> <kind> <reason…>   (csharp: <baseline> csharp <symbol> <kind>)
     read -r _ schema coord kind _ <<<"$rest"
     if [ "$surface" != graphql ] || ! [[ "$kind" =~ $DEPRECATABLE ]]; then
-      case "$kind" in
-        *-removed* | *removed*)
-          unchecked=$((unchecked + 1))
-          echo "REPORT window-unchecked $surface $schema $coord $kind: the $WINDOW_MINORS-minor window applies; confirm by hand that it was deprecated in a release at least $WINDOW_MINORS minors before $baseline"
-          ;;
-      esac
+      if [[ "$kind" == *removed* || "$surface" == csharp ]]; then
+        other+="$surface"$'\t'"$rest"$'\n'
+      fi
       continue
     fi
     checked=$((checked + 1))
@@ -150,7 +143,31 @@ check() {
   done <<<"$declared"
   rm -rf "$cache"
 
-  echo "deprecation-window: baseline $baseline, $checked GraphQL removal(s) checked, $unchecked on other surfaces unchecked, $failed failed; $([ "$armed" = 1 ] && echo enforced || echo "report-only (baseline is before 1.0.0)")"
+  if [ -n "$other" ]; then
+    python="$(command -v python3 || command -v python)" || {
+      echo "::error::Python is required to check the remaining deprecation windows." >&2
+      return 1
+    }
+    results="$(printf '%s' "$other" | "$python" -I "$TOOL_ROOT/hack/deprecation-window.py" "$baseline")" || return 1
+    while IFS=$'\t' read -r surface schema coord kind since problem; do
+      checked=$((checked + 1))
+      if [ -z "$problem" ]; then
+        if window_ok "$since" "$baseline"; then
+          echo "ok window $surface $schema $coord: deprecated since $since"
+          continue
+        fi
+        problem="deprecated since $since, only $(( $(minor_of "$baseline") - $(minor_of "$since") )) minor(s) before $baseline; the window is $WINDOW_MINORS"
+      fi
+      if [ "$armed" = 1 ]; then
+        echo "FAIL window $surface $schema $coord $kind: $problem"
+        failed=$((failed + 1))
+      else
+        echo "REPORT window $surface $schema $coord $kind: $problem (not enforced before 1.0.0)"
+      fi
+    done <<<"$results"
+  fi
+
+  echo "deprecation-window: baseline $baseline, $checked removal(s) checked, $failed failed; $([ "$armed" = 1 ] && echo enforced || echo "report-only (baseline is before 1.0.0)")"
   [ "$failed" -eq 0 ]
 }
 
@@ -172,11 +189,16 @@ self_test() {
     git config gc.auto 0
     mkdir -p backend/services/foo/graphql sdks/csharp/src/DeviceChain.Sdk frontend/api \
       backend/tools/docsgql/sdlcompat backend/tools/docsgql/apicompat/clitree \
-      backend/tools/docsgql/apicompat/jsonschema backend/tools/docsgql/apicompat/topics
+      backend/tools/docsgql/apicompat/jsonschema backend/tools/docsgql/apicompat/topics \
+      backend/cli/cmd frontend/packages/example/src docs/docs/deployment hack
     : >backend/tools/docsgql/sdlcompat/breaks.txt
     for f in clitree jsonschema topics; do : >"backend/tools/docsgql/apicompat/$f/breaks.txt"; done
     : >frontend/api/breaks.txt
     printf '#nullable enable\n' >sdks/csharp/src/DeviceChain.Sdk/PublicAPI.Unshipped.txt
+    printf '%s\n' 'DeviceChain.Sdk.Client.Old() -> void' 'DeviceChain.Sdk.Client.Current() -> void' \
+      >sdks/csharp/src/DeviceChain.Sdk/PublicAPI.Shipped.txt
+    printf '%s\n' '{"name":"@devicechain/example","exports":{".":{"types":"./dist/index.d.ts"}}}' \
+      >frontend/packages/example/package.json
     plain='type Query { a: Int b: Int }'
     dep='type Query { a: Int @deprecated(reason: "Use b.") b: Int }'
     cut() { # <tag> <schema>
@@ -184,7 +206,37 @@ self_test() {
       git add -A && git commit -q --allow-empty -m "$1" && git tag "$1"
     }
     # 1.x: a deprecated in 1.1.0 and kept; b never deprecated.
-    cut v1.0.0 "$plain"; cut v1.1.0 "$dep"; cut v1.2.0 "$dep"; cut v1.3.0 "$dep"
+    cut v1.0.0 "$plain"
+    cat >backend/cli/cmd/install.go <<'GO'
+var installCmd = &cobra.Command{
+    Use: "install",
+    Deprecated: "Use deploy.",
+}
+var otherCmd = &cobra.Command{
+    Use: "other",
+}
+func init() {
+    rootCmd.AddCommand(installCmd, otherCmd)
+    installCmd.Flags().Bool("dev", false, "Use the dev profile.")
+    otherCmd.Flags().Bool("dev", false, "Use the dev environment.")
+    installCmd.Flags().MarkDeprecated("dev", "Use profile.")
+}
+GO
+    cat >sdks/csharp/src/DeviceChain.Sdk/Client.cs <<'CS'
+namespace DeviceChain.Sdk;
+public class Client
+{
+    [Obsolete("Use Current instead.")]
+    public void Old() {}
+    public void Current() {}
+}
+CS
+    printf '%s\n' '/** @deprecated Use fresh. */' 'export const old = 1;' >frontend/packages/example/src/index.ts
+    printf '%s\n' '### v1.1.0' '- The `legacy` wire property is deprecated.' \
+      '- The `publish:old` topic is deprecated.' >docs/docs/deployment/releases-and-upgrades.md
+    cut v1.1.0 "$dep"
+    printf '%s\n' '/** @deprecated Use fresh. */' 'export const late = 1;' >>frontend/packages/example/src/index.ts
+    cut v1.2.0 "$dep"; cut v1.3.0 "$dep"
     # A v1.10 deprecation has its own window, independent of the v1.6 widget cohort.
     policy='type Query { policy: NotificationPolicy } type NotificationPolicy { deviceTypeToken: String }'
     policy_dep='type Query { policy: NotificationPolicy } type NotificationPolicy { deviceTypeToken: String @deprecated(reason: "Tenant-wide policies.") }'
@@ -202,6 +254,10 @@ self_test() {
     cut v1.3.2 "$dep # unique schema blob"
     # Leave the baseline commit and tree readable, but remove the schema blob.
     blob="$(git rev-parse v1.3.2:backend/services/foo/graphql/schema.graphql)"
+    rm ".git/objects/${blob:0:2}/${blob:2}"
+    printf '// unique npm blob\n' >>frontend/packages/example/src/index.ts
+    cut v1.3.3 "$dep"
+    blob="$(git rev-parse v1.3.3:frontend/packages/example/src/index.ts)"
     rm ".git/objects/${blob:0:2}/${blob:2}"
   )
   declare_break() { # <baseline> <coord>
@@ -235,31 +291,70 @@ self_test() {
   check_has "a pre-1.0 removal outside the window" "REPORT window foo Query.a" "$out" || return 1
   run v0.2.0 --root "$tmp" --enforce
   check_rc "--enforce" 1 "$rc" "$out" || return 1
-  # 5. A removal on a surface the check cannot read is printed, never silently passed.
-  printf 'v1.3.0 dcctl install:--dev flag-removed self-test\n' >>"$tmp/backend/tools/docsgql/apicompat/clitree/breaks.txt"
-  run v1.3.0 --root "$tmp"
-  check_has "a non-GraphQL removal" "REPORT window-unchecked dcctl" "$out" || return 1
-  # 6. The window arithmetic on its own, including the major boundary.
+  # 5. The window arithmetic on its own, including the major boundary.
   window_ok v1.1.0 v1.3.0 || { echo "self-test: 2 minors is inside the window" >&2; return 1; }
   ! window_ok v1.2.0 v1.3.0 || { echo "self-test: 1 minor is outside the window" >&2; return 1; }
   window_ok v1.9.0 v2.0.0 || { echo "self-test: an earlier major satisfies the window" >&2; return 1; }
-  # 7. A v1.10 deprecation removed against v1.11 is refused on its own history.
+  # 6. A v1.10 deprecation removed against v1.11 is refused on its own history.
   declare_break v1.11.0 NotificationPolicy.deviceTypeToken
   run v1.11.0 --root "$tmp"
   check_rc "a v1.10 deprecation after one minor" 1 "$rc" "$out" || return 1
   check_has "a v1.10 deprecation after one minor" "NotificationPolicy.deviceTypeToken field-removed: deprecated since v1.10.0, only 1 minor(s) before v1.11.0" "$out" || return 1
 
-  # 8. A wide tree is readable on Windows. Pin the pathspec on platforms with a higher limit.
+  # 7. A wide tree is readable on Windows. Pin the pathspec on platforms with a higher limit.
   declare_break v1.3.1 Query.a
   GIT_TRACE=1 run v1.3.1 --root "$tmp"
   check_rc "a baseline with many GraphQL directory entries" 0 "$rc" "$out" || return 1
   check_has "the archive uses a single Git pathspec" ':(glob)backend/services/*/graphql/*' "$out" || return 1
   check_has "the wide baseline checked Query.a" "ok window foo Query.a: deprecated since v1.1.0" "$out" || return 1
-  # 9. A baseline with a missing schema blob cannot pass the check.
+  # 8. A baseline with a missing schema blob cannot pass the check.
   declare_break v1.3.2 Query.a
   run v1.3.2 --root "$tmp"
   check_rc "a baseline with an unreadable schema" 1 "$rc" "$out" || return 1
   check_has "a baseline with an unreadable schema" "ERROR cannot read the schemas of v1.3.2" "$out" || return 1
+
+  # 9. Each additional surface rejects an unsupported removal and accepts an evidenced one.
+  local cli="$tmp/backend/tools/docsgql/apicompat/clitree/breaks.txt" npm="$tmp/frontend/api/breaks.txt"
+  local contract="$tmp/backend/tools/docsgql/apicompat/jsonschema/breaks.txt" topics="$tmp/backend/tools/docsgql/apicompat/topics/breaks.txt"
+  local csharp="$tmp/sdks/csharp/src/DeviceChain.Sdk/PublicAPI.Unshipped.txt" evidence="$tmp/hack/deprecation-evidence.tsv"
+  : >"$tmp/backend/tools/docsgql/sdlcompat/breaks.txt"
+  printf '%s\n' 'v1.3.0 dcctl install:--dev flag-removed test' 'v1.3.0 dcctl install command-removed test' >"$cli"
+  printf '%s\n' 'v1.3.0 @devicechain/example .:old export-removed test' 'v1.3.3 @devicechain/example .:old export-removed test' >"$npm"
+  printf '%s\n' '*REMOVED*DeviceChain.Sdk.Client.Old() -> void' >"$csharp"
+  printf '%s\n' 'v1.3.0 wire $.legacy property-removed test' >"$contract"
+  printf '%s\n' 'v1.3.0 topics publish:old topic-removed test' >"$topics"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' topics topics publish:old topic-removed v1.1.0 \
+    '- The `publish:old` topic is deprecated.' >"$evidence"
+  run v1.3.0 --root "$tmp"
+  check_rc "missing wire evidence" 1 "$rc" "$out" || return 1
+  check_has "missing wire evidence" 'FAIL window contract wire $.legacy property-removed:' "$out" || return 1
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' contract wire '$.legacy' property-removed v1.1.0 \
+    '- The `legacy` wire property is deprecated.' >>"$evidence"
+  run v1.3.0 --root "$tmp"
+  check_rc "all surfaces inside the window" 0 "$rc" "$out" || return 1
+  local expected
+  for expected in 'dcctl dcctl install' 'dcctl dcctl install:--dev' 'contract wire $.legacy' \
+    'topics topics publish:old' 'npm @devicechain/example .:old' 'csharp csharp DeviceChain.Sdk.Client.Old() -> void'; do
+    check_has "$expected" "ok window $expected: deprecated since v1.1.0" "$out" || return 1
+  done
+
+  printf '%s\n' 'v1.3.0 dcctl other:--dev flag-removed test' >>"$cli"
+  printf '%s\n' 'v1.3.0 @devicechain/example .:late export-removed test' >>"$npm"
+  printf '%s\n' '*REMOVED*DeviceChain.Sdk.Client.Current() -> void' >>"$csharp"
+  sed -i 's/publish:old` topic is deprecated/publish:old` topic was deprecated/' "$evidence"
+  run v1.3.0 --root "$tmp"
+  check_rc "unchecked removals are refused" 1 "$rc" "$out" || return 1
+  for expected in 'dcctl dcctl other:--dev flag-removed: no source deprecation' \
+    'npm @devicechain/example .:late export-removed: deprecated since v1.2.0, only 1 minor(s)' \
+    'csharp csharp DeviceChain.Sdk.Client.Current() -> void member-removed-or-changed: no source deprecation' \
+    'topics topics publish:old topic-removed: evidence text is absent from the v1.1.0 upgrade notes'; do
+    check_has "$expected" "FAIL window $expected" "$out" || return 1
+  done
+
+  : >"$csharp"
+  run v1.3.3 --root "$tmp"
+  check_rc "an unreadable source tag" 1 "$rc" "$out" || return 1
+  check_has "an unreadable source tag" 'ERROR cannot read deprecation history: cannot read deprecation files of v1.3.3' "$out" || return 1
 
   # 10. Pin the v2.0 widget inventory to the v1.6 release. This is a fixture, independent
   # of live breaks declarations. The four retained npm exports (client resolveAuthToken,
@@ -336,8 +431,8 @@ WIDGETS_V2
     echo "self-test: v2.0 widget inventory differs from the 57 v1.6 deprecations" >&2
     return 1
   }
-  echo "deprecation-window self-test: two minors pass; one minor and never-deprecated fail naming the element; pre-1.0 reports; --enforce arms it; other surfaces are listed as unchecked"
-  echo "deprecation-window self-test: read a wide baseline with one pathspec and rejected an unreadable baseline"
+  echo "deprecation-window self-test: two minors pass; one minor and never-deprecated fail naming the element; pre-1.0 reports; --enforce arms it"
+  echo "deprecation-window self-test: all surfaces enforced; missing or false evidence and unreadable tags fail; wide baseline read with one pathspec"
   echo "deprecation-window self-test: v1.10 deprecation refused after one minor; v2.0 widget inventory matches v1.6"
 }
 

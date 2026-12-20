@@ -122,7 +122,7 @@ tofu-destroy-outputs|opentofu: destroy output notice|tofu|^deploy/opentofu/|^hac
 security-txt|supply-chain guards: security.txt valid and not near expiry|git|^docs/static/\.well-known/|^hack/check-security-txt\.sh$
 graphql-compat|api-compat: served GraphQL schemas against the release baseline|go git-history|\.(graphql|graphqls)$|^hack/check-graphql-compat\.sh$
 release-baselines|api-compat: release baseline refresh self-test|python3|^hack/((test-)?refresh-release-baselines\.sh|release-baselines/|previous-release-sdl\.sh|api-baseline\.sh|capture-fleet-release-state\.sh|check-fleet-release-plans\.sh)
-deprecation-window|api-compat: deprecation windows|go git-history|\.(graphql|graphqls)$|^hack/check-deprecation-window\.sh$
+deprecation-window|api-compat: deprecation windows|go git-history python3|\.(graphql|graphqls)$|^hack/(check-deprecation-window\.sh|deprecation-window\.py|deprecation-evidence\.tsv|api-declared-breaks\.sh)$|^frontend/api/breaks\.txt$|^backend/tools/docsgql/(sdlcompat|apicompat/[^/]+)/breaks\.txt$|^sdks/csharp/src/DeviceChain\.Sdk/PublicAPI\.Unshipped\.txt$
 csharp-api|api-compat: C# SDK public surface against the release baseline|dotnet git-history|^sdks/csharp/|^hack/check-csharp-api\.sh$
 unity-shared-sources|sim-traffic: Unity package source rules shared with the dotnet sidecar|git|^demos/shared/io\.devicechain\.sim-traffic/|^hack/check-unity-shared-sources\.sh$
 gke-extraction-plans|opentofu: GKE extraction no-op plan gate|tofu python3|^deploy/(gke|opentofu)/|^hack/check-gke-extraction-plans\.sh$
@@ -574,7 +574,7 @@ run_graphql_compat() {
   hack/check-graphql-compat.sh
 }
 run_deprecation_window() {
-  selftest_if_changed '^hack/check-deprecation-window\.sh$' hack/check-deprecation-window.sh --self-test
+  selftest_if_changed '^hack/(check-deprecation-window\.sh|deprecation-window\.py)$' hack/check-deprecation-window.sh --self-test
   hack/check-deprecation-window.sh
 }
 run_csharp_api() {
