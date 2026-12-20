@@ -79,6 +79,7 @@
   "workspaceRollbackParseError": "Rolled back, but the returned version could not be parsed. Reload the page.",
   "workspaceClipboardUnavailable": "Clipboard unavailable here — use Download instead.",
   "workspaceTemplateCopied": "Template (unbound) copied",
+  "workspaceTemplateCopiedOmittingUnknown": "Template copied. Unrecognized settings or widgets were omitted because they could contain device bindings.",
   "workspaceDefinitionCopied": "Definition copied",
   "workspaceUnsavedChanges": "Unsaved changes",
   "workspaceConnectionLabel": "Live data connection",

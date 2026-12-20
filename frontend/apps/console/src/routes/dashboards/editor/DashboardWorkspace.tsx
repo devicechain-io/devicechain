@@ -111,7 +111,7 @@ import { VersionHistorySheet } from './VersionHistorySheet';
 import { AddWidgetMenu } from './AddWidgetMenu';
 import { inlineFindings, layoutFindingsOf, LAYOUT_FINDING_KEYS, publishLayoutBlockers, spanLimitsFor } from './layoutFindings';
 import { WorkspaceConnection } from './WorkspaceConnection';
-import { exportDefinitionJson } from './exportDefinition';
+import { exportDefinitionJson, exportTemplate } from './exportDefinition';
 import { DashboardImportDrawer } from '../import/DashboardImportDrawer';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
 import { useEditHistory, type EditAction, type EditLabel } from './useEditHistory';
@@ -943,9 +943,6 @@ export function DashboardWorkspace({
     </Button>
   );
 
-  // Export the current definition. A plain export keeps the slot default bindings (renders
-  // as-is); "as template" strips them so an importer must supply a binding per slot.
-  const exportJson = (template: boolean) => exportDefinitionJson(working, template);
   const copyExport = async (template: boolean) => {
     // navigator.clipboard is undefined on a non-secure context (plain http over a LAN
     // IP) — the optional chain would resolve silently and falsely claim "copied".
@@ -954,14 +951,16 @@ export function DashboardWorkspace({
       return;
     }
     try {
-      await navigator.clipboard.writeText(exportJson(template));
-      toast(template ? t('workspaceTemplateCopied') : t('workspaceDefinitionCopied'));
+      const exported = template ? exportTemplate(working, registry.catalog) : undefined;
+      await navigator.clipboard.writeText(exported?.json ?? exportDefinitionJson(working, false));
+      toast(exported?.omittedUnknown ? t('workspaceTemplateCopiedOmittingUnknown')
+        : template ? t('workspaceTemplateCopied') : t('workspaceDefinitionCopied'));
     } catch (err) {
       toast(errMessage(err), 'error');
     }
   };
   const downloadExport = () => {
-    const blob = new Blob([exportJson(false)], { type: 'application/json' });
+    const blob = new Blob([exportDefinitionJson(working, false)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

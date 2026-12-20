@@ -79,6 +79,7 @@
   "workspaceRollbackParseError": "已回滚，但无法解析返回的版本。请重新加载页面。",
   "workspaceClipboardUnavailable": "此处无法使用剪贴板，请改用下载。",
   "workspaceTemplateCopied": "已复制模板（未绑定）",
+  "workspaceTemplateCopiedOmittingUnknown": "已复制模板。无法识别的设置或组件已省略，因为其中可能包含设备绑定。",
   "workspaceDefinitionCopied": "已复制定义",
   "workspaceUnsavedChanges": "未保存的更改",
   "workspaceConnectionLabel": "实时数据连接",

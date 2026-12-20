@@ -4397,6 +4397,12 @@ export declare function storedDefinition(def: DashboardDefinition): StoredDashbo
 export declare function stripDefaultBindings(def: DashboardDefinition): DashboardDefinition;
 ```
 
+## `.:stripUnknownDefinitionFields`
+
+```ts
+export declare function stripUnknownDefinitionFields(def: DashboardDefinition): DashboardDefinition;
+```
+
 ## `.:timeRangeFromSearch`
 
 ```ts

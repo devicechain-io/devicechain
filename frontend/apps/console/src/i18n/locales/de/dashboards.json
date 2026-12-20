@@ -79,6 +79,7 @@
   "workspaceRollbackParseError": "Zurückgesetzt, aber die zurückgelieferte Version konnte nicht verarbeitet werden. Laden Sie die Seite neu.",
   "workspaceClipboardUnavailable": "Zwischenablage hier nicht verfügbar – verwenden Sie stattdessen „Herunterladen“.",
   "workspaceTemplateCopied": "Vorlage (ungebunden) kopiert",
+  "workspaceTemplateCopiedOmittingUnknown": "Vorlage kopiert. Unbekannte Einstellungen oder Widgets wurden ausgelassen, da sie Gerätebindungen enthalten könnten.",
   "workspaceDefinitionCopied": "Definition kopiert",
   "workspaceUnsavedChanges": "Nicht gespeicherte Änderungen",
   "workspaceConnectionLabel": "Live-Datenverbindung",
