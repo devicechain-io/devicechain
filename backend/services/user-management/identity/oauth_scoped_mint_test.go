@@ -5,9 +5,11 @@ package identity
 
 import (
 	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +83,17 @@ type mintTestEnv struct {
 	roleSeq   int
 }
 
+var mintSigningKey = sync.OnceValues(auth.GenerateKeyPair)
+
+// sharedMintSigningKey is read-only. Each fixture still creates its own issuer
+// and validators, and tests that exercise other keys generate them separately.
+func sharedMintSigningKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := mintSigningKey()
+	require.NoError(t, err)
+	return key
+}
+
 func newMintTestEnv(t *testing.T) *mintTestEnv {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -103,8 +116,7 @@ func newMintTestEnvOn(t *testing.T, rdbm *rdb.RdbManager) *mintTestEnv {
 	}
 	store := iam.NewStore(rdbm)
 
-	key, err := auth.GenerateKeyPair()
-	require.NoError(t, err)
+	key := sharedMintSigningKey(t)
 	kv := &stubRefreshKV{}
 	m := &Manager{
 		iam: store,
