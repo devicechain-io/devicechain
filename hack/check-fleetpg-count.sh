@@ -77,7 +77,7 @@ self_test() {
 	if printf '%s\n%s\n' "$good" '{"Action":"skip","Test":"TestFleetPGTwo"}' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: a skipped test was accepted" >&2; rc=1; fi
 	# NEGATIVE CONTROL 4: a failure anywhere is a failure, even with passes beside it.
 	if printf '%s\n%s\n' "$good" '{"Action":"fail","Test":"TestFleetPGThree"}' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: a failing test was accepted" >&2; rc=1; fi
-	if ! printf '%s\n%s\n' "$good" '{"Action":"fail","Test":"TestFleetPGThree"}' | (check 2>&1 || true) | grep -q TestFleetPGThree; then echo "SELF-TEST FAIL: the failing test was not named" >&2; rc=1; fi
+	if ! grep -q TestFleetPGThree <<<"$(printf '%s\n%s\n' "$good" '{"Action":"fail","Test":"TestFleetPGThree"}' | check 2>&1 || true)"; then echo "SELF-TEST FAIL: the failing test was not named" >&2; rc=1; fi
 	# NEGATIVE CONTROL 5: empty and non-JSON input.
 	if printf '' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: empty input was accepted" >&2; rc=1; fi
 	if printf 'build failed\n' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: non-JSON input was accepted" >&2; rc=1; fi
