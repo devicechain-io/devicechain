@@ -95,7 +95,18 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	}
 	require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS 'devicechain-provider-identity:v1:https://login.example'", database)).Error)
 
-	require.NoError(t, providerdb.Migrate(ctx, owner.ms, owner.issuer))
+	checks := 0
+	err = providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, func(context.Context) error {
+		checks++
+		if checks == 2 {
+			return context.Canceled
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, checks)
+	require.Equal(t, before, countTables(), "identity DDL survived lease loss")
+	require.NoError(t, providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, func(context.Context) error { return nil }))
 	first, peer := realm(), &providerRuntime{}
 	// The seeding store needs a *sql.DB, so it gets its own pool whose every
 	// connection starts in the area's schema.

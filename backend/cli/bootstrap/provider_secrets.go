@@ -101,9 +101,20 @@ type providerSecrets struct {
 	api                               typed.SecretInterface
 	binding, target, cluster, request string
 	install                           *providerInstallFence
+	offline                           *providerInstallFence
 	inspect                           bool
 	requireAll                        bool
 	seed                              []byte
+}
+
+func fenceFromSecrets(s providerSecrets) *providerLifecycle {
+	if s.install != nil {
+		return s.install.lifecycle
+	}
+	if s.offline != nil {
+		return s.offline.lifecycle
+	}
+	return nil
 }
 
 func (s providerSecrets) beforeWrite(ctx context.Context) error {
@@ -112,6 +123,14 @@ func (s providerSecrets) beforeWrite(ctx context.Context) error {
 	}
 	if s.install != nil {
 		return s.install.check(ctx)
+	}
+	if s.offline != nil {
+		if err := s.offline.check(ctx); err != nil {
+			return err
+		}
+		if l := s.offline.lifecycle; l != nil && !providerWritersOffline(ctx, s.offline.k, l.state.Namespace) {
+			return errTarget
+		}
 	}
 	return ctx.Err()
 }
@@ -127,6 +146,8 @@ func (s providerSecrets) labels() map[string]string {
 // All outputs are create-only. A lost reply resumes only within this
 // cluster, installation plan and request. No apply/overwrite on mismatch.
 func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[string][]byte, random ...string) (*v1.Secret, error) {
+	l := fenceFromSecrets(s)
+	created := false
 	obj, err := s.api.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		if s.requireAll {
@@ -146,7 +167,27 @@ func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[stri
 		if err := s.beforeWrite(ctx); err != nil {
 			return nil, err
 		}
-		obj, err = s.api.Create(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: s.labels(), Annotations: s.annotations()}, Immutable: &immutable, Data: data}, metav1.CreateOptions{})
+		if l != nil {
+			if l.state.Objects["Secret/"+name] != "" {
+				return nil, providerSecretError(name)
+			}
+			if err := l.plan(ctx, "create Secret/"+name, ""); err != nil {
+				return nil, err
+			}
+		}
+		created = true
+		fence := s.install
+		if fence == nil {
+			fence = s.offline
+		}
+		if fence == nil {
+			return nil, errCustody
+		}
+		err = providerWrite(ctx, fence.claim, "creating Secret/"+name, func(ctx context.Context) error {
+			var e error
+			obj, e = s.api.Create(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: s.labels(), Annotations: s.annotations()}, Immutable: &immutable, Data: data}, metav1.CreateOptions{})
+			return e
+		})
 		fixed, random = data, nil
 	}
 	if err != nil || obj == nil || obj.Name != name {
@@ -154,6 +195,15 @@ func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[stri
 	}
 	if _, err := s.check(obj, fixed, random...); err != nil {
 		return nil, providerSecretError(name)
+	}
+	if l != nil && !s.inspect {
+		if created {
+			if err = l.observed(ctx, "Secret/"+name, obj.UID, string(obj.Data["fingerprint"])); err != nil {
+				return nil, err
+			}
+		} else if obj.UID == "" || l.state.Objects["Secret/"+name] != obj.UID {
+			return nil, providerSecretError(name)
+		}
 	}
 	return obj, nil
 }

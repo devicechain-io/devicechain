@@ -1,0 +1,131 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+)
+
+// Persist the acknowledged identities with intent. Closing traffic must
+// work even if Helm, the installation files or both databases are gone.
+type providerWithdrawal struct {
+	Operation, Issuer, Console string
+	UID                        [2]types.UID
+}
+
+// recoverPublication closes what an interrupted publication or withdrawal left public, before any
+// installation preflight. A publication is unverified until the receipt says complete, even if
+// Helm already marked it deployed.
+func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c providerInstallCluster) error {
+	f := &providerInstallFence{k: c.typed}
+	l := &providerLifecycle{f: f, api: c.typed.CoreV1().ConfigMaps(o.Namespace)}
+	if err := l.load(ctx); err != nil {
+		return err
+	}
+	if l.current == nil {
+		return checkProviderHistory(ctx, c.typed.CoreV1().Secrets(o.Namespace))
+	}
+	s := l.state
+	if s.Operation.Phase != "publishing" && s.Operation.Phase != "withdrawing" {
+		return nil
+	}
+	if s.Operation.Kind != "install" || s.Operation.Request != o.Request {
+		return s.Operation.conflict()
+	}
+	if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || s.Operation.Target == "" {
+		return errReceipt
+	}
+	f.uid, f.lifecycle = s.Cluster, l
+	if err := f.acquireSettled(ctx, o.Context); err != nil {
+		return err
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.claim.cancelWorkOnLoss(cancel)
+	err := l.closePublication(work, c.dyn, s.Operation.Withdrawal)
+	if releaseErr := f.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
+		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
+	}
+	return err
+}
+
+// Closing traffic requires ownership, the unchanged receipt and reservation,
+// and the lease. Never gate it on the release or its installation prerequisites.
+func (l *providerLifecycle) closePublication(ctx context.Context, dyn dynamic.Interface, w *providerWithdrawal) error {
+	if w == nil || w.Operation == "" {
+		return errReceipt
+	}
+	closing := *l
+	closing.f = &providerInstallFence{k: l.f.k, uid: l.f.uid, claim: l.f.claim, lifecycle: &closing}
+	next := l.state
+	if saved := next.Operation.Withdrawal; saved != nil {
+		if saved.Operation != w.Operation {
+			return errReceipt
+		}
+		for i, uid := range saved.UID {
+			if uid != "" {
+				w.UID[i] = uid
+			}
+		}
+	}
+	next.Operation.Phase = "withdrawing"
+	next.Operation.Withdrawal = w
+	next.Objects = maps.Clone(next.Objects)
+	delete(next.Objects, "HTTPRoute/"+issuerRoute)
+	delete(next.Objects, "TLSRoute/"+consoleRoute)
+	if err := closing.save(ctx, next); err != nil {
+		return err
+	}
+	l.current, l.state = closing.current, closing.state
+	return closing.withdrawRoutes(ctx, dyn)
+}
+
+func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Interface) error {
+	s := l.state
+	w := s.Operation.Withdrawal
+	if w == nil || w.Operation == "" || w.Issuer == "" || w.Console == "" || dyn == nil {
+		return errReceipt
+	}
+	routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
+	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.Operation.Request
+	var problems []error
+	for _, i := range []int{1, 0} {
+		t := routes[i]
+		api := dyn.Resource(t.gvr).Namespace(s.Namespace)
+		obj, err := api.Get(ctx, t.name, metav1.GetOptions{})
+		key := t.kind + "/" + t.name
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil || w.UID[i] == "" || obj.GetUID() != w.UID[i] || !providerOwned(obj, s.Namespace, scope) ||
+			obj.GetAnnotations()[operationKey] != w.Operation || obj.GetAnnotations()[attemptKey] != fmt.Sprint(s.Revision) || !t.matches(obj, s.Namespace) {
+			problems = append(problems, ambiguousRoute(key))
+			continue
+		}
+		if err = l.f.check(ctx); err != nil {
+			return err
+		}
+		uid, rv := obj.GetUID(), obj.GetResourceVersion()
+		err = providerWrite(ctx, l.f.claim, "withdrawing "+t.name, func(ctx context.Context) error {
+			return api.Delete(ctx, t.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+		})
+		if err != nil && !apierrors.IsNotFound(err) {
+			problems = append(problems, fmt.Errorf("%s withdrawal failed", t.name))
+			continue
+		}
+		if _, err = api.Get(ctx, t.name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			problems = append(problems, fmt.Errorf("%s withdrawal unconfirmed", t.name))
+		}
+	}
+	return errors.Join(problems...)
+}

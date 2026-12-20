@@ -250,3 +250,43 @@ func names2(m map[string]bool) []string {
 	sort.Strings(out)
 	return out
 }
+
+// A password may contain what looks like a time zone setting. Taken as one, part of the password is
+// sent as the session's zone and then printed by the error that refuses it.
+func TestDSNTimeZoneIsNotReadFromThePassword(t *testing.T) {
+	const password = "aaa timezone=SecretPart bbb&TimeZone=Other"
+	for name, tc := range map[string]struct {
+		extra map[string]string
+		zone  string
+		ok    bool
+	}{
+		"password only":      {nil, "", false},
+		"and a real one":     {map[string]string{"timezone": "America/New_York"}, "America/New_York", true},
+		"the other spelling": {map[string]string{"TimeZone": "UTC"}, "UTC", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, dsn := range []string{
+				postgresKeywordDSN("u", password, "127.0.0.1", 5432, "d", "disable", tc.extra),
+				postgresURL("u", password, "127.0.0.1", 5432, "d", "disable", tc.extra),
+			} {
+				cfg, err := pgx.ParseConfig(dsn)
+				require.NoError(t, err)
+				require.Equal(t, password, cfg.Password)
+				zone, ok := dsnTimeZone(dsn, cfg.RuntimeParams)
+				assert.Equal(t, tc.ok, ok)
+				assert.Equal(t, tc.zone, zone)
+			}
+		})
+	}
+}
+
+// PGTZ reaches the same parameter map, and never set a scan location before.
+func TestDSNTimeZoneIgnoresTheEnvironment(t *testing.T) {
+	t.Setenv("PGTZ", "America/New_York")
+	dsn := postgresKeywordDSN("u", "p", "127.0.0.1", 5432, "d", "disable", nil)
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	require.Equal(t, "America/New_York", cfg.RuntimeParams["timezone"])
+	_, ok := dsnTimeZone(dsn, cfg.RuntimeParams)
+	assert.False(t, ok)
+}

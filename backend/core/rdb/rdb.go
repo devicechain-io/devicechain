@@ -45,6 +45,11 @@ type RdbManager struct {
 	// RuntimeGrants is the area's runtime grants manifest (grants.go): what its serving role may
 	// do, table by table. Required in ModeVerifyOnly and by RunMigrate; unused otherwise.
 	RuntimeGrants []Grant
+	// BeforeMigrationCommit opts a transaction-safe chain into a single
+	// transaction under the migration lock, including schema creation and
+	// grants. Returning an error rolls it all back. Leave nil for chains
+	// requiring autocommit (including Timescale and concurrent indexes).
+	BeforeMigrationCommit func(context.Context) error
 	// ChainWait bounds a verify-only start's wait for the migration chain; zero means
 	// DefaultChainWait.
 	ChainWait time.Duration
@@ -347,42 +352,59 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 		// Every DDL statement below runs on the lock-guarded context, so losing the lock
 		// cancels the chain rather than letting it run beside the peer that takes it.
 		migrateDB := rdb.Database.WithContext(core.WithSystemContext(ctx))
-		m := gormigrate.New(migrateDB, options, rdb.Migrations)
-		// The migration job only (RunMigrate): reset the owner's default privileges first, so
-		// no table or routine the core tables or the chain create is born granting the runtime
-		// role or PUBLIC anything while pods already serve (ApplyRuntimeGrants repeats it after).
-		if rdb.applyGrantsTo != "" {
-			if err := normalizeDefaultPrivileges(ctx, migrateDB, rdb.Microservice.FunctionalArea,
-				rdb.applyGrantsTo); err != nil {
-				return err
-			}
+		if check := rdb.BeforeMigrationCommit; check != nil {
+			return migrateDB.Transaction(func(tx *gorm.DB) error {
+				if err := check(ctx); err != nil {
+					return err
+				}
+				if err := tx.Exec("CREATE SCHEMA IF NOT EXISTS " + QuoteIdentifier(rdb.Microservice.FunctionalArea)).Error; err != nil {
+					return err
+				}
+				if err := rdb.migrateLocked(ctx, tx, options); err != nil {
+					return err
+				}
+				return check(ctx)
+			})
 		}
-		// The audit journal (ADR-019) is core-owned and migrated here rather than via
-		// each service's migration list, so no per-service wiring is required. It must
-		// exist BEFORE the chain runs: a baseline that seeds rows fires the audit
-		// callbacks registered in initializePostgres, and those INSERT into it.
-		// The erasure fence (ADR-077) is core-owned for the same reason: it must exist
-		// in EVERY area's schema, and an area that forgot to create it would be an area
-		// with no fence and no error. It is migrated ahead of the chain because the
-		// fence callback registered in initializePostgres reads it on every tenant-scoped
-		// write, and a baseline that seeds tenant rows is such a write.
-		if err := migrateDB.AutoMigrate(&AuditEvent{}, &PurgedTenant{}); err != nil {
-			return err
-		}
-		if err := m.Migrate(); err != nil {
-			return err
-		}
-		// The migration job only (RunMigrate): bring the runtime role to the manifest under the
-		// same lock, after the chain, so the tables it names exist.
-		if rdb.applyGrantsTo != "" {
-			return ApplyRuntimeGrants(ctx, migrateDB, rdb.Microservice.FunctionalArea,
-				rdb.applyGrantsTo, rdb.RuntimeGrants)
-		}
-		return nil
+		return rdb.migrateLocked(ctx, migrateDB, options)
 	}); err != nil {
 		return err
 	}
+	return nil
+}
 
+func (rdb *RdbManager) migrateLocked(ctx context.Context, migrateDB *gorm.DB, options *gormigrate.Options) error {
+	m := gormigrate.New(migrateDB, options, rdb.Migrations)
+	// The migration job only (RunMigrate): reset the owner's default privileges first, so
+	// no table or routine the core tables or the chain create is born granting the runtime
+	// role or PUBLIC anything while pods already serve (ApplyRuntimeGrants repeats it after).
+	if rdb.applyGrantsTo != "" {
+		if err := normalizeDefaultPrivileges(ctx, migrateDB, rdb.Microservice.FunctionalArea,
+			rdb.applyGrantsTo); err != nil {
+			return err
+		}
+	}
+	// The audit journal (ADR-019) is core-owned and migrated here rather than via
+	// each service's migration list, so no per-service wiring is required. It must
+	// exist BEFORE the chain runs: a baseline that seeds rows fires the audit
+	// callbacks registered in initializePostgres, and those INSERT into it.
+	// The erasure fence (ADR-077) is core-owned for the same reason: it must exist
+	// in EVERY area's schema, and an area that forgot to create it would be an area
+	// with no fence and no error. It is migrated ahead of the chain because the
+	// fence callback registered in initializePostgres reads it on every tenant-scoped
+	// write, and a baseline that seeds tenant rows is such a write.
+	if err := migrateDB.AutoMigrate(&AuditEvent{}, &PurgedTenant{}); err != nil {
+		return err
+	}
+	if err := m.Migrate(); err != nil {
+		return err
+	}
+	// The migration job only (RunMigrate): bring the runtime role to the manifest under the
+	// same lock, after the chain, so the tables it names exist.
+	if rdb.applyGrantsTo != "" {
+		return ApplyRuntimeGrants(ctx, migrateDB, rdb.Microservice.FunctionalArea,
+			rdb.applyGrantsTo, rdb.RuntimeGrants)
+	}
 	return nil
 }
 

@@ -141,6 +141,10 @@ func TestProviderSecretReplay(t *testing.T) {
 	for stop := 1; stop <= 6; stop++ {
 		k := fake.NewClientset()
 		s := providerSecrets{api: k.CoreV1().Secrets("fleet"), binding: p.binding(), target: p.digest(), cluster: "cluster", request: "run"}
+		require.NoError(t, k.Tracker().Add(&v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "cluster"}}))
+		s.offline = &providerInstallFence{k: k, uid: "cluster"}
+		require.NoError(t, s.offline.acquire(ctx, "management"))
+		releaseOnCleanup(t, s.offline.claim)
 		writes := 0
 		k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 			writes++
@@ -229,6 +233,10 @@ func TestProviderRetryBeforeIntent(t *testing.T) {
 	require.NoError(t, os.WriteFile(o.PassphraseFile, []byte(rand.Text()), 0600))
 	k := fake.NewClientset()
 	s := providerSecrets{api: k.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: o.Request}
+	require.NoError(t, k.Tracker().Add(&v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "cluster"}}))
+	s.offline = &providerInstallFence{k: k, uid: "cluster"}
+	require.NoError(t, s.offline.acquire(ctx, "management"))
+	releaseOnCleanup(t, s.offline.claim)
 	fail := true
 	k.PrependReactor("create", "secrets", func(kt.Action) (bool, runtime.Object, error) {
 		if fail {

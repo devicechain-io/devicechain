@@ -112,6 +112,12 @@ type fakeFleetCluster struct {
 	fm         fleetManagerRecord
 }
 
+func (f fakeFleetCluster) providerOperation(context.Context, string) (providerOperation, error) {
+	return providerOperation{}, nil
+}
+
+func (f fakeFleetCluster) checkNamespace(context.Context, string) error { return nil }
+
 func (f fakeFleetCluster) crd(context.Context) (bool, string, error) {
 	return f.crdPresent, f.crdReason, nil
 }

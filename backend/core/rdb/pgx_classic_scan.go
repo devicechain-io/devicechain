@@ -71,10 +71,10 @@ func newPostgresDialector(cfg postgres.Config) (gorm.Dialector, error) {
 		config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	}
 	opts := append([]stdlib.OptionOpenDB(nil), cfg.OptionOpenDB...)
-	if result := timeZoneMatcher.FindStringSubmatch(cfg.DSN); len(result) > 2 {
-		config.RuntimeParams["timezone"] = result[2]
+	if zone, ok := dsnTimeZone(cfg.DSN, config.RuntimeParams); ok {
+		config.RuntimeParams["timezone"] = zone
 		opts = append(opts, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
-			loc, tzErr := time.LoadLocation(result[2])
+			loc, tzErr := time.LoadLocation(zone)
 			if tzErr != nil {
 				return tzErr
 			}
@@ -91,9 +91,24 @@ func newPostgresDialector(cfg postgres.Config) (gorm.Dialector, error) {
 	return postgres.New(cfg), nil
 }
 
-// timeZoneMatcher is gorm.io/driver/postgres's own pattern (unexported there), copied
-// verbatim so a DSN's time zone is honoured exactly as the dialector honoured it.
+// timeZoneMatcher is gorm.io/driver/postgres's own pattern (unexported there). It only says whether
+// the DSN could name a zone, as it did for the dialector: PGTZ alone still sets no scan location.
 var timeZoneMatcher = regexp.MustCompile("(time_zone|TimeZone|timezone)=(.*?)($|&| )")
+
+// dsnTimeZone is the zone the DSN sets, read from the PARSED parameters. The dialector takes the
+// pattern's own match, which also finds one inside a quoted password: part of the password then
+// becomes the session's zone and is printed by the error that refuses it.
+func dsnTimeZone(dsn string, params map[string]string) (string, bool) {
+	if !timeZoneMatcher.MatchString(dsn) {
+		return "", false
+	}
+	for _, key := range []string{"timezone", "TimeZone", "time_zone"} {
+		if zone, ok := params[key]; ok {
+			return zone, true
+		}
+	}
+	return "", false
+}
 
 // Aliases so the embedded fields are not named Conn/Stmt/Rows: a field named Conn would
 // shadow, and so drop, (*stdlib.Conn).Conn() *pgx.Conn.

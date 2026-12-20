@@ -280,6 +280,22 @@ func TestFleetPGPendingRefusesAnyContent(t *testing.T) {
 	}
 }
 
+// A query that could not run says nothing about the content, so it must not be reported as content.
+func TestFleetPGPendingEmptinessNotDetermined(t *testing.T) {
+	f := newInstallFixture(t)
+	for area, env := range map[string]*pgtest.Env{"user-management": f.um, "fleet": f.fleet} {
+		require.NoError(t, env.Gorm.Exec("REVOKE SELECT ON pg_catalog.pg_largeobject_metadata FROM PUBLIC").Error)
+		report := f.VerifyDatabases(t.Context(), Pending)
+		require.NotEqual(t, "databases verified", report.State)
+		require.ElementsMatch(t, []string{
+			area + " owner pending database emptiness not determined",
+			area + " runtime pending database emptiness not determined",
+		}, report.Problems)
+		require.NoError(t, env.Gorm.Exec("GRANT SELECT ON pg_catalog.pg_largeobject_metadata TO PUBLIC").Error)
+		require.Empty(t, f.VerifyDatabases(t.Context(), Pending).Problems)
+	}
+}
+
 func (f installFixture) login(t *testing.T, runtime bool) *pgx.Conn {
 	t.Helper()
 	roots := x509.NewCertPool()
@@ -298,6 +314,30 @@ const installKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab
 
 func (f installFixture) prepare(t *testing.T) {
 	t.Helper()
+	require.NoError(t, f.migrate(t, func(context.Context) error { return nil }))
+	f.addProject(t, "a", installKey)
+}
+
+func TestFleetPGMigrationFence(t *testing.T) {
+	f := newInstallFixture(t)
+	calls := 0
+	err := f.migrate(t, func(context.Context) error {
+		calls++
+		if calls == 2 {
+			return context.Canceled
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, calls)
+	var absent bool
+	require.NoError(t, f.fleet.Gorm.Raw("SELECT to_regnamespace('fleet') IS NULL").Row().Scan(&absent))
+	require.True(t, absent, "schema and grants survived the failed commit fence")
+	f.prepare(t)
+}
+
+func (f installFixture) migrate(t *testing.T, check func(context.Context) error) error {
+	t.Helper()
 	owner := f.Fleet.Database
 	require.NoError(t, f.um.Gorm.Exec("COMMENT ON DATABASE "+f.Identity.Database+" IS '"+f.Identity.Marker+"'").Error)
 	require.NoError(t, f.fleet.Gorm.Exec("COMMENT ON DATABASE "+owner+" IS '"+f.Fleet.Marker+"'").Error)
@@ -314,8 +354,8 @@ func (f installFixture) prepare(t *testing.T) {
 	ms.InstanceConfiguration.ApplyDefaults()
 	manager := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg, config.MicroserviceDatastoreConfiguration{})
 	manager.RuntimeGrants = RuntimeGrants()
-	require.NoError(t, manager.RunMigrate(t.Context()))
-	f.addProject(t, "a", installKey)
+	manager.BeforeMigrationCommit = check
+	return manager.RunMigrate(t.Context())
 }
 
 func (f installFixture) addProject(t *testing.T, project, key string) {
