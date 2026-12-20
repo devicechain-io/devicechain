@@ -13,7 +13,11 @@ import (
 
 func TestESIMMigrationSnapshot(t *testing.T) {
 	migration := NewDeviceESIMSchema()
-	require.Equal(t, migration.ID, Migrations[len(Migrations)-1].ID)
+	var ids []string
+	for _, entry := range Migrations {
+		ids = append(ids, entry.ID)
+	}
+	require.Contains(t, ids, migration.ID)
 	require.Greater(t, migration.ID, "20270406000001")
 	db, err := gorm.Open(sqlite.Open(":memory:"))
 	require.NoError(t, err)

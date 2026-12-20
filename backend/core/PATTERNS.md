@@ -24,6 +24,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
+| restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
 | sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
@@ -57,6 +58,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/user-management/identity/control_activation.go ActivationSigner.Sign and ActivationSigner.Verify
 - **Not for:** JWTs, tenant-facing signing, deciding whether an authenticated statement authorizes a phase, or authenticating the public-key source
 - **Tags:** control activation, journal, signature, purpose, exact bytes
+
+### restore a prepared activation under the owner lock
+
+- **Use:** `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` (`backend/core/controljournal`)
+- **Replaces:** separate owner-specific tombstone checks and before-image restoration
+- **Example:** backend/services/device-management/model/control_activation_v20.go check the epoch before any transition
+- **Not for:** deciding ABORT, authenticating operations or undoing a committed policy
+- **Tags:** activation, abort, recovery, delivery
 
 ### check the isolation defaults of device attribute writers before upgrading
 

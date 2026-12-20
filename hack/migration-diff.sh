@@ -513,7 +513,7 @@ stage_claims_journal() {
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
+  for witness in ClaimsV20DMRecoveryPostgres ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
       ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
       ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
@@ -521,6 +521,20 @@ stage_claims_journal() {
       ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
+      exit 1
+    fi
+  done
+  echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
+  if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
+      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|CrashReplayAndPurge)$' ./model 2>&1)"; then
+    printf '%s\n' "$claims_out"
+    exit 1
+  fi
+  printf '%s\n' "$claims_out"
+  for witness in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge; do
+    if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
       exit 1
     fi
   done

@@ -722,3 +722,62 @@ func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
 		}))
 	}
 }
+
+func TestClaimsV20DMRecoveryPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	forceClaimsWriter(t, tenant)
+	op := ownerFixture(ctx, 17, 3, control.ModeEnforce)
+	sys := core.WithSystemContext(ctx)
+	db := api.RDB.DB(sys)
+
+	for range 2 {
+		require.NoError(t, schema.NewControlRecoverySchema().Migrate(db))
+	}
+	// A lost marker can be replayed, a changed catalog cannot.
+	tx := db.Begin()
+	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_activation_undo ALTER COLUMN previous DROP NOT NULL`).Error)
+	require.Error(t, schema.CheckControlRecovery(tx))
+	require.NoError(t, tx.Rollback().Error)
+	for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+		require.NoError(t, recoveryStep(t, api, ctx, op, kind))
+	}
+	op.Epoch++
+	op.Revision++
+	op.RequestID = "cancel"
+	op.Target = control.ModeShadow
+	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	abort := abortRequest(t, op, "change")
+	for range 2 {
+		_, err := api.ApplyControlOperation(ctx, abort)
+		require.NoError(t, err)
+	}
+	require.Error(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	op.Epoch++
+	op.RequestID = "hold"
+	exerciseDeliveryHold(t, api, ctx, op)
+	op.Epoch += 2
+	op.Revision += 2
+	op.RequestID = "erased"
+	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	plan, err := tenantpurge.Classify(sys, db)
+	require.NoError(t, err)
+	attrprotocol.RegisterPurge(plan)
+	now := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	_, err = tenantpurge.PlantFence(sys, db, plan, tenant, now, now, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(sys, db, plan, tenant, now, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(sys, db, plan, tenant, now, nil))
+	for _, row := range []any{&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}} {
+		var n int64
+		require.NoError(t, db.Model(row).Where("tenant_id = ?", tenant).Count(&n).Error)
+		require.Zero(t, n)
+	}
+	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "late"))
+	require.Error(t, err)
+	op.Incarnation++
+	*op.ErasureEpoch = now.UnixMicro()
+	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "new"))
+	require.NoError(t, err)
+}

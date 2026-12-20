@@ -37,7 +37,7 @@ func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 	mode := control.ModeShadow
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), true)
 		if active.Verified {
 			mode = active.Mode
 		}

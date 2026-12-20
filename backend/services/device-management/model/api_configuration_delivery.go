@@ -84,22 +84,20 @@ const SystemActorDeviceSync = "system:device-sync"
 
 // A sync or re-enable can deliver an old revision without a new write.
 // Check the current owner at the last common boundary and keep its shared
-// stage fence through publication. Unknown or staged policies defer delivery.
-func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) {
+// stage fence through publication. Unknown or staged policies, a refused route and a standing
+// delivery hold all defer delivery; the caller decides whether that is logged or returned.
+func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
 	if !attributeClaimsEnabled {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
-		return
+		return nil
 	}
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := api.requireShadowRoute(tx); err != nil {
 			return err
 		}
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	})
-	if err != nil {
-		log.Warn().Err(err).Str("device", token).Msg("Deferred desired configuration delivery at the tenant control fence.")
-	}
 }
 
 // publishMintedConfiguration delivers a freshly minted revision after its transaction has
@@ -122,7 +120,9 @@ func (api *Api) publishMintedConfiguration(ctx context.Context, deviceId uint, r
 	if rows[0].IsDisabled() {
 		return
 	}
-	api.sendDesiredConfiguration(ctx, rows[0].Token, rev)
+	if err := api.sendDesiredConfiguration(ctx, rows[0].Token, rev); err != nil {
+		log.Warn().Err(err).Uint("device", deviceId).Msg("Configuration delivery deferred until sync.")
+	}
 }
 
 // publishLatestConfiguration delivers a device's latest stored configuration revision on its
@@ -157,7 +157,9 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 	if latest == nil {
 		return
 	}
-	api.sendDesiredConfiguration(ctx, device.Token, latest)
+	if err := api.sendDesiredConfiguration(ctx, device.Token, latest); err != nil {
+		log.Warn().Err(err).Str("device", device.Token).Msg("Configuration delivery deferred until sync.")
+	}
 }
 
 type deviceReportAppendTimeKey struct{}
@@ -276,7 +278,9 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 		return nil, err
 	}
 	if current != nil && api.DeviceDesiredPublisher != nil {
-		api.sendDesiredConfiguration(ctx, deviceToken, current)
+		if err := api.sendDesiredConfiguration(ctx, deviceToken, current); err != nil {
+			return nil, err
+		}
 	}
 	return current, nil
 }
