@@ -564,7 +564,12 @@ def dc(op, request, *args, stop=False):
                          "--escrow", "provider.escrow", "--passphrase-file", "passphrase", *args],
                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
     if stop:
-        require(result.returncode == 1 and "private rollout ready. Complete provider enroll" in result.stdout)
+        ok = result.returncode == 1 and "private rollout ready. Complete provider enroll" in result.stdout
+        if not ok:
+            # The product's own refusal (it prints no credential) goes to the private log only.
+            print("provider "+op+" refused: "+" | ".join(result.stdout.strip().splitlines()[-6:])[:1200],
+                  file=sys.stderr, flush=True)
+        require(ok)
     else:
         require(result.returncode == 0)
     return result.stdout.strip()
