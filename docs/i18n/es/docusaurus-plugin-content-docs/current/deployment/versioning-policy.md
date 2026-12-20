@@ -39,7 +39,7 @@ ajuste y de operación, y pueden cambiar en una versión menor siempre que las n
 | **Paquetes npm** | Las exportaciones públicas de `@devicechain/client`, `@devicechain/dashboards`, `@devicechain/widgets`, `@devicechain/widget-sdk` y `@devicechain/brand`. El SDK de widgets tiene además su propio `sdkApiVersion`, que decide si un widget guardado se sigue mostrando; consulta [Versiones de widgets y compatibilidad](../guides/widget-versions-and-compatibility.md). |
 | **SDK de C#** | La API pública del paquete NuGet `DeviceChain.Sdk`, sobre el que se construye el paquete de Unity. |
 | **`dcctl`** | Sus comandos, subcomandos e indicadores. Una versión menor no elimina un indicador ni le cambia el significado. |
-| **API Instance (desde v2.0)** | `core.devicechain.io/v1 Instance`: campos de spec y status, tipos y motivos de condiciones, y las anotaciones y el finalizador documentados. La cobertura comienza en v2.0; v1 está actualmente en vista previa, como se explica abajo. |
+| **API Instance (desde v2.0)** | `core.devicechain.io/v1 Instance`: campos de spec y status, tipos y motivos de condiciones, y las anotaciones y el finalizador documentados. |
 
 Dos reglas se aplican a lo que una versión menor puede añadir, así que escribe tus clientes para tolerarlo:
 
@@ -74,7 +74,7 @@ conoce la versión rechaza el archivo en lugar de adivinar.
 
 #### Compatibilidad de la API Instance {#instance-api-compatibility}
 
-**Instance v1 está en vista previa en v1.10; queda cubierta desde v2.0.** Este compromiso es prospectivo.
+**La versión `v1` de Instance está cubierta desde v2.0.** Es la versión de almacenamiento.
 La promesa existente sobre status continúa: todos sus campos son opcionales, los cambios solo añaden
 elementos y los lectores tratan los tipos y motivos de condiciones desconocidos como Unknown.
 La versión `v1beta1` de Instance está obsoleta desde v2.0 y sigue disponible durante toda la serie v2.x. Usa `core.devicechain.io/v1` en los manifiestos de Instance.

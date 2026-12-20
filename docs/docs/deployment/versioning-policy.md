@@ -40,7 +40,7 @@ release notes say so.
 | **npm packages** | The public exports of `@devicechain/client`, `@devicechain/dashboards`, `@devicechain/widgets`, `@devicechain/widget-sdk` and `@devicechain/brand`. The widget SDK also carries its own `sdkApiVersion`, which decides whether a stored widget still renders; see [Widget versions and compatibility](../guides/widget-versions-and-compatibility.md). |
 | **C# SDK** | The public API of the `DeviceChain.Sdk` NuGet package, which the Unity package builds on. |
 | **`dcctl`** | Its commands, subcommands and flags. A flag is not removed or given a different meaning in a minor release. |
-| **Instance API (from v2.0)** | `core.devicechain.io/v1 Instance`: spec and status fields, condition types and reasons, and the documented annotations and finalizer. Coverage starts at v2.0; v1 is currently Preview, as described below. |
+| **Instance API (from v2.0)** | `core.devicechain.io/v1 Instance`: spec and status fields, condition types and reasons, and the documented annotations and finalizer. |
 
 Two rules apply to what a minor release may add, so write your clients to tolerate them:
 
@@ -74,7 +74,7 @@ preview change ships unnoticed. A file format in the preview tier carries a vers
 
 #### Instance API compatibility {#instance-api-compatibility}
 
-**Instance v1 is Preview in v1.10; it becomes covered at v2.0.** This commitment is prospective.
+**Instance `v1` is covered starting in v2.0.** It is the storage version.
 The existing status promise continues: all status fields are optional, changes are additive only,
 and readers treat unknown condition types and reasons as Unknown.
 Instance `v1beta1` is deprecated starting in v2.0 and remains served throughout v2.x. Use `core.devicechain.io/v1` for Instance manifests.

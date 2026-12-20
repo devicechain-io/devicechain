@@ -407,7 +407,7 @@ title: 指标参考
 
 ## 自动化 {#automation}
 
-前缀：`devicechain_automation_`。该服务为可选：运行于 `full` 配置档，或通过 `--enable-area automation` 启用。它提供声明式意图（预览），并运行观察这些意图的协调器。在此版本中，任何意图都不会对设备执行操作，因此这里的指标都不衡量对设备所做的更改。
+前缀：`devicechain_automation_`。该服务随 `full` 配置档运行，也可以通过 `--enable-area automation` 启用。[版本策略](./versioning-policy.md#preview-interfaces)涵盖意图管理和观察，包括计划、影子报告和事件。`automationInfo` 查询和意图升级审核仍处于预览阶段。意图激活也处于预览阶段，在 v2.0 中不可用。这些指标反映观察活动和服务运行状况。
 
 每个自动化 Pod 每 15 秒执行一轮：认领到期的已发布意图并逐个评估，每个 Pod 同时最多评估两个。`intent_evaluations_total` 按结束方式统计每次评估；它的所有序列从 Pod 启动起就以零值存在。`AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost` 和 `IntentEvaluationsStalled` 监视这些指标；每条告警都在[告警手册](./alert-runbook.md)中说明。自动化 Pod 启动时如果发现代理接受匿名客户端，就会拒绝启动，但会先以未就绪状态提供 90 秒的指标，使这次放行被抓取并触发告警；随后它退出并不断重启，原因记录在其日志中。协调器的各轮执行即[维护任务](./observability.md#maintenance-passes) `intent_reconciler`。第二个任务 `intent_plan_prune` 每小时删除一次超过保留期限的已记录评估。
 
