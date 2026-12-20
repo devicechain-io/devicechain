@@ -4,7 +4,6 @@
 package iam
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -244,16 +243,11 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: "BLOCKED", Target: in.Target, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil
 		}
 	}
-	var noOp bool
-	err = c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
-		var prior journalRequest
-		err := key.request(tx).Take(&prior).Error
-		if err == nil {
-			if !bytes.Equal(hash[:], prior.RequestHash) {
-				return errActivationFenced
-			}
-			return nil
-		}
+	errCheckIssuers := errors.New("check user-management release before recording a SHADOW no-op")
+	var issuersCurrent bool
+	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
+		// Another writer may have won this ID during preflight.
+		_, err := key.replay(tx, hash[:])
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -261,17 +255,17 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		if err := tx.Where("tenant_id = ? AND incarnation = ?", in.Tenant, key.incarnation).Order("epoch DESC").Limit(1).Find(&last).Error; err != nil {
 			return err
 		}
+		open := last.Epoch != 0 && last.FinishedAt == nil
+		if open && in.Target == control.ModeShadow {
+			if last.Target == control.ModeShadow {
+				return ErrControlReturnPending
+			}
+			return last.queueReturn(tx, in, hash[:], c.armed())
+		}
 		if !c.armed() && last.needsOwners(p.Requested) {
 			return errOwnersNeeded
 		}
-		if last.Epoch != 0 && last.FinishedAt == nil {
-			if in.Target == control.ModeShadow {
-				key.id = ""
-				if last.Target == control.ModeShadow {
-					return nil
-				}
-				return last.queueReturn(tx, in, hash[:])
-			}
+		if open {
 			return errActivationFenced
 		}
 		if p.Revision != in.ExpectedRevision || p.Revision+p.InstanceRevision != in.ExpectedEffectiveRevision || in.ExpectedEffectiveRevision == math.MaxInt64 {
@@ -289,12 +283,14 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return errActivationFenced
 			}
 		}
-		// An already explicit SHADOW is a no-op. No remote stage exists to
-		// release on an untouched tenant. Preserve its first audited return.
+		// An explicit SHADOW no-op must not supersede an audited epoch.
 		local := in.Target == control.ModeShadow && !last.needsOwners(p.Requested)
 		if local && p.Requested == control.ModeShadow {
-			noOp = true
-			return nil
+			if !issuersCurrent {
+				return errCheckIssuers
+			}
+			return tx.Create(&shadowReceipt{TenantId: key.tenant, Incarnation: key.incarnation,
+				RequestID: key.id, RequestHash: hash[:], Revision: in.ExpectedEffectiveRevision}).Error
 		}
 		var event activationEvent
 		if err := tx.Where("tenant_id = ?", in.Tenant).Order("epoch DESC").Limit(1).Find(&event).Error; err != nil {
@@ -326,15 +322,23 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return nil
 		}
 		return row.event(tx, prepareActivation, now)
-	})
+	}
+	err = c.store.advanceActivation(ctx, key, record)
+	if errors.Is(err, errCheckIssuers) {
+		// Older pods cannot see a no-op ID. Check only for a fresh no-op,
+		// outside the locks, then recheck the entire decision under lock.
+		if blockers := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).IssuerBlockers(); len(blockers) != 0 {
+			return &ControlStatus{Tenant: in.Tenant, RequestID: key.id, Target: in.Target, Phase: "BLOCKED",
+				Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil
+		}
+		issuersCurrent = true
+		err = c.store.advanceActivation(ctx, key, record)
+	}
 	if errors.Is(err, errOwnersNeeded) {
 		return in.recovery(), nil
 	}
 	if err != nil {
 		return nil, err
-	}
-	if noOp {
-		return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: completeActivation, Target: control.ModeShadow, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision}, nil
 	}
 	return c.status(ctx, key)
 }

@@ -124,6 +124,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "device-management".control_hold_intents
  (tenant_id,request_id,phase,started_at,request,seal)
  VALUES (?,gen_random_uuid(),'PENDING',now(),'request','seal')`, tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_shadow_receipts
+		(tenant_id, incarnation, request_id, request_hash, revision)
+		VALUES (?, ?, 'noop', sha256('noop'), 1)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_activation_returns
 		(tenant_id, incarnation, after_epoch, request_id, request_hash, actor, reason, created_at)
 		VALUES (?, ?, 1, 'return', sha256('return'), 'operator', 'purge drill', now())`, tenant, base)

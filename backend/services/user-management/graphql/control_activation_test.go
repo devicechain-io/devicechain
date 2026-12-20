@@ -32,6 +32,8 @@ func TestAdminActivationWire(t *testing.T) {
  lease_until datetime,lease_generation bigint,created_at datetime,updated_at datetime,finished_at datetime,
  PRIMARY KEY(tenant_id,incarnation,request_id))`).Error)
 	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_receipts(tenant_id text,incarnation bigint,epoch bigint,proof_round bigint)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_shadow_receipts(tenant_id text,incarnation bigint,request_id text,request_hash blob,revision bigint)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_returns(tenant_id text,incarnation bigint,request_id text,request_hash blob,after_epoch bigint)").Error)
 	manager := &rdb.RdbManager{Database: db}
 	s := iam.NewStore(manager)
 	for _, tenant := range []string{"acme", "peer"} {
