@@ -25,6 +25,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 // resolveProfileId maps an optional profile token to a profile id for the
@@ -1233,11 +1234,31 @@ func nextMembershipInstant(d *Device, now time.Time) time.Time {
 
 // Get devices by id.
 func (api *Api) DevicesById(ctx context.Context, ids []uint) ([]*Device, error) {
-	return rdb.FindByIds[Device](api.RDB.DB(ctx).Preload("DeviceType"), ids)
+	found, err := rdb.FindByIds[Device](api.RDB.DB(ctx).Preload("DeviceType"), ids)
+	if err != nil {
+		return nil, err
+	}
+	if err := loadESIM(api.RDB.DB(ctx), found...); err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // Get devices by token.
 func (api *Api) DevicesByToken(ctx context.Context, tokens []string) ([]*Device, error) {
+	found, err := api.deviceRowsByToken(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	if err := loadESIM(api.RDB.DB(ctx), found...); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// deviceRowsByToken is also the event resolver's cache fill. It never
+// puts identifiers into either cache tier.
+func (api *Api) deviceRowsByToken(ctx context.Context, tokens []string) ([]*Device, error) {
 	found := make([]*Device, 0)
 	if err := rdb.FindByKeys(api.RDB.DB(ctx).Preload("DeviceType"), &found, "token", tokens); err != nil {
 		return nil, err
@@ -1250,6 +1271,9 @@ func (api *Api) DevicesByToken(ctx context.Context, tokens []string) ([]*Device,
 func (api *Api) DevicesByExternalId(ctx context.Context, externalIds []string) ([]*Device, error) {
 	found := make([]*Device, 0)
 	if err := rdb.FindByKeys(api.RDB.DB(ctx).Preload("DeviceType"), &found, "external_id", externalIds); err != nil {
+		return nil, err
+	}
+	if err := loadESIM(api.RDB.DB(ctx), found...); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -1288,6 +1312,21 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 	if err := validateNameContains(criteria.NameContains); err != nil {
 		return nil, err
 	}
+	hasExactESIMFilter := criteria.EID != nil || criteria.ICCID != nil
+	var iccid *string
+	if hasExactESIMFilter {
+		if _, err := auth.AuthorizeScoped(ctx, auth.DeviceESIMIdentifiersRead); err != nil {
+			return nil, err
+		}
+		var err error
+		iccid, err = canonicalESIMIdentifiers(criteria.EID, criteria.ICCID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !validESIMLabel(criteria.ESIMProvider) {
+		return nil, errESIMLabel
+	}
 	var aliasSearch *DeviceAliasInput
 	if criteria.Alias != nil {
 		normalized, err := normalizeAliasInputs([]DeviceAliasInput{*criteria.Alias})
@@ -1296,9 +1335,33 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 		}
 		aliasSearch = &normalized[0]
 	}
+	base := api.RDB.DB(ctx)
 	results := make([]Device, 0)
-	db, pag := api.RDB.ListOf(ctx, &Device{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = whereNameContains(result, "devices", criteria.NameContains)
+		// Correlate both keys to the scoped, live outer device. The same
+		// semi-join runs for COUNT and the page, without duplicating devices.
+		const inventory = "SELECT 1 FROM device_esim e WHERE e.tenant_id = devices.tenant_id AND e.device_id = devices.id"
+		if criteria.HasESIM != nil && !*criteria.HasESIM {
+			result = result.Where("NOT EXISTS (" + inventory + ")")
+		}
+		if hasExactESIMFilter || criteria.ESIMProvider != nil || (criteria.HasESIM != nil && *criteria.HasESIM) {
+			match := inventory
+			var args []any
+			if criteria.ESIMProvider != nil {
+				match += " AND e.connectivity_provider = ?"
+				args = append(args, *criteria.ESIMProvider)
+			}
+			if criteria.EID != nil {
+				match += " AND e.eid = ?"
+				args = append(args, *criteria.EID)
+			}
+			if iccid != nil {
+				match += " AND e.iccid = ?"
+				args = append(args, *iccid)
+			}
+			result = result.Where("EXISTS ("+match+")", args...)
+		}
 		if criteria.DeviceType != nil {
 			result = result.Where("device_type_id = (?)",
 				api.RDB.DB(ctx).Model(&DeviceType{}).Select("id").Where("token = ?", criteria.DeviceType))
@@ -1322,10 +1385,27 @@ func (api *Api) Devices(ctx context.Context, criteria DeviceSearchCriteria) (*De
 				api.RDB.DB(ctx).Model(&ProvisioningProfile{}).Select("id").Where("token = ?", *criteria.ExpectedProvisioningProfile))
 		}
 		return result.Preload("DeviceType")
-	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+	}
+	var pag rdb.SearchResultsPagination
+	err := rdb.ReadSnapshotDB(ctx, base, rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
+		if hasExactESIMFilter {
+			tx = tx.Session(&gorm.Session{Logger: logger.Discard})
+			if err := protectESIMSQL(tx); err != nil {
+				return err
+			}
+		}
+		query, page := api.RDB.ListOfDB(tx, &Device{}, filters, criteria.Pagination)
+		if err := query.Find(&results).Error; err != nil {
+			return err
+		}
+		pag = page
+		return loadDevicePageESIM(tx, results)
+	})
+	if err != nil {
+		if hasExactESIMFilter && !errors.Is(err, errESIMSQLLogging) {
+			return nil, errESIMRead
+		}
+		return nil, err
 	}
 
 	// Wrap as search results.
@@ -1382,6 +1462,9 @@ func (api *Api) AnchorDevices(ctx context.Context, criteria AnchorDeviceSearchCr
 	db.Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
+	}
+	if err := loadDevicePageESIM(api.RDB.DB(ctx), results); err != nil {
+		return nil, err
 	}
 	return &DeviceSearchResults{Results: results, Pagination: pag}, nil
 }

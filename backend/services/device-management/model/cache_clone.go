@@ -71,6 +71,7 @@ func cloneDeviceValue(in Device) Device {
 	out.GatewayId = clonePtr(in.GatewayId)
 	out.ExpectedProvisioningProfileId = clonePtr(in.ExpectedProvisioningProfileId)
 	out.InstalledPosition = in.InstalledPosition.clone()
+	out.ESIM = in.ESIM.clone()
 	if in.DeviceType != nil {
 		dt := cloneDeviceTypeValue(*in.DeviceType)
 		out.DeviceType = &dt
@@ -129,6 +130,19 @@ func (p InstalledPosition) clone() InstalledPosition {
 		InstalledAccuracy:  clonePtr(p.InstalledAccuracy),
 		InstalledSource:    clonePtr(p.InstalledSource),
 		InstalledUpdatedAt: clonePtr(p.InstalledUpdatedAt),
+	}
+}
+
+// clone copies an eSIM inventory for the same reason. A device held by the cache has none, but a
+// device is cloned as a whole.
+func (e ESIMInventory) clone() ESIMInventory {
+	return ESIMInventory{
+		EID:                  clonePtr(e.EID),
+		ICCID:                clonePtr(e.ICCID),
+		ActiveProfile:        clonePtr(e.ActiveProfile),
+		ConnectivityProvider: clonePtr(e.ConnectivityProvider),
+		Source:               e.Source,
+		ObservedAt:           clonePtr(e.ObservedAt),
 	}
 }
 

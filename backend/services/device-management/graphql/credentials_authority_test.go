@@ -46,7 +46,7 @@ func credentialTestCtx(t *testing.T) context.Context {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}); err != nil {
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceCredential{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 

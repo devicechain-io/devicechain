@@ -35,7 +35,7 @@ func newAttrEmitTestApi(t *testing.T) (*Api, *captureAttr, context.Context) {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{},
+	if err := db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceType{}, &DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{},
 		&MetricDefinition{}, &CommandDefinition{}, &DetectionRule{},
 		&EntityAttribute{}, &AttributeGeneration{}, &EntityGroupMembership{}, &EntityGroupFacetRef{}, &DetectionRuleScopeRef{}); err != nil {
 		t.Fatalf("migrate: %v", err)

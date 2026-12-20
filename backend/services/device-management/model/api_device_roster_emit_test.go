@@ -36,7 +36,7 @@ func newRosterEmitTestApi(t *testing.T) *Api {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&EntityGroupFacetRef{}, &Device{}, &DeviceType{}, &DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{},
+	if err := db.AutoMigrate(&EntityGroupFacetRef{}, &Device{}, &DeviceESIM{}, &DeviceType{}, &DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{},
 		&MetricDefinition{}, &CommandDefinition{}, &DetectionRule{}, &DetectionRuleScopeRef{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingCertificateRetirementKick{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

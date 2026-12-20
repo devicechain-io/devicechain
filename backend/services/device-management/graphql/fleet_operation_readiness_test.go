@@ -21,7 +21,7 @@ const readinessQuery = `{ fleetOperationReadiness { protocolVersion enforcement 
 func TestFleetOperationReadinessAuthorizationAndCatalogFailure(t *testing.T) {
 	base := profileLocationCtx(t)
 	api := (&SchemaResolver{}).GetApi(base)
-	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	for _, tc := range []struct {
 		name   string
@@ -47,7 +47,7 @@ func TestFleetOperationReadinessAuthorizationAndCatalogFailure(t *testing.T) {
 func TestBulkChangeReadinessCompatibility(t *testing.T) {
 	base := profileLocationCtx(t)
 	api := (&SchemaResolver{}).GetApi(base)
-	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(base)).AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.EntityAttribute{}, &model.AttributeGeneration{}))
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	for _, field := range []string{"bulkChangeReadiness", "fleetOperationReadiness"} {
 		query := strings.ReplaceAll(readinessQuery, "fleetOperationReadiness", field)

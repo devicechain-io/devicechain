@@ -33,7 +33,7 @@ func TestRevokedEventScopeIsExcludedFromLiveAndHistoricalReads(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(core.WithTenant(context.Background(), streamTenant))
 			defer cancel()
-			graph := putest.NewSQLiteDB(t, &dm.Device{}, &dm.DeviceType{}, &dm.GeoFenceSetVersion{},
+			graph := putest.NewSQLiteDB(t, &dm.Device{}, &dm.DeviceESIM{}, &dm.DeviceType{}, &dm.GeoFenceSetVersion{},
 				&dm.EntityRelationship{}, &dm.EntityRelationshipType{}, &dm.EntityGroup{},
 				&dm.EntityGroupMembership{}, &dm.EntityGroupFacetRef{})
 			graphApi := dm.NewApi(&rdb.RdbManager{Database: graph})

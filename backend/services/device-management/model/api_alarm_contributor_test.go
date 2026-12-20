@@ -39,7 +39,7 @@ func newContributorTestApiForTenant(t *testing.T, tenant string) (*Api, *capture
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &Alarm{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityRelationshipType{}, &EntityGroup{}, &EntityGroupMembership{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}); err != nil {
+	if err := db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceType{}, &Alarm{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityRelationshipType{}, &EntityGroup{}, &EntityGroupMembership{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	api := NewApi(&rdb.RdbManager{Database: db})

@@ -498,7 +498,7 @@ func (rez *EventResolver) deviceConstants(ctx context.Context, device *model.Dev
 	}
 	metadata := device.Metadata
 	if !device.MetadataRead() {
-		matches, err := rez.Api.DevicesByToken(ctx, []string{device.Token})
+		matches, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{device.Token})
 		if err != nil {
 			return nil, fmt.Errorf("reading the metadata of device %q for its calculated metrics: %w", device.Token, err)
 		}
@@ -1343,7 +1343,7 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 		}
 	}
 
-	matches, err := rez.Api.DevicesByToken(ctx, []string{unrez.Device})
+	matches, err := model.DevicesByTokenForEvent(ctx, rez.Api, []string{unrez.Device})
 	if err != nil {
 		return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}

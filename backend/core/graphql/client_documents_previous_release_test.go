@@ -55,6 +55,16 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "listDevices",
+		Why:    esimFilterSkew,
+	},
+	"frontend/packages/dashboards/src/queries.ts#DashboardListDevices": {
+		Probe:  "frontend/packages/dashboards/src/queries.ts",
+		Symbol: "LIST_DEVICES",
+		Why:    esimFilterSkew,
+	},
 	"frontend/packages/dashboards/src/internal/fleet-latest-doc.ts#DashboardFleetLatestMeasurement": {
 		Probe:  "frontend/packages/dashboards/src/fleet-latest.ts",
 		Symbol: "fleetRefusalCode",
@@ -76,6 +86,8 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:    "getBulkChange asks for lastErrorAt and progress.retrying, and on an older pod's refusal of exactly those fields sends BulkChangeWithoutRetryDiagnostics; the page then shows the error unlabelled",
 	},
 }
+
+const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

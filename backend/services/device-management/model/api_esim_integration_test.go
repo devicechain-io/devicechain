@@ -1,0 +1,246 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/stretchr/testify/require"
+)
+
+func esimPostgresDevices(t *testing.T, api *Api, ctx context.Context) (*Device, *Device) {
+	t.Helper()
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "modem"})
+	require.NoError(t, err)
+	a, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "modem-a", DeviceTypeToken: "modem"})
+	require.NoError(t, err)
+	b, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "modem-b", DeviceTypeToken: "modem"})
+	require.NoError(t, err)
+	return a, b
+}
+
+func TestESIMConcurrentDuplicateIsRefusedPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	for name, in := range map[string]ESIMInventory{
+		"eid":   {EID: strp("89049032123451234512345678901235")},
+		"iccid": {ICCID: strp("8947010000123456784")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := fmt.Sprintf("esim-race-%d", time.Now().UnixNano())
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 30*time.Second)
+			defer cancel()
+			a, b := esimPostgresDevices(t, api, ctx)
+			at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+			in.Source, in.ObservedAt = ESIMDeviceReport, &at
+
+			// Hold the claim lock so both writers try their first INSERT.
+			tx := api.RDB.DB(ctx).Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec(`SELECT pg_advisory_xact_lock(?)`, rdb.AdvisoryLockKey(tenant+"\x00esim-claim\x00")).Error)
+			type result struct {
+				id      uint
+				changed bool
+				err     error
+			}
+			done := make(chan result, 2)
+			for _, id := range []uint{a.ID, b.ID} {
+				go func() {
+					obs := in
+					if id == b.ID && in.ICCID != nil {
+						obs.ICCID = strp(*in.ICCID + "F")
+					}
+					changed, err := api.RecordESIMObservation(ctx, id, obs)
+					done <- result{id, changed, err}
+				}()
+			}
+			require.Eventually(t, func() bool {
+				var waiters int
+				err := tx.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+					AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`).Scan(&waiters).Error
+				return err == nil && waiters == 2
+			}, 10*time.Second, 10*time.Millisecond)
+			require.NoError(t, tx.Commit().Error)
+			one, two := <-done, <-done
+			if two.changed {
+				one, two = two, one
+			}
+			require.NoError(t, one.err)
+			require.True(t, one.changed)
+			require.False(t, two.changed)
+			require.ErrorIs(t, two.err, ErrESIMIdentifierInUse)
+			require.Empty(t, storedESIM(t, api, ctx, two.id))
+			// An out-of-band duplicate is also refused by the unique index.
+			err := api.RDB.DB(ctx).Create(&DeviceESIM{ID: two.id, ESIMInventory: in}).Error
+			require.True(t, rdb.IsUniqueViolation(err))
+		})
+	}
+}
+
+func TestESIMOldDeleteAndRecreatePostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	for _, hard := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hard=%t", hard), func(t *testing.T) {
+			ctx := core.WithTenant(t.Context(), fmt.Sprintf("esim-delete-%d", time.Now().UnixNano()))
+			ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
+			a, b := esimPostgresDevices(t, api, ctx)
+			at := time.Now().Add(-time.Minute)
+			in := ESIMInventory{EID: strp("89049032123451234512345678901235"), ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+			changed, err := api.RecordESIMObservation(ctx, a.ID, in)
+			require.NoError(t, err)
+			require.True(t, changed)
+			db := api.RDB.DB(ctx)
+			if hard {
+				db = db.Unscoped()
+			}
+			require.NoError(t, db.Delete(&Device{}, a.ID).Error)
+			require.Equal(t, in.EID, storedESIM(t, api, ctx, a.ID).EID)
+			recreated := recreateDeviceAfterTokenQuarantine(t, api, ctx, &DeviceCreateRequest{Token: a.Token, DeviceTypeToken: "modem"})
+			require.NotEqual(t, a.ID, recreated.ID)
+			found, err := api.DevicesByToken(ctx, []string{a.Token})
+			require.NoError(t, err)
+			require.Len(t, found, 1)
+			require.Empty(t, found[0].ESIM)
+			no, yes := false, true
+			absent, err := api.Devices(ctx, DeviceSearchCriteria{HasESIM: &no, Pagination: rdb.Pagination{PageSize: 1}})
+			require.NoError(t, err)
+			require.EqualValues(t, 2, absent.Pagination.TotalRecords)
+			require.Len(t, absent.Results, 1)
+			require.Empty(t, absent.Results[0].ESIM)
+			for _, filter := range []DeviceSearchCriteria{{EID: in.EID}, {ICCID: in.ICCID}, {HasESIM: &yes}} {
+				page, err := api.Devices(ctx, filter)
+				require.NoError(t, err)
+				require.Empty(t, page.Results)
+				require.Zero(t, page.Pagination.TotalRecords)
+			}
+			changed, err = api.RecordESIMObservation(ctx, b.ID, in)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Empty(t, storedESIM(t, api, ctx, a.ID))
+			page, err := api.Devices(ctx, DeviceSearchCriteria{EID: in.EID, ICCID: in.ICCID})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, page.Pagination.TotalRecords)
+			require.Len(t, page.Results, 1)
+			require.Equal(t, b.ID, page.Results[0].ID)
+			require.Equal(t, in.ICCID, page.Results[0].ESIM.ICCID)
+			deleted, err := api.DeleteDevice(ctx, b.Token)
+			require.NoError(t, err)
+			require.True(t, deleted)
+			require.Empty(t, storedESIM(t, api, ctx, b.ID))
+		})
+	}
+}
+
+func TestESIMTenantIsolationAndPurgePostgres(t *testing.T) {
+	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcesimpurge%d", time.Now().UnixNano()), schema.Migrations)
+	api := NewApi(mgr)
+	at := time.Now().Add(-time.Minute)
+	in := ESIMInventory{EID: strp("89049032123451234512345678901235"), ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+	for _, tenant := range []string{"victim", "other"} {
+		ctx := core.WithTenant(t.Context(), tenant)
+		ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
+		a, _ := esimPostgresDevices(t, api, ctx)
+		changed, err := api.RecordESIMObservation(ctx, a.ID, in)
+		require.NoError(t, err)
+		require.True(t, changed)
+		page, err := api.Devices(ctx, DeviceSearchCriteria{EID: in.EID})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, page.Pagination.TotalRecords)
+		require.Len(t, page.Results, 1)
+		require.Equal(t, a.ID, page.Results[0].ID)
+		require.Equal(t, in.ICCID, page.Results[0].ESIM.ICCID)
+	}
+	sys := core.WithSystemContext(t.Context())
+	plan, err := tenantpurge.Classify(sys, mgr.Database)
+	require.NoError(t, err)
+	var tenantColumn string
+	for _, entry := range plan.OfClass(tenantpurge.ClassDirect) {
+		if entry.Table.String() == "device-management.device_esim" {
+			tenantColumn = entry.Column
+		}
+	}
+	require.Equal(t, "tenant_id", tenantColumn)
+	attrprotocol.RegisterPurge(plan)
+	_, err = tenantpurge.Sweep(sys, mgr.Database, plan, "victim", time.Now(), nil)
+	require.NoError(t, err)
+	var rows []DeviceESIM
+	require.NoError(t, mgr.Database.WithContext(sys).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "other", rows[0].TenantId)
+}
+
+func TestESIMMigrationReplayPostgres(t *testing.T) {
+	instance := fmt.Sprintf("dcesimreplay%d", time.Now().UnixNano())
+	mgr := postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
+	ctx := core.WithTenant(t.Context(), "esim-replay")
+	api := NewApi(mgr)
+	oldDevice, _ := esimPostgresDevices(t, api, ctx)
+	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
+	at := time.Now().Add(-time.Minute)
+	inventory := ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+	changed, err := api.RecordESIMObservation(ctx, oldDevice.ID, inventory)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NoError(t, db.Exec(`DROP INDEX "device-management".uix_device_esim_eid`).Error)
+	for range 2 {
+		require.NoError(t, schema.NewDeviceESIMSchema().Migrate(db))
+		for _, name := range []string{"uix_device_esim_eid", "uix_device_esim_iccid"} {
+			require.True(t, db.Migrator().HasIndex(&DeviceESIM{}, name))
+		}
+		require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+	}
+	conn := mgr.DB(ctx)
+	require.NoError(t, conn.Exec(`UPDATE "device-management".devices SET name = ? WHERE tenant_id = ? AND id = ?`,
+		"legacy update", oldDevice.TenantId, oldDevice.ID).Error)
+	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+	// Old pods journal a replacement but never issue inventory DML.
+	require.NoError(t, conn.Exec(`INSERT INTO "device-management".device_replacements
+		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
+		VALUES (?, ?, now(), '[]', 'new-unit', 'ACCESS_TOKEN')`, oldDevice.TenantId, oldDevice.ID).Error)
+	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
+}
+
+func TestESIMRefusesUnredactedSQLLoggingPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	ctx := core.WithTenant(t.Context(), fmt.Sprintf("esim-log-%d", time.Now().UnixNano()))
+	ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
+	device, _ := esimPostgresDevices(t, api, ctx)
+	db := api.RDB.Database
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	defer pool.SetMaxOpenConns(0)
+	require.NoError(t, db.Exec(`SET log_min_duration_statement = 0`).Error)
+	require.NoError(t, db.Exec(`SET log_parameter_max_length = -1`).Error)
+	t.Cleanup(func() {
+		_ = db.Exec(`RESET log_min_duration_statement`).Error
+		_ = db.Exec(`RESET log_parameter_max_length`).Error
+	})
+	at := time.Now().Add(-time.Minute)
+	input := ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+	changed, err := api.RecordESIMObservation(ctx, device.ID, input)
+	require.ErrorIs(t, err, errESIMSQLLogging)
+	require.False(t, changed)
+	page, err := api.Devices(ctx, DeviceSearchCriteria{ICCID: input.ICCID})
+	require.ErrorIs(t, err, errESIMSQLLogging)
+	require.Nil(t, page)
+	require.NoError(t, db.Exec(`SET log_parameter_max_length = 0`).Error)
+	changed, err = api.RecordESIMObservation(ctx, device.ID, input)
+	require.NoError(t, err)
+	require.True(t, changed)
+	page, err = api.Devices(ctx, DeviceSearchCriteria{ICCID: input.ICCID})
+	require.NoError(t, err)
+	require.Len(t, page.Results, 1)
+}

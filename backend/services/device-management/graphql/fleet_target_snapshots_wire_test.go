@@ -37,7 +37,7 @@ func snapshotWireCtx(t *testing.T, claims *auth.Claims) (context.Context, map[st
 	t.Helper()
 	db := sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
 		&model.DeviceProfileVersion{}, &model.DeviceProfileActivation{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{},
 		&model.AutomationReviewBreakGlass{}, &model.AutomationReview{}, &model.MetricDefinition{}, &model.CommandDefinition{},
 		&model.DetectionRule{}, &model.EntityAttribute{}, &model.AttributeGeneration{},

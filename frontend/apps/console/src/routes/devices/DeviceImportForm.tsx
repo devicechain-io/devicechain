@@ -45,6 +45,7 @@ import {
   countOutcomes,
   failedRowsCsv,
   fieldsForMode,
+  normalizeHeader,
   resultsCsv,
   runImport,
   stripSecrets,
@@ -116,6 +117,11 @@ export function DeviceImportForm({ onDone }: { onDone: (message: string) => void
   const load = (rows: string[][], name: string | null) => {
     setError(null);
     setNotice(null);
+    const esimHeaders = new Set(['esim', 'eid', 'iccid', 'esimeid', 'esimiccid', 'esimactiveprofile', 'esimconnectivityprovider']);
+    if (rows[0].some((header, i) => esimHeaders.has(normalizeHeader(header)) && rows.slice(1).some((row) => row[i]?.trim()))) {
+      setError(t('importESIMUnsupported'));
+      return;
+    }
     setTable(rows);
     setFileName(name);
     setMapping(autoMap(rows[0], mode));

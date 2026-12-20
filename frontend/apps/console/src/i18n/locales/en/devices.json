@@ -429,6 +429,7 @@
   "configChangeApplied": "Configuration applied as revision #{{revision}}",
   "importDevices": "Import",
   "importTitle": "Import devices from CSV",
+  "importESIMUnsupported": "Device import does not accept eSIM inventory.",
   "importModeLabel": "Credentials",
   "importMode_NONE": "None",
   "importMode_FACTORY_CREDENTIALS": "Factory credentials",

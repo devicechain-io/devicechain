@@ -204,6 +204,13 @@ var tableSweepExemptions = map[string]string{
 		"Both approveDelegatedAlarmAck and rejectDelegatedAlarmAck require a receipt and the staged " +
 		"alarm:review-delegated-ack grant, neither available to the probe. The purge coverage gate " +
 		"proves the table's tenant column.",
+	"device-management.device_esim": "the eSIM inventory, written only by Api.RecordESIMObservation " +
+		"(backend/services/device-management/model/api_esim.go), which is for authenticated ingest paths " +
+		"and has no caller in this build: no GraphQL mutation and no ingest route reaches it, so a seeded " +
+		"tenant cannot create a row. Rows are written and read back by the device-management model, GraphQL " +
+		"and PostgreSQL integration tests (ESIM*), and the purge drill seeds the table. REMOVE THIS ENTRY, " +
+		"and seed a row through the API, in the change that adds the first ingest path or mutation that " +
+		"records an observation; the stale-exemption check then fails the day it holds a row.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
 	// Presence alone can populate device_states even without measurements. The rig
