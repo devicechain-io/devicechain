@@ -119,7 +119,7 @@ No endpoint carries a request yet, and both services refuse one while enforcemen
 
 ## Bridge qualification
 
-`BridgeTriggersV20(owner)` pins raw pg_proc.prosrc SHA-256, relation, function, mask, enablement and usage exceptions. The v1.17.0 migration sources match `main`. **v1.18.0 is not published yet: compare its published catalog on PG16 and PG17 before qualification.** Stop on drift for review. Never broaden the allowlist automatically.
+`BridgeTriggersV20(owner)` pins raw pg_proc.prosrc SHA-256, relation, function, mask, enablement and usage exceptions. The six migration files checked by `TestActivationBridgeContract` match the published v1.18.0 tag. **The catalog built by the tag's own migrations also matches on PG16 and PG17.** The mixed-writer cluster drill is still owed. To repeat the comparison run `bash hack/check-claim-bridge.sh 16` and `bash hack/check-claim-bridge.sh 17`. Each run must match both owners after the tag's migrations and reject the disabled DM trigger. Stop on drift for review. Never broaden the allowlist automatically.
 
 Under migration locks, compare the entire predecessor or the entire owner-specific final catalog. Require the existing GuardContract.Inspect ARMED checks plus all companions, settings, validated checks, keys and side table shapes described in the core package. Refuse dormant, partial or mixed catalogs and marker defaults. Keep ArmGuardV118 and old readiness frozen.
 
