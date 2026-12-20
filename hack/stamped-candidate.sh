@@ -17,13 +17,13 @@ session() {
 }
 
 record() {
-  local phase="$1" status="${2:-passed}" current file
+  local phase="$1" status="${2:-passed}" detail="${3:-}" current file
   [[ "$phase" =~ ^[a-z][a-z0-9-]*$ ]] || exit 2
   [[ "$status" == passed || "$status" == skipped ]] || exit 2
   current="$(session)"
   mkdir -p "$RUNNER_TEMP/rc-receipts"
   file="$RUNNER_TEMP/rc-receipts/$phase.receipt"
-  (set -o noclobber; printf '%s %s %s\n' "$current" "$phase" "$status" >"$file")
+  (set -o noclobber; printf '%s %s %s%s\n' "$current" "$phase" "$status" "${detail:+ $detail}" >"$file")
 }
 
 case "${1:-}" in
@@ -56,7 +56,20 @@ case "${1:-}" in
           and .digest == $runtime)' >/dev/null
     fi
     ;;
-  record) record "${2:?phase required}" ;;
+  provider-console)
+    set +x
+    [[ ${DC_UPGRADE_CANDIDATE:-0} == 1 && ${DC_RIG_STAMPED_CLI:?} == "${DC_TARGET_CLI:?}" ]]
+    current="$(session)"
+    [[ "$current" == "${PROVIDER_SESSION:?}" && ! -e "${RUNNER_TEMP:?}/provider-console.json" ]]
+    bash hack/provider-console-rig.sh all
+    jq -es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq \
+      "$RUNNER_TEMP/provider-console.json" >/dev/null
+    # The receipt names the companion by digest, so a later check can refuse a receipt whose
+    # companion is missing or changed.
+    companion="$(sha256sum "$RUNNER_TEMP/provider-console.json")"
+    record provider-console passed "sha256:${companion%% *}"
+    ;;
+  record) [[ ${2:?phase required} != provider-console ]] && record "$2" ;;
   # Wrap an existing upgrade phase. The ordinary drill uses the same commands.
   upgrade)
     phase="${2:?phase required}"

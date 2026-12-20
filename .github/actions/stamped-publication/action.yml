@@ -27,6 +27,11 @@ runs:
       with:
         pattern: rc-receipts-*-${{ github.run_attempt }}
         path: ${{ runner.temp }}/candidate-receipts
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: github.ref_name != 'v2.0.0'
+      with:
+        name: rc-evidence-provider-console-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/candidate-receipts
     - name: Recheck every stamped candidate receipt before publishing
       if: github.ref_name != 'v2.0.0'
       shell: bash
