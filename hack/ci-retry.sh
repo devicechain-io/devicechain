@@ -24,7 +24,11 @@ transient() {
   # Registry rate limits (cgr.dev answers UNAVAILABLE: Rate exceeded) and HTTP/2 stream resets (a sum.golang.org or
   # proxy stream: INTERNAL_ERROR / REFUSED_STREAM), both of which the old image-smoke retry loop absorbed.
   network+='|rate exceeded|rate limit|stream error:.*(INTERNAL_ERROR|REFUSED_STREAM)|could not resolve host|curl: \((28|35|52|55|56)\)'
-  if grep -Eiq "$fatal" "$@"; then return 1; fi
+  # A pinned reference is not a verdict. Docker prints `name@sha256:<hex>": failed to do request: ... i/o timeout`,
+  # which would read as a failed digest, so the digest of a reference or a manifest URL is dropped first.
+  local text
+  text="$(sed -E 's#[@/]sha256:[0-9a-f]{64}##g' "$@")"
+  if grep -Eiq "$fatal" <<<"$text"; then return 1; fi
   grep -Eiq "$network" "$@"
 }
 
