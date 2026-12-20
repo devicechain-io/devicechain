@@ -92,7 +92,7 @@ namespace with no release is a no-op. Requires --yes.`,
 }
 
 func providerCommand(kubeContext, namespace *string) *cobra.Command {
-	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in remains unavailable. Managed instances are unchanged.", Args: cobra.NoArgs}
+	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands write provider databases and Secrets, the provider identity realm and project grants. Bootstrap alone leaves browser sign-in off. To enable it, stage the provider console with the Fleet chart, verify every provider endpoint, then publish the console route. Managed instances are unchanged.", Args: cobra.NoArgs}
 	group.AddCommand(providerEnrollCommand(kubeContext, namespace))
 	for op, description := range map[string]string{
 		"bootstrap":      "Seed the provider client and a disabled first account",
