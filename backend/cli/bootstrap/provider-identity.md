@@ -116,6 +116,29 @@ pins JSON file names the HTTPS `DiscoveryURL`, `JWKSURL`, `AuthorizationURL`,
 `TokenURL`, optional `UserinfoURL` and the exact console origin followed by
 `/auth/callback/external` in `Callback`. Keep the trust files free of credentials.
 
+dcctl trusts the external pins and CA exactly as you supply them. It does not
+contact the external provider, and it does not require the endpoints to be on
+the issuer's host, because some providers serve them elsewhere. A wrong pin
+file with a matching wrong CA is therefore accepted, and whoever controls
+those endpoints can sign in as any external account you grant. Confirm both
+files before you install:
+
+1. Get the issuer, endpoint URLs and CA fingerprint from the external
+   provider's administrator, through a channel you already trust. Do not take
+   them from the pin file or from whoever prepared it.
+2. Compare the fingerprint of every certificate in the bundle. This command
+   prints the first one, so split a larger bundle into single files first:
+   `openssl x509 -in external-ca.crt -noout -subject -fingerprint -sha256`.
+3. Read the discovery document with only that CA, for example
+   `curl --fail --cacert external-ca.crt https://login.example.com/.well-known/openid-configuration`.
+   Its `issuer` must equal `ExternalIssuer` in the plan, character for
+   character. `jwks_uri`, `authorization_endpoint`, `token_endpoint` and
+   `userinfo_endpoint` must equal the pins.
+4. Question any endpoint on a host the administrator did not name.
+
+To correct a mistake found after install started, see `--replace-pending-trust`
+below. It works only until the first database marker is consumed.
+
 The dry run checks the plan, cluster, file presence, external pins and callback,
 and renders all four chart phases in memory. It reads no Secrets and makes
 no changes. Confirm the observer release separately with
