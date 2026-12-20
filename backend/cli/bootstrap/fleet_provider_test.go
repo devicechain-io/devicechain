@@ -140,7 +140,7 @@ func TestProviderSecretReplay(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(providerEntropy())
 	for stop := 1; stop <= 6; stop++ {
 		k := fake.NewClientset()
-		s := providerSecrets{k.CoreV1().Secrets("fleet"), p.binding(), p.digest(), "cluster", "run"}
+		s := providerSecrets{api: k.CoreV1().Secrets("fleet"), binding: p.binding(), target: p.digest(), cluster: "cluster", request: "run"}
 		writes := 0
 		k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 			writes++
@@ -228,7 +228,7 @@ func TestProviderRetryBeforeIntent(t *testing.T) {
 	o := ProviderOptions{Operation: "bootstrap", Request: "first", Escrow: filepath.Join(dir, "root"), PassphraseFile: filepath.Join(dir, "pass")}
 	require.NoError(t, os.WriteFile(o.PassphraseFile, []byte(rand.Text()), 0600))
 	k := fake.NewClientset()
-	s := providerSecrets{k.CoreV1().Secrets(p.Namespace), p.binding(), p.digest(), p.ClusterUID, o.Request}
+	s := providerSecrets{api: k.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: o.Request}
 	fail := true
 	k.PrependReactor("create", "secrets", func(kt.Action) (bool, runtime.Object, error) {
 		if fail {

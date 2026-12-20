@@ -4,6 +4,7 @@
 package identity
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base32"
@@ -122,7 +123,7 @@ func TestProviderSeedAndRefusals(t *testing.T) {
 	require.Empty(t, storedSigningKeys(t, p.DB))
 	require.NoError(t, p.Seed(ctx, "run", temp, false))
 	require.ErrorIs(t, p.Seed(ctx, "run", rand.Text(), false), ErrProviderLive)
-	require.NoError(t, p.Seed(ctx, "run", rand.Text(), true))
+	require.NoError(t, p.Seed(ctx, "run", temp, true))
 	require.Error(t, p.Seed(ctx, "other", temp, true))
 	id, err := m.iam.IdentityByEmail(ctx, p.First)
 	require.NoError(t, err)
@@ -377,4 +378,28 @@ func TestIndependentProviderCredentials(t *testing.T) {
 		_, err = managedValidator.ValidateIdentity(a.Token)
 		require.Error(t, err)
 	}
+}
+
+func TestProviderSeedLeaseRollback(t *testing.T) {
+	p, _, temp := realmFixture(t)
+	lost := errors.New("lease lost")
+	p.BeforeCommit = func(context.Context) error { return lost }
+	require.ErrorIs(t, p.Seed(t.Context(), "run", temp, false), lost)
+	p.BeforeCommit = nil
+	require.NoError(t, p.Seed(t.Context(), "run", temp, false))
+}
+
+func TestProviderResumeEnrollment(t *testing.T) {
+	p, _, temp := realmFixture(t)
+	ctx := t.Context()
+	require.NoError(t, p.Seed(ctx, "run", temp, false))
+	require.ErrorIs(t, p.Seed(ctx, "run", rand.Text(), true), ErrProviderEnrollment)
+	require.NoError(t, p.Seed(ctx, "run", temp, true))
+	require.NoError(t, p.DB.Exec("UPDATE provider_enrollments SET expires_at = ?", time.Now().Add(-time.Hour)).Error)
+	require.ErrorIs(t, p.Seed(ctx, "run", temp, true), ErrProviderEnrollment)
+	var inc string
+	require.NoError(t, p.Resolve(ctx, p.First, false, false, func(s string) error { inc = s; return nil }))
+	next := rand.Text()
+	require.NoError(t, p.Account(ctx, "recovery", "recover", p.First, inc, next, ""))
+	require.NoError(t, p.Seed(ctx, "run", next, true))
 }

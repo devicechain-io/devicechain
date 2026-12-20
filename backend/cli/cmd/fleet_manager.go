@@ -148,12 +148,14 @@ func providerInstallCommand(kubeContext, namespace *string, run func(context.Con
 	var o bootstrap.ProviderInstallOptions
 	sub := &cobra.Command{
 		Use:   "install",
-		Short: "Preview. Check and render a staged fleet provider install",
+		Short: "Preview. Prepare provider databases and trust offline",
 		Long: `Preview. Check the public provider plan, stamped release and management cluster.
 With --dry-run, render each Helm phase and report outstanding prerequisites
 without writing to the cluster or disk. A credential helper named in your
-kubeconfig runs as usual and can write its own cache or messages. This build
-supports dry run only.`,
+kubeconfig runs as usual and can write its own cache or messages.
+Otherwise bootstrap or resume with the
+same request and escrow, create trust Secrets and verify adoption isolation.
+No workloads or public route are deployed. Sign-in remains unavailable.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -168,6 +170,7 @@ supports dry run only.`,
 	flags.StringVar(&o.BuiltinCA, "builtin-ca", "", "Preview. Path to the built-in issuer CA bundle")
 	flags.StringVar(&o.ExternalPins, "external-pins", "", "Preview. Path to the external OIDC endpoint and callback pins")
 	flags.StringVar(&o.ExternalCA, "external-ca", "", "Preview. Path to the external issuer CA bundle")
+	flags.BoolVar(&o.ReplacePendingTrust, "replace-pending-trust", false, "Preview. Correct console trust for this request only while both databases are empty and pending")
 	flags.BoolVar(&o.DryRun, "dry-run", false, "Preview. Check prerequisites and render each phase without changing anything")
 	return sub
 }

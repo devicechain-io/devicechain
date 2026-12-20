@@ -29,18 +29,19 @@ func (p providerPlan) installDatabases(inputs map[string][]byte) provider.Instal
 
 // checkProviderAdoption runs after RunProvider has closed its sessions.
 // Keep the namespace under exclusive rollout control until this returns.
-func (p providerPlan) checkProviderAdoption(ctx context.Context, k kubernetes.Interface, inputs map[string][]byte, verifyOnly bool) provider.DatabaseReport {
+func (p providerPlan) checkProviderAdoption(ctx context.Context, k kubernetes.Interface, inputs map[string][]byte, verifyOnly bool, fence *providerInstallFence) provider.DatabaseReport {
 	var keys map[string]string
 	if json.Unmarshal(inputs["adoption-keys.json"], &keys) != nil || len(keys) != 1 {
 		return provider.DatabaseReport{State: "activation not verified", Problems: []string{"invalid adoption key inventory"}}
 	}
 	d := p.installDatabases(inputs)
-	if verifyOnly {
-		return d.VerifyAdoption(ctx, p.Project, keys[p.Project])
+	offline := func(ctx context.Context) bool {
+		return providerWritersOffline(ctx, k, p.Namespace) && fence != nil && fence.check(ctx) == nil
 	}
-	return d.ActivateAdoption(ctx, p.Project, keys[p.Project], func(ctx context.Context) bool {
-		return providerWritersOffline(ctx, k, p.Namespace)
-	})
+	if verifyOnly {
+		return d.VerifyAdoptionOffline(ctx, p.Project, keys[p.Project], offline)
+	}
+	return d.ActivateAdoption(ctx, p.Project, keys[p.Project], offline)
 }
 
 // The chart has one adoption writer. A missing Deployment alone misses

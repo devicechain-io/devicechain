@@ -202,6 +202,9 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	// An empty, non-system root pool must not accept even the correct SAN.
 	_, err := f.Fleet.connect(ctx, x509.NewCertPool(), f.Fleet.Database, f.Fleet.OwnerPassword)
 	require.Error(t, err)
+	busy := f.login(t, true)
+	check(f.InstallDatabases, Pending, "fleet competing runtime session")
+	require.NoError(t, busy.Close(ctx))
 	conn := f.login(t, false)
 	var mismatch DatabaseReport
 	mismatch.inspect(ctx, conn, f.Identity, "wrong", "owner ", true, Pending)
@@ -314,7 +317,7 @@ func TestFleetPGInstallActivation(t *testing.T) {
 	checks := 0
 	overlap := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool {
 		checks++
-		return checks == 1
+		return checks <= 4 // initial, one ALTER, probe replacement, commit
 	})
 	// Both activations committed and the probes survived.
 	require.Equal(t, "enabled, proof pending", overlap.State)
@@ -326,6 +329,10 @@ func TestFleetPGInstallActivation(t *testing.T) {
 		require.Equal(t, "adoption verified", r.State)
 		require.Empty(t, verify().Problems)
 	}
+	late := f.login(t, true)
+	require.Contains(t, f.VerifyAdoptionOffline(ctx, "a", installKey, alwaysOffline).Problems, "another fleet runtime session exists")
+	require.NoError(t, late.Close(ctx))
+	require.Empty(t, f.VerifyAdoptionOffline(ctx, "a", installKey, alwaysOffline).Problems)
 	var n int
 	require.NoError(t, db.Raw("SELECT count(*) FROM "+plans).Row().Scan(&n))
 	require.Zero(t, n)
@@ -395,7 +402,7 @@ func TestFleetPGInstallInterruptedByOtherProject(t *testing.T) {
 	f.prepare(t)
 	f.addProject(t, "b", otherInstallKey)
 	checks := 0
-	interrupted := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool { checks++; return checks == 1 })
+	interrupted := f.ActivateAdoption(ctx, "a", installKey, func(context.Context) bool { checks++; return checks <= 5 })
 	require.Equal(t, "enabled, proof pending", interrupted.State)
 	require.Empty(t, f.ActivateAdoption(ctx, "b", otherInstallKey, alwaysOffline).Problems)
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)

@@ -113,6 +113,17 @@ func (d InstallDatabases) run(ctx context.Context, stage MarkerStage, adoption *
 				runtime = conn
 			}
 			r.inspect(ctx, conn, db, login, label, i == 0, stage)
+			if adoption == nil && stage != Prepared && i == 1 {
+				r.check(onlyRuntimeSession(ctx, conn, conn), area+" competing runtime session")
+			}
+			if adoption == nil && stage == Resuming && area == "fleet" && i == 0 {
+				var exists, done bool
+				err := conn.QueryRow(ctx, "SELECT to_regclass('fleet.provider_bootstraps') IS NOT NULL").Scan(&exists)
+				if err == nil && exists {
+					err = conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM fleet.provider_bootstraps)").Scan(&done)
+				}
+				r.check(err == nil && !done, "cannot resume completed or unreadable provider bootstrap")
+			}
 		}
 		if area == "fleet" && adoption != nil && len(r.Problems) == 0 {
 			adoption.run(ctx, owner, runtime, &r)

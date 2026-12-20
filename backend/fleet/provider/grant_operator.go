@@ -16,6 +16,8 @@ import (
 // GrantOperator uses a separate operator login. It deliberately is not a
 // method of PostgresStore or part of the HTTP server's store interface.
 type GrantOperator struct {
+	// BeforePrepareCommit fences the project and verifier as one write.
+	BeforePrepareCommit                                                func(context.Context) error
 	DB                                                                 *gorm.DB
 	Project, Binding, Operator, Issuer, ExternalIssuer, ExternalClient string
 }
@@ -71,12 +73,18 @@ func (g GrantOperator) Prepare(ctx context.Context, hash []byte, resume bool) er
 			if !resume || n != 1 || !g.matchesVerifier(tx, hash) {
 				return errGrant
 			}
-			return nil
+		} else {
+			if err := tx.Create(&providerProject{ID: g.Project}).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&providerAdoptionKey{ProjectID: g.Project, KeyHash: hash}).Error; err != nil {
+				return err
+			}
 		}
-		if err := tx.Create(&providerProject{ID: g.Project}).Error; err != nil {
-			return err
+		if g.BeforePrepareCommit != nil {
+			return g.BeforePrepareCommit(ctx)
 		}
-		return tx.Create(&providerAdoptionKey{ProjectID: g.Project, KeyHash: hash}).Error
+		return nil
 	})
 }
 

@@ -53,7 +53,7 @@ func TestFleetProviderInstallCommand(t *testing.T) {
 		t.Fatalf("provider install not registered: %v", err)
 	}
 	if err := runFleetManager(fleetManagerUnderTest(&recordedFleetRun{}, nil), "provider", "install"); err == nil ||
-		!strings.Contains(err.Error(), "this build cannot install the fleet provider yet") {
+		!strings.Contains(err.Error(), "provider install preflight refused") {
 		t.Fatalf("provider install without --dry-run: %v", err)
 	}
 	contextName, namespace := "management", "fleet"
@@ -64,13 +64,13 @@ func TestFleetProviderInstallCommand(t *testing.T) {
 	})
 	err = runFleetManager(sub, "--plan", "plan.json", "--request", "initial-1", "--escrow", "escrow",
 		"--passphrase-file", "pass", "--temporary-file", "temp", "--builtin-ca", "builtin.crt",
-		"--external-pins", "external.json", "--external-ca", "external.crt", "--dry-run")
+		"--external-pins", "external.json", "--external-ca", "external.crt", "--dry-run", "--replace-pending-trust")
 	want := bootstrap.ProviderInstallOptions{
 		ProviderOptions: bootstrap.ProviderOptions{
 			Context: "management", Namespace: "fleet", Plan: "plan.json", Request: "initial-1",
 			Escrow: "escrow", PassphraseFile: "pass", TemporaryFile: "temp",
 		},
-		BuiltinCA: "builtin.crt", ExternalPins: "external.json", ExternalCA: "external.crt", DryRun: true,
+		BuiltinCA: "builtin.crt", ExternalPins: "external.json", ExternalCA: "external.crt", DryRun: true, ReplacePendingTrust: true,
 	}
 	if err != nil || got != want {
 		t.Fatalf("provider install got %+v, want %+v (err %v)", got, want, err)

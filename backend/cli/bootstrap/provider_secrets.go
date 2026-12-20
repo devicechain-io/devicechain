@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -14,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"time"
@@ -38,6 +40,10 @@ func providerEntropy() []byte {
 // Reuse the instance envelope and its exclusive, verified publication.
 // A colon keeps this identity outside the instance token grammar.
 func providerEscrow(path, passFile, binding string, create bool) (string, string, error) {
+	return providerEscrowChecked(path, passFile, binding, create, nil, nil)
+}
+
+func providerEscrowChecked(path, passFile, binding string, create bool, confirm func() error, reserve func(string) error) (string, string, error) {
 	if path == "" || passFile == "" || binding == "" {
 		return "", "", errCustody
 	}
@@ -60,10 +66,23 @@ func providerEscrow(path, passFile, binding string, create bool) (string, string
 		if err != nil || plan.Path == "" || plan.Passphrase == "" {
 			return "", "", errCustody
 		}
-		key = base64.StdEncoding.EncodeToString(providerEntropy())
-		if _, err = ReconcileEscrow(plan, key, name, time.Now()); err != nil {
+		root := providerEntropy()
+		defer zeroBytes(root)
+		key = base64.StdEncoding.EncodeToString(root)
+		var bind func() error
+		reserving := false
+		if reserve != nil {
+			bind = func() error {
+				reserving = true
+				return reserve(escrow.Fingerprint(root))
+			}
+		}
+		if err = writeEscrow(plan, key, name, time.Now(), confirm, bind); err != nil {
 			if errors.Is(err, errEscrowPublishLocked) {
-				return "", "", errEscrowPublishLocked
+				return "", "", providerPublishLock(path)
+			}
+			if reserving {
+				return "", "", errInstallEscrow
 			}
 			return "", "", errCustody
 		}
@@ -81,6 +100,27 @@ func providerEscrow(path, passFile, binding string, create bool) (string, string
 type providerSecrets struct {
 	api                               typed.SecretInterface
 	binding, target, cluster, request string
+	install                           *providerInstallFence
+	inspect                           bool
+	seed                              []byte
+}
+
+func (s providerSecrets) beforeWrite(ctx context.Context) error {
+	if s.inspect {
+		return errCustody
+	}
+	if s.install != nil {
+		return s.install.check(ctx)
+	}
+	return ctx.Err()
+}
+
+func providerSecretError(name string) error {
+	return fmt.Errorf("provider Secret %s absent, inaccessible or conflicting", name)
+}
+
+func (s providerSecrets) labels() map[string]string {
+	return map[string]string{"app.kubernetes.io/managed-by": "dcctl", "app.kubernetes.io/part-of": "devicechain-fleet", "devicechain.io/cluster": s.cluster}
 }
 
 // All outputs are create-only. A lost reply resumes only within this
@@ -88,6 +128,9 @@ type providerSecrets struct {
 func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[string][]byte, random ...string) (*v1.Secret, error) {
 	obj, err := s.api.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		if s.inspect {
+			return nil, nil
+		}
 		data := map[string][]byte{}
 		for k, v := range fixed {
 			data[k] = v
@@ -96,23 +139,44 @@ func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[stri
 			data[k] = []byte(base64.StdEncoding.EncodeToString(providerEntropy()))
 		}
 		immutable := true
-		obj, err = s.api.Create(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: s.annotations()}, Immutable: &immutable, Data: data}, metav1.CreateOptions{})
+		if err := s.beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+		obj, err = s.api.Create(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: s.labels(), Annotations: s.annotations()}, Immutable: &immutable, Data: data}, metav1.CreateOptions{})
+		fixed, random = data, nil
 	}
-	if err != nil {
-		return nil, errCustody
+	if err != nil || obj == nil || obj.Name != name {
+		return nil, providerSecretError(name)
 	}
-	return s.check(obj, fixed, random...)
+	if _, err := s.check(obj, fixed, random...); err != nil {
+		return nil, providerSecretError(name)
+	}
+	return obj, nil
 }
 
 func (s providerSecrets) annotations() map[string]string {
-	return map[string]string{"devicechain.io/plan": s.binding, "devicechain.io/cluster": s.cluster, "devicechain.io/request": s.request}
+	return map[string]string{"devicechain.io/target": s.target, "devicechain.io/plan": s.binding, "devicechain.io/cluster": s.cluster, "devicechain.io/request": s.request}
 }
 
 func (s providerSecrets) check(obj *v1.Secret, fixed map[string][]byte, random ...string) (*v1.Secret, error) {
 	if obj == nil || obj.Immutable == nil || !*obj.Immutable || len(obj.Data) != len(fixed)+len(random) {
 		return nil, errCustody
 	}
+	if obj.DeletionTimestamp != nil {
+		return nil, errCustody
+	}
+	if s.install != nil {
+		for k, v := range s.labels() {
+			if obj.Labels[k] != v {
+				return nil, errCustody
+			}
+		}
+	}
 	for k, v := range s.annotations() {
+		// Older standalone bootstrap tickets carry the target in data only.
+		if s.install == nil && k == "devicechain.io/target" && obj.Annotations[k] == "" {
+			continue
+		}
 		if v == "" || obj.Annotations[k] != v {
 			return nil, errCustody
 		}
@@ -163,14 +227,42 @@ func (s providerSecrets) publish(ctx context.Context, key string, um, fleet *pro
 		{"fleet-browser", nil, []string{"cookie-key"}},
 		{"fleet-standing", nil, []string{"credential"}},
 	} {
-		obj, err := s.ensure(ctx, plan.name, plan.fixed, plan.random...)
+		random := plan.random
+		if s.install != nil {
+			// Only the offline intent holds the independent install seed. Pin
+			// every generated value across lost replies and detect replacement
+			// even when the substitute is a valid 32-byte key.
+			if plan.fixed == nil {
+				plan.fixed = map[string][]byte{}
+			}
+			for _, k := range random {
+				if len(s.seed) == 0 {
+					// No authenticated intent yet. Refuse any existing material.
+					if !s.inspect {
+						return errCustody
+					}
+					plan.fixed[k] = nil
+					continue
+				}
+				raw, err := hkdf.Key(sha256.New, s.seed, nil, "dcctl/provider/"+s.target+"/"+s.request+"/"+plan.name+"/"+k, 32)
+				if err != nil {
+					return errCustody
+				}
+				plan.fixed[k] = []byte(base64.StdEncoding.EncodeToString(raw))
+			}
+			random = nil
+		}
+		obj, err := s.ensure(ctx, plan.name, plan.fixed, random...)
 		if err != nil {
 			return err
+		}
+		if obj == nil {
+			continue
 		}
 		for _, k := range plan.random {
 			v := string(obj.Data[k])
 			if seen[v] {
-				return errCustody
+				return providerSecretError(plan.name)
 			}
 			seen[v] = true
 		}

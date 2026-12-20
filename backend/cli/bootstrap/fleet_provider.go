@@ -220,23 +220,11 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	}
 	initial := o.Operation == "bootstrap" || o.Operation == "resume"
 	restore := o.Operation == "restore"
-	resume := o.Operation == "resume"
 	api := k.CoreV1().Secrets(p.Namespace)
 	s := providerSecrets{api: api, cluster: p.ClusterUID, binding: p.binding(), target: p.digest(), request: o.Request}
 	if initial || restore {
-		issuer, _ := url.Parse(p.Issuer)
-		callback, _ := url.Parse(p.Callback)
-		for name, host := range map[string]string{"fleet-identity-tls": issuer.Hostname(), "fleet-tls": callback.Hostname(), "fleet-identity-broker-tls": "devicechain-fleet-identity-nats"} {
-			var ca []byte
-			if name == "fleet-identity-broker-tls" {
-				ca = inputs["broker-ca.crt"]
-				if len(ca) == 0 {
-					return errCustody
-				}
-			}
-			if err := checkProviderTLS(ctx, api, name, host, ca); err != nil {
-				return err
-			}
+		if err := p.checkTLS(ctx, s, inputs, nil); err != nil {
+			return err
 		}
 		if restore {
 			claims, err := k.CoreV1().PersistentVolumeClaims(o.Namespace).List(ctx, metav1.ListOptions{Limit: 1})
@@ -249,23 +237,12 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	if err != nil || len(ca) == 0 || !bytes.Equal(ca, inputs["db-ca.crt"]) {
 		return errCustody
 	}
-	defer um.close()
-	defer fleet.close()
-	for _, d := range []*providerConnection{um, fleet} {
-		if d.connect(ctx) != nil || d.preflight(initial, resume) != nil {
-			return errProviderDB
-		}
-	}
 	var temporary, sid string
 	switch o.Operation {
 	case "bootstrap", "resume", "reset", "recover", "create":
-		raw, err := os.ReadFile(o.TemporaryFile)
+		temporary, err = o.temporaryPassword()
 		if err != nil {
-			return errCustody
-		}
-		temporary = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
-		if len(temporary) < 24 || len(temporary) > 72 {
-			return errCustody
+			return err
 		}
 	case "revoke-session":
 		raw, err := os.ReadFile(o.SessionFile)
@@ -274,10 +251,67 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 		}
 		sid = strings.TrimSpace(string(raw))
 	}
-	key, fp, err := o.openProviderEscrow(ctx, s)
+	r := providerRun{o: o, p: p, k: k, s: s, um: um, fleet: fleet, operator: operator, inputs: inputs, temporary: temporary, sid: sid}
+	defer r.close()
+	if err := r.connect(ctx); err != nil {
+		return err
+	}
+	return r.run(ctx, out, (*providerRun).seed)
+}
+
+// Both entry points use the same offline operation with the clients and
+// authorized inputs they inspected. Never reopen kubeconfig between steps.
+type providerRun struct {
+	o                        ProviderOptions
+	p                        providerPlan
+	k                        kubernetes.Interface
+	s                        providerSecrets
+	um, fleet                *providerConnection
+	operator, temporary, sid string
+	inputs                   map[string][]byte
+}
+
+func (r *providerRun) close() {
+	r.um.close()
+	r.fleet.close()
+}
+
+func (r *providerRun) connect(ctx context.Context) error {
+	resume := r.o.Operation == "resume"
+	for _, d := range []*providerConnection{r.um, r.fleet} {
+		if d.connect(ctx) != nil || d.preflight(r.o.Operation == "bootstrap" || resume, resume) != nil {
+			return errProviderDB
+		}
+	}
+	return nil
+}
+
+func (r *providerRun) run(ctx context.Context, out io.Writer, seed func(*providerRun, context.Context, string, string, io.Writer) error) error {
+	o, s := r.o, &r.s
+	if err := s.beforeWrite(ctx); err != nil {
+		return err
+	}
+	key, fp, err := o.openProviderEscrow(ctx, *s)
 	if err != nil {
 		return err
 	}
+	if s.install != nil {
+		if err := s.authenticate(ctx, fp); err != nil {
+			return err
+		}
+	}
+	if err := s.beforeWrite(ctx); err != nil {
+		return err
+	}
+	return seed(r, ctx, key, fp, out)
+}
+
+func (r *providerRun) seed(ctx context.Context, key, fp string, out io.Writer) error {
+	o, p, s := r.o, r.p, r.s
+	um, fleet := r.um, r.fleet
+	initial := o.Operation == "bootstrap" || o.Operation == "resume"
+	restore := o.Operation == "restore"
+	resume := o.Operation == "resume"
 	if initial {
 		if resume {
 			var exists bool
@@ -292,7 +326,10 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 			}
 		}
 		for _, d := range []*providerConnection{um, fleet} {
-			if d.migrate(ctx, p.Issuer) != nil {
+			if err := s.beforeWrite(ctx); err != nil {
+				return err
+			}
+			if d.migrate(ctx, p.Issuer, s.beforeWrite) != nil {
 				return errors.New("provider migration failed; check markers, owner roles and schema prerequisites")
 			}
 		}
@@ -306,13 +343,13 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 	if err != nil {
 		return errCustody
 	}
-	accounts := identity.ProviderOperator{DB: um.db, Store: store, Issuer: p.Issuer, Callback: p.Callback, Client: p.Client, First: p.First, Operator: operator, Fingerprint: fp, Cluster: p.ClusterUID, Binding: p.binding()}
+	accounts := identity.ProviderOperator{DB: um.db, Store: store, Issuer: p.Issuer, Callback: p.Callback, Client: p.Client, First: p.First, Operator: r.operator, Fingerprint: fp, Cluster: p.ClusterUID, Binding: p.binding()}
 	for _, managed := range p.Managed {
 		accounts.ManagedKids = append(accounts.ManagedKids, managed.Kids...)
 	}
-	grants := provider.GrantOperator{DB: fleet.db, Project: p.Project, Operator: operator, Issuer: p.Issuer, ExternalIssuer: p.ExternalIssuer, ExternalClient: p.ExternalClient, Binding: p.binding()}
+	grants := provider.GrantOperator{DB: fleet.db, Project: p.Project, Operator: r.operator, Issuer: p.Issuer, ExternalIssuer: p.ExternalIssuer, ExternalClient: p.ExternalClient, Binding: p.binding()}
 	if initial || restore {
-		adoption, err := providerAdoption(inputs["adoption-keys.json"], p.Project)
+		adoption, err := providerAdoption(r.inputs["adoption-keys.json"], p.Project)
 		if err != nil {
 			return err
 		}
@@ -326,24 +363,32 @@ func RunProvider(ctx context.Context, o ProviderOptions, out io.Writer) error {
 			if done, err := grants.Completed(ctx); err != nil || done {
 				return errors.New("bootstrap receipt conflicts with requested operation")
 			}
-			if err = accounts.Seed(ctx, o.Request, temporary, resume); err != nil {
+			if err := s.beforeWrite(ctx); err != nil {
+				return err
+			}
+			accounts.BeforeCommit = s.beforeWrite
+			grants.BeforePrepareCommit = s.beforeWrite
+			if err = accounts.Seed(ctx, o.Request, r.temporary, resume); err != nil {
+				if errors.Is(err, identity.ErrProviderEnrollment) {
+					return errors.New("provider enrollment unavailable. Use the original temporary file if still valid, otherwise run offline provider resolve and recover with a fresh temporary password before retrying")
+				}
 				return errors.New("provider seed refused; check existing realm, request and client")
+			}
+			if err := s.beforeWrite(ctx); err != nil {
+				return err
 			}
 			if err = grants.Prepare(ctx, adoption, resume); err != nil {
 				return errors.New("project or adoption verifier conflict")
 			}
 		}
-		if _, err = s.ensure(ctx, "fleet-auth", map[string][]byte{"adoption-keys.json": inputs["adoption-keys.json"], "public.pem": []byte(provider.PendingIdentityTrust)}); err != nil {
-			return err
-		}
-		if err = s.publish(ctx, key, um, fleet, ca, inputs["broker-ca.crt"]); err != nil {
+		if err = r.publish(ctx, key); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(out, "Provider Secrets prepared. Apply the verified provider release separately. Enrollment and explicit project grants are required.")
 		return err
 	}
-	return o.commitProviderOperation(ctx, k, func() error {
-		return o.operate(ctx, accounts, grants, temporary, sid, out)
+	return o.commitProviderOperation(ctx, r.k, func() error {
+		return o.operate(ctx, accounts, grants, r.temporary, r.sid, out)
 	})
 }
 
@@ -391,7 +436,24 @@ func (o ProviderOptions) operate(ctx context.Context, a identity.ProviderOperato
 func (o ProviderOptions) openProviderEscrow(ctx context.Context, s providerSecrets) (string, string, error) {
 	resume := o.Operation == "resume"
 	initial := o.Operation == "bootstrap" || resume
-	key, fp, err := providerEscrow(o.Escrow, o.PassphraseFile, s.binding, initial && !resume)
+	var reserve func(string) error
+	reserved := false
+	if s.install != nil && !resume {
+		// A second host may have inspected an empty directory and then
+		// acquired the lease after the first host bound its escrow.
+		if _, err := s.api.Get(ctx, "fleet-provider-intent", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			return "", "", errInstallEscrow
+		}
+		reserve = func(fp string) error {
+			_, err := s.ensure(ctx, "fleet-provider-intent", map[string][]byte{"fingerprint": []byte(fp), "target": []byte(s.target)}, "key-seed")
+			if err != nil {
+				return err
+			}
+			reserved = true
+			return s.beforeWrite(ctx)
+		}
+	}
+	key, fp, err := providerEscrowChecked(o.Escrow, o.PassphraseFile, s.binding, initial && !resume, func() error { return s.beforeWrite(ctx) }, reserve)
 	if err != nil {
 		return "", "", err
 	}
@@ -400,7 +462,12 @@ func (o ProviderOptions) openProviderEscrow(ctx context.Context, s providerSecre
 	}
 	if initial {
 		data := map[string][]byte{"fingerprint": []byte(fp), "target": []byte(s.target)}
-		if resume {
+		if s.install != nil {
+			if !resume && !reserved {
+				// The operator supplied an existing artifact.
+				err = reserve(fp)
+			}
+		} else if resume {
 			// An established database marker alone is never a resume ticket.
 			ticket, getErr := s.api.Get(ctx, "fleet-provider-intent", metav1.GetOptions{})
 			if apierrors.IsNotFound(getErr) {
@@ -418,4 +485,42 @@ func (o ProviderOptions) openProviderEscrow(ctx context.Context, s providerSecre
 		}
 	}
 	return key, fp, nil
+}
+
+func (p providerPlan) checkTLS(ctx context.Context, s providerSecrets, inputs map[string][]byte, builtin []byte) error {
+	issuer, _ := url.Parse(p.Issuer)
+	callback, _ := url.Parse(p.Callback)
+	for name, host := range map[string]string{"fleet-identity-tls": issuer.Hostname(), "fleet-tls": callback.Hostname(), "fleet-identity-broker-tls": "devicechain-fleet-identity-nats"} {
+		var ca []byte
+		if name == "fleet-identity-tls" {
+			ca = builtin
+		}
+		if name == "fleet-identity-broker-tls" {
+			ca = inputs["broker-ca.crt"]
+			if len(ca) == 0 {
+				return providerSecretError(name)
+			}
+		}
+		if err := checkProviderTLS(ctx, s.api, name, host, ca); err != nil {
+			return providerSecretError(name)
+		}
+	}
+
+	return nil
+}
+
+func (o ProviderOptions) temporaryPassword() (string, error) {
+	raw, err := os.ReadFile(o.TemporaryFile)
+	temporary := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	if err != nil || len(temporary) < 24 || len(temporary) > 72 {
+		return "", errCustody
+	}
+	return temporary, nil
+}
+
+func (r *providerRun) publish(ctx context.Context, key string) error {
+	if _, err := r.s.ensure(ctx, "fleet-auth", map[string][]byte{"adoption-keys.json": r.inputs["adoption-keys.json"], "public.pem": []byte(provider.PendingIdentityTrust)}); err != nil {
+		return err
+	}
+	return r.s.publish(ctx, key, r.um, r.fleet, r.inputs["db-ca.crt"], r.inputs["broker-ca.crt"])
 }

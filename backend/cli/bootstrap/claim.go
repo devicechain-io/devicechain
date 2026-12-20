@@ -97,9 +97,11 @@ type Claim struct {
 	stopOnce sync.Once
 	done     chan struct{}
 
-	mu       sync.Mutex
-	lost     error
-	lastHeld time.Time
+	mu           sync.Mutex
+	lost         error
+	cancelOnLoss context.CancelFunc
+	lastHeld     time.Time
+	checkCluster func(context.Context) error
 }
 
 // Holder reports the identity this run wrote into the Lease.
@@ -208,6 +210,10 @@ func (e *ClaimHeldError) Error() string {
 // outcome a claim exists to prevent — two appliers, one cluster, neither aware of
 // the other. Reclaim is a separate, explicit act with a stronger test.
 func AcquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance, kubeContext string) (*Claim, error) {
+	return acquireClaim(ctx, client, ns, instance, kubeContext, nil)
+}
+
+func acquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance, kubeContext string, checkCluster func(context.Context) error) (*Claim, error) {
 	holder, err := newHolderIdentity()
 	if err != nil {
 		return nil, err
@@ -215,6 +221,11 @@ func AcquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance
 	secs := int32(claimLeaseDuration / time.Second)
 	now := metav1.NewMicroTime(time.Now())
 
+	if checkCluster != nil {
+		if err := checkCluster(ctx); err != nil {
+			return nil, err
+		}
+	}
 	_, err = client.CoordinationV1().Leases(ns).Create(ctx, &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        claimLeaseName,
@@ -229,7 +240,7 @@ func AcquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance
 		},
 	}, metav1.CreateOptions{})
 	if err == nil {
-		return newClaim(client, ns, instance, holder), nil
+		return startClaim(client, ns, instance, holder, checkCluster), nil
 	}
 	if apierrors.IsForbidden(err) {
 		// 🔴 SURFACE THE API SERVER'S OWN SENTENCE, UNWRAPPED. dcctl acts as the
@@ -358,14 +369,19 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func newClaim(client kubernetes.Interface, ns, instance, holder string) *Claim {
+	return startClaim(client, ns, instance, holder, nil)
+}
+
+func startClaim(client kubernetes.Interface, ns, instance, holder string, checkCluster func(context.Context) error) *Claim {
 	c := &Claim{
-		instance: instance,
-		ns:       ns,
-		holder:   holder,
-		client:   client,
-		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
-		lastHeld: time.Now(),
+		instance:     instance,
+		ns:           ns,
+		holder:       holder,
+		client:       client,
+		stop:         make(chan struct{}),
+		done:         make(chan struct{}),
+		lastHeld:     time.Now(),
+		checkCluster: checkCluster,
 	}
 	go c.renewLoop()
 	return c
@@ -428,6 +444,11 @@ func (c *Claim) renewOnce() error {
 	// Update, carrying the resourceVersion the Get returned — never Patch. A Patch
 	// would write our holder identity over whatever is there, so a reclaimed
 	// process would silently steal the lock BACK from the operator who took it.
+	if c.checkCluster != nil {
+		if err := c.checkCluster(ctx); err != nil {
+			return err
+		}
+	}
 	if _, err := leases.Update(ctx, cur, metav1.UpdateOptions{}); err != nil {
 		return c.staleness()
 	}
@@ -456,6 +477,20 @@ func (c *Claim) setLost(err error) {
 	defer c.mu.Unlock()
 	if c.lost == nil {
 		c.lost = err
+		if c.cancelOnLoss != nil {
+			c.cancelOnLoss()
+		}
+	}
+}
+
+// Bind the install's database work even if renewal lost the lease just
+// before registration. Release has its own detached context.
+func (c *Claim) cancelWorkOnLoss(cancel context.CancelFunc) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancelOnLoss = cancel
+	if c.lost != nil {
+		cancel()
 	}
 }
 
@@ -686,6 +721,11 @@ func (c *Claim) ReleaseChecked(ctx context.Context) error {
 		}
 		uid := cur.UID
 		rv := cur.ResourceVersion
+		if c.checkCluster != nil {
+			if err := c.checkCluster(ctx); err != nil {
+				return err
+			}
+		}
 		err = leases.Delete(ctx, claimLeaseName, metav1.DeleteOptions{
 			Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
 		})

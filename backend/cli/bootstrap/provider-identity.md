@@ -29,6 +29,7 @@ Create a public plan file, for example `provider.json`.
   "ClusterUID": "replace-with-kube-system-namespace-uid",
   "Namespace": "dc-fleet",
   "Project": "operations",
+  "Managed": [],
   "First": "first@example.org",
   "Issuer": "https://login.example.org",
   "Client": "fleet",
@@ -53,12 +54,13 @@ and ports and managed verification list for authorization and resume.
 dcctl fleet-manager provider plan --kube-context management --namespace dc-fleet --plan provider.json
 ```
 
-The DBA creates two empty PostgreSQL databases, each owned by a dedicated
+The DBA creates two empty PostgreSQL 16 or 17 databases, each owned by a dedicated
 login named for that database. If the server's `template1` holds extensions,
 create both from `template0`. Create separate runtime logins with CONNECT
 only, named `<database>_user-management` and `<database>_fleet` respectively.
 Revoke PUBLIC database privileges including TEMP, grant no role memberships
 or administrative privileges, and use four unrelated random passwords.
+Do not log SQL bind parameters on the fleet database while installing.
 Require certificate verification. Disable parameter logging for both normal
 and error statements. Set these initial database comments, replacing the
 placeholders with the exact issuer and the Realm digest returned by plan.
@@ -92,6 +94,100 @@ bodies and enrollment bodies from request logs, audit payloads and traces.
   random ASCII characters) independently. Use restricted files, never shell
   arguments containing credentials. Transfer the temporary password only to
   the intended account owner.
+
+## Offline installation
+
+Run `provider install` with the observer already installed. Include `Managed`
+even when it is empty. Use a released dcctl with the five stamped images.
+The cluster administrator must verify NetworkPolicy enforcement before adding
+`devicechain.io/network-policy-enforced=true` to the observer namespace.
+Provide one dynamic default StorageClass and a programmed
+`fleet-login-gateway` with the `fleet-console` TLS passthrough listener.
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request initial-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --temporary-file /private/first \
+  --builtin-ca /private/login-ca.crt --dry-run
+```
+
+For external login, also supply `--external-ca` and `--external-pins`. The
+pins JSON file names the HTTPS `DiscoveryURL`, `JWKSURL`, `AuthorizationURL`,
+`TokenURL`, optional `UserinfoURL` and the exact console origin followed by
+`/auth/callback/external` in `Callback`. Keep the trust files free of credentials.
+
+The dry run checks the plan, cluster, file presence, external pins and callback,
+and renders all four chart phases in memory. It reads no Secrets and makes
+no changes. Confirm the observer release separately with
+`helm status devicechain-fleet -n dc-fleet`. A kubeconfig credential helper
+can still write its own cache. Remove `--dry-run` to verify operator authorization, certificates,
+escrow and both database targets, then bootstrap the realm and enable and
+verify adoption row security. Keep competing rollouts and runtime connections
+stopped. Grant access to the cluster-wide dcctl Lease in the operator
+namespace and allow namespace creation if it is absent. The installer
+requires the provider Deployment, ReplicaSets and pods to be absent.
+The operator namespace can remain if taking the Lease fails.
+
+The installer leaves the observer release unchanged. It deploys no provider
+workloads and publishes no route. **Sign-in remains unavailable.** Private
+rollout, enrollment, finalization, replica checks and Gateway publication
+are separate steps.
+
+### Retrying install
+
+Repeat the install command with the same request, plan, trust and credential
+files. Never switch to standalone bootstrap or resume for an install request.
+
+Before publishing a new escrow, dcctl flushes and reopens the encrypted
+temporary file. It records the fingerprint in the immutable `fleet-provider-intent`
+Secret before the final file appears. The Secret also holds the seed for
+broker passwords, the browser key and the standing credential. Restrict its
+readers to bootstrap operators. Never mount it in a workload.
+
+- If intent exists, restore the original escrow from the publishing host.
+  If publication stopped before the file appeared, preserve the encrypted
+  `.escrow-*.tmp` files in that directory. Once all publishers have stopped,
+  pass the original verified temporary file as `--escrow`. dcctl checks the
+  fingerprint before proceeding. Keep the matching file in permanent secure
+  custody. Never delete intent to generate another key.
+- If `/vault/provider.escrow.publishing` persists, stop retries and check all
+  hosts and jobs sharing that directory. Only if no publisher is running,
+  both database markers are pending and neither intent nor escrow exists,
+  remove just the empty lock with `rm -- /vault/provider.escrow.publishing`
+  and repeat install. Never infer abandonment from age alone.
+- After publication, dcctl creates immutable `fleet-console-trust` with
+  `builtin.crt`, `managed.json` and, if configured, `external.crt` and
+  `external.json`. To correct a bundle before bootstrap, rerun the same
+  `dcctl fleet-manager provider install` command with corrected trust files
+  and `--replace-pending-trust`. This requires delete permission on that
+  Secret. dcctl checks both databases are empty and pending under the Lease,
+  then replaces only this request's checked Secret. Once either marker has
+  been consumed, trust cannot be replaced. Investigate any other conflict.
+- If the first account was seeded, use the original unexpired temporary
+  password. If it was lost or expired, run offline `provider resolve` and
+  `provider recover` as described below with separate new request IDs.
+  Retry install with its original request and the recovered temporary file.
+
+Lease loss cancels migration, seed and adoption work. dcctl checks ownership
+inside each marker, identity, project, activation and probe cleanup transaction
+before commit. It cannot fence individual migration statements or commits
+inside the migration runner, including runtime grants. A Kubernetes check
+cannot be atomic with PostgreSQL COMMIT or undo a commit already in flight.
+After loss or a failed release, confirm that the old process and database
+work have stopped before recovering the Lease. Keep workloads offline and
+retry even if activation reported `enabled, proof pending`. The final
+session check is a snapshot. Continue excluding other logins through rollout.
+
+Observer uninstall leaves these install outputs in the namespace. Provider
+uninstall must account for `fleet-provider-intent`, `fleet-console-trust`,
+`fleet-identity-root`, `fleet-identity-db`, `fleet-identity-broker`,
+`fleet-db`, `fleet-auth`, `fleet-browser` and `fleet-standing`. Operator,
+finalizer and TLS Secrets are separate administrator inputs.
+
+### Standalone bootstrap
+
+The lower-level commands remain available for manual preparation.
+They do not install console trust or activate adoption row security.
 
 ```sh
 dcctl fleet-manager provider bootstrap --kube-context management --namespace dc-fleet \
@@ -145,16 +241,6 @@ configured. Fleet refuses the prepared authentication Secret in API-only
 mode. Stage browser sign-in privately before publishing the console route.
 Use a trusted administrative connection to the private identity service for
 enrollment, preserving TLS hostname and certificate verification.
-
-Use `dcctl fleet-manager provider install --dry-run` to check a staged plan
-with a released dcctl. Include `Managed` explicitly, using an empty array
-when there are no managed signing keys. The cluster administrator must
-verify NetworkPolicy enforcement in the observer namespace before adding the
-`devicechain.io/network-policy-enforced=true` annotation. The dry run
-checks that input files exist, compares the external callback when supplied
-and renders the chart in memory. It reads no Secrets, so confirm the
-observer's Helm release separately with `helm status devicechain-fleet`.
-Database verification, trust publication, enrollment and rollout remain separate steps.
 
 ## Enrollment and grants
 

@@ -31,18 +31,20 @@ import (
 type ProviderInstallOptions struct {
 	ProviderOptions
 	BuiltinCA, ExternalPins, ExternalCA string
-	DryRun                              bool
+	DryRun, ReplacePendingTrust         bool
 }
 
-// InstallProvider checks and renders the staged install entirely in memory.
+// InstallProvider renders all phases before preparing the offline realm.
+// No phase is applied to Helm here.
 func InstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer) error {
 	return installProvider(ctx, o, out, connectProviderInstall)
 }
 
 func installProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error)) error {
-	if !o.DryRun {
-		return errors.New("this build cannot install the fleet provider yet. Use --dry-run to check the plan")
-	}
+	return installProviderWithSteps(ctx, o, out, connect, liveProviderSteps)
+}
+
+func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error), steps providerInstallSteps) error {
 	if out == nil {
 		out = io.Discard
 	}
@@ -79,31 +81,38 @@ func installProvider(ctx context.Context, o ProviderInstallOptions, out io.Write
 		}
 	}
 	problems = append(problems, cluster.problems(ctx, p, o.Namespace, namespaceOK, console)...)
-	if _, err := fmt.Fprintln(out, "Preview. Provider install dry run. No changes were made."); err != nil {
-		return errors.New("could not write the provider dry-run summary")
+	summary := io.Discard
+	if o.DryRun {
+		summary = out
+		if _, err := fmt.Fprintln(summary, "Preview. Provider install dry run. No changes were made."); err != nil {
+			return errors.New("could not write the provider dry-run summary")
+		}
 	}
 	if planErr == nil && len(planProblems) == 0 && namespaceOK {
-		if err := p.writeDigests(out); err != nil {
+		if err := p.writeDigests(summary); err != nil {
 			return errors.New("could not write the provider dry-run summary")
 		}
 		if len(imageProblems) == 0 {
-			err := renderProviderInstall(p, images, out)
+			err := renderProviderInstall(p, images, summary)
 			if err != nil {
 				problems = append(problems, err)
 			}
 		}
 	}
 	// Helm keeps its release record in a Secret, and a dry run reads none.
-	if _, err := fmt.Fprintf(out, "Not checked: whether Helm still holds the observer's release record. Confirm it with `helm status %s` in the observer namespace.\n", FleetManagerReleaseName); err != nil {
+	if _, err := fmt.Fprintf(summary, "Not checked: whether Helm still holds the observer's release record. Confirm it with `helm status %s` in the observer namespace.\n", FleetManagerReleaseName); err != nil {
 		return errors.New("could not write the provider dry-run summary")
 	}
-	if _, err := fmt.Fprintln(out, "Still required before serving: verify database access and markers, bootstrap the realm and trust Secrets, stage issuer routing, enroll and finalize the first account, and verify readiness and Gateway acceptance before publication."); err != nil {
+	if _, err := fmt.Fprintln(summary, "Still required before serving: verify database access and markers, bootstrap the realm and trust Secrets, stage issuer routing, enroll and finalize the first account, and verify readiness and Gateway acceptance before publication."); err != nil {
 		return errors.New("could not write the provider dry-run summary")
 	}
 	if len(problems) != 0 {
 		return fmt.Errorf("provider install preflight refused:\n%w", errors.Join(problems...))
 	}
-	return nil
+	if o.DryRun {
+		return nil
+	}
+	return o.prepareProvider(ctx, p, cluster, out, steps)
 }
 
 func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, console *url.URL) []error {
@@ -138,9 +147,15 @@ func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, con
 	return problems
 }
 
+type externalProviderPins struct{ DiscoveryURL, JWKSURL, AuthorizationURL, TokenURL, UserinfoURL, Callback string }
+
 func externalPinProblems(path string, console *url.URL) []error {
-	var pins struct{ DiscoveryURL, JWKSURL, AuthorizationURL, TokenURL, UserinfoURL, Callback string }
 	raw, err := os.ReadFile(path)
+	return validateExternalPins(raw, err, console)
+}
+
+func validateExternalPins(raw []byte, err error, console *url.URL) []error {
+	var pins externalProviderPins
 	if err == nil {
 		var issues []error
 		if issues, err = strict.UnmarshalStrict(raw, &pins); len(issues) != 0 {

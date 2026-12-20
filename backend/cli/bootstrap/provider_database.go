@@ -121,13 +121,21 @@ func (d *providerConnection) accepts(marker string, initial, resume bool) bool {
 	return initial && marker == "pending:"+d.marker || (!initial || resume) && marker == d.marker
 }
 
-func (d *providerConnection) migrate(ctx context.Context, issuer string) error {
+func (d *providerConnection) migrate(ctx context.Context, issuer string, beforeWrite func(context.Context) error) error {
 	// The comment cannot take a bind parameter. Quote the public marker
 	// independently of the identifier, and read it back before RunMigrate.
-	if err := d.db.Exec("COMMENT ON DATABASE " + rdb.QuoteIdentifier(d.Database) + " IS '" + strings.ReplaceAll(d.marker, "'", "''") + "'").Error; err != nil {
+	if err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("COMMENT ON DATABASE " + rdb.QuoteIdentifier(d.Database) + " IS '" + strings.ReplaceAll(d.marker, "'", "''") + "'").Error; err != nil {
+			return err
+		}
+		return beforeWrite(ctx)
+	}); err != nil {
 		return errProviderDB
 	}
 	if err := d.preflight(false, false); err != nil {
+		return err
+	}
+	if err := beforeWrite(ctx); err != nil {
 		return err
 	}
 	ms := &core.Microservice{InstanceId: d.Database, FunctionalArea: d.area}

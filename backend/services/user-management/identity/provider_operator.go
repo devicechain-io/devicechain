@@ -27,6 +27,8 @@ import (
 // ProviderOperator is constructed offline with the operator's connection.
 // No serving route takes a database handle, request ID or operator identity.
 type ProviderOperator struct {
+	// BeforeCommit rechecks the live install lease inside the transaction.
+	BeforeCommit                                                             func(context.Context) error
 	ManagedKids                                                              []string
 	DB                                                                       *gorm.DB
 	Store                                                                    secrets.SecretStore
@@ -51,6 +53,7 @@ type providerAction struct {
 }
 
 var errRealm = errors.New("provider realm or operator request refused")
+var ErrProviderEnrollment = errors.New("provider enrollment requires offline recovery")
 var ErrProviderLive = errors.New("provider realm already initialized")
 
 func (p ProviderOperator) valid() bool {
@@ -79,7 +82,13 @@ func (p ProviderOperator) transaction(ctx context.Context, fn func(*gorm.DB, *ia
 		if err := tx.Unscoped().Model(&iam.Identity{}).Where("password_from_invitation = ?", true).Count(&n).Error; err != nil || n != 0 {
 			return errRealm
 		}
-		return fn(tx, iam.NewStore(&rdb.RdbManager{Database: tx}))
+		if err := fn(tx, iam.NewStore(&rdb.RdbManager{Database: tx})); err != nil {
+			return err
+		}
+		if p.BeforeCommit != nil {
+			return p.BeforeCommit(ctx)
+		}
+		return nil
 	})
 }
 
@@ -141,11 +150,24 @@ func (p ProviderOperator) Seed(ctx context.Context, request, temporary string, r
 			if tx.Where("request = ? AND operation = ?", request, "bootstrap").Take(&seed).Error != nil || seed.Principal != p.First {
 				return errRealm
 			}
-			id, err := store.IdentityByEmail(ctx, p.First)
+			id, err := lockedAccount(tx, p.First)
 			if err != nil || id.ID != r.FirstID {
 				return errRealm
 			}
-			return p.verifyKey(ctx, tx)
+			if err := p.verifyKey(ctx, tx); err != nil {
+				return err
+			}
+			var pending providerEnrollment
+			if id.Enabled || tx.Where("identity_id = ?", id.ID).Take(&pending).Error != nil ||
+				pending.Incarnation != identityIncarnation(id.SessionEpoch) ||
+				bcrypt.CompareHashAndPassword([]byte(id.PasswordHash), []byte(temporary)) != nil {
+				return ErrProviderEnrollment
+			}
+			now, err := rdb.WallNow(tx, time.Now)
+			if err != nil || !now.Before(pending.ExpiresAt) {
+				return ErrProviderEnrollment
+			}
+			return nil
 		}
 		for _, row := range []any{&iam.Identity{}, &iam.OAuthClient{}, &model.SigningKey{}, &providerAction{}, &providerEnrollment{}} {
 			var n int64
