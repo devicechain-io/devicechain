@@ -85,6 +85,11 @@ El gestor de flota escribe una línea de registro cada vez que observa el regist
 Para actualizar una instalación que solo ejecuta el observador, ejecuta `dcctl fleet-manager install`
 con el binario de `dcctl` de la versión de destino y el mismo contexto y espacio de nombres que
 usaste para instalarla.
+Para un proveedor habilitado en v1.18 mediante el chart de Helm, usa `helm upgrade` y vuelve a pasar
+el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
+proveedor para la versión de destino. Antes, añade `ca.crt` al Secret de base de datos del proveedor,
+como indican las notas de actualización de v2.0. Actualizar un proveedor instalado con
+`dcctl fleet-manager provider install` todavía no está disponible en esta versión preliminar.
 
 `dcctl fleet-manager install` rechaza lo siguiente antes de hacer cambios:
 
