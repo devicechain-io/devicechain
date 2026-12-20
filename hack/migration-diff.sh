@@ -154,6 +154,9 @@ write_report() {
     if [[ -f "$report/replay.log" ]]; then
       cp "$report/replay.log" "$report/witnesses.log" "$MDIFF_REPORT_DIR/" || return 1
     fi
+    if [[ -n "${f6m_report:-}" && -f "$f6m_report/clean.jsonl" ]]; then
+      cp "$f6m_report/clean.jsonl" "$MDIFF_REPORT_DIR/snapshot-planner-clean.jsonl" || return 1
+    fi
   fi
 }
 
@@ -419,10 +422,10 @@ stage_bulk_change() {
 stage_snapshot_planner() {
   echo "==> Running device-management's snapshot-planner real-Postgres controls"
   python3 "$ROOT/hack/f6m-pg-controls.py" --check-plants
+  f6m_report="${DC_F6M_REPORT_DIR:-$(mktemp -d)}"
   (
     set -o pipefail
     if [ "$LAUNCH" = operand ]; then f6m_major=17; else f6m_major=16; fi
-    f6m_report="${DC_F6M_REPORT_DIR:-$(mktemp -d)}"
     echo "==> Snapshot-planner reports in $f6m_report"
     env DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       python3 "$ROOT/hack/f6m-pg-controls.py" --pg-major "$f6m_major" \
