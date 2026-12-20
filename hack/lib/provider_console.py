@@ -558,9 +558,11 @@ def credentials():
 
 
 def dc(op, request, *args, stop=False):
-    result = sp.run([*private, "./dcctl", *provider, op, "--plan", "clean.json", "--request", request,
-                     "--escrow", "provider.escrow", "--passphrase-file", "passphrase", *args],
-                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    # The command preflights the databases from this host, by their in-cluster name.
+    with redial("127.0.0.2", "dc-system", "svc/dc-rdb-rw", 5432):
+        result = sp.run([*private, "./dcctl", *provider, op, "--plan", "clean.json", "--request", request,
+                         "--escrow", "provider.escrow", "--passphrase-file", "passphrase", *args],
+                        stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
     if stop:
         require(result.returncode == 1 and "private rollout ready. Complete provider enroll" in result.stdout)
     else:
