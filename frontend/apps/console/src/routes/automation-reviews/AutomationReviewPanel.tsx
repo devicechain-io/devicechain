@@ -17,6 +17,7 @@ import { errMessage } from '@/routes/common';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
@@ -122,8 +123,8 @@ function RunForm({ profileToken }: { profileToken: string }) {
     </Select></FormField>
     <div className="grid gap-4 md:grid-cols-2">{ROLES.map(role => <fieldset key={role} className="space-y-2 rounded-md border p-3"><legend>{t(role)}</legend>
       {BOUNDS.map(bound => <FormField key={bound} label={t(bound)} htmlFor={`review-${role}-${bound}`}>
-        <Input id={`review-${role}-${bound}`} type="datetime-local" required value={windows[role][bound]}
-          onChange={e => setWindows(old => ({ ...old, [role]: { ...old[role], [bound]: e.target.value } }))} />
+        <DateTimePicker id={`review-${role}-${bound}`} required value={windows[role][bound]}
+          onChange={value => setWindows(old => ({ ...old, [role]: { ...old[role], [bound]: value } }))} />
       </FormField>)}
     </fieldset>)}</div><p className="text-sm text-muted-foreground">{t('localTime')}</p>
     <FormField label={t('devices')} htmlFor="review-devices" description={t('devicesHint')}>
