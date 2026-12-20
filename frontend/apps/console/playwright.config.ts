@@ -26,6 +26,7 @@ export default defineConfig({
   testIgnore: process.env.CONSOLE_REVIEW ? undefined : '**/console-review.e2e.ts',
   outputDir: './test-results',
   fullyParallel: true,
+  workers: 4,
   forbidOnly: !!process.env.CI,
   // A layout finding is deterministic: a retry would only hide a flaky settle wait.
   retries: 0,

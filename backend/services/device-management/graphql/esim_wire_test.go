@@ -68,6 +68,56 @@ func TestESIMWireMasksIdentifiers(t *testing.T) {
 	require.Equal(t, []any{map[string]any{"token": "globex-pump", "esim": nil}}, got.data["devicesByToken"])
 }
 
+func TestESIMWireMasksIdentifiersOnNestedDevices(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite, auth.DeviceESIMIdentifiersRead)
+	seedReplacementWireDevice(t, ctx)
+	got := serve(t, ctx, `mutation {
+		replaceDevice(request: {deviceToken: "dozer-01"}) { device { token } }
+	}`, nil)
+	require.Empty(t, got.errs)
+	api := (&SchemaResolver{}).GetApi(ctx)
+	rows, err := api.DevicesByToken(ctx, []string{"dozer-01"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	eid, iccid, at := esimEID, esimICCID, time.Now().Add(time.Second)
+	changed, err := api.RecordESIMObservation(ctx, rows[0].ID, model.ESIMInventory{
+		EID: &eid, ICCID: &iccid, ObservedAt: &at, Source: model.ESIMDeviceReport,
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	const document = `query {
+		deviceReplacements(criteria: {pageNumber: 1, pageSize: 10}) { results { device { ...inventory } } }
+		deviceCredentials(criteria: {pageNumber: 1, pageSize: 10}) { results { device { ...inventory } } }
+		deviceCredentialsByToken(tokens: ["dozer-01-cred"]) { device { ...inventory } }
+	}
+	fragment inventory on Device { token esim { eid iccid } }`
+	for _, tc := range []struct {
+		name        string
+		authorities []auth.Authority
+		want        map[string]any
+	}{
+		{"reader and writer", []auth.Authority{auth.DeviceRead, auth.DeviceWrite}, map[string]any{"eid": "****1235", "iccid": "****6784"}},
+		{"identifier holder", []auth.Authority{auth.DeviceRead, auth.DeviceWrite, auth.DeviceESIMIdentifiersRead}, map[string]any{"eid": eid, "iccid": iccid}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := serve(t, withAuthorities(ctx, tc.authorities...), document, nil)
+			require.Empty(t, got.errs)
+			assertRows := func(rows []any) {
+				t.Helper()
+				require.NotEmpty(t, rows)
+				for _, row := range rows {
+					require.Equal(t, map[string]any{"token": "dozer-01", "esim": tc.want}, row.(map[string]any)["device"])
+				}
+			}
+			assertRows(got.data["deviceCredentialsByToken"].([]any))
+			for _, field := range []string{"deviceReplacements", "deviceCredentials"} {
+				assertRows(got.data[field].(map[string]any)["results"].([]any))
+			}
+		})
+	}
+}
+
 func searchESIM(t *testing.T, ctx context.Context, filters map[string]any) served {
 	t.Helper()
 	filters["pageNumber"], filters["pageSize"] = 1, 100

@@ -5,6 +5,7 @@ import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useDialogFocus } from '@/components/ui/dialog-focus';
 import { cn } from '@/lib/utils';
 
 const DIALOG_OVERLAY_SLOT = 'dialog-overlay';
@@ -23,13 +24,15 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.
 
 export const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>, DialogContentProps
->(({ dismissible = true, className, overlayClassName, children, onEscapeKeyDown, onInteractOutside, ...props }, ref) => {
+>(({ dismissible = true, className, overlayClassName, children, onEscapeKeyDown, onInteractOutside, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
   const { t } = useTranslation('common');
+  const focus = useDialogFocus(onOpenAutoFocus, onCloseAutoFocus);
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay data-slot={DIALOG_OVERLAY_SLOT} className={cn('fixed inset-0 z-50 bg-black/80', overlayClassName)} />
       <DialogPrimitive.Content
         {...props}
+        {...focus}
         ref={ref}
         className={cn(
           'fixed left-1/2 top-1/2 z-50 grid max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg',
