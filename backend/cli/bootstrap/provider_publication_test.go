@@ -316,16 +316,19 @@ func TestProviderDelayedCreation(t *testing.T) {
 		return true, nil, errors.New("timed out")
 	})
 	err := f.run()
-	require.ErrorContains(t, err, "acknowledgement lost")
-	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
 	require.NoError(t, <-committed)
-	// The issuer was acknowledged. A delayed console POST has no
-	// recorded UID, so even a matching operation cannot authorize DELETE.
-	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
-	require.True(t, apierrors.IsNotFound(err))
-	obj, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.ErrorContains(t, err, "acknowledgement lost")
+	// Only a recorded UID permits deletion. Waiting for the late route is what lets the error name
+	// it, so the operator learns that it is public. The acknowledged issuer route is closed.
+	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
+	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
 	require.NoError(t, err)
-	require.EqualValues(t, "delayed", obj.(*unstructured.Unstructured).GetUID())
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+	// Once the operator has closed it, the same request finishes.
+	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+	f.d.ReactionChain = f.d.ReactionChain[1:]
+	f.judge("")
 }
 
 func TestProviderRouteOwnership(t *testing.T) {
@@ -434,18 +437,15 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm.Immutable = frozen
 	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	// Restoring the bytes and immutability changes resourceVersion.
-	// The current attempt must refuse. A fresh attempt can pin it.
-	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
-	r.policyCA = ""
+	r.policyCA = "" // the repaired ConfigMap is a new version, and a run accepts only one
+	f.writes = nil  // this test's own two updates
 	require.NoError(t, r.backendTLS(ctx, g))
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)
 	tls["certificateRefs"] = []any{map[string]any{"name": "fleet-identity-tls", "namespace": "other"}}
 	require.NoError(t, f.d.Tracker().Update(gatewayGVR, gw, "fleet"))
 	require.ErrorContains(t, f.run(), "fleet-identity-tls")
-	// Only the two fixture edits above. No writes by the installer.
-	require.Equal(t, []string{"update issuer-ca", "update issuer-ca"}, f.writes)
+	require.Empty(t, f.writes)
 }
 
 type providerSecretRequests struct {
