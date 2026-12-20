@@ -167,7 +167,7 @@ func newDmWorld(t *testing.T) *dmWorld {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
 	singleConnection(t, db)
-	if err := db.AutoMigrate(&dmmodel.Device{}, &dmmodel.DeviceType{}, &dmmodel.DeviceProfile{},
+	if err := db.AutoMigrate(&dmmodel.Device{}, &dmmodel.DeviceESIM{}, &dmmodel.DeviceType{}, &dmmodel.DeviceProfile{},
 		&dmmodel.DeviceProfileVersion{}, &dmmodel.AutomationReviewPolicy{}, &dmmodel.AutomationReviewPolicyChange{}, &dmmodel.AutomationReviewBreakGlass{}, &dmmodel.DeviceProfileActivation{}, &dmmodel.MetricDefinition{}, &dmmodel.CommandDefinition{},
 		&dmmodel.DetectionRule{}, &dmmodel.DetectionRuleScopeRef{}, &dmmodel.EntityAttribute{}, &dmmodel.AttributeGeneration{},
 		&dmmodel.EntityGroupMembership{}, &dmmodel.EntityGroupFacetRef{}, &dmmodel.EntityRelationship{},
