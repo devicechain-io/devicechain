@@ -865,7 +865,7 @@ func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
 }
 
 func TestActivationTakeoverLosesRouteExclusion(t *testing.T) {
-	for _, steps := range []int{2, 3, 4, 5} {
+	for _, steps := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(steps), func(t *testing.T) {
 			c, in := coordinatorFixture(t)
 			ctx := t.Context()
