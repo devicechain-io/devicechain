@@ -84,9 +84,7 @@ El gestor de flota escribe una línea de registro cada vez que observa el regist
 
 Para actualizar una instalación que solo ejecuta el observador, ejecuta `dcctl fleet-manager install`
 con el binario de `dcctl` de la versión de destino y el mismo contexto y espacio de nombres que
-usaste para instalarla. Si el proveedor está habilitado, usa `helm upgrade` y vuelve a pasar
-el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
-proveedor para la versión de destino.
+usaste para instalarla.
 
 `dcctl fleet-manager install` rechaza lo siguiente antes de hacer cambios:
 
@@ -100,21 +98,25 @@ Solo puede ejecutarse un gestor de flota por clúster.
 
 ## Publicar la consola del proveedor {#provider-console}
 
-El inicio de sesión desde el navegador es opcional. Usa Helm para desplegar el proveedor.
-[`dcctl fleet-manager provider install --dry-run`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
-comprueba el plan y muestra qué se instalaría.
-Prepara el servicio de identidad dedicado, el cliente registrado, los Secrets de confianza
-y de sesión y el digest de la imagen firmada de la interfaz. El emisor debe estar
-accesible durante la instalación. En el espacio de nombres de la versión, configura el
-Gateway `fleet-login-gateway` con un listener TLS en modo passthrough llamado
-`fleet-console`. No publiques el dominio de la consola en otras rutas.
+El inicio de sesión desde el navegador es opcional. Instala primero el observador y
+[prepara las dos bases de datos del proveedor y los Secrets de entrada](./fleet-provider-databases.md).
+Usa [`dcctl fleet-manager provider install`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
+con el binario publicado que corresponda al observador instalado.
 
-1. Configura `origin`, `clientId` y `frontendDigest` en `provider.console`. Deja
-   `replicasReady` en `false`. Espera a que terminen los despliegues de identidad y del
-   proveedor. Comprueba que cada réplica del proveedor responde con HTTP 204 a una
-   solicitud anónima `GET /auth/session`.
-2. En una segunda actualización, establece `provider.console.replicasReady` en `true`
-   para publicar la TLSRoute. Comprueba que el Gateway la ha aceptado e inicia sesión.
+Configura un `fleet-login-gateway` programado en el namespace del observador.
+Usa los nombres de host y puertos exactos del plan y mantenlos fuera de otras rutas.
+
+- `fleet-console` usa TLS en modo passthrough y admite TLSRoute v1.
+- `fleet-issuer` termina HTTPS con `fleet-identity-tls` y admite HTTPRoute v1.
+  Etiqueta el namespace y los pods del Gateway con `devicechain.io/fleet-login-gateway=true`.
+  Configura una BackendTLSPolicy v1 aceptada para todo el Service `devicechain-fleet-identity`.
+  Usa el nombre de host del emisor para la verificación y un único ConfigMap inmutable
+  con `ca.crt` que coincida con `--builtin-ca`.
+
+Ejecuta el mismo comando sin `--dry-run` para preparar las bases de datos y desplegar
+las cargas de trabajo en privado. Completa `provider enroll` y `provider finalize`
+por separado. Repite la instalación con el mismo plan, solicitud y archivo de custodia.
+El instalador muestra la dirección de inicio de sesión tras verificar los endpoints y HTTPS a través del Gateway.
 
 Si usas un emisor externo, registra el origen exacto de la consola seguido de
 `/auth/callback/external`. El arranque no verifica el registro remoto. Prueba el inicio

@@ -19,13 +19,16 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
+	oldProcess := ownerProcess
 	ms, cfg, peers, svc, api := Microservice, Configuration, servicePeers, Svc, Api
 	db, nats, gql, scheduler, reaper := RdbManager, NatsManager, GraphQLManager, CampaignScheduler, AgentProposalReaper
 	delivery, writeback, letters, floor, gates := DeliveryMetrics, WritebackMetrics, DeadLetters, DispatchFloorMetrics, safetyGates
 	t.Cleanup(func() {
+		ownerProcess = oldProcess
 		Microservice, Configuration, servicePeers, Svc, Api = ms, cfg, peers, svc, api
 		RdbManager, NatsManager, GraphQLManager, CampaignScheduler, AgentProposalReaper = db, nats, gql, scheduler, reaper
 		DeliveryMetrics, WritebackMetrics, DeadLetters, DispatchFloorMetrics, safetyGates = delivery, writeback, letters, floor, gates
@@ -51,7 +54,7 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			natsHost, natsPort := startEmbeddedNats(t)
-			Microservice = &core.Microservice{InstanceId: instance, FunctionalArea: "command-delivery", Readiness: core.NewReadinessGate()}
+			Microservice = &core.Microservice{StartTime: time.Now(), InstanceId: instance, FunctionalArea: "command-delivery", Readiness: core.NewReadinessGate()}
 			Microservice.UseMetricsRegistry(prometheus.NewRegistry())
 			Microservice.InstanceConfiguration.Infrastructure.Nats = mscfg.NatsConfiguration{Hostname: natsHost, Port: natsPort}
 			Microservice.InstanceConfiguration.Persistence.Rdb = mscfg.DatastoreConfiguration{
@@ -67,6 +70,13 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 			require.NoError(t, err)
 			defer pool.Close()
 			defer Api.ControlJournal.Close(context.Background())
+			id := ownerProcess.KeyID()
+			require.Equal(t, "command-delivery/"+id, NatsManager.Conn().Opts.Name)
+			registered := func(id string) (rows int) {
+				require.NoError(t, pool.QueryRow("SELECT count(*) FROM command_shadow_boots WHERE boot_id = $1 AND process_key_id = $1", id).Scan(&rows))
+				return rows
+			}
+			require.Zero(t, registered(id), "nothing can claim before start, so a process that fails here must leave no row")
 			ctx := core.WithTenant(t.Context(), "ttl")
 			ttl := time.Duration(tc.seconds) * time.Second
 			req := &model.CommandCreateRequest{Token: "ttl-" + strconv.FormatInt(time.Now().UnixNano(), 10), DeviceToken: "pump", Name: "reboot"}
@@ -78,6 +88,38 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 			require.NoError(t, RdbManager.DB(ctx).Where("id = ?", cmd.ID).Take(&saved).Error)
 			require.True(t, saved.ExpiresAt.Valid)
 			require.WithinRange(t, saved.ExpiresAt.Time, before.Add(ttl-time.Microsecond), after.Add(ttl+time.Microsecond))
+			processorBefore := CommandDeliveryProcessor
+			CommandDeliveryProcessor = nil
+			defer func() { CommandDeliveryProcessor = processorBefore }()
+			t.Run("failed boot insert", func(t *testing.T) {
+				// Same database and broker, with only the new insert refused.
+				require.NoError(t, RdbManager.Database.Exec("ALTER TABLE command_shadow_boots ADD CONSTRAINT reject_test_boot CHECK (false) NOT VALID").Error)
+				defer func() {
+					require.NoError(t, RdbManager.Database.Exec("ALTER TABLE command_shadow_boots DROP CONSTRAINT reject_test_boot").Error)
+				}()
+				require.ErrorContains(t, afterMicroserviceStarted(t.Context()), "register command boot")
+				require.Nil(t, CommandDeliveryProcessor, "no consumer or processor may be built")
+				require.Nil(t, GraphQLManager.Server, "no request may be accepted")
+				require.False(t, Microservice.Readiness.Ready())
+				_, _, err := Api.EnterShadowSend(ctx)
+				require.Error(t, err)
+			})
+			t.Run("failed start", func(t *testing.T) {
+				// The same process recovers once the insert is accepted, and then a later step fails.
+				inserted := 0
+				require.NoError(t, RdbManager.Database.Callback().Create().After("gorm:create").Register("test:boot", func(tx *gorm.DB) {
+					if tx.Statement.Table == "command_shadow_boots" && tx.Error == nil {
+						inserted++
+					}
+				}))
+				NatsManager.Conn().Close()
+				// Starting the broker retries until its context ends, which must not stop the cleanup.
+				starting, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				require.Error(t, afterMicroserviceStarted(starting))
+				require.Equal(t, 1, inserted)
+				require.Zero(t, registered(id))
+			})
 		})
 	}
 }

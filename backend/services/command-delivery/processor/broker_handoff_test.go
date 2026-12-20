@@ -273,7 +273,7 @@ func dispatchWithReservations(t *testing.T, proc *CommandDeliveryProcessor, cmd 
 	return err
 }
 
-type brokerTestAPI struct{ model.CommandDeliveryApi }
+type brokerTestAPI struct{ *fakeApi }
 
 func (brokerTestAPI) BrokerDispatchEnforced(context.Context) (bool, error) { return true, nil }
 func (brokerTestAPI) MarkSent(context.Context, uint) (string, bool, error) {
@@ -308,7 +308,7 @@ func brokerFixture(t *testing.T) (*CommandDeliveryProcessor, *model.Command, *br
 	require.NoError(t, err)
 	writer := &brokerTestWriter{gate: gate, ackHash: sha256.Sum256([]byte("ack"))}
 	return &CommandDeliveryProcessor{
-		Api: brokerTestAPI{}, DeviceCommandsWriter: writer,
+		Api: brokerTestAPI{&fakeApi{}}, DeviceCommandsWriter: writer,
 		BrokerHandoff: &BrokerHandoff{
 			Client: client,
 			Binding: func(context.Context) (handoff.Binding, error) {
