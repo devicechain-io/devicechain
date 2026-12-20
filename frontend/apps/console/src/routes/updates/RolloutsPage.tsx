@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listRollouts, type UpdateRolloutState } from '@/lib/api/update-management';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -64,14 +65,16 @@ export default function RolloutsPage() {
       banner="devices"
       action={
         <>
-          <Combobox
-            className="h-9 w-40"
-            options={STATES.map((s) => ({ value: s, label: rolloutStateLabel(t, s) }))}
-            value={state}
-            onChange={setState}
-            placeholder={t('filterAllStates')}
-            ariaLabel={t('filterStateLabel')}
-          />
+          <ListFilters values={[state]}>
+            <Combobox
+              className="h-9 w-40"
+              options={STATES.map((s) => ({ value: s, label: rolloutStateLabel(t, s) }))}
+              value={state}
+              onChange={setState}
+              placeholder={t('filterAllStates')}
+              ariaLabel={t('filterStateLabel')}
+            />
+          </ListFilters>
           {canWrite && (
             <Button onClick={() => setCreating(true)} data-shot="new-button">
               <Plus size={16} /> {t('newRollout')}

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/bulkChanges';
 import { useAuth } from '@/auth/AuthProvider';
 import { bulkAccess } from './access';
 import { ChangeControls, StartReady } from './ChangeControls';

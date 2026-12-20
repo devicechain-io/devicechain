@@ -16,6 +16,7 @@ import {
   type FailedEventReason,
 } from '@/lib/api/ingest-failures';
 import '@/i18n/lazy/ingestFailures';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { ToggleButton } from '@/components/ui/toggle-button';
@@ -105,19 +106,48 @@ function IngestFailuresView() {
   const rangeOptions = RANGES.map((r) => ({ value: r.value, label: t(r.labelKey) }));
   const results: FailedEvent[] = data?.results ?? [];
 
+  const reasonControls = (
+    <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label={t('colReason')}>
+      <ToggleButton
+        pressed={reason === ''}
+        onClick={() => setReason('')}
+        className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Badge variant={reason === '' ? 'default' : 'outline'}>{t('allReasons')}</Badge>
+      </ToggleButton>
+      {REASONS.map((r) => (
+        <ToggleButton
+          key={r}
+          pressed={reason === r}
+          tooltip={t(`reasonHint_${r}`)}
+          onClick={() => setReason(reason === r ? '' : r)}
+          className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Badge variant={reason === r ? 'default' : 'outline'}>
+            {t(`reason_${r}`)}
+            {counts.has(r) ? ` · ${counts.get(r)}` : ''}
+          </Badge>
+        </ToggleButton>
+      ))}
+    </div>
+  );
+
   return (
     <PageShell
       title={t('title')}
       description={t('description')}
       action={
         <div className="flex items-center gap-2">
-          <Combobox
-            className="h-9 w-44"
-            allowClear={false}
-            value={range}
-            onChange={setRange}
-            options={rangeOptions}
-          />
+          <ListFilters values={[range !== '24', reason]} mobileExtra={reasonControls}>
+            <Combobox
+              className="h-9 w-44"
+              ariaLabel={t('rangeLabel')}
+              allowClear={false}
+              value={range}
+              onChange={setRange}
+              options={rangeOptions}
+            />
+          </ListFilters>
           <Input
             className="h-9 w-56"
             placeholder={t('deviceFilterPlaceholder')}
@@ -128,29 +158,7 @@ function IngestFailuresView() {
         </div>
       }
     >
-      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label={t('colReason')}>
-        <ToggleButton
-          pressed={reason === ''}
-          onClick={() => setReason('')}
-          className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <Badge variant={reason === '' ? 'default' : 'outline'}>{t('allReasons')}</Badge>
-        </ToggleButton>
-        {REASONS.map((r) => (
-          <ToggleButton
-            key={r}
-            pressed={reason === r}
-            tooltip={t(`reasonHint_${r}`)}
-            onClick={() => setReason(reason === r ? '' : r)}
-            className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Badge variant={reason === r ? 'default' : 'outline'}>
-              {t(`reason_${r}`)}
-              {counts.has(r) ? ` · ${counts.get(r)}` : ''}
-            </Badge>
-          </ToggleButton>
-        ))}
-      </div>
+      <div className="hidden sm:contents">{reasonControls}</div>
       {reason && (
         <p className="mb-3 text-sm text-muted-foreground">
           {t(`reasonHint_${reason}`)}

@@ -151,7 +151,7 @@ export function Combobox({
           aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
           disabled={disabled}
           data-state={open ? 'open' : 'closed'}
-          className={cn(triggerClasses, '[@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', selected?.wrap && 'h-auto min-h-10', className)}
+          className={cn(triggerClasses, 'max-sm:min-h-10 max-sm:max-w-full [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', selected?.wrap && 'h-auto min-h-10', className)}
         >
           <span
             id={valueId}
@@ -204,7 +204,7 @@ export function Combobox({
                   onMouseEnter={() => setActive(i)}
                   onClick={() => choose(o.value)}
                   className={cn(
-                    'flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-sm',
+                    'flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-sm max-sm:min-h-10',
                     i === active ? 'bg-accent text-accent-foreground' : 'text-foreground',
                   )}
                 >

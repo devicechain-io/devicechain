@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { NumberField } from './number-field';
 import { Popup } from './popup';
 import { Select } from './select';
+import { TooltipScope } from './tooltip';
 
 afterEach(cleanup);
 
@@ -101,4 +102,18 @@ it('carries an open popup into and out of fullscreen with its typed value, focus
     stage.remove();
     anchor.remove();
   }
+});
+
+it('replaces a frame title attribute with the board tooltip on hover and on keyboard focus', () => {
+  const view = render(<TooltipScope attribute="data-widget-frame-tooltip"><div>
+    <span tabIndex={0} title="Boiler 3" data-widget-frame-tooltip="Boiler 3">Boiler</span>
+    <span tabIndex={0} title="Pump" data-widget-frame-tooltip="Pump">Pump</span>
+  </div></TooltipScope>);
+  const [boiler, pump] = Array.from(view.container.querySelectorAll('span'));
+  fireEvent.pointerOver(boiler, { pointerType: 'mouse' });
+  expect(boiler.hasAttribute('title')).toBe(false);
+  expect(pump.getAttribute('title')).toBe('Pump');
+  fireEvent.focus(pump);
+  expect(pump.hasAttribute('title')).toBe(false);
+  expect(document.body.textContent).toContain('Pump');
 });

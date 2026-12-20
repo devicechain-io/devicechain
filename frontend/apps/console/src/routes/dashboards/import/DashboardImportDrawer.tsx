@@ -55,19 +55,22 @@ export interface ImportSource {
 export function DashboardImportDrawer({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   title,
   source,
   onCreated,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   title: string;
   source: ImportSource;
   onCreated: (token: string) => void;
 }) {
   const { t } = useTranslation('dashboards');
   return (
-    <FormDrawer shot="dashboard-import" open={open} onOpenChange={onOpenChange} title={title} description={t('importDescription')}>
+    <FormDrawer shot="dashboard-import" open={open} onOpenChange={onOpenChange} onCloseAutoFocus={onCloseAutoFocus}
+      title={title} description={t('importDescription')}>
       {/* Mounted only while open: closing the drawer drops the half-reviewed import. */}
       {open && <ImportFlow source={source} onCreated={onCreated} />}
     </FormDrawer>

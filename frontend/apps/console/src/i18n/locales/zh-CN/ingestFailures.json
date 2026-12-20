@@ -17,6 +17,7 @@
   "overflowRow": "此原因的更多记录",
   "payloadExpired": "原始事件已不再保留；只剩下这份摘要。",
   "payloadNotRetained": "原始内容未被保留。",
+  "rangeLabel": "????",
   "range1h": "过去 1 小时",
   "range24h": "过去 24 小时",
   "range7d": "过去 7 天",

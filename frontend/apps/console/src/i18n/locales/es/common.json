@@ -10,6 +10,8 @@
   "cancel": "Cancelar",
   "clear": "Limpiar",
   "close": "Cerrar",
+  "listFilters": "Filtros",
+  "listFiltersCount": "Filtros ({{count}})",
   "colActions": "Acciones",
   "colAppearance": "Apariencia",
   "colCreated": "Creado",

@@ -20,6 +20,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import { listArtifacts, type ArtifactState, type ArtifactTrustStatus } from '@/lib/api/update-management';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -104,22 +105,24 @@ export default function ArtifactsPage() {
             placeholder={t('searchPlaceholder')}
             aria-label={t('searchLabel')}
           />
-          <Combobox
-            className="h-9 w-40"
-            options={TRUST_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
-            value={trust}
-            onChange={setTrust}
-            placeholder={t('filterAllTrust')}
-            ariaLabel={t('filterTrustLabel')}
-          />
-          <Combobox
-            className="h-9 w-40"
-            options={STATE_OPTIONS.map((s) => ({ value: s, label: artifactStateLabel(t, s) }))}
-            value={state}
-            onChange={setState}
-            placeholder={t('filterAllStates')}
-            ariaLabel={t('filterStateLabel')}
-          />
+          <ListFilters values={[trust, state]}>
+            <Combobox
+              className="h-9 w-40"
+              options={TRUST_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+              value={trust}
+              onChange={setTrust}
+              placeholder={t('filterAllTrust')}
+              ariaLabel={t('filterTrustLabel')}
+            />
+            <Combobox
+              className="h-9 w-40"
+              options={STATE_OPTIONS.map((s) => ({ value: s, label: artifactStateLabel(t, s) }))}
+              value={state}
+              onChange={setState}
+              placeholder={t('filterAllStates')}
+              ariaLabel={t('filterStateLabel')}
+            />
+          </ListFilters>
           {canWrite && (
             <Button onClick={() => setCreating(true)} data-shot="new-button">
               <Plus size={16} /> {t('newArtifact')}

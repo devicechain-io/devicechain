@@ -141,6 +141,8 @@
   "workspaceCopyTemplate": "Copiar como plantilla (sin vincular)",
   "workspacePreview": "Vista previa",
   "workspacePreviewHint": "Vista previa con datos sintéticos (no requiere dispositivo)",
+  "workspacePreviewSettings": "Ajustes de vista previa",
+  "workspacePreviewPattern": "Patr?n de datos de ejemplo",
   "workspaceViewportLabel": "Ancho de vista previa",
   "workspaceViewportContainer": "Contenedor",
   "workspaceViewportWidth": "{{width}} px",
