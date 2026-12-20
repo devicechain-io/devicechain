@@ -75,7 +75,7 @@ func TestIntentModelsMatchTheMigration(t *testing.T) {
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(IntentModels...))
 
-	for _, table := range []string{"intents", "intent_versions", "intent_events"} {
+	for _, table := range []string{"intents", "intent_versions", "intent_events", "intent_authorship"} {
 		want := tableShape(t, migrated, table)
 		require.NotEmpty(t, want, table)
 		require.Equal(t, want, tableShape(t, live, table), table)
