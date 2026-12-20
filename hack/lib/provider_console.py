@@ -74,9 +74,11 @@ def wait_for(fn, seconds=90):
 
 
 @contextlib.contextmanager
-def forward(ns, resource, remote, local="", address="127.0.0.1", watch=True):
+def forward(ns, resource, remote, local="", address="127.0.0.1", watch=True, procs=None):
     with sp.Popen([*kubectl, "-n", ns, "port-forward", "--address", address, resource,
                    f"{local}:{remote}"], stdout=sp.PIPE, text=True) as proc:
+        if procs is not None:
+            procs.append(proc)
         try:
             require(select.select([proc.stdout], [], [], 45)[0])
             match = re.match(r"Forwarding from 127\.0\.0\.\d+:(\d+) -> ", proc.stdout.readline())
@@ -443,19 +445,30 @@ def sql(query, db="rig-provider-fleet", ns="dc-system", cluster="dc-rdb"):
              "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-f", "-", data=query)
 
 
+RETRIES = 0
+
+
 def pending(mode, binary="check"):
-    # `kubectl port-forward` exits ("lost connection to pod") the first time the pod side resets
-    # a connection, which a verifier that probes TLS and roles does on a healthy cluster. So each
-    # check gets fresh forwards, and a result that blames TLS or authentication is retried: a
-    # real fault repeats, a dead forward does not. Nothing else is retried.
-    for _ in range(5):
-        with forward("dc-system", "svc/dc-rdb-rw", 5432, 5432, "127.0.0.2", watch=False), \
-             forward("dci-rig-managed", "svc/dc-tsdb-rw", 5432, 5432, "127.0.0.3", watch=False):
+    # `kubectl port-forward` exits ("lost connection to pod") the first time the pod side resets a
+    # connection, which a verifier that probes TLS and roles does on a healthy cluster. Each check
+    # gets fresh forwards. A result is retried ONLY when a forward had already exited by the time
+    # the check returned, because then its answer is not about the product. A check whose forwards
+    # lived is accepted as it stands, including a refusal naming TLS or authentication, so neither
+    # a control nor an intermittent product fault can be retried into a pass. Retries are counted
+    # into the verdict and logged, without any content, to the private log.
+    global RETRIES
+    for attempt in range(5):
+        procs = []
+        with forward("dc-system", "svc/dc-rdb-rw", 5432, 5432, "127.0.0.2", watch=False, procs=procs), \
+             forward("dci-rig-managed", "svc/dc-tsdb-rw", 5432, 5432, "127.0.0.3", watch=False, procs=procs):
             result = sp.run([*private, "./"+binary, mode], stdout=sp.PIPE, text=True)
-        require(result.returncode in (0, 1))
-        problems = json.loads(result.stdout)
-        if not any("TLS connection or authentication failed" in p for p in problems):
-            return dict(exit=result.returncode, problems=problems)
+            lost = any(proc.poll() is not None for proc in procs)
+        if not lost:
+            require(result.returncode in (0, 1))
+            return dict(exit=result.returncode, problems=json.loads(result.stdout))
+        RETRIES += 1
+        print(f"database check {mode}/{binary}: a port-forward exited during attempt {attempt+1}; retrying",
+              file=sys.stderr, flush=True)
     require(False)
 
 
@@ -832,7 +845,7 @@ def live():
             v.green("observer", current)
     require(ordinary() == ordinary_before)
     v.checks.add("ordinary")
-    return dict(v.results(), images=images)
+    return dict(v.results(), images=images, retries=RETRIES)
 
 
 def platform_digest(index, arch):

@@ -188,7 +188,7 @@ class Collectors(unittest.TestCase):
         with self.assertRaises(ValueError):
             v.results()
         refs = {r: "ghcr.io/devicechain-io/"+r+"@"+INDEX for r in rig.REPOS.values()}
-        doc = dict(session="session", archive=CHILD, manifest=INDEX,
+        doc = dict(session="session", archive=CHILD, manifest=INDEX, retries=0,
                    checks=dict.fromkeys(rig.REQUIRED, "passed"), judges=dict.fromkeys(rig.JUDGES, "passed"),
                    controls=dict.fromkeys(rig.CONTROLS, "rejected"),
                    images=dict.fromkeys(refs, dict(index=INDEX, runtime=CHILD, platform=CHILD)))

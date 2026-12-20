@@ -4,7 +4,8 @@
 include "provider-console-evidence";
 def complete($names; $value): keys == ($names | sort) and all(.[]; . == $value);
 length == 1 and (.[0] |
-  keys == ["archive","checks","controls","images","judges","manifest","session"]
+  keys == ["archive","checks","controls","images","judges","manifest","retries","session"]
+  and (.retries | type == "number" and . == floor and . >= 0)
   and .session == $session and (.archive | digest) and (.manifest | digest)
   and .archive == ("sha256:" + env.PROVIDER_ARCHIVE_SHA) and .manifest == env.PROVIDER_MANIFEST
   and (.checks | complete(["networkPolicy","backendTLS","ordinary","interrupt","retry","publication"]; "passed"))
