@@ -2500,7 +2500,7 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
 };
 
 /**
- * Preview. Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+ * Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
  * their stored values. Explicit nulls are refused.
  */
 export type X509RenewalPolicyInput = {

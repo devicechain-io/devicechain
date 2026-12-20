@@ -145,7 +145,7 @@ func reconcileTableCoverage(
 // exemption, and TestEveryExemptionExplainsItself rejects it. The question each answers
 // is: why is it CORRECT for this table to be empty after a tenant has been fully seeded?
 var tableSweepExemptions = map[string]string{
-	"dashboard-management.dashboard_share_links": "public share links (Preview) are off unless the dashboard-management " +
+	"dashboard-management.dashboard_share_links": "public share links are off unless the dashboard-management " +
 		"pods list the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS, a deployment setting rather than tenant data, so the " +
 		"probe's seeded tenant cannot create one through createDashboardShareLink; the table's tenant column is proved " +
 		"by the purge coverage gate.",

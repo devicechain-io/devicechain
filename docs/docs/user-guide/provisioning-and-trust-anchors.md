@@ -24,7 +24,7 @@ Certificate authentication is arriving in stages. In the console you can create 
 certificate credentials to devices and create certificate provisioning profiles. A device whose
 certificate is registered as a credential can connect to the MQTT broker with it, and a device whose
 certificate chains to a certificate profile's trust anchor registers itself on its first connect.
-In-place certificate renewal is available as an opt-in Preview in the Console and through GraphQL. See [What works today with certificates](#certificates-today).
+You can enable in-place certificate renewal in the Console or through GraphQL. See [What works today with certificates](#certificates-today).
 :::
 
 ## Provisioning profiles {#provisioning-profiles}
@@ -158,7 +158,7 @@ id** to the certificate's common name and leave the token empty, or set the toke
 value. A device expected for a certificate profile cannot change its external id afterwards. A tenant
 may hold up to eight certificate profiles.
 
-Open a certificate profile and find **Certificate renewal** (Preview). Members with `device:write`
+Open a certificate profile and find **Certificate renewal**. Members with `device:write`
 can change the policy using **Save renewal settings**.
 
 - **Allow in-place certificate renewal** is off by default.

@@ -10,7 +10,7 @@ import (
 
 var _ = MigrationChain.Register(NewShareLinksSchema())
 
-// shareLinkStatements are the three tables public dashboard share links (Preview) use,
+// shareLinkStatements are the three tables public dashboard share links use,
 // written out literally: the DDL IS the snapshot, as for the shares migration beside it.
 //
 // 🔴 EVERY ONE IS CLASSIFIED BY THE PREVIOUS RELEASE'S TENANT PURGE, which is what lets this

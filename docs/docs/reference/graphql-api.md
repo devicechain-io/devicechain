@@ -69,7 +69,7 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `ai-inference` | a single call, `inferRuleCandidate`, backing natural-language rule authoring — present only when the optional inference service is enabled |
 | `automation` | When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
 
-In Preview, `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
+`deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
 **Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
 
@@ -962,7 +962,7 @@ mutation Verify($challenge: String!, $code: String!) {
 
 `verifyMfa` returns what `login` returns, and the client carries on with `selectTenant` as before. `code` is the six-digit app code or a recovery code (`ABCD-EFGH-JKMN-PQRS`, in any case, with or without the hyphens). A challenge lasts five minutes, takes five attempts and signs in once.
 
-**In-session step-up (Preview: may change in a minor release).** When an agent approval or policy loosening returns `STEP_UP_REQUIRED`, send your own tenant access token in `Authorization: Bearer ...` and your console refresh token with a fresh authenticator code:
+**In-session step-up.** When an agent approval or policy loosening returns `STEP_UP_REQUIRED`, send your own tenant access token in `Authorization: Bearer ...` and your console refresh token with a fresh authenticator code:
 
 ```graphql
 mutation StepUp($refreshToken: String!, $code: String!) {
