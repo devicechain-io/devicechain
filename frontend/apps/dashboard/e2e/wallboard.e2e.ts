@@ -172,5 +172,14 @@ test.describe('wallboard range controls', () => {
     await page.getByRole('button', { name: 'Open calendar' }).first().click();
     await expect(page.getByRole('grid')).toBeVisible();
     expect(await page.getByRole('grid').evaluate((grid) => document.fullscreenElement?.contains(grid))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('grid')).toBeHidden();
+    await page.keyboard.press('Escape');
+    // The tooltip on the absolute window is a library popup too, and must also stay inside the fullscreen element.
+    await page.mouse.move(2, 2);
+    await page.locator('[data-time-range-absolute]').hover();
+    const tip = page.locator('[role="tooltip"]');
+    await expect(tip).toBeVisible();
+    expect(await tip.evaluate((node) => document.fullscreenElement?.contains(node))).toBe(true);
   });
 });

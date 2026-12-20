@@ -44,3 +44,21 @@ it('preserves the text of a decimal beyond binary floating-point precision and i
   expect(field.value).toBe(value);
   expect(change).not.toHaveBeenCalled();
 });
+
+it('opens the select popup inside the fullscreen element', () => {
+  const stage = document.body.appendChild(document.createElement('div'));
+  Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => stage });
+  try {
+    const view = render(<Select aria-label="Machine" value="first" onValueChange={() => {}}
+      options={[{ value: 'first', label: 'First' }, { value: 'second', label: 'Second' }]} />, { container: stage.appendChild(document.createElement('div')) });
+    const button = within(stage).getByRole('combobox');
+    fireEvent.keyDown(button, { key: 'ArrowDown' });
+    const popup = document.querySelector('[role="listbox"]')!;
+    expect(popup).not.toBeNull();
+    expect(stage.contains(popup)).toBe(true);
+    view.unmount();
+  } finally {
+    Reflect.deleteProperty(document, 'fullscreenElement');
+    stage.remove();
+  }
+});
