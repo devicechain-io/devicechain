@@ -201,9 +201,9 @@ const DEVICE_STATE_COUNT = graphql(`
 // countDeviceStates counts the device-state rows whose active flag equals `active`, reading only
 // the pagination total of a one-row page. Devices that have never reported have no row and are
 // in neither count. Requires state:read.
-export async function countDeviceStates(active: boolean): Promise<number> {
+export async function countDeviceStates(active: boolean): Promise<number | undefined> {
   const data = await gql('device-state', DEVICE_STATE_COUNT, {
     criteria: { pageNumber: 1, pageSize: 1, active },
   });
-  return data.deviceStates.pagination.totalRecords ?? 0;
+  return data.deviceStates.pagination.totalRecords ?? undefined;
 }
