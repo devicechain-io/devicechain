@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { TimeField } from '@/components/ui/date-time-field';
 import { Combobox } from '@/components/ui/combobox';
 import { HintText } from '@/components/ui/hint-text';
 import {
@@ -70,11 +71,10 @@ export function SlotEditor({
                 ariaLabel={t('maintenanceWindowSlotDay')}
               />
             </div>
-            <div className="w-32">
-              <Input
-                type="time"
+            <div className="w-40">
+              <TimeField
                 value={slot.start}
-                onChange={(ev) => patch(i, { start: ev.target.value })}
+                onChange={(start) => patch(i, { start })}
                 disabled={disabled}
                 aria-label={t('maintenanceWindowSlotStart')}
                 aria-invalid={problems.includes('start') || undefined}

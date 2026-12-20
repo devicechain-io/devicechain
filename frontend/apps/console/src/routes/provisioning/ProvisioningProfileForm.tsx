@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
@@ -61,6 +62,7 @@ export function ProvisioningProfileForm({
   const [token, setToken] = useState(entity?.token ?? '');
   const [draft, setDraft] = useState<ProfileDraft>(initial);
   const [formError, setFormError] = useState<string | null>(null);
+  const [expiryInvalid, setExpiryInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<ProfileDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
@@ -246,12 +248,12 @@ export function ProvisioningProfileForm({
         htmlFor="pp-expires"
         description={t('provisioning:expiresHelp')}
       >
-        <Input
+        <DateTimePicker
           id="pp-expires"
-          type="datetime-local"
           value={draft.expiresAt}
           disabled={disabled}
-          onChange={(e) => set({ expiresAt: e.target.value })}
+          onChange={(expiresAt) => set({ expiresAt })}
+          onInvalidChange={setExpiryInvalid}
         />
       </FormField>
       <label className="flex items-center gap-2 text-sm">
@@ -269,7 +271,7 @@ export function ProvisioningProfileForm({
           <Button
             onClick={submit}
             loading={busy}
-            disabled={busy || problems.length > 0 || (editing ? !dirty : !token.trim())}
+            disabled={busy || expiryInvalid || problems.length > 0 || (editing ? !dirty : !token.trim())}
           >
             {editing ? t('common:saveChanges') : t('provisioning:createAction')}
           </Button>
