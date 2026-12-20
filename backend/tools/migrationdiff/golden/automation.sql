@@ -43,7 +43,8 @@ CREATE FUNCTION automation.invalidate_intent_draft_authors() RETURNS trigger
  AS $_$
  DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
  BEGIN
- IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest AND
+ IF (NEW.draft_digest IS DISTINCT FROM OLD.draft_digest OR
+ NEW.published_version IS DISTINCT FROM OLD.published_version) AND
  (has_table_privilege(attribution, 'SELECT') OR
  EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
  WHERE c.oid = attribution AND r.rolname = current_user)) THEN
@@ -305,7 +306,7 @@ CREATE TABLE automation.purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
-CREATE TRIGGER intent_draft_authors AFTER UPDATE OF draft_digest ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.invalidate_intent_draft_authors();
+CREATE TRIGGER intent_draft_authors AFTER UPDATE OF draft_digest, published_version ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.invalidate_intent_draft_authors();
 CREATE TRIGGER intent_epoch_due BEFORE INSERT OR UPDATE OF epoch, lifecycle, deleted_at ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.mark_intent_epoch_due();
 CREATE UNIQUE INDEX uix_intent_plans_claim ON automation.intent_plans USING btree (intent_id, claim_gen);
 CREATE UNIQUE INDEX uix_intent_versions_version ON automation.intent_versions USING btree (intent_id, version);

@@ -688,6 +688,8 @@ export interface SelectionTarget {
 // modes; 3 is the time span (a time-series widget draws a span, `windowSeconds`, not a sample
 // count, and the board carries a `timeRange`). A stored document below it is converted on load
 // (see ./legacy-grid and ./legacy-window).
+// An additive field an older editor can safely carry through an edit needs no format bump.
+// Raise the format for a change an older editor must not edit or save.
 export const CURRENT_SCHEMA_VERSION = 3;
 
 // The format of a board that carries a palette other than `standard`, and the newest format this

@@ -94,8 +94,8 @@ namespace with no release is a no-op. Requires --yes.`,
 
 func providerCommand(kubeContext, namespace *string) *cobra.Command {
 	group := &cobra.Command{Use: "provider", Short: "Preview. Manage provider identities and project grants", Long: "Preview. The observer workload is observation-only. These commands prepare provider databases and Secrets. Browser sign-in requires a configured provider console and trust. Managed instances are unchanged.", Args: cobra.NoArgs}
-	group.AddCommand(providerInstallCommand(kubeContext, namespace, bootstrap.InstallProvider))
 	group.AddCommand(providerEnrollCommand(kubeContext, namespace))
+	group.AddCommand(providerInstallCommand(kubeContext, namespace, bootstrap.InstallProvider))
 	for op, description := range map[string]string{
 		"bootstrap":      "Seed the provider client and a disabled first account",
 		"create":         "Create a provider account pending enrollment",

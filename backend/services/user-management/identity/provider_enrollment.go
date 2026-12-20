@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/rs/zerolog/log"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
@@ -37,9 +38,7 @@ func (m *Manager) RegisterProviderEnrollment(mux *http.ServeMux) error {
 		}
 		result, err := m.providerEnroll(credential.WithRequestBudget(r.Context(), 1), in.Email, in.Temporary, in.Password, in.Code)
 		if err != nil {
-			var throttled *credential.ThrottledError
-			if errors.Is(err, errRealm) || errors.Is(err, ErrInvalidCredentials) || errors.As(err, &throttled) ||
-				errors.Is(err, iam.ErrMfaAlreadyEnrolled) || errors.Is(err, iam.ErrMfaEnrollmentNotPending) {
+			if enrollmentRefused(err) {
 				w.WriteHeader(http.StatusForbidden)
 			} else {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -49,6 +48,13 @@ func (m *Manager) RegisterProviderEnrollment(mux *http.ServeMux) error {
 		_ = json.NewEncoder(w).Encode(result)
 	})
 	return nil
+}
+
+// enrollmentRefused tells a refusal from a failure of the service.
+func enrollmentRefused(err error) bool {
+	var throttled *credential.ThrottledError
+	return errors.Is(err, errRealm) || errors.Is(err, ErrInvalidCredentials) || errors.As(err, &throttled) ||
+		errors.Is(err, iam.ErrMfaAlreadyEnrolled) || errors.Is(err, iam.ErrMfaEnrollmentNotPending)
 }
 
 type enrollmentReply struct {
@@ -76,6 +82,9 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 	// A failed code spends the pending factor's durable budget even though
 	// confirmation is refused. A storage error rolls everything back.
 	var refused bool
+	// Until the temporary password has matched, a failure looks like a refusal. An unknown
+	// address never gets this far, so any other answer would tell that this one exists.
+	var verified bool
 	err = m.db.DB(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
 		live, err := rdb.LockPinned[iam.Identity](tx, id.ID, "UPDATE")
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -109,6 +118,7 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 			if err = m.checkPassword(ctx, live, temp); err != nil {
 				return err
 			}
+			verified = true
 			seed, err := credential.NewTOTPSeed()
 			if err != nil {
 				return err
@@ -125,6 +135,7 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 			return err
 		}
 		err = m.reauthenticate(ctx, live, temp, func(ctx context.Context, ot credential.OneTime) error {
+			verified = true // reauthenticate checks the password first
 			confirmation := store.ConfirmMfaEnrollment(ctx, m.secrets, id.ID, func(seed []byte) (int64, bool, error) {
 				step, ok := ot.VerifyTOTP(seed, code, now, MfaTOTPSkew)
 				return step, ok, nil
@@ -161,6 +172,10 @@ func (m *Manager) providerEnroll(ctx context.Context, email, temp, password, cod
 		reply.Recovery = codes
 		return nil
 	})
+	if err != nil && !verified && !enrollmentRefused(err) {
+		log.Error().Err(err).Msg("Provider enrollment failed before the temporary password was checked. The caller was refused.")
+		return enrollmentReply{}, errRealm
+	}
 	if err != nil {
 		return enrollmentReply{}, err
 	}

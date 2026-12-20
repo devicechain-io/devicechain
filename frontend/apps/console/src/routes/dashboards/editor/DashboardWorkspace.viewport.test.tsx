@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n from '@/i18n/config';
-import { serializeDefinition, type DashboardDefinition, type DeviceResolver, type SelectionTarget, type SlotBinding } from '@devicechain/dashboards';
+import {
+  CURRENT_SCHEMA_VERSION, deleteWidget, parseDashboardDefinition, serializeDefinition,
+  type DashboardDefinition, type DeviceResolver, type SelectionTarget, type SlotBinding,
+} from '@devicechain/dashboards';
 import { createWidgetRegistry, defineWidget } from '@devicechain/widget-sdk';
 import type { DashboardRendererProps } from '@devicechain/widgets';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -10,10 +13,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TANK_ID, tankLevelWidget } from './testExtension';
 import { layoutFindingsOf } from './layoutFindings';
+import { defaultWidgetRegistry } from './widgetRegistry';
 
 const h = vi.hoisted(() => ({
   renderer: undefined as Record<string, unknown> | undefined,
   canvas: undefined as DashboardDefinition | undefined,
+  changeCanvas: undefined as ((definition: DashboardDefinition, edit: { action: 'delete'; widgetId: string }) => void) | undefined,
+  rollback: undefined as ((result: { definition: string; updatedAt: string }) => void) | undefined,
   hub: {},
   runtime: false,
 }));
@@ -33,12 +39,16 @@ vi.mock('@devicechain/widgets', async (original) => {
   };
 });
 vi.mock('./DashboardCanvas', () => ({
-  DashboardCanvas: ({ definition }: { definition: DashboardDefinition }) => {
+  DashboardCanvas: ({ definition, onChange }: { definition: DashboardDefinition; onChange: typeof h.changeCanvas }) => {
     h.canvas = definition;
+    h.changeCanvas = onChange;
     return <div data-testid="authoring-canvas" />;
   },
 }));
-vi.mock('./VersionHistorySheet', () => ({ VersionHistorySheet: () => null }));
+vi.mock('./VersionHistorySheet', () => ({ VersionHistorySheet: ({ onRolledBack }: { onRolledBack: typeof h.rollback }) => {
+  h.rollback = onRolledBack;
+  return null;
+} }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { authorities: ['dashboard:write'] } }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => vi.fn(async () => false) }));
@@ -69,9 +79,9 @@ const board: DashboardDefinition = {
     datasource: { kind: 'slot', slot: 'machine', measurements: ['level'] } }],
 };
 
-function mount() {
+function mount(loaded = board, widgets = registry) {
   render(<MemoryRouter><DashboardWorkspace token="d" name="Viewport fixture" updatedAt={null}
-    loaded={board} resolver={{} as DeviceResolver} registry={registry} /></MemoryRouter>);
+    loaded={loaded} resolver={{} as DeviceResolver} registry={widgets} /></MemoryRouter>);
 }
 
 function pick(name: string) {
@@ -218,5 +228,79 @@ describe('viewport preview', () => {
     expect((h.renderer?.bindings as Record<string, SlotBinding>).machine).toEqual({ kind: 'device', deviceToken: 'machine-2' });
     expect(h.renderer?.select).toBeDefined();
     expect(updateDashboard).not.toHaveBeenCalled();
+  });
+});
+
+describe('dashboard settings from a newer editor', () => {
+  const builtinRegistry = defaultWidgetRegistry();
+  const raw = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    title: 'Plant',
+    futureBoard: null,
+    canvas: { futureCanvas: ['canvas'] },
+    broadcast: {
+      site: 'Old site',
+      scenes: [{ title: 'Overview', durationSeconds: 12, transition: 'push' }],
+      futureBroadcast: { selection: ['scene'] },
+    },
+    widgets: [{
+      id: 'w1', type: 'latest-card', layout: { base: { mode: 'grid', col: 0, row: 0, cols: 6, rows: 4 } },
+      options: { title: 'Reading' }, futureWidget: { deviceToken: 'future-device' },
+    }],
+  };
+
+  function edit(definition = raw) {
+    mount(parseDashboardDefinition(definition, { catalog: builtinRegistry.catalog }), builtinRegistry);
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+  }
+
+  async function save() {
+    vi.mocked(updateDashboard).mockResolvedValue({ token: 'd', updatedAt: '2026-12-19T01:00:00Z' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^save$/i })); });
+    expect(updateDashboard).toHaveBeenCalledTimes(1);
+    return vi.mocked(updateDashboard).mock.calls[0][1];
+  }
+
+  it('FutureFieldsSurviveEditSave through draft preview and undo', async () => {
+    edit();
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Undone title' } });
+    pick('390 px');
+    expect(JSON.stringify(h.renderer?.definition)).not.toMatch(/future(Board|Canvas|Broadcast|Widget)/);
+    expect((h.renderer?.definition as DashboardDefinition).widgets[0].options).toEqual(raw.widgets[0].options);
+    pick('Container');
+    fireEvent.click(screen.getByTestId('undo'));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe(raw.title);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Broadcast show' }));
+    fireEvent.change(await screen.findByLabelText('Site name'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply show' }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Edited plant' } });
+    const saved = JSON.parse((await save()).definition!);
+    const { site: _site, ...show } = raw.broadcast;
+    expect(saved).toMatchObject({ ...raw, title: 'Edited plant', broadcast: show });
+    expect(saved.broadcast).not.toHaveProperty('site');
+  });
+
+  it('keeps the restored version’s unknown fields after rollback and save', async () => {
+    edit();
+    const restored = { ...raw, futureBoard: { version: 'restored' }, canvas: { futureCanvas: ['restored'] } };
+    const updatedAt = '2026-12-19T00:30:00Z';
+    act(() => h.rollback?.({ definition: JSON.stringify(restored), updatedAt }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Restored plant' } });
+    const saved = await save();
+    expect(saved.expectedUpdatedAt).toBe(updatedAt);
+    expect(JSON.parse(saved.definition!)).toMatchObject({ ...restored, title: 'Restored plant' });
+  });
+
+  it('keeps explicit widget and broadcast deletions after save', async () => {
+    edit();
+    act(() => h.changeCanvas?.(deleteWidget(h.canvas!, 'w1'), { action: 'delete', widgetId: 'w1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Broadcast show' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable broadcast in kiosk mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply show' }));
+    const saved = JSON.parse((await save()).definition!);
+    expect(saved.widgets).toEqual([]);
+    expect(saved).not.toHaveProperty('broadcast');
+    expect(saved).toMatchObject({ futureBoard: raw.futureBoard, canvas: raw.canvas });
   });
 });
