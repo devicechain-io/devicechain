@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@/components/ui/toast';
 import { DeviceESIMPanel } from './DeviceESIMPanel';
+
+const { seed } = vi.hoisted(() => ({ seed: vi.fn() }));
+vi.mock('@/lib/api/device-management', () => ({ seedDeviceESIM: seed }));
 
 const EID = '89049032005008882600033489531234';
 const ICCID = '8949226900001234567';
@@ -47,5 +50,21 @@ describe('DeviceESIMPanel', () => {
     cleanup();
     show({ inventory: inventory('DEVICE_REPORT') });
     expect(screen.queryByRole('button', { name: /record/i })).toBeNull();
+  });
+
+  it('submits blank optional fields as omitted when replacing an operator snapshot', async () => {
+    const onRefresh = vi.fn();
+    seed.mockResolvedValueOnce('recorded');
+    show({ onRefresh });
+    fireEvent.click(screen.getByRole('button', { name: 'Record eSIM' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('EID', { exact: true }), { target: { value: EID } });
+    for (const name of ['ICCID', 'Connectivity provider', 'Active profile']) {
+      fireEvent.change(dialog.getByLabelText(name, { exact: true }), { target: { value: '   ' } });
+    }
+    fireEvent.click(dialog.getByRole('button', { name: 'Record eSIM' }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+    expect(seed).toHaveBeenCalledOnce();
+    expect(JSON.parse(JSON.stringify(seed.mock.calls[0][0]))).toEqual({ deviceToken: 'dev-1', eid: EID });
   });
 });
