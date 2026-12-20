@@ -90,6 +90,9 @@ func newInstallFixture(t *testing.T) installFixture {
 		d := InstallDatabase{Host: "127.0.0.1", Port: port, Database: owner, Marker: "realm-" + area, OwnerPassword: owner + "-owner-secret", RuntimePassword: owner + "-runtime-secret"}
 		db := env.Gorm
 		for _, q := range []string{
+			// CI's image puts this extension in template1, so a new database there
+			// is not empty. The check has to refuse one like that.
+			"DROP EXTENSION IF EXISTS timescaledb CASCADE",
 			"CREATE ROLE " + owner + " LOGIN PASSWORD '" + d.OwnerPassword + "'",
 			"CREATE ROLE " + runtime + " LOGIN PASSWORD '" + d.RuntimePassword + "'",
 			"ALTER DATABASE " + owner + " OWNER TO " + owner,

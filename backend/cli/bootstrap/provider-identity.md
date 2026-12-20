@@ -54,7 +54,8 @@ dcctl fleet-manager provider plan --kube-context management --namespace dc-fleet
 ```
 
 The DBA creates two empty PostgreSQL databases, each owned by a dedicated
-login named for that database. Create separate runtime logins with CONNECT
+login named for that database. If the server's `template1` holds extensions,
+create both from `template0`. Create separate runtime logins with CONNECT
 only, named `<database>_user-management` and `<database>_fleet` respectively.
 Revoke PUBLIC database privileges including TEMP, grant no role memberships
 or administrative privileges, and use four unrelated random passwords.
