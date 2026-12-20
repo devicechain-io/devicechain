@@ -1,43 +1,40 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The one read of an alarm page. It asks for the display fields (alarm name, last reading's
-// metric and unit, the device's name) and, when the service predates them, asks again without
-// them and remembers, so a rolling upgrade that leaves a viewer on an older device-management
-// shows today's text instead of an error. (DashboardAlarms is the query that may be refused;
-// DashboardAlarmsBase is the one it falls back to.) Only a schema refusal of those fields counts: any other
-// failure (authorization, network) is the caller's to handle and is rethrown untouched.
-
 import { gql } from '@devicechain/client';
 
 import { ALARMS_QUERY, ALARMS_QUERY_BASE, type AlarmsQueryResult, type AlarmSearchCriteriaInput } from './alarm-doc';
+import { matchesSchemaRefusal, SchemaFallback } from './schema-fallback';
 
-const DISPLAY_FIELD = /cannot query field ["']?(?:alarmName|lastValueMetricKey|unit|originatorName)["']?(?: on type ["']?Alarm["']?)?/i;
-
-function refusesDisplayFields(err: unknown): boolean {
-  if (Array.isArray(err)) return err.some(refusesDisplayFields);
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { message?: unknown; errors?: unknown; graphQLErrors?: unknown };
-  if (typeof e.message === 'string' && DISPLAY_FIELD.test(e.message)) return true;
-  return refusesDisplayFields(e.errors) || refusesDisplayFields(e.graphQLErrors);
-}
-
-let displayFieldsUnsupported = false;
+const DISPLAY_FIELD = /\bcannot query field ["'](?:alarmName|lastValueMetricKey|unit|originatorName)["'] on type ["']Alarm["']/i;
+const refusesDisplayFields = (err: unknown) => matchesSchemaRefusal(err, DISPLAY_FIELD);
+const displayFields = /* @__PURE__ */ new SchemaFallback();
 
 /** Forget what was learned about the service (a new session may reach a newer one). */
 export function resetAlarmDisplaySupport(): void {
-  displayFieldsUnsupported = false;
+  displayFields.reset();
 }
 
 export async function readAlarmPage(criteria: AlarmSearchCriteriaInput): Promise<AlarmsQueryResult> {
-  if (!displayFieldsUnsupported) {
-    try {
-      return await gql('device-management', ALARMS_QUERY, { criteria });
-    } catch (err) {
-      // Schema negotiation words its refusal with the same text, so one test covers both.
-      if (!refusesDisplayFields(err)) throw err;
-      displayFieldsUnsupported = true;
+  const [page] = await readAlarmPages([criteria]);
+  return page;
+}
+
+/** Use one selection shape for all rows in a refresh, even when its requests reach different pods. */
+export async function readAlarmPages(criteria: AlarmSearchCriteriaInput[]): Promise<AlarmsQueryResult[]> {
+  if (!criteria.length) return [];
+  return displayFields.read(async (probing) => {
+    const read = (criteria: AlarmSearchCriteriaInput) => gql('device-management', ALARMS_QUERY, { criteria });
+    // Check one page before fanning out an unknown or previously refused selection.
+    const first = probing ? [await read(criteria[0])] : [];
+    const pages = await Promise.allSettled(criteria.slice(first.length).map(read));
+    let refusal: unknown;
+    for (const page of pages) {
+      if (page.status === 'fulfilled') first.push(page.value);
+      else if (refusesDisplayFields(page.reason)) refusal = page.reason;
+      else throw page.reason;
     }
-  }
-  return gql('device-management', ALARMS_QUERY_BASE, { criteria });
+    if (refusal) throw refusal;
+    return first;
+  }, () => Promise.all(criteria.map((criteria) => gql('device-management', ALARMS_QUERY_BASE, { criteria }))), refusesDisplayFields);
 }
