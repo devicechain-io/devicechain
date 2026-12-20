@@ -136,16 +136,19 @@ func TestESIMMigrationKeepsOldDeviceWritesPostgres(t *testing.T) {
 	ctx := core.WithTenant(t.Context(), "old-pod")
 	oldDevice, _ := esimPostgresDevices(t, NewApi(mgr), ctx)
 	schemaDB := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
-	require.NoError(t, mgr.DB(ctx).Connection(func(conn *gorm.DB) error {
+	require.NoError(t, func() error {
+		conn := mgr.DB(ctx)
+		// Read through the pool, as the previous release's pods do. A connection pinned with
+		// Connection() never drops its cached plan and keeps failing; a pooled one is discarded
+		// on the first failure, so the next read succeeds.
 		read := func(db *gorm.DB) error {
-			rows, err := db.Raw(`SELECT * FROM "device-management".devices WHERE tenant_id = ? AND token = ?`,
-				oldDevice.TenantId, oldDevice.Token).Rows()
-			if err != nil {
-				return err
+			var device Device
+			err := db.Raw(`SELECT * FROM "device-management".devices WHERE tenant_id = ? AND token = ?`,
+				oldDevice.TenantId, oldDevice.Token).Scan(&device).Error
+			if err == nil {
+				require.Equal(t, oldDevice.ID, device.ID)
 			}
-			defer rows.Close()
-			require.True(t, rows.Next())
-			return rows.Err()
+			return err
 		}
 		require.NoError(t, read(conn))
 		held := conn.Begin()
@@ -156,8 +159,21 @@ func TestESIMMigrationKeepsOldDeviceWritesPostgres(t *testing.T) {
 		require.True(t, rdb.IsLockNotAvailable(migration.Migrate(schemaDB.WithContext(wait))))
 		require.NoError(t, held.Rollback().Error)
 		require.NoError(t, migration.Migrate(schemaDB))
-		require.Equal(t, "0A000", rdb.SQLState(read(conn)))
-		require.NoError(t, read(conn))
+		// Whichever pooled connection serves a read may or may not hold the old plan. Every
+		// refusal must be the cached-plan one, and reads settle within a few tries.
+		for attempt := 0; ; attempt++ {
+			err := read(conn)
+			if err == nil && attempt > 0 {
+				break
+			}
+			if err != nil {
+				require.Equal(t, "0A000", rdb.SQLState(err))
+			}
+			require.Less(t, attempt, 8, "reads did not recover from the cached plan failure")
+		}
+		for range 3 {
+			require.NoError(t, read(conn))
+		}
 
 		at := time.Now().Add(-time.Minute)
 		inventory := ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
@@ -178,7 +194,7 @@ func TestESIMMigrationKeepsOldDeviceWritesPostgres(t *testing.T) {
 		require.NoError(t, migration.Migrate(schemaDB))
 		require.NoError(t, read(conn))
 		return nil
-	}))
+	}())
 }
 
 func TestESIMRefusesUnredactedSQLLoggingPostgres(t *testing.T) {
