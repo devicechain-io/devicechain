@@ -185,6 +185,15 @@ func promotionWorkflow(t *testing.T, st storage) {
 	require.Equal(t, "APPROVED", approved.State)
 	require.NotNil(t, approved.ExpiresAt)
 	require.WithinDuration(t, time.Now().Add(7*24*time.Hour), *approved.ExpiresAt, time.Minute)
+	readInstallation := api.PromotionInstallation
+	api.PromotionInstallation = func() (string, error) { return "", errors.New("credential read failed") }
+	_, err = api.IntentApproval(ctx, token, 1, request.Digest)
+	wantCode(t, err, CodeDependencyUnavailable)
+	api.PromotionInstallation = readInstallation
+	recovered, err := api.IntentApproval(ctx, token, 1, request.Digest)
+	require.NoError(t, err)
+	require.Equal(t, "APPROVED", recovered.State)
+
 	installation = "re-enabled-installation"
 	policy, err = api.IntentActuationPolicy(ctx)
 	require.NoError(t, err)

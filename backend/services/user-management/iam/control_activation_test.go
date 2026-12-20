@@ -468,6 +468,27 @@ func TestQueuedReturnAndPolicyFence(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestShadowNoOpReturnsItsOwnReceipt(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	require.NoError(t, c.store.sys(ctx).Create(&Tenant{Token: "peer", Enabled: true}).Error)
+	in.Tenant, in.Target = "peer", control.ModeShadow
+	in.ExpectedRevision, in.ExpectedEffectiveRevision = 0, 0
+	first, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, first.Epoch)
+	in.RequestID, in.ExpectedRevision, in.ExpectedEffectiveRevision = "second", 1, 1
+	second, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, in.RequestID, second.RequestID)
+	require.Equal(t, completeActivation, second.Phase)
+	require.EqualValues(t, 1, second.Revision)
+	require.Zero(t, second.Epoch)
+	current, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, first, current)
+}
+
 func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
 	c, in := coordinatorFixture(t)
 	ctx := t.Context()

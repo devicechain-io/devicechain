@@ -7,6 +7,7 @@ import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
 import { Combobox } from '@/components/ui/combobox';
@@ -19,6 +20,8 @@ import { newSlot, parseSlots, serializeSlots, slotProblems, slotsEqual, timeZone
 import { editable, partialUpdate, isBroad, validKeys, localTime, isoTime, TARGET_TYPES, HOUR, type Target } from './rules';
 import { SeverityField } from './SeverityField';
 import { AlarmKeysEditor } from './AlarmKeysEditor';
+
+const DATE_FIELDS = { validFrom: 'am-valid-from', validUntil: 'am-valid-until', start: 'am-start', end: 'am-end' };
 
 export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onDone: (token: string) => void }) {
   const { t, i18n } = useTranslation('alarmMaintenance');
@@ -37,12 +40,16 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
   const [slots, setSlots] = useState(parseSlots(entity?.slots) ?? [newSlot()]);
   const [validFrom, setValidFrom] = useState(localTime(entity?.validFrom));
   const [validUntil, setValidUntil] = useState(localTime(entity?.validUntil));
+  const [invalidDates, setInvalidDates] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [baseline, setBaseline] = useState(() => entity ? editable(entity) : null);
   const recurring = kind === 'RECURRING';
+  const dateError = recurring
+    ? invalidDates[DATE_FIELDS.validFrom] || invalidDates[DATE_FIELDS.validUntil]
+    : invalidDates[DATE_FIELDS.start] || invalidDates[DATE_FIELDS.end];
   const unreadable = entity?.kind === 'RECURRING' && parseSlots(entity.slots) === null;
-  const valid = !unreadable && !!reason.trim() && targets.length >= 1 && targets.length <= 20 &&
+  const valid = !unreadable && !dateError && !!reason.trim() && targets.length >= 1 && targets.length <= 20 &&
     targets.every(target => target.type === 'TENANT' || target.token?.trim()) && validKeys(keys) &&
     (recurring ? !!timezone && slotProblems(slots).ok && (!validFrom || !validUntil || Date.parse(validUntil) > Date.parse(validFrom)) :
       Date.parse(end) > Date.parse(start) && Date.parse(end) - Date.parse(start) <= 31 * 24 * HOUR);
@@ -77,6 +84,12 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
     } catch (err) { setError(errMessage(err)); }
     finally { setBusy(false); }
   };
+  const dateField = (id: string, label: string, value: string, onChange: (value: string) => void) => (
+    <FormField key={id} label={label} htmlFor={id}>
+      <DateTimePicker id={id} value={value} onChange={onChange}
+        onInvalidChange={invalid => setInvalidDates(old => !!old[id] === invalid ? old : { ...old, [id]: invalid })} />
+    </FormField>
+  );
   return <div className="space-y-4">
     {error && <ErrorBanner message={error} />}
     {unreadable && <ErrorBanner message={t('unreadable')} />}
@@ -105,11 +118,11 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
     {recurring ? <>
       <FormField label={t('timezone')}><Combobox value={timezone} allowClear={false} onChange={setTimezone} options={timeZoneChoices(timezone).map(value => ({ value }))} /></FormField>
       <SlotEditor translate={t} slots={slots} onChange={setSlots} help={t('slotsHint')} />
-      {<TextField id="am-valid-from" label={t('validFrom')} value={validFrom} onChange={setValidFrom} type="datetime-local" />}
-      {<TextField id="am-valid-until" label={t('validUntil')} value={validUntil} onChange={setValidUntil} type="datetime-local" />}
+      {dateField(DATE_FIELDS.validFrom, t('validFrom'), validFrom, setValidFrom)}
+      {dateField(DATE_FIELDS.validUntil, t('validUntil'), validUntil, setValidUntil)}
     </> : <>
-      {<TextField id="am-start" label={t('startTime')} value={start} onChange={setStart} type="datetime-local" />}
-      {<TextField id="am-end" label={t('endTime')} value={end} onChange={setEnd} type="datetime-local" />}
+      {dateField(DATE_FIELDS.start, t('startTime'), start, setStart)}
+      {dateField(DATE_FIELDS.end, t('endTime'), end, setEnd)}
     </>}
     <p className="text-sm text-muted-foreground">{t(needsBroad ? 'broad' : 'narrow')}</p>
     {!allowed && <p role="status">{t('missingAuthority')}</p>}
@@ -117,6 +130,6 @@ export function WindowForm({ entity, onDone }: { entity?: MaintenanceWindow; onD
   </div>;
 }
 
-function TextField({ id, label, value, onChange, type = 'text' }: { id: string; label: string; value: string; onChange: (value: string) => void; type?: string }) {
-  return <FormField label={label} htmlFor={id}><Input id={id} type={type} value={value} onChange={e => onChange(e.target.value)} /></FormField>;
+function TextField({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) {
+  return <FormField label={label} htmlFor={id}><Input id={id} value={value} onChange={e => onChange(e.target.value)} /></FormField>;
 }
