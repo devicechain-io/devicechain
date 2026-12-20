@@ -70,13 +70,18 @@ type Coordinator struct {
 	store      *Store
 	scan       claimreadiness.Scanner
 	owners     claimreadiness.Collect
+	registered func(context.Context, claimreadiness.Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 	keys       claimreadiness.Keys
 	worker     string
 	canEnforce bool
 }
 
-func (s *Store) Coordinator(scan claimreadiness.Scanner, owners claimreadiness.Collect, keys claimreadiness.Keys, worker string) *Coordinator {
-	return &Coordinator{store: s, scan: scan, owners: owners, keys: keys, worker: worker, canEnforce: control.Enforced}
+func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.Owners, keys claimreadiness.Keys, worker string) *Coordinator {
+	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced}
+	if owners != nil {
+		c.owners, c.registered = owners.Collect, owners.Registered
+	}
+	return c
 }
 
 // needsOwners reports whether the tenant's state can only move on with the owning services.
@@ -108,7 +113,9 @@ func recoveryBlockers() []cj.ReadinessBlocker {
 
 // armed reports whether this build may open or drive an operation that needs the owners. A
 // build whose switch is on but which wires no owner could open an epoch and never finish it.
-func (c *Coordinator) armed() bool { return c.canEnforce && c.owners != nil && c.keys != nil }
+func (c *Coordinator) armed() bool {
+	return c.canEnforce && c.owners != nil && c.registered != nil && c.keys != nil
+}
 
 func (r journalRequest) key() journalKey { return journalKey{r.TenantId, r.Incarnation, r.RequestID} }
 func (r journalRequest) proof(hash []byte) cj.ActivationProof {

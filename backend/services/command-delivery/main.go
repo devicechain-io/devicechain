@@ -601,6 +601,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// ApplyDefaults) gives every enqueued command a terminal horizon when its creator
 			// supplies no explicit expiresAt (ADR-075 L4b).
 			Api = model.NewApi(RdbManager)
+			// Names the broker connection. The registry row itself waits for start.
+			Microservice.BrokerBootID = ownerProcess.KeyID()
 			wireCommandProposals(infra)
 			if err := initAgentProposalReaper(); err != nil {
 				return err
@@ -697,7 +699,40 @@ var stopDispatchEvidence func()
 // DispatchFloorMetrics holds the claim floor sync gauges, built once in the initializer.
 var DispatchFloorMetrics *model.DispatchFloorMetrics
 
-func afterMicroserviceStarted(ctx context.Context) error {
+// retireShadowBoot removes this process's registration once every broker send is accounted
+// for, and leaves it otherwise. Call it only when nothing can claim any more: after the
+// processor and the GraphQL server have stopped, or when startup failed and the process exits.
+func retireShadowBoot(ctx context.Context) {
+	if Api == nil {
+		return
+	}
+	if err := Api.StopShadowSends(context.WithoutCancel(ctx)); err != nil {
+		log.Warn().Err(err).Msg("Unable to drain SHADOW broker senders")
+	}
+}
+
+func afterMicroserviceStarted(ctx context.Context) (err error) {
+	// The last step before anything can claim a command: the broker consumers, the processor
+	// and the GraphQL server all start below. A process that fails earlier leaves no row, so a
+	// crash loop during initialization adds none. A start that fails exits without the stop
+	// callbacks, so it takes its own row back here. Only a process killed after this point
+	// leaves one, and nothing may remove that one by age: it could have claimed.
+	if err := Api.RegisterShadowBoot(ctx, Microservice, ownerProcess); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			// Join the requests a half-started server accepted, as an ordinary stop does. If
+			// that fails, one could still be claiming, and the row stays.
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if stopErr := GraphQLManager.Stop(stop); stopErr != nil {
+				log.Warn().Err(stopErr).Msg("Unable to join requests after a failed start")
+				return
+			}
+			retireShadowBoot(stop)
+		}
+	}()
 	if err := ownerProcess.Start(ctx); err != nil {
 		return err
 	}
@@ -713,7 +748,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 	// Both of these are built by the NATS manager's oncreate callback, so they do not
 	// exist until the line above has run.
-	err := CommandDeliveryProcessor.Start(ctx)
+	err = CommandDeliveryProcessor.Start(ctx)
 	if err != nil {
 		return err
 	}
@@ -810,7 +845,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if stopDispatchEvidence != nil {
 		stopDispatchEvidence()
 	}
-	err = Svc.Stop(ctx)
+	// GraphQL and pull requests can still be claiming until the server has joined them, so the
+	// registration goes after that and before the broker connection and the database close.
+	err = Svc.StopWith(ctx, retireShadowBoot)
 	if Api != nil {
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()

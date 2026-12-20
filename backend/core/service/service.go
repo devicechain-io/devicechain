@@ -81,11 +81,9 @@
 // accepted. Every other adopter's components stop wholly before or wholly after the three,
 // which is why a single Stop call fits them and not this one.
 //
-// It was left on its own wiring rather than converted, and the alternative is written down
-// here because it will be proposed again: hooks in the downward gaps, symmetric with
-// AfterRdb and AfterNats. That is a real design, but today it would have one caller for one
-// of the two hooks and none for the other — and the way to earn it is a second service that
-// wants the same gap, not a first one that can be made to fit.
+// It was left on its own wiring rather than converted. command-delivery needs the same gap
+// after GraphQL, for a record that must outlive the last request, so that gap has a hook
+// (StopWith). The other one, between NATS and Rdb, has no caller and no hook.
 package service
 
 import (
@@ -435,9 +433,25 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 // Stop stops the managers in the reverse order.
-func (s *Service) Stop(ctx context.Context) error {
+func (s *Service) Stop(ctx context.Context) error { return s.StopWith(ctx, nil) }
+
+// StopWith is Stop with one step in the first downward gap: afterGraphQL runs once the
+// GraphQL server has stopped, so every request it accepted has finished, and while the broker
+// and the database are still up. It is for state that must outlive the last request. If the
+// GraphQL server could not join its requests, its error is returned and the step does not run.
+// A service without a GraphQL server has no such gap, and the step does not run there either.
+func (s *Service) StopWith(ctx context.Context, afterGraphQL func(context.Context)) error {
 	return s.reverse(ctx, "stopping", func(c core.LifecycleComponent) func(context.Context) error {
-		return c.Stop
+		if afterGraphQL == nil || c != core.LifecycleComponent(s.GraphQL) {
+			return c.Stop
+		}
+		return func(ctx context.Context) error {
+			if err := c.Stop(ctx); err != nil {
+				return err
+			}
+			afterGraphQL(ctx)
+			return nil
+		}
 	})
 }
 

@@ -878,7 +878,12 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// narrowed to match, so the isolation is enforced rather than requested.
 	// Claim first. A refusal can mean another dispatcher got there, expiry, or a gate
 	// closing since the read. None may publish; the existing counters record refusals.
-	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(tenantCtx, string(path)), cmd.ID)
+	claimCtx, leave, err := cproc.Api.EnterShadowSend(tenantCtx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(claimCtx, string(path)), cmd.ID)
 	if err != nil {
 		return err
 	}
@@ -930,15 +935,27 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		}
 		return handoffErr
 	}
-	if err := cproc.DeviceCommandsWriter.WriteToDevice(tenantCtx, cmd.DeviceToken, msg); err != nil {
-		cproc.DeviceCommandsWriter.HandleResponse(err)
+	// Record uncertainty before leave, even if the writer panics. A timeout
+	// can leave the message in this connection's SHADOW reconnect buffer.
+	writer := cproc.DeviceCommandsWriter
+	barrier := messaging.DevicePublishBarrier(writer)
+	published := false
+	defer func() {
+		if !published {
+			model.ShadowPublishFailed(claimCtx, barrier)
+		}
+	}()
+	err = writer.WriteToDevice(tenantCtx, cmd.DeviceToken, msg)
+	published = err == nil
+	if err != nil {
+		writer.HandleResponse(err)
 		// The transport may already have confirmed the publish despite a lost
 		// acknowledgement. Only release the dispatch we published.
 		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
 			"Could not release a command whose publish failed.")
 		return err
 	}
-	cproc.DeviceCommandsWriter.HandleResponse(nil)
+	writer.HandleResponse(nil)
 	return nil
 }
 

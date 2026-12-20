@@ -97,6 +97,9 @@ type Microservice struct {
 	MicroserviceId   string
 	MicroserviceName string
 	FunctionalArea   string
+	// BrokerBootID, when set before broker initialization, identifies every
+	// connection of this process across reconnects and manager replacements.
+	BrokerBootID string
 
 	// Deployed is true for a Microservice built by either process constructor,
 	// with a functional area fixed by the deployment, and false for a

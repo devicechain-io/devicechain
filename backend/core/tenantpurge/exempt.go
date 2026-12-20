@@ -35,6 +35,8 @@ type Exemption struct {
 	Store string
 }
 
+var commandBootRegistry = Table{Schema: "command-delivery", Name: "command_shadow_boots"}
+
 // exemptions is every table the catalog cannot classify but the platform can explain.
 //
 // 🔴 THE RULE FOR ADDING TO THIS LIST: an entry is a claim about what a table HOLDS.
@@ -61,6 +63,10 @@ type Exemption struct {
 // stale entry naming a table that has since gained a tenant column is inert rather
 // than dangerous — the catalog wins.
 var exemptions = []Exemption{
+	{
+		Schema: commandBootRegistry.Schema, Name: commandBootRegistry.Name, Class: ClassExempt,
+		Reason: "Instance-wide publisher identities, with no tenant data. A purge must preserve evidence of possible buffered commands.",
+	},
 	// ---- dashboard-management ------------------------------------------------
 	{
 		Schema: "dashboard-management", Name: "dashboard_share_budgets", Class: ClassExempt,
