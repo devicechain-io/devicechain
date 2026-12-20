@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 // pie-chart -- each measurement's share of the total of their latest readings. A pie is shares of
 // one whole, so it is only drawn for values of zero or more that add to something: a negative
 // value, or all zeros, is an explained state, never a pie that quietly means something else.
@@ -69,15 +70,13 @@ function Pie({
           const d = wedgePath(50, 50, 48, s.from, s.to);
           const item = items[s.index];
           return d ? (
-            <path
-              key={item.label}
+            <Tooltip key={item.label} text={`${item.label}: ${item.value === null ? '—' : fmt(item.value)} (${percent(s.fraction)})`}><path
               data-slice={item.label}
               data-fraction={s.fraction}
               d={d}
               style={{ fill: css(RAMP[s.index % RAMP.length]), stroke: css('card'), strokeWidth: 1 }}
             >
-              <title>{`${item.label}: ${item.value === null ? '—' : fmt(item.value)} (${percent(s.fraction)})`}</title>
-            </path>
+            </path></Tooltip>
           ) : null;
         })}
       </svg>
@@ -99,7 +98,7 @@ function Pie({
         }}
       >
         {items.map((item, i) => (
-          <li key={item.label} title={`${item.label}: ${item.value === null ? '—' : fmt(item.value)}`} style={{ whiteSpace: 'nowrap' }}>
+          <Tooltip key={item.label} text={`${item.label}: ${item.value === null ? '—' : fmt(item.value)}`}><li style={{ whiteSpace: 'nowrap' }}>
             <span
               aria-hidden="true"
               style={{
@@ -112,7 +111,7 @@ function Pie({
               }}
             />
             {item.label} {item.value === null ? '—' : `${fmt(item.value)} · ${percent(slices[i].fraction)}`}
-          </li>
+          </li></Tooltip>
         ))}
       </ul>
     </div>

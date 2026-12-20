@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from './controls/tooltip';
 // ConnectedWidget is the one place the imperative DashboardHub meets the pure widget
 // contract. It looks the widget up in the host's REGISTRY and dispatches on the registered
 // descriptor's data CHANNEL: a measurement widget subscribes its datasource (windowed per its
@@ -210,10 +211,9 @@ function CurrentStateBadge({ children }: { children: ReactNode }) {
   return (
     <div data-current-state="" style={{ position: 'relative', width: '100%', height: '100%', minWidth: 0, minHeight: 0 }}>
       {children}
-      <span
+      <Tooltip text={words.currentState}><span
         data-current-state-badge=""
         role="note"
-        title={words.currentState}
         aria-label={words.currentState}
         style={{
           position: 'absolute',
@@ -231,7 +231,7 @@ function CurrentStateBadge({ children }: { children: ReactNode }) {
         }}
       >
         {words.now}
-      </span>
+      </span></Tooltip>
     </div>
   );
 }

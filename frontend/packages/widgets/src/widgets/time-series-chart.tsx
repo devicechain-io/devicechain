@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 // timeseries-chart — a live line chart of the rolling measurement window, one
 // series per measurement name. The window is seeded from bucketedMeasurements
 // history (via useMeasurementStream's initialSamples) and extended by the live tail. An
@@ -229,10 +230,9 @@ function SpanBadge({ widget, data }: { widget: WidgetProps['widget']; data: Meas
   const text = [showSpan ? label : '', cutAt ? words.from(time) : ''].filter(Boolean).join(' · ');
   const title = [showSpan ? words.pinned(label) : '', cutAt ? words.cut(time, label) : ''].filter(Boolean).join(' ');
   return (
-    <span
+    <Tooltip text={title}><span
       data-chart-span={showSpan ? label : ''}
       data-chart-truncated={cutAt ? '' : undefined}
-      title={title}
       style={{
         position: 'absolute',
         top: spaceVar(1),
@@ -247,7 +247,7 @@ function SpanBadge({ widget, data }: { widget: WidgetProps['widget']; data: Meas
       }}
     >
       {text}
-    </span>
+    </span></Tooltip>
   );
 }
 

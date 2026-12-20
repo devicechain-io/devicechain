@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Disclosure } from './controls/disclosure';
 // The event-marker feed of a time-series chart: the alarms and commands of the chart's device inside
 // the chart's range, drawn as markers (event-markers-model.ts) and listed under the chart. Loaded on
 // first use (connected-widget.tsx imports it dynamically), so a board whose charts have the markers
@@ -234,10 +235,7 @@ function EventList({
   other?: boolean;
 }) {
   return (
-    // A native disclosure: reachable and operable from the keyboard, with the canvas's tooltips
-    // as its pointer-and-touch counterpart.
-    <details data-chart-events-other={other ? '' : undefined}>
-      <summary style={{ cursor: 'pointer' }}>{label}</summary>
+    <Disclosure data-chart-events-other={other ? '' : undefined} label={label}>
       {/* The list scrolls past a few rows, so it takes focus: a keyboard can only scroll what it can reach. */}
       <ul tabIndex={0} aria-label={label} style={{ margin: 0, padding: 0, listStyle: 'none', maxHeight: 96, overflowY: 'auto' }}>
         {[...events].reverse().map((e) => (
@@ -258,6 +256,6 @@ function EventList({
           </li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   );
 }

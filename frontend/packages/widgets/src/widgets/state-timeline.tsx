@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 // state-timeline -- discrete states over time: one lane per measurement, each lane a strip of runs
 // ("running", "stopped", "fault") across the board's span. The states are the threshold bands the
 // measurement's bucket averages fall in, so a 0/1/2 machine-state signal with three labelled
@@ -129,11 +130,9 @@ function Ready({ widget, history, strings }: { widget: WidgetProps['widget']; hi
                   <span style={{ width: LANE_NAME_PX, flexShrink: 0, fontSize: fontVar('sm'), overflowWrap: 'anywhere', lineHeight: 1.15 }}>{lane.measurement}</span>
                   <div role="img" aria-label={laneDescription(lane, share, bands, strings, when)} style={{ position: 'relative', flex: '1 1 0', minWidth: 0, height: '100%', minHeight: '1.25rem', maxHeight: '3rem' }}>
                     {lane.segments.map((s) => (
-                      <div
-                        key={s.from}
+                      <Tooltip key={s.from} text={strings.segment(stateLabel(s.state, bands, strings), when(s.from), when(s.to))}><div
                         data-segment={String(s.state)}
                         data-threshold-level={typeof s.state === 'number' && s.state >= 0 ? bands[s.state]?.level : undefined}
-                        title={strings.segment(stateLabel(s.state, bands, strings), when(s.from), when(s.to))}
                         style={{
                           position: 'absolute',
                           top: 0,
@@ -143,7 +142,7 @@ function Ready({ widget, history, strings }: { widget: WidgetProps['widget']; hi
                           boxSizing: 'border-box',
                           ...fill(s.state),
                         }}
-                      />
+                      /></Tooltip>
                     ))}
                   </div>
                 </div>
@@ -155,7 +154,7 @@ function Ready({ widget, history, strings }: { widget: WidgetProps['widget']; hi
             </div>
           </div>
         )}
-        <div data-state-legend="" style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(3), alignItems: 'center', fontSize: fontVar('xs'), color: css('muted-foreground') }} title={strings.basisTitle(bucket)}>
+        <Tooltip text={strings.basisTitle(bucket)}><div data-state-legend="" style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(3), alignItems: 'center', fontSize: fontVar('xs'), color: css('muted-foreground') }}>
           {used.map((k) => (
             <span key={String(k)} data-legend-state={String(k)} style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(1) }}>
               <span aria-hidden="true" style={{ width: '0.8em', height: '0.8em', borderRadius: 2, boxSizing: 'border-box', ...fill(k) }} />
@@ -165,7 +164,7 @@ function Ready({ widget, history, strings }: { widget: WidgetProps['widget']; hi
           <span data-state-basis={bucket} style={{ marginLeft: 'auto' }}>
             {strings.basis(bucket)}
           </span>
-        </div>
+        </div></Tooltip>
       </div>
     </WidgetFrame>
   );

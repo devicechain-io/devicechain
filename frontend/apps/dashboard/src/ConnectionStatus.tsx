@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../../../packages/widgets/src/controls/tooltip';
 // The header's live-data state: live, reconnecting or offline. Kept apart from App.tsx so the
 // header gains one element and nothing else.
 
@@ -16,7 +17,7 @@ export function ConnectionStatus({ hub, onlyWhenDown = false }: { hub: Dashboard
   const state = useHubConnectionState(hub);
   if (onlyWhenDown && state === 'live') return null;
   return (
-    <span title={t('connectionLabel')} style={{ flex: '0 0 auto' }}>
+    <Tooltip text={t('connectionLabel')}><span style={{ flex: '0 0 auto' }}>
       <HubConnectionBadge
         state={state}
         labels={{
@@ -25,6 +26,6 @@ export function ConnectionStatus({ hub, onlyWhenDown = false }: { hub: Dashboard
           offline: t('connectionOffline'),
         }}
       />
-    </span>
+    </span></Tooltip>
   );
 }

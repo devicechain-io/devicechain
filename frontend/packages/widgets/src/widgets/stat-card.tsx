@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 // stat-card -- one statistic of one measurement over a span: its minimum, maximum, average, sum,
 // the number of readings, or its latest reading. The figure is the server's exact aggregate over
 // the span the board is set to (or the span this card is pinned to), and the card says which span
@@ -115,13 +116,12 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
           ? { width: Math.round(size.width * BESIDE_FIGURE_SHARE), height: size.height }
           : { width: size.width, height: Math.max(0, size.height - room - (showTrend ? sparkHeight : 0)) };
         return (
-          <div
+          <Tooltip text={band?.label}><div
             data-stat={reading.stat}
             data-stat-span={reading.spanSeconds}
             data-stat-layout={beside ? 'beside' : 'under'}
             data-stat-trend={showTrend ? points.length : undefined}
             data-threshold-level={band?.level}
-            title={band?.label}
             style={{
               display: 'flex',
               flexDirection: beside ? 'row' : 'column',
@@ -174,7 +174,7 @@ export function StatCard({ widget, data }: WidgetProps<AggregateStreamState & { 
               {caption(reading, strings.stats)}
             </div>
             {data.comparison && <PeriodDelta comparison={data.comparison} polarity={polarity} precision={isCount ? 0 : precision} unit={isCount ? undefined : unit} />}
-          </div>
+          </div></Tooltip>
         );
       }}
     </WidgetFrame>

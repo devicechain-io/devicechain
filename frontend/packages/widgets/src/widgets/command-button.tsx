@@ -1,6 +1,10 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../controls/base';
+import { CheckField, TextField } from '../controls/base';
+import { isNumericText, NumberField } from '../controls/number-field';
+import { Select } from '../controls/select';
 // command-button — issue a device command from the dashboard and watch its delivery
 // lifecycle (command-delivery). The console bakes a command definition into the widget's
 // options at author time (its name + parameterSchema); this renders a typed form from
@@ -142,6 +146,12 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
   const send = () => {
     if (!canSend) return;
     const found = validateParams(params, values);
+    for (const param of params) {
+      const value = values[param.name];
+      if (!param.enum?.length && (param.dataType === 'INT' || param.dataType === 'DOUBLE') && value && !isNumericText(value)) {
+        found[param.name] = strings.number;
+      }
+    }
     const active = Object.fromEntries(Object.entries(found).filter(([, v]) => v));
     if (Object.keys(active).length > 0) {
       setErrors(active);
@@ -193,7 +203,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 ),
               )}
 
-              <button
+              <Button
                 type="button"
                 style={{ ...sendButton, opacity: canSend ? 1 : 0.55, cursor: canSend ? 'pointer' : 'not-allowed' }}
                 disabled={!canSend}
@@ -201,7 +211,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 onClick={send}
               >
                 {pending ? strings.sending : strings.send(commandLabel ?? '')}
-              </button>
+              </Button>
 
               {!canWrite ? (
                 <div style={hint}>{strings.noPermission}</div>
@@ -279,21 +289,15 @@ function ParamInput({
   // input with the declared bounds; everything else → text.
   if (param.enum && param.enum.length > 0) {
     return (
-      <select id={id} style={inputStyle} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        {!param.required ? <option value="">—</option> : null}
-        {param.enum.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
-      </select>
+      <Select id={id} style={inputStyle} value={value} disabled={disabled} onValueChange={onChange}
+        options={[...(!param.required ? [{ value: '', label: '—' }] : []),
+          ...param.enum.map((option) => ({ value: option, label: option }))]} />
     );
   }
   if (param.dataType === 'BOOLEAN') {
     return (
-      <input
+      <CheckField
         id={id}
-        type="checkbox"
         style={{ width: 16, height: 16 }}
         checked={parseBool(value)}
         disabled={disabled}
@@ -302,16 +306,16 @@ function ParamInput({
     );
   }
   const numeric = param.dataType === 'INT' || param.dataType === 'DOUBLE';
+  if (numeric) return <NumberField id={id} style={inputStyle} value={value} disabled={disabled}
+    min={param.minValue ?? undefined} max={param.maxValue ?? undefined}
+    step={param.dataType === 'INT' ? 1 : undefined} placeholder={param.default ?? undefined}
+    onValueChange={onChange} />;
   return (
-    <input
+    <TextField
       id={id}
-      type={numeric ? 'number' : 'text'}
       style={inputStyle}
       value={value}
       disabled={disabled}
-      min={param.minValue ?? undefined}
-      max={param.maxValue ?? undefined}
-      step={param.dataType === 'INT' ? 1 : 'any'}
       placeholder={param.default ?? undefined}
       onChange={(e) => onChange(e.target.value)}
     />

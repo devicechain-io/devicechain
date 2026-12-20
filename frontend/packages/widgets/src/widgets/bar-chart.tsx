@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 // bar-chart -- one bar per measurement, each as tall as that measurement's latest reading. The
 // categories are the measurements the datasource names (in that order, or sorted by value); one
 // that has not reported yet keeps its label with no bar rather than vanishing or reading zero.
@@ -114,7 +115,7 @@ function DeviceBars({
 }
 
 // "abcdefgh" fitted to `chars` characters: cut and ended with an ellipsis. The full text stays in
-// the element's <title>, so nothing is lost to the trim.
+// the bar's tooltip and the chart's accessible name.
 export function fitLabel(label: string, chars: number): string {
   if (chars < 2) return '';
   return label.length <= chars ? label : `${label.slice(0, Math.max(1, chars - 1))}…`;
@@ -234,8 +235,7 @@ function Bars({
         const lo = Math.min(zero, end);
         const hi = Math.max(zero, end);
         return (
-          <g key={item.key ?? item.label} data-bar={item.label} data-value={v ?? undefined}>
-            <title>{`${item.label}: ${v === null ? '—' : withUnit(v)}`}</title>
+          <Tooltip key={item.key ?? item.label} text={`${item.label}: ${v === null ? '—' : withUnit(v)}`}><g data-bar={item.label} data-value={v ?? undefined} tabIndex={label !== item.label ? 0 : undefined}>
             {v === null ? null : horizontal ? (
               <rect x={x0 + lo} y={centre - thick / 2} width={Math.max(1, hi - lo)} height={thick} style={{ fill: css('chart-1') }} />
             ) : (
@@ -260,7 +260,7 @@ function Bars({
             >
               {label}
             </text>
-          </g>
+          </g></Tooltip>
         );
       })}
     </svg>

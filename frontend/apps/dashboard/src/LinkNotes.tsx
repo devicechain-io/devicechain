@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../../../packages/widgets/src/controls/base';
 // Notes a kiosk must show even with no header: a link part that was set aside, a board the playlist
 // skipped. A wall display has nobody looking at a console, so a typo in its address that only
 // warned there would never be seen; this says so on the page, small, and can be dismissed.
@@ -91,14 +92,14 @@ export function NoteStack({ notes, onDismiss }: { notes: Note[]; onDismiss: (id:
           }}
         >
           <span style={{ flex: '1 1 auto', overflowWrap: 'anywhere' }}>{note.text}</span>
-          <button
+          <Button
             type="button"
             aria-label={t('view:rotateDismiss')}
             onClick={() => onDismiss(note.id)}
             style={{ flex: '0 0 auto', border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '0 2px' }}
           >
             ×
-          </button>
+          </Button>
         </div>
       ))}
     </div>

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../controls/base';
 // command-toggle — sends a command carrying ONE boolean parameter, one command per click.
 //
 // 🔴 THE SWITCH SHOWS THE LAST VALUE SENT, NOT THE DEVICE'S STATE. It rests where the newest
@@ -169,7 +170,7 @@ function ToggleBody({
       {unknown ? (
         <div role="group" aria-label={label} aria-describedby={sender.readOnlyReason ? `${captionId} ${readOnlyId(captionId)}` : captionId} data-toggle-choose="" style={{ display: 'flex', gap: spaceVar(2) }}>
           {([true, false] as const).map((v) => (
-            <button
+            <Button
               key={String(v)}
               type="button"
               disabled={disabled}
@@ -190,11 +191,11 @@ function ToggleBody({
               }}
             >
               {v ? sender.strings.on : sender.strings.off}
-            </button>
+            </Button>
           ))}
         </div>
       ) : (
-        <button
+        <Button
           type="button"
           role="switch"
           aria-checked={checked}
@@ -257,7 +258,7 @@ function ToggleBody({
           >
             {word}
           </span>
-        </button>
+        </Button>
       )}
       {/* One row, so the short read-only caption costs no height at a two-row widget's minimum span. */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: spaceVar(2) }}>

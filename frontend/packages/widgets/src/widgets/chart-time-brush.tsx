@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../controls/base';
+import { Slider } from '../controls/slider';
 import { MIN_ABSOLUTE_SPAN_SECONDS, rangeEnd, type TimeRangeState } from '@devicechain/dashboards';
 import { fontVar, formatDateTime, spaceVar, useWidgetTimeZone } from '@devicechain/widget-sdk';
 import { EChart, useChartTheme, type EChartOption } from '@devicechain/widget-sdk/echarts';
@@ -63,31 +65,31 @@ export function ChartTimeBrush({ option, range, apply }: ChartTimeBrushProps) {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div style={{ flex: 1, minHeight: 0 }}><EChart option={selectedOption} /></div>
       <div style={{ padding: spaceVar(1), fontSize: fontVar('sm') }}>
-        <button type="button" ref={openButton} onClick={open} aria-expanded={Boolean(selection)}>{words.brush}</button>
+        <Button type="button" ref={openButton} onClick={open} aria-expanded={Boolean(selection)}>{words.brush}</Button>
         {selection && (
           <div role="group" aria-label={words.brush}>
             <label style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1) }}>
               {words.from}
-              <input type="range" min={selection.min} max={selection.to - MIN_ABSOLUTE_SPAN_SECONDS}
+              <Slider aria-label={words.from} min={selection.min} max={selection.to - MIN_ABSOLUTE_SPAN_SECONDS}
                 value={selection.from} aria-valuetext={fromText}
-                onChange={(e) => setSelection({ ...selection, from: e.currentTarget.valueAsNumber })} />
+                onValueChange={(from) => setSelection({ ...selection, from })} />
               <span aria-hidden="true">{fromText}</span>
             </label>
             <label style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1) }}>
               {words.to}
-              <input type="range" min={selection.from + MIN_ABSOLUTE_SPAN_SECONDS} max={selection.max}
+              <Slider aria-label={words.to} min={selection.from + MIN_ABSOLUTE_SPAN_SECONDS} max={selection.max}
                 value={selection.to} aria-valuetext={toText}
-                onChange={(e) => setSelection({ ...selection, to: e.currentTarget.valueAsNumber })} />
+                onValueChange={(to) => setSelection({ ...selection, to })} />
               <span aria-hidden="true">{toText}</span>
             </label>
-            <button type="button" onClick={() => {
+            <Button type="button" onClick={() => {
               if (apply(selection.from * 1000, selection.to * 1000) !== undefined) {
                 setInvalid(true);
                 return;
               }
               setSelection(undefined);
-            }}>{words.apply}</button>{' '}
-            <button type="button" onClick={() => { setSelection(undefined); openButton.current?.focus(); }}>{words.cancel}</button>
+            }}>{words.apply}</Button>{' '}
+            <Button type="button" onClick={() => { setSelection(undefined); openButton.current?.focus(); }}>{words.cancel}</Button>
             {invalid && <div role="alert">{words.invalid}</div>}
           </div>
         )}

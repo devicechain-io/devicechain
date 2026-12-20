@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from './controls/base';
 // What a host shows INSTEAD of the board when a deep link could not be honoured (see
 // useBoundDevices). One presentational component for every host, so the console and the /dash
 // viewer cannot word a refusal differently or, worse, disagree about whether to show the board.
@@ -61,13 +62,13 @@ export function BoundDevicesNotice({ title, lines, dismissLabel, onDismiss, retr
       </ul>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {retryLabel && onRetry ? (
-          <button type="button" style={button} onClick={onRetry} data-testid="bound-devices-retry">
+          <Button type="button" style={button} onClick={onRetry} data-testid="bound-devices-retry">
             {retryLabel}
-          </button>
+          </Button>
         ) : null}
-        <button type="button" style={button} onClick={onDismiss} data-testid="bound-devices-dismiss">
+        <Button type="button" style={button} onClick={onDismiss} data-testid="bound-devices-dismiss">
           {dismissLabel}
-        </button>
+        </Button>
       </div>
     </div>
   );

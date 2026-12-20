@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../controls/base';
 // The tab strip of an alarm table grouped by device type: "All", then one tab per type, each with an
 // attention badge. A small accessible tablist built here because the widget packages carry no UI kit.
 //
@@ -86,7 +87,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
         const tab = token === null ? undefined : tabs[i - 1];
         const active = token === current;
         return (
-          <button
+          <Button
             key={token ?? '\u0000all'}
             ref={(el) => {
               if (el) refs.current.set(token, el);
@@ -106,7 +107,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
             {tab && tab.active > 0 ? (
               <Badge tab={tab} colors={severity} strings={strings} />
             ) : null}
-          </button>
+          </Button>
         );
       })}
     </div>

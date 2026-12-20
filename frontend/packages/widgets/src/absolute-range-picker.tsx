@@ -1,15 +1,18 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from './controls/base';
+import { DateTimeField, validDateTime } from './controls/date-time-field';
 // The from-to picker for an absolute time range. Its own chunk: the time-range bar imports it on the
 // first click of "Custom", so a board that never opens it never downloads it (and the bar itself,
 // which every board with a header carries, stays small).
 //
-// The two fields are the browser's own `datetime-local` inputs, which read and write the VIEWER'S
+// The two fields read and write civil time in the VIEWER'S
 // zone. That zone is printed beside them, always, because "02:00" means nothing without one; the
 // window is stored as instants, and the link it offers is in UTC.
 
 import type { AbsoluteRange, AbsoluteRangeProblem } from '@devicechain/dashboards';
+import { viewerLocale } from '@devicechain/widget-sdk';
 import { useId, useState, type CSSProperties } from 'react';
 
 export interface AbsolutePickerLabels {
@@ -92,8 +95,14 @@ export default function AbsoluteRangePicker({
   const [problem, setProblem] = useState<AbsoluteRangeProblem | undefined>();
   const { zone, offset } = zoneInfo();
   const max = toLocalInput(now);
+  const locale = viewerLocale();
 
   const submit = () => {
+    const valid = (value: string) => validDateTime(value) && value <= max;
+    if (!valid(from) || !valid(to)) {
+      setProblem(from > max || to > max ? 'future' : 'unparseable');
+      return;
+    }
     const p = onApply(fromLocalInput(from), fromLocalInput(to));
     setProblem(p);
   };
@@ -102,6 +111,7 @@ export default function AbsoluteRangePicker({
     <form
       data-absolute-picker=""
       aria-label={labels.custom}
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -124,32 +134,32 @@ export default function AbsoluteRangePicker({
       }}
     >
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <label htmlFor={`${id}-from`} style={field}>
-          {labels.from}
-          <input
+        <div style={field}>
+          <label htmlFor={`${id}-from`}>{labels.from}</label>
+          <DateTimeField
             id={`${id}-from`}
+            locale={locale}
             data-absolute-from=""
-            type="datetime-local"
             value={from}
             max={max}
             required
-            onChange={(e) => setFrom(e.target.value)}
+            onValueChange={setFrom}
             style={input}
           />
-        </label>
-        <label htmlFor={`${id}-to`} style={field}>
-          {labels.to}
-          <input
+        </div>
+        <div style={field}>
+          <label htmlFor={`${id}-to`}>{labels.to}</label>
+          <DateTimeField
             id={`${id}-to`}
+            locale={locale}
             data-absolute-to=""
-            type="datetime-local"
             value={to}
             max={max}
             required
-            onChange={(e) => setTo(e.target.value)}
+            onValueChange={setTo}
             style={input}
           />
-        </label>
+        </div>
       </div>
       <div data-absolute-zone="" style={{ fontSize: 12, color: 'hsl(var(--muted-foreground))' }}>
         {labels.zone(zone, offset)}
@@ -160,12 +170,12 @@ export default function AbsoluteRangePicker({
         </div>
       ) : null}
       <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-        <button type="button" onClick={onCancel} style={action(false)}>
+        <Button type="button" onClick={onCancel} style={action(false)}>
           {labels.cancel}
-        </button>
-        <button type="submit" data-absolute-apply="" style={action(true)}>
+        </Button>
+        <Button type="submit" data-absolute-apply="" style={action(true)}>
           {labels.apply}
-        </button>
+        </Button>
       </div>
     </form>
   );

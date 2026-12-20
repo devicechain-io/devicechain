@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 import { DeviceDrill } from '../device-drill';
 
 import { OpenBoardButton, useOpenBoard } from '../board-navigation';
@@ -129,9 +130,8 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
         const labelBeside = !!bandLabel && !labelBelow;
         const showTimestamp = !comparison && spare - (labelBelow ? labelRoom : 0) >= TIMESTAMP_ROOM_PX * scale;
         const valueNode = (
-          <div
+          <Tooltip text={band?.label}><div
             data-threshold-level={band?.level}
-            title={band?.label}
             style={{
               fontSize: valueFont,
               fontWeight: 600,
@@ -156,7 +156,7 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
                 {unit}
               </span>
             ) : null}
-          </div>
+          </div></Tooltip>
         );
         return (
           <div

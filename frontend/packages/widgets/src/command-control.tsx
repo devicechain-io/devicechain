@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from './controls/tooltip';
 // What the command slider and toggle share beyond the pure logic: the send itself (one at a time,
 // the permission gate, the refusal's reason), the "last sent" caption with its delivery status, and
 // the explained empty state. Neither control shows device state: the caption names what was SENT.
@@ -179,9 +180,9 @@ export function ControlNotes({ sender, captionId }: { sender: CommandSender; cap
         </span>
       ) : null}
       {sender.readOnlyReason ? (
-        <div data-read-only="" title={sender.readOnlyReason} style={{ ...note, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <Tooltip text={sender.readOnlyReason}><div data-read-only="" style={{ ...note, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {sender.strings.viewOnly}
-        </div>
+        </div></Tooltip>
       ) : null}
       {sender.error ? (
         <div role="alert" style={{ ...note, color: commandStatusInk('FAILED') }}>
@@ -238,13 +239,12 @@ export function LastSentCaption({
           <span>{strings.lastSent}:</span>
           <span style={{ color: css('foreground'), fontWeight: 600 }}>{format(last.value)}</span>
           <span aria-hidden="true">·</span>
-          <span
-            title={last.status}
+          <Tooltip text={last.status}><span
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: commandStatusInk(last.status), fontWeight: 600 }}
           >
             <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: commandStatusInk(last.status) }} />
             {word}
-          </span>
+          </span></Tooltip>
         </>
       ) : (
         <span>{truncated ? strings.beyondHistory : strings.nothingSent}</span>

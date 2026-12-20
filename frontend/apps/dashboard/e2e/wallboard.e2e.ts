@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { strFromU8, unzipSync } from 'fflate';
@@ -8,19 +9,21 @@ import { strFromU8, unzipSync } from 'fflate';
 const start = '2026-12-08T12:00:00Z';
 const end = '2026-12-08T13:00:00Z';
 const datasource = { kind: 'slot', slot: 'pump', measurements: ['temperature'] };
-const layout = (row: number) => ({ base: { mode: 'grid', col: 0, row, cols: 4, rows: 3 } });
+const layout = (row: number) => ({ base: { mode: 'grid', col: 0, row, cols: 12, rows: 3 } });
 const definition = {
   schemaVersion: 1,
   title: 'Pump wallboard',
-  canvas: { columns: 4 },
+  canvas: { columns: 12, depth: 'glass' },
   slots: { pump: { type: 'device', label: 'Pump', defaultBinding: { kind: 'device', deviceToken: 'pump-1' } } },
   widgets: [
     { id: 'history', type: 'history-table', layout: layout(0), datasource, options: { title: 'Pump history' } },
-    { id: 'chart', type: 'timeseries-chart', layout: layout(3), datasource, options: { title: 'Pump trend' } },
+    { id: 'chart', type: 'timeseries-chart', layout: layout(3), datasource, options: { title: 'Pump trend', timeBrush: true } },
   ],
 };
 
-async function openWallboard(page: Page, theme: string, palette: string) {
+async function openWallboard(page: Page, theme: string, palette: string, {
+  width = 360, locale = 'en', kiosk = false,
+} = {}) {
   let failure = false;
   const reads: { deviceToken: string; startTime: string; endTime: string }[] = [];
   const token = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.s`;
@@ -47,8 +50,10 @@ async function openWallboard(page: Page, theme: string, palette: string) {
     }
     return reply({ tenantBasemap: null });
   });
-  await page.setViewportSize({ width: 360, height: 800 });
+  await page.addInitScript((language) => localStorage.setItem('dc.locale', language), locale);
+  await page.setViewportSize({ width, height: 800 });
   const search = new URLSearchParams({ dashboard: 'wall', theme, palette, from: start, to: end, 'bind.pump': 'pump-2' });
+  if (kiosk) search.set('kiosk', '1');
   await page.goto(`/dash/?${search}`);
   return { reads, fail: () => { failure = true; } };
 }
@@ -100,3 +105,72 @@ for (const theme of ['light', 'dark']) {
     });
   }
 }
+
+test.describe('wallboard range controls', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  for (const { name, civilFrom, civilTo, from, to } of [
+    { name: 'spring gap', civilFrom: '2026-03-08 02:15', civilTo: '2026-03-08 04:15', from: '2026-03-08T07:15:00.000Z', to: '2026-03-08T08:15:00.000Z' },
+    { name: 'fall fold', civilFrom: '2026-11-01 01:15', civilTo: '2026-11-01 02:15', from: '2026-11-01T05:15:00.000Z', to: '2026-11-01T07:15:00.000Z' },
+  ]) {
+    test(`the absolute picker and time brush keep the same instants across the ${name}`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2026-12-09T12:00:00Z'));
+      await openWallboard(page, 'light', 'standard', { width: 1200 });
+      await page.getByRole('button', { name: 'Custom range' }).click();
+      await page.getByRole('textbox', { name: 'From' }).fill(civilFrom);
+      await page.getByRole('textbox', { name: 'To' }).fill(civilTo);
+      await page.getByRole('button', { name: 'Apply', exact: true }).click();
+      const fixed = page.locator('[data-time-range-absolute]');
+      await expect(fixed).toHaveAttribute('aria-description', `${from} – ${to} (UTC)`);
+
+      await page.getByRole('button', { name: 'Select time range' }).click();
+      await page.getByRole('slider', { name: 'Selection start' }).press('ArrowRight');
+      await page.getByRole('slider', { name: 'Selection end' }).press('ArrowLeft');
+      await page.getByRole('button', { name: 'Apply to board' }).click();
+      const movedFrom = new Date(Date.parse(from) + 1000).toISOString();
+      const movedTo = new Date(Date.parse(to) - 1000).toISOString();
+      await expect(fixed).toHaveAttribute('aria-description', `${movedFrom} – ${movedTo} (UTC)`);
+    });
+  }
+
+  for (const theme of ['light', 'dark']) {
+    for (const [width, locale, calendar] of [
+      [1440, 'es', 'Abrir calendario'],
+      [390, 'zh-CN', '打开日历'],
+    ] as const) {
+      test(`opens a ${locale} calendar on a ${width}px ${theme} depth board`, async ({ page }) => {
+        await openWallboard(page, theme, 'standard', { width, locale });
+        await expect(page.locator('[data-dc-depth="glass"]')).toBeVisible();
+        await page.locator('[data-time-range-custom]').click();
+        await page.getByRole('button', { name: calendar }).first().click();
+        const grid = page.getByRole('grid');
+        await expect(grid).toBeVisible();
+        expect((await grid.boundingBox())!.width).toBeLessThan(width);
+        if (process.env.C16_SHOTS_DIR) {
+          await page.screenshot({ path: join(process.env.C16_SHOTS_DIR, `board-${theme}-${width}-${locale}.png`) });
+        }
+        await page.keyboard.press('ArrowRight');
+        await expect(grid.getByRole('button', { name: locale === 'es' ? /, 9 de diciembre/ : /12月9日/ })).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(grid).toBeHidden();
+        await expect(page.getByRole('button', { name: calendar }).first()).toBeFocused();
+      });
+    }
+  }
+
+  test('keeps popups inside the fullscreen element and kiosk chrome available', async ({ page }) => {
+    await openWallboard(page, 'dark', 'standard', { width: 390, kiosk: true });
+    const fullscreen = page.locator('[data-shot="dash-fullscreen"] button');
+    await fullscreen.click();
+    await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+
+    await openWallboard(page, 'dark', 'standard', { width: 390 });
+    await page.locator('[data-time-range-custom]').evaluate((button) => {
+      button.addEventListener('click', () => void button.closest('header')?.requestFullscreen(), { once: true });
+    });
+    await page.locator('[data-time-range-custom]').click();
+    await page.getByRole('button', { name: 'Open calendar' }).first().click();
+    await expect(page.getByRole('grid')).toBeVisible();
+    expect(await page.getByRole('grid').evaluate((grid) => document.fullscreenElement?.contains(grid))).toBe(true);
+  });
+});

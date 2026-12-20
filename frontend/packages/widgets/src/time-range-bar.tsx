@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from './controls/tooltip';
+import { Button } from './controls/base';
 // The viewer's time-range control: the presets, a pause, the "Paused" indicator, and a custom
 // from-to window (picked in a lazily loaded panel, or opened from a `?from=&to=` link). One
 // component for every host (the console viewer, the /dash app), so the two cannot disagree about
@@ -27,6 +29,7 @@ import {
   type TimeRangeState,
 } from '@devicechain/dashboards';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
+import { Popup } from './controls/popup';
 import type { AbsolutePickerLabels } from './absolute-range-picker';
 import { timeRangeStrings } from './time-range-strings';
 
@@ -142,10 +145,9 @@ export function PausedIndicator({
 }) {
   const time = pausedAt === undefined ? undefined : new Date(pausedAt).toLocaleTimeString();
   return (
-    <span
+    <Tooltip text={time ? labels.pausedAt(time) : labels.paused}><span
       role="status"
       data-time-range-paused=""
-      title={time ? labels.pausedAt(time) : labels.paused}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -167,7 +169,7 @@ export function PausedIndicator({
       <span data-time-range-actions-live="" style={{ fontWeight: 400, textTransform: 'none' }}>
         {`· ${labels.actionsLive}`}
       </span>
-    </span>
+    </span></Tooltip>
   );
 }
 
@@ -190,10 +192,9 @@ export function AbsoluteIndicator({
   const l = absoluteLabels(labels);
   const utc = absoluteToParams(absolute);
   return (
-    <span
+    <Tooltip text={`${utc.from} – ${utc.to} (UTC)`}><span
       role="status"
       data-time-range-absolute=""
-      title={`${utc.from} – ${utc.to} (UTC)`}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -215,7 +216,7 @@ export function AbsoluteIndicator({
       <span data-time-range-actions-live="" style={{ fontWeight: 400 }}>
         {`· ${labels.actionsLive}`}
       </span>
-    </span>
+    </span></Tooltip>
   );
 }
 
@@ -282,6 +283,12 @@ export function TimeRangeBar({
     );
   };
 
+  const customButton = useRef<HTMLButtonElement>(null);
+  const closePicker = () => {
+    setOpen(false);
+    customButton.current?.focus();
+  };
+
   const copyLink = () => {
     if (!abs) return;
     navigator.clipboard?.writeText(absoluteLinkFor(window.location.href, abs)).then(
@@ -304,12 +311,12 @@ export function TimeRangeBar({
         {/* A board default that is none of the presets (two hours, say) is still the selected span,
           shown under its own label rather than silently looking like another preset. */}
         {!abs && preset === undefined ? (
-          <button type="button" aria-pressed="true" data-range={spanLabel(state.spanSeconds)} style={button(true)}>
+          <Button type="button" aria-pressed="true" data-range={spanLabel(state.spanSeconds)} style={button(true)}>
             {spanLabel(state.spanSeconds)}
-          </button>
+          </Button>
         ) : null}
         {TIME_RANGE_PRESETS.map((p) => (
-          <button
+          <Button
             key={p.id}
             type="button"
             aria-pressed={p.id === preset}
@@ -318,50 +325,51 @@ export function TimeRangeBar({
             style={button(p.id === preset)}
           >
             {p.id}
-          </button>
+          </Button>
         ))}
-        <button
+        <Button
           type="button"
           aria-pressed={abs !== undefined}
           aria-expanded={open}
+          ref={customButton}
           data-time-range-custom=""
           onClick={openPicker}
           style={button(abs !== undefined)}
         >
           {l.custom}
-        </button>
+        </Button>
         {abs ? (
           <>
-            <button type="button" data-time-range-live="" onClick={() => controls.resume()} style={button(false)}>
+            <Button type="button" data-time-range-live="" onClick={() => controls.resume()} style={button(false)}>
               {l.backToLive}
-            </button>
-            <button type="button" data-time-range-copy="" onClick={copyLink} style={button(false)}>
+            </Button>
+            <Button type="button" data-time-range-copy="" onClick={copyLink} style={button(false)}>
               {copied ? l.linkCopied : l.copyLink}
-            </button>
+            </Button>
             <AbsoluteIndicator absolute={abs} labels={labels} />
           </>
         ) : (
           <>
-            <button type="button" aria-pressed={state.paused} data-time-range-pause="" onClick={onPause} style={button(state.paused)}>
+            <Button type="button" aria-pressed={state.paused} data-time-range-pause="" onClick={onPause} style={button(state.paused)}>
               {state.paused ? labels.resume : labels.pause}
-            </button>
+            </Button>
             {state.paused ? <PausedIndicator pausedAt={state.pausedAt} labels={labels} /> : null}
           </>
         )}
       </div>
-      {open && Picker ? (
-        <div style={{ position: 'absolute', right: 0, top: '100%', marginTop: 6, zIndex: 30 }}>
+      {open && Picker && customButton.current ? (
+        <Popup anchor={customButton.current} style={{ border: 0 }}>
           <Picker
             initial={abs}
             labels={l}
             onApply={(from, to) => {
               const problem = controls.setAbsolute(from, to);
-              if (!problem) setOpen(false);
+              if (!problem) closePicker();
               return problem;
             }}
-            onCancel={() => setOpen(false)}
+            onCancel={closePicker}
           />
-        </div>
+        </Popup>
       ) : null}
       {loadFailed ? (
         <div role="alert" data-time-range-load-failed="" style={{ fontSize: 12, color: 'hsl(var(--destructive))' }}>
@@ -375,9 +383,9 @@ export function TimeRangeBar({
           style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 4, fontSize: 12, color: 'hsl(var(--muted-foreground))' }}
         >
           <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{notice}</span>
-          <button type="button" onClick={() => setNoticeShown(false)} style={{ ...button(false), flex: '0 0 auto' }}>
+          <Button type="button" onClick={() => setNoticeShown(false)} style={{ ...button(false), flex: '0 0 auto' }}>
             {l.dismiss}
-          </button>
+          </Button>
         </div>
       ) : null}
     </div>

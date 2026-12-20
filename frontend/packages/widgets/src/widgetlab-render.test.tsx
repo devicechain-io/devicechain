@@ -536,7 +536,7 @@ describe('the gallery widgets draw their data', () => {
     // On / Off choice), and the setpoint slider reads the round-trip row above.
     let checked = 0;
     for (const [type, role] of [
-      ['command-slider', 'input[type="range"]'],
+      ['command-slider', '[role="slider"]'],
       ['command-toggle', 'button[role="switch"], [data-toggle-choose] button'],
     ] as const) {
       for (const widget of galleryWidgets(type)) {
@@ -545,7 +545,7 @@ describe('the gallery widgets draw their data', () => {
         expect(container.querySelector('[data-control-empty]')?.textContent, `${widget.id} refused to draw`).toBeUndefined();
         expect(container.querySelector(role), `${widget.id} (${type}) drew no ${role}`).not.toBeNull();
         if (type === 'command-slider') {
-          expect((container.querySelector('input[type="range"]') as HTMLInputElement).value).toBe('22');
+          expect(container.querySelector('[role="slider"]')?.getAttribute('aria-valuenow')).toBe('22');
           expect(container.querySelector('[data-last-sent]')?.textContent).toMatch(/Last sent.*22.*Delivered/);
         }
         cleanup();

@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { TextAreaField, TextField } from '../../../packages/widgets/src/controls/base';
 // The standalone dashboard viewer — the ADR-039 reference external embedder. It
 // proves the embed story: bring your OWN auth (its own login, NOT the console's
 // dc-auth session), load a definition + an optional binding manifest, and render
@@ -997,7 +999,7 @@ function ListItemButton({
   disabled: boolean;
 }) {
   return (
-    <button
+    <Button
       type="button"
       data-shot="dash-list-item"
       onClick={onClick}
@@ -1018,7 +1020,7 @@ function ListItemButton({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -1405,7 +1407,7 @@ function LocaleSwitcher() {
       {SUPPORTED_LOCALES.map(({ code, label, badge }) => {
         const current = code === active;
         return (
-          <button
+          <Button
             key={code}
             type="button"
             onClick={() => setUserLocale(code)}
@@ -1427,7 +1429,7 @@ function LocaleSwitcher() {
               {badge}
             </span>
             <span>{label}</span>
-          </button>
+          </Button>
         );
       })}
     </div>
@@ -1513,7 +1515,7 @@ function TextInput({
   'data-shot'?: string;
 }) {
   return (
-    <input
+    <TextField
       data-shot={shot}
       type={type}
       value={value}
@@ -1551,7 +1553,7 @@ function TextArea({
   placeholder?: string;
 }) {
   return (
-    <textarea
+    <TextAreaField
       value={value}
       onChange={(e) => onChange(e.target.value)}
       rows={rows}
@@ -1565,7 +1567,6 @@ function TextArea({
         border: '1px solid hsl(var(--input))',
         background: 'hsl(var(--background))',
         color: 'hsl(var(--foreground))',
-        resize: 'vertical',
       }}
     />
   );
@@ -1591,7 +1592,7 @@ function HeaderButton({
   'data-shot'?: string;
 }) {
   return (
-    <button
+    <Button
       data-shot={shot}
       type={type}
       onClick={onClick}
@@ -1609,6 +1610,6 @@ function HeaderButton({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }

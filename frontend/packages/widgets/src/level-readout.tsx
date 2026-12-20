@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from './controls/tooltip';
 // The fitted DOM readout and the explained empty state the level-and-indicator widgets share.
 // DOM, not canvas text, so the readability gate can measure it.
 
@@ -72,14 +73,13 @@ export function LevelReadout({ text, unit, color, position, size, scale, strings
         <span style={{ fontSize: half, color: css('muted-foreground'), marginLeft: spaceVar(1) }}>{unit}</span>
       ) : null}
       {marked ? (
-        <span
+        <Tooltip text={position === 'above' ? strings.aboveScale : strings.belowScale}><span
           role="img"
           aria-label={position === 'above' ? strings.aboveScale : strings.belowScale}
-          title={position === 'above' ? strings.aboveScale : strings.belowScale}
           style={{ fontSize: half, color: css('muted-foreground'), marginLeft: spaceVar(1) }}
         >
           {MARKER[position]}
-        </span>
+        </span></Tooltip>
       ) : null}
     </div>
   );
@@ -139,4 +139,3 @@ export function LevelEmpty({ message }: { message: string }) {
     </div>
   );
 }
-

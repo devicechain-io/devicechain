@@ -1,0 +1,46 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { cleanup, fireEvent, render, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { NumberField } from './number-field';
+import { Select } from './select';
+
+afterEach(cleanup);
+
+it('puts the popup in the shadow root and lets a keyboard choose across the popup boundary', () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const shadow = host.attachShadow({ mode: 'open' });
+  const container = shadow.appendChild(document.createElement('div'));
+  const pick = vi.fn();
+  const view = render(<Select aria-label="Machine" value="first" onValueChange={pick}
+    options={[{ value: 'first', label: 'First' }, { value: 'second', label: 'Second' }]} />, { container });
+  try {
+    const button = within(container).getByRole('combobox');
+    button.focus();
+    fireEvent.keyDown(button, { key: 'ArrowDown' });
+    const popup = shadow.querySelector('[role="listbox"]')!;
+    expect(popup).not.toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(shadow.activeElement).toBe(button);
+    fireEvent.keyDown(button, { key: 'End' });
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(pick).toHaveBeenCalledExactlyOnceWith('second');
+    expect(shadow.querySelector('[role="listbox"]')).toBeNull();
+  } finally {
+    view.unmount();
+    host.remove();
+  }
+});
+
+it('preserves the text of a decimal beyond binary floating-point precision and ignores the wheel', () => {
+  const value = '9007199254740993.01';
+  const change = vi.fn();
+  const view = render(<NumberField aria-label="Value" value={value} onValueChange={change} />);
+  const field = view.getByRole('spinbutton') as HTMLInputElement;
+  field.focus();
+  fireEvent.wheel(field, { deltaY: -100 });
+  expect(field.value).toBe(value);
+  expect(change).not.toHaveBeenCalled();
+});

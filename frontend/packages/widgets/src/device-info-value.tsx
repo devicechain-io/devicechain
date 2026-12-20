@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from './controls/tooltip';
 import { bandAt, css, fontVar, levelColor, type Threshold, type useSeverityColors } from '@devicechain/widget-sdk';
 
 import type { InfoCell } from './device-info-model';
@@ -19,13 +20,13 @@ export function DeviceInfoValue({ cell, words, colors, bands }: {
     ? levelColor(colors, level)
     : cell.sort === undefined ? css('muted-foreground') : undefined;
   return (
-    <span data-band={level} title={band?.label} style={{ color, overflowWrap: 'anywhere' }}>
+    <Tooltip text={band?.label}><span data-band={level} style={{ color, overflowWrap: 'anywhere' }}>
       {cell.time === undefined ? cell.text : <time dateTime={new Date(cell.time).toISOString()}>{cell.text}</time>}
       {cell.since !== undefined && (
         <span style={{ display: 'block', color: css('muted-foreground'), fontSize: fontVar('sm') }}>
           {words.since} <time dateTime={new Date(cell.since).toISOString()}>{formatLastSeen(cell.since)}</time>
         </span>
       )}
-    </span>
+    </span></Tooltip>
   );
 }

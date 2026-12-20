@@ -372,10 +372,10 @@ it('shows loaded alarm names and keeps originator tokens and alarm keys in toolt
     alarm({ token: 'a-2', originatorToken: 'kitchen', alarmKey: 'room-too-hot' }),
   ] });
   render(<AlarmTable widget={widget('alarm-table')} data={data} />);
-  expect(screen.getByText('Meeting room 3').closest('[title]')?.getAttribute('title')).toContain('thermostat-01');
-  expect(screen.getByText('Poor air quality').closest('[title]')?.getAttribute('title')).toContain('over-temperature');
-  expect(screen.getByText('kitchen').closest('[title]')?.getAttribute('title')).toBe('kitchen');
-  expect(screen.getByText('room-too-hot').closest('[title]')?.getAttribute('title')).toBe('room-too-hot');
+  expect(screen.getByText('Meeting room 3').closest('[aria-description]')?.getAttribute('aria-description')).toContain('thermostat-01');
+  expect(screen.getByText('Poor air quality').closest('[aria-description]')?.getAttribute('aria-description')).toContain('over-temperature');
+  expect(screen.getByText('kitchen').closest('[aria-description]')?.getAttribute('aria-description')).toBe('kitchen');
+  expect(screen.getByText('room-too-hot').closest('[aria-description]')?.getAttribute('aria-description')).toBe('room-too-hot');
 });
 
 it('shows known alarm units in the four-column layout and keeps a missing value bare', () => {

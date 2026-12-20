@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { TooltipButton, Tooltip } from '../controls/tooltip';
+import { Button } from '../controls/base';
 import { openBoardLabel, useOpenBoard } from '../board-navigation';
 
 // fleet-table -- one row per device of an anchor, one column per measurement. Each cell is that
@@ -273,28 +275,28 @@ function Table({
       <thead>
         <tr>
           <th scope="col" aria-sort={ariaSort(null)} style={{ ...headBox, ...stickyFirst, zIndex: 2 }}>
-            <button type="button" style={plainButton} onClick={() => sortOn(null)} title={strings.sortBy(strings.device)}>
+            <TooltipButton type="button" style={plainButton} onClick={() => sortOn(null)} tip={strings.sortBy(strings.device)}>
               {strings.device}
               {arrow(null)}
-            </button>
+            </TooltipButton>
           </th>
           {columns.map((name) => {
             const f = formats.get(name);
             const heading = (f?.label ?? name) + (f?.unit ? ` (${f.unit})` : '');
             return (
               <th key={name} scope="col" aria-sort={ariaSort(name)} style={headBox}>
-                <button type="button" style={plainButton} onClick={() => sortOn(name)} title={strings.sortBy(heading)}>
+                <TooltipButton type="button" style={plainButton} onClick={() => sortOn(name)} tip={strings.sortBy(heading)}>
                   {heading}
                   {arrow(name)}
-                </button>
+                </TooltipButton>
               </th>
             );
           })}
           {details.map(({ id, heading }) => (
             <th key={`detail:${id}`} scope="col" aria-sort={ariaSort(id, true)} style={headBox}>
-              <button type="button" style={plainButton} onClick={() => sortOn(id, true)} title={strings.sortBy(heading)}>
+              <TooltipButton type="button" style={plainButton} onClick={() => sortOn(id, true)} tip={strings.sortBy(heading)}>
                 {heading}{arrow(id, true)}
-              </button>
+              </TooltipButton>
             </th>
           ))}
         </tr>
@@ -306,14 +308,14 @@ function Table({
             <tr key={member.token} data-device={member.token} style={{ borderBottom: `1px solid ${css('border')}` }}>
               <th scope="row" style={{ ...cellBox, ...stickyFirst, fontWeight: 500 }}>
                 {drillTo ? (
-                  <button
+                  <TooltipButton
                     type="button"
                     style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2 }}
-                    title={openBoard ? openBoardLabel() : strings.drill(label)}
+                    tip={openBoard ? openBoardLabel() : strings.drill(label)}
                     onClick={() => drillTo(member.token)}
                   >
                     {label}
-                  </button>
+                  </TooltipButton>
                 ) : (
                   label
                 )}
@@ -355,17 +357,17 @@ function Table({
           ...details.map(({ id, heading }) => ({ by: id, heading, detail: true })),
         ].map(({ by, heading, detail }) => {
           return (
-            <button
+            <TooltipButton
               key={detail ? `detail:${by}` : by ?? ''}
               type="button"
               aria-pressed={isSortedBy(by, detail)}
               style={{ ...plainButton, fontSize: fontVar('xs'), fontWeight: 600, color: css('muted-foreground'), overflowWrap: 'anywhere' }}
               onClick={() => sortOn(by, detail)}
-              title={strings.sortBy(heading)}
+              tip={strings.sortBy(heading)}
             >
               {heading}
               {arrow(by, detail)}
-            </button>
+            </TooltipButton>
           );
         })}
       </div>
@@ -375,14 +377,14 @@ function Table({
           <div key={member.token} data-device={member.token} style={{ padding: `${spaceVar(2)} ${spaceVar(3)}`, borderTop: `1px solid ${css('border')}` }}>
             <div style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>
               {drillTo ? (
-                <button
+                <TooltipButton
                   type="button"
                   style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2, overflowWrap: 'anywhere' }}
-                  title={openBoard ? openBoardLabel() : strings.drill(label)}
+                  tip={openBoard ? openBoardLabel() : strings.drill(label)}
                   onClick={() => drillTo(member.token)}
                 >
                   {label}
-                </button>
+                </TooltipButton>
               ) : (
                 label
               )}
@@ -478,13 +480,13 @@ function Table({
             </span>
             {pages > 1 && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(2) }}>
-                <button type="button" style={pagerButton} disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)} aria-label={strings.previous}>
+                <Button type="button" style={pagerButton} disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)} aria-label={strings.previous}>
                   ‹
-                </button>
+                </Button>
                 <span>{strings.range(shownPage * pageSize + 1, shownPage * pageSize + rows.length, sorted.length)}</span>
-                <button type="button" style={pagerButton} disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)} aria-label={strings.next}>
+                <Button type="button" style={pagerButton} disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)} aria-label={strings.next}>
                   ›
-                </button>
+                </Button>
               </span>
             )}
           </div>
@@ -551,7 +553,7 @@ function CellView({
   const muted: CSSProperties = { color: css('muted-foreground'), fontSize: fontVar('sm'), ...(wrap ? { overflowWrap: 'anywhere' as const } : {}) };
   switch (cell.kind) {
     case 'loading':
-      return <span style={muted} title={strings.loading} aria-label={strings.loading}>…</span>;
+      return <Tooltip text={strings.loading}><span style={muted} aria-label={strings.loading}>…</span></Tooltip>;
     case 'failed':
       return <span style={muted}>{strings.failed}</span>;
     case 'not-reported':

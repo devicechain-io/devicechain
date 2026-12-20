@@ -224,7 +224,7 @@ describe('a paused alarm widget', () => {
     expect(screen.getByText('4')).toBeTruthy();
     const badge = container.querySelector('[data-current-state-badge]');
     expect(badge?.textContent).toBe('Now');
-    expect(badge?.getAttribute('title')).toMatch(/fixed time window does not apply/);
+    expect(badge?.getAttribute('aria-description')).toMatch(/fixed time window does not apply/);
     setRange(frozen);
     expect(container.querySelector('[data-current-state-badge]')).toBeNull();
     setRange(live);
@@ -329,7 +329,7 @@ describe('a chart says what span it draws whenever the header would say otherwis
     mount(widget('timeseries-chart', { windowSeconds: 3600 }), f.hub, day);
     expect(badge()?.textContent).toBe('1h');
     expect(badge()?.getAttribute('data-chart-span')).toBe('1h');
-    expect(badge()?.title).toMatch(/Pinned to 1h/);
+    expect(badge()?.getAttribute('aria-description')).toMatch(/Pinned to 1h/);
   });
 
   it('the label follows the viewer: it goes when the board range matches the pin, and returns when it moves away', () => {
@@ -369,6 +369,6 @@ describe('a chart says what span it draws whenever the header would say otherwis
     expect(b).not.toBeNull();
     expect(b?.hasAttribute('data-chart-truncated')).toBe(true);
     expect(b?.textContent).toMatch(/^from /);
-    expect(b?.title).toMatch(/not the whole 7d/);
+    expect(b?.getAttribute('aria-description')).toMatch(/not the whole 7d/);
   });
 });

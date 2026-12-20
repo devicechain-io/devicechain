@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
+import { Button } from '../controls/base';
 // history-table -- one device's stored history as rows: a row per time bucket over the board's span,
 // a column per measurement, each cell the AVERAGE of that measurement's readings in the bucket. It
 // answers "give me the numbers" without leaving the board, and its frame menu exports them as CSV.
@@ -158,9 +160,9 @@ function Ready({
     const v = row.averages.get(c.name);
     if (v === undefined) {
       return (
-        <span style={{ color: css('muted-foreground') }} title={strings.noReadings} data-cell-empty="">
+        <Tooltip text={strings.noReadings}><span style={{ color: css('muted-foreground') }} data-cell-empty="">
           —
-        </span>
+        </span></Tooltip>
       );
     }
     return <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatValue(v, c.precision ?? precision)}</span>;
@@ -291,19 +293,19 @@ function Footer({
         borderTop: `1px solid ${css('border')}`,
       }}
     >
-      <span data-history-bucket={bucket} title={`${strings.averageTitle(bucket)} (${order})`}>
+      <Tooltip text={`${strings.averageTitle(bucket)} (${order})`}><span data-history-bucket={bucket}>
         {compact ? strings.average(bucket) : `${strings.average(bucket)} · ${order}`}
-      </span>
+      </span></Tooltip>
       {pages > 1 && (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(2) }} title={compact ? range : undefined}>
-          <button type="button" style={pagerButton} disabled={shown === 0} onClick={() => onPage(shown - 1)} aria-label={strings.previous}>
+        <Tooltip text={compact ? range : undefined}><span style={{ display: 'inline-flex', alignItems: 'center', gap: spaceVar(2) }}>
+          <Button type="button" style={pagerButton} disabled={shown === 0} onClick={() => onPage(shown - 1)} aria-label={strings.previous}>
             ‹
-          </button>
+          </Button>
           {compact ? null : <span>{range}</span>}
-          <button type="button" style={pagerButton} disabled={shown >= pages - 1} onClick={() => onPage(shown + 1)} aria-label={strings.next}>
+          <Button type="button" style={pagerButton} disabled={shown >= pages - 1} onClick={() => onPage(shown + 1)} aria-label={strings.next}>
             ›
-          </button>
-        </span>
+          </Button>
+        </span></Tooltip>
       )}
     </div>
   );

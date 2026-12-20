@@ -1,6 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
+import { Disclosure } from '../controls/disclosure';
+import { Slider } from '../controls/slider';
 import { useContext, useState } from 'react';
 
 import { DEFAULT_TIME_RANGE_SECONDS, isValidSpanSeconds, spanLabel, type WidgetInstance } from '@devicechain/dashboards';
@@ -157,10 +160,9 @@ function PeriodSummary({ statistic, grouped, interval, zone }: {
   const compact = ({ from, to }: ChartPeriod) => (wide ? format.formatRange?.(from, to) : undefined) ?? format.format(from);
 
   return (
-    <div
+    <Tooltip text={[statistic, ...(grouped?.map(({ label, dates }) => `${label} · ${dates}`) ?? [])].join(' | ')}><div
       data-period-summary=""
       style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-      title={[statistic, ...(grouped?.map(({ label, dates }) => `${label} · ${dates}`) ?? [])].join(' | ')}
     >
       {statistic}
       {grouped && <span role="list" aria-label={words.periods}>
@@ -170,7 +172,7 @@ function PeriodSummary({ statistic, grouped, interval, zone }: {
           </span>
         ))}
       </span>}
-    </div>
+    </div></Tooltip>
   );
 }
 
@@ -196,10 +198,9 @@ function BucketValues({ series, date, value }: {
 }) {
   const words = periodChartStrings();
   return (
-    <details>
-      <summary>{words.values}</summary>
+    <Disclosure label={words.values}>
       {series.map((s) => <SeriesValues key={s.name} entry={s} date={date} value={value} />)}
-    </details>
+    </Disclosure>
   );
 }
 
@@ -216,14 +217,13 @@ function SeriesValues({ entry, date, value }: {
   const detail = `${date(at)} · ${sample?.value == null ? words.noReading : value(sample.value)}${
     sample?.value != null && isPartialBucket(entry, at) ? ` · ${words.clipped}` : ''}`;
   return (
-    <details>
-      <summary title={entry.metric}>{entry.label} · {entry.displayName ?? entry.metric}</summary>
+    <Disclosure label={`${entry.label} · ${entry.displayName ?? entry.metric}`} tip={entry.metric}>
       <label style={{ display: 'flex', flexWrap: 'wrap', gap: spaceVar(1) }}>
         {words.bucket}
-        <input type="range" min={0} max={entry.count - 1} value={position} aria-label={words.bucket} aria-valuetext={detail}
-          onChange={(event) => setIndex(event.currentTarget.valueAsNumber)} />
+        <Slider min={0} max={entry.count - 1} value={position} aria-label={words.bucket} aria-valuetext={detail}
+          onValueChange={setIndex} />
         <span>{detail}</span>
       </label>
-    </details>
+    </Disclosure>
   );
 }

@@ -47,12 +47,13 @@ describe('EntitySelector', () => {
     renderSelector({ options: { selectionTarget: 'therm' }, select, candidates });
 
     // Options arrive async through the provider.
-    await screen.findByRole('option', { name: 'therm-a' });
-    const combo = screen.getByRole('combobox') as HTMLSelectElement;
+    await screen.findByText('therm-b');
+    const combo = screen.getByRole('combobox') as HTMLButtonElement;
+    fireEvent.click(combo);
     expect(combo.value).toBe('therm-b'); // the selected candidate's token is the option value
     expect(candidates).toHaveBeenCalledWith('therm');
 
-    fireEvent.change(combo, { target: { value: 'therm-a' } });
+    fireEvent.click(screen.getByRole('option', { name: 'therm-a' }));
     expect(select).toHaveBeenCalledWith({
       slot: 'therm',
       binding: { kind: 'device', deviceToken: 'therm-a' },
@@ -65,8 +66,8 @@ describe('EntitySelector', () => {
       { binding: { kind: 'device' as const, deviceToken: 'x' }, label: 'x', selected: false },
     ]);
     renderSelector({ options: { selectionTarget: 'therm' }, select, candidates });
-    await screen.findByRole('option', { name: 'x' });
-    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('');
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByRole('combobox') as HTMLButtonElement).value).toBe('');
   });
 
   it('is inert (no picker) when the select callback is not wired', () => {
@@ -96,8 +97,8 @@ describe('EntitySelector', () => {
     const candidates = vi.fn(async () => []);
     renderSelector({ options: { selectionTarget: 'therm' }, select, candidates });
     await waitFor(() => expect(candidates).toHaveBeenCalled());
-    const combo = screen.getByRole('combobox') as HTMLSelectElement;
+    const combo = screen.getByRole('combobox') as HTMLButtonElement;
     expect(combo.disabled).toBe(true);
-    await screen.findByRole('option', { name: 'No options' });
+    await screen.findByText('No options');
   });
 });

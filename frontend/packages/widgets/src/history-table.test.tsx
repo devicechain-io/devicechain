@@ -214,7 +214,7 @@ describe('what the table says', () => {
     expect(first.slice(1)).toEqual(['25.9', '109']);
     expect(basis()).toBe('avg per 1m · newest first');
     // The sentence is in the footer's title: a figure here is an average, not a reading.
-    expect(document.querySelector('[data-history-bucket]')?.getAttribute('title')).toMatch(/average of the readings in a 1m bucket, not a reading/);
+    expect(document.querySelector('[data-history-bucket]')?.getAttribute('aria-description')).toMatch(/average of the readings in a 1m bucket, not a reading/);
     expect(document.querySelector('[data-history-bucket]')?.getAttribute('data-history-bucket')).toBe('1m');
   });
 
@@ -233,7 +233,7 @@ describe('what the table says', () => {
     const cells = document.querySelectorAll('tbody td');
     expect([...cells].map((c) => c.textContent)).toEqual(['—', '55', '21', '—']);
     expect(document.querySelectorAll('[data-cell-empty]')).toHaveLength(2);
-    expect(document.querySelector('[data-cell-empty]')?.getAttribute('title')).toBe('no readings in this bucket');
+    expect(document.querySelector('[data-cell-empty]')?.getAttribute('aria-description')).toBe('no readings in this bucket');
   });
 
   it('pages a long history, the last page holding what is left', async () => {

@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { TableButton } from '../controls/base';
+import { TooltipScope } from '../controls/tooltip';
 import { openBoardLabel, useOpenBoard } from '../board-navigation';
 
 // table — the latest value of every measurement the datasource carries, one row
@@ -42,6 +44,7 @@ export function Table({ widget, data }: WidgetProps) {
   const openBoard = useOpenBoard(widget);
   const rows = Object.values(data.latest).sort((a, b) => a.name.localeCompare(b.name));
   const title = optString(widget.options, 'title');
+  const openLabel = openBoard ? openBoardLabel() : undefined;
   // Round to a fixed number of decimals when configured; unset keeps the raw value
   // (formatValue's default). A live sensor value is otherwise a wall of digits.
   const precision = optNumber(widget.options, 'precision');
@@ -68,7 +71,7 @@ export function Table({ widget, data }: WidgetProps) {
       };
     }}>
       <div style={{ height: '100%', overflow: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: fontVar('md'), color: css('foreground') }}>
+        <TooltipScope><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: fontVar('md'), color: css('foreground') }}>
           <thead>
             <tr>
               <th style={headCell}>{words.measurement}</th>
@@ -80,7 +83,7 @@ export function Table({ widget, data }: WidgetProps) {
             {rows.map((row) => (
                 <tr key={row.name}>
                   <td style={cell}>{openBoard
-                    ? <button type="button" title={openBoardLabel()} onClick={() => openBoard(row.deviceToken)}>{row.name}</button>
+                    ? <TableButton data-widget-tooltip="" aria-description={openLabel} onClick={() => openBoard(row.deviceToken)}>{row.name}</TableButton>
                     : row.name}</td>
                   <td style={{ ...cell, fontVariantNumeric: 'tabular-nums' }}>
                     <FlashValue
@@ -97,7 +100,7 @@ export function Table({ widget, data }: WidgetProps) {
                 </tr>
               ))}
           </tbody>
-        </table>
+        </table></TooltipScope>
       </div>
     </WidgetFrame>
   );

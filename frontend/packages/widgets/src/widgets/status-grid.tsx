@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Tooltip } from '../controls/tooltip';
 // status-grid -- one tile per device of an anchor for ONE measurement, each tile coloured by the
 // threshold band its device's latest reading is in. It answers "which of my four hundred devices
 // need me" at a glance, where the fleet table answers "what are their numbers".
@@ -150,12 +151,10 @@ function Grid({
           const sayState = has && t.group !== 'ok' && (side >= SAY_STATE_FROM_PX || ws.size.width === 0);
           const reading = t.cell.kind === 'value' ? `${formatValue(t.cell.value, precision)}${unit ? ` ${unit}` : ''}` : reasonOf(t, strings);
           return (
-            <div
-              key={t.token}
+            <Tooltip key={t.token} text={`${t.label}\n${reading}
+${stateName}`}><div
               role="group"
               aria-label={words.tile(t.label, reading, stateName)}
-              title={`${t.label}\n${reading}
-${stateName}`}
               data-tile={t.token}
               data-threshold-level={t.band?.level}
               data-tile-group={t.group}
@@ -181,7 +180,7 @@ ${stateName}`}
                   {stateName}
                 </span>
               )}
-            </div>
+            </div></Tooltip>
           );
         })}
       </div>
