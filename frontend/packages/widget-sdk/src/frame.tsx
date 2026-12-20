@@ -31,7 +31,6 @@ import {
   useWidgetSubject,
   useWidgetSubjectToken,
   WidgetBodySizeProvider,
-  WidgetFrameTooltipsContext,
 } from './context';
 import { FreshnessReadout, StaleBadge, useFreshness } from './freshness-readout';
 import { viewerLocale } from './freshness';
@@ -114,7 +113,6 @@ function parseSampleTime(time: string | null): number | undefined {
 }
 
 export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, flush, sampleTime, exportRows, boardExportRows }: WidgetFrameProps) {
-  const customTooltips = useContext(WidgetFrameTooltipsContext);
   const subject = useWidgetSubject();
   const token = useWidgetSubjectToken();
   // A subtitle that only repeats the title says nothing (a card titled by its device's
@@ -154,7 +152,7 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
   const widgetScale = useMemo(() => makeWidgetScale(columnSize, scale), [columnSize, scale]);
   // The export button lives in the title bar, so it goes with the title bar.
   const exportable = Boolean(shownTitle || sub) && (exportRows !== undefined || image !== undefined);
-  const exportSize = customTooltips ? `var(--dc-widget-export-size, ${EXPORT_BUTTON_SIZE}px)` : `${EXPORT_BUTTON_SIZE}px`;
+  const exportSize = `var(--dc-widget-export-size, ${EXPORT_BUTTON_SIZE}px)`;
   const subjectTooltip = subtitle === undefined && token && token !== sub ? `${sub} (${token})` : sub;
   const compact = size.width > 0 && (size.width < FRESHNESS_MIN_WIDTH || size.height < FRESHNESS_MIN_HEIGHT);
   const stale = reading?.stale === true;
@@ -190,15 +188,15 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
             // Room for the export button, which sits at the bar's right edge.
             ...(exportable ? {
               paddingRight: `calc(${spaceVar(3)} + ${exportSize})`,
-              minHeight: customTooltips ? 'var(--dc-widget-export-size, auto)' : undefined,
+              minHeight: 'var(--dc-widget-export-size, auto)',
             } : null),
             borderBottom: rule,
           }}
         >
           {shownTitle ? (
             <div
-              title={customTooltips ? undefined : shownTitle}
-              data-widget-frame-tooltip={customTooltips ? shownTitle : undefined}
+              title={shownTitle}
+              data-widget-frame-tooltip={shownTitle}
               style={{
                 fontSize: fontVar('sm'),
                 fontWeight: 600,
@@ -213,8 +211,8 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
           ) : null}
           {sub ? (
             <div
-              title={customTooltips ? undefined : subjectTooltip}
-              data-widget-frame-tooltip={customTooltips ? subjectTooltip : undefined}
+              title={subjectTooltip}
+              data-widget-frame-tooltip={subjectTooltip}
               style={{
                 fontSize: fontVar('xs'),
                 fontWeight: 400,
@@ -313,7 +311,6 @@ interface ExportSlotProps {
 
 function ExportSlot(props: ExportSlotProps) {
   const locale = viewerLocale();
-  const customTooltips = useContext(WidgetFrameTooltipsContext);
   const host = useRef<HTMLDivElement>(null);
   // What the menu reads when it is opened: the widget as it is then, not as it was at mount.
   const latest = useRef(props);
@@ -323,7 +320,7 @@ function ExportSlot(props: ExportSlotProps) {
     let unmount: (() => void) | undefined;
     import('./export-menu').then(
       (m) => {
-        if (live && host.current) unmount = m.mountExportButton(host.current, EXPORT_BUTTON_SIZE, () => latest.current, customTooltips);
+        if (live && host.current) unmount = m.mountExportButton(host.current, EXPORT_BUTTON_SIZE, () => latest.current);
       },
       () => undefined,
     );
@@ -331,7 +328,7 @@ function ExportSlot(props: ExportSlotProps) {
       live = false;
       unmount?.();
     };
-  }, [locale, customTooltips]);
+  }, [locale]);
   return (
     <div
       ref={host}

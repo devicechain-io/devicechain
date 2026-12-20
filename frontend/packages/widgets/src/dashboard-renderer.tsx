@@ -95,7 +95,6 @@ import { BroadcastMotionContext } from './broadcast-motion';
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
   hub: WidgetDataSource;
-  customTooltips?: boolean;
   // The widget registry that resolves every widget's component, channel, binding policy and
   // history eligibility. Omitted = the built-ins. A host with extension packages passes the
   // SAME registry it parsed `definition` with (parseDashboardDefinition(raw, { catalog:
@@ -163,7 +162,6 @@ export interface DashboardRendererProps {
 export function DashboardRenderer({
   definition,
   hub,
-  customTooltips = false,
   registry: registryProp,
   actions,
   seedHistory = true,
@@ -289,7 +287,7 @@ export function DashboardRenderer({
                 lengths={lengths}
                 render={(widget) => {
                   const token = widgetSubjectLabel(widget);
-                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))} customTooltips={customTooltips}>
+                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
                     <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
                       <ConnectedWidget
                         key={windowKey}

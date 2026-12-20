@@ -79,8 +79,13 @@ export function TooltipScope({ children, attribute = 'data-widget-tooltip' }: {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const trigger = (target: EventTarget | null) =>
-    target instanceof Element ? target.closest(`[${attribute}]`) : null;
+  // A frame carries its text as a native title too, for a host that embeds the SDK without this
+  // scope. Under the scope the tooltip is ours, so the title is dropped before the browser shows it.
+  const trigger = (target: EventTarget | null) => {
+    const found = target instanceof Element ? target.closest(`[${attribute}]`) : null;
+    if (found && attribute === 'data-widget-frame-tooltip') found.removeAttribute('title');
+    return found;
+  };
   const clear = () => {
     clearTimeout(timer.current);
     setAnchor(null);

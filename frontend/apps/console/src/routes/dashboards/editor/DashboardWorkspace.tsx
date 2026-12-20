@@ -1365,7 +1365,6 @@ export function DashboardWorkspace({
           ) : (
           <DashboardRenderer
             definition={working}
-            customTooltips
             hub={dataHub}
             registry={registry}
             actions={viewportWidth === undefined ? dataHub : undefined}
