@@ -110,7 +110,7 @@ func (r *providerRollout) rollout(ctx context.Context, name string) (providerInv
 		refuse := fmt.Errorf("%s endpoint %s ownership, readiness or stamped image unverified", name, pod.Name)
 		owner := fenceWorkloadController(pod, "ReplicaSet")
 		obs := observeFencePod(pod, repo, "", container)
-		if owner == nil || owned[owner.UID] == "" || pod.UID == "" || pod.Status.PodIP == "" || !obs.runningReady() || !running[obs.ImageDigest] || obs.Incarnation == "" || pod.Spec.HostNetwork || len(pod.Spec.Containers) != 1 || len(pod.Status.ContainerStatuses) != 1 || !pod.Status.ContainerStatuses[0].Ready {
+		if r.retiredPods[pod.UID] || owner == nil || owned[owner.UID] == "" || pod.UID == "" || pod.Status.PodIP == "" || !obs.runningReady() || !running[obs.ImageDigest] || obs.Incarnation == "" || pod.Spec.HostNetwork || len(pod.Spec.Containers) != 1 || len(pod.Status.ContainerStatuses) != 1 || !pod.Status.ContainerStatuses[0].Ready {
 			return inventory, refuse
 		}
 		spec := pod.Spec.Containers[0]

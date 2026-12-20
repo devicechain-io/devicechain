@@ -147,7 +147,9 @@ func manifestObjects(manifest string) (map[string]*unstructured.Unstructured, er
 func (r *providerRollout) render(ch *chart.Chart) error {
 	for i := range providerInstallPhases {
 		phase := providerInstallPhase(i)
-		files, err := renderProviderInstallPhase(ch, r.p, r.img, phase)
+		values := providerInstallValues(r.p, r.img, phase)
+		r.refs.apply(values)
+		files, err := renderProviderValues(ch, r.p, values)
 		if err != nil {
 			return errRevision
 		}
@@ -171,7 +173,7 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 		if err != nil {
 			return err
 		}
-		r.phases[i] = phaseRender{manifest, objects, providerInstallValues(r.p, r.img, phase)}
+		r.phases[i] = phaseRender{manifest, objects, values}
 	}
 	// No workload or Service may change under an already completed proof.
 	pub := maps.Clone(r.phases[providerPublishPhase].objects)
@@ -195,6 +197,9 @@ func (r *providerRollout) scope() string { return "dcctl-provider/" + r.p.digest
 func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, error) {
 	if rel == nil || rel.Name != FleetManagerReleaseName || rel.Namespace != r.p.Namespace || rel.Version < 1 || rel.Info == nil || rel.Chart == nil || rel.Chart.Metadata == nil || rel.Chart.Metadata.Name != FleetManagerReleaseName || rel.Chart.Metadata.AppVersion != r.img.operator.Tag || len(rel.Hooks) != 0 {
 		return 0, errRevision
+	}
+	if r.previous != nil && rel.Version < r.firstRevision {
+		return r.previous.identify(rel)
 	}
 	for i, render := range r.phases {
 		if !reflect.DeepEqual(rel.Config, render.values) {
@@ -420,7 +425,7 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 					prev = prev.DeepCopy()
 					r.pinTemplate(prev)
 				}
-				if name != identityService || r.phase != providerPrivatePhase || prev == nil || (kind != "Deployment" && kind != "NetworkPolicy") || !containsDesired(live.Object, prev.Object) {
+				if !r.drainedDeployment(live, key) && (name != identityService || r.phase != providerPrivatePhase || prev == nil || (kind != "Deployment" && kind != "NetworkPolicy") || !containsDesired(live.Object, prev.Object)) {
 					return refusal
 				}
 				obj.SetResourceVersion(live.GetResourceVersion())

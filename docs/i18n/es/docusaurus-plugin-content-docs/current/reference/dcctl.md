@@ -2511,6 +2511,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+* [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - Vista previa. Rota una credencial del proveedor con el acceso suspendido
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
 
@@ -3065,6 +3066,55 @@ dcctl fleet-manager provider revoke-session [flags]
       --request string           Preview. Unique operation ID, reused only for a retry
       --session-file string      Preview. File containing the session ID
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider rotate {#dcctl-fleet-manager-provider-rotate}
+
+Vista previa. Rota una credencial del proveedor con el acceso suspendido
+
+### Synopsis
+
+Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
+Elige trust, identity-db, fleet-db, adoption o signing con --credential.
+Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
+--candidate-secret. signing genera una clave sellada sin conexión.
+Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
+sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
+de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
+usa la misma solicitud y los mismos archivos.
+
+```
+dcctl fleet-manager provider rotate [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
+      --candidate-file string      Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
+      --candidate-secret string    Vista previa. Secret inmutable con plan, request y candidate
+      --compromised[=true|false]   Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas
+      --console-ca string          Preview. Path to the independent console CA bundle
+      --credential string          Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)
+      --escrow string              Preview. Fleet root-key escrow file
+      --external-ca string         Preview. Path to the external issuer CA bundle
+      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]          help for rotate
+      --passphrase-file string     Preview. Escrow passphrase file
+      --plan string                Preview. Path to the public provider JSON plan
+      --request string             Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

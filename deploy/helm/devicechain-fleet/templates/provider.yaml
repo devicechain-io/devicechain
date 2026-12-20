@@ -156,7 +156,7 @@ spec:
           emptyDir: {}
         - name: trust
           secret:
-            secretName: fleet-console-trust
+            secretName: {{ .trustSecretName | default "fleet-console-trust" | quote }}
             items:
               - {key: builtin.crt, path: builtin.crt}
               - {key: managed.json, path: managed.json}

@@ -43,6 +43,10 @@ type providerReceipt struct {
 	RevisionUID, PreviousRevisionUID                      types.UID
 	Objects                                               map[string]types.UID // Kind/name, all in Namespace
 	Operation                                             providerOperation
+	InstallRequest                                        string              `json:",omitempty"`
+	Generations                                           providerGenerations `json:",omitempty"`
+	Rotation                                              *providerRotation   `json:",omitempty"`
+	UsedRequests                                          []string            `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -131,7 +135,9 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 		l.state = expected
 	} else {
 		s := &l.state
-		if op := s.Operation; op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target {
+		op := s.Operation
+		starting := kind == "rotate" && op.Phase == completedPhase && (op.Kind == "install" || op.Kind == "rotate") && op.Request != request
+		if op.Target != expected.Operation.Target || !starting && (op.Request != request || op.Kind != kind) {
 			if op.Phase != completedPhase {
 				return op.conflict()
 			}
@@ -170,7 +176,7 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	}
 	s := &l.state
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore") || !validProviderPhase(s.Operation.Phase) {
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
 	l.current = cm
@@ -328,7 +334,7 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	if err := l.compare(live); err != nil {
 		return err
 	}
-	if live.Operation.Kind == "install" {
+	if live.Operation.Kind == "install" || live.Operation.Kind == "rotate" {
 		for _, key := range []string{"HTTPRoute/" + issuerRoute, "TLSRoute/" + consoleRoute} {
 			if live.Objects[key] == "" {
 				return ownershipError(key)

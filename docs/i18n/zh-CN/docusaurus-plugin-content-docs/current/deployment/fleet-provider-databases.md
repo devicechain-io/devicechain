@@ -138,6 +138,49 @@ FROM pg_database WHERE datname = current_database();
 | 授权、Secret 或密钥托管文件被拒绝 | 检查集群 UID、命名空间、Secret 的读取权限和 `plan` 值。检查 CA、TLS 输入和计划中项目唯一的接管密钥。如果操作中断，请找回绑定到原始请求的密钥托管文件。保留安装意向记录。 |
 | 迁移或接管隔离失败，或接管验证仍待完成 | 检查标记、所有者权限、架构前提、发行版要求的授权、行级策略和原始接管密钥。让工作负载保持离线。排除原因后，用相同的请求和密钥托管文件重复安装。 |
 
+## 轮换凭据 {#rotate}
+
+为通过 dcctl 发布的控制台安排暂停登录的维护窗口。使用匹配版本的 dcctl、
+原计划和原托管文件，每个凭据使用新的请求 ID。禁止其他写入。观察器继续运行，
+不会写入受管实例。通过 chart 安装的 v1.18 提供方继续按文档执行 `helm upgrade`。
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --credential identity-db \
+  --candidate-file /private/next-password
+```
+
+提供当前 CA 文件。启用外部登录时还需提供 `--external-ca` 和 `--external-pins`。
+保持 `PGSSLROOTCERT` 指向运维方的数据库 CA。
+
+- `identity-db` 和 `fleet-db` 分别更改对应运行时账号的密码。独立随机生成至少
+  24 个不含空格的可打印 ASCII 字符。关闭正常和错误语句的 SQL 参数日志，
+  停止其他运行时连接。所有者密码仍由数据库管理员保管。
+- `adoption` 使用与 `adoption-keys.json` 相同的单项目 JSON 格式，密钥为新生成的
+  32 个随机字节，采用十六进制编码。保留原文件用于恢复。
+- 以上三项可使用 Unix 私有文件（0400 或 0600），也可将 `--candidate-file`
+  换成 `--candidate-secret NAME`。管理命名空间内的不可变 Secret 仅包含
+  `plan`（Target 摘要）、`request` 和 `candidate`。切勿将密码或密钥放在命令行中。
+- `trust` 通过对应文件替换签发方 CA 或外部端点固定值，无需候选参数。
+  请独立核实新信任，保持签发方、客户端和回调地址不变。完整替换受影响的
+  CA 包，移除旧根。先在外围阻断流量，协调客户管理的 PKI 和 Gateway 变更。
+  新 CA 必须已能验证服务端 Secret，且与后端策略相符。dcctl 从运维主机验证
+  外部发现文档和 JWKS。
+- `signing` 无需候选参数。它离线生成密封密钥，删除旧验证密钥并结束浏览器会话，
+  用户需重新登录。
+
+如怀疑泄露，请立即在客户边界阻断两个公共主机，并在轮换时加上 `--compromised`。
+该选项还会更换签名密钥和浏览器密钥，结束会话，使待完成的注册失效并更改内置账号
+的身份版本。要求重新登录。复核权限后对批准的账号使用 `resolve` 和 `grant`。
+验证完成前保持外围阻断，允许运维主机上的 dcctl 探测 Gateway。
+
+dcctl 撤下两条路由，准备不可变 Secret，停止两个工作负载，验证新凭据后再移除
+上一代并重新开放。请允许更新两个 Deployment 和删除退役 Secret。失败时保持关闭，
+使用相同请求和输入重试。成功后先更新单独管理的运维和最终授权输入及备份，再进行其他操作。
+保留生命周期回执中的当前 Secret 名称。切勿回滚到旧 Helm 修订版。
+
 ## 成对备份和恢复 {#backup-and-restore}
 
 将两个数据库备份为一套恢复集。暂停对两个数据库的写入，或采用能为两者保留同一恢复点的协调备份。保留数据库注释、角色定义及授权、密封的机密、审计记录、接管授权和回执。单独保护密钥托管文件、口令、提供商凭据、接管密钥、公开计划、PKI 和发行清单。

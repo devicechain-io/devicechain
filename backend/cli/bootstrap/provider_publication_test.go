@@ -317,10 +317,14 @@ func TestProviderDelayedCreation(t *testing.T) {
 	})
 	require.ErrorContains(t, f.run(), "acknowledgement lost")
 	require.NoError(t, <-committed)
-	for _, target := range f.r.routes {
-		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
-		require.True(t, apierrors.IsNotFound(err), target.name)
-	}
+	// Only the issuer UID was acknowledged. A late POST is indistinguishable
+	// from a replacement until the operator verifies the creation UID.
+	require.ErrorContains(t, f.run(), "API audit logs")
+	_, err := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err))
+	live, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.NoError(t, err)
+	require.EqualValues(t, "delayed", live.(*unstructured.Unstructured).GetUID())
 }
 
 func TestProviderRouteOwnership(t *testing.T) {
@@ -429,7 +433,11 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm.Immutable = frozen
 	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	// Restoring the bytes cannot restore the pinned resource version.
+	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
+	r.policyCA = ""
 	require.NoError(t, r.backendTLS(ctx, g))
+	f.writes = nil // exclude the fixture's ConfigMap edits
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)
 	tls["certificateRefs"] = []any{map[string]any{"name": "fleet-identity-tls", "namespace": "other"}}

@@ -61,7 +61,7 @@
 // Tags: optimistic concurrency, stale write, lost update, partial update
 //
 // Pattern: classify a Postgres error
-// Use: SQLState, IsDeadlock, IsTransactionConflict, IsLockNotAvailable, IsStatementCanceled, IsLockTableFull, IsUniqueViolation, IsConnectionFailure
+// Use: SQLState, IsDeadlock, IsTransactionConflict, IsLockNotAvailable, IsStatementCanceled, IsLockTableFull, IsUniqueViolation, IsConnectionFailure, IsInvalidPassword
 // Replaces: comparing a raw SQLSTATE string, a pgconn.PgError code, or strings.Contains(err.Error(), "deadlock"), which misses the sibling state (a 55P03-only check missed 40P01)
 // Example: backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 // Not for: a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
