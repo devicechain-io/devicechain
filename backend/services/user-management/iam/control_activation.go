@@ -96,9 +96,9 @@ func (r journalRequest) needsOwners(requested control.Mode) bool {
 }
 
 // recovery answers a request that needs owners this build does not call. It records nothing.
-func (in ControlRequest) recovery() *ControlStatus {
+func (in ControlRequest) recovery(blockers []cj.ReadinessBlocker) *ControlStatus {
 	return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: recoveryRequired, Target: in.Target, Effective: control.ModeShadow,
-		Revision: in.ExpectedEffectiveRevision, Fenced: true, Blockers: recoveryBlockers()}
+		Revision: in.ExpectedEffectiveRevision, Fenced: true, Blockers: blockers}
 }
 
 // shadowNoOp answers a return for a tenant that is already explicitly in SHADOW.
@@ -110,10 +110,6 @@ func (in ControlRequest) shadowNoOp() *ControlStatus {
 // current reports whether the caller read the policy revisions that are in force.
 func (in ControlRequest) current(p ControlAdmissionPolicyRevision) bool {
 	return p.Revision == in.ExpectedRevision && p.Revision+p.InstanceRevision == in.ExpectedEffectiveRevision
-}
-
-func recoveryBlockers() []cj.ReadinessBlocker {
-	return []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: recoveryRequired}}
 }
 
 // armed reports whether this build may open or drive an operation that needs the owners. A
@@ -198,8 +194,8 @@ func (c *Coordinator) census(ctx context.Context, tenant string, revision int64)
 
 // signerBlockers reports why this operation could not sign its first receipt. Only an armed
 // build asks: while enforcement is off the answer is the same as without a signer.
-func (c *Coordinator) signerBlockers(ctx context.Context, census claimreadiness.Census) ([]cj.ReadinessBlocker, error) {
-	blockers := census.IssuerBlockers()
+func (c *Coordinator) signerBlockers(ctx context.Context) ([]cj.ReadinessBlocker, error) {
+	var blockers []cj.ReadinessBlocker
 	switch err := c.keys.Check(ctx); {
 	case errors.Is(err, claimreadiness.ErrKeyMissing):
 		blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ACTIVATION_KEY_MISSING"})
@@ -247,7 +243,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return nil, err
 			}
 			if latest != nil && latest.Phase == recoveryRequired {
-				return in.recovery(), nil
+				return in.recovery(latest.Blockers), nil
 			}
 		}
 		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
@@ -256,7 +252,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ENFORCEMENT_UNAVAILABLE"})
 		}
 		if c.armed() {
-			signer, err := c.signerBlockers(ctx, census)
+			signer, err := c.signerBlockers(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -266,8 +262,10 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: "BLOCKED", Target: in.Target, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil
 		}
 	}
-	errCheckIssuers := errors.New("check user-management release before recording a SHADOW no-op")
-	var issuersChecked, issuersCurrent, unrecorded bool
+	errCheckWriters := errors.New("check writers outside the policy lock")
+	var writers *claimreadiness.Census
+	var unrecorded bool
+	var recovery []cj.ReadinessBlocker
 	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
 		// Another writer may have won this ID during preflight.
 		_, err := key.replay(tx, hash[:])
@@ -279,13 +277,25 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return err
 		}
 		open := last.Epoch != 0 && last.FinishedAt == nil
+		needsOwners := last.needsOwners(p.Requested)
+		if !c.armed() && needsOwners {
+			recovery = last.recoveryBlockers(p)
+		}
+		if in.Target == control.ModeShadow && c.armed() && needsOwners {
+			if writers == nil {
+				return errCheckWriters
+			}
+			if len(writers.RecoveryBlockers()) != 0 {
+				return errActivationFenced
+			}
+		}
 		if open && in.Target == control.ModeShadow {
 			if last.Target == control.ModeShadow {
 				return ErrControlReturnPending
 			}
 			return last.queueReturn(tx, in, p, hash[:], c.armed())
 		}
-		if !c.armed() && last.needsOwners(p.Requested) {
+		if recovery != nil {
 			return errOwnersNeeded
 		}
 		if open {
@@ -307,7 +317,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			}
 		}
 		// An explicit SHADOW no-op must not supersede an audited epoch.
-		local := in.Target == control.ModeShadow && !last.needsOwners(p.Requested)
+		local := in.Target == control.ModeShadow && !needsOwners
 		if local && p.Requested == control.ModeShadow {
 			// The tenant is where the caller asked it to be, so this request completes whether
 			// or not a receipt can be kept.
@@ -320,10 +330,10 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				unrecorded = true
 				return nil
 			}
-			if !issuersChecked {
-				return errCheckIssuers
+			if writers == nil {
+				return errCheckWriters
 			}
-			if !issuersCurrent {
+			if len(writers.IssuerBlockers()) != 0 {
 				unrecorded = true
 				return nil
 			}
@@ -362,17 +372,15 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		return row.event(tx, prepareActivation, now)
 	}
 	err = c.store.advanceActivation(ctx, key, record)
-	if errors.Is(err, errCheckIssuers) {
-		// An older pod cannot see a no-op ID and could give it to another operation, so a
-		// receipt is kept only when the census proves that none runs. The census is off by
-		// default, and then no receipt is kept. Check only for a fresh no-op, outside the
-		// locks, then recheck the entire decision under lock.
-		issuersCurrent = len(c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).IssuerBlockers()) == 0
-		issuersChecked = true
+	if errors.Is(err, errCheckWriters) {
+		// A return needs all writers. A local no-op needs only current
+		// issuers to reserve its ID. Recheck the entire decision under lock.
+		scan := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
+		writers = &scan
 		err = c.store.advanceActivation(ctx, key, record)
 	}
 	if errors.Is(err, errOwnersNeeded) {
-		return in.recovery(), nil
+		return in.recovery(recovery), nil
 	}
 	if err != nil {
 		return nil, err

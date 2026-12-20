@@ -29,6 +29,7 @@ every ID already on `main`.
 | 20270405000109 | user-management | queued returns |
 | 20270405000140 | user-management | activation signing key registry |
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
+| 20270410000011 | user-management | admission policy guard for open epochs |
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
@@ -37,6 +38,29 @@ verify the final catalog, and rerun individually after a lost marker. Preserve w
 `SELECT *` shapes and old SHADOW writes. Use tenant-first keys with nonempty `tenant_id
 varchar(128)`, ClassDirect hard deletion, purge drill seeds for both tenants, counts and justified
 dormant API sweep entries. No inter-service FKs or migration ordering dependencies.
+
+## Policy writes and rolling upgrades
+
+An unfinished request freezes the tenant revision and the instance default. An ordinary
+policy INSERT takes a lock that conflicts with the coordinator's policy table lock. The
+trigger reads open requests after that wait. For REPEATABLE READ and SERIALIZABLE,
+each opening also changes the version of one instance-wide row. A unique-key probe
+raises a serialization failure if the opener is invisible to the writer's snapshot.
+Before the first opening the probe rolls back its own insert. Legacy writers need
+no session change. Only the coordinator appends during QUIESCE. It writes the matching
+COMMIT event first and the trigger checks that the inserting backend still owns the
+event's transaction ID. Both writes and the phase change commit together. A different
+tenant can still append its own SHADOW policy. A change predating the guard is reported
+as `POLICY_CHANGED`, including during `RECOVERY_REQUIRED`. Recovery checks both
+revisions under the policy lock before collecting evidence or signing, releases the
+lock for network calls and checks again before advancing.
+
+Activation and owner-assisted recovery require writer protocol 3. Every owner replica
+must pass the capability probe. The release catalogue must attest the census reader and
+every user-management replica as the same build. Include all three areas in the census
+hash and check the live writers again on each pass, even after COMMIT or key creation.
+A blocked return can be retried after the old pods retire. Local SHADOW traffic needs no
+owner census. Enforcement remains compiled off.
 
 ## Identity and proofs
 
@@ -387,6 +411,7 @@ Also before enforcement is switched on:
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Make user-management and both owners agree on placement. Today user-management accepts a newer generation in the same group while the device-management and command-delivery owners still require the pinned generation exactly, so user-management can report a released request active that both owners refuse. All three must accept a newer generation only with continuity evidence: the same group now does not prove the tenant never moved away and back.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe.
+* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build. The operation ends once both owners apply it to a PREPARED stage.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.

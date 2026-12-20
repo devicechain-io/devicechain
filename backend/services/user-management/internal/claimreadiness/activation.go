@@ -168,6 +168,24 @@ func (c Census) ActivationBlockers(tenant string) []cj.ReadinessBlocker {
 	if blockers := c.ReadinessBlockers(tenant); len(blockers) > 0 {
 		return blockers
 	}
+	return c.RecoveryBlockers()
+}
+
+// RecoveryBlockers also applies to returns and to finishing a committed round.
+// Store observations can lag the change being recovered. Never waive a failed
+// replica probe, including one from a pod that did not supply store evidence.
+func (c Census) RecoveryBlockers() []cj.ReadinessBlocker {
+	if issuers := c.IssuerBlockers(); len(issuers) != 0 {
+		return issuers
+	}
+	for _, b := range c.Blockers {
+		switch b.Code {
+		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE":
+			continue
+		default:
+			return []cj.ReadinessBlocker{b}
+		}
+	}
 	if c.Blockers == nil || c.Hash() == nil {
 		return []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "READINESS_EVIDENCE_UNAVAILABLE"}}
 	}
@@ -200,7 +218,7 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 // Include every replica, even when only one returned full store evidence.
 // Order changes in a Kubernetes list do not constitute a new round.
 func (c Census) Hash() []byte {
-	return c.writerHash(cj.DeviceManagement, cj.CommandDelivery)
+	return c.writerHash(cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery)
 }
 
 // HasOwnerInventory checks only the area still owing a durable readback.
@@ -217,7 +235,7 @@ func (c Census) writerHash(areas ...string) []byte {
 			return nil
 		}
 		for _, w := range c.Writers[area] {
-			if w.UID == "" || w.UID == cj.StoreSubject || seen[w.UID] || net.ParseIP(w.IP) == nil || !w.ExpectedArea {
+			if w.UID == "" || w.UID == cj.StoreSubject || seen[w.UID] || net.ParseIP(w.IP) == nil || !w.ExpectedArea || !w.Trusted {
 				return nil
 			}
 			seen[w.UID] = true

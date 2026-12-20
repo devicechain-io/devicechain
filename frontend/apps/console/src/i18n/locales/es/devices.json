@@ -347,6 +347,7 @@
   "replaceDeviceAction": "Sustituir unidad",
   "replaceDeviceHint": "Vincula una unidad física nueva a este dispositivo. Su identidad, su id externo, su tipo, su historial, sus alarmas, sus asignaciones y su pertenencia a grupos se mantienen: solo cambian las credenciales.",
   "replaceDeviceDone": "Unidad sustituida",
+  "replaceDeviceSessionsNotEnded": "Unidad sustituida y su nueva credencial está abajo, pero no se pudo confirmar el cierre de la conexión abierta de la unidad retirada. Se cierra como muy tarde cuando caduca su token de sesión. No vuelva a sustituirla: eso emite otra credencial.",
   "replacementReasonLabel": "Motivo",
   "replacementReasonHint": "Por qué se sustituyó la unidad. Se registra en el historial de mantenimiento.",
   "replacementReasonPlaceholder": "Entrada de agua",

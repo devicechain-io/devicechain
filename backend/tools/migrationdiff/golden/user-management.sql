@@ -22,6 +22,8 @@ ALTER SEQUENCE "user-management".iam_tenant_tiers_id_seq OWNED BY "user-manageme
 ALTER SEQUENCE "user-management".iam_tenants_id_seq OWNED BY "user-management".iam_tenants.id;
 ALTER SEQUENCE "user-management".secrets_id_seq OWNED BY "user-management".secrets.id;
 ALTER SEQUENCE "user-management".signing_keys_id_seq OWNED BY "user-management".signing_keys.id;
+ALTER TABLE "user-management".iam_control_activation_requests ENABLE ALWAYS TRIGGER mark_control_policy_epoch;
+ALTER TABLE "user-management".iam_control_admission_policy_revisions ENABLE ALWAYS TRIGGER guard_control_policy_epoch;
 ALTER TABLE ONLY "user-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"user-management".audit_events_id_seq'::regclass);
@@ -52,6 +54,8 @@ ALTER TABLE ONLY "user-management".iam_control_activation_signing_keys
  ADD CONSTRAINT iam_control_activation_signing_keys_pkey PRIMARY KEY (key_id);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
+ALTER TABLE ONLY "user-management".iam_control_policy_epoch_version
+ ADD CONSTRAINT iam_control_policy_epoch_version_pkey PRIMARY KEY (singleton);
 ALTER TABLE ONLY "user-management".iam_control_shadow_receipts
  ADD CONSTRAINT iam_control_shadow_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
 ALTER TABLE ONLY "user-management".iam_identities
@@ -180,6 +184,56 @@ ALTER TABLE ONLY "user-management".system_settings
  ADD CONSTRAINT system_settings_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY "user-management".user_management_migrations
  ADD CONSTRAINT user_management_migrations_pkey PRIMARY KEY (id);
+CREATE FUNCTION "user-management".guard_control_policy_epoch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+ BEGIN
+ INSERT INTO "user-management".iam_control_policy_epoch_version VALUES (true)
+ ON CONFLICT (singleton) DO NOTHING;
+ IF FOUND THEN
+ -- Roll back just the probe now, releasing its unique key.
+ RAISE SQLSTATE 'ZP001';
+ END IF;
+ EXCEPTION WHEN SQLSTATE 'ZP001' THEN NULL;
+ END;
+ END IF;
+ IF EXISTS (
+ SELECT FROM "user-management".iam_control_activation_requests r
+ WHERE r.finished_at IS NULL AND (NEW.tenant_id = '' OR r.tenant_id = NEW.tenant_id)
+ AND NOT (
+ r.tenant_id = NEW.tenant_id AND r.phase = 'QUIESCE'
+ AND r.target = NEW.requested AND r.expected_revision = NEW.revision - 1
+ AND r.actor = NEW.actor AND r.reason = NEW.reason
+ AND EXISTS (
+ SELECT FROM "user-management".iam_control_activation_events e
+ WHERE e.tenant_id = r.tenant_id AND e.incarnation = r.incarnation
+ AND e.epoch = r.epoch AND e.revision = r.revision AND e.step = 'COMMIT'
+ AND EXISTS (
+ SELECT FROM pg_locks WHERE locktype = 'transactionid'
+ AND transactionid = e.xmin AND pid = pg_backend_pid()
+ AND mode = 'ExclusiveLock' AND granted
+ )
+ )
+ )
+ ) THEN
+ RAISE EXCEPTION 'control policy is fenced by an open activation' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".mark_control_policy_epoch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF NEW.finished_at IS NULL AND (TG_OP = 'INSERT' OR OLD.finished_at IS NOT NULL OR OLD.tenant_id <> NEW.tenant_id) THEN
+ INSERT INTO "user-management".iam_control_policy_epoch_version VALUES (true)
+ ON CONFLICT (singleton) DO UPDATE SET singleton = true;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "user-management".preserve_tier_fleet_limits() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -588,6 +642,12 @@ CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((((tenant_id)::text = ''::text) AND ((requested)::text = 'SHADOW'::text)) OR (((tenant_id)::text <> ''::text) AND ((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))))),
  CONSTRAINT iam_control_admission_policy_revisions_revision_check CHECK ((revision > 0))
 );
+CREATE TABLE "user-management".iam_control_policy_epoch_version (
+ singleton boolean NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT iam_control_policy_epoch_version_singleton_check CHECK (singleton),
+ CONSTRAINT iam_control_policy_epoch_version_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "user-management".iam_control_shadow_receipts (
  tenant_id character varying(128) NOT NULL,
  incarnation bigint NOT NULL,
@@ -928,6 +988,8 @@ CREATE TABLE "user-management".system_settings (
 CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TRIGGER guard_control_policy_epoch BEFORE INSERT ON "user-management".iam_control_admission_policy_revisions FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_policy_epoch();
+CREATE TRIGGER mark_control_policy_epoch AFTER INSERT OR UPDATE ON "user-management".iam_control_activation_requests FOR EACH ROW EXECUTE FUNCTION "user-management".mark_control_policy_epoch();
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
 CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key ON "user-management".iam_control_activation_signing_keys FOR EACH ROW EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
 CREATE TRIGGER retain_control_signer_table BEFORE TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();

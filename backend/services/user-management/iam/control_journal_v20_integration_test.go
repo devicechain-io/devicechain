@@ -33,6 +33,11 @@ func claimsStore(t *testing.T, predecessor bool) (*Store, *gorm.DB, journalKey) 
 		end = slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270405000101" })
 		require.Positive(t, end)
 	}
+	return claimsStoreThrough(t, end)
+}
+
+func claimsStoreThrough(t *testing.T, end int) (*Store, *gorm.DB, journalKey) {
+	t.Helper()
 	s := newPlacementPostgresThrough(t, end)
 	db := s.sys(t.Context())
 	var major int
@@ -249,6 +254,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		{"20270405000103", "ALTER TABLE iam_control_admission_policy_revisions", "ALTER TABLE iam_control_admission_policy_revisions DROP CONSTRAINT iam_control_admission_policy_revisions_revision_check"},
 		{"20270405000109", "CREATE TABLE iam_control_activation_returns", "ALTER TABLE iam_control_activation_returns ALTER COLUMN reason DROP NOT NULL"},
 		{"20270408000001", "CREATE TABLE iam_control_shadow_receipts", "ALTER TABLE iam_control_shadow_receipts ALTER COLUMN request_hash DROP NOT NULL"},
+		{"20270410000011", "CREATE TRIGGER guard_control_policy_epoch", "ALTER TABLE iam_control_admission_policy_revisions DISABLE TRIGGER guard_control_policy_epoch"},
 		{"20270410000021", "ALTER TABLE iam_control_activation_receipts", "DROP INDEX ux_control_epoch_decision"},
 	} {
 		id, prefix := tc.id, tc.prefix
@@ -268,6 +274,10 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		require.Error(t, err)
 		if strings.HasPrefix(prefix, "CREATE TABLE ") {
 			require.False(t, db.Migrator().HasTable(strings.TrimPrefix(prefix, "CREATE TABLE ")))
+		} else if id == "20270410000011" {
+			var absent bool
+			require.NoError(t, db.Raw("SELECT to_regprocedure('guard_control_policy_epoch()') IS NULL").Scan(&absent).Error)
+			require.True(t, absent)
 		} else if id == "20270410000021" {
 			var producer string
 			require.NoError(t, db.Raw(`SELECT pg_get_constraintdef(oid) FROM pg_constraint
@@ -297,6 +307,12 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		require.NoError(t, bad.Exec(tc.drift).Error)
 		require.ErrorContains(t, m.Migrate(bad), "unexpected")
 		require.NoError(t, bad.Rollback().Error)
+		if id == "20270410000011" {
+			bad := db.Begin()
+			require.NoError(t, bad.Exec("ALTER TABLE iam_control_activation_requests DISABLE TRIGGER mark_control_policy_epoch").Error)
+			require.ErrorContains(t, m.Migrate(bad), "unexpected")
+			require.NoError(t, bad.Rollback().Error)
+		}
 	}
 	for _, token := range []string{key.tenant, "peer"} {
 		row, err := s.TenantByToken(ctx, token)
@@ -310,6 +326,9 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tenantpurge.Sweep(ctx, db, plan, key.tenant, time.Now().UTC(), nil)
 	require.NoError(t, err)
+	var versions int64
+	require.NoError(t, db.Table("iam_control_policy_epoch_version").Where("tenant_id IS NULL").Count(&versions).Error)
+	require.EqualValues(t, 1, versions)
 	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns", "iam_control_shadow_receipts"} {
 		var survivors []string
 		require.NoError(t, db.Table(table).Pluck("tenant_id", &survivors).Error)
