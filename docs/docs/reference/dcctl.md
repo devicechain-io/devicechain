@@ -2021,8 +2021,9 @@ which finishes an earlier enable-area that stopped part of the way.
 Some areas need configuration after deployment. An administrator must register
 a model provider for ai-inference. Reading intents requires intent:read, which
 no built-in role grants. Intent management and observation are covered by the
-versioning policy. The automationInfo query and intent promotion review remain
-in Preview. Intent activation is also in Preview and is unavailable in v2.0.
+versioning policy, which also covers opting in to the automation area and using
+its automationInfo query. Intent promotion review and activation remain in
+Preview. Intent activation is unavailable in v2.0.
 
 To take an area out again, see 'dcctl disable-area'. It is limited to the areas
 that keep their data in a schema of their own. Automation is the only area
