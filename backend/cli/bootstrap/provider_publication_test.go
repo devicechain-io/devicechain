@@ -315,12 +315,20 @@ func TestProviderDelayedCreation(t *testing.T) {
 		time.AfterFunc(time.Second, func() { committed <- f.d.Tracker().Create(tlsRouteGVR, o, "fleet") })
 		return true, nil, errors.New("timed out")
 	})
-	require.ErrorContains(t, f.run(), "acknowledgement lost")
+	err := f.run()
 	require.NoError(t, <-committed)
-	for _, target := range f.r.routes {
-		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
-		require.True(t, apierrors.IsNotFound(err), target.name)
-	}
+	require.ErrorContains(t, err, "acknowledgement lost")
+	// Only a recorded UID permits deletion. Waiting for the late route is what lets the error name
+	// it, so the operator learns that it is public. The acknowledged issuer route is closed.
+	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
+	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.NoError(t, err)
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+	// Once the operator has closed it, the same request finishes.
+	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+	f.d.ReactionChain = f.d.ReactionChain[1:]
+	f.judge("")
 }
 
 func TestProviderRouteOwnership(t *testing.T) {
@@ -429,6 +437,8 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm.Immutable = frozen
 	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 	require.NoError(t, err)
+	r.policyCA = "" // the repaired ConfigMap is a new version, and a run accepts only one
+	f.writes = nil  // this test's own two updates
 	require.NoError(t, r.backendTLS(ctx, g))
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)

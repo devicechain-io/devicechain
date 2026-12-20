@@ -134,7 +134,7 @@ func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps provi
 	if err == nil {
 		err = r.run(work)
 	}
-	if releaseErr := r.fence.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || r.fence.claim.Lost() {
+	if releaseErr := r.fence.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
 	return r.report(out, err)

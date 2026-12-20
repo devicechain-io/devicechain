@@ -77,7 +77,7 @@ func (r *providerRun) offlineLifecycle(ctx context.Context, c providerInstallClu
 	f.claim.cancelWorkOnLoss(cancel)
 	var buf bytes.Buffer
 	err = r.offlineHeld(work, before, &buf)
-	if releaseErr := f.claim.ReleaseChecked(ctx); releaseErr != nil || f.claim.Lost() {
+	if releaseErr := f.claim.ReleaseHeld(ctx); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
 	if err != nil {

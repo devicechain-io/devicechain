@@ -430,11 +430,15 @@ func upgradableFleetRelease(last *release.Release, tag string) error {
 	if last.Chart == nil || last.Chart.Metadata == nil {
 		return nil
 	}
-	deployed, okDeployed := parseRelease(last.Chart.Metadata.AppVersion)
+	current := last.Chart.Metadata.AppVersion
+	if tag := observerTag(last); tag != "" {
+		current = tag
+	}
+	deployed, okDeployed := parseRelease(current)
 	target, okTarget := parseRelease(tag)
 	if okDeployed && okTarget && deployed.compare(target) > 0 {
 		return fmt.Errorf("refusing to downgrade the fleet manager from %s to %s; use the dcctl for %s or later",
-			last.Chart.Metadata.AppVersion, tag, last.Chart.Metadata.AppVersion)
+			current, tag, current)
 	}
 	return nil
 }
