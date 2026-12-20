@@ -21,7 +21,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { loadLandStyle, rasterStyleFor } from '@devicechain/widgets';
+import { loadLandStyle, rasterStyleFor, themeLandStyle } from '@devicechain/widgets';
 import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl';
 
 import { loadMapLibre } from '@/map-runtime';
@@ -45,12 +45,13 @@ const VERTEX_LAYER = 'fence-vertices';
 const MIDPOINT_LAYER = 'fence-midpoints';
 const GHOST_LAYER = 'fence-ghost';
 
-function ringFeature(vertices: readonly Vertex[], ghost: readonly Vertex[] = []) {
-  // A polygon needs a closed ring to render a fill; while drawing there are
-  // often too few vertices for one, so the fill is fed a closed copy and the
-  // outline is fed the open path. Feeding both from one geometry would either
-  // hide the fill until the third click or draw a phantom closing edge from the
-  // first click onward.
+const TILE_COLORS = { outline: '#38bdf8', ghost: '#f59e0b', handle: '#0ea5e9', rim: '#0284c7' };
+const DARK_COLORS = { ...TILE_COLORS, handle: '#38bdf8', rim: '#38bdf8' };
+const LIGHT_COLORS = { outline: '#075985', ghost: '#92400e', handle: '#075985', rim: '#075985' };
+
+function ringFeature(vertices: readonly Vertex[], finished: boolean, ghost: readonly Vertex[] = []) {
+  // The polygon fill needs a closed ring once it has three vertices. Its outline
+  // follows the open path until the editor finishes drawing.
   const path = vertices.map((v) => [v.lng, v.lat]);
   const closed = path.length >= 3 ? [...path, path[0]] : [];
   // The comparison ring, drawn as an outline only so the two never read as one
@@ -75,7 +76,7 @@ function ringFeature(vertices: readonly Vertex[], ghost: readonly Vertex[] = [])
       {
         type: 'Feature',
         properties: { part: 'outline' },
-        geometry: { type: 'LineString', coordinates: path },
+        geometry: { type: 'LineString', coordinates: finished && closed.length ? closed : path },
       },
       ...vertices.map((v, i) => ({
         type: 'Feature',
@@ -380,23 +381,26 @@ export function FenceMap({
   // ── Map lifecycle: created once, never recreated for a vertex change ──
   useEffect(() => {
     let cancelled = false;
+    let stopWatchingTheme: (() => void) | undefined;
     const node = container.current;
     if (!node) return;
 
     // The style is resolved alongside the renderer rather than inline, because the
     // unconfigured one now has to be FETCHED — the bundled world geometry lives
     // behind its own dynamic import so a configured instance never downloads it.
-    // Both arrive before the map is constructed, so there is still exactly one
-    // Map, built once, with its final style; nothing re-styles after the fact.
+    // Both arrive before the map is constructed. Theme changes then repaint the
+    // existing layers, leaving the camera, ring source and pointer handlers in place.
     Promise.all([
       loadMapLibre(),
       tileUrl ? rasterStyleFor(tileUrl, attribution) : loadLandStyle(),
     ])
       .then(([maplibre, style]) => {
         if (cancelled || !container.current) return;
+        const theme = tileUrl ? undefined : themeLandStyle(style, node.parentElement ?? node);
+        const colors = theme ? (theme.dark ? DARK_COLORS : LIGHT_COLORS) : TILE_COLORS;
         const instance = new maplibre.Map({
           container: container.current,
-          style: style as never,
+          style: theme?.style ?? (style as never),
           // The whole-world view is the floor: it is what "nobody has told us where
           // this tenant works" should look like, rather than a guess at a country.
           center: initialView.current.center ?? [0, 20],
@@ -433,7 +437,7 @@ export function FenceMap({
           if (cancelled) return;
           instance.addSource(SOURCE, {
             type: 'geojson',
-            data: ringFeature(live.current.vertices, live.current.ghost) as never,
+            data: ringFeature(live.current.vertices, live.current.closed, live.current.ghost) as never,
           });
           instance.addLayer({
             id: GHOST_LAYER,
@@ -441,7 +445,7 @@ export function FenceMap({
             source: SOURCE,
             filter: ['==', ['get', 'part'], 'ghost'],
             paint: {
-              'line-color': '#f59e0b',
+              'line-color': colors.ghost,
               'line-width': 2,
               'line-dasharray': [2, 2],
               'line-opacity': 0.9,
@@ -452,14 +456,14 @@ export function FenceMap({
             type: 'fill',
             source: SOURCE,
             filter: ['==', ['get', 'part'], 'fill'],
-            paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.2 },
+            paint: { 'fill-color': colors.outline, 'fill-opacity': 0.2 },
           });
           instance.addLayer({
             id: LINE_LAYER,
             type: 'line',
             source: SOURCE,
             filter: ['==', ['get', 'part'], 'outline'],
-            paint: { 'line-color': '#38bdf8', 'line-width': 2 },
+            paint: { 'line-color': colors.outline, 'line-width': 2 },
           });
           instance.addLayer({
             id: MIDPOINT_LAYER,
@@ -468,8 +472,8 @@ export function FenceMap({
             filter: ['==', ['get', 'part'], 'midpoint'],
             paint: {
               'circle-radius': 4,
-              'circle-color': '#0ea5e9',
-              'circle-opacity': 0.55,
+              'circle-color': colors.handle,
+              'circle-opacity': theme ? 1 : 0.55,
               'circle-stroke-color': '#f8fafc',
               'circle-stroke-width': 1,
             },
@@ -482,13 +486,21 @@ export function FenceMap({
             paint: {
               'circle-radius': 5,
               'circle-color': '#f8fafc',
-              'circle-stroke-color': '#0284c7',
+              'circle-stroke-color': colors.rim,
               'circle-stroke-width': 2,
             },
           });
 
           const bounds = boundsOf([...live.current.vertices, ...(live.current.ghost ?? [])]);
           if (bounds) instance.fitBounds(bounds, { padding: 48, animate: false, maxZoom: 17 });
+        });
+        stopWatchingTheme = theme?.watch(instance, (dark) => {
+          const colors = dark ? DARK_COLORS : LIGHT_COLORS;
+          instance.setPaintProperty(GHOST_LAYER, 'line-color', colors.ghost);
+          instance.setPaintProperty(FILL_LAYER, 'fill-color', colors.outline);
+          instance.setPaintProperty(LINE_LAYER, 'line-color', colors.outline);
+          instance.setPaintProperty(MIDPOINT_LAYER, 'circle-color', colors.handle);
+          instance.setPaintProperty(VERTEX_LAYER, 'circle-stroke-color', colors.rim);
         });
         // 🔴 ORDER IS LOAD-BEARING: MapLibre invokes listeners in REGISTRATION
         // order, so the layer-scoped click handlers must be registered BEFORE the
@@ -525,6 +537,7 @@ export function FenceMap({
 
     return () => {
       cancelled = true;
+      stopWatchingTheme?.();
       window.removeEventListener('mouseup', handleMouseUp);
       map.current?.remove();
       map.current = null;
@@ -548,8 +561,8 @@ export function FenceMap({
     const instance = map.current;
     if (!instance) return;
     const source = instance.getSource(SOURCE) as { setData?: (d: unknown) => void } | undefined;
-    source?.setData?.(ringFeature(vertices, ghost));
-  }, [vertices, ghost]);
+    source?.setData?.(ringFeature(vertices, closed, ghost));
+  }, [vertices, closed, ghost]);
 
   return (
     <div className="relative">

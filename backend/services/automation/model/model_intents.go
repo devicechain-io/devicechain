@@ -40,9 +40,6 @@ type Intent struct {
 	CreatedBy      sql.NullString `gorm:"size:320"`
 	StateChangedBy sql.NullString `gorm:"size:320"`
 	StateChangedAt sql.NullTime
-
-	// DraftAuthors binds the known author set to the saved draft digest. NULL means unknown.
-	DraftAuthors sql.NullString `gorm:"type:text"`
 }
 
 // AuditLabel names the intent by its token in the audit journal.
@@ -70,9 +67,20 @@ type IntentVersion struct {
 	PointKey     string `gorm:"not null;size:256"`
 	Class        string `gorm:"not null;size:16"`
 
-	PublishedBy string         `gorm:"not null;size:320"`
-	Authors     sql.NullString `gorm:"type:text"` // NULL for a publication with unknown draft authors
+	PublishedBy string `gorm:"not null;size:320"`
 }
+
+// intentAuthorship keeps attribution off the two tables read whole by v1.18.
+// Version zero is the mutable draft. Only DraftAuthors can be updated.
+type intentAuthorship struct {
+	TenantId     string         `gorm:"primaryKey;size:128;not null"`
+	IntentId     int64          `gorm:"primaryKey;autoIncrement:false;not null"`
+	Version      int32          `gorm:"primaryKey;autoIncrement:false;not null"`
+	DraftAuthors sql.NullString `gorm:"type:text"`
+	Authors      sql.NullString `gorm:"type:text"`
+}
+
+func (intentAuthorship) TableName() string { return "intent_authorship" }
 
 // IntentEvent is one entry of an intent's append-only journal. It is AuditExempt: the journal is
 // itself the record of the transition, written in the same transaction as the intent's own
@@ -96,4 +104,4 @@ type IntentEvent struct {
 func (IntentEvent) AuditExempt() bool { return true }
 
 // IntentModels are the area's models, for tests that build their tables.
-var IntentModels = []any{&Intent{}, &IntentVersion{}, &IntentEvent{}}
+var IntentModels = []any{&Intent{}, &IntentVersion{}, &IntentEvent{}, &intentAuthorship{}}

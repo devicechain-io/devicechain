@@ -109,7 +109,10 @@ func (api *Api) promotionSubject(db *gorm.DB, tenant, token string, version int3
 	if err != nil {
 		return subject, from, to, err
 	}
-	authors := decodeAuthors(v.Authors)
+	authors, err := in.authors(db, version)
+	if err != nil {
+		return subject, from, to, err
+	}
 	if authors == nil {
 		return subject, from, to, refuse(CodeUnknownAuthors,
 			"version %d did not record who wrote its draft (it predates author recording): edit the draft and publish again, then review the new version", version)
