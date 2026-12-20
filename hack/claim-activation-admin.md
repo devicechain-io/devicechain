@@ -1,0 +1,64 @@
+# Tenant control activation runbook
+
+Send these operations to user management at `/admin/graphql` with an operator identity token. Reads require `tenant:read` and changes require `tenant:write`. Agent, tenant access and service credentials cannot perform these operations. Wait for every user-management pod to finish upgrading before using the new fields. If a pod rejects an unknown field, verify rollout completion.
+
+**This build always blocks enforcement.** The scope is shared configuration writes and commands. OTA stays in SHADOW. Upgrading alone never activates a tenant. The only change it can make is local to user management: an inherited SHADOW policy becomes an explicit one. It never calls device management or command delivery to change or release anything.
+
+## Read the tenant and the two revision counters
+
+```graphql
+query Inspect($tenant: String!) {
+  tenantControlAdmissionPolicy(tenant: $tenant) {
+    activationRevision effectiveRevision requestedMode
+  }
+  tenantControlAdmissionReadiness(tenant: $tenant) {
+    prepared active blockers { area code subject }
+  }
+  tenantControlActivation(tenant: $tenant) {
+    requestId phase epoch revision requestedMode effectiveMode
+    fenced active deviceAcknowledged commandAcknowledged
+  }
+}
+```
+
+A null activation means there is no durable operation for this tenant. Copy `activationRevision` to `expectedRevision` and `effectiveRevision` to `expectedEffectiveRevision`. Both are decimal strings. A zero effective revision needs an audited SHADOW policy before a later enforcement attempt. Keep a second tenant in SHADOW and check it separately.
+
+## Request enforcement
+
+```graphql
+mutation Activate($request: ControlActivationRequest!) {
+  requestTenantControlEnforcement(request: $request) {
+    requestId phase epoch active fenced blockers { area code subject }
+  }
+}
+```
+
+Example variables for a tenant with both revisions at 1
+
+```json
+{"request":{"tenant":"acme","expectedRevision":"1","expectedEffectiveRevision":"1","requestId":"ops-642-enable","reason":"Reviewed writer rollout for change 642"}}
+```
+
+`BLOCKED` allocates no epoch. `ENFORCEMENT_UNAVAILABLE` requires a qualified build. Check the named pod, guard, policy revision, floor or verdict for other blockers. `USER_MANAGEMENT_RELEASE_UNPROVEN` names a user-management pod that the release catalogue does not attest: finish the rollout, or install the catalogue. `ACTIVATION_KEY_MISSING` means the sealed signing key is gone, so restore the database's secrets. `ACTIVATION_KEY_UNREADABLE` means it does not open, so check the instance root key. For a missing path observation, perform approved ordinary SHADOW traffic on the indicated path, including bulk configuration or campaign firing where applicable. Never waive the check. A clean readiness report alone cannot enable enforcement.
+
+## Return explicitly to SHADOW
+
+```graphql
+mutation Return($request: ControlActivationRequest!) {
+  returnTenantControlToShadow(request: $request) {
+    requestId phase epoch revision active fenced
+  }
+}
+```
+
+Use the same variable shape with current revisions, a **new** request ID and the reason for returning. This operation requires no successful readiness check. An inherited SHADOW policy becomes explicit and the request is `COMPLETE` at once. An already explicit SHADOW needs no additional revision.
+
+Repeat the exact mutation with the same operator, request ID, revisions and reason after a lost reply. Reusing the ID for different input fails. `control admission policy revision has changed` means another write landed first. Read the revisions again and send a new request.
+
+## RECOVERY_REQUIRED
+
+`RECOVERY_REQUIRED` means the database already holds enforcement state that another build wrote: an ENFORCE policy, an operation to or from enforcement that did not finish, or a completed enforcement. This build cannot finish or undo it, because that needs device management and command delivery. `tenantControlActivation` shows the recorded operation, and when the policy is ENFORCE readiness lists `RECOVERY_REQUIRED` instead of examining the tenant.
+
+A request answered with `RECOVERY_REQUIRED` recorded nothing and called nobody. Repeating it does not help. Policy changes for that tenant, and for the instance default, can be refused while the state stands.
+
+Do not edit the journal or the policy rows, and do not delete grants. Keep the tenant's writers as they are, record the output of `Inspect`, and wait for a build that includes recovery. Before any binary fallback, verify SHADOW on every affected tenant.

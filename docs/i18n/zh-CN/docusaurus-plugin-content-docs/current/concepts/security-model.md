@@ -79,7 +79,7 @@ OAuth 客户端可以在授权请求或令牌请求中发送 `resource` 参数�
 
 从 `v1.4` 起，令牌受众始终强制执行。服务在启动时拒绝 `infrastructure.tokenAudience.enforcement: observe`，chart 的值模式也拒绝它。升级前删除该键（未设置即为 `enforce`）或设置为 `enforce`。在 Helm 值和 `dcctl` overlay 中删除 `instance.config.infrastructure.tokenAudience.enforcement`，也要从已存储的 overlay 注解和上一个 release 的用户提供值中删除它。使用 `instance.existingSecret` 时，从自己编写的文档中删除 `infrastructure.tokenAudience.enforcement` 或设置为 `enforce`。`dcctl upgrade` 在任何修改之前检查这些来源。
 
-下表比较 `v1.2`/`v1.3` 实例的历史 `observe` 行为与 `v1.4` 的强制执行行为。没有受众的令牌仍被接受。如何处理未指定作用域的 `client_credentials` 请求由另一项设置 `functionalAreas.user-management.unscopedClientCredentials` 决定。
+下表比较 `v1.2`/`v1.3` 实例的历史 `observe` 行为与 `v1.4` 的强制执行行为。没有受众的令牌仍被接受。 在 v2.0 中，指定资源的 `client_credentials` 请求必须显式提供作用域。
 
 | 位置 | `observe` (v1.2/v1.3) | `enforce` |
 | --- | --- | --- |
@@ -101,20 +101,20 @@ OAuth 客户端可以在授权请求或令牌请求中发送 `resource` 参数�
 | 键 | 由谁写入 | 取值 |
 | --- | --- | --- |
 | `enforcement` | 你 | 未设置或 `enforce`，两者都强制执行受众检查。`v1.4` 拒绝 `observe`。 |
-| `unscopedClientCredentials` | 你 | 不设置或 `observe`，不起任何作用。要拒绝指定了资源却未指定作用域的 `client_credentials` 请求，请将 Helm 值 `functionalAreas.user-management.unscopedClientCredentials` 设为 `enforce`（自 `v1.18` 起）。参见[服务账号](../user-guide/service-accounts.md#binding-a-token-to-a-resource)。 |
+| `unscopedClientCredentials` | 你 | 不设置或设为 `observe`。共享配置文档为兼容性保留此键。 |
 | `externalResources` | 你 | 平台之外的资源标识符列表，最多 8 项。 |
 | `areaBaseUrl` | chart | `<origin>/api`，由 ingress 主机得出。仅当来源为 https，或为 `localhost` 这样的明文 http 回环主机时才设置。在其他主机上未启用 TLS 的 ingress 没有区域资源，正如它也没有授权服务器。 |
 | `mcpResources` | chart | `mcp` 区域已部署时，MCP 服务器解析后的 `resourceUrl`。 |
 
 配置块违反下列任一规则时，服务会在启动时停止，并指明出问题的键：
 
-- `enforcement` 必须未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`unscopedClientCredentials` 必须未设置或为 `observe`；`enforce` 应在 user-management 上设置。
+- `enforcement` 必须未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`unscopedClientCredentials` 必须未设置或为 `observe`。
 - `areaBaseUrl` 和每个列表条目都必须是 scheme 为 `https` 的绝对 URL（仅 `localhost`、`127.0.0.1` 或 `::1` 允许 `http`），scheme 和主机为小写，不带查询、片段或用户信息，且没有末尾斜杠。
 - 每个列表最多 8 项。任何条目都不能出现两次（两个列表之间也一样），也不能等于某个区域自己的标识符。
 - `externalResources` 条目不能位于 `areaBaseUrl` 之下：当 `areaBaseUrl` 为 `https://iot.example.com/api` 时，`https://iot.example.com/api` 和 `https://iot.example.com/api/x` 都会被拒绝，`https://iot.example.com/apiary` 则不会。这样可以防止把平台区域改标为外部资源。
 - 不在上表中的键会被拒绝，与实例配置中的其他部分一样。
 
-chart 另有自己的检查，因此出错会让 `helm upgrade` 在任何 Pod 滚动之前停下。在 `instance.config` 下设置 `areaBaseUrl` 或 `mcpResources` 会让渲染失败，拼错的键或违反上述规则的 `externalResources` 条目也一样。`dcctl` 在[取值覆盖文件](../deployment/tuning-an-instance.md#tunable)中接受 `enforcement`、`unscopedClientCredentials` 和 `externalResources`，并拒绝那两个派生的键。
+chart 另有自己的检查，如果检查失败，chart 会在任何 Pod 滚动之前停止渲染。在 `instance.config` 下设置 `areaBaseUrl` 或 `mcpResources` 会让渲染失败，拼错的键或违反上述规则的 `externalResources` 条目也一样。`dcctl` 在[取值覆盖文件](../deployment/tuning-an-instance.md#tunable)中接受 `enforcement`、`unscopedClientCredentials` 和 `externalResources`，并拒绝那两个派生的键。
 
 在你自己编写配置的实例（`instance.existingSecret`）上，chart 不会写入该配置块。请把它添加到文档中，其中 MCP 服务器的 `resourceUrl` 要与 `mcp` 区域的配置完全一致，并更新 `instance.existingSecretChecksum`：
 

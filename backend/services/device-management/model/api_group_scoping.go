@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 
 	"github.com/devicechain-io/dc-device-management/internal/selector"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"gorm.io/gorm"
@@ -333,6 +334,11 @@ func (api *Api) registerGroupVersionOnTx(ctx context.Context, tx *gorm.DB, group
 	if err != nil {
 		return nil, err
 	}
+	if frozen.MemberType == "device" && len(members) > 0 {
+		if err := api.guardHeldJoin(tx, controlGroupScopeRef(group.Token, frozen.Version)); err != nil {
+			return nil, err
+		}
+	}
 	rows := make([]EntityGroupMembership, 0, len(members))
 	for _, m := range members {
 		rows = append(rows, EntityGroupMembership{
@@ -501,6 +507,11 @@ func (api *Api) recomputeMembershipForAttr(ctx context.Context, db *gorm.DB, ent
 			}
 			moved = res.RowsAffected
 		}
+		if isMember && moved > 0 && entityType == "device" {
+			if err := api.guardHeldJoin(db, controlGroupScopeRef(ref.GroupToken, ref.SelectorVersion)); err != nil {
+				return membershipChange{}, err
+			}
+		}
 		if g, ok := access[ref.GroupId]; ok && moved > 0 && g.Version == ref.SelectorVersion {
 			change.access = true
 		}
@@ -635,6 +646,9 @@ func (c membershipChange) or(o membershipChange) membershipChange {
 // gives: the recompute is followed by the configuration reconcile, which takes the device's
 // configuration lock.
 func queueAccessChangeOnTx(tx *gorm.DB, entityType string, entityId uint, change membershipChange) error {
+	if err := finishMembership(tx); err != nil {
+		return err
+	}
 	if !change.access || entityType != string(entity.TypeDevice) {
 		return nil
 	}
@@ -679,7 +693,7 @@ func (api *Api) AnyScopedGroups(ctx context.Context) (bool, error) {
 // runDeviceAttributeTx, because the per-device attribute lock (applyAttributePatchTx) is
 // transaction-scoped. Only an ineligible write of a non-device family still runs bare.
 func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, entityId uint,
-	attrKey, scope string, write func(db *gorm.DB) error) error {
+	attrKey, scope string, stamp control.Stamp, write func(db *gorm.DB) error) error {
 	if entityType != string(entity.TypeDevice) && !membershipScopeEligible(entityType, scope) && !configurationScopeEligible(entityType, scope) {
 		return write(api.RDB.DB(ctx))
 	}
@@ -687,11 +701,14 @@ func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, e
 	var minted *DeviceConfigurationRevision
 	err := api.runAttributeEntityTx(ctx, entityType, "set", func(tx *gorm.DB) error {
 		change, minted = membershipChange{}, nil
+		tx, err := api.scopedAttributeWrite(tx, entityType, scope, entityId)
+		if err != nil {
+			return err
+		}
 		if err := write(tx); err != nil {
 			return err
 		}
-		var err error
-		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, entityType, entityId, attrKey, scope)
+		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, entityType, entityId, attrKey, scope, stamp)
 		return err
 	})
 	if err != nil {
@@ -705,14 +722,18 @@ func (api *Api) writeAttrThenRecompute(ctx context.Context, entityType string, e
 // reconcileAttributeWriteOnTx keeps single writes and facet imports on the same
 // membership, configuration and access-outbox path. Publish only after commit.
 func (api *Api) reconcileAttributeWriteOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
-	attrKey, scope string) (membershipChange, *DeviceConfigurationRevision, error) {
-	return api.reconcileAttributePatchOnTx(ctx, tx, entityType, entityId, scope, []string{attrKey}, nil)
+	attrKey, scope string, stamp control.Stamp) (membershipChange, *DeviceConfigurationRevision, error) {
+	return api.reconcileAttributePatchOnTx(ctx, tx, entityType, entityId, scope, []string{attrKey}, nil, control.Effect{Stamp: stamp, Kind: control.KindDirect})
 }
 
 // A declared patch has already checked every key against one active profile.
 func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint,
-	scope string, keys []string, declared *configurationDeclaration) (membershipChange, *DeviceConfigurationRevision, error) {
+	scope string, keys []string, declared *configurationDeclaration, caller control.Effect) (membershipChange, *DeviceConfigurationRevision, error) {
 	var change membershipChange
+	var admit configurationAdmission
+	if configurationScopeEligible(entityType, scope) {
+		admit = api.prepareConfigurationAdmission(tx, entityId, caller, keys)
+	}
 	if membershipScopeEligible(entityType, scope) {
 		var err error
 		change, err = api.recomputeMembershipForAttr(ctx, tx, entityType, entityId, keys...)
@@ -723,9 +744,9 @@ func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, en
 	var minted *DeviceConfigurationRevision
 	var err error
 	if declared != nil {
-		minted, err = reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true)
+		minted, err = reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true, admit)
 	} else {
-		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, keys[0], true)
+		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, keys[0], true, admit)
 	}
 	if err != nil {
 		return change, nil, err

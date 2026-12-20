@@ -33,10 +33,14 @@ func readyGatewayCert(ns string) []gatewayCertVerdict {
 // stubGatewayCertificates swaps the cluster read for a fixed answer and records who was asked about.
 func stubGatewayCertificates(t *testing.T, vs []gatewayCertVerdict, err error) *[]string {
 	t.Helper()
-	prev := readGatewayCertificates
-	t.Cleanup(func() { readGatewayCertificates = prev })
+	prev, prevClass, prevRoutes := readGatewayCertificates, readGatewayClass, deployedChartRouteNames
+	t.Cleanup(func() {
+		readGatewayCertificates, readGatewayClass, deployedChartRouteNames = prev, prevClass, prevRoutes
+	})
+	readGatewayClass = func(context.Context, string, string) (string, error) { return "", nil }
+	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) { return nil, nil }
 	var asked []string
-	readGatewayCertificates = func(_ context.Context, _, instance string) ([]gatewayCertVerdict, error) {
+	readGatewayCertificates = func(_ context.Context, _, instance string, _ []string) ([]gatewayCertVerdict, error) {
 		asked = append(asked, instance)
 		return vs, err
 	}
@@ -73,17 +77,19 @@ func TestDropLegacyIngressIsRefusedUntilTheGatewayCertificateIsReady(t *testing.
 		}
 	}
 
-	// Controls: Ready lets it through, and the same cluster without the flag is never asked.
+	// Controls: Ready lets it through, and the same cluster without the flag is refused as an
+	// unfinished cutover without reading any certificate (the Ingress objects would be deleted).
 	asked := stubGatewayCertificates(t, readyGatewayCert(ns), nil)
-	if st, err := run(true); err != nil || st.LegacyIngress || st.IngressController != frontEndGateway {
-		t.Fatalf("a Ready certificate was refused or mis-settled: %v legacy=%v", err, st.LegacyIngress)
+	if st, err := run(true); err != nil || st.IngressController != frontEndGateway {
+		t.Fatalf("a Ready certificate was refused or mis-settled: %v", err)
 	}
 	if len(*asked) != 1 || (*asked)[0] != "prod" {
 		t.Errorf("the drop read the certificate of %v, want exactly this instance", *asked)
 	}
 	asked = stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, Expected: true}}, nil)
-	if _, err := run(false); err != nil || len(*asked) != 0 {
-		t.Errorf("without the flag the upgrade read the certificate (%v) or failed: %v", *asked, err)
+	var unfinished *ErrCutoverUnfinished
+	if _, err := run(false); !errors.As(err, &unfinished) || len(*asked) != 0 {
+		t.Errorf("without the flag the upgrade read the certificate (%v) or was not refused as unfinished: %v", *asked, err)
 	}
 	// A Gateway whose Secret the operator supplies has no certificate to wait for.
 	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true}}, nil)
@@ -102,7 +108,7 @@ func TestRemoveLegacyIngressChecksEveryInstanceOnTheCluster(t *testing.T) {
 	cls := nginxClass()
 	run := func(remove bool) ([]string, error) {
 		st := installState(ClusterBinding{KubeContext: "gke_p_z_c"}, "local", InstallOptions{RemoveLegacyIngress: remove})
-		return installClusterVars(t.Context(), st, fakeTypedWith(&cls))
+		return installClusterVars(t.Context(), st, fakeTypedWith(&cls, ownNginx(t, st)))
 	}
 	waiting := []gatewayCertVerdict{
 		{Namespace: "dci-a", Gateway: true, Expected: true, Ready: true},
@@ -127,11 +133,11 @@ func TestRemoveLegacyIngressChecksEveryInstanceOnTheCluster(t *testing.T) {
 	}
 }
 
-// The caller: waitForGatewayCertificate while the Ingress objects still render.
-func TestTheCertificateGateOnlyWarnsDuringTheWindow(t *testing.T) {
-	prevT, prevL, prevP := gatewayCertTimeout, gatewayCertLegacyTimeout, gatewayCertPoll
-	gatewayCertTimeout, gatewayCertLegacyTimeout, gatewayCertPoll = 50*time.Millisecond, 50*time.Millisecond, 5*time.Millisecond
-	t.Cleanup(func() { gatewayCertTimeout, gatewayCertLegacyTimeout, gatewayCertPoll = prevT, prevL, prevP })
+// The caller: waitForGatewayCertificate fails the run when the Gateway's certificate does not come.
+func TestTheCertificateGateFailsTheRun(t *testing.T) {
+	prevT, prevP := gatewayCertTimeout, gatewayCertPoll
+	gatewayCertTimeout, gatewayCertPoll = 50*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { gatewayCertTimeout, gatewayCertPoll = prevT, prevP })
 
 	st := compactState(false)
 	st.Instance = "prod"
@@ -139,27 +145,14 @@ func TestTheCertificateGateOnlyWarnsDuringTheWindow(t *testing.T) {
 	st.Install = &InstallRecord{Settings: InstallSettings{CertManager: true}}
 	gw := gwObj("dci-prod", map[string]string{"cert-manager.io/issuer": "dc"}, "devicechain-tls-gateway")
 
-	// Negative control: with no legacy Ingress the same missing certificate fails the run.
 	if err := waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw), st); err == nil {
-		t.Fatal("a Gateway alone with no certificate passed the gate")
-	}
-	window := *st
-	window.LegacyIngress = true
-	var err error
-	out := captureStdout(t, func() { err = waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw), &window) })
-	if err != nil {
-		t.Fatalf("the window failed the upgrade for a certificate it does not need yet: %v", err)
-	}
-	for _, want := range []string{"warning", "no Certificate issues into Secret devicechain-tls-gateway", "--drop-legacy-ingress", "get certificate"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the warning does not say %q:\n%s", want, out)
-		}
+		t.Fatal("a Gateway with no certificate passed the gate")
 	}
 	// A Certificate the Ingress owns is still named for what it is.
 	foreign := cert("devicechain-tls", "devicechain-tls-gateway", false, "True")
-	out = captureStdout(t, func() { err = waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw, &foreign), &window) })
-	if err != nil || !strings.Contains(out, "not controlled by the Gateway") {
-		t.Errorf("a foreign Certificate in the window: err=%v out=%s", err, out)
+	err := waitForGatewayCertificate(t.Context(), newFakeCertDynamic(gw, &foreign), st)
+	if err == nil || !strings.Contains(err.Error(), "not controlled by the Gateway") {
+		t.Errorf("a foreign Certificate: err=%v", err)
 	}
 }
 
@@ -170,8 +163,8 @@ func TestAnACMESolverIngressIsNotTheInstancesOrTheClusters(t *testing.T) {
 	className := cls.Name
 	solver := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "cm-acme-http-solver-abcde",
 		Labels: map[string]string{acmeSolverLabel: "true"}}, Spec: networkingv1.IngressSpec{IngressClassName: &className}}
-	real := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "devicechain-web"},
-		Spec: networkingv1.IngressSpec{IngressClassName: &className}}
+	real := ownedByRelease(networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "devicechain-web"},
+		Spec: networkingv1.IngressSpec{IngressClassName: &className}}, "prod")
 	classes := []networkingv1.IngressClass{cls}
 
 	f := frontEndFactsFrom(classes, []networkingv1.Ingress{solver}, true, nil, "prod", true)
@@ -197,8 +190,6 @@ func TestTheServingSecretFollowsTheFrontEnd(t *testing.T) {
 		st   State
 		want string
 	}{
-		"nginx":                  {State{IngressController: frontEndNginx}, defaultTLSSecret},
-		"the window":             {State{IngressController: frontEndGateway, LegacyIngress: true, GatewayTLSSecret: gatewayCutoverSecret}, defaultTLSSecret},
 		"the Gateway alone":      {State{IngressController: frontEndGateway, GatewayTLSSecret: gatewayCutoverSecret}, gatewayCutoverSecret},
 		"a new Gateway instance": {State{IngressController: frontEndGateway}, defaultTLSSecret},
 	} {
@@ -240,7 +231,7 @@ func TestTheGatewayCertificateReadSeesWhatTheClusterHolds(t *testing.T) {
 	read := func(t *testing.T, instance string, objs ...*unstructured.Unstructured) []gatewayCertVerdict {
 		t.Helper()
 		dyn := newFakeCertDynamic(objs...)
-		vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance)
+		vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -317,7 +308,7 @@ func TestTheGatewayCertificateReadSeesWhatTheClusterHolds(t *testing.T) {
 			dyn.PrependReactor("*", "gateways", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, absent })
 			_ = name
 			for _, instance := range []string{"prod", ""} {
-				vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance)
+				vs, err := gatewayCertificatesFrom(t.Context(), dyn, instance, nil)
 				if err != nil {
 					t.Fatalf("instance %q: %v", instance, err)
 				}
@@ -330,4 +321,288 @@ func TestTheGatewayCertificateReadSeesWhatTheClusterHolds(t *testing.T) {
 			}
 		}
 	})
+}
+
+func tlsSecret(ns, name string, keys ...string) *unstructured.Unstructured {
+	data := map[string]interface{}{}
+	for _, k := range keys {
+		data[k] = "eA==" // "x"
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]interface{}{"name": name, "namespace": ns},
+		"data":     data,
+	}}
+}
+
+// A Gateway whose https Secret the operator supplies has no certificate to wait for, but the
+// Secret still has to exist and be a certificate, or the Gateway serves nothing over https the
+// moment the Ingress objects go.
+func TestASuppliedHTTPSSecretIsValidatedBeforeTheDrop(t *testing.T) {
+	const secret = "mine"
+	read := func(objs ...*unstructured.Unstructured) gatewayCertVerdict {
+		t.Helper()
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod", nil)
+		if err != nil || len(vs) != 1 {
+			t.Fatalf("read: %v %+v", err, vs)
+		}
+		return vs[0]
+	}
+	if v := read(gwObj("dci-prod", nil, secret)); v.Expected || !v.SuppliedMissing || !strings.Contains(v.SuppliedWhy, secret) {
+		t.Errorf("a Gateway naming a Secret that does not exist: %+v", v)
+	}
+	if v := read(gwObj("dci-prod", nil, secret), tlsSecret("dci-prod", secret, "tls.crt")); !v.SuppliedMissing {
+		t.Errorf("a Secret without tls.key passed: %+v", v)
+	}
+	if v := read(gwObj("dci-prod", nil, secret), tlsSecret("dci-prod", secret, "tls.crt", "tls.key")); v.SuppliedMissing {
+		t.Errorf("a complete Secret was refused: %+v", v)
+	}
+	if v := read(gwObj("dci-prod", nil, "")); v.SuppliedMissing {
+		t.Errorf("a Gateway with no https listener has no Secret to miss: %+v", v)
+	}
+
+	// The caller: --drop-legacy-ingress refuses it, and a good Secret is the control.
+	prev := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prev })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true},
+			InstanceHasIngress: true, InstanceHasGateway: true}, nil
+	}
+	ns := InstanceNamespace("prod")
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, SuppliedSecret: secret, SuppliedMissing: true,
+		SuppliedWhy: "Secret mine does not exist"}}, nil)
+	st := &State{Instance: "prod", DropLegacyIngress: true}
+	if err := settleFrontEnd(t.Context(), st); err == nil || !strings.Contains(err.Error(), "Secret mine does not exist") ||
+		!strings.Contains(err.Error(), "Nothing has been changed") {
+		t.Errorf("the drop went ahead over a missing HTTPS Secret: %v", err)
+	}
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, SuppliedSecret: secret}}, nil)
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err != nil {
+		t.Errorf("a present Secret was refused: %v", err)
+	}
+}
+
+func fixedLookup(m map[string][]string) func(context.Context, string) ([]string, error) {
+	return func(_ context.Context, h string) ([]string, error) {
+		if r, ok := m[h]; ok {
+			return r, nil
+		}
+		return nil, errors.New("no such host")
+	}
+}
+
+// The drop deletes the routes that serve the host. If DNS still points at the old controller, or
+// cannot be read, the operator is told before it happens; it is a warning, not a refusal.
+func TestTheDropWarnsWhenDNSStillReachesTheOldController(t *testing.T) {
+	f := frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}
+	for _, tc := range []struct {
+		name  string
+		dns   map[string][]string
+		facts frontEndFacts
+		warn  string
+	}{
+		{"DNS on Traefik is quiet", map[string][]string{"iot.example.com": {"10.0.0.2"}}, f, ""},
+		{"DNS still on ingress-nginx", map[string][]string{"iot.example.com": {"10.0.0.1"}}, f, "still resolves to"},
+		{"DNS on both", map[string][]string{"iot.example.com": {"10.0.0.1", "10.0.0.2"}}, f, "still resolves to"},
+		{"DNS on neither", map[string][]string{"iot.example.com": {"10.9.9.9"}}, f, "cannot confirm"},
+		{"DNS unreadable", map[string][]string{}, f, "cannot be checked"},
+		{"a hostname address is resolved", map[string][]string{"iot.example.com": {"10.0.0.2"}, "lb.example.net": {"10.0.0.2"}},
+			frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"lb.example.net"}}, ""},
+		{"no addresses to compare", map[string][]string{"iot.example.com": {"10.0.0.2"}}, frontEndFacts{}, "cannot confirm"},
+		// DNS already at the Gateway proves nothing about the old controller when its Ingress objects
+		// report no address: the warning says that, in its own words.
+		{"the Ingress objects report no address", map[string][]string{"iot.example.com": {"10.0.0.2"}},
+			frontEndFacts{InstanceGatewayAddresses: []string{"10.0.0.2"}}, "Ingress objects report no address"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := dnsHandoffWarning(t.Context(), "iot.example.com", tc.facts, fixedLookup(tc.dns))
+			if tc.warn == "" && got != "" || tc.warn != "" && !strings.Contains(got, tc.warn) {
+				t.Errorf("warning = %q, want it to contain %q", got, tc.warn)
+			}
+		})
+	}
+
+	// The caller: settleFrontEnd prints it before the drop goes on, and still goes on.
+	prevF, prevR := readFrontEndFacts, resolveHost
+	t.Cleanup(func() { readFrontEndFacts, resolveHost = prevF, prevR })
+	facts := f
+	facts.clusterFrontEnd = clusterFrontEnd{GatewayClass: true, NginxClass: true}
+	facts.InstanceHasIngress, facts.InstanceHasGateway = true, true
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) { return facts, nil }
+	resolveHost = fixedLookup(map[string][]string{"iot.example.com": {"10.0.0.1"}})
+	stubGatewayCertificates(t, readyGatewayCert(InstanceNamespace("prod")), nil)
+	st := &State{Instance: "prod", DropLegacyIngress: true, Values: map[string]string{"ingressHost": "iot.example.com"}}
+	var err error
+	output := captureOutput(t, func() { err = settleFrontEnd(t.Context(), st) })
+	if err != nil {
+		t.Fatalf("a DNS warning must not refuse the drop: %v", err)
+	}
+	if !strings.Contains(output, "still resolves to") {
+		t.Errorf("the drop did not warn about DNS:\n%s", output)
+	}
+}
+
+// programmed is a Gateway the controller reports Programmed, and acceptedRoute an HTTPRoute of the
+// instance a controller reports Accepted by it (or not).
+func programmed(g *unstructured.Unstructured) *unstructured.Unstructured {
+	_ = unstructured.SetNestedSlice(g.Object, []interface{}{map[string]interface{}{"type": "Programmed", "status": "True"}}, "status", "conditions")
+	return g
+}
+
+func routeObj(ns, name string, accepted bool) *unstructured.Unstructured {
+	status := "False"
+	if accepted {
+		status = "True"
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]interface{}{"name": name, "namespace": ns},
+		"status": map[string]interface{}{"parents": []interface{}{map[string]interface{}{
+			"parentRef":  map[string]interface{}{"name": instanceGatewayName},
+			"conditions": []interface{}{map[string]interface{}{"type": "Accepted", "status": status}},
+		}}},
+	}}
+}
+
+// A Ready certificate says nothing about whether the Gateway serves. The drop deletes the routes
+// that do, so the Gateway must be Programmed and every route of the instance Accepted by it.
+func TestTheDropNeedsAProgrammedGatewayWithAcceptedRoutes(t *testing.T) {
+	const ns = "dci-prod"
+	read := func(objs ...*unstructured.Unstructured) gatewayCertVerdict {
+		t.Helper()
+		vs, err := gatewayCertificatesFrom(t.Context(), newFakeCertDynamic(objs...), "prod", []string{"devicechain", "devicechain-api"})
+		if err != nil || len(vs) != 1 {
+			t.Fatalf("read: %v %+v", err, vs)
+		}
+		return vs[0]
+	}
+	gw := func() *unstructured.Unstructured { return gwObj(ns, nil, "") }
+	if v := read(programmed(gw()), routeObj(ns, "devicechain", true)); v.NotServing != "" {
+		t.Errorf("a Programmed Gateway with an Accepted route was judged not serving: %q", v.NotServing)
+	}
+	if v := read(gw(), routeObj(ns, "devicechain", true)); !strings.Contains(v.NotServing, "Programmed") {
+		t.Errorf("a Gateway that is not Programmed passed: %q", v.NotServing)
+	}
+	if v := read(programmed(gw()), routeObj(ns, "devicechain", true), routeObj(ns, "devicechain-api", false)); !strings.Contains(v.NotServing, "devicechain-api") {
+		t.Errorf("a route no controller accepted passed: %q", v.NotServing)
+	}
+	if v := read(programmed(gw())); !strings.Contains(v.NotServing, "no HTTPRoute") {
+		t.Errorf("a Gateway with no routes passed: %q", v.NotServing)
+	}
+
+	// The caller: the drop refuses on it, and on a target class that does not exist, judged on
+	// the values the upgrade will apply (an overlay may name another class than the live Gateway's).
+	prev := readFrontEndFacts
+	t.Cleanup(func() { readFrontEndFacts = prev })
+	readFrontEndFacts = func(context.Context, string, string) (frontEndFacts, error) {
+		return frontEndFacts{clusterFrontEnd: clusterFrontEnd{GatewayClass: true, NginxClass: true},
+			InstanceHasIngress: true, InstanceHasGateway: true}, nil
+	}
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true, NotServing: "the Gateway is not Programmed"}}, nil)
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err == nil ||
+		!strings.Contains(err.Error(), "not Programmed") || !strings.Contains(err.Error(), "Nothing has been changed") {
+		t.Errorf("the drop went ahead over a Gateway that does not serve: %v", err)
+	}
+	stubGatewayCertificates(t, []gatewayCertVerdict{{Namespace: ns, Gateway: true}}, nil)
+	var asked []string
+	readGatewayClass = func(_ context.Context, _, class string) (string, error) {
+		asked = append(asked, class)
+		if class == "gone" {
+			return "GatewayClass gone does not exist", nil
+		}
+		return "", nil
+	}
+	overlay := map[string]interface{}{"ingress": map[string]interface{}{"gateway": map[string]interface{}{"className": "gone"}}}
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true, ValuesOverlay: overlay}); err == nil ||
+		!strings.Contains(err.Error(), "GatewayClass gone") {
+		t.Errorf("the drop went ahead onto a class that does not exist: %v", err)
+	}
+	asked = nil
+	if err := settleFrontEnd(t.Context(), &State{Instance: "prod", DropLegacyIngress: true}); err != nil || !slices.Equal(asked, []string{"traefik"}) {
+		t.Errorf("the default class was refused or not the one asked about (%v): %v", asked, err)
+	}
+}
+
+func TestTheDropRehearsalCanJudgeTheGatewayWithoutTheRelease(t *testing.T) {
+	stubGatewayCertificates(t, nil, nil)
+	dyn := newFakeCertDynamic(programmed(gwObj("dci-prod", nil, "")))
+	readGatewayCertificates = func(ctx context.Context, _, instance string, routes []string) ([]gatewayCertVerdict, error) {
+		return gatewayCertificatesFrom(ctx, dyn, instance, routes)
+	}
+	unavailable := errors.New("cannot read the Helm release")
+	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) {
+		return nil, unavailable
+	}
+	st := &State{Instance: "prod", DryRun: true, NoTLS: true}
+	if err := refuseDropWithoutGatewayCertificate(t.Context(), st); err != nil {
+		t.Fatalf("the rehearsal refused over an unreadable release: %v", err)
+	}
+	st.DryRun = false
+	if err := refuseDropWithoutGatewayCertificate(t.Context(), st); !errors.Is(err, unavailable) {
+		t.Fatalf("the real drop did not refuse over an unreadable release: %v", err)
+	}
+	deployedChartRouteNames = func(context.Context, string, string) ([]string, error) {
+		return []string{}, nil
+	}
+	if err := refuseDropWithoutGatewayCertificate(t.Context(), st); err == nil || !strings.Contains(err.Error(), "no HTTPRoute") {
+		t.Fatalf("the drop went ahead without a chart HTTPRoute: %v", err)
+	}
+}
+
+// One short deadline bounds every lookup, and anything unresolved or unmatched is a warning: a
+// hostname that will not resolve, or an answer set that is not entirely the Gateway's.
+func TestTheDNSCheckIsBoundedAndWarnsOnAnythingUnmatched(t *testing.T) {
+	hang := func(ctx context.Context, _ string) ([]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	prev := dnsDeadline
+	dnsDeadline = 50 * time.Millisecond
+	t.Cleanup(func() { dnsDeadline = prev })
+	f := frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}
+	got := dnsHandoffWarning(t.Context(), "iot.example.com", f, hang)
+	if !strings.Contains(got, "cannot be checked") {
+		t.Errorf("a hanging resolver was not cut off with a warning: %q", got)
+	}
+	dnsDeadline = time.Second
+	for name, tc := range map[string]struct {
+		dns   map[string][]string
+		facts frontEndFacts
+		warn  string
+	}{
+		"one Gateway address and one stranger": {map[string][]string{"iot.example.com": {"10.0.0.2", "10.9.9.9"}}, f, "cannot confirm"},
+		"nginx hostname does not resolve": {map[string][]string{"iot.example.com": {"10.0.0.2"}},
+			frontEndFacts{InstanceIngressAddresses: []string{"old-lb.example.net"}, InstanceGatewayAddresses: []string{"10.0.0.2"}}, "old-lb.example.net"},
+		"gateway hostname does not resolve": {map[string][]string{"iot.example.com": {"10.0.0.2"}},
+			frontEndFacts{InstanceIngressAddresses: []string{"10.0.0.1"}, InstanceGatewayAddresses: []string{"10.0.0.2", "new-lb.example.net"}}, "new-lb.example.net"},
+		"every answer is the Gateway's": {map[string][]string{"iot.example.com": {"10.0.0.2"}}, f, ""},
+	} {
+		if got := dnsHandoffWarning(t.Context(), "iot.example.com", tc.facts, fixedLookup(tc.dns)); (tc.warn == "") != (got == "") ||
+			!strings.Contains(got, tc.warn) {
+			t.Errorf("%s: warning = %q, want %q", name, got, tc.warn)
+		}
+	}
+}
+
+// "Local" is decided by where the API server is, not by what the context is called: a remote
+// cluster that happens to have kind in its name is neither skipped by the DNS check nor handed
+// a local-only port-forward.
+func TestLocalIsDecidedByTheClustersRealExposure(t *testing.T) {
+	prev := kubeServerOf
+	t.Cleanup(func() { kubeServerOf = prev })
+	for name, tc := range map[string]struct {
+		ctx, server string
+		want        bool
+	}{
+		"kind on loopback":            {"kind-dev", "https://127.0.0.1:41234", true},
+		"docker desktop on localhost": {"docker-desktop", "https://localhost:6443", true},
+		"remote cluster named kind":   {"prod-kind-east", "https://10.1.2.3:6443", false},
+		"remote cluster, public name": {"kind-prod", "https://api.example.com", false},
+		"not local by name":           {"gke_p_z_c", "https://127.0.0.1:1", false},
+	} {
+		kubeServerOf = func(string) string { return tc.server }
+		if got := clusterIsLocal(tc.ctx); got != tc.want {
+			t.Errorf("%s: clusterIsLocal(%q on %s) = %v, want %v", name, tc.ctx, tc.server, got, tc.want)
+		}
+	}
 }

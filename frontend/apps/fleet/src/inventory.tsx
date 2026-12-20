@@ -5,7 +5,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Form, Link, useLoaderData, useLocation, useRevalidator, useSearchParams,
+  Form, Link, redirect, useLoaderData, useLocation, useRevalidator, useSearchParams,
   type LoaderFunctionArgs, type RouteObject,
 } from 'react-router-dom';
 import { ProviderClient, ProviderError, type ProviderSession, segment } from './provider';
@@ -33,6 +33,13 @@ export function inventoryRoutes(session: ProviderSession): RouteObject[] {
     {
       path: list + '/:id/plan', element: <PlanReview />, errorElement: <Feedback />,
       loader: args => loadPlan(context(args), args.params.id!, args.params.project!),
+      action: async args => {
+        const { client, signal } = context(args);
+        const digest = (await args.request.formData()).get('digest');
+        if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw new ProviderError('staleBinding');
+        await client.acceptAdoption(digest, signal);
+        return redirect('/projects/' + segment(args.params.project!) + '/instances/' + segment(args.params.id!));
+      },
     },
   ];
 }
@@ -52,6 +59,9 @@ async function loadDetail({ client, signal }: Context, id: string) {
   const [instance, capabilities] = await Promise.all([
     client.getInstance(id, signal), client.getCapabilities(id, signal),
   ]);
+  if (capabilities.executableActions.length || capabilities.reason !== 'NotExecutableInThisBuild') {
+    throw new ProviderError('unavailable');
+  }
   if (instance.id !== id || capabilities.mode !== instance.mode) throw new ProviderError('staleBinding');
   return { instance, capabilities, asOf: Date.now() };
 }
@@ -112,7 +122,7 @@ function Inventory() {
       <div className="panel overflow-x-auto">
         <table className="w-full text-sm whitespace-nowrap">
           <thead><tr>
-            <th>{t('instance')}</th><th>{t('cluster')}</th><th>{t('mode')}</th>
+            <th>{t('instance')}</th><th>{t('cluster')}</th><th>{t('enrollmentUid')}</th><th>{t('mode')}</th>
             <th>{t('readiness')}</th><th>{t('age')}</th>
           </tr></thead>
           <tbody className="divide-y">
@@ -120,6 +130,7 @@ function Inventory() {
               <tr key={instance.id} className="hover:bg-muted/40">
                 <td><Link className="link" to={segment(instance.id)}>{instance.binding.instanceName || instance.id}</Link></td>
                 <td>{instance.binding.clusterId}</td>
+                <td>{instance.binding.enrollmentUid || t('health.unknown')}</td>
                 <td>{t('modes.' + instance.mode)}</td>
                 <td><Readiness instance={instance} /></td>
                 <td><Age instance={instance} /></td>

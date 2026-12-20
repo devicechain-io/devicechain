@@ -12,7 +12,7 @@ export function WorkspaceConnection({ hub }: { hub: DashboardHub }) {
   const { t } = useTranslation('dashboards');
   const state = useHubConnectionState(hub);
   return (
-    <span title={t('workspaceConnectionLabel')} className="shrink-0">
+    <span className="shrink-0">
       <HubConnectionBadge
         state={state}
         labels={{

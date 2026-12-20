@@ -45,12 +45,12 @@ self_test() {
   local good='{"Token":"gate","Targets":100000,"Committed":100000,"SealNS":59999999999,"PostNS":333333333333,"Key":"mode","ContractDigest":"sealed","MaxPostsPerSecond":400,"SettleDeadlineSeconds":3600,"StartedAt":"1970-01-01T00:13:21Z","PostedAt":"1970-01-01T00:20:00Z"}'
   jq -n --arg commit "$revision" --arg c "$candidate" --arg p "$previous" '
     {commit:$commit, runID:"gate", platform:"gke", namespace:"dci-test", context:"test", key:"mode",
-     image:"dm:new", imageDigest:$c, previous:"dm:v1.16.0", previousDigest:$p, mqtt:1000, http:0, durationSeconds:420, issuedUnix:1}' >"$request"
+     image:"dm:new", imageDigest:$c, previous:"dm:v1.18.0", previousDigest:$p, mqtt:1000, http:0, durationSeconds:420, issuedUnix:1}' >"$request"
   echo '{"startActivated":false}' >"$out/overlap.json"
   echo '{"token":"gate-snap","complete":true,"deviceCount":100000}' >"$out/snapshot.json"
   jq -n --arg d "$candidate" '[{uid:"new",image:"dm:new",imageID:$d,ready:true,restarts:0,forwarded:true}]' >"$out/converged.json"
   cp "$out/converged.json" "$out/finished.json"
-  jq --arg d "$previous" '. + [{uid:"old",image:"dm:v1.16.0",imageID:$d,ready:true,restarts:0,previous:true}]' "$out/converged.json" >"$out/pods-overlap.json"
+  jq --arg d "$previous" '. + [{uid:"old",image:"dm:v1.18.0",imageID:$d,ready:true,restarts:0,previous:true}]' "$out/converged.json" >"$out/pods-overlap.json"
   for side in baseline treatment; do
     start=100 drive=10 p99=100
     if [[ $side == treatment ]]; then start=800 drive=700 p99=110; fi
@@ -88,6 +88,11 @@ self_test() {
   plant 'missing PUBACK samples' . 'del(.drive.ackLatency.count)'
   echo "$good" >"$out/change.json"
   cp "$self_tmp/load.json" "$load"
+  cp "$out/pods-overlap.json" "$self_tmp/overlap.json"
+  jq --arg d "$candidate" '.[1].imageID=$d' "$self_tmp/overlap.json" >"$out/pods-overlap.json"
+  seal
+  rejected 'wrong build'
+  cp "$self_tmp/overlap.json" "$out/pods-overlap.json"
   jq --arg d "$previous" '.[0].imageID=$d' "$out/converged.json" >"$out/finished.json"
   seal
   rejected 'wrong build'
@@ -106,6 +111,13 @@ mkdir -m 700 "$out"
 [[ $("$probe" bulkchange f6l --phase revision) == "$F6L_COMMIT" ]] || die "wrong build: apiprobe revision differs from F6L_COMMIT"
 [[ $F6L_IMAGE_DIGEST =~ ^sha256:[0-9a-f]{64}$ && $F6L_PREVIOUS_DIGEST =~ ^sha256:[0-9a-f]{64}$ &&
    $F6L_IMAGE_DIGEST != "$F6L_PREVIOUS_DIGEST" ]] || die "need distinct expected runtime image digests"
+# Candidate jobs supply both verified indexes. Nightly and dispatch preserve
+# their local fixture inputs when there is no stamped candidate session.
+if [[ -n "${F6L_WRITER_REF:-}${F6L_BRIDGE_WRITER_REF:-}" ]]; then
+  [[ "${F6L_WRITER_REF:?}" != "${F6L_BRIDGE_WRITER_REF:?}" ]] || die "candidate and bridge writer indexes must differ"
+  bash "$root/hack/stamped-candidate.sh" writer "${F6L_WRITER_REF:?}" "$F6L_IMAGE_DIGEST"
+  bash "$root/hack/stamped-candidate.sh" writer "${F6L_BRIDGE_WRITER_REF:?}" "$F6L_PREVIOUS_DIGEST"
+fi
 mqtt=1000 http=500
 k() { kubectl --kubeconfig "$F6L_KUBECONFIG" -n "$F6L_NAMESPACE" "$@"; }
 nodes="$(k get nodes -o json)"
@@ -142,7 +154,7 @@ cleanup() {
 trap cleanup EXIT
 # As in upgrade-rig oldpods, keep the labels selected by network policy,
 # but give the previous writer its own deployment and unique selector.
-[[ $F6L_PREVIOUS =~ :v?1\.16\.[0-9]+$ && $F6L_IMAGE != "$F6L_PREVIOUS" ]] || die "need a v1.16 release and a distinct candidate"
+[[ $F6L_PREVIOUS =~ :v?1\.18\.(0|[1-9][0-9]*)$ && $F6L_IMAGE != "$F6L_PREVIOUS" ]] || die "need a v1.18 release and a distinct candidate"
 live="$(k get deployment -l "$selector" -o json | jq -e --arg image "$F6L_IMAGE" '
   select((.items|length)==1) | .items[0] | select(.spec.template.spec.containers[0].image==$image)')"
 jq --arg name "$token" --arg prev "$F6L_PREVIOUS" '

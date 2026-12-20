@@ -22,15 +22,15 @@ export function ErrorState({ description, details, className, onRetry }: ErrorSt
   const retry = onRetry && <Button variant="outline" onClick={onRetry}>{t('retry')}</Button>;
   if (details) {
     return (
-      <div className={cn('px-6 py-8 max-w-3xl mx-auto', className)} data-shot="error">
+      <div className={cn('mx-auto max-w-3xl px-4 py-6 sm:px-6', className)} data-shot="error">
         <ErrorBanner message={description} details={details} />
         {retry}
       </div>
     );
   }
   return (
-    <div role="alert" className={cn('flex flex-col gap-3 items-center justify-center h-64', className)} data-shot="error">
-      <p className="text-destructive text-sm">{description}</p>
+    <div role="alert" className={cn('flex h-64 flex-col items-center justify-center gap-3 px-4 py-4 text-center', className)} data-shot="error">
+      <p className="max-w-prose wrap-anywhere text-sm text-destructive">{description}</p>
       {retry}
     </div>
   );

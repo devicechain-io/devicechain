@@ -174,9 +174,9 @@ The observed response never defines the expected baseline.
 
 | Writer or defect | Expected evidence |
 | --- | --- |
-| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 1 and cannot enforce. |
-| Another service with the shared instance document | `WRITER_UNVERIFIED` for each owner it cannot prove. |
-| v1.15.0 (no probe), v1.16.0 (no capability fields), relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
+| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 2 and cannot enforce. |
+| Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
+| v1.15.0 (no probe), v1.16.0 (no capability fields), protocol-1 bridge owner, relabeled old credential holder | `LIVE_OLD_WRITER` with the actual pod name for its owner. Keep the container name and the volume. |
 | Wrong downward UID, no listener, terminating | `WRITER_UNVERIFIED` with the actual pod name, even with a healthy candidate beside it. |
 | Remove DIRECT or enqueue receipts | `PATH_OBSERVATION_MISSING` for `shared_attribute` or `command_enqueue`. |
 | Age the policy projection, floor or active command verdict | `POLICY_FLOOR_STALE`, `CLAIM_FLOOR_STALE` or `COMMAND_VERDICT_STALE` respectively. |
@@ -355,3 +355,57 @@ grants, re-pull, nonce rotation and reconnect. A partial activation must
 leave the tenant fenced. Future intent actuation uses the ordinary DM bulk
 posting boundary with a verified intent and contract as the holder and a
 current claim at posting.
+
+## Slice 4 handoff observers
+
+The integrated matrix uses `backend/core/test/handoffqual`. Give each case
+its own tenant/device, command payload, and receiving fixture. Start capture
+before triggering the attempt. At each checkpoint, keep the transition
+paused while taking the wire and owner-store samples.
+
+| Site | Source of wire evidence |
+| --- | --- |
+| MQTT | The stored JetStream message on the exact device-commands subject. Take a `Broker.Cursor` before dispatch and use `Broker.Read` at the checkpoint. This witnesses the initial broker handoff even for commands routed to an adapter. |
+| LwM2M live | The independent registered device calls `Peer.ReceiveCoAP` for each decoded CoAP operation before answering. |
+| LwM2M wake drain | A separate registration case receives commands planted in PARKED before wake. Record every CoAP operation, including each GET of a multi-operation command. |
+| Sparkplug live | A dedicated Sparkplug edge client subscribes to the exact DCMD/NCMD topic before triggering the live attempt. |
+| Sparkplug wake drain | Subscribe on a separate parked-command case before re-establishing the edge/device session. For both Sparkplug cases, use `SparkplugCapture.Finish` after dispatch reaches the checkpoint. It uses a private MQTT topic to fence the ordered receive callback. |
+| LPWAN | The connector POSTs to the fixture's `Peer.ChirpStack` handler, which records the request before returning its queue-item ID. |
+| HTTP pull and re-pull | The device calls `Peer.Pull` on each GET, fingerprinting the full ordered response and status. Keep the same fixture for the first pull and re-pull. The response carries attempt numbers. Read the winning nonces from CD. |
+
+Use the native endpoint and payload bytes (or fingerprints) expected from the
+fixture when judging the transcript. Keep duplicate and reordered frames in
+the evidence. Live and wake have identical wire formats, so isolate their
+capture windows and verify the parked row independently before waking it.
+Verify capture setup with known-good traffic before using an empty window
+as a refusal witness. For the broker capture, use a limits-retention stream
+that retains the entire observation interval. For CoAP and LPWAN, take the
+window after synchronizing the receiving fixture with the checkpoint.
+
+For each site, `Stores.Read` takes one read-only snapshot on each owner's
+primary database using observer credentials. The integration driver supplies
+the SQL projections once the owner migrations land. Project CD's gate,
+reservation, receipt and command rows and DM's intent and receipt rows, with
+`@tenant` predicates, aliases matching the evidence structs, and stable
+ordering by primary key. Preserve row identity, phase, producer, hash and
+sequence when projecting a receipt. Scope the rig to the current test tenant
+but keep rows from previous incarnations in the observation. Read CD and DM
+while DM is paused before its terminal transaction and take another pair of
+snapshots after decision recovery. The judges use those causal checkpoints
+and the decision hash.
+
+In disposable integration builds, invoke `Pause.Hit` inline before reserve,
+after the committed reservation, after successful begin, immediately before
+the irreversible call, and before settlement. Scope the mark to the exact
+site and attempt or HTTP batch. The controller uses `Wait` before taking
+observations, then calls `Release` or cancels the attempt to simulate
+interruption. Stop the operation if the hook returns an error. For HTTP,
+exercise both pulls and pass every member's expected durable reservation
+to the handoff judge. For legacy and replay probes, record the refusal from
+the pinned receiver and compare both owner snapshots and the wire window.
+
+The CI self-tests job runs the offline recordings, including a dropped
+handoff receipt, an admitted resurrected writer, a previous-incarnation
+replay, and a gate opened while DM was still pending. Each recording goes
+through the same judge as the clean and restored controls. The seven-site
+live pause/crash matrix follows after the serving lanes are integrated.

@@ -44,7 +44,9 @@ Authorization: Bearer <bearer-token>
 
 - `<host>` is the address of your instance, the same one you open the console on. Substitute it; the instance id is not part of the URL.
 - `{tenant}` is the tenant's token and `{integration}` is the integration's token.
-- `{messageType}` is optional. Only The Things Stack uses it, because it posts each kind of message to a path of its own.
+- `{messageType}` is optional. The Things Stack uses it to send each message type to its own path.
+  When LoRaWAN downlink is enabled, a generic JSON integration uses `ack` or a segment starting with
+  `downlink` for acknowledgements.
 - Only `POST` is accepted. Any other method is answered `405`.
 - The token goes in the `Authorization` header and nowhere else. A token in the URL would be written to access logs.
 
@@ -364,7 +366,7 @@ For an **unconfirmed** downlink, `SUCCEEDED` again means the network server acce
 
 A report is matched to its command only by the `dc:` correlation id the platform set, and only when it names the application and device the downlink was sent to (and the device DeviceChain itself resolved agrees), through the integration it was sent through; the network server's own trace identifiers are never used. A downlink queued by hand in The Things Stack console carries no such id, and its events are ignored. Mismatches and unmatched reports are counted and dropped as described above. A webhook posted to the bare base URL, with no path, names no message type, so its reports are treated like telemetry and can be shed when the tenant is over its message ceiling; give each type its own path.
 
-**Switching it on in a running installation.** The downlink is enabled by one Helm upgrade, and while the pods roll, command delivery pods that have not yet restarted still fail a command to an integration device on sight, as they did before the downlink existed, with `COMMAND_TRANSPORT_UNSUPPORTED`. Nothing is sent for such a command and it is safe to issue again once the upgrade has finished. To avoid the window, pause commands to integration devices for the length of the upgrade. A command issued in the minutes before the adapter first starts is still picked up when it does.
+**Switching it on in a running installation.** Enable downlink with `dcctl upgrade` and the updated values overlay. While the pods roll, command delivery pods that have not yet restarted still fail a command to an integration device on sight, as they did before the downlink existed, with `COMMAND_TRANSPORT_UNSUPPORTED`. Nothing is sent for such a command and it is safe to issue again once the upgrade has finished. To avoid the window, pause commands to integration devices for the length of the upgrade. A command issued in the minutes before the adapter first starts is still picked up when it does.
 
 
 ### Any other network server (webhook) {#lorawan-downlink-webhook}

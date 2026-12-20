@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n from 'i18next';
-import { invalidateTenantSession, tenantSession } from './tenantSession';
+import { invalidateTenantSession, stopTenantWork, tenantSession } from './tenantSession';
 import {
   createContext,
   useCallback,
@@ -274,9 +274,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const identityRef = useRef<StoredIdentity | null>(identity);
   identityRef.current = identity;
 
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY && event.key !== null) return;
+      const current = tokensRef.current && decodeToken(tokensRef.current.accessToken);
+      const stored = readStored();
+      const next = stored && decodeToken(stored.accessToken);
+      if (current && (next?.tenant !== current.tenant || next?.username !== current.username)) stopTenantWork();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const applyTokens = useCallback((next: StoredTokens | null) => {
-    if (!next) invalidateTenantSession();
     tokensRef.current = next;
+    if (!next) invalidateTenantSession();
     setTokens(next);
     writeStored(next);
   }, []);
@@ -302,7 +314,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const stored = readStored();
     const mine = tokensRef.current;
     if (stored && mine && stored.refreshToken !== mine.refreshToken) {
-      invalidateTenantSession();
       const storedClaims = decodeToken(stored.accessToken);
       const mineClaims = decodeToken(mine.accessToken);
       if (
@@ -311,11 +322,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         storedClaims.username === mineClaims.username
       ) {
         tokensRef.current = stored;
+        invalidateTenantSession();
         setTokens(stored);
         return;
       }
       flagSessionExpired(reason);
       tokensRef.current = null;
+      invalidateTenantSession();
       setTokens(null);
       return;
     }
@@ -523,8 +536,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ) {
         throw new Error('session changed');
       }
-      invalidateTenantSession();
       applyTokens({ accessToken: pair.accessToken, refreshToken: pair.refreshToken });
+      invalidateTenantSession();
     },
     [applyTokens],
   );

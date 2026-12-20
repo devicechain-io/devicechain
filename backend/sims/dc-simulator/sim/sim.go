@@ -435,13 +435,15 @@ func (s *buildingpulse) Tick(ctx context.Context, rt *Runtime) error {
 // to "devicepulse" when the field is empty (a pre-slice-2 handshake never set
 // it) so existing sim records keep working unchanged.
 var Registry = map[string]func(int64, Load) Sim{
-	"devicepulse":   NewDevicepulse,
-	"buildingpulse": NewBuildingpulse,
-	"widgetlab":     NewWidgetlab,
-	"sitepulse":     NewSitepulse,
-	"fleetpulse":    NewFleetpulse,
-	"towerpulse":    NewTowerpulse,
-	"harborpulse":   NewHarborpulse,
+	"devicepulse":       NewDevicepulse,
+	"buildingpulse":     NewBuildingpulse,
+	"widgetlab":         NewWidgetlab,
+	"sitepulse":         NewSitepulse,
+	"fleetpulse":        NewFleetpulse,
+	"towerpulse":        NewTowerpulse,
+	"harborpulse":       NewHarborpulse,
+	"officepulse":       NewOfficepulse,
+	DroneRaceManifestID: newDroneRace,
 }
 
 // ManifestIds returns the Registry's known manifest ids, sorted — a single

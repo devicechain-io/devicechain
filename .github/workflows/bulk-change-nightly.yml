@@ -12,6 +12,12 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      writer_ref:
+        type: string
+        required: true
+      bridge_writer_ref:
+        type: string
+        required: true
       artifact_session:
         type: string
         required: true
@@ -90,6 +96,8 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           ARTIFACT_SESSION: ${{ inputs.artifact_session }}
+          WRITER_REF: ${{ inputs.writer_ref }}
+          BRIDGE_WRITER_REF: ${{ inputs.bridge_writer_ref }}
           F6L_SUPPORTED_MQTT: ${{ vars.F6L_SUPPORTED_MQTT }}
           F6L_SUPPORTED_HTTP: ${{ vars.F6L_SUPPORTED_HTTP }}
         run: |
@@ -103,6 +111,9 @@ jobs:
           source "$HOME/.devicechain/f6l/$PLATFORM.env"
           set +a
           [[ "$F6L_IMAGE" == *":$GITHUB_SHA" ]]
+          if [[ -n "$ARTIFACT_SESSION" ]]; then
+            export F6L_WRITER_REF="${WRITER_REF:?}" F6L_BRIDGE_WRITER_REF="${BRIDGE_WRITER_REF:?}"
+          fi
           export F6L_COMMIT="$GITHUB_SHA"
           F6L_PROBE="$RUNNER_TEMP/apiprobe" bash hack/bulk-change-f6l.sh "$PLATFORM" evidence
       - name: Record this candidate's completed measurement

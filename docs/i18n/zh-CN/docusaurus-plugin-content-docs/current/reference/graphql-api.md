@@ -62,7 +62,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `notification-management` | 通知渠道和策略 |
 | `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
 | `ai-inference` | 支持自然语言规则编写的单一调用 `inferRuleCandidate`；仅在启用可选推理服务时存在 |
-| `automation` | 预览。部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
+| `automation` | 部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
 
 在 Preview 中，`device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
 
@@ -74,12 +74,12 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 |---|---|
 | `/api/user-management/admin/graphql` | 实例管理 API：身份目录、成员关系、角色目录、租户注册表和等级 |
 | `/api/user-management/settings/graphql` | 实例设置 |
-| `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`，Preview） |
-| `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`，Preview） |
+| `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`） |
+| `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`） |
 | `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
 | `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档 |
 
-这两项预览用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
+这两项用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的整数下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
 
 每个 `tenantEventUsage` 请求都从同一个数据库快照读取每日总量和 `complete`。`complete=true` 表示 24 个小时汇总均已定稿；在其所属小时定稿之后才存储的事件不计入。
 
@@ -104,9 +104,9 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 `sparkplug-ingest` 和 `lwm2m-ingest` 完全不提供 GraphQL，且有意不进入 `/api` 路由。
 `event-sources` 虽有路由，但只返回占位 Schema；设备通过传输协议接入它，而不是通过该 API。
-`update-management` 同样有路由：其 API 是制品目录（`createArtifact`、`artifact`、`artifacts`、`retireArtifact`），以及将可用制品分配给设备（`assignArtifact`、`cancelUpdate`、`updateAssignment`、`updateAssignments`），或以有上限的发布方式分配给设备组（`createUpdateRollout`、`startUpdateRollout`、`pauseUpdateRollout`、`resumeUpdateRollout`、`abortUpdateRollout`、`updateRollout`、`updateRollouts`、`updateRolloutTargets`）。每个分配带有一次更新尝试，其状态从 `QUEUED` 经 `INITIATED`、`DOWNLOADING`、`DOWNLOADED`、`VERIFIED`、`UPDATING`、`REBOOTING` 到 `UPDATED`，或进入 `FAILED`、`TIMED_OUT`、`UNKNOWN`、`CANCELLED`；只有当设备报告目标版本正在运行（更新需要重启时还须是新的一次启动）时才会到达 `UPDATED`。分配一个尚无处于活动状态的签名者为其签名的制品会被拒绝，除非实例设置了 `updates.allowUnverifiedArtifacts`，该值会显示在 `updateManagementInfo` 中。签名者是公钥，用 `registerArtifactSigner` 注册、用 `revokeArtifactSigner` 吊销（均需要 `artifact:trust`）；`addArtifactSignature` 附加一个会对照制品摘要校验的签名。停在 `UNKNOWN`（设备在安装或重启期间不再出声）的更新会阻止该组件的新分配，直到设备报告它正在运行什么；如果它永远不会报告，可用 `abandonUnknownUpdate(assignmentToken, reason)` 将该更新以 `CANCELLED` 结束，并记录你填写的原因、以你的名义写入审计日志，同时通知设备。它不会查明设备实际运行什么，设备可能处于任一版本，因此在依赖任何一方之前请先查看设备的清单。[空中（OTA）更新](../concepts/over-the-air-updates.md)介绍了其生命周期和设置。制品内容本身不通过 GraphQL 传输，而是使用 `PUT /api/update-management/updates/artifacts/{token}/content` 上传，需携带具有 `artifact:write` 权限的租户访问令牌。该 Chart 会为这条路由单独创建一个 Ingress，请求体大小限制由 `ingress.uploadMaxBodySize`（默认 `1g`）设定，并关闭请求缓冲。在新安装使用的 Gateway 前端上，则由控制器自身的安装来完成这件事：Traefik 以流方式传递正文且不设上限，由服务执行它自己的上限。使用其他 Ingress 控制器时，请在该路径上设置同样两项：对 ingress-nginx，将 `nginx.ingress.kubernetes.io/proxy-body-size` 设为不小于你最大的制品，并设置 `nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`。缺少后者时，nginx 会先把整个请求体读入磁盘，服务才能看到请求，因此直到整个镜像到达之后才会校验令牌。
+`update-management` 同样有路由：其 API 是制品目录（`createArtifact`、`artifact`、`artifacts`、`retireArtifact`），以及将可用制品分配给设备（`assignArtifact`、`cancelUpdate`、`updateAssignment`、`updateAssignments`），或以有上限的发布方式分配给设备组（`createUpdateRollout`、`startUpdateRollout`、`pauseUpdateRollout`、`resumeUpdateRollout`、`abortUpdateRollout`、`updateRollout`、`updateRollouts`、`updateRolloutTargets`）。每个分配带有一次更新尝试，其状态从 `QUEUED` 经 `INITIATED`、`DOWNLOADING`、`DOWNLOADED`、`VERIFIED`、`UPDATING`、`REBOOTING` 到 `UPDATED`，或进入 `FAILED`、`TIMED_OUT`、`UNKNOWN`、`CANCELLED`；只有当设备报告目标版本正在运行（更新需要重启时还须是新的一次启动）时才会到达 `UPDATED`。分配一个尚无处于活动状态的签名者为其签名的制品会被拒绝，除非实例设置了 `updates.allowUnverifiedArtifacts`，该值会显示在 `updateManagementInfo` 中。签名者是公钥，用 `registerArtifactSigner` 注册、用 `revokeArtifactSigner` 吊销（均需要 `artifact:trust`）；`addArtifactSignature` 附加一个会对照制品摘要校验的签名。停在 `UNKNOWN`（设备在安装或重启期间不再出声）的更新会阻止该组件的新分配，直到设备报告它正在运行什么；如果它永远不会报告，可用 `abandonUnknownUpdate(assignmentToken, reason)` 将该更新以 `CANCELLED` 结束，并记录你填写的原因、以你的名义写入审计日志，同时通知设备。它不会查明设备实际运行什么，设备可能处于任一版本，因此在依赖任何一方之前请先查看设备的清单。[空中（OTA）更新](../concepts/over-the-air-updates.md)介绍了其生命周期和设置。制品内容本身不通过 GraphQL 传输，而是使用 `PUT /api/update-management/updates/artifacts/{token}/content` 上传，需携带具有 `artifact:write` 权限的租户访问令牌。Gateway 对这条路由不设正文上限也不缓冲：Traefik 以流方式传递正文，由服务执行它自己的上限，因此在读取镜像之前就会校验令牌。如果你通过自己的控制器路由 API，请确保它不会在服务看到请求之前把请求体缓冲到磁盘，并且其请求体上限不小于你最大的制品。
 
-设备通过 `GET /api/update-management/updates/download/{artifact}?cap=...` 获取已分配的制品。该请求不携带任何租户凭据：`cap` 是平台通过设备已认证的 MQTT 会话发给它的一项授权，只针对某个分配下的一个设备、一个制品，并在十五分钟内过期。需要更多时间的设备可再次请求，得到同一制品的新授权。由于 `cap` 位于查询字符串中，该 Chart 会为这条路由单独创建一个关闭 ingress-nginx 访问日志的 Ingress；使用其他 Ingress 控制器时，请确保 `/api/update-management/updates/download/` 的查询字符串不会写入访问日志。该端点对 `Range` 请求返回 `206`，因此中断的下载可从中断处继续；在读取制品的任何内容之前，它就会拒绝伪造、已过期或已不再有效的授权。设备被发往的公开 URL 是 `updates.downloadBaseUrl`。除非你设置它，否则 Chart 会根据实例的 Ingress 主机将其推导为 `<来源>/api/update-management`；没有 Ingress 且未设置值的实例没有基址，此时任何设备都无法获得授权。`updateManagementInfo.downloadsConfigured` 表示是否已设置基址。将该值设为空字符串会关闭下载。
+设备通过 `GET /api/update-management/updates/download/{artifact}?cap=...` 获取已分配的制品。该请求不携带任何租户凭据：`cap` 是平台通过设备已认证的 MQTT 会话发给它的一项授权，只针对某个分配下的一个设备、一个制品，并在十五分钟内过期。需要更多时间的设备可再次请求，得到同一制品的新授权。由于 `cap` 位于查询字符串中，它不能进入访问日志。Traefik 的访问日志默认关闭；如果你打开它，或在前面放了其他代理，请确保 `/api/update-management/updates/download/` 的查询字符串不会写入其中。该端点对 `Range` 请求返回 `206`，因此中断的下载可从中断处继续；在读取制品的任何内容之前，它就会拒绝伪造、已过期或已不再有效的授权。设备被发往的公开 URL 是 `updates.downloadBaseUrl`。除非你设置它，否则 Chart 会根据实例的 Ingress 主机将其推导为 `<来源>/api/update-management`；没有 Ingress 且未设置值的实例没有基址，此时任何设备都无法获得授权。`updateManagementInfo.downloadsConfigured` 表示是否已设置基址。将该值设为空字符串会关闭下载。
 
 ### 通过 WebSocket 订阅 {#subscriptions-over-websocket}
 

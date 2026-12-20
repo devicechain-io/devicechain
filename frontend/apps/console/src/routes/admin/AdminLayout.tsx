@@ -7,6 +7,7 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/s
 import { AdminSidebar } from '@/routes/admin/AdminSidebar';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
+import { SearchButton } from '@/components/console-search/SearchButton';
 import { BackLink } from '@/routes/common';
 import '@/routes/admin/catalog';
 
@@ -53,14 +54,19 @@ export default function AdminLayout() {
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
           <SidebarTrigger className="-ml-1 h-9 w-9" />
-          <span className="text-base font-semibold text-foreground">{title}</span>
+          <span className="min-w-0 truncate text-base font-semibold text-foreground">{title}</span>
           {/* Navigation + context indicator on the right, mirroring AppLayout's
               [back-link][tenant chip]: a detail page's back-link to its list, then the
               "Admin" badge (the admin console's context marker, playing the tenant chip's
               role). Kept out of the page header so navigation stays separate from the
               entity's own actions. */}
           <div className="ml-auto flex items-center gap-3">
-            {section?.isDetail && <BackLink to={section.base}>{t(section.key)}</BackLink>}
+            {section?.isDetail && (
+              <div className="shrink-0 [&>a]:min-h-8 [&>a]:min-w-7 [&>a]:justify-center">
+                <BackLink to={section.base}><span className="sr-only lg:not-sr-only">{t(section.key)}</span></BackLink>
+              </div>
+            )}
+            <SearchButton pages={PAGE_TITLES.map(({ pattern, key }) => ({ href: pattern, labelKey: key }))} />
             <span className="rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
               {t('adminNav:adminBadge')}
             </span>

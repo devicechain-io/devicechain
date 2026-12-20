@@ -77,7 +77,7 @@ preview change ships unnoticed. A file format in the preview tier carries a vers
 **Instance v1 is Preview in v1.10; it becomes covered at v2.0.** This commitment is prospective.
 The existing status promise continues: all status fields are optional, changes are additive only,
 and readers treat unknown condition types and reasons as Unknown.
-Instance `v1beta1` remains served throughout v2.x and is to be deprecated at v2.0.
+Instance `v1beta1` is deprecated starting in v2.0 and remains served throughout v2.x. Use `core.devicechain.io/v1` for Instance manifests.
 `spec.grafanaSSO`, `spec.compact` and the `InstanceConfiguration` kind are not removed at v2.0.
 They remain available while deprecated; removal is a v3 project and must satisfy the two-minor
 deprecation window in [Deprecation](#deprecation). From v1.16, `dcctl install` stores new Instance writes as `v1`; existing Instances move to `v1` storage as they are next written, and both versions stay served.
@@ -110,10 +110,10 @@ operations (`agentPolicy`, `agentPolicyVersions`, `saveAgentPolicyDraft`, `publi
 `ServiceAccount.roles`; and the agent proposal operations (`proposeAlarmAction`, `approveAgentProposal`,
 `rejectAgentProposal`, `agentProposals`, `agentProposal`) and command-delivery's `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` and `agentProposal`
-(see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **covered from v2.0, when approvals move to a common approval model**.
+(see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **targeted for v2.1, after approvals move to a common approval model**.
 When enabled, MCP serves the Preview proposal tools `propose_alarm_action` and `propose_command`
 (which calls `proposeCommand`), plus `get_proposal` and `list_my_proposals` for reading proposals.
-Their promotion condition is **covered from v2.0, when approvals move to a common approval model**. People approve in the
+Their promotion condition is **targeted for v2.1, after approvals move to a common approval model**. People approve in the
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.
 
@@ -122,14 +122,13 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` and `rejectAutomationReview`, and event-processing's `compareRuleVersions`
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
-promotion: **covered from v2.0, when approvals move to a common approval model**.
+promotion: **targeted for v2.1, after approvals move to a common approval model**.
 
 **Delegated alarm acknowledgement (Preview).** The user-management queries `delegatedAlarmAckProposalAuthority` and
 `delegatedAlarmAckReviewAuthority` return null unless enabled. In device-management, proposers use
 `previewDelegatedAlarmAck` and `submitDelegatedAlarmAck`, then read their submissions with
 `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. Reviewers use `delegatedAlarmAckForReview`,
-`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow becomes **covered from
-v2.0, when approvals move to a common approval model**.
+`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is **targeted for v2.1, after approvals move to a common approval model**.
 
 The GraphQL preview surfaces include their dedicated input and result types, fields, arguments and
 enum values, under the same promotion condition as their operations. The `ServiceAccount.agent`
@@ -158,25 +157,24 @@ Planning, creating, starting, resuming, reversing and resolving require
 In **v1.11** the device-management intent observation queries join the preview tier: `configurationKeyStateDigest`, `configurationKeyState`, `groupTargetsIntersect`, `previewIntentBulkChange`, `bulkChangeGranteeStanding` and `intentBulkChangeReadiness`,
 with their dedicated input and result types and refusal codes. They are for internal use by the
 platform's automation service: each answers only a service token whose subject is that service,
-and people, scoped members and agents are refused. Promotion: **two minors after they joined
-(default)**.
+and people, scoped members and agents are refused. Covered since **v1.13** under the default two-minor rule.
 
 In **v1.11** the automation area's `previewIntent` query joins the preview tier, with its
 `IntentPreview` and `IntentPreviewDeclaration` types and its eligibility codes. It requires
 `intent:write` and `device:read` together; agent and service identities and scoped members are
-refused. Promotion: **two minors after it joined (default)**.
+refused. Covered since **v1.13** under the default two-minor rule.
 
-In **v1.12** the automation area's `Intent.status` field and its `intentPlans` and `intentShadowReport` queries join the preview tier, with their dedicated types (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), the status codes they serve and the refusal codes `INVALID_WINDOW` and `WINDOW_TOO_LARGE`. They require `intent:read`; service tokens and scoped members are refused. Promotion: **two minors after they joined (default)**.
+In **v1.12** the automation area's `Intent.status` field and its `intentPlans` and `intentShadowReport` queries join the preview tier, with their dedicated types (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), the status codes they serve and the refusal codes `INVALID_WINDOW` and `WINDOW_TOO_LARGE`. They require `intent:read`; service tokens and scoped members are refused. Covered since **v1.14** under the default two-minor rule.
 
-In **v1.13** three more intent surfaces join the preview tier. The intent event feed: the automation area's `intentEvents` query with its dedicated types and cursors, the MCP `list_intent_events` tool, and `dcctl intent status TOKEN --watch` with its `--after` flag; it requires `intent:read`, and scoped members and service tokens are refused. The intent configuration counts: the `intentConfigurationCounts` query with its dedicated types, `dcctl intent counts` with its flags and output, and the MCP `get_intent_configuration_counts` tool; they require tenant-wide `intent:read` and `device:read`. The MCP `list_intent_plans` tool. Promotion: **two minors after they joined (default)**.
+In **v1.13** three more intent surfaces join the preview tier. The intent event feed: the automation area's `intentEvents` query with its dedicated types and cursors, the MCP `list_intent_events` tool, and `dcctl intent status TOKEN --watch` with its `--after` flag; it requires `intent:read`, and scoped members and service tokens are refused. The intent configuration counts: the `intentConfigurationCounts` query with its dedicated types, `dcctl intent counts` with its flags and output, and the MCP `get_intent_configuration_counts` tool; they require tenant-wide `intent:read` and `device:read`. The MCP `list_intent_plans` tool. Covered since **v1.15** under the default two-minor rule.
 
-In **v1.13** the rollout fence's read side joins the preview tier: `dcctl rollout-fence status` with its flags (`--instance`, `--kube-context`, `--output`), its JSON output with stable reason codes, and its exit statuses (0, 1 and 2). The fence is dormant: no feature reads a protocol floor yet, and the command that raises a floor is hidden and not covered. Promotion: **two minors after it joined (default)**.
+In **v1.13** the rollout fence's read side joins the preview tier: `dcctl rollout-fence status` with its flags (`--instance`, `--kube-context`, `--output`), its JSON output with stable reason codes, and its exit statuses (0, 1 and 2). The fence is dormant: no feature reads a protocol floor yet, and the command that raises a floor is hidden and not covered. Covered since **v1.15** under the default two-minor rule.
 
 In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
 `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,
 `broker-anonymous`), their statuses and its exit statuses (0, 1 and 2). It adds no served interface
-of the platform: it reads the cluster. Promotion: **two minors after it joined (default)**.
+of the platform: it reads the cluster. Covered since **v1.13** under the default two-minor rule.
 
 In **v1.11** fleet target snapshots joined the preview tier: the queries `fleetTargetSnapshot` and
 `fleetTargetSnapshotMembers` and the mutation `createFleetTargetSnapshot`, with their dedicated
@@ -197,12 +195,12 @@ In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `
 commands, their flags (`--kube-context`, `--cluster`, `--compact`, `--ha`, `--expose-lan`,
 `--no-splash`), their
 screens and their exit statuses (see [the guided set-up](./install-terminal-ui.md#setup-local)).
-Promotion: **two minors after it joined (default)**. `dcctl install` and `dcctl bootstrap`, which it
+Covered since **v1.12** under the default two-minor rule. `dcctl install` and `dcctl bootstrap`, which it
 runs, stay covered and are unchanged by it.
 
-The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
+The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Covered since **v1.13** under the default two-minor rule. See [reading intents](../guides/intents.md).
 
-In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
+In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Covered since **v1.13** under the default two-minor rule. See [control holds](../guides/control-holds.md).
 
 In **v1.14** signed bulk-change evidence joined the preview tier: device-management's
 `bulkChangeEvidenceExport` query with its dedicated type and codes, the evidence download route and
@@ -211,11 +209,12 @@ the evidence file format, the admin API's `initializeBulkChangeEvidenceIssuer` a
 Covered since **v1.16** under the default two-minor rule. See
 [signed evidence](../guides/bulk-changes.md#signed-evidence).
 
-In **v1.14** public dashboard share links join the preview tier: dashboard-management's
+Public dashboard share links have been covered since **v1.16**, two minor releases after their
+**v1.14** introduction. Coverage includes dashboard-management's
 `dashboardShareLinks` query and its `createDashboardShareLink`, `revokeDashboardShareLink` and
 `revokeDashboardShareLinks` mutations with their dedicated types, the public viewer page
 `/dash/share.html` and the public endpoint's `sharedDashboard`, `sharedLatest` and `sharedHistory`
-operations. Promotion: **two minors after they joined (default)**. See
+operations. See
 [public dashboard share links](../user-guide/dashboards.md#public-dashboard-share-links).
 
 In **v1.16** snapshot bulk-change capability discovery joined the preview tier: device-management's
@@ -239,14 +238,14 @@ note announces their promotion.
 
 In **v1.17**, two admin queries enter Preview. The ai-inference query `tenantInferenceUsage` reports
 inference admissions. The outbound-connectors query `tenantConnectorUsage` reports attempted dispatches.
-Both require `usage:read`. The queries and their daily results (`TenantInferenceUsageDay` and
-`TenantConnectorUsageDay`) become covered **two minor releases after entering Preview (default)**.
+Both require `usage:read`. Covered from **v2.0**, the first release after the default two minors.
 
 In **v1.17** the fleet manager joins the preview tier: the `FleetManager` kind
 (`core.devicechain.io/v1alpha1`), the `devicechain-fleet` chart and its values, and the
 `dcctl fleet-manager install` and `dcctl fleet-manager uninstall` commands with their flags and output.
-In this release the fleet manager is observation-only. Promotion: **two minors after they joined
-(default)**. See [Fleet manager](./fleet-manager.md).
+In this release the fleet manager is observation-only. Covered from **v2.0**, the first release after the default two minors. See [Fleet manager](./fleet-manager.md).
+
+**Still in Preview in v2.0.** The four approval surfaces above (agent actions with the MCP proposal tools, automation review, and delegated alarm acknowledgement) and opt-in `config.set` execution against a snapshot are targeted for v2.1: approvals when they use the common model, snapshot execution once it has passed qualification. Neither is covered before then. The remaining bulk-change kinds and tier limits in the table above, the fleet provider, intent activation, pending control holds and enforcement, and rollout-fence writes stay in Preview and are reviewed for promotion in v2.2. `dcctl usage export --include-admissions` also stays in Preview.
 
 ## Supported upgrade paths {#upgrade-paths}
 

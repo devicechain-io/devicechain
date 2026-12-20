@@ -3,9 +3,9 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useLoaderData } from 'react-router-dom';
+import { Form, Link, useLoaderData, useNavigation } from 'react-router-dom';
 import { ProviderError, type ProviderClient, segment } from './provider';
-import { Fields } from './ui';
+import { Button, Fields } from './ui';
 import type { Instance } from './contract.generated';
 
 export function canReview({ mode, connected, stale, desiredGeneration, binding }: Instance) {
@@ -26,6 +26,7 @@ export async function loadPlan(
   const plan = await client.planAdoption(binding, signal);
   if (plan.action !== 'adopt' || plan.mode !== 'observeOnly' || plan.project !== project ||
       plan.expectedGeneration !== instance.desiredGeneration ||
+      (instance.spec?.imageVersion !== undefined && plan.release !== instance.spec.imageVersion) ||
       plan.binding.clusterId !== binding.clusterId || plan.binding.instanceName !== binding.instanceName ||
       plan.binding.instanceUid !== binding.instanceUid || plan.binding.enrollmentUid !== binding.enrollmentUid) {
     throw new ProviderError('staleBinding');
@@ -39,6 +40,7 @@ export async function loadPlan(
 export function PlanReview() {
   const { t, i18n } = useTranslation();
   const { plan, id } = useLoaderData<typeof loadPlan>();
+  const navigation = useNavigation();
   const expires = Date.parse(plan.expiresAt);
   const expiration = new Date(expires).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'long' });
   const [now, setNow] = useState(Date.now);
@@ -71,6 +73,12 @@ export function PlanReview() {
           [t('missing'), areas(plan.areaDiff?.missing)],
           [t('additional'), areas(plan.areaDiff?.additional)],
         ]} />
+        {now < expires && (
+          <Form method="post" className="mt-5">
+            <input type="hidden" name="digest" value={plan.digest} />
+            <Button type="submit" disabled={navigation.state !== 'idle'}>{t('accept')}</Button>
+          </Form>
+        )}
       </section>
     </>
   );

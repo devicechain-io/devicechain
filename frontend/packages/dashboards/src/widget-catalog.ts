@@ -54,11 +54,11 @@ export function describeIssues(subject: string, issues: readonly DescriptorIssue
 
 const CHANNELS: readonly WidgetChannel[] = ['measurement', 'alarm', 'control', 'selection', 'location', 'aggregate', 'none'];
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const SELECTOR_KINDS = ['device', 'anchor', 'slot'];
+const SELECTOR_KINDS = ['device', 'anchor', 'slot', 'fleet'];
 
 // The keys each channel's binding policy may carry, mirroring ChannelBindingPolicy.
 const BINDING_KEYS: Record<WidgetChannel, readonly string[]> = {
-  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'distribution', 'hostRead'],
+  measurement: ['window', 'windowSeconds', 'members', 'presence', 'history', 'distribution', 'hostRead', 'incidentHistory'],
   alarm: ['pageSize', 'state', 'severity', 'acknowledged', 'groupBy', 'countBySeverity', 'deviceType'],
   control: ['pageSize'],
   location: [],
@@ -367,6 +367,8 @@ function checkDatasource(datasource: unknown, channel: WidgetChannel | undefined
   selectors.forEach((s, i) => {
     if (typeof s !== 'string' || !SELECTOR_KINDS.includes(s)) {
       add(`datasource.selectors[${i}]`, `selector must be one of ${SELECTOR_KINDS.join(', ')}, got ${JSON.stringify(s)}`);
+    } else if (s === 'fleet' && channel !== 'aggregate') {
+      add(`datasource.selectors[${i}]`, 'a fleet total is a statistic, so only an aggregate-channel widget accepts a fleet selector');
     } else if (channel === 'control' && s !== 'device' && s !== 'slot') {
       add(`datasource.selectors[${i}]`, 'a command target must be a device, so a control widget accepts only device and slot selectors');
     }
@@ -463,7 +465,7 @@ function checkBinding(binding: unknown, channel: WidgetChannel, specs: WidgetOpt
   // `presence` and `history` are constant switches and nothing else: `{ const: true }`. `presence` makes a
   // measurement widget read its devices' connectivity (online or offline, last seen) in place of their
   // readings; `history` makes it read one device's stored history in time buckets, not the live feed.
-  for (const key of ['presence', 'history', 'hostRead'] as const) {
+  for (const key of ['presence', 'history', 'hostRead', 'incidentHistory'] as const) {
     const flag = binding[key];
     if (flag !== undefined && !(isRecord(flag) && flag.const === true && Object.keys(flag).length === 1)) {
       add(`binding.${key}`, 'must be { const: true }');

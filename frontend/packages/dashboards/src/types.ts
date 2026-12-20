@@ -137,20 +137,45 @@ export interface UnboundSelector {
   location?: LocationSelection;
 }
 
+// fleet -- ONE measurement totalled across the devices of a device group, a device type or a
+// customer that the VIEWER may see (a sum, average, minimum, maximum or count of each device's
+// latest reading). It is read by the hub's fleetLatest, never streamed and never resolved to
+// devices in the browser, so it has no per-device samples, no history and no live feed.
+//
+// Only the fleet-total widget takes it. 🔴 That is a widget TYPE of its own, not a mode of the stat
+// card: a viewer that predates it has no such type in its catalog and shows the unsupported-widget
+// placeholder, live and in the synthetic preview, so it can never draw a single device's reading
+// (or a made-up one) for a fleet. A public share link refuses it when the link is created.
+export type FleetTargetKind = 'group' | 'deviceType' | 'customer';
+
+export interface FleetTarget {
+  kind: FleetTargetKind;
+  token: string;
+}
+
+export interface FleetSelector {
+  kind: 'fleet';
+  target: FleetTarget;
+  // The one measurement totalled (the widget's own `measurement` option, when set, names it instead).
+  measurements: string[];
+  location?: undefined;
+}
+
 export type DatasourceSelector =
   | DeviceSelector
   | AnchorSelector
   | DevicesSelector
   | RelatedTraversalSelector
   | SlotSelector
-  | UnboundSelector;
+  | UnboundSelector
+  | FleetSelector;
 
 // ---- Canvas + widgets -------------------------------------------------------
 
 // The built-in widget types. Kept as a runtime array so parse/validation and the
 // widget registry share one source of truth (WidgetType is derived from it).
 //
-// Widgets fall into data CHANNELS (see WIDGET_CHANNEL in @devicechain/widgets): the
+// Widgets fall into data CHANNELS (see the built-in widget descriptors in @devicechain/widgets): the
 // measurement widgets stream telemetry samples; the alarm widgets consume the raised-
 // alarm surface (ADR-041) via the hub's alarm channel; the control widget (command-
 // button) issues commands and tracks their delivery lifecycle via the command channel;
@@ -179,6 +204,7 @@ export const WIDGET_TYPES = [
   'command-slider',
   'command-toggle',
   'stat-card',
+  'fleet-total',
   'bar-chart',
   'pie-chart',
   'fleet-table',
@@ -337,6 +363,8 @@ export const FRAME_BORDER_WIDTHS = [0, 1, 2, 3] as const;
 export type FrameBorderWidth = (typeof FRAME_BORDER_WIDTHS)[number];
 export const FRAME_HEADERS = ['auto', 'show', 'hide'] as const;
 export type FrameHeader = (typeof FRAME_HEADERS)[number];
+export type FrameElevation = 'flat' | 'raised' | 'floating';
+export type CanvasDepth = 'solid' | 'glass';
 
 export interface FrameBorder {
   width?: FrameBorderWidth;
@@ -356,6 +384,8 @@ export interface WidgetFrameSpec {
   padding?: SpaceTokenName;
   background?: ThemeColorToken | 'transparent';
   header?: FrameHeader;
+  /** Resting elevation on a Depth board. */
+  elevation?: FrameElevation;
 }
 
 // A frame with every field decided: what the renderer hands the widget frame.
@@ -365,6 +395,7 @@ export interface ResolvedFrame {
   padding: SpaceTokenName;
   background: ThemeColorToken | 'transparent';
   header: FrameHeader;
+  elevation?: FrameElevation;
 }
 
 // The type a widget is given when its stored type is not one this build knows — one a
@@ -552,6 +583,8 @@ export interface Canvas {
   density?: CanvasDensity;
   // Absent = `standard`.
   palette?: CanvasPalette;
+  /** Optional presentation hint. Older viewers can draw the board without it. */
+  depth?: CanvasDepth;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -566,7 +599,7 @@ export interface Canvas {
 // override it (see effectiveBindings).
 export type SlotBinding =
   | { kind: 'device'; deviceToken: string }
-  | { kind: 'anchor'; anchor: AnchorTarget };
+  | { kind: 'anchor'; anchor: AnchorTarget; displayName?: string };
 
 // A slot's dependency on a PARENT slot — the scoped-slot context hierarchy (ADR-039
 // selection amendment). A scoped slot resolves RELATIVE to its parent's current
@@ -690,6 +723,8 @@ export interface DashboardDefinition {
   slots?: Record<string, SlotDefinition>;
   // The board's time range (D-1). Optional: a board that names none draws the default hour.
   timeRange?: BoardTimeRange;
+  /** Optional presentation for the kiosk viewer. The authored board layout remains independent. */
+  broadcast?: import('./broadcast').BroadcastShow;
   // Set by the parser, NEVER stored: the schemaVersion of the document this definition was
   // converted from, when it was stored in an older format and its layout was mapped onto the
   // current grid approximately. An editor shows a "review the layout" notice while it is set;
@@ -724,6 +759,8 @@ export interface MeasurementSample {
   // Stored history is drawn (and exported) per bucket, and a point read live is the reading itself;
   // this is how a consumer tells them apart. Absent on a reading.
   bucketSeconds?: number;
+  /** Display name supplied with the sample. The name field remains the metric key. */
+  displayName?: string | null;
 }
 
 // A raised alarm as an alarm widget sees it (ADR-041). Mirrors device-management's
@@ -747,6 +784,12 @@ export interface AlarmRow {
   acknowledgedTime: string | null;
   acknowledgedBy: string | null;
   lastValue: number | null;
+  /** Display metadata provided by the source when already known. */
+  originatorName?: string | null;
+  alarmName?: string | null;
+  unit?: string | null;
+  /** Metric behind lastValue, when the service knows it. */
+  lastValueMetricKey?: string | null;
   // The originating device's type, present only on a row read for a subscription that asked for it
   // (AlarmSubscription.enrichDeviceType / deviceType). `undefined` means "not asked for or not
   // resolvable"; `null` means the originator is not a device. Additive: every other source omits it.

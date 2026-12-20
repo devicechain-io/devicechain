@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/operator"
 	"github.com/devicechain-io/dcctl/releasemanifest"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
@@ -55,7 +56,7 @@ func bridgeTestDynamic(t *testing.T, crd *apiextensionsv1.CustomResourceDefiniti
 	}
 	objects = append(objects, &unstructured.Unstructured{Object: raw})
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		instanceGVR: "InstanceList", instanceV1Resource: "InstanceList",
+		instanceGVR:  "InstanceList",
 		operationGVR: "InstanceOperationList",
 	}, objects...)
 }
@@ -107,6 +108,9 @@ func addBridgeTestCheckpoint(t *testing.T, typed kubernetes.Interface, ns string
 
 func bridgeTestPod(area, version, digest string) *corev1.Pod {
 	pod := skipAreaPod(area, area, DefaultImageRegistry+"/"+area+":"+version, corev1.PodRunning)
+	if area == "user-management" && isBridgeRelease(version) {
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: unscopedEnv, Value: "enforce"}}
+	}
 	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name: area, ImageID: "docker-pullable://" + DefaultImageRegistry + "/" + area + "@" + digest,
@@ -186,7 +190,7 @@ func assertV2EntryReadOnly(t *testing.T, actions []k8stesting.Action) {
 func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 	for _, name := range []string{"old terminating pod", "forged declaration", "mixed storedVersions", "missing area",
 		"unknown digest", "unapproved bridge manifest", "missing checkpoint", "unfinished checkpoint", "checkpoint for another CRD",
-		"unrolled deployment", "surge beside an old replica", "v2 chart stamp without storage proof"} {
+		"unrolled deployment", "surge beside an old replica", "observing OAuth replica", "v2 chart stamp without storage proof"} {
 		for _, dryRun := range []bool{false, true} {
 			t.Run(name+map[bool]string{true: "/rehearsal", false: "/apply"}[dryRun], func(t *testing.T) {
 				crd := bridgeTestCRD()
@@ -249,6 +253,13 @@ func TestV2UpgradeRefusesPlantedEvidenceBeforeMutation(t *testing.T) {
 						t.Fatal(err)
 					}
 					want = "has not finished rolling out"
+				case "observing OAuth replica":
+					pod := bridgeTestPod("user-management", "v1.18.1", "sha256:"+strings.Repeat("a", 64))
+					pod.Name = "user-management-observing"
+					pod.Spec.Containers[0].Env[0].Value = "observe"
+					_, err := pods.Create(t.Context(), pod, metav1.CreateOptions{})
+					require.NoError(t, err)
+					want = "Pod user-management-observing in area \"user-management\" must enforce the OAuth scope rule"
 				case "v2 chart stamp without storage proof":
 					// A deployed chart claiming v2 is no evidence of how the CRD stores its
 					// objects: the storage proof is asked first.
@@ -363,6 +374,110 @@ func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {
 	}
 }
 
+func TestV2EntryChecksOAuthParityDuringMixedRollout(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  []corev1.EnvVar
+		want string
+	}{
+		{name: "enforce", env: []corev1.EnvVar{{Name: unscopedEnv, Value: "enforce"}}},
+		{name: "observe", env: []corev1.EnvVar{{Name: unscopedEnv, Value: "observe"}}, want: "must enforce the OAuth scope rule"},
+		{name: "unset", want: "must enforce the OAuth scope rule"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
+			entry, err := precheckV2Upgrade(ctx, dyn, typed, ns, st)
+			require.NoError(t, err)
+			require.NotNil(t, entry)
+			_, err = typed.CoreV1().ConfigMaps(ns).Create(ctx, entry, metav1.CreateOptions{})
+			require.NoError(t, err)
+
+			pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+			replacement := bridgeTestPod("user-management", "v2.0.0", "sha256:"+strings.Repeat("b", 64))
+			_, err = pods.Update(ctx, replacement, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			bridge := bridgeTestPod("user-management", "v1.18.1", "sha256:"+strings.Repeat("a", 64))
+			bridge.Name = "user-management-v118"
+			bridge.Spec.Containers[0].Env = tc.env
+			_, err = pods.Create(ctx, bridge, metav1.CreateOptions{})
+			require.NoError(t, err)
+
+			typed.ClearActions()
+			next, err := precheckV2Upgrade(ctx, dyn, typed, ns, st)
+			require.Nil(t, next)
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "Pod user-management-v118")
+				require.ErrorContains(t, err, tc.want)
+			}
+			assertV2EntryReadOnly(t, typed.Actions())
+		})
+	}
+}
+
+func TestV2InstallRefusesNginxOnlyBeforeReturningWriteClients(t *testing.T) {
+	ctx := t.Context()
+	crd := bridgeTestCRD()
+	ing := ownedByRelease(classedIngress(InstanceNamespace("i"), "devicechain-api", "nginx"), "i")
+	_, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", crd, &ing)
+	st.OperatorNamespace = ns
+	inst := bridgeTestInstance(t, "v1.18.1")
+	inst.SetAnnotations(map[string]string{AnnotationIngressController: frontEndNginx})
+	dyn := bridgeTestDynamic(t, crd, inst)
+	old := installClients
+	t.Cleanup(func() { installClients = old })
+	installClients = func(string) (dynamic.Interface, kubernetes.Interface, error) { return dyn, typed, nil }
+
+	t.Run("before the install can claim the cluster", func(t *testing.T) {
+		typed.ClearActions()
+		dyn.ClearActions()
+		provider := &fakeProvider{name: "local", ensureBind: ClusterBinding{KubeContext: st.KubeContext}}
+		opts := InstallOptions{
+			Options:      Options{ImageRegistry: st.ImageRegistry, ImageVersion: st.ImageVersion},
+			DcctlVersion: st.ImageVersion,
+		}
+		err := Install(t.Context(), provider, opts)
+		require.ErrorAs(t, err, new(*ErrCutoverUnfinished))
+		require.ErrorContains(t, err, cutoverStepsV118)
+		assertV2EntryReadOnly(t, dyn.Actions())
+		assertV2EntryReadOnly(t, typed.Actions())
+	})
+
+	refused := func() {
+		t.Helper()
+		typed.ClearActions()
+		dyn.ClearActions()
+		d, k, err := connectAndRefuse(ctx, st, installSettingsFor(st), stateHere())
+		require.ErrorAs(t, err, new(*ErrCutoverUnfinished))
+		require.ErrorContains(t, err, cutoverStepsV118)
+		require.Nil(t, d)
+		require.Nil(t, k)
+		assertV2EntryReadOnly(t, dyn.Actions())
+		assertV2EntryReadOnly(t, typed.Actions())
+	}
+	refused()
+
+	// Helm still prunes a named Ingress whose ownership annotations were removed.
+	cfg, err := helmActionConfigFor("")
+	require.NoError(t, err)
+	rel, err := cfg.Releases.Deployed(helmReleaseNameFor("i"))
+	require.NoError(t, err)
+	rel.Manifest = "kind: Ingress\nmetadata:\n  name: " + ing.Name
+	require.NoError(t, cfg.Releases.Update(rel))
+	ing.Annotations = nil
+	_, err = typed.NetworkingV1().Ingresses(ing.Namespace).Update(ctx, &ing, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	refused()
+
+	// A dual-serving instance can still finish the drop with v2.
+	_, err = dyn.Resource(gatewayGVR).Namespace(ing.Namespace).Create(ctx, gwObj(ing.Namespace, nil, ""), metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = precheckV2Install(ctx, dyn, typed, st, false)
+	require.NoError(t, err)
+}
+
 func TestV2InstallRefusesIfAnotherInstanceHasNotConverged(t *testing.T) {
 	crd := bridgeTestCRD()
 	_, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", crd)
@@ -371,12 +486,7 @@ func TestV2InstallRefusesIfAnotherInstanceHasNotConverged(t *testing.T) {
 	second := bridgeTestInstance(t, "v1.18.1")
 	second.SetName("another")
 	second.SetUID("another-instance")
-	asV1 := func(obj *unstructured.Unstructured) *unstructured.Unstructured {
-		out := obj.DeepCopy()
-		out.SetAPIVersion(instanceV1Resource.GroupVersion().String())
-		return out
-	}
-	dyn := bridgeTestDynamic(t, crd, first, second, asV1(first), asV1(second))
+	dyn := bridgeTestDynamic(t, crd, first, second)
 	cfg, err := helmActionConfigFor("")
 	if err != nil {
 		t.Fatal(err)

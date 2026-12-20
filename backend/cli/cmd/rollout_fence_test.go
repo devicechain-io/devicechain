@@ -149,6 +149,7 @@ func TestRolloutFenceJSONReportsFailuresBeforeLedger(t *testing.T) {
 		reason string
 	}{
 		{"status connection", []string{"status", "--instance", "lab"}, 1, "FAILED"},
+		{"status missing instance", []string{"status"}, 2, "INVALID_ARGUMENT"},
 		{"raise connection", []string{"raise", "--instance", "lab", "--area", "event-management", "--level", "3"}, 1, "FAILED"},
 		{"missing required flag", []string{"raise", "--instance", "lab"}, 2, "INVALID_ARGUMENT"},
 		{"invalid integer", []string{"raise", "--instance", "lab", "--area", "event-management", "--level", "x"}, 2, "INVALID_ARGUMENT"},

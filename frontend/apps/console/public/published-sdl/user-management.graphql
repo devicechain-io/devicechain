@@ -1291,6 +1291,13 @@ type Query {
     tenantGovernance: TenantGovernance!
     """Control admission policy for the current tenant, served to the owning area services."""
     tenantControlAdmissionPolicy: ControlAdmissionPolicy!
+    """(Preview: may change in a minor release.) Whether a person still has access to a control hold. Only the device-management service may ask."""
+    controlHoldAccess(
+        """The holder's sign-in name."""
+        principal: String!
+        """The visibility anchors recorded on the hold."""
+        anchors: [String!]!
+    ): Boolean!
     """
     (Preview: may change in a minor release.) Service-only: whether each named person still holds an
     enabled, unscoped membership of this tenant with every listed authority. Answers only the
@@ -1315,6 +1322,11 @@ type Query {
         sessions: [PrincipalSessionInput!]!
         """(Preview: may change in a minor release.) The authorities each must hold, 1 to 8."""
         authorities: [String!]!
+    ): [PrincipalSessionStanding!]!
+    """Preview. Confirms current intent reviewer standing. Requires automation's service token with tenant:read and an explicit tenant header."""
+    intentReviewStanding(
+        """The reviewer's sign-in and the sign-in of any existing reviewer in the same round."""
+        sessions: [PrincipalSessionInput!]!
     ): [PrincipalSessionStanding!]!
     """
     (Preview: may change in a minor release.) Service-only: principalStanding bound to an identity

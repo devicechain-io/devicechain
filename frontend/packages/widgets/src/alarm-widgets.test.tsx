@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AlarmRow, WidgetActions, WidgetInstance, WidgetType } from '@devicechain/dashboards';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // No globals config, so register testing-library's DOM teardown ourselves —
@@ -56,6 +56,49 @@ const state = (over: Partial<AlarmStreamState> = {}): AlarmStreamState => ({
 });
 
 describe('AlarmTable', () => {
+  it('intersects severity and state with the authorized page and resets on remount', () => {
+    const boardWidget = widget('alarm-table', { viewerFilters: true, acknowledged: 'false' });
+    const original = JSON.stringify(boardWidget);
+    const data = state({ total: 2, alarms: [
+      alarm({ alarmKey: 'high-pressure' }),
+      alarm({ token: 'a-2', state: 'CLEARED', severity: 'MAJOR', alarmKey: 'low-flow' }),
+    ] });
+    const first = render(<AlarmTable widget={boardWidget} data={data} />);
+    const severity = within(screen.getByRole('group', { name: 'Severity' })).getByRole('button', { name: 'Critical' });
+    const cleared = within(screen.getByRole('group', { name: 'Status' })).getByRole('button', { name: 'Cleared' });
+    expect(screen.getByRole('status').textContent).toBe('2 alarms');
+    fireEvent.click(severity);
+    expect(severity.getAttribute('aria-pressed')).toBe('true');
+    expect(JSON.stringify(boardWidget)).toBe(original);
+    expect(screen.getByText('high-pressure')).toBeTruthy();
+    expect(screen.queryByText('low-flow')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('1 alarm');
+    fireEvent.click(cleared);
+    expect(screen.getByText('No alarms match the filters')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('0 alarms');
+    fireEvent.click(severity);
+    expect(screen.getByText('low-flow')).toBeTruthy();
+    expect(screen.queryByText('high-pressure')).toBeNull();
+    expect(JSON.stringify(boardWidget)).toBe(original);
+    first.unmount();
+    render(<AlarmTable widget={boardWidget} data={data} />);
+    expect(screen.getByRole('status').textContent).toBe('2 alarms');
+  });
+
+  it('identifies capped filter results and failed reads even when the filter matches no rows', () => {
+    const boardWidget = widget('alarm-table', { viewerFilters: true });
+    const page = state({ total: 12, alarms: [alarm()] });
+    const { rerender } = render(<AlarmTable widget={boardWidget} data={page} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Major' }));
+    expect(screen.getByRole('status').textContent).toBe('0 matching in 1 loaded of 12 alarms');
+    expect(screen.getByText('No matching alarms in the loaded rows')).toBeTruthy();
+    rerender(<AlarmTable widget={boardWidget} data={{ ...page, error: new Error('read failed') }} />);
+    expect(screen.getByRole('status').textContent).toContain('The alarms could not be read.');
+    expect(screen.queryByText('No alarms')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Major' }));
+    expect(screen.queryByText('over-temperature')).toBeNull();
+  });
+
   it.each([
     ['en', 'Alarms'],
     ['es', 'Alarmas'],
@@ -253,6 +296,13 @@ describe('AlarmCount', () => {
       />,
     );
     expect(screen.getByText('7')).toBeTruthy();
+    expect(screen.getByText(/worst in loaded alarms: Major/)).toBeTruthy();
+  });
+
+  it('shows a read error when a count refresh failed', () => {
+    render(<AlarmCount widget={widget('alarm-count')} data={state({ total: 7, alarms: [alarm()], error: new Error('failed') })} />);
+    expect(screen.getByText('The alarm counts could not be read.')).toBeTruthy();
+    expect(screen.queryByText('7')).toBeNull();
   });
 
   it('pluralizes the label: "alarm" at one, "alarms" otherwise', () => {
@@ -314,4 +364,40 @@ describe('alarm severity colours', () => {
     expect(stripes[0].style.background).toBe(reference.style.background);
     expect(stripes[1].style.background).toBe('hsl(var(--muted-foreground))');
   });
+});
+
+it('shows loaded alarm names and keeps originator tokens and alarm keys in tooltips', () => {
+  const data = state({ total: 2, alarms: [
+    alarm({ originatorName: 'Meeting room 3', alarmName: 'Poor air quality' }),
+    alarm({ token: 'a-2', originatorToken: 'kitchen', alarmKey: 'room-too-hot' }),
+  ] });
+  render(<AlarmTable widget={widget('alarm-table')} data={data} />);
+  expect(screen.getByText('Meeting room 3').closest('[title]')?.getAttribute('title')).toContain('thermostat-01');
+  expect(screen.getByText('Poor air quality').closest('[title]')?.getAttribute('title')).toContain('over-temperature');
+  expect(screen.getByText('kitchen').closest('[title]')?.getAttribute('title')).toBe('kitchen');
+  expect(screen.getByText('room-too-hot').closest('[title]')?.getAttribute('title')).toBe('room-too-hot');
+});
+
+it('shows known alarm units in the four-column layout and keeps a missing value bare', () => {
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe() {
+      this.callback([{ contentRect: { width: 390, height: 240 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    disconnect() {}
+  });
+  try {
+    const data = state({ total: 3, alarms: [
+      alarm({ lastValue: 1364, unit: 'ppm' }),
+      alarm({ token: 'a-2', lastValue: 28 }),
+      alarm({ token: 'a-3', lastValue: null, unit: 'ppm' }),
+    ] });
+    render(<AlarmTable widget={widget('alarm-table')} data={data} />);
+    expect(screen.getAllByRole('columnheader').map((head) => head.textContent)).toEqual(['Severity', 'Originator', 'Alarm', 'Value']);
+    expect(screen.getByText('1364 ppm')).toBeTruthy();
+    expect(screen.getByText('28')).toBeTruthy();
+    expect(screen.getByText('—')).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

@@ -165,8 +165,8 @@ func TestInstallFleetManagerLifecycle(t *testing.T) {
 	if !strings.Contains(rel.Manifest, wantImage) || !strings.Contains(rel.Manifest, "- --fleet-manager") {
 		t.Fatalf("release manifest does not run the pinned operator in fleet-manager mode:\n%s", rel.Manifest)
 	}
-	if !strings.Contains(out.String(), "observation-only") {
-		t.Fatalf("output does not say the fleet manager is observation-only: %s", out.String())
+	if !strings.Contains(out.String(), "observation-only") || strings.Contains(out.String(), "Preview") {
+		t.Fatalf("output must describe the covered observation-only mode: %s", out.String())
 	}
 
 	// Re-run: the same owned release is upgraded, not installed beside itself.

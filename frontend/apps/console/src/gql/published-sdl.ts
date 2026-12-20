@@ -18,19 +18,19 @@ export interface PublishedSchema {
 }
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
-  'ai-inference/admin': { path: 'published-sdl/ai-inference-admin.graphql?v=ae9c16b06f49', plane: 'identity' },
+  'ai-inference/admin': { path: 'published-sdl/ai-inference-admin.graphql?v=9876d13600d0', plane: 'identity' },
   'command-delivery': { path: 'published-sdl/command-delivery.graphql?v=ba1d8b524be2', plane: 'tenant' },
-  'dashboard-management': { path: 'published-sdl/dashboard-management.graphql?v=d92f54fb4d65', plane: 'tenant' },
-  'device-management': { path: 'published-sdl/device-management.graphql?v=8e4feb23d5f8', plane: 'tenant' },
+  'dashboard-management': { path: 'published-sdl/dashboard-management.graphql?v=40ee81e1d66b', plane: 'tenant' },
+  'device-management': { path: 'published-sdl/device-management.graphql?v=735dff75e15c', plane: 'tenant' },
   'device-management/admin': { path: 'published-sdl/device-management-admin.graphql?v=9245865a4aad', plane: 'identity' },
-  'device-state': { path: 'published-sdl/device-state.graphql?v=e90737c83886', plane: 'tenant' },
+  'device-state': { path: 'published-sdl/device-state.graphql?v=0f8c0c258381', plane: 'tenant' },
   'event-management': { path: 'published-sdl/event-management.graphql?v=d899b462eaf7', plane: 'tenant' },
   'event-management/admin': { path: 'published-sdl/event-management-admin.graphql?v=e810f8e29aa5', plane: 'identity' },
   'event-processing': { path: 'published-sdl/event-processing.graphql?v=a0d8b9bb6e57', plane: 'tenant' },
   'notification-management': { path: 'published-sdl/notification-management.graphql?v=98f35cf9c16f', plane: 'tenant' },
   'outbound-connectors': { path: 'published-sdl/outbound-connectors.graphql?v=ad62d73fc723', plane: 'tenant' },
-  'outbound-connectors/admin': { path: 'published-sdl/outbound-connectors-admin.graphql?v=8f06911e578c', plane: 'identity' },
-  'user-management': { path: 'published-sdl/user-management.graphql?v=fb664319f225', plane: 'tenant' },
-  'user-management/admin': { path: 'published-sdl/user-management-admin.graphql?v=572325a84de5', plane: 'identity' },
+  'outbound-connectors/admin': { path: 'published-sdl/outbound-connectors-admin.graphql?v=e6a0ba2db400', plane: 'identity' },
+  'user-management': { path: 'published-sdl/user-management.graphql?v=fc6046e118fd', plane: 'tenant' },
+  'user-management/admin': { path: 'published-sdl/user-management-admin.graphql?v=48cf56d93b37', plane: 'identity' },
   'user-management/settings': { path: 'published-sdl/user-management-settings.graphql?v=7e63c21edc1d', plane: 'identity' },
 };

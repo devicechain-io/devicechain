@@ -454,6 +454,9 @@ var graphQLRefusalText = map[string]string{
 	"TOKEN_QUARANTINED":         "TOKEN_QUARANTINED: the device token is quarantined",
 	"UNAUTHENTICATED":           "UNAUTHENTICATED: sign-in is required",
 	"WINDOW_TOO_LARGE":          "WINDOW_TOO_LARGE: the requested time window is too large",
+
+	"BULK_CHANGES_NOT_ACTIVATED":  "BULK_CHANGES_NOT_ACTIVATED: bulk changes are not activated. Retry after activation",
+	"OPERATION_NEWER_THAN_SERVER": "OPERATION_NEWER_THAN_SERVER: the responding server does not support this bulk change. Retry after upgrading",
 }
 
 // StatusError carries the HTTP status and optional retry metadata when a request

@@ -5,10 +5,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -24,6 +26,7 @@ var requiredPhases = strings.Fields(`
 	upgrade-stringmetric upgrade-bulkchange upgrade-reviewroll upgrade-claims upgrade-claims-complete upgrade-complete
 	v117-refusal intent dr dr-automation harborpulse ota x509 decoder ha sharelink tokceil
 	bulk-nightly-kind bulk-nightly-gke deprecation-window migrations-pg16 migrations-pg17
+	snapshot-roll interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite
 	provider-console
 `)
 
@@ -79,7 +82,83 @@ func verifyBridgeRefusal(instance string, status int, output string) error {
 	return nil
 }
 
+// As in release-race-check, query the workflow and the specific attempt.
+// A green ordinary release has a skipped candidate job on the same SHA.
+func actionPages(endpoint string, dst any) error {
+	cmd := exec.Command("gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/actions/"+endpoint)
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dst)
+}
+
+type releaseJob struct {
+	SHA        string `json:"head_sha"`
+	Name       string
+	Status     string
+	Conclusion string
+	Steps      []struct{ Name, Conclusion string }
+}
+
+func (j releaseJob) accepted(sha string) bool {
+	if j.Name != "candidate-verdict" || j.SHA != sha || j.Status != "completed" || j.Conclusion != "success" {
+		return false
+	}
+	for _, step := range j.Steps {
+		if step.Name == "Require every stamped candidate phase" && step.Conclusion == "success" {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyFinal(sha string) error {
+	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(sha) {
+		return errors.New("invalid final commit")
+	}
+	var pages []struct {
+		Runs []struct {
+			ID         int64
+			Attempt    int    `json:"run_attempt"`
+			SHA        string `json:"head_sha"`
+			Tag        string `json:"head_branch"`
+			Event      string
+			Status     string
+			Conclusion string
+		} `json:"workflow_runs"`
+	}
+	if err := actionPages("workflows/release.yml/runs?per_page=100&head_sha="+sha, &pages); err != nil {
+		return err
+	}
+	for _, page := range pages {
+		for _, r := range page.Runs {
+			session := fmt.Sprintf("%d.%d %s %s", r.ID, r.Attempt, r.Tag, r.SHA)
+			if !sessionPattern.MatchString(session) || r.SHA != sha || r.Event != "push" || r.Status != "completed" || r.Conclusion != "success" {
+				continue
+			}
+			var attempts []struct{ Jobs []releaseJob }
+			if err := actionPages(fmt.Sprintf("runs/%d/attempts/%d/jobs?per_page=100", r.ID, r.Attempt), &attempts); err != nil {
+				return err
+			}
+			for _, attempt := range attempts {
+				for _, job := range attempt.Jobs {
+					if job.accepted(sha) {
+						fmt.Println("Accepted candidate", session)
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return fmt.Errorf("no successful v2.0.0 candidate verdict for %s", sha)
+}
+
 func run(args []string) error {
+	if len(args) == 2 && args[0] == "final" {
+		return verifyFinal(args[1])
+	}
 	if len(args) == 4 && args[0] == "bridge-refusal" {
 		status, err := strconv.Atoi(args[2])
 		if err != nil {
@@ -92,7 +171,7 @@ func run(args []string) error {
 		return verifyBridgeRefusal(args[1], status, string(output))
 	}
 	if len(args) != 2 {
-		return errors.New("usage: candidateverdict <receipt directory> <session> or bridge-refusal <instance> <exit status> <log>")
+		return errors.New("usage: candidateverdict <receipt directory> <session>, final <commit> or bridge-refusal <instance> <exit status> <log>")
 	}
 	if err := verify(args[0], args[1]); err != nil {
 		return err

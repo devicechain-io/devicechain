@@ -674,6 +674,10 @@ var sweepExemptions = map[string]string{
 		"own, it counts rows the sweep reads elsewhere: the snapshot through fleetTargetSnapshot and " +
 		"fleetTargetSnapshotMembers, the devices through devices, and a device's configuration through " +
 		"deviceConfiguration",
+	"device-management.fleetMeasurementMembers": "its target names a device group, device type or customer " +
+		"as an input FIELD, and the planner supplies tokens to top-level arguments only; it stores no row " +
+		"of its own, it lists devices the sweep reads elsewhere: the devices through devices, a group's " +
+		"edges through entityRelationships, and the device type and customer through their own reads",
 	"device-management.commandDispatchSchedule": "a pre-flight decision about a command the CALLER is " +
 		"about to send; it needs a commandKey from the device's own vocabulary, which is a choice, not a " +
 		"token. The window it reads is swept through maintenanceWindowOpening",
@@ -758,13 +762,18 @@ var sweepExemptions = map[string]string{
 	"device-management.controlAdmission": "takes the device tokens, a point key and an effect's origin class inside " +
 		"its input, while the planner supplies seeded tokens only to top-level arguments and invents no string; it " +
 		"stores nothing of its own, and the claims it judges are swept through controlClaims",
+	"device-management.pendingControlHold": "answers only while enforcement is on and a hold is waiting for " +
+		"commands already being sent to finish; this release enforces nothing, so it has no row to read back",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +
 		"supplies seeded tokens only to top-level arguments; the probe also seeds no recorded-input comparison evidence",
+	"user-management.controlHoldAccess": "Only the device-management service may check the holder against the tenant membership and stamped scope. An administrator probe cannot use that service identity.",
 	"user-management.principalStanding": "answers only device-management's own SERVICE token, which asks it under a " +
 		"profile lock when a protected profile publishes; every other caller, the tenant administrator this probe runs " +
 		"as included, is refused by design. It holds no row of its own: it reads the memberships members already sweeps",
+	"user-management.intentReviewStanding": "requires automation's SERVICE token with tenant:read. The probe's tenant " +
+		"administrator cannot call it. It checks existing memberships and sign-ins and stores no rows of its own.",
 	"user-management.principalSessionStanding": "answers only device-management's own SERVICE token, exactly as " +
 		"principalStanding does; every other caller, the tenant administrator this probe runs as included, is refused " +
 		"by design. It holds no row of its own: it reads the sign-in records and memberships principalStanding and members already read",
@@ -773,6 +782,7 @@ var sweepExemptions = map[string]string{
 		"by design. It holds no row of its own: it reads the identities and memberships principalStanding and members already read",
 	"automation.intentShadowReport":                 "takes a REQUIRED time window (`from`) that no value this tool can defend: a window the probe invents reads a draft intent that never ran and answers an all-zero report, which is a clean sweep that read nothing. It holds no row of its own: it aggregates the intent_events, intent_evaluation_events and intent_plans rows the sweep reads through intent, intentPlans and intentVersions",
 	"automation.previewIntent":                      "takes an intent DOCUMENT rather than a stored token, and answers what device-management says about that document's target at the moment it is asked; it holds no row of its own and writes none. The rows it reads are swept through intent, intents and intentVersions",
+	"automation.previewIntentActivation":            "takes a token AND a published version and refuses unless the tenant has opted in and the intent has held SHADOW on that version for at least 24 hours with a fresh completed observation; the seed holds only a DRAFT intent and never publishes it, so every value the probe could send answers a refusal and reads nothing. It holds no row of its own and writes none. The rows it reads are swept through intent, intentVersions and intentPlans",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",
 	"device-management.configurationKeyStateCounts": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it counts the desired records and reported configuration of devices the sweep reads through their own doors",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",

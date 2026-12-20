@@ -12,6 +12,8 @@
 // What the symbol is doing is ALSO printed as text under it, so colour and motion are never the only
 // cue. See scada-model.ts for the rules.
 
+import { DeviceDrill } from '../device-drill';
+
 import { useEffect, useMemo, useState } from 'react';
 
 import {
@@ -28,7 +30,7 @@ import {
 
 import { emptyReason, useLevelReading, type LevelReading } from '../level-reading';
 import { LevelEmptyFor } from '../no-reading';
-import { isContinuous, isScadaSymbol, readSymbol, type ScadaSymbol } from '../scada-model';
+import { isContinuous, isEnergySymbol, isScadaSymbol, readSymbol, type ScadaSymbol } from '../scada-model';
 import { scadaStrings } from '../scada-strings';
 import { SymbolArt } from '../scada-symbols';
 import { readRange } from '../value-scale';
@@ -49,8 +51,9 @@ export function usePrefersReducedMotion(): boolean {
 
 export function ScadaSymbol({ widget, data }: WidgetProps) {
   const thresholds = useMemo(() => optThresholds(widget.options, 'thresholds'), [widget.options]);
+  const energyOption = optString(widget.options, 'energySymbol');
   const symbolOption = optString(widget.options, 'symbol');
-  const symbol: ScadaSymbol = isScadaSymbol(symbolOption) ? symbolOption : 'pump';
+  const symbol: ScadaSymbol = isEnergySymbol(energyOption) ? energyOption : isScadaSymbol(symbolOption) ? symbolOption : 'pump';
   const reading = useLevelReading(widget, data, {
     thresholds,
     unit: optString(widget.options, 'unit'),
@@ -61,11 +64,12 @@ export function ScadaSymbol({ widget, data }: WidgetProps) {
   const title = optString(widget.options, 'title') ?? reading.name;
   const onAt = optNumber(widget.options, 'onAt');
   const vertical = optString(widget.options, 'orientation') === 'vertical';
-  return (
-    <WidgetFrame title={title} sampleTime={reading.sample?.occurredTime ?? null}>
+  const frame = (
+    <WidgetFrame title={title} severity={reading.band?.level} sampleTime={reading.sample?.occurredTime ?? null}>
       {(scale) => <SymbolBody symbol={symbol} reading={reading} onAt={onAt} vertical={vertical} scale={scale} />}
     </WidgetFrame>
   );
+  return <DeviceDrill widget={widget}>{frame}</DeviceDrill>;
 }
 
 function SymbolBody({ symbol, reading: r, onAt, vertical, scale: ws }: { symbol: ScadaSymbol; reading: LevelReading; onAt: number | undefined; vertical: boolean; scale: WidgetScale }) {

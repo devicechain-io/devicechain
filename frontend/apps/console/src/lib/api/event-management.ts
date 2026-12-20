@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the event-management service.
-import { gql, GraphQLRequestError } from '@devicechain/client';
+import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/event-management';
 import type {
   EventsQuery,
@@ -33,12 +33,6 @@ function isLegacyEventListError(error: unknown): boolean {
   return error instanceof GraphQLRequestError &&
     !!error.errors?.some(({ message }) => LEGACY_REFUSALS.some((refusal) => refusal.test(message)));
 }
-
-type EventListOptions = {
-  deviceToken: string;
-  pageNumber: number;
-  pageSize: number;
-};
 
 /** A relationship anchor: events recorded against this entity (asset, area, customer or group). */
 export type EventAnchorFilter = { type: string; token: string };
@@ -149,19 +143,19 @@ function eventCriteria(opts: EventSearchOptions) {
 
 // One page of events, newest first. Count-free: the page says whether another follows
 // (hasMore) instead of counting every match, which is what keeps a long history cheap.
-export async function listEvents(search: EventSearchOptions): Promise<EventsQuery['events']> {
+export async function listEvents(search: EventSearchOptions, options?: RequestOptions): Promise<EventsQuery['events']> {
   const opts = eventCriteria(search);
   if (!useLegacyEventLists) {
     try {
       return (await gql('event-management', EVENTS, {
         criteria: { ...opts, includeTotal: false },
-      })).events;
+      }, options)).events;
     } catch (error) {
       if (!isLegacyEventListError(error)) throw error;
       useLegacyEventLists = true;
     }
   }
-  const page = (await gql('event-management', EVENTS_LEGACY, { criteria: opts })).events;
+  const page = (await gql('event-management', EVENTS_LEGACY, { criteria: opts }, options)).events;
   const { pageEnd, totalRecords } = page.pagination;
   return {
     ...page,
@@ -172,8 +166,10 @@ export async function listEvents(search: EventSearchOptions): Promise<EventsQuer
   };
 }
 
-// A device's presence history, newest first. Requires event:read.
-export async function listPresenceTransitions(opts: EventListOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
+// Presence history, newest first. Omit the device to read the tenant's visible history.
+// Requires event:read.
+export async function listPresenceTransitions(search: EventSearchOptions): Promise<StateChangeEventsQuery['stateChangeEvents']> {
+  const opts = eventCriteria(search);
   if (!useLegacyEventLists) {
     try {
       return (await gql('event-management', STATE_CHANGE_EVENTS, {
@@ -373,6 +369,31 @@ export type HourlyCount = { bucketStart: string; count: number };
 export async function getHourlyCounts(name: string, startTime: Date): Promise<HourlyCount[]> {
   const data = await gql('event-management', HOURLY_COUNTS, {
     criteria: { name, startTime: startTime.toISOString(), intervalSeconds: 3600 },
+  });
+  return data.bucketedMeasurements;
+}
+
+const DEVICE_READING_TRENDS = graphql(`
+  query DeviceReadingTrends($criteria: MeasurementAggregationCriteria!) {
+    bucketedMeasurements(criteria: $criteria) {
+      name
+      bucketStart
+      avg
+    }
+  }
+`);
+
+export const DEVICE_TREND_HOURS = 6;
+export const DEVICE_TREND_BUCKET_SECONDS = 900;
+
+export async function getDeviceReadingTrends(deviceToken: string, now: number) {
+  const data = await gql('event-management', DEVICE_READING_TRENDS, {
+    criteria: {
+      deviceToken,
+      startTime: new Date(now - DEVICE_TREND_HOURS * 3600000).toISOString(),
+      endTime: new Date(now).toISOString(),
+      intervalSeconds: DEVICE_TREND_BUCKET_SECONDS,
+    },
   });
   return data.bucketedMeasurements;
 }

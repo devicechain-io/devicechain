@@ -175,8 +175,10 @@ nota bajo los controles del intervalo de tiempo indica los valores y el motivo, 
 nunca muestra algo distinto en silencio. El panel se abre en vivo.
 
 En modo quiosco el panel ocupa toda la página. El indicador de conexión está en la esquina superior
-izquierda. El único control es **Pantalla completa**, en la esquina superior derecha, que pasa a ser **Salir de pantalla completa**; se oculta si el navegador no
-puede pasar a pantalla completa. En modo quiosco no hay control para cerrar sesión, así que una
+izquierda. Con los controles del quiosco visibles, puedes **Descargar datos del panel** y, en los paneles
+que lo admitan, **Actualizar datos**. Si el navegador admite la pantalla completa, el botón
+**Pantalla completa** aparece arriba a la derecha y cambia a **Salir de pantalla completa** al activarlo.
+Usa `chrome=0` para ocultar estos controles. En modo quiosco no hay control para cerrar sesión, así que una
 pantalla mural se queda en su panel. El modo quiosco tampoco tiene controles de intervalo ni de pausa,
 pero un panel abierto con `paused=1` muestra igualmente su insignia **En pausa** junto al indicador de
 conexión, de modo que una pantalla mural congelada lo dice.

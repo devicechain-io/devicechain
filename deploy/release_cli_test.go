@@ -35,6 +35,7 @@ type candidateStep struct {
 type candidateJob struct {
 	If                     string
 	Needs                  yaml.Node
+	Timeout                string `yaml:"timeout-minutes"`
 	Permissions, With, Env map[string]string
 	Steps                  []candidateStep
 	Waiver                 string `yaml:"continue-on-error"`
@@ -51,29 +52,176 @@ func releaseJobs(t *testing.T, name string) map[string]candidateJob {
 	return wf.Jobs
 }
 
+func TestReleaseAcceptanceBoundaries(t *testing.T) {
+	jobs := releaseJobs(t, "release")
+	var final, restored, writer, verified bool
+	for _, s := range jobs["guard"].Steps {
+		if s.If == "github.ref_name == 'v2.0.0'" && s.Waiver == "" && s.Env["GH_TOKEN"] == "${{ github.token }}" &&
+			strings.Contains(s.Run, `go run ./internal/candidateverdict final "$GITHUB_SHA"`) {
+			final = true
+		}
+	}
+	if !final {
+		t.Error("final release can bypass exact-commit candidate acceptance")
+	}
+	for _, s := range jobs["chart-package"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.If == "needs.guard.outputs.candidate == 'true' && github.run_attempt > 1" &&
+			s.With["pattern"] == "chart-package-${{ matrix.item.artifact }}" && s.With["path"] == "${{ runner.temp }}/chart" && s.With["merge-multiple"] == "true" {
+			restored = true
+		}
+		if strings.Contains(s.Run, "helm package") && (!restored || !strings.Contains(s.Run, `-s "$RUNNER_TEMP/chart/${chart}-${chart_version}.tgz"`)) {
+			t.Error("candidate rerun repackages the chart")
+		}
+	}
+	if !restored {
+		t.Error("no retained chart lookup")
+	}
+	for _, s := range jobs["images"].Steps {
+		if strings.Contains(s.Run, "matrix.module") {
+			t.Error("image module interpolated into shell source")
+		}
+	}
+	if jobs["candidate-rigs"].Permissions["attestations"] != "" || jobs["candidate-refusal"].Permissions["attestations"] != "read" {
+		t.Error("only the refusal rig needs attestations")
+	}
+	for _, s := range jobs["verify-signatures"].Steps {
+		if s.ID == "session" && strings.Contains(s.Run, "ref-device-management/ref.txt") && strings.Contains(s.If, "steps.verify.outcome == 'success'") {
+			verified = true
+		}
+	}
+	for _, s := range releaseJobs(t, "bulk-change-nightly")["measure"].Steps {
+		if s.Env["WRITER_REF"] == "${{ inputs.writer_ref }}" &&
+			s.Env["BRIDGE_WRITER_REF"] == "${{ inputs.bridge_writer_ref }}" &&
+			strings.Contains(s.Run, "F6L_WRITER_REF=") && strings.Contains(s.Run, "F6L_BRIDGE_WRITER_REF=") {
+			writer = true
+		}
+	}
+	nightly := jobs["candidate-bulk-nightly"].With
+	f6l := releaseSource(t, "hack/bulk-change-f6l.sh")
+	if !verified || !writer || nightly["writer_ref"] != "${{ needs.verify-signatures.outputs.writer_ref }}" ||
+		nightly["bridge_writer_ref"] != "${{ needs.candidate-intake.outputs.bridge_writer_ref }}" ||
+		!strings.Contains(f6l, "writer \"${F6L_WRITER_REF:?}\" \"$F6L_IMAGE_DIGEST\"") ||
+		!strings.Contains(f6l, "writer \"${F6L_BRIDGE_WRITER_REF:?}\" \"$F6L_PREVIOUS_DIGEST\"") {
+		t.Error("F6L accepts a fixture's unverified digest")
+	}
+}
+
+func TestHarborPulseCandidateBudget(t *testing.T) {
+	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
+	timeout := releaseJobs(t, "release")["candidate-rigs"].Timeout
+	const allControls = "DC_HPRIG_CONTROLS=all"
+	const fullBudget = "${{ (matrix.phase == 'harborpulse' || matrix.phase == 'snapshot-roll') && 360 || 150 }}"
+	for _, tc := range []struct {
+		name, timeout, rig string
+		want               bool
+	}{
+		{"full qualification", timeout, rig, true},
+		{"old timeout", "150", rig, false},
+		{"clean day only", timeout, strings.Replace(rig, allControls, "DC_HPRIG_CONTROLS=none", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.timeout == fullBudget &&
+				strings.Contains(tc.rig, allControls+" DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all")
+			if got != tc.want {
+				t.Fatalf("HarborPulse timeout or control plan: accepted=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProviderConsoleBlocksReceiptWhileCLIInstallIsUnavailable(t *testing.T) {
+	const blocker = "dcctl fleet-manager install cannot configure or deploy the provider console"
+	const run = `kind() { [[ "$*" == 'get clusters' ]]; }
+git() { [[ "$*" == 'rev-parse HEAD' ]] && printf '%s\n' "$GITHUB_SHA"; }
+export -f kind git
+export DC_UPGRADE_CANDIDATE=1 DC_TARGET_CLI="$BASH" DC_BASELINE_CLI="$BASH"
+export GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 GITHUB_REF_NAME=v2.0.0-rc.1
+export GITHUB_SHA=0123456789012345678901234567890123456789
+bash "$1" provider-console
+`
+	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
+	for _, tc := range []struct {
+		name, source string
+		blocked      bool
+	}{
+		{"customer install unavailable", rig, true},
+		{"false green", strings.Replace(rig, "qualified\" >&2\n    exit 1", "qualified\" >&2\n    :", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := filepath.Join(dir, "rig.sh")
+			if err := os.WriteFile(script, []byte(tc.source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", run, "provider-console-fixture", filepath.ToSlash(script))
+			cmd.Dir = ".."
+			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.ToSlash(dir))
+			out, err := cmd.CombinedOutput()
+			_, receipt := os.Stat(filepath.Join(dir, "rc-receipts", "provider-console.receipt"))
+			blocked := err != nil && strings.Contains(string(out), blocker) && os.IsNotExist(receipt)
+			if blocked != tc.blocked || (!tc.blocked && (err != nil || receipt != nil)) {
+				t.Fatalf("provider console result: %v, receipt: %v, output: %s", err, receipt, out)
+			}
+		})
+	}
+}
+
+func TestCandidateWriter(t *testing.T) {
+	const fixture = `
+docker() {
+  [[ "$*" == "buildx imagetools inspect --raw $REF" ]] || return 1
+  printf '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"},"digest":"%s"}]}\n' "$CHILD"
+}
+export -f docker
+bash ../hack/stamped-candidate.sh writer "$REF" "$DIGEST"
+`
+	index, child := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	ref := "ghcr.io/devicechain-io/device-management@" + index
+	for _, tc := range []struct {
+		ref, digest string
+		want        bool
+	}{
+		{ref, index, true},
+		{ref, child, true},
+		{ref, "sha256:" + strings.Repeat("c", 64), false},
+		{"", child, false},
+		{"other/writer@" + index, index, false},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "-ec", fixture)
+		cmd.Env = append(os.Environ(), "REF="+tc.ref, "DIGEST="+tc.digest, "CHILD="+child)
+		if log, err := cmd.CombinedOutput(); (err == nil) != tc.want {
+			t.Errorf("writer %q runtime %q: %v %s", tc.ref, tc.digest, err, log)
+		}
+	}
+}
+
+func TestChartRerun(t *testing.T) {
+	for _, step := range releaseJobs(t, "release")["chart-package"].Steps {
+		if !strings.Contains(step.Run, "helm package") {
+			continue
+		}
+		for _, chart := range []string{"devicechain", "devicechain-fleet"} {
+			dir := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), "bash", "-ec", `
+mkdir "$RUNNER_TEMP/chart"
+echo original > "$RUNNER_TEMP/chart/${CHART_PATH#charts/}-${VERSION#v}.tgz"
+helm() { exit 1; }
+`+step.Run)
+			cmd.Env = append(os.Environ(), "CHART_PATH=charts/"+chart, "VERSION=v2.0.0-rc.1",
+				"CANDIDATE=true", "GITHUB_RUN_ATTEMPT=2", "RUNNER_TEMP="+filepath.ToSlash(dir))
+			if log, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("repackaged %s: %v %s", chart, err, log)
+			}
+		}
+		return
+	}
+	t.Fatal("no chart packaging step")
+}
+
 func TestCandidateRouting(t *testing.T) {
 	jobs := releaseJobs(t, "release")
-	var route string
-	for _, s := range jobs["guard"].Steps {
-		if s.ID == "route" {
-			route = s.Run
-		}
-	}
-	for tag, want := range map[string]string{
-		"v2.0.0-rc.10": "true", "v2.0.0": "false", "v2.0.1-rc.1": "false",
-		"v1.18.1": "false", "v2.0.0-rc.1.extra": "false", "v2.0.0-rc.x": "false",
-	} {
-		out := filepath.Join(t.TempDir(), "out")
-		cmd := exec.CommandContext(t.Context(), "bash", "-ec", route)
-		cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tag, "GITHUB_OUTPUT="+filepath.ToSlash(out))
-		if log, err := cmd.CombinedOutput(); err != nil {
-			t.Fatal(err, string(log))
-		}
-		got, err := os.ReadFile(out)
-		if err != nil || strings.TrimSpace(string(got)) != "candidate="+want {
-			t.Fatalf("%s: %q, %v", tag, got, err)
-		}
-	}
+	// The release-tag script's valid and invalid inputs are replayed by
+	// hack/stamped-candidate-selftest.py before the workflow runs any build.
 	// Each of these jobs routes the ordinary and candidate paths in an
 	// expression of its own, written out whole so a stray OR, a dropped
 	// parenthesis or a waived skip fails here.
@@ -242,7 +390,15 @@ func TestCandidateSkipDoesNotSkipTheRelease(t *testing.T) {
 		}
 		want := "!cancelled()"
 		for _, dep := range jobNeeds(t, name, jobs[name]) {
+			if dep == "candidate-verdict" {
+				want += " && ((needs.guard.outputs.candidate == 'false' && needs.candidate-verdict.result == 'skipped') || " +
+					"(needs.guard.outputs.candidate == 'true' && needs.candidate-verdict.result == 'success'))"
+				continue
+			}
 			want += " && needs." + dep + ".result == 'success'"
+		}
+		if name == "edge-agent" || name == "simulator" {
+			want = strings.Replace(want, "needs.loadtest-gate.result == 'success'", "(needs.loadtest-gate.result == 'success' || needs.guard.outputs.candidate == 'true')", 1)
 		}
 		if got := strings.Join(strings.Fields(jobs[name].If), " "); got != want {
 			t.Errorf("%s is downstream of a skipped candidate job and would be skipped with it:\n got: %s\nwant: %s", name, got, want)
@@ -339,7 +495,7 @@ func TestCandidateOffline(t *testing.T) {
 	}
 	for _, name := range []string{
 		"release-cli-candidate.sh", "release-cli-candidate-test.sh", "upgrade-rig.sh",
-		"lib/sso-stub-idp.sh", "lib/instance-storage-receipt.sh", "lib/upgrade-v118.sh", "lib/bulk-change-roll.sh",
+		"lib/sso-stub-idp.sh", "lib/instance-storage-receipt.sh", "lib/upgrade-v118.sh", "lib/upgrade-v20.sh", "lib/bulk-change-roll.sh", "lib/upgrade-image.jq",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(releaseSource(t, "hack/"+name)), 0o600); err != nil {
 			t.Fatal(err)

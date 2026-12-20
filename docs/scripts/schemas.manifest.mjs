@@ -110,8 +110,8 @@ export const SCHEMAS = [
     source: 'backend/services/automation/graphql/schema.graphql',
     area: 'automation',
     publish: false,
-    note: 'Preview. The intent layer: automationInfo, intent reads (intent, intents, intentVersions) '
-      + 'and intent writes (create, replace draft, publish, roll back, suspend, resume, retire). '
+    note: 'The intent layer serves lifecycle operations, document preview and shadow observations. '
+      + 'automationInfo and activation review are in Preview. '
       + 'Intents are declarations in this release; nothing actuates. Not published as a '
       + 'reference page yet.',
   },

@@ -21,12 +21,15 @@ import { resolveFrame, sameLabel, type FrameRadius, type ResolvedFrame, type Spa
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { BoardExportContext } from './board-export';
+import { useFrameDepth } from './depth';
+import type { SeverityLevel } from './severity';
 import {
   WidgetImageRegistrarProvider,
   useWidgetDensityScale,
   useWidgetFrameStyle,
   useWidgetFreshness,
   useWidgetSubject,
+  useWidgetSubjectToken,
   WidgetBodySizeProvider,
 } from './context';
 import { FreshnessReadout, StaleBadge, useFreshness } from './freshness-readout';
@@ -71,6 +74,8 @@ function spaceTokenVar(token: SpaceTokenName): string {
 
 export interface WidgetFrameProps {
   title?: string;
+  /** The severity already shown by this widget. Depth uses major and critical for emphasis. */
+  severity?: SeverityLevel;
   // An explicit subject line; when omitted the frame falls back to the resolved-entity
   // subject from WidgetSubjectContext.
   subtitle?: string;
@@ -107,8 +112,9 @@ function parseSampleTime(time: string | null): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampleTime, exportRows, boardExportRows }: WidgetFrameProps) {
+export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, flush, sampleTime, exportRows, boardExportRows }: WidgetFrameProps) {
   const subject = useWidgetSubject();
+  const token = useWidgetSubjectToken();
   // A subtitle that only repeats the title says nothing (a card titled by its device's
   // external id, under a subject line naming the same device).
   const rawSub = subtitle ?? subject;
@@ -133,6 +139,7 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
   const [columnRef, columnSize] = useElementSize<HTMLDivElement>(BODY_SIZE_STEP);
   const scale = useWidgetDensityScale();
   const frame = useWidgetFrameStyle() ?? DEFAULT_FRAME;
+  const depth = useFrameDepth(frame.variant !== 'none' && frame.background !== 'transparent', severity);
   // Unmeasured (first frame, jsdom) shows everything; the cq path needs no measure to be right.
   // `show` keeps the header whatever the size, `hide` drops it whatever the size.
   const measured = size.height > 0;
@@ -148,9 +155,10 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
   const compact = size.width > 0 && (size.width < FRESHNESS_MIN_WIDTH || size.height < FRESHNESS_MIN_HEIGHT);
   const stale = reading?.stale === true;
 
-  return (
+  const card = (
     <div
       ref={rootRef}
+      data-dc-surface={depth.enabled ? frame.background : undefined}
       data-stale={stale ? 'true' : undefined}
       role={title && !showTitle ? 'group' : undefined}
       aria-label={title && !showTitle ? title : undefined}
@@ -161,7 +169,9 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
         width: '100%',
         height: '100%',
         boxSizing: 'border-box',
-        background: frame.background === 'transparent' ? 'transparent' : css(frame.background),
+        ...(depth.enabled && frame.background !== 'transparent'
+          ? { backgroundColor: frame.background === 'card' ? `var(--dc-depth-fill, ${css('card')})` : css(frame.background) }
+          : { background: frame.background === 'transparent' ? 'transparent' : css(frame.background) }),
         color: css('card-foreground'),
         border: rule,
         borderRadius: RADIUS[frame.border.radius],
@@ -195,12 +205,12 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
           ) : null}
           {sub ? (
             <div
-              title={sub}
+              title={subtitle === undefined && token && token !== sub ? `${sub} (${token})` : sub}
               style={{
                 fontSize: fontVar('xs'),
                 fontWeight: 400,
                 color: css('muted-foreground'),
-                opacity: 0.75,
+                opacity: depth.enabled ? 'var(--dc-depth-subtitle-opacity, 1)' : 0.75,
                 marginTop: shownTitle ? 2 : 0,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
@@ -225,7 +235,7 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
           minWidth: 0,
           overflow: 'hidden',
           ...bodyStyle,
-          ...(stale ? { opacity: 0.45, filter: 'grayscale(1)' } : null),
+          ...(stale ? { opacity: depth.enabled ? 'var(--dc-depth-stale-opacity, 1)' : 0.45, filter: 'grayscale(1)' } : null),
         }}
       >
         {/* The content column: absolutely filling the body so its size never depends on its
@@ -265,6 +275,16 @@ export function WidgetFrame({ title, subtitle, children, bodyStyle, flush, sampl
       ) : null}
     </div>
   );
+  return depth.enabled ? (
+    <div
+      data-dc-resting={frame.elevation ?? 'flat'}
+      data-dc-lift={depth.lift}
+      data-dc-accent={depth.accent}
+      style={{ position: 'relative', width: '100%', height: '100%', borderRadius: RADIUS[frame.border.radius] }}
+    >
+      {card}
+    </div>
+  ) : card;
 }
 
 // ---- The export button ---------------------------------------------------------------------

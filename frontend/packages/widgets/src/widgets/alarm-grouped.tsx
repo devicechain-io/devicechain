@@ -118,5 +118,5 @@ export function GroupedAlarm({ widget, hub, base, useHeld, Component, actions, E
   if (rows.error && rows.alarms.length === 0 && rows.total === 0) {
     return <ErrorFrame widget={widget} error={rows.error} />;
   }
-  return <Component widget={widget} data={{ ...rows, typeTabs }} actions={actions} />;
+  return <Component widget={widget} data={{ ...rows, typeTabs, error: rows.error ?? summary.error }} actions={actions} />;
 }

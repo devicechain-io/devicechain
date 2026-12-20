@@ -205,6 +205,22 @@ const DEVICE_BY_TOKEN = graphql(`
 // A device as the detail page reads it: the listing's fields plus the gateway it is behind.
 export type DeviceDetail = NonNullable<DeviceByTokenQuery['devicesByToken'][number]>;
 
+const DEVICE_INSTALLED_POSITION = graphql(`
+  query DeviceInstalledPosition($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      installedPosition {
+        latitude
+        longitude
+      }
+    }
+  }
+`);
+
+export async function getDeviceInstalledPosition(token: string) {
+  const data = await gql('device-management', DEVICE_INSTALLED_POSITION, { tokens: [token] });
+  return data.devicesByToken[0]?.installedPosition ?? null;
+}
+
 export async function getDevice(token: string): Promise<DeviceDetail | null> {
   const data = await gql('device-management', DEVICE_BY_TOKEN, { tokens: [token] });
   return data.devicesByToken[0] ?? null;
@@ -317,8 +333,9 @@ export async function importDevices(
   rows: DeviceImportRow[],
   mode: DeviceImportMode,
   dryRun: boolean,
+  options?: RequestOptions,
 ): Promise<DeviceImportRowResult[]> {
-  const data = await gql('device-management', IMPORT_DEVICES, { rows, mode, dryRun });
+  const data = await gql('device-management', IMPORT_DEVICES, { rows, mode, dryRun }, options);
   return data.importDevices.rows;
 }
 
@@ -448,8 +465,8 @@ const DELETE_DEVICE = graphql(`
   }
 `);
 
-export async function deleteDevice(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DEVICE, { token });
+export async function deleteDevice(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DEVICE, { token }, options);
   return data.deleteDevice;
 }
 
@@ -575,8 +592,8 @@ const CREATE_DEVICE_TYPE = graphql(`
   }
 `);
 
-export async function createDeviceType(request: DeviceTypeCreateRequest): Promise<DeviceType> {
-  const data = await gql('device-management', CREATE_DEVICE_TYPE, { request });
+export async function createDeviceType(request: DeviceTypeCreateRequest, options?: RequestOptions): Promise<DeviceType> {
+  const data = await gql('device-management', CREATE_DEVICE_TYPE, { request }, options);
   return data.createDeviceType;
 }
 
@@ -630,8 +647,8 @@ const DELETE_DEVICE_TYPE = graphql(`
   }
 `);
 
-export async function deleteDeviceType(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DEVICE_TYPE, { token });
+export async function deleteDeviceType(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DEVICE_TYPE, { token }, options);
   return data.deleteDeviceType;
 }
 
@@ -1115,8 +1132,9 @@ const CREATE_DEVICE_PROFILE = graphql(`
 
 export async function createDeviceProfile(
   request: DeviceProfileCreateRequest,
+  options?: RequestOptions,
 ): Promise<DeviceProfile> {
-  const data = await gql('device-management', CREATE_DEVICE_PROFILE, { request });
+  const data = await gql('device-management', CREATE_DEVICE_PROFILE, { request }, options);
   return data.createDeviceProfile;
 }
 
@@ -1190,8 +1208,8 @@ const DELETE_DEVICE_PROFILE = graphql(`
   }
 `);
 
-export async function deleteDeviceProfile(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DEVICE_PROFILE, { token });
+export async function deleteDeviceProfile(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DEVICE_PROFILE, { token }, options);
   return data.deleteDeviceProfile;
 }
 
@@ -1276,13 +1294,14 @@ export async function publishDeviceProfile(
   label?: string,
   description?: string,
   automationReviewToken?: string,
+  options?: RequestOptions,
 ): Promise<number> {
   const data = await gql('device-management', PUBLISH_DEVICE_PROFILE, {
     token,
     label: label ?? null,
     description: description ?? null,
     ...(automationReviewToken !== undefined && { automationReviewToken }),
-  });
+  }, options);
   return data.publishDeviceProfile.version;
 }
 
@@ -1346,8 +1365,8 @@ const CREATE_METRIC_DEFINITION = graphql(`
   }
 `);
 
-export async function createMetricDefinition(request: MetricDefinitionCreateRequest): Promise<void> {
-  await gql('device-management', CREATE_METRIC_DEFINITION, { request });
+export async function createMetricDefinition(request: MetricDefinitionCreateRequest, options?: RequestOptions): Promise<void> {
+  await gql('device-management', CREATE_METRIC_DEFINITION, { request }, options);
 }
 
 const UPDATE_METRIC_DEFINITION = graphql(`
@@ -1416,8 +1435,8 @@ const DELETE_METRIC_DEFINITION = graphql(`
   }
 `);
 
-export async function deleteMetricDefinition(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_METRIC_DEFINITION, { token });
+export async function deleteMetricDefinition(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_METRIC_DEFINITION, { token }, options);
   return data.deleteMetricDefinition;
 }
 
@@ -1701,9 +1720,12 @@ const CREATE_DETECTION_RULE = graphql(`
   }
 `);
 
-export async function createDetectionRule(request: DetectionRuleCreateRequest): Promise<void> {
-  await withDoorFallback(request, (r, options) =>
-    gql('device-management', CREATE_DETECTION_RULE, { request: r }, options));
+export async function createDetectionRule(request: DetectionRuleCreateRequest, options?: RequestOptions): Promise<void> {
+  await withDoorFallback(request, (r, fallbackOptions) =>
+    gql('device-management', CREATE_DETECTION_RULE, { request: r }, {
+      ...options,
+      ownsSession: () => fallbackOptions.ownsSession?.() !== false && options?.ownsSession?.() !== false,
+    }));
 }
 
 // ── The save door on an older device-management ───────────────────────────
@@ -1769,8 +1791,8 @@ const DELETE_DETECTION_RULE = graphql(`
   }
 `);
 
-export async function deleteDetectionRule(token: string): Promise<boolean> {
-  const data = await gql('device-management', DELETE_DETECTION_RULE, { token });
+export async function deleteDetectionRule(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('device-management', DELETE_DETECTION_RULE, { token }, options);
   return data.deleteDetectionRule;
 }
 

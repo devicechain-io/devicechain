@@ -36,7 +36,9 @@ import type { AnchorTarget } from './types';
 // formatVersion 2 adds POSITIONS. `channels.locations` may be true, and `locations` is then
 // columns like the measurements': `d` (device index), `t` (ms from the start), `lat` and
 // `lon` (WGS84 degrees), `hdg` (degrees clockwise from north) and `spd` (m/s), the last two
-// null where the fix did not carry them. With `channels.locations` false the columns are
+// null where the fix did not carry them. The optional `elev` column carries WGS84
+// ellipsoid height in metres and uses null for fixes with unknown height.
+// With `channels.locations` false the columns are
 // empty. Version 1 (no positions, `locations: []`) is still read, and parses to the same
 // shape with empty columns. Version 2 also lets `converter` carry the producing tool's
 // `name`: a recording read back from the platform's own history (dc-simulator's
@@ -155,6 +157,7 @@ export interface RecordedLocationColumns {
   t: number[];
   lat: number[];
   lon: number[];
+  elev?: Array<number | null>;
   hdg: Array<number | null>;
   spd: Array<number | null>;
 }
@@ -598,7 +601,7 @@ export function parseBoardRecording(input: unknown): BoardRecording {
     }
     locations = { d: [], t: [], lat: [], lon: [], hdg: [], spd: [] };
   } else {
-    const lc = strict(root.locations, '$.locations', ['d', 't', 'lat', 'lon', 'hdg', 'spd']);
+    const lc = strict(root.locations, '$.locations', ['d', 't', 'lat', 'lon', 'hdg', 'spd'], ['elev']);
     const lt = times(lc.t, '$.locations.t');
     const within = (min: number, max: number, what: string) => (x: unknown, p: string): number => {
       const n = num(x, p);
@@ -615,6 +618,9 @@ export function parseBoardRecording(input: unknown): BoardRecording {
       hdg: column(lc.hdg, '$.locations.hdg', optional(0, 360, 'heading'), lt.length),
       spd: column(lc.spd, '$.locations.spd', optional(0, Number.MAX_VALUE, 'speed'), lt.length),
     };
+    if (lc.elev !== undefined) {
+      locations.elev = column(lc.elev, '$.locations.elev', (x, p) => x === null ? null : num(x, p), lt.length);
+    }
     if (!channels.locations && lt.length > 0) {
       throw new RecordingFormatError('$.locations', 'positions present but $.channels.locations is false');
     }

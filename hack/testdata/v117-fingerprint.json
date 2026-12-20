@@ -1,0 +1,11 @@
+{
+  "instance": {"metadata": {"uid": "instance-1"}, "spec": {"imageVersion": "v1.17.0"}},
+  "pods": {"items": [
+    {"metadata": {"name": "writer", "uid": "writer-1"}, "status": {
+      "phase": "Running", "containerStatuses": [{"ready": true, "imageID": "containerd://sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+    }},
+    {"metadata": {"name": "completed", "uid": "job-1"}, "status": {"phase": "Succeeded"}},
+    {"metadata": {"name": "terminating", "uid": "writer-0", "deletionTimestamp": "2026-11-01T00:00:00Z"},
+     "status": {"phase": "Running"}}
+  ]}
+}

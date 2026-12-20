@@ -5,38 +5,83 @@
 set -euo pipefail
 
 session() {
+  local tag="${GITHUB_REF_NAME:?}"
   [[ "${GITHUB_RUN_ID:?}" =~ ^[1-9][0-9]*$ && "${GITHUB_RUN_ATTEMPT:?}" =~ ^[1-9][0-9]*$ &&
-     "${GITHUB_REF_NAME:?}" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ &&
      "${GITHUB_SHA:?}" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
-  printf '%s.%s %s %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+  if [[ "${1:-}" == final ]]; then
+    [[ "$tag" == v2.0.0 ]] || exit 1
+  else
+    [[ "$tag" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ ]] || exit 1
+  fi
+  printf '%s.%s %s %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$tag" "$GITHUB_SHA"
 }
 
 record() {
-  local phase="$1" current file
+  local phase="$1" status="${2:-passed}" current file
   [[ "$phase" =~ ^[a-z][a-z0-9-]*$ ]] || exit 2
+  [[ "$status" == passed || "$status" == skipped ]] || exit 2
   current="$(session)"
   mkdir -p "$RUNNER_TEMP/rc-receipts"
   file="$RUNNER_TEMP/rc-receipts/$phase.receipt"
-  (set -o noclobber; printf '%s %s passed\n' "$current" "$phase" >"$file")
+  (set -o noclobber; printf '%s %s %s\n' "$current" "$phase" "$status" >"$file")
 }
 
 case "${1:-}" in
   session) session ;;
+  final-session) session final ;;
+  publication)
+    if [[ "${GITHUB_REF_NAME:?}" == v2.0.0 ]]; then
+      current="$(session final)"
+    else
+      current="$(session)"
+    fi
+    [[ "$current" == "${2:-}" ]] ||
+      { echo "Publication verdict is missing or from another release session" >&2; exit 1; }
+    ;;
   preflight)
     current="$(session)"
     [[ "$current" == "${2:?missing artifact verification session}" ]] ||
       { echo "Artifact verification is from another candidate session" >&2; exit 1; }
+    ;;
+  # A fixture may mirror or retag the writer. Its expected runtime ID
+  # must be the verified release index or a Linux child of that index.
+  writer)
+    ref="${2:?missing verified writer}" runtime="${3:?missing runtime digest}"
+    [[ "$ref" =~ ^ghcr\.io/devicechain-io/device-management@sha256:[0-9a-f]{64}$ &&
+       "$runtime" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+    if [[ "$runtime" != "${ref##*@}" ]]; then
+      docker buildx imagetools inspect --raw "$ref" |
+        jq -e --arg runtime "$runtime" 'any(.manifests[];
+          .platform.os == "linux" and (.platform.architecture == "amd64" or .platform.architecture == "arm64")
+          and .digest == $runtime)' >/dev/null
+    fi
     ;;
   record) record "${2:?phase required}" ;;
   # Wrap an existing upgrade phase. The ordinary drill uses the same commands.
   upgrade)
     phase="${2:?phase required}"
     shift 2
-    bash hack/upgrade-rig.sh "$@"
-    if [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 &&
-          ( "${GITHUB_JOB:?}" == drill || "$phase" == claims || "$phase" == claims-complete ) ]]; then
-      record "upgrade-$phase"
+    if [[ "${DC_UPGRADE_CANDIDATE:-0}" != 1 ]]; then
+      exec bash hack/upgrade-rig.sh "$@"
     fi
+    case "${GITHUB_JOB:?}:$phase" in
+      claims:claims|claims:claims-complete) ;;
+      claims:*) exec bash hack/upgrade-rig.sh "$@" ;; # common phases belong to drill
+      drill:claims|drill:claims-complete) exit 1 ;;
+      drill:*) ;;
+      *) echo "Unknown release runner $GITHUB_JOB" >&2; exit 1 ;;
+    esac
+    DC_UPGRADE_PHASE_STATUS="$(mktemp "$RUNNER_TEMP/upgrade-phase.XXXXXXXX")"
+    export DC_UPGRADE_PHASE_STATUS
+    trap 'rm -f -- "$DC_UPGRADE_PHASE_STATUS"' EXIT
+    bash hack/upgrade-rig.sh "$@"
+    record "upgrade-$phase" "$(<"$DC_UPGRADE_PHASE_STATUS")"
+    ;;
+  accept)
+    jq -e -f hack/lib/candidate-jobs.jq <<<"${PHASE_JOBS:?missing job results}" >/dev/null
+    bash "$0" verdict "${2:?receipt directory required}"
+    current="$(session)"
+    echo "session=$current" >> "${GITHUB_OUTPUT:?}"
     ;;
   verdict)
     current="$(session)"

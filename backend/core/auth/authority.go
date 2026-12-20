@@ -115,6 +115,12 @@ const (
 	// sign-in (identitySessionStanding on the admin plane). It has no role tier.
 	IdentitySessionStanding Authority = "identity:session-standing"
 
+	// CommandReconcile is reserved for the dispatch reconciler's reads of, and final reports on,
+	// dispatch attempts whose holder is gone. It is not command:claim: a holder of that one could
+	// otherwise discharge another process's send, and the reconciler could take a command out of
+	// delivery. It has no role tier, and the shared secret never mints it.
+	CommandReconcile Authority = "command:reconcile"
+
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
 	TenantWrite Authority = "tenant:write"
@@ -497,6 +503,10 @@ const (
 	// unrelated to it.
 	IntentRead  Authority = "intent:read"
 	IntentWrite Authority = "intent:write"
+
+	// IntentActuationPolicy permits a tenant administrator to opt into intent promotion.
+	// It is human-only at the resolver and carries no device or service-token authority.
+	IntentActuationPolicy Authority = "intent:actuation-policy"
 )
 
 // vocabulary maps every known authority to its tier. A Role may only grant
@@ -612,8 +622,9 @@ var vocabulary = map[Authority]Tiers{
 	// The agent policy is a tenant's own governance of its own agents.
 	AgentAdmin: tenant,
 	// The intent layer's; the reasons are on the constants.
-	IntentRead:  tenant,
-	IntentWrite: tenant,
+	IntentRead:            tenant,
+	IntentWrite:           tenant,
+	IntentActuationPolicy: tenant,
 }
 
 // ValidAuthority reports whether s belongs to the ordinary role vocabulary (including the
@@ -630,7 +641,7 @@ func ValidAuthority(s string) bool {
 
 // reservedServiceAuthorities are known only to service tokens: no role grants them, and the
 // mint ceiling limits which caller may name each one.
-var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding}
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile}
 
 // ReservedServiceAuthorities returns the authorities reserved to service tokens.
 func ReservedServiceAuthorities() []string {

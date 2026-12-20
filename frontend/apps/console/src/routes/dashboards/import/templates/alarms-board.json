@@ -12,7 +12,7 @@
     "sizing": "fill"
   },
   "schemaVersion": 3,
-  "title": "Alarms board",
+  "title": "templateAlarmsBoardName",
   "widgets": [
     {
       "id": "w-active",
@@ -27,7 +27,7 @@
       },
       "options": {
         "state": "ACTIVE",
-        "title": "Active"
+        "title": "templateLabelActive"
       },
       "type": "alarm-count"
     },
@@ -45,7 +45,7 @@
       "options": {
         "acknowledged": "false",
         "state": "ACTIVE",
-        "title": "Unacknowledged"
+        "title": "templateLabelUnacknowledged"
       },
       "type": "alarm-count"
     },
@@ -63,7 +63,7 @@
       "options": {
         "severity": "CRITICAL",
         "state": "ACTIVE",
-        "title": "Critical"
+        "title": "templateLabelCritical"
       },
       "type": "alarm-count"
     },
@@ -80,7 +80,7 @@
       },
       "options": {
         "state": "CLEARED",
-        "title": "Cleared"
+        "title": "templateLabelCleared"
       },
       "type": "alarm-count"
     },
@@ -98,7 +98,7 @@
       "options": {
         "maxRows": 100,
         "state": "ACTIVE",
-        "title": "Active alarms"
+        "title": "templateLabelActiveAlarms"
       },
       "type": "alarm-table"
     },
@@ -116,7 +116,7 @@
       "options": {
         "maxRows": 25,
         "state": "CLEARED",
-        "title": "Recently cleared"
+        "title": "templateLabelRecentlyCleared"
       },
       "type": "alarm-table"
     }

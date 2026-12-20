@@ -38,7 +38,7 @@ func recordedSnapshot(size snapshotSize) snapshotBundle {
 		if active {
 			maxTargets = snapshotTargets
 		}
-		return snapshotWriter{UID: uid, Container: "device-management", Image: r.Image, ImageDigest: r.ImageDigest,
+		return snapshotWriter{UID: uid, Container: "device-management", Image: r.Image + "@sha256:" + strings.Repeat("c", 64), ImageDigest: r.ImageDigest,
 			ResponderUID: uid, Ready: true, OptIn: true, Terminating: new(false), HTTPStatus: 200, GraphQLErrors: new(0), Activated: &active,
 			DriverPasses: &passes, ContractVersion: 2, DriverProtocol: 2, MaxTargets: maxTargets,
 			MaxKeys: ledger.MaxSnapshotKeys, MaxIntentBytes: ledger.MaxIntentBytes, Kinds: []string{"config.set"}}
@@ -152,6 +152,12 @@ func TestSnapshotRecordedVerdicts(t *testing.T) {
 		{"candidate replaces retained old writer", "WITHDRAWAL", func(b *snapshotBundle) {
 			w := &b.Mixed[0].Writers[0]
 			w.Image, w.ImageDigest = b.Run.Candidate.Image, b.Run.Candidate.ImageDigest
+		}},
+		{"wrong overlap tag with valid pin and expected runtime digest", "WITHDRAWAL", func(b *snapshotBundle) {
+			b.Mixed[0].Writers[1].Image = b.Run.Baseline.Image + "@sha256:" + strings.Repeat("c", 64)
+		}},
+		{"malformed overlap pin", "WITHDRAWAL", func(b *snapshotBundle) {
+			b.Mixed[0].Writers[1].Image = b.Run.Candidate.Image + "@sha256:short"
 		}},
 		{"overlap has only baseline images", "WITHDRAWAL", func(b *snapshotBundle) {
 			for i := range b.Mixed {
@@ -330,5 +336,34 @@ func TestSnapshotQualificationFiles(t *testing.T) {
 	}
 	if code := checkSnapshotFiles(bundle, expected, &out, &errors); code != 2 {
 		t.Fatalf("ambiguous input must exit 2, got %d", code)
+	}
+}
+
+func TestSnapshotRollSignedWriterIdentity(t *testing.T) {
+	release := snapshotRelease{
+		Image:       "ghcr.io/devicechain-io/device-management:v1.18.2",
+		ImageDigest: "sha256:" + strings.Repeat("a", 64),
+		ImageIndex:  "sha256:" + strings.Repeat("b", 64),
+	}
+	foreign := "sha256:" + strings.Repeat("c", 64)
+	for _, tt := range []struct {
+		name, pin, runtime string
+		want               bool
+	}{
+		{"index pin and child runtime", release.ImageIndex, release.ImageDigest, true},
+		{"unpinned with signed index runtime", "", release.ImageIndex, true},
+		{"wrong runtime", release.ImageIndex, foreign, false},
+		{"wrong index pin", foreign, release.ImageDigest, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ref := release.Image
+			if tt.pin != "" {
+				ref += "@" + tt.pin
+			}
+			writer := snapshotWriter{Image: ref, ImageDigest: tt.runtime}
+			if got := release.matchesWriter(writer); got != tt.want {
+				t.Fatalf("writer %s with runtime %s accepted=%t, want %t", ref, tt.runtime, got, tt.want)
+			}
+		})
 	}
 }

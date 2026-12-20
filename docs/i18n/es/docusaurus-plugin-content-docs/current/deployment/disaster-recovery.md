@@ -261,11 +261,7 @@ ninguna de ellas: inician sesión con sus propias credenciales, que vuelven con 
 La [superposición de valores](./tuning-an-instance.md) tampoco está en el depósito ni en una copia de
 seguridad de las bases de datos. Estaba registrada en la declaración de la instancia, que se perdió
 con el clúster. Añade `--values` al comando anterior con el archivo en el que la guardas. Sin él, la
-instancia reconstruida funciona con los valores predeterminados y nada lo indica. Un ajuste de
-seguridad hecho ahí se pierde igual: si falta
-`functionalAreas.user-management.unscopedClientCredentials: enforce`, user-management emite los
-tokens que antes rechazaba. Guarda una copia del archivo fuera del clúster, junto al artefacto de
-depósito.
+instancia reconstruida funciona con los valores predeterminados y nada lo indica. Guarda una copia del archivo fuera del clúster, junto al artefacto de depósito.
 
 `dcctl bootstrap` se niega a reconstruir la instancia sin su clave raíz; es la primera de las dos comprobaciones
 descritas [arriba](#root-key). Antes de escribir nada, le pregunta al almacén recuperado qué

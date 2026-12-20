@@ -129,6 +129,7 @@ backend/core/usagereceipt/batcher_test.go:TestFlushHonoursItsDeadlineAgainstAHun
 backend/core/usagereceipt/pools_integration_test.go:TestAStalledReceiptWriteDoesNotHoldTheLivePool # grandfathered: bounded-wait/deadline behaviour
 backend/core/x509trust/ocspclient/client_test.go:TestDeadlineBoundsASlowResponder # grandfathered: bounded-wait/deadline behaviour
 backend/core/x509trust/ocspclient/client_test.go:TestRevokedIntermediateSurvivesALeafTimeout # grandfathered: bounded-wait/deadline behaviour
+backend/fleet/provider/key_trust_test.go:TestKeyTrustPeriodicRefreshUsesJitter # runs in synctest: the clock is fake, so no wall-clock time is measured
 backend/fleet/tofurun/proc_unix_test.go:TestCancelInterruptsRatherThanWaitingForTheGrace # grandfathered: bounded-wait/deadline behaviour
 backend/fleet/tofurun/proc_unix_test.go:TestCancelKillsAStubbornGroupAfterTheGrace # grandfathered: bounded-wait/deadline behaviour
 backend/fleet/umstanding/umstanding_test.go:TestTheCallersDeadlineIsKept # grandfathered: bounded-wait/deadline behaviour
@@ -159,7 +160,6 @@ backend/services/device-management/internal/intentseam/cost_integration_test.go:
 backend/services/device-management/internal/intentseam/counts_cost_integration_test.go:TestCostReportedCounts # inventory: Split/Hold, follow-up
 backend/services/device-management/internal/usageinventory/usage_inventory_integration_test.go:TestInventoryFenceReleasesFrozenSealerOnPostgres # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/a0_fleet_settlement_rate_test.go:TestSettlementRateWindow # inventory: Split/Hold, follow-up
-backend/services/device-management/model/a0_fleet_settlement_rate_test.go:runSettlementRounds # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/agent_commit_point_integration_test.go:TestCumulativeTailCannotExceedTheBound # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/agent_commit_point_integration_test.go:TestStallingDecisionHitsTheRPCDeadline # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/agent_proposals_integration_test.go:TestConcurrentFinalApprovalReturnsConcurrentApprovalFast # grandfathered: bounded-wait/deadline behaviour

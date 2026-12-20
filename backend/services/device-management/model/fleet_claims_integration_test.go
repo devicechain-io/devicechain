@@ -22,19 +22,13 @@ import (
 
 // Exercise the real creation, posting and report transactions in the ordinary
 // gate. Only the closed build gate and the SHADOW-only schema are substituted.
-type claimsTestPolicy struct {
-	controljournal.Policy
-	ActivationEpoch int64
-}
-
 func claimsWriter(t *testing.T, e *postEnv) {
 	t.Helper()
 	require.False(t, control.Enforced)
 	db := e.api.RDB.DB(core.WithSystemContext(e.ctx))
-	require.NoError(t, db.AutoMigrate(&claimsTestPolicy{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}))
-	require.NoError(t, e.api.RDB.DB(e.ctx).Create(&claimsTestPolicy{Policy: controljournal.Policy{
-		TenantId: "acme", Effective: control.ModeEnforce, Revision: 3}, ActivationEpoch: 17}).Error)
-
+	require.NoError(t, db.AutoMigrate(&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}))
+	activateFixture(t, e.api, e.ctx, 17, 3, control.ModeEnforce)
+	installHoldFake(e.api)
 	forceClaimsWriter(t, "acme")
 }
 
@@ -143,69 +137,36 @@ func TestClaimsDeferredDependencyClock(t *testing.T) {
 	require.Equal(t, FleetPauseDependency, e.drive(t).Paused)
 }
 
-func TestClaimsFacetReservationSurvivesProjectionLoss(t *testing.T) {
+func TestClaimsFacetProtocolRemainsClosed(t *testing.T) {
 	e := facetFleetFixture(t)
 	_, err := e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
 	require.NoError(t, err)
 	declareFleetFacet(t, e, "score", "LONG")
 	legacy := startFacetFleet(t, e, facetFleetRequest("legacy", "score", "LONG", "1", e.dev.Token))
-	oldSQL := fleetDrivableSQL
 	claimsWriter(t, e)
-	db := e.api.RDB.DB(e.ctx)
-	req := facetFleetRequest("claims", "score", "LONG", "2", e.dev.Token)
-	e = startFacetFleet(t, e, req)
-	_, err = e.api.PlaceControlHold(e.ctx, deviceHold(e.dev.Token))
-	require.NoError(t, err)
-	require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
-	require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "CONTROL_DEFERRED"}, e.post(t))
-	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
-	replay, err := e.api.CreateFleetOperation(e.ctx, req, "creator")
-	require.NoError(t, err)
-	require.EqualValues(t, 3, replay.DriverProtocol)
-	var ids []uint
-	require.NoError(t, db.Model(&FleetOperation{}).Where("kind = ?", FleetKindFacetsSet).Where("("+oldSQL+")").Pluck("id", &ids).Error)
-	require.Equal(t, []uint{legacy.op.ID}, ids)
-	require.NoError(t, db.Model(&FleetOperation{}).Where("kind = ?", FleetKindFacetsSet).Scopes(fleetDrivableScope).Pluck("id", &ids).Error)
-	require.ElementsMatch(t, []uint{legacy.op.ID, e.op.ID}, ids)
-	require.Equal(t, FleetPosted, legacy.post(t).Outcome)
+	_, err = e.api.CreateFleetOperation(e.ctx, facetFleetRequest("claims", "score", "LONG", "2", e.dev.Token), "creator")
+	require.Error(t, err)
+	require.False(t, fleetCanDrive(FleetKindFacetsSet, 3, fleetTargetKindDeviceList))
+	require.NotContains(t, fleetDrivableSQL, "driver_protocol = 3")
+	require.Equal(t, FleetPostRetry, legacy.post(t).Outcome)
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
+	require.Equal(t, FleetPostRetry, legacy.post(t).Outcome)
 }
 
-// A reservation an older release wrote carries no claims_required column.
-// Its explicit-list claims protocol is the only record that it needed claims,
-// so losing the projection must hold it exactly as it held on that release.
 func TestClaimsOldWriterReservationSurvivesProjectionLoss(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T) *postEnv
-	}{
-		{"config.set", claimsPost},
-		{"facets.set", func(t *testing.T) *postEnv {
-			e := facetFleetFixture(t)
-			_, err := e.api.AbortFleetOperation(e.ctx, e.op.Token, alice.Name)
-			require.NoError(t, err)
-			declareFleetFacet(t, e, "score", "LONG")
-			claimsWriter(t, e)
-			e = startFacetFleet(t, e, facetFleetRequest("claims", "score", "LONG", "2", e.dev.Token))
-			require.EqualValues(t, 3, e.op.DriverProtocol)
-			return e
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := tc.setup(t)
-			db := e.api.RDB.DB(e.ctx)
-			require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", e.op.ID).Update("claims_required", nil).Error)
-			var op FleetOperation
-			require.NoError(t, db.Where("id = ?", e.op.ID).First(&op).Error)
-			require.False(t, op.ClaimsRequired.Valid, "fixture must look like an older writer's reservation")
-			require.True(t, fleetRequiresControlClaims(&op))
-			require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
-			require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "CONTROL_DEFERRED"}, e.post(t))
-			line := e.reload(t)
-			require.Equal(t, FleetPostingPlanned, line.Posting)
-			require.Equal(t, "CONTROL_DEFERRED", line.LastErrorCode)
-			require.False(t, line.PostedRevision.Valid)
-		})
-	}
+	e := claimsPost(t)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("id = ?", e.op.ID).Update("claims_required", nil).Error)
+	var op FleetOperation
+	require.NoError(t, db.Where("id = ?", e.op.ID).First(&op).Error)
+	require.False(t, op.ClaimsRequired.Valid, "fixture must look like an older writer's reservation")
+	require.True(t, fleetRequiresControlClaims(&op))
+	require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&controljournal.Policy{}).Error)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostRetry, Code: "CONTROL_DEFERRED"}, e.post(t))
+	line := e.reload(t)
+	require.Equal(t, FleetPostingPlanned, line.Posting)
+	require.Equal(t, "CONTROL_DEFERRED", line.LastErrorCode)
+	require.False(t, line.PostedRevision.Valid)
 }
 
 func TestClaimsMissingActivationRetries(t *testing.T) {

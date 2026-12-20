@@ -407,6 +407,26 @@ automation
 {{- printf "dc-%s-claim-readiness" .Values.instance.id -}}
 {{- end -}}
 
+{{- /* The census's release catalogue ConfigMap, named by the digest of its content: it is
+immutable, a new catalogue is a new object, and the user-management pod template names it, so a
+changed catalogue rolls user-management and no pod ever reads a catalogue it was not started with.
+Empty when the census is off or dcctl supplied no catalogue. */}}
+{{- define "devicechain.claimReadinessReleaseName" -}}
+{{- $census := .Values.claimReadinessCensus | default dict }}
+{{- if and $census.enabled $census.release }}
+{{- printf "%s-release-%s" (include "devicechain.claimReadinessCensusName" .) ($census.release | sha256sum | trunc 20) -}}
+{{- end }}
+{{- end -}}
+
+{{- /* Enrolment needs the optional census AND its dcctl-supplied image pins. */}}
+{{- define "devicechain.ownerAccount" -}}
+{{- if and (eq .area "device-management") ((.root.Values.fleetSnapshotScalePreview | default dict).enabled) -}}
+{{- include "devicechain.snapshotScaleCensusName" .root -}}
+{{- else -}}
+{{- printf "dc-%s-owner-%s" .root.Values.instance.id .area -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.snapshotScaleCensusName" -}}
 {{- printf "dc-%s-snapshot-scale" .Values.instance.id -}}
 {{- end -}}
@@ -968,7 +988,7 @@ ingress, as JSON, so the area comes up on a profile that ships it rather than
 CrashLooping on config the operator had no way to know it owed. An explicit
 functionalAreas.mcp.config value always wins over these.
 
-The /api/<area> prefix is the ingress convention (see ingress.yaml), and issuerUrl
+The /api/<area> prefix is the ingress convention (see gateway.yaml), and issuerUrl
 MUST equal user-management's auth.issuerUrl byte-for-byte — an RFC 8414 issuer is
 compared exactly, not parsed — so both derive from the one origin above rather than
 being spelled out twice. Renders {} with no ingress: there is no origin to derive
@@ -1057,7 +1077,7 @@ dict, so the explicit config wins and .Values is never mutated.
 
 🔴 It is ONE definition because two templates now depend on it and they must not
 disagree. microserviceConfig hands resourceUrl to the service as its token audience and
-as the `resource` field of its metadata document; ingress.yaml routes the path that
+as the `resource` field of its metadata document; gateway.yaml routes the path that
 document is fetched at, which is derived from the same identifier. Two derivations would
 let the routed path drift away from the identifier with nothing to notice — and a
 metadata document reachable at a path that does not match its own `resource` field is
@@ -1276,7 +1296,7 @@ would edit the values themselves, and every later template would see the edit.
 devicechain.updateManagementMergedConfig is the config update-management actually receives, as
 JSON: the operator's explicit value with updates.downloadBaseUrl filled in from the public origin
 when the operator set none. It is the URL a device is sent to fetch an assigned image from, so it
-is derived from the same host the download route is served on (ingress-download.yaml for the
+is derived from the same host the download route is served on (gateway.yaml for the
 Ingress front end; the update-management rule of the API route for the Gateway front end, which
 share ingress.host and the /api/<area> prefix): <origin>/api/update-management.
 
@@ -2422,33 +2442,6 @@ land. As a JSON array; decode with fromJsonArray.
 {{- else -}}
 {{- list "user-management" "update-management" | toJson -}}
 {{- end -}}
-{{- end -}}
-
-{{/*
-devicechain.legacyIngress is "true" when the Ingress objects (ingress.yaml, ingress-upload.yaml,
-ingress-download.yaml) are to be rendered: the nginx front end, or the gateway front end with
-ingress.legacy.enabled, which is the cutover window in which the Gateway and the Ingress set
-serve one host side by side (dcctl computes it; see ingress.legacy in values.yaml).
-
-It also refuses the two settings that would make the window misbehave rather than render them:
-legacy.enabled without the gateway front end has nothing to be "legacy" beside, and a Gateway
-that names the Ingress objects' own certificate Secret would put two cert-manager shims on one
-Certificate, which is the race the distinct name exists to avoid.
-
-THE INGRESS OBJECTS KEEP ingress.tls.secretName AND THE GATEWAY TAKES THE NEW NAME. During the
-window DNS still points at the controller serving the Ingress objects, so it is the Gateway,
-which serves nothing yet, that moves onto a Secret that does not exist yet. Moving the serving
-side would have it present a default certificate until the new one was issued.
-*/}}
-{{- define "devicechain.legacyIngress" -}}
-{{- $legacy := .Values.ingress.legacy -}}
-{{- if and .Values.ingress.enabled $legacy.enabled (ne .Values.ingress.controller "gateway") -}}
-{{- fail "ingress.legacy.enabled renders the Ingress objects BESIDE the Gateway and so needs ingress.controller: gateway. With controller nginx the Ingress objects are the only front end; remove ingress.legacy.enabled." -}}
-{{- end -}}
-{{- if and .Values.ingress.enabled .Values.ingress.controller (eq .Values.ingress.controller "gateway") $legacy.enabled .Values.ingress.tls.enabled (eq (include "devicechain.gatewayTlsSecret" .) .Values.ingress.tls.secretName) -}}
-{{- fail (printf "ingress.gateway.tlsSecretName must differ from ingress.tls.secretName (%q) while the Gateway and the Ingress objects serve one host: both would ask cert-manager to issue into one Secret." .Values.ingress.tls.secretName) -}}
-{{- end -}}
-{{- if and .Values.ingress.enabled (or (eq .Values.ingress.controller "nginx") $legacy.enabled) -}}true{{- end -}}
 {{- end -}}
 
 {{/*

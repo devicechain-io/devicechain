@@ -51,8 +51,10 @@ export interface AlarmsQueryVariables {
   criteria: AlarmSearchCriteriaInput;
 }
 
-export const ALARMS_QUERY = `
-  query DashboardAlarms($criteria: AlarmSearchCriteria!) {
+// The same read without the display fields, for a service that predates them (a rolling upgrade
+// can leave a viewer talking to an older device-management). See readAlarmPage.
+export const ALARMS_QUERY_BASE = `
+  query DashboardAlarmsBase($criteria: AlarmSearchCriteria!) {
     alarms(criteria: $criteria) {
       results {
         token
@@ -76,12 +78,43 @@ export const ALARMS_QUERY = `
   }
 ` as unknown as TypedDocument<AlarmsQueryResult, AlarmsQueryVariables>;
 
+// The display fields are null for a caller without tenant-wide device:read and for older alarm
+// records; the widgets then show the alarm key, the device token and a bare number.
+export const ALARMS_QUERY = `
+  query DashboardAlarms($criteria: AlarmSearchCriteria!) {
+    alarms(criteria: $criteria) {
+      results {
+        token
+        originatorType
+        originatorToken
+        alarmKey
+        metricKey
+        state
+        acknowledged
+        severity
+        raisedTime
+        clearedTime
+        acknowledgedTime
+        acknowledgedBy
+        lastValue
+        alarmName
+        lastValueMetricKey
+        unit
+        originatorName
+      }
+      pagination {
+        totalRecords
+      }
+    }
+  }
+` as unknown as TypedDocument<AlarmsQueryResult, AlarmsQueryVariables>;
+
 // ── Device types of a set of originators (one batched read) ─────────────
 // The alarm row carries only its originator's token. A widget that groups alarms by device type
 // resolves them with ONE devicesByToken read (up to 1000 tokens), never one query per alarm.
 
 export interface AlarmDeviceTypesResult {
-  devicesByToken: Array<{ token: string; deviceType: { token: string; name: string | null } }>;
+  devicesByToken: Array<{ token: string; name?: string | null; deviceType: { token: string; name: string | null } }>;
 }
 
 export interface AlarmDeviceTypesVariables {
@@ -92,6 +125,7 @@ export const ALARM_DEVICE_TYPES = `
   query DashboardAlarmDeviceTypes($tokens: [String!]!) {
     devicesByToken(tokens: $tokens) {
       token
+      name
       deviceType {
         token
         name

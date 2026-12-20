@@ -63,7 +63,7 @@ export function isNamespacedWidgetId(id: unknown): id is NamespacedWidgetId {
 
 // ---- Datasource -------------------------------------------------------------
 
-export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot';
+export type DatasourceSelectorKind = 'device' | 'anchor' | 'slot' | 'fleet';
 
 // Whether a widget binds a datasource, and which selector kinds its author may pick.
 // `none`/`selection` widgets must be `{mode:'none'}`; a control widget's command target
@@ -139,6 +139,8 @@ export type ChannelBindingPolicy<C extends WidgetChannel, S extends WidgetOption
         distribution?: ConstBinding<'raw' | 'daily'>;
         // Resolve the device binding, but leave reads to the widget's optional host capability.
         hostRead?: ConstBinding<true>;
+        // The widget reads bounded incident history from the source instead of opening a measurement feed.
+        incidentHistory?: ConstBinding<true>;
       }
     : C extends 'alarm'
       ? {

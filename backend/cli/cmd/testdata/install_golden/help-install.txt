@@ -1,7 +1,7 @@
 args: install --help
 stdin: ""
 exit: 0
--- stdout (13074 bytes) --
+-- stdout (13331 bytes) --
 Prepares a cluster once, so that any number of instances can be built on it with
 "dcctl bootstrap".
 
@@ -31,11 +31,11 @@ instance bootstrapped on the cluster, on the nodes it names; --database-tolerati
 them onto nodes tainted to keep other workloads off.
 
 The ingress controller is Traefik, which serves Gateway API routes. ingress-nginx is
-DEPRECATED (the Kubernetes project has retired it) and is no longer installed: a cluster that
-already runs it keeps it, serving, and gains Traefik beside it; a cluster that does not gets
-Traefik alone. --remove-legacy-ingress removes ingress-nginx, and refuses while any
-Ingress object in the cluster still names its class: move each instance first with
-'dcctl upgrade --drop-legacy-ingress'.
+retired upstream and is never installed: a cluster that already runs it keeps it, serving, and
+gains Traefik beside it; a cluster that does not gets Traefik alone. --remove-legacy-ingress
+(DEPRECATED, kept so a finished cutover can remove it) removes ingress-nginx, and refuses while
+any Ingress object in the cluster still names its class: move each instance first with
+'dcctl upgrade --drop-legacy-ingress' (also DEPRECATED).
 
 Running it again converges. Changing its settings is refused while any instance runs on
 the cluster, with one exception: the connection budget may be raised.
@@ -62,7 +62,7 @@ Flags:
       --alert-watchdog-webhook string          send the always-firing Watchdog alert to this URL, every minute, so a dead-man's-switch service (Healthchecks, Dead Man's Snitch, Cronitor) tells you when the alerting pipeline itself goes silent. Without it a broken Alertmanager looks exactly like a healthy, quiet cluster
       --alert-webhook string                   send alerts to this webhook URL (Alertmanager's webhook format, which Slack-compatible relays, PagerDuty, Opsgenie and most incident tools accept). Every alert the platform raises is dropped without a receiver. The URL is a credential and is kept in a Secret, never in the infrastructure state. Naming any --alert-* flag restates ALL the routing
       --allow-legacy-db-removal[=true|false]   proceed even though this cluster still runs the pre-CloudNativePG relational StatefulSet (dc-postgresql). 🔴 This ASSERTS THAT YOU HAVE HANDLED THE DATA — applying with it set destroys that StatefulSet and brings up an empty database on the same hostname
-      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off). Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
+      --aws-nlb string                         EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off); the values nginx and all are DEPRECATED, kept for a cluster still running ingress-nginx, and removable in a later major. Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover
       --backup-credentials-file string         send database backups to an object store you already own, described by this JSON file: {endpointUrl, bucketRdb, bucketTsdb, accessKeyId, secretAccessKey}. Without it the cluster provisions its own in-cluster store, which lives in the same failure domain as the databases it backs up. Keep the file readable only by you
       --backup-snapshot-class string           take each database's daily base backup as a CSI volume snapshot with this VolumeSnapshotClass instead of a full copy in the backup store. A full copy still goes to the store weekly, WAL archiving is unchanged, and restores still read the store. The class must exist, use deletionPolicy Delete, and belong to the driver that provisions the database volumes. Every instance on the cluster follows it
       --build[=true|false]                     developer path: ko-build the operator image from this source checkout and push it to a local registry, instead of pulling a published one. Builds ONLY the operator; the service images are an instance's and are built by dcctl bootstrap --build
@@ -86,12 +86,12 @@ Flags:
   -o, --output string                          output format: text (the output dcctl has always printed) or json (the install's events, one JSON object per line on stdout and nothing else there, for automation; it never reads stdin, so a confirmation is given with --yes or the run is refused before it changes anything) (default "text")
       --registry string                        pull the operator image from this registry (default: the published registry, or the local one with --build)
       --relational-store-max-wal-mib int       relational store max_wal_size soft checkpoint target in MiB (0: stock default; positive: at least 64). Omitted keeps the recorded choice, or the root default on a first install. Recorded before apply; limited to a quarter of storage by the root
-      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply
+      --remove-legacy-ingress[=true|false]     remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply (DEPRECATED: kept so a cutover off ingress-nginx can be finished; it may be removed in a later major)
       --restore-rdb-at string                  stop the relational store's recovery at this RFC3339 timestamp instead of replaying the whole archive. For the disaster where the data was destroyed correctly — a bad migration, a mistaken delete — so pick a moment strictly before the damage. Needs --restore-rdb-from
       --restore-rdb-from string                disaster recovery: recover the RELATIONAL store from this archive path (the serverName inside the backup bucket, e.g. dc-rdb) instead of initialising an empty database. 🔴 Only takes effect when the store is CREATED — recover by installing into a cluster whose relational store is not there, not by re-running against a live one
       --size string                            cluster size: base (the default) or compact, which is the same as --compact. The perf sizes are chosen per instance with dcctl bootstrap --size
       --skip-preflight[=true|false]            skip the local-system preflight checks
-      --ui string                              how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "plain")
+      --ui string                              how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "auto")
       --version string                         install the operator at this released tag (default: the release this dcctl was built for). This is the CLUSTER's version — the instances on it carry their own
   -y, --yes[=true|false]                       assume yes for prompts
 

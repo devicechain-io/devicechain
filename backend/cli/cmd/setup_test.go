@@ -117,14 +117,14 @@ func TestSetupLocalHasNoApprovalFlagAndRefusesBadInput(t *testing.T) {
 	if code := exitCode(setupLocalCmd.Args(setupLocalCmd, []string{"acme"})); code != installtui.SetupExitNothingChanged {
 		t.Fatalf("an argument exits %d", code)
 	}
-	if !strings.HasPrefix(setupLocalCmd.Short, "Preview. ") || !strings.HasPrefix(setupCmd.Short, "Preview. ") {
-		t.Fatal("setup is not labelled Preview")
-	}
-	setupLocalCmd.Flags().VisitAll(func(f *pflag.Flag) {
-		if f.Name != "help" && !strings.HasPrefix(f.Usage, "Preview. ") {
-			t.Errorf("--%s is not labelled Preview", f.Name)
+	for name, want := range map[string]string{
+		"kube-context": "", "cluster": "devicechain", "compact": "false",
+		"ha": "false", "expose-lan": "false", "no-splash": "false",
+	} {
+		if f := setupLocalCmd.Flags().Lookup(name); f == nil || f.DefValue != want {
+			t.Errorf("--%s must default to %q", name, want)
 		}
-	})
+	}
 }
 
 // The command's exit status is the stages' result, through the root command's own

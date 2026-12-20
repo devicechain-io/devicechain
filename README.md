@@ -29,9 +29,9 @@
 <b>Getting started.</b> <a href="https://youtu.be/fWnVhI7icOk">Install DeviceChain on a laptop and send your first device reading</a>. English audio, with English and Spanish captions.
 </td>
 <td width="50%" valign="top">
-<a href="https://youtu.be/VMoWwXf4IAI"><img src="https://i.ytimg.com/vi/VMoWwXf4IAI/hqdefault.jpg" alt="Video: a simulated quarry where one truck is low on fuel and another has a tyre alarm" width="100%"></a>
+<a href="https://youtu.be/O10OgjK8fLw"><img src="https://i.ytimg.com/vi/O10OgjK8fLw/hqdefault.jpg" alt="Video: a simulated quarry where one truck is low on fuel and another has a tyre alarm" width="100%"></a>
 <br>
-<b>A quarry at work.</b> <a href="https://youtu.be/VMoWwXf4IAI">When a truck needs attention</a>. DeviceChain sends Truck 6 for fuel on its own. When Truck 3 loses tyre pressure, the operator decides what to do.
+<b>A quarry at work.</b> <a href="https://youtu.be/O10OgjK8fLw">One truck fixed itself. The other waited for a yes.</a> DeviceChain sends Truck 6 for fuel on its own. When Truck 3 loses tyre pressure, the operator decides what to do.
 </td>
 </tr>
 <tr>
@@ -235,6 +235,10 @@ for DeviceChain and walks through installing onto it.
 
 ## Install
 
+Follow the [installation guide](https://docs.devicechain.io/deployment/bootstrap) to
+install DeviceChain with `dcctl`. For a guided setup, use the
+[terminal installer](https://docs.devicechain.io/deployment/install-terminal-ui).
+
 `dcctl` is the command-line tool that installs and runs DeviceChain. Download it for Linux, macOS
 or Windows from the [releases page](https://github.com/devicechain-io/devicechain/releases). It
 carries the Helm chart, the operator manifests and the OpenTofu configuration inside it, so the
@@ -265,6 +269,9 @@ dcctl install local
 # Create an instance served at http://localhost/.
 dcctl bootstrap local devicechain --host localhost --no-tls
 ```
+
+To upgrade, use the target release's `dcctl` and follow
+[Rolling upgrades](https://docs.devicechain.io/deployment/releases-and-upgrades#rolling-upgrades).
 
 Bootstrap prints the console URL and a generated password for `superuser@devicechain.local`.
 [Your first device](https://docs.devicechain.io/quickstart/first-device) continues from here. It

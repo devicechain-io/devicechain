@@ -29,6 +29,11 @@ type seededLocation struct {
 func tenantRowCounts() []seededLocation {
 	return []seededLocation{
 		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
+		{"command-delivery.control_activation_identities", `"command-delivery".control_activation_identities`, "tenant_id = ?", 1},
+		{"command-delivery.command_dispatch_gates", `"command-delivery".command_dispatch_gates`, "tenant_id = ?", 1},
+		{"command-delivery.command_dispatch_reservations", `"command-delivery".command_dispatch_reservations`, "tenant_id = ?", 1},
+		{"command-delivery.control_handoff_receipts", `"command-delivery".control_handoff_receipts`, "tenant_id = ?", 1},
+		{"command-delivery.control_activation_releases", `"command-delivery".control_activation_releases`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_command_stripes", `"command-delivery".tenant_usage_command_stripes`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_commands", `"command-delivery".tenant_usage_commands`, "tenant_id = ?", 1},
 		{"event-management.tenant_usage_dimensions", `"event-management".tenant_usage_dimensions`, "tenant_id = ?", 2},
@@ -47,6 +52,12 @@ func tenantRowCounts() []seededLocation {
 		{"outbound-connectors.connectors", `"outbound-connectors".connectors`, "tenant_id = ?", 1},
 		{"outbound-connectors.connector_versions", `"outbound-connectors".connector_versions`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policies", `"user-management".iam_agent_policies`, "tenant_id = ?", 1},
+		{"device-management.control_activation_identities", `"device-management".control_activation_identities`, "tenant_id = ?", 1},
+		{"device-management.control_activation_releases", `"device-management".control_activation_releases`, "tenant_id = ?", 1},
+		{"device-management.control_hold_intents", `"device-management".control_hold_intents`, "tenant_id = ?", 1},
+		{"user-management.iam_control_activation_returns", `"user-management".iam_control_activation_returns`, "tenant_id = ?", 1},
+		{"user-management.iam_control_activation_requests", `"user-management".iam_control_activation_requests`, "tenant_id = ?", 1},
+		{"user-management.iam_control_activation_receipts", `"user-management".iam_control_activation_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policy_versions", `"user-management".iam_agent_policy_versions`, "tenant_id = ?", 1},
 
 		{"device-management.area_types", `"device-management".area_types`, "tenant_id = ?", 1},
@@ -84,6 +95,7 @@ func tenantRowCounts() []seededLocation {
 		{"event-management.tenant_usage_coverage_hours", `"event-management".tenant_usage_coverage_hours`, "tenant_id = ?", 1},
 		{"event-management.tenant_usage_coverage_receipts", `"event-management".tenant_usage_coverage_receipts`, "tenant_id = ?", 1},
 		{"automation.intents", `automation.intents`, "tenant_id = ?", 1},
+		{"automation.intent_authorship", `automation.intent_authorship`, "tenant_id = ?", 2},
 		{"automation.intent_versions", `automation.intent_versions`, "tenant_id = ?", 1},
 		{"automation.intent_events", `automation.intent_events`, "tenant_id = ?", 1},
 		{"automation.intent_runtime", `automation.intent_runtime`, "tenant_id = ?", 1},
@@ -91,6 +103,8 @@ func tenantRowCounts() []seededLocation {
 		{"automation.intent_evaluation_events", `automation.intent_evaluation_events`, "tenant_id = ?", 1},
 		{"automation.intent_prune_queue", `automation.intent_prune_queue`, "tenant_id = ?", 1},
 		{"automation.intent_configuration_counts", `automation.intent_configuration_counts`, "tenant_id = ?", 1},
+		{"automation.intent_actuation_policies", `automation.intent_actuation_policies`, "tenant_id = ?", 1},
+		{"automation.intent_promotions", `automation.intent_promotions`, "tenant_id = ?", 1},
 	}
 }
 
@@ -305,6 +319,7 @@ var purgeSeedExemptions = map[string]string{
 	"user-management.dead_letters":                               representedTenantPredicate,
 	"user-management.iam_identities":                             separateDrillAssertion,
 	"user-management.iam_control_activation_events":              representedTenantPredicate,
+	"user-management.iam_control_activation_signing_keys":        "Instance-wide public keys have an enforced NULL tenant marker. The drill checks that they survive a purge.",
 	"user-management.iam_control_admission_policy_revisions":     representedTenantPredicate,
 	"user-management.iam_identity_links":                         indirectTable,
 	"user-management.iam_identity_system_roles":                  indirectTable,

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -343,6 +344,9 @@ type Api struct {
 	controlEvidenceNow func() time.Time
 	// dispatchNow is the re-verdict worker's clock (nil is time.Now). Tests drive its ticks.
 	dispatchNow func() time.Time
+	// dispatchBudget replaces dispatchPriorityBudget for the enforcing verdict pass; zero means
+	// that constant. A test of the order of the turns sets it, so that no deadline plays a part.
+	dispatchBudget time.Duration
 }
 
 // NewApi creates a new API instance.
@@ -670,6 +674,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}, nil); err != nil {
 			return err
 		}
+		if err := markCommandEnqueue(tx, receipt, "direct", created.Token); err != nil {
+			return err
+		}
 		stampControlEvidence(created, evidence)
 		result := insert.Create(created)
 		if result.Error != nil {
@@ -685,7 +692,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 		conflicted = true
 	} else if err != nil {
-		return nil, err
+		return nil, retryableEnqueue(err)
 	}
 	if conflicted {
 		// The token was claimed between this call's replay lookup and its insert. Re-probe
@@ -730,6 +737,19 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	api.nudgeDispatch(ctx, created)
 	api.journalCommandEnqueue(ctx, receipt, created)
 	return created, nil
+}
+
+// errEnqueueContended tells a caller that nothing was stored and that the same
+// request, with the same token, can be sent again.
+var errEnqueueContended = errors.New("the command could not be stored because of a concurrent change, retry it")
+
+// retryableEnqueue names a rolled-back enqueue transaction for what it is: the
+// server gave it up for another one, or the guard found control state that moved.
+func retryableEnqueue(err error) error {
+	if rdb.IsTransactionConflict(err) {
+		return fmt.Errorf("%w: %w", errEnqueueContended, err)
+	}
+	return err
 }
 
 // checkUndeliveredCeiling refuses an enqueue for a tenant that already has its ceiling
@@ -1466,16 +1486,38 @@ func (api *Api) ParkClaim(ctx context.Context, token, nonce string) (CommandStat
 // stopCancelledBatchCommand settles a still-owned SENT command when its batch
 // has been called off. The caller's predicate also applies to this terminal write.
 func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, args []any) (bool, error) {
-	stopped := api.RDB.DB(ctx).Model(&Command{}).
-		Where(where, args...).
-		Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx)).
-		Updates(terminalUpdate(CommandCancelled, OutcomeNotDelivered, map[string]any{
-			"sent_time": sql.NullTime{},
-		}))
-	if stopped.Error != nil {
-		return false, stopped.Error
+	owned := func(db *gorm.DB) *gorm.DB {
+		return db.Model(&Command{}).
+			Where(where, args...).
+			Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx))
 	}
-	return stopped.RowsAffected == 1, nil
+	landing := terminalUpdate(CommandCancelled, OutcomeNotDelivered, map[string]any{"sent_time": sql.NullTime{}})
+	if !api.checksControl() {
+		stopped := owned(api.RDB.DB(ctx)).Updates(landing)
+		return stopped.RowsAffected == 1, stopped.Error
+	}
+	// NOT_DELIVERED is false while a hand-off is unresolved. A begin locks
+	// the command row, so take that lock first: the update's own snapshot could
+	// predate a begin it waited for.
+	var landed bool
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// The pull names every command of its device here, not only one.
+		var held []uint
+		if err := owned(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Pluck("id", &held).Error; err != nil {
+			return err
+		}
+		var settled int64
+		for ids := range slices.Chunk(held, rdb.MaxLookupKeys) {
+			stopped := api.withoutOutstanding(ctx, owned(tx).Where("id IN ?", ids)).Updates(landing)
+			if stopped.Error != nil {
+				return stopped.Error
+			}
+			settled += stopped.RowsAffected
+		}
+		landed = settled == 1
+		return nil
+	})
+	return landed && err == nil, err
 }
 
 // cancelledBatchIds names the tenant's batches that an operator has called off.
@@ -1520,10 +1562,21 @@ func (api *Api) lockedLiveBatch(ctx context.Context) *gorm.DB {
 }
 
 func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *gorm.DB {
-	return api.RDB.DB(ctx).Model(&Command{}).
+	q := api.RDB.DB(ctx).Model(&Command{}).
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
+	return api.withoutOutstanding(ctx, q)
+}
+
+// withoutOutstanding skips a command whose transmission is unresolved. Whether
+// it went out is not known yet, so nothing may requeue it or record it as
+// not delivered.
+func (api *Api) withoutOutstanding(ctx context.Context, q *gorm.DB) *gorm.DB {
+	if !api.checksControl() {
+		return q
+	}
+	return q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(ctx)))
 }
 
 // retireClaim reports the actual landing so the reconciler can distinguish a

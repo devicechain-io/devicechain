@@ -49,7 +49,9 @@ func applyUpgradeValuesOverlay(st *State, inst *dcv1beta1.Instance, opts Upgrade
 	default:
 		st.ValuesOverlay = recorded
 		if len(recorded) > 0 {
-			if err := ValidateValuesOverlay(recorded); err != nil {
+			// The Ingress-only keys the chart no longer has are dropped, with a warning, by
+			// checkNginxOnlyOverlay; judged here they would stop the upgrade before it gets there.
+			if err := ValidateValuesOverlay(withoutNginxOnlyKeys(recorded)); err != nil {
 				return fmt.Errorf("the values overlay recorded on instance %q is not accepted by this release: %w\n"+
 					"Nothing has been changed. Replace it with `--values <file>` or remove it with `--reset-values`",
 					st.Instance, err)

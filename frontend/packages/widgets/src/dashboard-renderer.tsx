@@ -62,6 +62,7 @@ import {
   OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
+  WidgetDepthProvider,
   WidgetFrameStyleProvider,
   WidgetTimeRangeProvider,
   WidgetTokenStyles,
@@ -70,7 +71,8 @@ import {
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 
 import { measurementSpan, takesHistorySeed } from './binding-policy';
-import { chartHistory, wantsExactSeed } from './reading-options';
+import { readsPeriodHistory } from './period-history';
+import { chartHistory, chartPresentation, wantsExactSeed } from './reading-options';
 import { BoardDevicePicker, OpenBoardContext } from './board-navigation';
 import { ConnectedWidget } from './connected-widget';
 import {
@@ -84,8 +86,10 @@ import {
 } from '@devicechain/widget-sdk';
 import { defaultWidgetRegistry } from './default-registry';
 import type { EventPageReader } from './event-page';
+import { DefaultImageHotspotActions } from './image-hotspot-actions';
 import { IncidentContext } from './incident-context';
 import type { TimeRangeControls } from './time-range-bar';
+import { BroadcastMotionContext } from './broadcast-motion';
 
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
@@ -150,6 +154,8 @@ export interface DashboardRendererProps {
   setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
   /** Read one page for the event log. Omit when the host has no device event history. */
   readEventPage?: EventPageReader;
+  /** Add motion decoration to the widgets in a visible broadcast scene. */
+  broadcastMotion?: boolean;
 }
 
 export function DashboardRenderer({
@@ -170,11 +176,18 @@ export function DashboardRenderer({
   timeRange,
   setAbsoluteTimeRange,
   readEventPage,
+  broadcastMotion = false,
 }: DashboardRendererProps) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
   // widget whose concrete selector did not change keeps its subscription.
   const widgets = useMemo(() => resolveWidgets(definition.widgets, bindings), [definition.widgets, bindings]);
+  const subjectNames = useMemo(() => new Map(definition.widgets.flatMap((widget) => {
+    const ds = widget.datasource;
+    if (ds?.kind !== 'slot' || !bindings || !Object.prototype.hasOwnProperty.call(bindings, ds.slot)) return [];
+    const binding = bindings[ds.slot];
+    return binding.kind === 'anchor' && binding.displayName ? [[widget.id, binding.displayName]] as const : [];
+  })), [definition.widgets, bindings]);
   const registry = registryProp ?? defaultWidgetRegistry();
   // The default is derived, not stored: a host with no control still gets the board's own span.
   const defaultSeconds = definition.timeRange?.defaultSeconds;
@@ -184,6 +197,7 @@ export function DashboardRenderer({
   );
   const { histories, reseed } = useWidgetHistories(widgets, seedHistory, registry, range, hub.boardRefresh);
   const navigate = useMemo(() => openBoard && ((target: BoardTarget) => openBoard(target, range)), [openBoard, range]);
+  const hotspotActions = useMemo(() => ({ select, navigate, slots: definition.slots }), [select, navigate, definition.slots]);
   // Each fixed window is its own board state: entering, leaving or moving one remounts the widgets,
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
@@ -212,12 +226,15 @@ export function DashboardRenderer({
   const { breakpoint, columns } = layout;
   const lengths = gridCss(grid, columns);
   // The board element, once mounted: an operator board is its own theme root (see `palette`).
-  // Captured only for an operator board, so a standard board's renders are exactly what they were.
+  // Operator and Depth boards resolve their scoped colours at this element.
+  const scopedTheme = operator || canvas.depth !== undefined;
   const [boardEl, setBoardEl] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (operator) setBoardEl(boardRef.current);
-  }, [operator, boardRef]);
-  const scopedRoot = operator ? (boardEl ?? themeRoot) : themeRoot;
+    if (scopedTheme) setBoardEl(boardRef.current);
+  }, [scopedTheme, boardRef]);
+  const scopedRoot = operator || (scopedTheme && boardEl && (!themeRoot || themeRoot.contains(boardEl)))
+    ? (boardEl ?? themeRoot)
+    : themeRoot;
 
   return (
     <div
@@ -226,12 +243,15 @@ export function DashboardRenderer({
       data-columns={columns}
       data-time-paused={range.paused ? '' : undefined}
       data-palette={effectivePalette}
+      data-dc-depth={canvas.depth}
       className={operator ? OPERATOR_THEME_CLASS : undefined}
       style={{ ...sizingStyle(effectiveSizing, bg), ...paletteStyle(operator, bg), ...tokenStyle(scale) }}
     >
       <WidgetTokenStyles />
       {operator && <OperatorThemeStyles />}
+      <WidgetDepthProvider depth={canvas.depth}>
       <WidgetDensityProvider scale={scale}>
+      <BroadcastMotionContext.Provider value={broadcastMotion}>
       <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
       <WidgetTimeRangeProvider range={range}>
@@ -239,6 +259,7 @@ export function DashboardRenderer({
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
         <OpenBoardContext.Provider value={navigate}>
+        <DefaultImageHotspotActions.Provider value={hotspotActions}>
         <div style={{ padding: lengths.padding }}>
           {select && candidates && Object.entries(definition.slots ?? {}).map(([name, slot]) => (
             slot.boardPicker && slot.type === 'device' && !slot.scope ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
@@ -263,9 +284,10 @@ export function DashboardRenderer({
                 columns={columns}
                 grid={layout.grid}
                 lengths={lengths}
-                render={(widget) => (
-                  <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
-                    <WidgetSubjectProvider label={widgetSubjectLabel(widget)}>
+                render={(widget) => {
+                  const token = widgetSubjectLabel(widget);
+                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
+                    <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
                       <ConnectedWidget
                         key={windowKey}
                         widget={widget}
@@ -277,12 +299,13 @@ export function DashboardRenderer({
                         onReconnect={() => reseed(widget.id)}
                       />
                     </WidgetSubjectProvider>
-                  </WidgetFrameStyleProvider>
-                )}
+                  </WidgetFrameStyleProvider>;
+                }}
               />
             </div>
           </div>
         </div>
+        </DefaultImageHotspotActions.Provider>
         </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>
@@ -290,7 +313,9 @@ export function DashboardRenderer({
       </WidgetTimeRangeProvider>
       </WidgetTimeZoneProvider>
       </WidgetThemeRootProvider>
+      </BroadcastMotionContext.Provider>
       </WidgetDensityProvider>
+      </WidgetDepthProvider>
     </div>
   );
 }
@@ -485,6 +510,7 @@ export function widgetSubjectLabel(widget: WidgetInstance): string | undefined {
   if (!ds) return undefined;
   if (ds.kind === 'device') return ds.deviceToken || undefined;
   if (ds.kind === 'anchor') return ds.anchor.targetToken;
+  if (ds.kind === 'fleet') return ds.target.token || undefined;
   return undefined;
 }
 
@@ -553,7 +579,7 @@ function seedKey(widget: WidgetInstance, registry: WidgetRegistry): string | und
     return undefined;
   }
   if ('bucketStatistic' in descriptor.options) {
-    if (chartHistory(widget).selected) return undefined;
+    if (chartHistory(widget).selected || (readsPeriodHistory(descriptor) && chartPresentation(widget).bucketed)) return undefined;
   } else if (wantsExactSeed(descriptor, widget)) {
     return undefined;
   }

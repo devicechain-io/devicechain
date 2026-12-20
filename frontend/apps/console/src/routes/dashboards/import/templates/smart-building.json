@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 3,
+  "title": "templateSmartBuildingName",
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "slots": {
+    "thermostat": {
+      "type": "device",
+      "label": "templateLabelRoomThermostat"
+    }
+  },
+  "widgets": [
+    {
+      "id": "temperature",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelRoomTemperature",
+        "measurement": "temperature",
+        "unit": "°C",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "thermostat",
+        "measurements": [
+          "temperature"
+        ]
+      }
+    },
+    {
+      "id": "setpoint",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 4,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelSetpoint",
+        "measurement": "setpoint",
+        "unit": "°C",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "thermostat",
+        "measurements": [
+          "setpoint"
+        ]
+      }
+    },
+    {
+      "id": "humidity",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 8,
+          "row": 0,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "options": {
+        "title": "templateLabelHumidity",
+        "measurement": "humidity",
+        "unit": "%",
+        "precision": 1
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "thermostat",
+        "measurements": [
+          "humidity"
+        ]
+      }
+    },
+    {
+      "id": "temperature-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 2,
+          "cols": 7,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelTemperatureAndSetpoint",
+        "unit": "°C",
+        "min": 16,
+        "max": 28
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "thermostat",
+        "measurements": [
+          "temperature",
+          "setpoint"
+        ]
+      }
+    },
+    {
+      "id": "humidity-trend",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 7,
+          "row": 2,
+          "cols": 5,
+          "rows": 4
+        }
+      },
+      "options": {
+        "title": "templateLabelHumidityTrend",
+        "unit": "%",
+        "min": 30,
+        "max": 60
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "thermostat",
+        "measurements": [
+          "humidity"
+        ]
+      }
+    }
+  ]
+}

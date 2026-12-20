@@ -15,6 +15,16 @@ export function chartHistory(widget: WidgetInstance) {
   return { stat: stat ?? 'avg' as const, interval: resolution ? Number(resolution) : undefined, selected: stat !== undefined || resolution !== undefined };
 }
 
+export const TIME_SERIES_TYPES = ['line', 'bar', 'area'] as const;
+export const TIME_SERIES_COMPARISONS = ['previousPeriod', 'dayAgo', 'weekAgo'] as const;
+export type TimeSeriesComparison = (typeof TIME_SERIES_COMPARISONS)[number];
+
+export function chartPresentation(widget: WidgetInstance) {
+  const type = TIME_SERIES_TYPES.find((value) => value === optString(widget.options, 'seriesType'));
+  const compare = TIME_SERIES_COMPARISONS.find((value) => value === optString(widget.options, 'compareTo'));
+  return { type: type ?? 'line' as const, compare, bucketed: type === 'bar' || type === 'area' || compare !== undefined };
+}
+
 export function chartInterval(span: number, interval: number | undefined): number {
   // Preserve the chosen width, or request auto. The server enforces its row and bucket caps.
   return interval ?? bucketSecondsFor(span);

@@ -193,9 +193,68 @@ beforeEach(() => {
 const CHANNELS: Channel[] = ['measurement', 'alarm', 'command', 'location'];
 
 describe('a selection on a board whose data source stays the same', () => {
+  it('picks the resolved device from a SCADA symbol and moves only the target slot', async () => {
+    const source = new RecordingSource();
+    const symbol: WidgetInstance = {
+      id: 'pick-symbol',
+      type: 'scada-symbol',
+      layout: box(17),
+      datasource: { kind: 'slot', slot: 'plant', measurements: ['fuel'] },
+      options: { selectionTarget: 'machine' },
+    };
+    const board = { ...definition, widgets: [...definition.widgets, symbol] };
+    const bindings = { machine: dev('hauler-1'), plant: dev('plant-1') };
+    await preloadWidgets(defaultWidgetRegistry(), board.widgets.map(({ type }) => type));
+    const props = { definition: board, hub: source, seedHistory: false };
+    const { container, rerender } = render(<DashboardRenderer {...props} bindings={bindings} />);
+    await flush();
+    expect(screen.queryByRole('button', { name: 'Select plant-1' })).toBeNull();
+    const enabled = (current: typeof bindings) => (
+      <DashboardRenderer {...props} bindings={current} select={({ slot, binding }) => {
+        expect(slot).toBe('machine');
+        expect(binding).toEqual(dev('plant-1'));
+        rerender(enabled({ ...bindings, [slot]: binding }));
+      }} />
+    );
+    rerender(enabled(bindings));
+    const before = source.ever('measurement', 'plant-1');
+    const button = await screen.findByRole('button', { name: 'Select plant-1' });
+    expect(button.tagName).toBe('BUTTON');
+    fireEvent.click(button);
+    await flush();
+    expect(source.live('measurement', 'hauler-1')).toHaveLength(0);
+    expect(source.live('measurement', 'plant-1')).toHaveLength(before.length + 1);
+    expect(before.every((entry) => !entry.disposed)).toBe(true);
+    expect(container.querySelector('[data-widget="pick-symbol"] [data-scada-caption]')).toBeTruthy();
+  });
+
+  it('uses the existing board link for a bound alarm tile and leaves a tenant-wide tile inert', async () => {
+    const openBoard = vi.fn();
+    const select = vi.fn();
+    const options = { selectionTarget: 'machine', openBoard: 'alarm-details', openBoardSlot: 'device' };
+    const board: DashboardDefinition = {
+      ...definition,
+      widgets: [
+        { id: 'device-alarms', type: 'alarm-count', layout: box(0), datasource: { kind: 'slot', slot: 'plant', measurements: [] }, options },
+        { id: 'all-alarms', type: 'alarm-count', layout: box(2), options },
+      ],
+    };
+    render(<DashboardRenderer definition={board} hub={new RecordingSource()} bindings={{ plant: dev('plant-1') }}
+      openBoard={openBoard} select={select} seedHistory={false} timeRange={{ spanSeconds: 3600, paused: false }} />);
+    const button = await screen.findByRole('button', { name: 'Open board' });
+    expect(screen.getAllByRole('button', { name: 'Open board' })).toHaveLength(1);
+    fireEvent.click(button);
+    expect(openBoard).toHaveBeenCalledWith({ boardToken: 'alarm-details', slot: 'device', deviceToken: 'plant-1' },
+      { spanSeconds: 3600, paused: false });
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it('renders the stored Device detail template identically with navigation enabled', async () => {
     const fixture = resolve('../../apps/console/src/routes/dashboards/import/templates/device-detail.json');
-    const definition = parseDashboardDefinition(JSON.parse(readFileSync(fixture, 'utf8')));
+    // The stored template holds message keys; the console resolves them from its English catalogue.
+    const catalogue = JSON.parse(readFileSync(resolve('../../apps/console/src/i18n/locales/en/dashboards.json'), 'utf8')) as Record<string, string>;
+    const resolved = JSON.parse(readFileSync(fixture, 'utf8'), (_key, value) => (typeof value === 'string' && value.startsWith('template') ? catalogue[value] ?? value : value));
+    const definition = parseDashboardDefinition(resolved);
     await preloadWidgets(defaultWidgetRegistry(), definition.widgets.map(({ type }) => type));
     const props = { definition, hub: new RecordingSource(), seedHistory: false, bindings: { device: dev('pump-1') } };
     const { container, rerender } = render(<DashboardRenderer {...props} />);

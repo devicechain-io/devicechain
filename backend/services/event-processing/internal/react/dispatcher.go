@@ -38,9 +38,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/rs/zerolog"
@@ -200,6 +202,8 @@ type AlarmRequest struct {
 	// (threshold/repeating crossing sample, deltaRate/aggregate computed scalar) carries a real value.
 	// A resolved edge carries no value (the condition ceased, not a reading).
 	Value *float64
+	// Optional provenance for the display fields on the resulting Alarm.
+	DisplaySource *dmcontract.AlarmDisplaySource
 	// RequiresPosition is set, on both edges, when the rule's condition tests geofence
 	// containment (rules.CompiledRule.RequiresPosition). device-management marks the alarm with it
 	// and withholds the alarm from a caller without location:read, on the same judgement that
@@ -774,6 +778,7 @@ func (d *Dispatcher) dispatchAction(ctx context.Context, ev runtime.DerivedEvent
 			Edge:             edgeOrRaised(ev.Edge),
 			OccurredTime:     ev.OccurredTime,
 			Value:            ev.Value,
+			DisplaySource:    alarmDisplaySource(ev, rule),
 		}
 		if err := d.alarms.Dispatch(ctx, req); err != nil {
 			res.Failed = append(res.Failed, FailedAction{Kind: action, Token: req.Token})
@@ -1160,6 +1165,33 @@ func ruleMetric(rule rules.Rule) string {
 		return rule.Metric
 	}
 	return rule.When.Metric
+}
+
+func alarmDisplaySource(ev runtime.DerivedEvent, rule rules.Rule) *dmcontract.AlarmDisplaySource {
+	if ev.Edge == runtime.EdgeResolved || ev.TriggeredAt.IsZero() {
+		return nil
+	}
+	tenant, rest, ok := strings.Cut(ev.RuleID, "/")
+	version, _, hasRule := strings.Cut(rest, "/")
+	if !ok || !hasRule || tenant != ev.Tenant {
+		return nil
+	}
+	source := &dmcontract.AlarmDisplaySource{ProfileVersionToken: version, TriggeredAt: ev.TriggeredAt}
+	if ev.Value == nil || ev.Kind != string(rule.Type) {
+		return source
+	}
+	switch rule.Type {
+	case rules.TypeThreshold, rules.TypeRepeating:
+		source.ValueMetricKey, source.UsesMetricUnit = rule.When.Metric, true
+	case rules.TypeDeltaRate:
+		source.ValueMetricKey, source.UsesMetricUnit = rule.Metric, !rule.Rate
+	case rules.TypeAggregate:
+		switch rule.Agg {
+		case rules.AggSum, rules.AggAvg, rules.AggMin, rules.AggMax:
+			source.ValueMetricKey, source.UsesMetricUnit = rule.Metric, true
+		}
+	}
+	return source
 }
 
 // alarmToken is the dedup key of one alarm EDGE: the action's idempotencyToken plus the edge. The

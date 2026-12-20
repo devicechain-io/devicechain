@@ -1,5 +1,5 @@
 {{- /*
-Printed after `helm install` and `helm upgrade`.
+Shown after the chart is applied.
 
 It exists to say out loud what would otherwise be a silent absence. Single sign-on and the
 OAuth authorization server MCP depends on both need user-management's issuer URL, which this
@@ -14,15 +14,23 @@ Single sign-on and the MCP authorization server are OFF on this instance.
   one from the ingress when the instance is served over https (ingress.tls.enabled=true) or on a
   loopback host (ingress.host=localhost); this instance is neither, so nothing was derived.
 
-  To turn them on, serve the instance over https, or set the issuer yourself:
-
-    --set functionalAreas.user-management.config.auth.issuerUrl=https://<host>/api/user-management
+  To turn them on, serve the instance over HTTPS. The chart value for an explicit issuer is
+  functionalAreas.user-management.config.auth.issuerUrl (for example, https://<host>/api/user-management).
 
 {{- end }}
-{{- if and .Values.ingress.enabled (eq .Values.ingress.controller "nginx") }}
 
-ingress.controller "nginx" is DEPRECATED. The Kubernetes project has retired ingress-nginx, and this
-value will be removed in a later release. The default is now "gateway" (Gateway API, served by
-Traefik). To move an existing instance off it, see "Moving an existing install to Traefik" in the
-DeviceChain documentation (dcctl upgrade does the steps for you).
-{{- end }}
+
+{{- /* The live check a renderer with no cluster cannot do for itself. */}}
+If an earlier release of this instance rendered Ingress objects and you apply this chart with a
+tool that prunes what the chart no longer renders (Argo CD with prune, Flux, Helm itself with a
+release that tracks them), the Ingress objects are deleted and the host stops answering unless it
+already answers through the Gateway. Before the sync, check what is live:
+
+  kubectl -n {{ include "devicechain.instanceNamespace" . }} get ingress
+
+If any is listed, finish the move first (see the cutover guide), or set
+ingress.removeLegacyRoutes=true once DNS points at the Gateway. This chart refuses to render
+over them when it can see the cluster; a renderer that cannot see it does not.
+
+For new DeviceChain instances, use dcctl or its terminal installer:
+  https://docs.devicechain.io/deployment/bootstrap

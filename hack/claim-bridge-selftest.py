@@ -97,6 +97,71 @@ def source_mutant(module, old, new):
 
 
 class Tests(unittest.TestCase):
+    def test_bridge_oauth_rollout(self):
+        pod = {
+            "metadata": {"name": "identity-new"},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+            "spec": {"containers": [{"name": "user-management", "env": [
+                {"name": "DC_UNSCOPED_CLIENT_CREDENTIALS", "value": "enforce"},
+            ]}]},
+        }
+        old = copy.deepcopy(pod)
+        old["metadata"].update(name="identity-old", deletionTimestamp="2026-12-19T14:00:00Z")
+        old["spec"]["containers"][0]["env"][0]["value"] = "observe"
+        for pods, accepted in (([pod], True), ([pod, old], False), ([], False)):
+            with self.subTest(pods=pods), tempfile.TemporaryDirectory() as tmp:
+                cluster = bridge.Cluster({}, "kind-test", "test")
+                observed = json.dumps({"items": pods}).encode()
+
+                def kubectl(*argv):
+                    if argv[0] == "rollout":
+                        return b"rolled out"
+                    self.assertEqual(argv, ("get", "pods", "-l",
+                                           "devicechain.io/functional-area=user-management", "-o", "json"))
+                    return observed
+
+                def command(*argv, **kwargs):
+                    if argv[0] == "jq":
+                        return run(*argv, data=kwargs["data"])
+                    self.assertEqual(argv[:9], ("dcctl", "upgrade", "local", "test", "--kube-context",
+                                                "kind-test", "--yes", "--version", "v1.18.0"))
+                    self.assertEqual(json.loads(argv[-1].read_bytes()), {"functionalAreas": {
+                        "user-management": {"unscopedClientCredentials": "enforce"}}})
+                    return b""
+
+                run = bridge.run
+                with patch.object(cluster, "k", side_effect=kubectl), patch.object(bridge, "run", side_effect=command):
+                    if accepted:
+                        bridge.enforce_bridge_scope("dcctl", "v1.18.0", cluster, Path(tmp))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "OAuth scope enforcement"):
+                            bridge.enforce_bridge_scope("dcctl", "v1.18.0", cluster, Path(tmp))
+
+    def test_shadow_launch_passes_the_running_image_identity(self):
+        tag = "v1.18.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+
+            def shadow(*argv, env, **kwargs):
+                self.assertEqual(argv[:3], ("bash", "rig", "shadow"))
+                if (env.get("DC_CLAIMS_TARGET_REGISTRY"), env.get("DC_CLAIMS_TARGET_TAG")) != (bridge.REGISTRY, tag):
+                    raise ValueError("SHADOW did not receive the running bridge image reference")
+                Path(env["DC_CLAIMS_MARKER"]).write_text(env["DC_CLAIMS_BINDING"])
+
+            dbs = {area: area for area in (*bridge.OWNERS, "user-management")}
+            def launch(module):
+                with patch.object(module, "run", side_effect=shadow):
+                    module.run_shadow("rig", "kind-test", "dci-test", "postgres", dbs, state, b"pw", state,
+                                      tag, {"DC_CLAIMS_TARGET_TAG": "v2.0.0-rc.1"})
+
+            launch(bridge)
+            for old, new in (
+                ('"DC_CLAIMS_TARGET_REGISTRY": REGISTRY, ', ''),
+                ('"DC_CLAIMS_TARGET_TAG": bridge_tag', '"DC_CLAIMS_TARGET_TAG": "v2.0.0-rc.1"'),
+            ):
+                with self.subTest(old=old), self.assertRaisesRegex(ValueError, "running bridge image reference"):
+                    launch(source_mutant(bridge, old, new))
+
     def test_release_identity(self):
         good = {"tag_name": "v1.18.0", "draft": False, "prerelease": False,
                 "published_at": "2026-12-31T12:00:00Z"}

@@ -22,7 +22,7 @@ func TestAttributeEntryPointCoverage(t *testing.T) {
 		"applyAttributePatchTx":         {"SetEntityAttribute", "DeleteEntityAttribute", "applyConfigurationDocument", "importFacetValue", "PostFleetLine"},
 		"applyConfigurationDocument":    {"RestoreDeviceConfiguration", "CopyDeviceConfiguration"},
 		"importFacetValue":              {"ImportFacetValues"},
-		"attributeControlRow":           {"applyAttributePatchTx"},
+		"attributeControlRow":           {"applyAttributePatchTx", "prepareConfigurationAdmission"},
 		"upsertAttributeOnTx":           {"applyAttributePatchTx"},
 		"bumpAttributeGenerationTx":     {"applyAttributePatchTx"},
 		"PostFleetLine":                 {"DriveFleetOperation"},

@@ -1,8 +1,8 @@
 ---
-title: Gestor de flota (vista previa)
+title: Gestor de flota
 ---
 
-# Gestor de flota (vista previa) {#fleet-manager}
+# Gestor de flota {#fleet-manager}
 
 El gestor de flota se ejecuta en un **clúster de gestión**, distinto de los clústeres que ejecutan
 tus instancias de DeviceChain. En esta versión es **solo de observación**: registra que existe un
@@ -10,9 +10,9 @@ gestor de flota en el clúster y ejecuta un observador de ese registro. No guard
 escribe nada y no crea, cambia ni elimina ninguna instancia. La inscripción de clústeres de
 instancias y la ejecución de operaciones sobre ellos llegarán en versiones posteriores.
 
-El gestor de flota, su chart y los comandos `dcctl fleet-manager` están en **vista previa**: pueden
-cambiar en una versión menor, y las notas de la versión lo indican cuando ocurre (consulta la
-[política de versiones](./versioning-policy.md#preview-interfaces)).
+El observador, sus valores del chart y los comandos `dcctl fleet-manager install` y `uninstall`
+están cubiertos por la [política de versiones](./versioning-policy.md#compatibility-surfaces).
+El proveedor de flota opcional, sus ajustes y sus comandos siguen en vista previa.
 
 ## Qué se instala {#what-is-installed}
 
@@ -99,6 +99,27 @@ proveedor para la versión de destino.
 - una definición `fleetmanagers.core.devicechain.io` existente que esta versión no puede usar.
 
 Solo puede ejecutarse un gestor de flota por clúster.
+
+## Publicar la consola del proveedor {#provider-console}
+
+El inicio de sesión desde el navegador es opcional. Usa Helm para desplegar el proveedor.
+Prepara el servicio de identidad dedicado, el cliente registrado, los Secrets de confianza
+y de sesión y el digest de la imagen firmada de la interfaz. El emisor debe estar
+accesible durante la instalación. En el espacio de nombres de la versión, configura el
+Gateway `fleet-login-gateway` con un listener TLS en modo passthrough llamado
+`fleet-console`. No publiques el dominio de la consola en otras rutas.
+
+1. Configura `origin`, `clientId` y `frontendDigest` en `provider.console`. Deja
+   `replicasReady` en `false`. Espera a que terminen los despliegues de identidad y del
+   proveedor. Comprueba que cada réplica del proveedor responde con HTTP 204 a una
+   solicitud anónima `GET /auth/session`.
+2. En una segunda actualización, establece `provider.console.replicasReady` en `true`
+   para publicar la TLSRoute. Comprueba que el Gateway la ha aceptado e inicia sesión.
+
+Si usas un emisor externo, registra el origen exacto de la consola seguido de
+`/auth/callback/external`. El arranque no verifica el registro remoto. Prueba el inicio
+de sesión externo antes de depender de él. Si el emisor rechaza al cliente, usa el código
+de error de la página de inicio de sesión para revisar el ID del cliente y la URI de redirección.
 
 ## Desinstalar {#uninstall}
 

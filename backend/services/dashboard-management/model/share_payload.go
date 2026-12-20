@@ -143,6 +143,12 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		}
 		seenIDs[w.ID] = true
 		if !shareWidgetTypes[w.Type] {
+			if w.Type == "fleet-total" {
+				// Said in its own words: a fleet total is the total over the devices the VIEWER may see,
+				// and a public link has no viewer. It stays out of the allow-list by name, so it is
+				// refused for this reason and never by the general one.
+				return nil, nil, shareRefusal("widget %q is a fleet total, which totals what a signed-in viewer may see and so cannot be shown on a public link", w.ID)
+			}
 			return nil, nil, shareRefusal("widget %q is a %q, which a public link cannot show", w.ID, w.Type)
 		}
 		out := shareWidget{ID: w.ID, Type: w.Type, Layout: map[string]shareBox{}, Series: []string{}}
@@ -265,6 +271,11 @@ func shareSelector(w shareWidgetIn, slots map[string]shareSlotIn) (string, []str
 			return "", nil, shareRefusal("widget %q reads a slot with no fixed device", w.ID)
 		}
 		device = slot.DefaultBinding.DeviceToken
+	case "fleet":
+		// A fleet total is computed over the devices the VIEWER may see, which a public link has no
+		// viewer to ask about: it would total whatever the link's customer owns today, under no one's
+		// authority. It is refused here, with the reason, rather than left to the general refusal below.
+		return "", nil, shareRefusal("widget %q totals a group of devices, which a public link cannot show", w.ID)
 	default:
 		return "", nil, shareRefusal("widget %q reads %q, which has no fixed device", w.ID, ds.Kind)
 	}
@@ -328,6 +339,30 @@ func compileOptions(w shareWidgetIn, measurements []string) (map[string]any, err
 			var s string
 			if json.Unmarshal(raw, &s) != nil || len(measurements) != 1 || s != measurements[0] {
 				return nil, shareRefusal("widget %q names a measurement it does not read", w.ID)
+			}
+		}
+	}
+	if w.Type == "timeseries-chart" {
+		// The public viewer draws one line per measurement using the public history's
+		// bucket averages and width. Refuse settings it cannot represent before issuing a link.
+		for _, option := range []struct{ key, supported, label string }{
+			{"seriesType", "line", "chart type"},
+			{"compareTo", "", "period comparison"},
+			{"groupBy", "measurement", "device grouping"},
+			{"bucketStatistic", "avg", "bucket statistic"},
+			{"bucketResolution", "", "bucket width"},
+		} {
+			raw := w.Options[option.key]
+			if !isPresent(raw) {
+				continue
+			}
+			var value string
+			if json.Unmarshal(raw, &value) != nil || (value != "" && value != option.supported) {
+				widget := fmt.Sprintf("widget %q", w.ID)
+				if title, _ := out["title"].(string); title != "" {
+					widget += fmt.Sprintf(" (%q)", title)
+				}
+				return nil, shareRefusal("%s uses a %s that a public link cannot show", widget, option.label)
 			}
 		}
 	}

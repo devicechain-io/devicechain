@@ -11,7 +11,7 @@ import { FIT_MIN_FONT_PX, fitValueFont } from '../fit-text';
 import { formatValue } from '../format';
 import type { ElementSize } from '../hooks';
 import { strictCspEnabled } from '../strict-csp';
-import { isAlarmLevel, levelColor, type AlarmLevel } from '../severity';
+import { ALARM_LEVELS, isAlarmLevel, levelColor, type AlarmLevel } from '../severity';
 import { bandAt, parseThresholds, thresholdBands, type Threshold } from '../thresholds';
 
 import type { ChartTheme } from './chart-theme';
@@ -51,6 +51,8 @@ export interface LineChartOptions {
   // Measurement names to plot, one series each. Empty → every name seen in the
   // window (first-seen order).
   measurements?: string[];
+  /** Labels keyed by measurement name. The series key stays available in tooltips. */
+  legendLabels?: Readonly<Record<string, string>>;
   // Unit suffix: named on the y-axis and appended to every tooltip value.
   unit?: string;
   // Decimal places for axis labels and tooltip values; unset uses the default rounding.
@@ -84,30 +86,80 @@ function breakAtGaps(points: Array<[string, number]>, gaps: readonly number[]): 
   });
 }
 
+// How many readings at each end of the line decide where a threshold's label goes.
+const LABEL_EDGE_READINGS = 5;
+
+type LabelPosition = 'insideStartTop' | 'insideEndTop' | 'insideStartBottom' | 'insideEndBottom';
+
+// Where a threshold's label sits so the data does not run through it: at the end of the line where
+// the readings stay farthest from the threshold, on the side of the line away from them. With no
+// readings it keeps the end-top corner it always had. Decided from the readings in hand, so a
+// label can move when the window slides, but never sits on the end it was chosen to avoid.
+function labelPosition(line: readonly number[], threshold: number): LabelPosition {
+  if (line.length === 0) return 'insideEndTop';
+  const edge = (values: readonly number[]) => {
+    const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+    return { mean, gap: Math.min(...values.map((v) => Math.abs(v - threshold))) };
+  };
+  const start = edge(line.slice(0, LABEL_EDGE_READINGS));
+  const end = edge(line.slice(-LABEL_EDGE_READINGS));
+  const atStart = start.gap > end.gap;
+  const away = (atStart ? start : end).mean < threshold ? 'Top' : 'Bottom';
+  return `inside${atStart ? 'Start' : 'End'}${away}`;
+}
+
 // The markLine / markArea for a chart's thresholds, attached to the first series (the markers
 // belong to a series in ECharts, and every series shares the one y-axis).
-function thresholdMarks(theme: ChartTheme, thresholds: readonly Threshold[], unit: string | undefined, precision: number | undefined, fontSize: number) {
+function thresholdMarks(
+  theme: ChartTheme,
+  thresholds: readonly Threshold[],
+  unit: string | undefined,
+  precision: number | undefined,
+  fontSize: number,
+  line: readonly number[],
+  pxPerUnit: number,
+) {
   const suffix = unit ? ` ${unit}` : '';
   // A `normal` threshold is still drawn: it is where the value RETURNS to normal, which an
   // operator wants to see. It is drawn in the muted text colour, the same ink as the axis
   // labels, which reads in light and dark and says "boundary" without saying "alarm".
   const ink = (t: Threshold) => levelColor(theme.severity, t.level) ?? theme.mutedForeground;
+  const textOf = (t: Threshold) => t.label ?? `${formatValue(t.value, precision)}${suffix}`;
+  // Limits closer together than a line of label text would draw their labels over one another.
+  // Such a run shares ONE label, the labels joined most severe first, at the most severe limit's
+  // place; the other limits keep their dashed line and colour and draw no text of their own.
+  const labelHeight = fontSize * 1.5;
+  const rank = (t: Threshold) => (isAlarmLevel(t.level) ? ALARM_LEVELS.indexOf(t.level) + 1 : 0);
+  const speaker = new Map<Threshold, { owner: Threshold; text: string }>();
+  for (let start = 0; start < thresholds.length; ) {
+    let end = start + 1;
+    while (end < thresholds.length && (thresholds[end].value - thresholds[end - 1].value) * pxPerUnit < labelHeight) end++;
+    const run = thresholds.slice(start, end);
+    const bySeverity = [...run].sort((a, b) => rank(b) - rank(a) || b.value - a.value);
+    const text = [...new Set(bySeverity.map(textOf))].join(' · ');
+    for (const t of run) speaker.set(t, { owner: bySeverity[0], text });
+    start = end;
+  }
   const markLine = {
     silent: true,
     symbol: 'none',
     animation: false,
-    data: thresholds.map((t) => ({
-      yAxis: t.value,
-      name: t.label ?? String(t.value),
-      lineStyle: { color: ink(t), type: 'dashed' as const, width: 1.5 },
-      label: {
-        show: true,
-        position: 'insideEndTop' as const,
-        color: ink(t),
-        fontSize,
-        formatter: () => t.label ?? `${formatValue(t.value, precision)}${suffix}`,
-      },
-    })),
+    data: thresholds.map((t) => {
+      const { owner, text } = speaker.get(t)!;
+      const spoken = owner === t;
+      return {
+        yAxis: t.value,
+        name: t.label ?? String(t.value),
+        lineStyle: { color: ink(t), type: 'dashed' as const, width: 1.5 },
+        label: {
+          show: spoken,
+          position: labelPosition(line, t.value),
+          color: ink(t),
+          fontSize,
+          formatter: () => text,
+        },
+      };
+    }),
   };
   const markArea = {
     silent: true,
@@ -136,6 +188,69 @@ function axisEnd(low: boolean, data: number, fixed: number | undefined, threshol
   return end;
 }
 
+// The legend's text boxes have explicit bounds, so the same widths that ECharts wraps
+// fit within the reserved rows. Allow two extra pixels per icon for its stroke.
+function lineLegend(names: string[], labels: LineChartOptions['legendLabels'], font: number, size: ElementSize | undefined) {
+  const inset = 8;
+  const itemWidth = 16;
+  const itemHeight = 10;
+  const itemGap = 5;
+  const labelOffset = itemWidth + 5 + 2;
+  const lineHeight = font + 2;
+  const available = Math.max(1, (size?.width || 360) - 2 * inset - 4);
+  const rowHeight = Math.max(itemHeight, lineHeight);
+  // Bound long labels on a short card so the legend cannot use up the plot's height.
+  const maxRows = Math.max(2, Math.floor(((size?.height || 240) / 3 + itemGap - inset) / (rowHeight + itemGap)));
+  const fittingColumns = Math.max(1, Math.floor((available + itemGap) / (labelOffset + itemGap + font)));
+  const columns = Math.min(fittingColumns, Math.ceil(names.length / maxRows));
+  const maxLabelWidth = Math.floor((available + itemGap) / columns) - labelOffset - itemGap;
+  const label = (name: string) => labels && Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : name;
+  let rows = 1;
+  let used = 0;
+  const data = names.map((name) => {
+    const natural = Array.from(label(name)).reduce((total, ch) => total + (ch.charCodeAt(0) < 128 ? 0.75 : 1.1), 0) * font;
+    const width = Math.max(1, Math.min(Math.ceil(natural), maxLabelWidth));
+    const item = width + labelOffset;
+    if (used && used + itemGap + item > available) {
+      rows++;
+      used = 0;
+    }
+    used += (used ? itemGap : 0) + item;
+    return { name, textStyle: { width, overflow: 'truncate', lineHeight } };
+  });
+  return {
+    height: inset + rows * rowHeight + (rows - 1) * itemGap,
+    option: {
+      top: 4, left: inset, right: inset, padding: 0, itemWidth, itemHeight, itemGap, data,
+      textStyle: { fontSize: font },
+      formatter: label,
+      tooltip: { show: true },
+    },
+  };
+}
+
+// A crowded chart can be read by stroke pattern and legend shape as well as colour.
+const LINE_CUES = [
+  { type: 'solid', symbol: 'emptyCircle' },
+  { type: [9, 3], symbol: 'emptyRect' },
+  { type: [3, 3], symbol: 'emptyDiamond' },
+  { type: [8, 3, 2, 3], symbol: 'emptyTriangle' },
+  { type: [12, 4], symbol: 'arrow' },
+  { type: [6, 5], symbol: 'diamond' },
+  { type: [2, 4], symbol: 'rect' },
+  { type: [6, 3, 2, 4, 2, 4], symbol: 'triangle' },
+];
+
+// The first series' readings in time order: the line a threshold label must keep clear of.
+function primaryLine(samples: readonly MeasurementSample[], names: readonly string[]): number[] {
+  const name = names[0];
+  return samples
+    .filter((s) => (name === undefined || s.name === name) && typeof s.value === 'number' && Number.isFinite(s.value))
+    .map((s) => ({ at: Date.parse(s.occurredTime ?? ''), value: s.value as number }))
+    .sort((a, b) => (Number.isNaN(a.at) || Number.isNaN(b.at) ? 0 : a.at - b.at))
+    .map((p) => p.value);
+}
+
 // buildLineOption maps a rolling window of samples to a multi-series time chart,
 // one line per measurement name, coloured from the theme's chart palette.
 export function buildLineOption(
@@ -153,7 +268,13 @@ export function buildLineOption(
   const thresholds = parseThresholds(options.thresholds ?? []);
   const lowest = thresholds.length > 0 ? thresholds[0].value : 0;
   const highest = thresholds.length > 0 ? thresholds[thresholds.length - 1].value : 0;
-  const marks = thresholds.length > 0 ? thresholdMarks(theme, thresholds, options.unit, options.precision, axisFont) : undefined;
+  const line = primaryLine(samples, names);
+  // Pixels per value unit on the y-axis, estimated from the readings, the limits, an author's own
+  // ends and the card's height, to tell whether two limits are drawn close enough to share a label.
+  const extent = [...line, ...thresholds.map((t) => t.value), ...[options.min, options.max].filter((v): v is number => typeof v === 'number' && Number.isFinite(v))];
+  const span = extent.length > 0 ? Math.max(...extent) - Math.min(...extent) : 0;
+  const pxPerUnit = span > 0 ? ((size?.height ?? 200) * 0.6) / span : Infinity;
+  const marks = thresholds.length > 0 ? thresholdMarks(theme, thresholds, options.unit, options.precision, axisFont, line, pxPerUnit) : undefined;
   const suffix = options.unit ? ` ${options.unit}` : '';
   const precision = options.precision;
   const gaps = (options.gaps ?? []).map(Date.parse).filter((g) => !Number.isNaN(g));
@@ -162,14 +283,19 @@ export function buildLineOption(
   let fixedMax = finite(options.max);
   if (fixedMin !== undefined && fixedMax !== undefined && fixedMin >= fixedMax) fixedMin = fixedMax = undefined;
 
+  const legend = names.length > 1 ? lineLegend(names, options.legendLabels, axisFont, size) : undefined;
+  const top = (legend?.height ?? 0) + (options.unit ? axisFont + 17 : axisFont + 2);
   const series = names.map((name, i) => {
     const color = theme.series[i % theme.series.length];
+    const cue = names.length > 5 || i >= theme.series.length ? LINE_CUES[i % LINE_CUES.length] : undefined;
+    const type = i >= LINE_CUES.length ? [12, 3, 3, 3 + Math.floor(i / LINE_CUES.length)] : cue?.type;
     return {
       ...(i === 0 ? marks : undefined),
       name,
       type: 'line' as const,
       showSymbol: false,
-      lineStyle: { color },
+      ...(cue && { symbol: cue.symbol }),
+      lineStyle: { color, ...(type && { type }) },
       itemStyle: { color },
       data: breakAtGaps(
         samples
@@ -183,7 +309,13 @@ export function buildLineOption(
   return {
     animation: false,
     textStyle: { color: theme.foreground, fontSize: axisFont },
-    grid: { left: 8, right: 12, top: names.length > 1 || options.unit ? 28 : 12, bottom: 8, containLabel: true },
+    grid: {
+      left: 8, right: 12,
+      top,
+      bottom: 8,
+      outerBoundsMode: 'same',
+      outerBoundsContain: 'axisLabel',
+    },
     tooltip: {
       trigger: 'axis',
       // Strict-CSP host mode (configureStrictCsp): drawn on the canvas, because the HTML tooltip's
@@ -191,8 +323,10 @@ export function buildLineOption(
       ...(strictCspEnabled() ? { renderMode: 'richText' as const } : {}),
       valueFormatter: (v: unknown) => (typeof v === 'number' ? `${formatValue(v, precision)}${suffix}` : String(v ?? '—')),
     },
-    legend:
-      names.length > 1 ? { textStyle: { color: theme.mutedForeground, fontSize: axisFont }, top: 0 } : undefined,
+    legend: legend && {
+      ...legend.option,
+      textStyle: { ...legend.option.textStyle, color: theme.mutedForeground },
+    },
     xAxis: {
       type: 'time',
       axisLine: { lineStyle: { color: theme.border } },
@@ -202,11 +336,14 @@ export function buildLineOption(
       type: 'value',
       // The unit rides the axis once, at its head, rather than on every tick.
       name: options.unit,
+      nameGap: axisFont + 3,
+      splitNumber: clamp(Math.floor(((size?.height || 200) - top - axisFont * 2) / (axisFont * 2)), 2, 5),
       nameTextStyle: { color: theme.mutedForeground, fontSize: axisFont, align: 'left' as const },
       splitLine: { lineStyle: { color: theme.border } },
       axisLabel: {
         color: theme.mutedForeground,
         fontSize: axisFont,
+        hideOverlap: true,
         // Rounded only when the author asked; otherwise ECharts' own tick rounding applies.
         ...(precision != null ? { formatter: (v: number) => formatValue(v, precision) } : {}),
       },

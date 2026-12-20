@@ -21,6 +21,62 @@ func writeReceipt(t *testing.T, dir, phase, contents string) {
 	}
 }
 
+func TestFinalRequiresSuccessfulCandidate(t *testing.T) {
+	const sha = "0123456789012345678901234567890123456789"
+	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const runs = `[{"workflow_runs":[]},{"workflow_runs":[{"id":73,"run_attempt":2,"head_sha":"` + sha + `","head_branch":"v2.0.0-rc.3","event":"push","status":"completed","conclusion":"success"}]}]`
+	const jobs = `[{"jobs":[]},{"jobs":[{"name":"candidate-verdict","head_sha":"` + sha + `","status":"completed","conclusion":"success","steps":[{"name":"Require every stamped candidate phase","conclusion":"success"}]}]}]`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/usr/bin/env bash
+case "$*" in
+  "api --paginate --slurp repos/{owner}/{repo}/actions/workflows/release.yml/runs?per_page=100&head_sha=$TARGET") echo "$RUNS" ;;
+  "api --paginate --slurp repos/{owner}/{repo}/actions/runs/73/attempts/2/jobs?per_page=100") echo "$JOBS" ;;
+  *) exit 1 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TARGET", sha)
+	for _, tc := range []struct{ name, runs, jobs string }{
+		{"accepted", runs, jobs},
+		{"missing", "[]", jobs},
+		{"wrong commit", strings.Replace(runs, sha, other, 1), jobs},
+		{"ordinary tag", strings.Replace(runs, "v2.0.0-rc.3", "v1.18.0", 1), jobs},
+		{"wrong event", strings.Replace(runs, "push", "workflow_dispatch", 1), jobs},
+		{"failed run", strings.Replace(runs, "success", "failure", 1), jobs},
+		{"wrong job commit", runs, strings.Replace(jobs, sha, other, 1)},
+		{"unrelated job", runs, strings.Replace(jobs, "candidate-verdict", "cli", 1)},
+		{"skipped job", runs, strings.Replace(jobs, "success", "skipped", 1)},
+		{"missing step", runs, strings.Replace(jobs, "Require every", "Skip every", 1)},
+		{"failed step", runs, strings.Replace(jobs, `phase","conclusion":"success`, `phase","conclusion":"failure`, 1)},
+		{"missing jobs", runs, "[]"},
+		{"api error", runs, "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RUNS", tc.runs)
+			t.Setenv("JOBS", tc.jobs)
+			if err := run([]string{"final", sha}); (err == nil) != (tc.name == "accepted") {
+				t.Fatalf("final verdict: %v", err)
+			}
+		})
+	}
+}
+
+func TestDuplicateUpgradeReceipt(t *testing.T) {
+	dir := t.TempDir()
+	for _, job := range []string{"drill", "claims"} {
+		sub := filepath.Join(dir, job)
+		if err := os.Mkdir(sub, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeReceipt(t, sub, "upgrade-claims", session+" upgrade-claims passed\n")
+	}
+	if err := verify(dir, session); err == nil || !strings.Contains(err.Error(), "duplicate receipt") {
+		t.Fatalf("duplicate phase not rejected: %v", err)
+	}
+}
+
 func TestCandidateReceiptControls(t *testing.T) {
 	dir := t.TempDir()
 	for _, phase := range requiredPhases {
@@ -62,9 +118,55 @@ func TestCandidateReceiptControls(t *testing.T) {
 		})
 	}
 	writeReceipt(t, dir, "intent", session+" intent passed\n")
+	for _, phase := range strings.Fields("upgrade-attrlock upgrade-attrguard upgrade-reviewroll-seed upgrade-reviewroll") {
+		t.Run("skipped "+phase, func(t *testing.T) {
+			writeReceipt(t, dir, phase, session+" "+phase+" skipped\n")
+			t.Cleanup(func() { writeReceipt(t, dir, phase, session+" "+phase+" passed\n") })
+			if err := verify(dir, session); err == nil || err.Error() != "stale or unsuccessful receipt for "+phase {
+				t.Fatalf("want rejected skipped %s, got %v", phase, err)
+			}
+		})
+	}
 	writeReceipt(t, dir, "provider-console", session+" provider-console pending\n")
 	if err := verify(dir, session); err == nil || !strings.Contains(err.Error(), "stale or unsuccessful receipt for provider-console") {
 		t.Fatalf("want pending provider console refused, got %v", err)
+	}
+}
+
+func TestV20CompatibilityReceipts(t *testing.T) {
+	for _, phase := range strings.Fields("snapshot-roll interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite") {
+		for _, fault := range []string{"missing", "stale commit", "duplicate", "failed"} {
+			t.Run(phase+"/"+fault, func(t *testing.T) {
+				dir := t.TempDir()
+				sub := filepath.Join(dir, "another-artifact")
+				if err := os.Mkdir(sub, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for _, required := range requiredPhases {
+					if required != phase {
+						writeReceipt(t, dir, required, session+" "+required+" passed\n")
+					}
+				}
+				var want string
+				switch fault {
+				case "missing":
+					want = "missing receipt for "
+				case "stale commit":
+					writeReceipt(t, dir, phase, session[:len(session)-1]+"a "+phase+" passed\n")
+					want = "stale or unsuccessful receipt for "
+				case "duplicate":
+					writeReceipt(t, dir, phase, session+" "+phase+" passed\n")
+					writeReceipt(t, sub, phase, session+" "+phase+" passed\n")
+					want = "duplicate receipt for "
+				case "failed":
+					writeReceipt(t, dir, phase, session+" "+phase+" failed\n")
+					want = "stale or unsuccessful receipt for "
+				}
+				if err := verify(dir, session); err == nil || err.Error() != want+phase {
+					t.Fatalf("want %s%s, got %v", want, phase, err)
+				}
+			})
+		}
 	}
 }
 
@@ -95,8 +197,7 @@ func TestLiveBridgeRefusalControls(t *testing.T) {
 
 // A required phase nothing records fails every candidate forever; a recorded
 // phase nobody requires is a check that gates nothing. Read the files the tag
-// will run and require the two to agree, with provider-console the one phase
-// declared pending (nothing may record it until the console leg exists).
+// will run and require every required phase to have a job and a receipt path.
 func TestRequiredPhasesAreRecordedByTheWorkflow(t *testing.T) {
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", name))
@@ -115,15 +216,21 @@ func TestRequiredPhasesAreRecordedByTheWorkflow(t *testing.T) {
 		t.Fatal("candidate-rigs matrix not found")
 	}
 	rigPhases := strings.Split(strings.ReplaceAll(matrix[1], " ", ""), ",")
+	if strings.Contains(workflows, "PHASE: v117-refusal") {
+		rigPhases = append(rigPhases, "v117-refusal")
+	}
 	recorded := map[string]bool{}
 	for _, phase := range requiredPhases {
 		switch {
-		case strings.Contains(workflows, "stamped-candidate.sh record "+phase+"\n"):
+		case strings.Contains(workflows, "stamped-candidate.sh record "+phase+"\n") ||
+			slices.Contains(rigPhases, "held-replay") &&
+				strings.Contains(rig, "stamped-candidate.sh record "+phase+"\n"):
 			recorded[phase] = true
 		case strings.HasPrefix(phase, "upgrade-") &&
 			strings.Contains(workflows, "stamped-candidate.sh upgrade "+strings.TrimPrefix(phase, "upgrade-")+" "):
 			recorded[phase] = true
-		case slices.Contains(rigPhases, phase) && strings.Contains(rig, "record \"$phase\""):
+		case slices.Contains(rigPhases, phase) && strings.Contains(rig, "record \"$phase\"") &&
+			strings.Contains(rig, "\n  "+phase+")"):
 			recorded[phase] = true
 		case strings.HasPrefix(phase, "migrations-") && strings.Contains(workflows, `record "migrations-$PG"`) &&
 			strings.Contains(workflows, "pg: [pg16, pg17]"):
@@ -134,12 +241,6 @@ func TestRequiredPhasesAreRecordedByTheWorkflow(t *testing.T) {
 		}
 	}
 	for _, phase := range requiredPhases {
-		if phase == "provider-console" {
-			if recorded[phase] || strings.Contains(workflows, "provider-console") && strings.Contains(workflows, "record provider-console") {
-				t.Errorf("provider-console is declared pending but something records it")
-			}
-			continue
-		}
 		if !recorded[phase] {
 			t.Errorf("required phase %s is recorded by nothing in the workflows", phase)
 		}

@@ -90,23 +90,34 @@ func TestBulkChangeLinesPageAfterAnOrdinalOverTheWire(t *testing.T) {
 	}
 }
 
-// lastErrorCode is the last error the engine met on the operation: a retry recorded on any of its
-// lines writes it, and nothing before the first one does.
-func TestBulkChangeLastErrorCodeIsTheLastRetryRecordedOverTheWire(t *testing.T) {
+func TestBulkChangeRetryDiagnosticsOverTheWire(t *testing.T) {
 	withEngine(t)
 	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
 	_, errs := execFleet(t, ctx, fleetWireCreate, fleetWireRequest("op1", "d1", "d2"))
 	require.Empty(t, errs)
-	last := func() *string {
-		data, errs := execFleet(t, ctx, `{ bulkChange(token: "op1") { lastErrorCode } }`, nil)
+	assertDiagnostics := func(code, at, dispatch string, retrying int) {
+		t.Helper()
+		data, errs := execFleet(t, ctx, `{ bulkChange(token: "op1") { dispatch lastErrorCode lastErrorAt progress { retrying } } }`, nil)
 		require.Empty(t, errs)
 		var out struct {
-			Op struct{ LastErrorCode *string } `json:"bulkChange"`
+			Op struct {
+				Dispatch                   string
+				LastErrorCode, LastErrorAt *string
+				Progress                   struct{ Retrying int }
+			} `json:"bulkChange"`
 		}
 		require.NoError(t, json.Unmarshal(data, &out))
-		return out.Op.LastErrorCode
+		require.Equal(t, dispatch, out.Op.Dispatch)
+		require.Equal(t, retrying, out.Op.Progress.Retrying)
+		if code == "" {
+			require.Nil(t, out.Op.LastErrorCode)
+			require.Nil(t, out.Op.LastErrorAt)
+			return
+		}
+		require.Equal(t, &code, out.Op.LastErrorCode)
+		require.Equal(t, &at, out.Op.LastErrorAt)
 	}
-	require.Nil(t, last(), "no error has been met yet")
+	assertDiagnostics("", "", "READY", 0)
 
 	planned := model.FleetPostingPlanned
 	res, err := api.FleetOperationLines(ctx, "op1", model.FleetLineSearchCriteria{Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}, Posting: &planned})
@@ -114,14 +125,26 @@ func TestBulkChangeLastErrorCodeIsTheLastRetryRecordedOverTheWire(t *testing.T) 
 	require.Len(t, res.Results, 2)
 	at := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	require.NoError(t, api.RecordFleetLineRetry(ctx, res.Results[0].ID, "CONNECTION_LOST", at))
-	require.Equal(t, "CONNECTION_LOST", *last())
-	require.NoError(t, api.RecordFleetLineRetry(ctx, res.Results[1].ID, "STATEMENT_TIMEOUT", at.Add(time.Second)))
-	require.Equal(t, "STATEMENT_TIMEOUT", *last(), "the latest error, whichever line met it")
-
+	assertDiagnostics("CONNECTION_LOST", at.Format(time.RFC3339Nano), "READY", 1)
 	op, err := api.FleetOperationByToken(ctx, "op1")
 	require.NoError(t, err)
-	rt, err := api.FleetOperationRuntimeOf(ctx, op)
+	resolver := &FleetOperationResolver{M: *op, S: &SchemaResolver{}, C: ctx}
+	code, err := resolver.LastErrorCode()
 	require.NoError(t, err)
-	require.True(t, rt.LastErrorAt.Valid)
-	require.True(t, rt.LastErrorAt.Time.Equal(at.Add(time.Second)), "and when it was met")
+	require.Equal(t, "CONNECTION_LOST", *code)
+
+	latest := at.Add(time.Second)
+	require.NoError(t, api.RecordFleetLineRetry(ctx, res.Results[1].ID, "FUTURE_RETRY_CODE", latest))
+	stamp, err := resolver.LastErrorAt()
+	require.NoError(t, err)
+	require.Equal(t, at.Format(time.RFC3339Nano), *stamp, "sibling fields use the same runtime read")
+	assertDiagnostics("FUTURE_RETRY_CODE", latest.Format(time.RFC3339Nano), "READY", 2)
+
+	// Apply the lines while preserving their retry history, as posting does.
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&res.Results[1]).Update("posting", model.FleetPostingPosted).Error)
+	assertDiagnostics("FUTURE_RETRY_CODE", latest.Format(time.RFC3339Nano), "READY", 1)
+	require.NoError(t, db.Model(&res.Results[0]).Update("posting", model.FleetPostingPosted).Error)
+	require.NoError(t, db.Model(op).Update("dispatch", model.FleetDispatchDispatched).Error)
+	assertDiagnostics("FUTURE_RETRY_CODE", latest.Format(time.RFC3339Nano), "DISPATCHED", 0)
 }

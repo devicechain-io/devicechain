@@ -16,6 +16,8 @@
 //                    or its content), and inside what the canvas can show: not cut off above
 //                    or to the left, where a scroll area cannot scroll, and not past its right
 //                    edge, where it would need a sideways scroll.
+//   Page header      from 1024 px the standard header keeps its fixed height and one row: filters and
+//                    buttons in the action slot sit beside the title, and none stretches across the row.
 //   Decoder tab      the device-profile Decoder tab draws without the page scrolling sideways, and
 //                    every control of its first section lies inside the viewport, at phone, tablet
 //                    and desktop widths in English and Spanish.
@@ -304,3 +306,26 @@ test('a read-only caller sees the decoder with nothing to edit', async ({ page }
   await expect(page.getByRole('button', { name: 'Add field' })).toBeDisabled();
   await shot(page, 'decoder-readonly');
 });
+
+// The action slot wraps on a phone, but from 1024 px a header with filters and a button must not
+// grow a second row, get taller than the fixed header, or let a filter with no width of its own
+// fill the line (the history filter once stretched across the page, leaving Export alone below).
+for (const width of [1024, 1440] as const) {
+  test(`a header with filters stays one row at ${width} px`, async ({ page }) => {
+    await open(page, 'surface=header&lang=en', width, 800);
+    const findings = await page.evaluate(() => {
+      const bar = document.querySelector('h1')!.closest('div.border-b') as HTMLElement;
+      const controls = [...bar.querySelectorAll<HTMLElement>('button')]
+        .map((el) => el.getBoundingClientRect()).filter((r) => r.width && r.height);
+      const out: string[] = [];
+      const tops = new Set(controls.map((r) => Math.round((r.top + r.height / 2) / 12)));
+      if (tops.size !== 1) out.push(`the controls sit on ${tops.size} rows`);
+      if (Math.round(bar.getBoundingClientRect().height) !== 112) out.push(`the header is ${bar.getBoundingClientRect().height} px tall, not 112`);
+      const widest = Math.max(...controls.map((r) => r.width));
+      if (widest > 300) out.push(`a control is ${Math.round(widest)} px wide`);
+      return out;
+    });
+    await shot(page, `header-filters-${width}`);
+    expect(findings).toEqual([]);
+  });
+}

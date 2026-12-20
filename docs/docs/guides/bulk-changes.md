@@ -14,11 +14,28 @@ Snapshot capability discovery through `bulkChangeSnapshotCapabilities` is covere
 
 A change runs only once the instance is activated for it: `dcctl bulk-change readiness` lists `config.set` among the executable kinds when the database enforces the device attribute writer protocol and your tenant has no orphaned attribute rows. Start and resume check the same two facts.
 
+With the snapshot preview enabled, you may see `BULK_CHANGES_NOT_ACTIVATED` when creating a snapshot bulk change after a device-management rollout, including one that enables striped accounting. One pod can report `startActivated` as `true` while another still refuses the request. Once all device-management replicas run the same build with the preview enabled, wait about 35 seconds and retry.
+
 ## Access {#access}
 
 Sign in as a tenant member with `--tenant`, `--email` and `--password`; use `--otp` when sign-in requires it. Select the host with `--server` and `--tls`, or use `--instance` to read its declared host and TLS setting.
 
 Planning, creating, starting, resuming, reversing and resolving require `device:write` and `fleet:operate`. Pause and abort require `device:write`; reads require `device:read`. Agent/service identities and scoped members cannot use these bulk-change operations. The deprecated `dcctl fleet-op` spelling keeps `readiness` alone.
+
+## Start a change in the Console {#console}
+
+Sign in with a personal account that covers the whole tenant. Open **Devices → Bulk changes** with `device:read`. To run a change, your role also needs both `device:write` and `fleet:operate`. A custom role can grant these permissions. The wildcard `*` includes both.
+
+1. Choose **Start a change**. Search for devices or paste up to 10,000 tokens, one per line. Give the change a name and enter one declared SHARED configuration key. Choose a value type and enter the value, or choose **Remove setting**.
+2. Set the posting rate, optional pause thresholds and response deadline. Choose **Preview plan**. Check the targets, admitted and refused totals, and examples of refusals. Use **Back** to correct the list or settings and preview again.
+3. Choose **Create change** to freeze the targets in READY. If you lose the response, retry from the same preview to reuse its request token. If you left the page, check the list before creating another change.
+4. Review the sealed contract, its digest and the device lines. If the plan changed since preview, check the new results before approving. Tick the review box and choose **Start change**. The Console sends the displayed server digest. Creating alone leaves the change idle.
+
+On the detail page, **Pause** stops new posts for a running change. While paused, check the limits, choose **Preview resume**, then **Resume**. A wider contract or a threshold still reached blocks resumption. **Abort** permanently cancels unposted lines of a ready, running or paused change after confirmation. Pause and abort remain available with `device:write` even if you lose `fleet:operate`.
+
+For a dispatched or aborted original, choose **Reverse change** and preview the affected lines. Later changes are protected by default. Overwriting them requires a recent second factor. If prompted, verify with an authenticator code to retry once, or cancel to stop. If you have no second factor, set up an authenticator app first. **Create reversal** produces a separate READY change. Review and start it as above. A reversal cannot itself be reversed.
+
+These controls cover explicit device lists and `config.set`. If activation is pending or a replica cannot run the change during an upgrade, refresh and retry after activation or rollout. Use the following commands for terminal workflows.
 
 ## Plan and create {#plan-and-create}
 
@@ -61,6 +78,8 @@ Status always displays dispatch and evidence separately. Exit codes:
 DISPATCHED with OPEN evidence is still waiting for device verdicts. Watch keeps polling until evidence closes, the change pauses or aborts, or you interrupt it. With `-o json`, each watch sample is one JSON object on its own line.
 
 ## Inspect lines {#inspect-lines}
+
+In the Console, the bulk change shows the last retryable error and when it occurred. The error is current while any line still waits to retry and recovered once no line does. If retry status is unavailable, the Console shows the recorded error and any available time without a status label. The GraphQL fields `lastErrorCode` and `lastErrorAt` keep the last recorded error even after dispatch finishes. Each line keeps its own last retryable error code, and the server stores the time only for the operation. A `RATE_LIMIT` hold appears as pacing while the executor waits for the approved rate.
 
 The client reads every page in input ordinal order. Filters are server-side. JSON includes posting, settlement, evidence basis, revisions, errors and redaction facts; CSV quotes commas, quotes and newlines.
 

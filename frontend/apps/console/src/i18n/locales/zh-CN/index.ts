@@ -19,12 +19,14 @@ import browse from './browse.json';
 import commandBatches from './commandBatches.json';
 import bulkChanges from './bulkChanges.json';
 import common from './common.json';
+import consoleSearch from './consoleSearch.json';
 import connectors from './connectors.json';
 import dashboards from './dashboards.json';
 import deviceProfiles from './deviceProfiles.json';
 import devices from './devices.json';
 import entities from './entities.json';
 import facets from './facets.json';
+import home from './home.json';
 import identities from './identities.json';
 import identityProviders from './identityProviders.json';
 import explorer from './explorer.json';
@@ -63,12 +65,14 @@ export default {
   commandBatches,
   bulkChanges,
   common,
+  consoleSearch,
   connectors,
   dashboards,
   deviceProfiles,
   devices,
   entities,
   facets,
+  home,
   identities,
   identityProviders,
   explorer,

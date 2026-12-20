@@ -87,19 +87,19 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `functionalAreas.<area>.replicas`、`.strategy`、`.resources`、`.measuredRequests`、`.goMemLimitPercent`、`.memoryLimitFloor`、`.memoryLimitFloorWithEnvelopes`、`.gogc`、`.goMemLimit`、`.avoidEventStorePrimary`、`.eventPathSpread` | 同上，但只针对一个区域 |
 | `functionalAreas.<area>.config` | 该区域自身的配置。未知的键会使服务在启动时停止 |
 | `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce`（默认）或 `observe`：user-management 对超出调用方上限的共享密钥服务令牌请求是仅记录还是拒绝（区域绑定签发始终拒绝；见 [生产环境加固](./production-hardening.md#service-token-ceiling)）。仅适用于 user-management |
-| `functionalAreas.user-management.unscopedClientCredentials` | `observe`（默认）或 `enforce`：对于指定了资源却未指定 scope 的 `client_credentials` 请求，user-management 是统计并记录，还是以 `invalid_scope` 拒绝（参见[服务账号](../user-guide/service-accounts.md#binding-a-token-to-a-resource)）。此设置对运行 `v1.18` 或更高版本的 user-management Pod 生效，更早的 Pod 会忽略它；如果要部署的镜像版本更早，`dcctl` 会打印一条警告。只有当所有提供服务的副本都启用后，拒绝才可靠。仅适用于 user-management：chart 会拒绝在其他任何区域上或任何区域的 `config` 中设置它，也会拒绝空值（null）。要恢复为不拒绝，请设置 `observe`：使用 `--reuse-values` 时，Helm 会在 chart 看到空值之前将其丢弃，`enforce` 仍然生效 |
+| `functionalAreas.user-management.unscopedClientCredentials` | 供 v1.18 user-management Pod 使用的过渡设置。设为 `enforce` 可在滚动升级期间拒绝指定资源却未提供作用域的请求。v2.0 Pod 始终以 `invalid_scope` 拒绝此类请求。更早版本的 Pod 会忽略此设置。Chart 仅在 user-management 的此路径接受 `observe` 和 `enforce`。 |
 | `functionalAreas.device-management.evidenceSpoolMiB` | 签名的批量变更证据下载在其中暂存的临时卷大小，单位 MiB（288 到 65536，默认 320）。仅适用于 device-management |
 | `functionalAreas.dashboard-management.shareLinks.tenants` | 允许使用仪表板公开分享链接的租户令牌列表。为空（默认）时保持关闭。仅在升级到引入该功能的版本已在所有 Pod 上完成后再开启。仅适用于 dashboard-management |
 | `functionalAreas.<area>.profiler.enabled`、`.blockRate`、`.mutexFraction` | 诊断用的性能分析监听器，默认关闭（见 [可观测性](./observability.md)）。其 `address` 不可调整 |
 | `frontend.replicas`、`frontend.resources` | 控制台的 Pod |
 | `metrics.alerts`、`metrics.grafanaDashboards` | 告警规则和仪表板 |
-| `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize`、`ingress.gateway.className`、`ingress.gateway.annotations`、`networkPolicy.additionalAllowedCidrs`、`serviceAccount.annotations` | 入口如何对外提供，以及谁可以访问 Pod |
+| `ingress.gateway.className`、`ingress.gateway.annotations`、`networkPolicy.additionalAllowedCidrs`、`serviceAccount.annotations` | 入口如何对外提供，以及谁可以访问 Pod |
 | `mqttExposure.loadBalancer` | MQTT 负载均衡器的云相关设置，例如内部负载均衡器和允许的来源范围 |
 | `instance.config.infrastructure.nats.streamDesignRate`、`.streamRunwayMinutes`、`.streamMaxBytes`、`.streamMaxBytesCold`、`.streamMaxMsgs` | 事件流按其预留的中断缓冲时间，以及字节和消息数上限。写入任何内容之前，会用代理的卷检查预留量 |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | 可选的 MQTT 原始载荷上行。通过 `--mqtt-device-uplinks` 记录的选择优先；新的覆盖层若与之冲突会被拒绝。请用该标志更改已记录的选择 |
 | `instance.config.infrastructure.tracing` | 分布式追踪（OpenTelemetry），默认关闭；参见[可观测性](./observability.md)。请在版本滚动发布完成后，通过一次独立升级启用：早期版本的 Pod 会拒绝此键 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
-| `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`unscopedClientCredentials` 只接受 `observe`，不起任何作用；请使用 `functionalAreas.user-management.unscopedClientCredentials`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
+| `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |
@@ -109,7 +109,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 可调优子树中的某些值同样会被拒绝，因为它们是安全开关或连接配置，而不是容量参数：
 
 - 在区域的 `config` 中：`deviceAuthMode`（device-management）、`auth` 块（user-management）、`resourceUrl` 和 `issuerUrl`（mcp）、`updates.allowUnverifiedArtifacts` 和 `updates.downloadBaseURL`（update-management）、`eventSources`（event-sources）、`sources`（sparkplug-ingest）、任何区域的 `tsdbConfiguration`，以及 `rdbConfiguration.sqlDebug`。键的匹配不区分大小写，与服务读取它们的方式一致。
-- 在 `ingress.annotations` 中：chart 已在其入口上设置的每一个注解（你的值会替换 chart 的值）、任何 `*-snippet` 注解、`cert-manager.io/*`，以及 `ssl-redirect` 或 `force-ssl-redirect`。
+- `ingress.className`、`ingress.annotations`、`ingress.uploadMaxBodySize` 和 `ingress.legacy` 已不存在：Chart 不再生成 Ingress 对象。在某次运行中为它们输入的值会被拒绝；实例之前已记录的值则被丢弃并给出警告。
 
 `serviceAccount.annotations` 是允许的，因为 s3 对象存储的云身份（workload identity，或服务账号的 IAM 角色）正是在这里绑定的。实例的所有服务 Pod 共用这个服务账号，因此在这里绑定的角色它们全都持有：授予的权限不要超过存储桶所需。
 

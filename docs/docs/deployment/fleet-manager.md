@@ -1,8 +1,8 @@
 ---
-title: Fleet manager (Preview)
+title: Fleet manager
 ---
 
-# Fleet manager (Preview) {#fleet-manager}
+# Fleet manager {#fleet-manager}
 
 The fleet manager runs on a **management cluster**, separate from the clusters that run your
 DeviceChain instances. In this release it is **observation-only**: it records that a fleet manager
@@ -10,9 +10,9 @@ exists on the cluster and runs an observer of that record. It holds no credentia
 and does not create, change or remove any instance. Enrolling instance clusters and running
 operations on them come in later releases.
 
-The fleet manager, its chart and the `dcctl fleet-manager` commands are **Preview**: they may change
-in a minor release, and the release notes say when they do (see the
-[versioning policy](./versioning-policy.md#preview-interfaces)).
+The observer, its chart values and `dcctl fleet-manager install` and `uninstall` are covered by the
+[versioning policy](./versioning-policy.md#compatibility-surfaces). The optional fleet provider and
+its settings and commands are still in Preview.
 
 ## What is installed {#what-is-installed}
 
@@ -98,6 +98,25 @@ including `provider.enabled: true` and the provider image digest for the target 
 - an existing `fleetmanagers.core.devicechain.io` definition that this release cannot use.
 
 Only one fleet manager can run on a cluster.
+
+## Publish the provider console {#provider-console}
+
+Browser sign-in is optional. Use Helm for the provider release. Prepare the dedicated
+identity service, the seeded client, the trust and session Secrets, and the signed
+frontend image digest. The issuer must be reachable during setup. In the release
+namespace, configure the Gateway `fleet-login-gateway` with a TLS passthrough listener
+named `fleet-console`. Keep the console hostname off other routes.
+
+1. Configure `provider.console` with `origin`, `clientId` and `frontendDigest`. Leave
+   `replicasReady` false. Wait for the identity and provider rollouts to finish. Check
+   that an anonymous `GET /auth/session` returns HTTP 204 on every provider endpoint.
+2. In a second upgrade, set `provider.console.replicasReady` to `true`. This publishes
+   the TLSRoute. Check that the Gateway accepted it, then sign in.
+
+For an external issuer, register the exact console origin followed by
+`/auth/callback/external`. Startup cannot verify the remote registration. Test an
+external sign-in before relying on it. If the issuer refuses the client, use the
+error code on the sign-in page to check the client ID and redirect URI.
 
 ## Uninstall {#uninstall}
 

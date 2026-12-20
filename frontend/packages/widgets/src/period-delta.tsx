@@ -91,7 +91,12 @@ export function usePeriodDelta(
   return Number.isFinite(percent) ? { status: 'ready', change, percent } : MISSING;
 }
 
-export function PeriodDelta({ comparison, precision, unit }: { comparison: Comparison; precision?: number; unit?: string }) {
+export function PeriodDelta({ comparison, precision, unit, polarity }: {
+  comparison: Comparison;
+  precision?: number;
+  unit?: string;
+  polarity?: string;
+}) {
   const language = viewerLocale()?.toLowerCase().split('-')[0];
   const words = language === 'es' || language === 'zh' || language === 'de' ? WORDS[language] : WORDS.en;
   const style = { fontSize: fontVar('xs'), color: css('muted-foreground'), overflowWrap: 'anywhere' } as const;
@@ -99,7 +104,8 @@ export function PeriodDelta({ comparison, precision, unit }: { comparison: Compa
   const { change, percent } = comparison;
   const direction = change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
   const sign = change > 0 ? '+' : '';
-  const color = direction === 'flat' ? css('foreground') : flashTextStyle(direction).color;
+  const color = direction === 'flat' || polarity === 'neutral' ? css('foreground')
+    : flashTextStyle(polarity === 'lowerIsBetter' ? (direction === 'up' ? 'down' : 'up') : direction).color;
   return (
     <div data-kpi-delta={direction} style={style}>
       <span style={{ color }}>{direction === 'up' ? '↑ ' : direction === 'down' ? '↓ ' : ''}{sign}{formatValue(change, precision)}{unit ? ` ${unit}` : ''}{percent === undefined ? '' : ` (${sign}${formatValue(percent, 1)}%)`}</span>

@@ -164,6 +164,8 @@ READERS = [
         # executor_apiserver_test.go and executor_absence_apiserver_test.go install the release
         # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
+        # chartdownload_test.go reads the cases the CI shim is pinned to.
+        "hack/testdata/chart-download-errors.json",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.
         "backend/k8s/testdata/v1.15/core.devicechain.io_instances.yaml",
         "hack/harborpulse-rig.sh",  # valuesoverlay_test.go: the rig's --values heredoc
@@ -202,11 +204,18 @@ READERS = [
     ("deploy", ".", [
         ".github/workflows/release.yml",
         ".github/workflows/upgrade-gate.yml",
+        ".github/workflows/bulk-change-nightly.yml",
         "hack/release-cli-candidate.sh",
         "hack/release-cli-candidate-test.sh",
+        "hack/stamped-candidate-rig.sh",
+        "hack/stamped-candidate.sh",
         "hack/upgrade-rig.sh",
         "hack/lib/sso-stub-idp.sh",
         "hack/lib/instance-storage-receipt.sh",
+        "hack/lib/upgrade-v118.sh",
+        "hack/lib/bulk-change-roll.sh",
+        "hack/lib/upgrade-image.jq",
+        "hack/bulk-change-f6l.sh",
     ], [], "release_cli_test.go"),
     # candidateverdict/main_test.go requires every required phase to be recorded by a workflow step
     # or the candidate rig, so a phase nothing records cannot fail every candidate forever.
@@ -272,6 +281,12 @@ READERS = [
     # core/core: the production-hardening page (hardening_docs_test.go:19); functionalareas*.go
     # name ".." only in a comment about os.ReadDir.
     ("backend/core", "core", ["docs/docs/deployment/production-hardening.md"], [], "core/hardening_docs_test.go:19"),
+    # The claims bridge contract pins each owner's released trigger-function source by hashing
+    # the frozen migration files that define it.
+    ("backend/core", "controljournal", [
+        "backend/services/device-management/schema/migration_*.go",
+        "backend/services/command-delivery/model/migration_*.go",
+    ], NONTEST, "controljournal/activation_proof_test.go:97"),
     # functionalarea: the services list, release.yml's ko modules and their RUNBOOK.md, the operator,
     # the chart helpers and Chart.yaml, the local image build, the nats module, the broker image.
     ("backend/k8s", "functionalarea", [
@@ -299,8 +314,18 @@ READERS = [
         "frontend/apps/console/src/routes/devices/DeviceCommandsPanel.tsx",
         "deploy/helm/devicechain/dashboards/command-delivery.json",
     ], [], "console_submission_contract_test.go:17, dashboard_series_test.go:43"),
-    # ao4_coverage_test.go parses device-management's Go source to inventory its effect entry points.
-    ("backend/services/command-delivery", "model", ["backend/testdata/authored-rules/**", "backend/services/device-management/**/*.go"], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59"),
+    # The AO-4 and control claims guards inventory live source across service boundaries.
+    ("backend/services/command-delivery", "model", [
+        "backend/testdata/authored-rules/**",
+        "backend/core/cmddownlink/**/*.go",
+        "backend/services/device-management/**/*.go",
+        "backend/services/event-processing/**/*.go",
+        "backend/services/event-sources/**/*.go",
+        "backend/services/lwm2m-ingest/**/*.go",
+        "backend/services/outbound-connectors/**/*.go",
+        "backend/services/sparkplug-ingest/**/*.go",
+        "backend/services/update-management/**/*.go",
+    ], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59, model/control_claims_paths_test.go"),
     ("backend/services/command-delivery", "verify", ["backend/services/device-management/graphql/schema.graphql"], [], "verify/proposal_target_test.go:143"),
     ("backend/services/device-management", "automationreview", ["backend/services/user-management/graphql/schema.graphql"], [], "automationreview/standing_sdl_test.go:19"),
     ("backend/services/device-management", "config", ["deploy/helm/devicechain/values.yaml"], [], "config/chart_floor_test.go:25"),
@@ -337,10 +362,12 @@ READERS = [
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
     # The open-broker refusal outlasts a scrape but not the startup probe the chart sets.
     ("backend/services/automation", ".", ["deploy/helm/devicechain/values.yaml"], [], "boundary_test.go:447"),
+    ("backend/services/automation", ".", ["backend/services/user-management/graphql/**"], [], "main_seam_test.go: served user-management SDL for promotion approval"),
     # The served limits table is held to core/intent's declared constants, read as source.
     ("backend/services/automation", "graphql", ["backend/core/intent/**"], [], "graphql/limits_test.go:28"),
     # The intent observation seam documents, validated against the SDL device-management serves.
     ("backend/services/automation", "seamclient", ["backend/services/device-management/graphql/**"], [], "seamclient/documents_test.go:32"),
+    ("backend/services/automation", "seamclient", ["backend/services/user-management/graphql/**"], [], "seamclient/promotion_standing_test.go:27"),
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/**"], [], "processor/documents_test.go"),
     # suppression_rolling_matrix_test.go:77 — the served device-management SDL, with alarmSuppressionStatus cut out to model an old server.
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/schema.graphql"], [], "processor/suppression_rolling_matrix_test.go:77"),
@@ -367,6 +394,7 @@ READERS = [
     ("backend/services/update-management", "profilecheck", ["backend/services/device-management/graphql/**"], [], "profilecheck/documents_test.go"),
     ("backend/services/sparkplug-ingest", "downlink", ["frontend/apps/console/src/routes/devices/sparkplugCommands.ts"], [], "downlink/reasons_test.go:89"),
     ("backend/services/update-management", "model", ["deploy/opentofu/modules/traefik/**"], [], "model/edge_lockstep_test.go:31"),
+    ("backend/services/user-management", ".", ["deploy/helm/devicechain-fleet/files/identity-nats.conf"], [], "provider_test.go"),
     ("backend/services/user-management", "basemap", ["frontend/apps/console/src/components/basemap/catalog.json"], [], "basemap/catalog_test.go:32"),
     # loadtest/documents_test.go reads the served GraphQL SDL; the authored-rules fixture.
     ("backend/sims/dc-simulator", "loadtest", [SDL, "backend/testdata/authored-rules/**"], [], "loadtest/*_test.go"),

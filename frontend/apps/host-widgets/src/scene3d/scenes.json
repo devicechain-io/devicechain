@@ -1,0 +1,38 @@
+{
+  "tower": {
+    "slot": "annex",
+    "staleAfterSeconds": 30,
+    "bands": [
+      20,
+      24,
+      27
+    ],
+    "parts": [
+      { "id": "studio", "shape": "room", "floor": 3, "x": -3.2, "z": 0, "measurement": "zone_301", "effect": "band" },
+      { "id": "meeting", "shape": "room", "floor": 3, "x": 0, "z": 0, "measurement": "zone_302", "effect": "band" },
+      { "id": "office", "shape": "room", "floor": 3, "x": 3.2, "z": 0, "measurement": "zone_303", "effect": "band" },
+      { "id": "lab", "shape": "room", "floor": 2, "x": -3.2, "z": 0, "measurement": "zone_201", "effect": "band" },
+      { "id": "control", "shape": "room", "floor": 2, "x": 0, "z": 0, "measurement": "zone_202", "effect": "band" },
+      { "id": "server", "shape": "room", "floor": 2, "x": 3.2, "z": 0, "measurement": "zone_203", "effect": "band" },
+      { "id": "lobby", "shape": "room", "floor": 1, "x": -3.2, "z": 0, "measurement": "zone_101", "effect": "band" },
+      { "id": "workshop", "shape": "room", "floor": 1, "x": 0, "z": 0, "measurement": "zone_102", "effect": "band" },
+      { "id": "store", "shape": "room", "floor": 1, "x": 3.2, "z": 0, "measurement": "zone_103", "effect": "band" }
+    ]
+  },
+  "pump": {
+    "slot": "skid",
+    "staleAfterSeconds": 15,
+    "bands": [
+      45,
+      65,
+      80
+    ],
+    "parts": [
+      { "id": "motor", "shape": "motor", "x": -3.25, "z": 0.38, "measurement": "motor_temp", "effect": "band" },
+      { "id": "shaft", "shape": "shaft", "x": -1.26, "z": 0.38, "measurement": "speed", "effect": "spin" },
+      { "id": "bearing", "shape": "bearing", "x": -0.52, "z": 0.38, "measurement": "bearing_temp", "effect": "glow" },
+      { "id": "outlet", "shape": "pipe", "x": 0.48, "z": 0.38, "measurement": "outlet_pressure", "effect": "pressure" },
+      { "id": "tank", "shape": "tank", "x": 3.08, "z": -0.36, "measurement": "level", "effect": "fill" }
+    ]
+  }
+}

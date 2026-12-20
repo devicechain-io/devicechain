@@ -6,6 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./broadcast": "./src/broadcast-player.tsx",
+    "./broadcast.css": "./src/broadcast.css",
+    "./scene3d": "./src/scene3d/index.tsx",
     "./fixtures/acme-tank": "./fixtures/acme-tank/index.tsx"
   },
   "scripts": {
@@ -18,7 +21,8 @@
   "dependencies": {
     "@devicechain/dashboards": "0.0.0-dev",
     "@devicechain/widget-sdk": "0.0.0-dev",
-    "@devicechain/widgets": "0.0.0-dev"
+    "@devicechain/widgets": "0.0.0-dev",
+    "three": "0.185.1"
   },
   "devDependencies": {
     "@babel/core": "^8.1.5",

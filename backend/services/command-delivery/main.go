@@ -34,6 +34,7 @@ import (
 )
 
 var (
+	ownerProcess  *controljournal.OwnerProcess
 	Microservice  *core.Microservice
 	Configuration *config.CommandDeliveryConfiguration
 	servicePeers  *svcclient.Peers
@@ -545,6 +546,7 @@ func wireHeldCeilingResolver(infra mscfg.InfrastructureConfiguration, peers *svc
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	ownerProcess = controljournal.NewOwner(Microservice, controljournal.CommandDelivery)
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	servicePeers = peers
@@ -696,6 +698,9 @@ var stopDispatchEvidence func()
 var DispatchFloorMetrics *model.DispatchFloorMetrics
 
 func afterMicroserviceStarted(ctx context.Context) error {
+	if err := ownerProcess.Start(ctx); err != nil {
+		return err
+	}
 	Api.StartControlEvidenceRefreshes(ctx)
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
 	// be up before the HTTP server accepts traffic, now live in core/service. For this
@@ -745,6 +750,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if err := ownerProcess.Stop(ctx); err != nil {
+		return err
+	}
 	if err := Api.StopControlEvidenceRefreshes(ctx); err != nil {
 		return err
 	}

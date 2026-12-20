@@ -45,12 +45,17 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   'hotspots.x': 'Horizontal fraction of the image, from 0 at the left edge to 1 at the right edge.',
   'hotspots.y': 'Vertical fraction of the image, from 0 at the top edge to 1 at the bottom edge.',
   'hotspots.label': 'Equipment name shown with its reading.',
+  'hotspots.labelMode': 'Show the name, the reading, or both beside the marker. Tooltip only is the default.',
   'hotspots.deviceToken': 'Device token used to read live measurements and pass device context on activation.',
   'hotspots.measurement': 'Exact key of the numeric measurement or text state reported by the device.',
+  'hotspots.unit': 'Optional suffix for a numeric reading, such as °C.',
   'hotspots.warningAt': 'A numeric reading at or above this boundary uses the theme warning color.',
   'hotspots.warningState': 'A text reading exactly matching this state uses the theme warning color.',
-  'hotspots.action': 'Optional device or board action. The viewer must supply a hotspot action handler.',
+  'hotspots.action': 'Select a device or anchor in the target slot, or open a published board. Availability depends on the viewer.',
   'hotspots.boardToken': 'Published board token for the board action.',
+  'hotspots.relationship': 'Relationship that links member devices to the selected anchor.',
+  'hotspots.targetType': 'Kind of entity to select for an anchor action.',
+  'hotspots.targetToken': 'Token of the area, asset or customer to select.',
   state: 'Show only alarms in this state. Unset shows every state.',
   severity: 'Show only alarms at this severity. Unset shows every severity.',
   acknowledged: "Show only acknowledged ('true') or unacknowledged ('false') alarms. Unset shows both.",
@@ -59,6 +64,8 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   deviceTypes: 'Types to tab, in order; unset tabs all.',
   'deviceTypes.token': 'Type token.',
   maxRows: 'Alarms loaded into the table. Default 50.',
+  showBandLabel: 'Show the active threshold label below the value when a label is available.',
+  viewerFilters: 'Let viewers narrow the loaded alarm rows by severity and state for this session.',
   selectionTarget: 'Name of the slot this widget re-points when the viewer picks an entity.',
   commandName: 'Command key issued to the target device. Without it the control cannot send.',
   commandLabel: 'Name of the control for assistive technology. Defaults to the command key.',
@@ -79,8 +86,10 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
   mode: 'Slider (default) or stepper: − / + and Send.',
   stat: 'Which figure to show. Default average.',
   sparkline: 'Draw the measurement’s trend over the span under the figure. Default off.',
+  fleetMaxAgeSeconds: 'The oldest a device’s latest reading may be, in seconds, and still count toward the total. Older readings are counted as stale in the coverage line under the figure. 60 to 604800; default 3600.',
   exactSeed: 'Start with the latest recorded reading. For a fixed range, use the latest reading within that range. On a stat card this applies to Latest.',
   previousPeriodDelta: 'Compare with the preceding period of the same length. Latest comparisons use exact readings.',
+  deltaPolarity: 'Color the previous-period change by whether higher or lower is better. Neutral leaves the change uncolored. Default: higher is better.',
   bucketStatistic: 'Use a server statistic for each bucket. An explicit choice draws a bucket-only series.',
   bucketResolution: 'Choose the width of the history buckets. Leave unset to choose the width from the span.',
   timeBrush: 'Select a range from a single-device chart that follows the board time range and apply it to the board.',
@@ -105,6 +114,13 @@ export const OPTION_DOCS: Readonly<Record<string, string>> = {
 };
 
 export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  image: {
+    openBoardSlot: 'Optional device slot on the destination board. When set, a board action passes the hotspot’s device into that slot.',
+    selectionTarget: 'Slot on this board to re-point when selecting a hotspot’s device or anchor. Its type must match the action.',
+    'thresholds.measurement': 'Exact measurement key shared by hotspots that use this band.',
+    'thresholds.label': 'Band name included in the hotspot tooltip and accessible text. Defaults to the severity name.',
+    'hotspots.warningAt': 'A numeric reading at or above this boundary uses the theme warning color when its measurement has no bands.',
+  },
   map: {
     colorBy: 'Colour device markers by a measurement band, the most severe active device alarm, or online/offline status. Unset keeps the default marker.',
     measurement: 'The measurement used for bands. Unset uses the first measurement on the datasource.',
@@ -155,6 +171,11 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
   'stat-card': {
     title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
   },
+  'fleet-total': {
+    title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
+    stat: 'Which total to show: the sum, average, minimum or maximum of each device’s latest reading, or how many devices contributed. Default sum.',
+    precision: 'Decimal places of the figure. A count is always whole.',
+  },
   'device-status': {
     staleAfterSeconds: 'Marks the card stale once its status has not been read for longer than this many seconds (it is re-read every 15 seconds, so only reads that keep failing make it stale). A device that is merely silent is not stale: whether it is online is the status itself. Unset, the age is shown and nothing is marked stale.',
   },
@@ -169,6 +190,7 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
   },
   'scada-symbol': {
     symbol: 'Which process symbol to draw. Default pump.',
+    energySymbol: 'Optional energy symbol to draw. Older packs draw the configured process symbol or the default pump.',
     onAt: 'The value at or above which the symbol is on (pump or motor running, valve open, breaker closed, light lit). Default 1. For a pipe, the smallest flow that counts; a negative flow shows the reverse direction. Not used by a tank or a sensor.',
     title: 'Heading shown in the widget frame. Defaults to the displayed measurement name.',
     measurement: 'The signal that drives the symbol. A 0/1 signal needs nothing else; a speed or current is read against On at.',
@@ -194,6 +216,9 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
     max: "Highest value, used only when the command's parameter declares no maximum.",
   },
   'timeseries-chart': {
+    seriesType: 'Bar and area use stored time buckets for one device grouped by measurement. These modes support threshold bands and CSV, including in the wallboard download. Alarm and command markers, time brush, exact readings and PNG are unavailable.',
+    compareTo: 'Overlay an earlier window for one device grouped by measurement. Previous period shifts by the board span, day ago by 24 hours and week ago by 168 hours. The same export and chart controls apply as in bar and area mode.',
+    bucketStatistic: 'Statistic applied to readings in each time bucket. For a cumulative counter, a daily sum adds the recorded counter values. Use interval consumption readings to sum daily usage.',
     min: 'Low end of the value axis. Unset, the axis starts where the chart picks. A reading or threshold below it still shows: the axis widens to take it in.',
     max: 'High end of the value axis, above min. Unset, the chart picks. A reading or threshold above it still shows: the axis widens to take it in.',
     groupBy: 'One line per measurement of one device (the default), or one line per device of a group for the measurement set below. Per device, stored history is drawn as the average of each time bucket (the chart says so), and thresholds are reference lines over it.',

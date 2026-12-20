@@ -46,6 +46,7 @@ import '../../../dashboard/src/theme.css';
 import './gate.css';
 
 import {
+  DEFAULT_GRID,
   RecordedDataSource,
   SyntheticDataSource,
   createRecordedClock,
@@ -60,6 +61,7 @@ import {
   type DeviceResolver,
   type EntityCandidateLister,
   type WidgetDataSource,
+  type WidgetInstance,
   type WidgetStreamSink,
 } from '@devicechain/dashboards';
 import { hostWidgetRegistry, type WidgetRegistry } from '@devicechain/host-widgets';
@@ -71,6 +73,7 @@ import { Board } from '../../src/Board';
 import { parseCanvas } from '../../src/embed';
 import { EmbedStage } from '../../src/EmbedStage';
 import { anchorsOf } from '../../src/load';
+import { CoolingSource, depthDefinition } from './depth-board';
 
 type Loader = () => Promise<string>;
 
@@ -192,6 +195,17 @@ async function prepare(boardParam: string | null, recordingParam: string | null)
   };
 }
 
+async function prepareDepth(params: URLSearchParams): Promise<Prepared> {
+  document.documentElement.dataset.depthFixture = '';
+  const registry = hostWidgetRegistry();
+  const look = params.get('depth');
+  const depth = look === 'glass' || look === 'solid' ? look : undefined;
+  const definition = parseDashboardDefinition(depthDefinition(depth, params.has('wall'), params.has('legacy')), { catalog: registry.catalog });
+  await preloadWidgets(registry, definition.widgets.map((widget) => widget.type));
+  if (!params.has('wall')) Date.now = () => SYNTHETIC_NOW;
+  return { definition, registry, source: new CoolingSource(SYNTHETIC_NOW), resolver: syntheticResolver, lister: syntheticLister };
+}
+
 interface EmbedCase {
   canvas: { width: number; height: number };
   reflow: boolean;
@@ -243,6 +257,42 @@ function Ready({ prepared, embed }: { prepared: Prepared; embed: EmbedCase | nul
   );
 }
 
+async function drawFleetCard(result: string | null) {
+  const { FleetTotal } = await import('../../../../packages/widgets/src/widgets/fleet-total');
+  document.documentElement.lang = 'de';
+  const minSpan = hostWidgetRegistry().catalog.get('fleet-total')?.layout?.minSpan;
+  if (!minSpan) throw new Error('Missing Fleet total minimum span');
+  const width = minSpan.cols * DEFAULT_GRID.minCellSize;
+  const height = minSpan.rows * DEFAULT_GRID.minCellSize;
+  const widget: WidgetInstance = {
+    id: 'fleet', type: 'fleet-total',
+    layout: { base: { mode: 'grid', col: 0, row: 0, cols: minSpan.cols, rows: minSpan.rows } },
+    options: {
+      title: 'Kraftstoffverbrauch',
+      stat: 'sum',
+      showBandLabel: true,
+      thresholds: [{ value: 0, level: 'normal', label: 'Hoch' }],
+    },
+  };
+  Date.now = () => SYNTHETIC_NOW;
+  const empty = result === 'empty';
+  createRoot(document.getElementById('gate-root')!).render(
+    <div style={{ width, height }}>
+      <FleetTotal widget={widget} state={result === 'refused' ? { status: 'failed', code: 'FLEET_MIXED_UNITS', retry: 'never' } : {
+        status: 'ready',
+        readAt: SYNTHETIC_NOW,
+        value: {
+          sum: empty ? null : 480, average: empty ? null : 10,
+          min: empty ? null : 2, max: empty ? null : 40, count: empty ? 0 : 47, unit: empty ? null : 'L',
+          asOf: new Date(SYNTHETIC_NOW - 120_000).toISOString(),
+          coverage: { visibleMembers: 20_000, contributing: empty ? 0 : 47, stale: 1, missing: empty ? 19_999 : 19_952 },
+        },
+        refreshFailed: { code: 'FLEET_MEMBERSHIP_UNVERIFIED', retry: 'later' },
+      }} />
+    </div>,
+  );
+}
+
 async function main() {
   const params = new URLSearchParams(window.location.search);
   document.documentElement.classList.toggle('dark', params.get('theme') === 'dark');
@@ -250,7 +300,8 @@ async function main() {
     // Load every weight a widget sets BEFORE the first render, so nothing is measured in a
     // fallback face and then reflowed.
     await Promise.all(['400', '500', '600', '700'].map((w) => document.fonts.load(`${w} 16px "Inter Variable"`)));
-    let prepared = await prepare(params.get('board'), params.get('recording'));
+    if (params.has('fleet')) return await drawFleetCard(params.get('fleet'));
+    let prepared = params.has('depth') ? await prepareDepth(params) : await prepare(params.get('board'), params.get('recording'));
     if (params.get('palette') === 'operator') {
       const { definition } = prepared;
       prepared = { ...prepared, definition: { ...definition, canvas: { ...definition.canvas, palette: 'operator' } } };

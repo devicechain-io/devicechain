@@ -821,7 +821,10 @@ data "kubernetes_resources" "ingress_classes" {
 }
 
 locals {
-  ingress_nginx_installed = length(data.kubernetes_resources.ingress_nginx_release.objects) > 0
+  # A release record of this name proves nothing about who installed it (the upstream quick start uses
+  # the same release name and namespace), so dcctl, which reads this root's state, says when the
+  # controller on the cluster is not the one this root installed.
+  ingress_nginx_installed = length(data.kubernetes_resources.ingress_nginx_release.objects) > 0 && !var.ingress_nginx_is_foreign
   nginx_is_default_class = anytrue([
     for c in data.kubernetes_resources.ingress_classes.objects :
     try(c.spec.controller, "") == "k8s.io/ingress-nginx" &&
@@ -866,6 +869,28 @@ resource "terraform_data" "ingress_nginx_removal_guard" {
         the new controller), and apply again once none is left.
 
         To remove the controller anyway, set allow_ingress_nginx_removal = true.
+      EOT
+    }
+  }
+}
+
+# ingress-nginx is only kept so an install that already runs it can be moved off it and then remove
+# it. Turning it on where this root has never installed it would add a controller that no instance
+# of this release is served through. Same probe as the removal guard above: the Helm release record
+# in the controller's namespace. OpenTofu configuration cannot inspect its own prior state, so a
+# manual plan can also pass with a same-named foreign release. dcctl checks its effective state
+# in the active workspace before it can pass enable_ingress_nginx=true.
+resource "terraform_data" "ingress_nginx_first_enable_guard" {
+  input = [var.enable_ingress_nginx, local.ingress_nginx_installed]
+
+  lifecycle {
+    precondition {
+      condition     = !var.enable_ingress_nginx || local.ingress_nginx_installed
+      error_message = <<-EOT
+        enable_ingress_nginx = true would install ingress-nginx on a cluster that has no
+        ingress-nginx release in namespace ${var.ingress_nginx_namespace}. This release no longer installs it: instances are
+        served through Traefik and the Gateway API. Leave enable_ingress_nginx = false (the default). An existing
+        installation keeps its controller as it is, until it is removed with allow_ingress_nginx_removal = true.
       EOT
     }
   }

@@ -22,7 +22,7 @@ const f6lWindowSeconds = 420
 var (
 	f6lSHA           = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	f6lImageDigest   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	f6lPreviousImage = regexp.MustCompile(`:v?1\.16\.[0-9]+$`)
+	f6lPreviousImage = regexp.MustCompile(`:v?1\.18\.(0|[1-9][0-9]*)$`)
 )
 
 type f6lRequest struct {
@@ -105,7 +105,7 @@ func f6lJudge(dir, expected, revision string, stdout io.Writer) error {
 	}
 	if req.Image == "" || req.Image == req.Previous || !f6lPreviousImage.MatchString(req.Previous) ||
 		!f6lImageDigest.MatchString(req.ImageDigest) || !f6lImageDigest.MatchString(req.PreviousDigest) || req.ImageDigest == req.PreviousDigest {
-		return failWith(exitMismatch, "invalid run request: need distinct candidate and v1.16 image digests")
+		return failWith(exitMismatch, "invalid run request: need distinct candidate and v1.18 image digests")
 	}
 	var manifest map[string]string
 	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))

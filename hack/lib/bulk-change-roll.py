@@ -19,11 +19,11 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 SQL = Path(__file__).with_suffix(".sql")
 TARGETS = 100_000
-BASELINE = "v1.18.0"
 SELECTOR = "devicechain.io/functional-area"
 DM = re.compile(r"(^|/)device-management([:@]|$)")
 PASSES = re.compile(r'^devicechain_devicemanagement_bulk_change_driver_passes_total\{outcome="complete"\}\s+(\S+)', re.M)
 CONTROL = runpy.run_path(str(Path(__file__).with_name("bulk-change-roll-controls.py")))
+writer_image_matches = CONTROL["writer_image_matches"]
 CAPS = """{bulkChangeSnapshotCapabilities{
     startActivated contractVersion driverProtocol supportedKinds maxTargets maxKeys maxIntentBytes
 }}"""
@@ -78,15 +78,19 @@ def verify(directory):
     expected = {"PGMajor": supplied["PGMajor"]}
     for side, prefix in (("Baseline", "DC_BASELINE"), ("Candidate", "DC_TARGET")):
         release = supplied[side]
-        require(set(release) == {"Tag", "Commit", "CLIArchive", "CLIBinary", "Chart", "Image", "ImageDigest"},
+        require(set(release) - {"ImageIndex"} == {"Tag", "Commit", "CLIArchive", "CLIBinary", "Chart", "Image", "ImageDigest"},
                 f"{side} release manifest has missing or unexpected fields")
         tag = release["Tag"]
-        require(tag == BASELINE if side == "Baseline" else re.fullmatch(r"v2\.0\.0-rc\.[1-9][0-9]*", tag),
-                f"unexpected {side} tag")
+        pattern = r"v1\.18\.(0|[1-9][0-9]*)" if side == "Baseline" else r"v2\.0\.0-rc\.(0|[1-9][0-9]*)"
+        require(re.fullmatch(pattern, tag), f"unexpected {side} tag")
+        if side == "Baseline":
+            require(tag == os.environ["DC_BASELINE_TAG"], "baseline tag differs from the selected bridge")
         if side == "Candidate":
             require(tag == os.environ["DC_UPGRADE_TAG"], "candidate tag differs from the selected upgrade")
         require(release["Image"] == "ghcr.io/devicechain-io/device-management:" + tag and
                 re.fullmatch(r"sha256:[a-f0-9]{64}", release["ImageDigest"]), "invalid expected writer image")
+        if "ImageIndex" in release:
+            require(re.fullmatch(r"sha256:[a-f0-9]{64}", release["ImageIndex"]), "invalid signed writer index")
         require(output("git", "-C", str(ROOT), "rev-parse", f"refs/tags/{tag}^{{commit}}") ==
                 release["Commit"], f"{side} tag commit differs")
         for field, suffix in (("CLIArchive", "ARCHIVE"), ("CLIBinary", "CLI"), ("Chart", "CHART")):
@@ -325,7 +329,7 @@ class Run:
         for w in rows:
             for side in sides:
                 release = self.want[side]
-                if (w["Image"], w["ImageDigest"]) == (release["Image"], release["ImageDigest"]):
+                if writer_image_matches(w, release):
                     seen.add(side)
                     break
             else:
@@ -550,7 +554,7 @@ class Run:
         ready, paused, abort = [self.companion + "-" + suffix for suffix in ("ready", "pause", "abort")]
         resume = START.replace("startBulkChange", "resumeBulkChange")
         for side in ("Baseline", "Candidate"):
-            row = next(w for w in point["Writers"] if w["Image"] == self.want[side]["Image"])
+            row = next(w for w in point["Writers"] if writer_image_matches(w, self.want[side]))
             url = self.forward[row["UID"]][1][0]
             token = self.companion + "-mixed-" + side.lower()
             # Check that the exact denied request inserted no reservation/header.
@@ -612,8 +616,8 @@ class Run:
             return point
         after = self.retry("replacement baseline and continued withdrawal", 180, watch_restart, lambda p:
                            mixed(p) and self.spare not in {w["UID"] for w in p["Writers"]} and
-                           len([w for w in p["Writers"] if w["Image"] == self.want["Baseline"]["Image"]]) == 2)
-        new_old = next(w["UID"] for w in after["Writers"] if w["Image"] == self.want["Baseline"]["Image"]
+                           len([w for w in p["Writers"] if writer_image_matches(w, self.want["Baseline"])]) == 2)
+        new_old = next(w["UID"] for w in after["Writers"] if writer_image_matches(w, self.want["Baseline"])
                        and w["UID"] != self.retained)
         self.controls["OLD_RESTART"] = {"Removed": self.spare, "Replacement": new_old, "Survivor": self.retained,
                                         "Before": hit, "After": after, "Pod": old_name}
@@ -762,6 +766,17 @@ def main():
     elif action == "verdict":
         verdict(Path(args[0]))
     elif action == "selftest":
+        run = Run.__new__(Run)
+        release = {"Image": "reg/device-management:v1.18.0", "ImageDigest": "sha256:" + "a" * 64}
+        run.want = {"Baseline": release}
+        pin = "@sha256:" + "b" * 64
+        writer = {**release, "Image": release["Image"] + pin, "UID": "old", "Ready": True,
+                  "OptIn": True, "Terminating": False, "HTTPStatus": 200, "GraphQLErrors": 0,
+                  "DriverPasses": 1, "Activated": True}
+        point = {"Complete": True, "Writers": [writer]}
+        require(run.qualified(point, ["Baseline"], True), "valid pinned writer refused")
+        writer["Image"] = "reg/device-management:v2.0.0-rc.1" + pin
+        require(not run.qualified(point, ["Baseline"], True), "wrong pinned writer accepted")
         CONTROL["selftest"]()
     else:
         raise Inconclusive("unknown snapshot roll command")

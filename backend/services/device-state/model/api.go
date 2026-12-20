@@ -21,6 +21,8 @@ import (
 type Api struct {
 	RDB *rdb.RdbManager
 
+	FleetMembership FleetMembershipReader
+
 	affinityMutation AffinityMutation
 	// demotions publishes operator presence demotions onto the inbound-events stream.
 	// It is wired during startup rather than at construction because it needs an

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the dashboard-management service (ADR-039).
-import { gql, GraphQLRequestError } from '@devicechain/client';
+import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
 import {
   blockingLayoutFindings,
   lintLayout,
@@ -18,7 +18,6 @@ import { hostWidgetCatalog, hostWidgetRegistry, type WidgetRegistry } from '@dev
 import { validateDefinitionOptions } from '@devicechain/widgets';
 import { graphql } from '@/gql/dashboard-management';
 import type {
-  DashboardsQuery,
   DashboardQuery,
   DashboardVersionsQuery,
   PublishedDashboardQuery,
@@ -28,50 +27,13 @@ import type {
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
-export type DashboardListItem = DashboardsQuery['dashboards']['results'][number];
+export { listDashboards, type DashboardListItem, type DashboardSearchResults, type Pagination } from './dashboard-list';
+
 export type Dashboard = NonNullable<DashboardQuery['dashboard']>;
-export type Pagination = DashboardsQuery['dashboards']['pagination'];
-export type DashboardSearchResults = DashboardsQuery['dashboards'];
 export type DashboardVersion = DashboardVersionsQuery['dashboardVersions'][number];
 export type PublishedDashboard = NonNullable<PublishedDashboardQuery['publishedDashboard']>;
 
 // ── Dashboards ──────────────────────────────────────────────────────────
-
-// The list omits the heavy `definition` JSON — the table only needs metadata.
-const DASHBOARDS = graphql(`
-  query Dashboards($criteria: DashboardSearchCriteria!) {
-    dashboards(criteria: $criteria) {
-      results {
-        token
-        name
-        description
-        createdAt
-        updatedAt
-        publishedVersion
-      }
-      pagination {
-        pageStart
-        pageEnd
-        totalRecords
-      }
-    }
-  }
-`);
-
-export async function listDashboards(opts: {
-  pageNumber: number;
-  pageSize: number;
-  name?: string;
-}): Promise<DashboardSearchResults> {
-  const data = await gql('dashboard-management', DASHBOARDS, {
-    criteria: {
-      pageNumber: opts.pageNumber,
-      pageSize: opts.pageSize,
-      name: opts.name ?? null,
-    },
-  });
-  return data.dashboards;
-}
 
 const DASHBOARD_BY_TOKEN = graphql(`
   query Dashboard($token: String!) {
@@ -155,7 +117,7 @@ export async function createDashboard(opts: {
   name?: string;
   description?: string;
   definition?: string;
-}): Promise<{ token: string }> {
+}, options?: RequestOptions): Promise<{ token: string }> {
   // Seed the dashboard with a canonical empty definition so the stored JSON is
   // always a valid, round-trippable DashboardDefinition (ADR-039).
   const definition =
@@ -168,7 +130,7 @@ export async function createDashboard(opts: {
       description: opts.description ?? null,
       definition,
     },
-  });
+  }, options);
   return data.createDashboard;
 }
 
@@ -365,6 +327,7 @@ export async function publishDashboard(
     // deployment's own, like `catalog`.
     registry?: WidgetRegistry;
   },
+  options?: RequestOptions,
 ): Promise<{ version: number; updatedAt: string | null }> {
   // 🔴 A WIDGET THIS CONSOLE CANNOT RESOLVE BLOCKS A NEW VERSION. A published version is
   // immutable and is what viewers are served; freezing one that carries a widget this build
@@ -414,7 +377,7 @@ export async function publishDashboard(
     label: input.label?.trim() ? input.label.trim() : null,
     description: input.description?.trim() ? input.description.trim() : null,
     expectedUpdatedAt: input.expectedUpdatedAt,
-  });
+  }, options);
   return {
     version: data.publishDashboard.version.version,
     updatedAt: data.publishDashboard.dashboard.updatedAt ?? null,
@@ -474,8 +437,8 @@ const DELETE_DASHBOARD = graphql(`
   }
 `);
 
-export async function deleteDashboard(token: string): Promise<boolean> {
-  const data = await gql('dashboard-management', DELETE_DASHBOARD, { token });
+export async function deleteDashboard(token: string, options?: RequestOptions): Promise<boolean> {
+  const data = await gql('dashboard-management', DELETE_DASHBOARD, { token }, options);
   return data.deleteDashboard;
 }
 

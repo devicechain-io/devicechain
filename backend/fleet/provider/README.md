@@ -5,6 +5,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 `fleet-provider` serves the project-scoped [OpenAPI contract](./openapi.yaml) over HTTPS. Inventory reads the operator's most recent Kubernetes observation. Adoption planning checks the registered enrollment and Instance incarnation before it returns a plan for review.
 
+The [provider identity contract](./identity-contract.md) defines the claims, trust roots and project grants for the optional built-in and external browser sign-in paths.
+
 Released v2.0 Preview images can be installed through the [fleet chart](../../../deploy/helm/devicechain-fleet/README.md#install-the-provider-api). The chart uses an existing fleet database and serves its inventory. Use the following settings for a standalone deployment, including when running separate read-only cluster observers.
 
 - Run the fleet [migration chain](../schema/migrations.go). Set `DC_PROVIDER_DB_DSN` to a connection with `search_path=fleet`. The process reads project grants and stores cluster observations.
@@ -30,3 +32,24 @@ the same answer as for a digest that was never issued or belongs to another proj
 Management authorization is separate and has no HTTP endpoint.
 
 Fetch the contract at `/provider/v1/openapi.yaml`. Capabilities report an empty executable action list, and execution requests return `NotExecutableInThisBuild`.
+
+## Browser sessions
+
+Use the [console setup and rotation procedure](../../../deploy/helm/devicechain-fleet/README.md#enable-the-provider-console).
+The public PKCE client keeps a pending sign-in in a sealed cookie for ten
+minutes. Starting sign-in writes no database rows. The optional `returnTo`
+is a local path of up to 2,048 ASCII bytes without queries or fragments.
+After exchange, Fleet inserts the session under the unique flow ID. Logout
+can claim that ID first to cancel an in-flight callback. Logout also ends
+the presented Fleet session, including copies of its cookie. The issuer
+session stays open. Rows are collected on completion or logout once the
+database clock has passed both the flow and session expiries.
+
+The console uses a secure HttpOnly cookie and an in-memory binding. Built-in
+sessions expire within five minutes and require current provider identity
+standing on every request. A refused session ends immediately. An unavailable
+check denies access with HTTP 503 and allows retry. External sessions expire
+within fifteen minutes. Both lifetimes are capped by ID token expiry. Every
+project request checks current Fleet grants. Grant external users by exact
+issuer, immutable subject and `oidc1.` followed by the registered client ID.
+Planning and accepting an observation update Fleet records only.
