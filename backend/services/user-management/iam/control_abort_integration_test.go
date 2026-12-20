@@ -145,13 +145,23 @@ func TestClaimsV20AbortPlacementAndLegacyReturn(t *testing.T) {
 	require.NoError(t, c.Resume(ctx))
 	require.ErrorIs(t, s.SetTenantOverride(ctx, key.tenant, other), errActivationFenced)
 	require.NoError(t, c.Resume(ctx))
-	require.NoError(t, v118TenantPolicy(db, key.tenant))
+	// The admission-policy guard in the database refuses a v1.18 policy write while the
+	// promoted return is open, so the return keeps the revision it was promoted with.
+	require.Equal(t, "23514", rdb.SQLState(v118TenantPolicy(db, key.tenant)))
 	require.NoError(t, c.Resume(ctx))
 	require.NoError(t, s.ClearTenantOverride(ctx, "peer"))
-	require.NoError(t, c.Resume(ctx))
-	status, err := c.Status(ctx, key.tenant)
-	require.NoError(t, err)
-	require.Equal(t, back.RequestID, status.RequestID)
-	require.Equal(t, abortedActivation, status.Phase)
+	// With no drift the promoted return finishes on its own; the tenant can move once it has.
+	var status *ControlStatus
+	for range 6 {
+		require.NoError(t, c.Resume(ctx))
+		status, err = c.Status(ctx, key.tenant)
+		require.NoError(t, err)
+		require.Equal(t, back.RequestID, status.RequestID)
+		require.NotEqual(t, abortedActivation, status.Phase)
+		if status.Phase == completeActivation {
+			break
+		}
+	}
+	require.Equal(t, completeActivation, status.Phase)
 	require.NoError(t, s.SetTenantOverride(ctx, key.tenant, other))
 }
