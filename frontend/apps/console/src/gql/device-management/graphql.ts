@@ -3146,6 +3146,13 @@ export type DevicesQueryVariables = Exact<{
 
 export type DevicesQuery = { devices: { results: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type DeviceNamesQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DeviceNamesQuery = { devicesByToken: Array<{ token: string, name: string | null }> };
+
 export type DeviceByTokenQueryVariables = Exact<{
   tokens: Array<string> | string;
 }>;
@@ -5784,6 +5791,14 @@ export const DevicesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DevicesQuery, DevicesQueryVariables>;
+export const DeviceNamesDocument = new TypedDocumentString(`
+    query DeviceNames($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    token
+    name
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceNamesQuery, DeviceNamesQueryVariables>;
 export const DeviceByTokenDocument = new TypedDocumentString(`
     query DeviceByToken($tokens: [String!]!) {
   devicesByToken(tokens: $tokens) {

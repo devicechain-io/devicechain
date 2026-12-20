@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isForbiddenError } from '@/lib/api/errors';
+import { getDeviceNames } from '@/lib/api/device-management';
 import { getDeviceStates } from '@/lib/api/device-state';
 import { listPresenceTransitions } from '@/lib/api/event-management';
 import { listAgentProposals, proposalPath, type ProposalArea } from '@/lib/api/agent-proposals';
@@ -23,7 +24,7 @@ export async function readPanel<T>(read: () => Promise<T>): Promise<T | null> {
   }
 }
 
-export async function recentDisconnects(now: number) {
+export async function recentDisconnects(now: number, canReadDevices: boolean) {
   const cutoff = now - DAY_MS;
   const history = await listPresenceTransitions({
     pageNumber: 1,
@@ -40,8 +41,14 @@ export async function recentDisconnects(now: number) {
     const time = presenceTime ? Date.parse(presenceTime) : NaN;
     return presenceTime && time >= cutoff && time <= now ? [{ deviceToken, presenceTime, time }] : [];
   }).sort((a, b) => b.time - a.time);
+  const visibleRows = rows.slice(0, HOME_ROWS);
+  // Name lookup is optional. Keep the confirmed disconnects visible if the registry read fails.
+  const devices = canReadDevices && visibleRows.length > 0
+    ? await getDeviceNames(visibleRows.map(({ deviceToken }) => deviceToken)).catch(() => [])
+    : [];
+  const names = new Map(devices.map(({ token, name }) => [token, name?.trim()]));
   return {
-    rows: rows.slice(0, HOME_ROWS),
+    rows: visibleRows.map((row) => ({ ...row, name: names.get(row.deviceToken) })),
     limited: history.pagination.hasMore !== false || history.results.length >= PRESENCE_PAGE_SIZE || rows.length > HOME_ROWS,
     missingState: states.length < tokens.length ||
       disconnected.some((row) => !row.presenceTime || !Number.isFinite(Date.parse(row.presenceTime))),

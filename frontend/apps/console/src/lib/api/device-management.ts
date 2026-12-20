@@ -169,6 +169,20 @@ export async function listDevices(opts: {
   return data.devices;
 }
 
+const DEVICE_NAMES = graphql(`
+  query DeviceNames($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      token
+      name
+    }
+  }
+`);
+
+export async function getDeviceNames(tokens: string[]) {
+  const data = await gql('device-management', DEVICE_NAMES, { tokens });
+  return data.devicesByToken;
+}
+
 const DEVICE_BY_TOKEN = graphql(`
   query DeviceByToken($tokens: [String!]!) {
     devicesByToken(tokens: $tokens) {
