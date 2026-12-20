@@ -56,7 +56,8 @@ def workflow_controls(tmp):
                GITHUB_REF_NAME=CANDIDATE, GITHUB_OUTPUT=(tmp / "output").as_posix())
     action_steps = yaml.safe_load(Path(PUBLISH_ACTION, "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
     assert action_steps[2]["with"]["pattern"] == "rc-receipts-*-${{ github.run_attempt }}"
-    assert action_steps[3]["run"] == 'bash hack/stamped-candidate.sh verdict "$RUNNER_TEMP/candidate-receipts"'
+    assert action_steps[3]["with"] == {"name": "rc-evidence-provider-console-${{ github.run_attempt }}", "path": "${{ runner.temp }}/candidate-receipts"}
+    assert action_steps[4]["run"] == 'bash hack/stamped-candidate.sh verdict "$RUNNER_TEMP/candidate-receipts"'
     for name in PUBLISHERS:
         guard, = [step for step in jobs[name]["steps"] if step.get("uses") == PUBLISH_ACTION]
         assert guard["with"]["verdict-session"] == (

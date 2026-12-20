@@ -48,6 +48,56 @@ selftest_red() {
   printf 'selftest: %s rejects %s\n' "$judge" "$label"
 }
 
+# Teardown removes only what the rig created and never follows a link. Plant an
+# unrelated file, an unrelated directory and links out of the directory, run the
+# removal, and require every planted thing to survive and be named.
+selftest_teardown() {
+  local scratch rig out victim
+  # shellcheck source=hack/lib/provider-console-teardown.sh
+  source "$hack_dir/lib/provider-console-teardown.sh"
+  scratch="$(mktemp -d)"
+  rig="$scratch/provider-console-$UID"
+  victim="$scratch/victim"
+  mkdir "$victim"
+  printf 'keep\n' >"$victim/precious"
+  provider_claim_tmp "$rig"
+  provider_claim_tmp "$rig" 2>/dev/null && { echo "selftest: the work directory was claimed twice" >&2; return 1; }
+  printf 'x\n' >"$rig/cluster"; printf 'x\n' >"$rig/verdict.json"; mkdir "$rig/provider-pki"
+  printf 'k\n' >"$rig/provider-pki/ca.key"
+  # A link inside an owned directory, and one named like an owned entry, both pointing outside.
+  ln -s "$victim" "$rig/db-clean"
+  ln -s "$victim" "$rig/provider-pki/out"
+  printf 'unrelated\n' >"$rig/notes.txt"
+  mkdir "$rig/their-dir"; printf 'theirs\n' >"$rig/their-dir/file"
+  if out="$(provider_remove_tmp "$rig" 2>&1)"; then
+    echo "selftest: teardown succeeded over files the rig did not create" >&2; return 1
+  fi
+  [[ $out == *notes.txt* && $out == *their-dir* ]] || { echo "selftest: teardown did not name what it left" >&2; return 1; }
+  [[ -f "$rig/notes.txt" && -f "$rig/their-dir/file" ]] || { echo "selftest: teardown deleted unrelated files" >&2; return 1; }
+  [[ -f "$victim/precious" ]] || { echo "selftest: teardown followed a link" >&2; return 1; }
+  [[ ! -e "$rig/cluster" && ! -e "$rig/verdict.json" && ! -e "$rig/provider-pki" && ! -L "$rig/db-clean" ]] ||
+    { echo "selftest: teardown left what the rig created" >&2; return 1; }
+  # Once the unrelated entries are gone the rest goes, the directory included.
+  rm -rf -- "$rig/notes.txt" "$rig/their-dir"
+  provider_remove_tmp "$rig"
+  [[ ! -e $rig && -f "$victim/precious" ]] || { echo "selftest: clean teardown failed" >&2; return 1; }
+  # A directory the rig did not claim (no marker) is never touched.
+  mkdir -m 700 "$rig"; printf 'mine\n' >"$rig/file"
+  if provider_remove_tmp "$rig" 2>/dev/null; then echo "selftest: removed an unclaimed directory" >&2; return 1; fi
+  [[ -f "$rig/file" ]] || { echo "selftest: unclaimed directory was emptied" >&2; return 1; }
+  # A kubeconfig link is replaced, not written through.
+  rm -rf -- "$rig"; provider_claim_tmp "$rig"
+  ln -s "$victim/precious" "$rig/kubeconfig"
+  kind() { printf 'apiVersion: v1\n'; }
+  provider_write_kubeconfig "$rig/kubeconfig" fake
+  unset -f kind
+  [[ ! -L "$rig/kubeconfig" && "$(<"$victim/precious")" == keep ]] ||
+    { echo "selftest: the kubeconfig was written through a link" >&2; return 1; }
+  provider_remove_tmp "$rig"
+  rm -rf -- "$scratch"
+  printf 'selftest: teardown removes only what the rig created\n'
+}
+
 selftest() (
   local recorded="$hack_dir/testdata/provider-console/good.json" scratch judge label patch
   scratch="$(mktemp -d)"
@@ -66,8 +116,9 @@ selftest() (
     jq -e --arg judge "$judge" '.[$judge] | '"$patch" "$recorded" >"$scratch/observation.json"
     selftest_red "$judge" "$label" "$scratch/observation.json" "evidence did not satisfy the judge"
   done <<'CONTROLS'
-exposure|an early console answer|.before[0] |= (.status = 204 | .curlExit = 0)
-exposure|an early issuer answer|.before[1] |= (.status = 200 | .curlExit = 0)
+exposure|an early console answer alone|.before[0] |= (.status = 204 | .curlExit = 0 | .tlsVerified = true | .gatewayMiss = false)
+exposure|an early issuer answer alone|.before[1] |= (.status = 200 | .curlExit = 0 | .tlsVerified = true | .gatewayMiss = false)
+exposure|a route inventory entry alone|.inventory.routeBackends = ["early"]
 exposure|a direct Service exposure|.inventory.directServices = ["node-port"]
 exposure|a missing Gateway-address probe|del(.before[2])
 exposure|a failed TLS verification disguised as closure|.before[0].curlExit = 60
@@ -89,8 +140,11 @@ observer|an absent observer baseline|del(.before)
 databases|a contaminated database accepted by the pending check|.control.pending = {exit: 0, problems: []}
 databases|a clean database refused by the pending check|.clean.pending.exit = 1
 databases|an unrelated refusal of the contaminated database|.control.pending.problems = ["fleet owner verified TLS connection or authentication failed"]
+databases|a pending check that could not determine emptiness|.control.pending.problems = ["fleet owner pending database emptiness not determined", "fleet runtime pending database emptiness not determined"]
+databases|an undetermined refusal for one role|.control.pending.problems[1] = "fleet runtime pending database emptiness not determined"
 databases|a missing relational database result|del(.clean.databases[1])
 CONTROLS
+  selftest_teardown
   local py=python3
   command -v python3 >/dev/null || py=python
   "$py" -B "$hack_dir/testdata/provider-console/collectors.py"

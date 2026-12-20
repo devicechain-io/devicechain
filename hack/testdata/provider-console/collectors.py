@@ -82,17 +82,19 @@ class Collectors(unittest.TestCase):
             self.assertFalse(rig.policy_accepted())
 
     def test_private_boundary(self):
-        result = subprocess.CompletedProcess([], 1, "Error: private rollout ready. Complete provider enroll")
+        line = "provider-install-outcome: awaiting-enrollment"
+        result = subprocess.CompletedProcess([], 20, line + "\n")
         with patch.object(rig, "private", [], create=True), patch.object(rig, "provider", [], create=True), \
                 patch.object(subprocess, "run", return_value=result), \
                 patch.object(rig, "redial", return_value=contextlib.nullcontext()):
             rig.dc("install", "initial", stop=True)
-            result.stdout = "Error: provider database preflight failed"
-            with self.assertRaises(ValueError):
-                rig.dc("install", "initial", stop=True)
-            result.returncode = 0
-            with self.assertRaises(ValueError):
-                rig.dc("install", "initial", stop=True)
+            # Only the exact exit status with the exact single line counts as the stop.
+            for code, out in ((1, "Error: private rollout ready. Complete provider enroll"),
+                              (1, line + "\n"), (20, ""), (20, line + "\nextra\n"),
+                              (20, "Error: provider database preflight failed"), (0, line + "\n"), (0, "")):
+                result.returncode, result.stdout = code, out
+                with self.assertRaises(ValueError, msg=(code, out)):
+                    rig.dc("install", "initial", stop=True)
 
     def test_redial(self):
         import socket
@@ -146,6 +148,90 @@ class Collectors(unittest.TestCase):
             self.assertEqual(found[field], ["leak"])
             self.assertFalse(rig.judge("exposure", dict(GOOD["exposure"], inventory=found)))
 
+    def test_early_route_controls_fail_for_their_own_reason(self):
+        # Each of the two disturbances alone must fail the exposure judge, with the rest clean.
+        good = GOOD["exposure"]
+        for i, status, path in ((0, 204, "/auth/session"), (1, 200, "/.well-known/openid-configuration")):
+            rows = [dict(r) for r in good["before"]]
+            rows[i] = dict(rows[i], status=status, curlExit=0, tlsVerified=True, gatewayMiss=False)
+            route_only = dict(good, inventory=dict(good["inventory"], routeBackends=["early"]))
+            response_only = dict(good, before=rows)
+            self.assertTrue(rig.judge("exposure", good))
+            self.assertFalse(rig.judge("exposure", route_only), path)
+            self.assertFalse(rig.judge("exposure", response_only), path)
+
+    def test_control_demands_each_partial_fault_alone(self):
+        v = rig.Verdict()
+        good = GOOD["exposure"]
+        v.clean["exposure"] = good
+        bad = dict(good, inventory=dict(good["inventory"], routeBackends=["early"]))
+        # A partial that passes the judge on its own means the credit is not single-reason.
+        with self.assertRaises(ValueError):
+            v.control("early-console", bad, good, alone=[good])
+        v.control("early-console", bad, good, alone=[bad])
+
+    def test_early_routes_never_retry_a_red_exposure(self):
+        # After the planted route is deleted the exposure is collected once per judgement:
+        # a red observation must fail the run, never be collected again until it passes.
+        good = GOOD["exposure"]
+        def row(i, **kw):
+            rows = [dict(r) for r in good["before"]]
+            rows[i] = dict(rows[i], **kw)
+            return rows
+        planted = dict(good, inventory=dict(good["inventory"], routeBackends=["early-console"]),
+                       before=row(0, status=204, curlExit=0, tlsVerified=True, gatewayMiss=False))
+        leaked = dict(good, before=row(0, status=204, curlExit=0, tlsVerified=True, gatewayMiss=False))
+        seen = []
+        def exposure():
+            seen.append(1)
+            return [good, planted, leaked, good][len(seen)-1]
+        v = rig.Verdict()
+        with patch.object(rig, "exposure", side_effect=exposure), patch.object(rig, "route"), \
+                patch.object(rig, "wait_for"), patch.object(rig, "policy_accepted"), \
+                patch.object(rig, "k", return_value=""), patch.object(rig, "probe", return_value={}), \
+                patch.dict(rig.CONTROLS, {"early-console": "exposure"}):
+            with self.assertRaises(ValueError):
+                rig.early_routes(v)
+        self.assertEqual(len(seen), 3)
+
+    def test_browser_failures_carry_no_values(self):
+        # Drive the real browser driver against a stub Playwright whose pages answer with a
+        # secret in every body, URL and error. No failure may print it, and every one must
+        # still fail the driver.
+        stub = """
+const secret = 'SECRET-TOKEN-VALUE';
+const response = status => ({ status: () => status, url: () => 'https://fleet.provider.test/auth/callback/builtin?code=' + secret,
+  text: async () => 'body ' + secret });
+const locator = { first() { return this; }, click: async () => {}, fill: async () => {}, press: async () => {},
+  waitFor: async () => { if (process.env.STUB_WAIT_FAILS) throw new Error('locator ' + secret + ' timed out'); } };
+export const chromium = { launch: async () => ({ close: async () => {}, newPage: async () => ({
+  setExtraHTTPHeaders: async () => {}, goto: async () => {}, waitForURL: async () => {}, close: async () => {},
+  waitForResponse: async () => response(Number(process.env.STUB_STATUS || 200)),
+  locator: () => locator, getByText: () => locator,
+  evaluate: async (fn, arg) => arg.path === '/auth/session' ? { status: 200, data: { binding: 'b', subject: 'x' } }
+    : { status: 404, data: { code: 'NotFound', leak: secret } } }) }) };
+"""
+        cases = [
+            ("broken callback", dict(STUB_STATUS="200"), [dict(actor="b", subject="x", broken=True)], "login b"),
+            ("locator error carrying a value", dict(STUB_WAIT_FAILS="1"), [dict(actor="b", subject="x")], "login b"),
+            ("404 carrying a value", {}, [dict(actor="b", subject="x"), dict(actor="b", project="p")], "read b"),
+        ]
+        for label, env, requests, where in cases:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "node_modules" / "playwright").mkdir(parents=True)
+                (root / "node_modules" / "playwright" / "package.json").write_text(
+                    '{"name":"playwright","type":"module","exports":"./index.js"}')
+                (root / "node_modules" / "playwright" / "index.js").write_text(stub)
+                (root / "browser.mjs").write_bytes((HERE.parents[1] / "lib" / "provider-console-browser.mjs").read_bytes())
+                done = subprocess.run(["node", "browser.mjs"], cwd=root, text=True, capture_output=True, timeout=60,
+                                      input="".join(json.dumps(r) + "\n" for r in requests),
+                                      env=dict(os.environ, **env))
+                combined = done.stdout + done.stderr
+                self.assertNotEqual(done.returncode, 0, label)
+                self.assertNotIn("SECRET-TOKEN-VALUE", combined, label)
+                self.assertIn("browser failed at " + where, done.stderr, label)
+
     def test_endpoint_and_image(self):
         pod = dict(metadata={"name": "provider-1"}, status={"podIP": "10.0.0.2"})
         ref = dict(kind="Pod", uid="pod-a", name="provider-1", namespace=rig.NS)
@@ -192,6 +278,27 @@ class Collectors(unittest.TestCase):
                 patch.object(rig, "pending", side_effect=[empty, refusal, empty, refusal]):
             rig.databases(v)
         self.assertIn("skip-empty", v.red)
+
+    def test_databases_refuse_an_undetermined_emptiness(self):
+        # A pending check that could not READ the database must not be credited as the contaminated
+        # control: the control's refusal is exactly the two "not empty" problems, exit 1.
+        record = GOOD["databases"]
+        owner, runtime = ("fleet %s pending database %s" % (role, what) for role, what in
+                          (("owner", "not empty"), ("runtime", "not empty")))
+        undetermined = ["fleet owner pending database emptiness not determined",
+                        "fleet runtime pending database emptiness not determined"]
+        self.assertEqual(record["control"]["pending"], dict(exit=1, problems=[owner, runtime]))
+        for label, pending in (
+                ("both undetermined", dict(exit=1, problems=undetermined)),
+                ("one undetermined", dict(exit=1, problems=[owner, undetermined[1]])),
+                ("undetermined with exit 0", dict(exit=0, problems=undetermined)),
+                ("identity area refused instead", dict(exit=1, problems=[
+                    "user-management owner pending database not empty",
+                    "user-management runtime pending database not empty"])),
+                ("a third problem", dict(exit=1, problems=[owner, runtime, undetermined[0]]))):
+            bad = dict(record, control=dict(record["control"], pending=pending))
+            self.assertFalse(rig.judge("databases", bad), label)
+        self.assertTrue(rig.judge("databases", record))
 
     def test_browser_protocol(self):
         grants = {"a": True, "b": False}

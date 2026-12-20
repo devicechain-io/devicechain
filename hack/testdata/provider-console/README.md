@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Provider console rig
 
-`bash hack/provider-console-rig.sh selftest` uses Bash, jq, Python 3.11+ and
+`bash hack/provider-console-rig.sh selftest` uses Bash, jq, Node, Python 3.11+ and
 OpenSSL. It exercises the judges and collectors with synthetic recordings,
 single-defect controls and two loopback TLS peers. For replay, extract a judge's object
 from [good.json](good.json) and run `bash hack/provider-console-rig.sh judge NAME FILE`.
@@ -33,14 +33,20 @@ needs npm and Ubuntu package access. Budget 35–50 minutes warm or 60–90 cold
    ```bash
    session=$(bash hack/stamped-candidate.sh session)
    jq -es -L hack/lib --arg session "$session" -f hack/lib/provider-console-receipt.jq "$RUNNER_TEMP/provider-console.json"
-   printf '%s provider-console passed\n' "$session" | cmp - "$RUNNER_TEMP/rc-receipts/provider-console.receipt"
+   printf '%s provider-console passed sha256:%s\n' "$session" "$(sha256sum "$RUNNER_TEMP/provider-console.json" | cut -d' ' -f1)" |
+     cmp - "$RUNNER_TEMP/rc-receipts/provider-console.receipt"
    ```
 
 For diagnosis on a fresh handoff, export `DC_RIG_STAMPED_CLI=$DC_TARGET_CLI`
 and `DC_RIG_STAMPED_TAG=$GITHUB_REF_NAME`, then run
 `bash hack/provider-console-rig.sh up`, `bash hack/provider-console-rig.sh run`
 and always `bash hack/provider-console-rig.sh down` in that order.
-Only the stamped wrapper records a receipt. A run is single-use. Keep the
+`down` deletes the one kind cluster the rig created and only the files the rig itself
+wrote into its private directory; it never follows a link, and anything else it finds
+there is left in place and named. Only the stamped wrapper records a receipt, and the
+receipt carries the SHA-256 of the companion: the candidate verdict job downloads the
+companion and refuses a receipt whose companion is missing, duplicated, altered or from
+another session. A run is single-use. Keep the
 private directory under RUNNER_TEMP out of uploads, including on failure.
 
 ## Collector contract

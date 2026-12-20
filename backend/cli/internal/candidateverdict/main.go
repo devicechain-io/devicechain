@@ -5,6 +5,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,9 +39,22 @@ func verify(dir, session string) error {
 		return errors.New("invalid candidate session")
 	}
 	receipts := make(map[string]string)
+	var companions [][]byte
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || filepath.Ext(path) != ".receipt" {
+		if err != nil || entry.IsDir() {
 			return err
+		}
+		if entry.Name() == providerCompanion {
+			// The companion is the evidence the provider-console receipt names by digest.
+			if !entry.Type().IsRegular() {
+				return errors.New("the provider-console companion is not a regular file")
+			}
+			data, err := os.ReadFile(path)
+			companions = append(companions, data)
+			return err
+		}
+		if filepath.Ext(path) != ".receipt" {
+			return nil
 		}
 		phase := strings.TrimSuffix(entry.Name(), ".receipt")
 		if _, exists := receipts[phase]; exists {
@@ -64,11 +79,47 @@ func verify(dir, session string) error {
 		switch {
 		case !exists:
 			failures = append(failures, fmt.Errorf("missing receipt for %s", phase))
+		case phase == "provider-console":
+			if err := verifyProviderConsole(data, session, companions); err != nil {
+				failures = append(failures, err)
+			}
 		case data != session+" "+phase+" passed\n":
 			failures = append(failures, fmt.Errorf("stale or unsuccessful receipt for %s", phase))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// providerCompanion is the file the provider-console rig writes beside its receipt.
+const providerCompanion = "provider-console.json"
+
+var companionDigest = regexp.MustCompile(`^sha256:([0-9a-f]{64})$`)
+
+// verifyProviderConsole accepts the provider-console receipt only with its companion: the
+// receipt names the companion's digest, the companion is present exactly once and unchanged,
+// and it is the record of this session. (The rig already judged its content in full.)
+func verifyProviderConsole(receipt, session string, companions [][]byte) error {
+	stale := errors.New("stale or unsuccessful receipt for provider-console")
+	prefix := session + " provider-console passed "
+	if !strings.HasPrefix(receipt, prefix) || !strings.HasSuffix(receipt, "\n") {
+		return stale
+	}
+	match := companionDigest.FindStringSubmatch(strings.TrimSuffix(strings.TrimPrefix(receipt, prefix), "\n"))
+	if match == nil {
+		return stale
+	}
+	if len(companions) != 1 {
+		return fmt.Errorf("provider-console companion is missing or duplicated (%d found)", len(companions))
+	}
+	sum := sha256.Sum256(companions[0])
+	if hex.EncodeToString(sum[:]) != match[1] {
+		return errors.New("provider-console companion does not match its receipt")
+	}
+	var doc struct{ Session string }
+	if json.Unmarshal(companions[0], &doc) != nil || doc.Session != session {
+		return errors.New("provider-console companion is not the record of this session")
+	}
+	return nil
 }
 
 func verifyBridgeRefusal(instance string, status int, output string) error {

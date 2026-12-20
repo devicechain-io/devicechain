@@ -105,11 +105,15 @@ class Verdict:
         require(judge(name, obs))
         self.clean[name] = obs
 
-    def control(self, label, obs, repaired):
+    def control(self, label, obs, repaired, alone=()):
         name = CONTROLS[label]
         # The collector must show the exact fault. Repair just that field
-        # in memory and require the complete observation to pass again.
+        # in memory and require the complete observation to pass again. A
+        # planted fault that disturbs several observations lists each one
+        # ALONE (the others repaired): every one must fail the judge by itself,
+        # so the credit does not rest on whichever the judge happens to read.
         require(judge(name, self.clean[name]) and judge(name, repaired) and not judge(name, obs))
+        require(all(not judge(name, one) for one in alone))
         self.red[label] = obs
 
     def results(self):
@@ -290,6 +294,7 @@ def early_routes(v):
         base = exposure()
         v.green("exposure", base)
         name = "early-"+target
+        kind = "httproute" if path else "tlsroute"
         route(name, host, service, 9443, "fleet-"+target, path)
         try:
             wait_for(lambda: probe(host, path or "/auth/session", "127.0.0.1")["status"] == status)
@@ -301,10 +306,18 @@ def early_routes(v):
                     and bad["before"][i]["tlsVerified"])
             rows = bad["before"].copy()
             rows[i] = base["before"][i]
-            v.control(name, bad, dict(bad, before=rows, inventory=dict(bad["inventory"], routeBackends=[])))
+            repaired_inventory = dict(bad["inventory"], routeBackends=[])
+            # The planted route disturbs two observations at once, the route inventory and the
+            # external response. Each must disqualify the exposure by itself.
+            v.control(name, bad, dict(bad, before=rows, inventory=repaired_inventory),
+                      alone=[dict(bad, inventory=repaired_inventory), dict(bad, before=rows)])
         finally:
-            k("-n", NS, "delete", "httproute" if path else "tlsroute", name)
-        wait_for(lambda: judge("exposure", exposure()))
+            k("-n", NS, "delete", kind, name)
+        # Wait for the route to be gone and the Gateway to stop serving it, as plain conditions.
+        # The exposure is then collected and judged ONCE (by the next base, or the last green
+        # below): a failed verdict is never collected again until it passes.
+        wait_for(lambda: not k("-n", NS, "get", kind, name, "--ignore-not-found", "-o", "name")
+                 and probe(host, path or "/auth/session", "127.0.0.1")["status"] != status)
     v.green("exposure", exposure())
 
 
@@ -566,7 +579,10 @@ def dc(op, request, *args, stop=False):
     # The product logs on stderr and answers on stdout: only stdout is a value.
     said = result.stdout + (result.stderr or "")
     if stop:
-        ok = result.returncode == 1 and "private rollout ready. Complete provider enroll" in said
+        # The product's distinct outcome for "private workloads verified, enrolment still to do":
+        # exit status 20 and that line alone on stdout. Any other failure, including the same
+        # stop joined with another error, exits 1 and never prints it.
+        ok = result.returncode == 20 and result.stdout.strip() == "provider-install-outcome: awaiting-enrollment"
         if not ok:
             # The product's own refusal (it prints no credential) goes to the private log only.
             print("provider "+op+" refused: "+" | ".join(said.strip().splitlines()[-6:])[:1200],

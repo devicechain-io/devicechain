@@ -7,6 +7,8 @@
 source "$hack_dir/lib/provider-console-fixtures.sh"
 # shellcheck source=hack/lib/rig-browser.sh
 source "$hack_dir/lib/rig-browser.sh"
+# shellcheck source=hack/lib/provider-console-teardown.sh
+source "$hack_dir/lib/provider-console-teardown.sh"
 
 say() { echo "provider-console: $*" >&3; }
 fail() { say "$1"; exit 1; }
@@ -16,12 +18,13 @@ k() { kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" "$@"; }
 # exact node we created, including for teardown after an interrupted run.
 owned_node() {
   local id
-  [[ -O "$rig_tmp" && ! -L "$rig_tmp" && "$(stat -c %a "$rig_tmp")" == 700 ]]
+  provider_tmp_is_ours "$rig_tmp"
+  [[ -f "$rig_tmp/cluster" && ! -L "$rig_tmp/cluster" && -f "$rig_tmp/node" && ! -L "$rig_tmp/node" ]]
   cluster=$(<"$rig_tmp/cluster")
   [[ $cluster =~ ^provider-[a-f0-9]{16}$ ]]
   id=$(docker inspect --format '{{.Id}}' "$cluster-control-plane")
   [[ $id =~ ^[a-f0-9]{64}$ && $id == "$(<"$rig_tmp/node")" ]]
-  kind get kubeconfig --name "$cluster" >"$KUBECONFIG"
+  provider_write_kubeconfig "$KUBECONFIG" "$cluster"
   [[ $(kubectl config current-context) == "kind-$cluster" ]]
 }
 
@@ -29,7 +32,8 @@ provider_down() {
   owned_node
   say "deleting $cluster"
   kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"
-  rm -rf -- "${rig_tmp:?}"
+  # Only what the rig created: anything else in the directory stays and is named.
+  provider_remove_tmp "${rig_tmp:?}"
 }
 
 provider_up() {
@@ -37,6 +41,7 @@ provider_up() {
   cluster="provider-$(openssl rand -hex 8)"
   echo "$cluster" >"$rig_tmp/cluster"
   provider_kind_config 443 >"$rig_tmp/kind.yaml"
+  [[ ! -e $KUBECONFIG && ! -L $KUBECONFIG ]]
   kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --config "$rig_tmp/kind.yaml" --wait 180s
   docker inspect --format '{{.Id}}' "$cluster-control-plane" >"$rig_tmp/node"
   owned_node
@@ -127,7 +132,7 @@ provider_live() {
   [[ $cli == /* && -x $cli && ${DC_RIG_STAMPED_TAG:-} =~ ^v2\.0\.0-rc\.[0-9]+$ ]]
   provider_stamp
   export GOPATH="${GOPATH:-$HOME/go}" GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
-  if [[ $1 != run ]]; then mkdir -m 700 "$rig_tmp"; else owned_node; fi
+  if [[ $1 != run ]]; then provider_claim_tmp "$rig_tmp"; else owned_node; fi
   export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" HOME="$rig_tmp" TMPDIR="$rig_tmp"
   exec >>"$rig_tmp/private.log" 2>&1
   set -E

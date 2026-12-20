@@ -3,7 +3,13 @@
 // The pipe carries credentials. No browser traces, console logs or saved storage.
 import { chromium } from 'playwright';
 import { createInterface } from 'node:readline';
-import assert from 'node:assert/strict';
+
+// A failure names the step and the kind of failure, never a value: response bodies,
+// session bindings, callback codes and passwords stay out of every message. Node's
+// own assertion errors print both compared values, so nothing here uses them.
+let step = 'start';
+class Refusal extends Error {}
+const check = (ok, what) => { if (!ok) throw new Refusal(what); };
 
 const origin = 'https://fleet.provider.test';
 const dex = 'https://dex.dex.svc.cluster.local:5556';
@@ -21,6 +27,7 @@ async function fetchJSON(page, path, binding) {
 }
 
 async function login({ actor, subject, password, code, broken }) {
+  step = 'login ' + actor;
   const mode = actor === 'a' ? 'builtin' : 'external';
   const page = await browser.newPage();
   if (mode === 'external') {
@@ -47,13 +54,13 @@ async function login({ actor, subject, password, code, broken }) {
   }
   const response = await answer;
   if (broken) {
-    assert.equal(response.status(), 400);
-    assert.match(await response.text(), /unregistered redirect_uri/i);
+    check(response.status() === 400, 'the broken callback was not refused with 400');
+    check(/unregistered redirect_uri/i.test(await response.text()), 'the broken callback named another reason');
     await page.goto(origin);
-    const check = await fetchJSON(page, '/auth/session');
-    assert.equal(check.status, 204);
+    const session = await fetchJSON(page, '/auth/session');
+    check(session.status === 204, 'the session after a refused callback was not anonymous');
     await page.close();
-    return { ...flow, callback: null, session: { status: check.status, tlsVerified: true }, consoleRendered: false };
+    return { ...flow, callback: null, session: { status: session.status, tlsVerified: true }, consoleRendered: false };
   }
   flow.callback = { path: new URL(response.url()).pathname, status: response.status(), tlsVerified: true };
   await page.setExtraHTTPHeaders({});
@@ -61,30 +68,37 @@ async function login({ actor, subject, password, code, broken }) {
   await page.getByText(subject, { exact: true }).waitFor();
   flow.consoleRendered = true;
   const session = await fetchJSON(page, '/auth/session');
-  assert.ok(session.data.binding);
+  check(session.data && session.data.binding, 'no session binding after sign-in');
   flow.session = { status: session.status, subject: session.data.subject, tlsVerified: true };
   actors[actor] = { page, binding: session.data.binding };
   return flow;
 }
 
 async function read({ actor, project }) {
+  step = 'read ' + actor;
   const { page, binding } = actors[actor];
   const session = await fetchJSON(page, '/auth/session');
   const sameBrowserSession = session.data.binding === binding;
-  assert.ok(sameBrowserSession);
+  check(sameBrowserSession, 'the browser session binding changed');
   const { status, data } = await fetchJSON(page, '/provider/v1/projects/' + project + '/instances', binding);
-  if (status === 404) assert.deepEqual(data, { code: 'NotFound' });
-  else assert.equal(status, 200);
+  if (status === 404) check(data && data.code === 'NotFound' && Object.keys(data).length === 1, 'a 404 carried more than NotFound');
+  else check(status === 200, 'the read was neither 200 nor 404');
   return { actor, project, subject: session.data.subject, sessionStatus: session.status, sameBrowserSession,
     status, code: data.code, markers: status === 404 ? [] : data.items.map(item => item.id) };
 }
 
 try {
+  step = 'ready';
   reply({ ready: true });
   for await (const line of createInterface({ input: process.stdin })) {
     const command = JSON.parse(line);
     reply(command.project ? await read(command) : await login(command));
   }
+} catch (err) {
+  // Only the step and the error class; the message may carry a URL, a body or a value.
+  const kind = err instanceof Refusal ? err.message : (err && err.name) || 'Error';
+  process.stderr.write('browser failed at ' + step + ': ' + kind + '\n');
+  process.exitCode = 1;
 } finally {
   await browser.close();
 }
