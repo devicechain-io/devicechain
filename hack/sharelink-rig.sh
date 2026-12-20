@@ -561,6 +561,21 @@ skips_minor() {
   if ((tM < fM || (tM == fM && tm <= fm + 1) || (tM == fM + 1 && tm == 0))); then return 1; fi
 }
 
+# v1.18.0 exposes the Gateway flag on upgrade only, so a baseline bootstrap gets it only when its own
+# help lists it. An upgrade passes no routing flag, as before.
+baseline_local_dcctl() {
+  local cli="$1" version="$2" command="$3" help
+  shift 3
+  local routing=()
+  if [[ "$version" == v1.18.* && "$command" == bootstrap ]]; then
+    help="$("$cli" bootstrap local --help)" || return
+    if grep -Eq '^[[:space:]]+--ingress-controller([[:space:]]|$)' <<<"$help"; then
+      routing=(--ingress-controller gateway)
+    fi
+  fi
+  "$cli" "$command" local "$@" --version "$version" "${routing[@]}"
+}
+
 # image_tag <image>: its tag. From v1.16 dcctl pins each image as <name>:<tag>@sha256:<digest>, so the
 # reference does not end in the tag.
 image_tag() {
@@ -973,6 +988,50 @@ selftest_baseline() {
   done
 }
 
+selftest_baseline_routing() (
+  # Excerpt of v1.18.0 bootstrap local --help, plus its recorded refusal of the old argv.
+  local bootstrap_flag=""
+  recorded_dcctl() {
+    case "$*" in
+      'bootstrap local --help')
+        printf '%s\n' 'Flags:' '      --host string                                 ingress host to expose the instance on'
+        if [[ -n "$bootstrap_flag" ]]; then printf '%s\n' "$bootstrap_flag"; fi
+        ;;
+      'bootstrap local rig --version v1.18.0') [[ -z "$bootstrap_flag" ]] ;;
+      'bootstrap local rig --version v1.18.0 --ingress-controller gateway')
+        if [[ -z "$bootstrap_flag" ]]; then
+          echo 'Error: unknown flag: --ingress-controller' >&2
+          return 1
+        fi
+        ;;
+      'upgrade local rig --version v1.18.0') ;;
+      *) echo "unexpected dcctl arguments: $*" >&2; return 1 ;;
+    esac
+  }
+  baseline_local_dcctl recorded_dcctl v1.18.0 bootstrap rig || fail "selftest: v1.18.0 bootstrap rejected the routing arguments"
+  baseline_local_dcctl recorded_dcctl v1.18.0 upgrade rig || fail "selftest: v1.18.0 upgrade was given routing arguments"
+  bootstrap_flag='      --ingress-controller string                 which front end serves the instance'
+  baseline_local_dcctl recorded_dcctl v1.18.0 bootstrap rig || fail "selftest: bootstrap help advertises the flag but bootstrap did not get it"
+  pass "baseline routing: v1.18.0 bootstrap succeeds, upgrade gets no routing flag, and bootstrap gets the Gateway flag when supported"
+)
+
+selftest_oauth_rollout() {
+  local pods judge="$repo_root/hack/lib/bridge-oauth-enforced.jq" active_observe out
+  # Reduced pod-list evidence for the rollout race: the old observe pod still appears after rollout status.
+  pods='{"items":[
+    {"metadata":{"deletionTimestamp":"2026-12-20T20:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}]},
+     "spec":{"containers":[{"name":"user-management","env":[{"name":"DC_UNSCOPED_CLIENT_CREDENTIALS","value":"observe"}]}]}},
+    {"metadata":{},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},
+     "spec":{"containers":[{"name":"user-management","env":[{"name":"DC_UNSCOPED_CLIENT_CREDENTIALS","value":"enforce"}]}]}}
+  ]}'
+  jq -ef "$judge" >/dev/null <<<"$pods" || fail "selftest: OAuth rollout counted the terminating observe pod"
+  active_observe="$(jq 'del(.items[0].metadata.deletionTimestamp)' <<<"$pods")"
+  if out="$(jq -ef "$judge" <<<"$active_observe")" || [[ "$out" != false ]]; then
+    fail "selftest: OAuth rollout must return false for a non-terminating observe pod, got '$out'"
+  fi
+  pass "OAuth rollout: terminating observe pod ignored, non-terminating observe pod refused"
+}
+
 # selftest_premises: N5, N6 and N7 count only on their own evidence. Each premise accepts the planted state
 # and refuses every unrelated way the same judge goes red.
 selftest_premises() {
@@ -1012,6 +1071,8 @@ cmd_selftest() {
   selftest_file
   selftest_premises
   selftest_baseline
+  selftest_baseline_routing
+  selftest_oauth_rollout
   local j total_p=0 total_f=0
   for j in "${JUDGES[@]}"; do
     total_p=$((total_p + ${SELFTEST_PASS[$j]:-0}))
@@ -1279,9 +1340,7 @@ cmd_up() {
     say "installing the cluster at the PUBLISHED $baseline with its own dcctl"
     "$base_dcctl" install local --yes --cluster "$cluster" --no-monitoring --version "$baseline" 2>&1 | redact
     say "bootstrapping $instance at $baseline (default profile)"
-    local routing=()
-    if [[ "$baseline" == v1.18.* ]]; then routing=(--ingress-controller gateway); fi
-    "$base_dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --version "$baseline" "${routing[@]}" 2>&1 | redact
+    baseline_local_dcctl "$base_dcctl" "$baseline" bootstrap "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" 2>&1 | redact
   fi
   seed
   say "UP COMPLETE: run '${release:+DC_SHARELINK_RIG_RELEASE=$release }hack/sharelink-rig.sh run'"
@@ -1977,7 +2036,7 @@ s_roll() {
   if [[ "$baseline" == v1.18.* ]]; then
     printf '  user-management:\n    unscopedClientCredentials: enforce\n' >>"$state_dir/sharing.yaml"
   fi
-  "$base_dcctl" upgrade local "$instance" --yes --version "$baseline" --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
+  baseline_local_dcctl "$base_dcctl" "$baseline" upgrade "$instance" --yes --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
   if [[ "$baseline" == v1.18.* ]]; then
     k -n "$namespace" rollout status deployment/user-management --timeout=240s
     k -n "$namespace" get pods -l devicechain.io/functional-area=user-management -o json |
