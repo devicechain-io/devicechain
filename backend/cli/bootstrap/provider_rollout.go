@@ -99,7 +99,11 @@ func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps provi
 	if r.trust, err = o.consoleTrust(p); err != nil {
 		return err
 	}
-	if r.phase == providerObserverPhase {
+	if r.uninstalling() {
+		if err = r.checkUninstall(ctx); err != nil {
+			return err
+		}
+	} else if r.phase == providerObserverPhase {
 		if err = r.certificates(ctx); err != nil {
 			return err
 		}
@@ -112,7 +116,11 @@ func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps provi
 		// An earlier offline install may have completed without making
 		// the first Helm write. Do not require its consumed temporary
 		// password or replay migrations. Repeat the exclusive proof below.
-		if o.ReplacePendingTrust || r.verify(ctx, false) != nil {
+		if r.retained() {
+			if err = r.checkRetained(ctx); err != nil {
+				return err
+			}
+		} else if o.ReplacePendingTrust || r.verify(ctx, false) != nil {
 			steps.rollout = r
 			err = o.prepareProvider(ctx, p, c, io.Discard, steps)
 		}
@@ -131,7 +139,9 @@ func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps provi
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r.fence.claim.cancelWorkOnLoss(cancel)
-	if err == nil {
+	if err == nil && r.uninstalling() {
+		err = r.uninstall(work)
+	} else if err == nil {
 		err = r.run(work)
 	}
 	if releaseErr := r.fence.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || r.fence.claim.Lost() {
@@ -143,6 +153,9 @@ func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps provi
 func (r *providerRollout) report(out io.Writer, err error) error {
 	if err != nil {
 		return err
+	}
+	if r.uninstalling() {
+		return r.reportRetained(out)
 	}
 	if r.phase != providerPublishPhase || r.last == nil || r.last.Info.Status != release.StatusDeployed {
 		return errRevision
@@ -163,7 +176,7 @@ func (r *providerRollout) custody(ctx context.Context) (*providerRun, string, st
 	if err != nil {
 		return nil, "", "", err
 	}
-	s := providerSecrets{api: r.c.typed.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: o.Request, install: r.fence, inspect: true, requireAll: true}
+	s := providerSecrets{api: r.c.typed.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: r.origin(), install: r.fence, inspect: true, requireAll: true}
 	key, fp, err := providerEscrow(o.Escrow, o.PassphraseFile, s.binding, false)
 	if err != nil || s.authenticate(ctx, fp) != nil || len(s.seed) == 0 {
 		return nil, "", "", errInstallEscrow
@@ -181,7 +194,14 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	if err = run.publish(ctx, key); err != nil {
 		return err
 	}
-	if _, err = run.s.ensure(ctx, consoleTrust, r.trust); err != nil {
+	if err = r.checkSessionKey(ctx, run.s); err != nil {
+		return err
+	}
+	trustSecrets := run.s
+	if r.phase == providerObserverPhase && r.retained() && r.img.session == 0 && !r.uninstalling() {
+		trustSecrets.requireAll = false
+	}
+	if _, err = trustSecrets.ensure(ctx, consoleTrust, r.trust); err != nil {
 		return err
 	}
 	if err = r.p.checkTLS(ctx, run.s, run.inputs, r.trust["builtin.crt"]); err != nil {
@@ -198,13 +218,17 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	var report provider.DatabaseReport
 	if r.phase == providerObserverPhase && r.fence.claim != nil {
 		report = r.p.checkProviderAdoption(ctx, r.c.typed, run.inputs, true, r.fence)
+	} else if r.phase == providerObserverPhase && r.retained() {
+		report = r.p.installDatabases(run.inputs).VerifyAdoptionOffline(ctx, r.p.Project, keys[r.p.Project], func(ctx context.Context) bool {
+			return providerGone(ctx, r.c.typed, r.p.Namespace) == nil && r.checkRelease(ctx) == nil
+		})
 	} else {
 		report = r.p.installDatabases(run.inputs).VerifyAdoption(ctx, r.p.Project, keys[r.p.Project])
 	}
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
 		return errors.New("prepared markers and provider adoption isolation not verified")
 	}
-	if !final {
+	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) {
 		return nil
 	}
 	defer run.close()
@@ -217,7 +241,7 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	if err != nil {
 		return errors.New("provider finalization receipt conflicts with this realm")
 	}
-	if !done {
+	if !done && final {
 		return ErrAwaitingEnrollment
 	}
 	store, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: key}, run.um.db)
@@ -228,7 +252,9 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	for _, managed := range p.Managed {
 		account.ManagedKids = append(account.ManagedKids, managed.Kids...)
 	}
-	if account.Resolve(ctx, p.First, true, true, func(string) error { return nil }) != nil {
+	// Authenticate the retained realm and its cluster before dispatch.
+	// An unfinished restore may still need private enrollment.
+	if account.Resolve(ctx, p.First, final, final, func(string) error { return nil }) != nil {
 		return errors.New("first provider enrollment not verified")
 	}
 	return nil
@@ -312,6 +338,11 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	}
 	if r.proof, err = r.gateway(ctx); err != nil {
 		return err
+	}
+	if r.phase == providerObserverPhase && r.retained() {
+		if err = r.attach(ctx); err != nil {
+			return err
+		}
 	}
 	if r.versions, err = r.secretVersions(ctx); err != nil {
 		return err

@@ -158,6 +158,14 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 			}
 		}
 		manifest := b.String()
+		if r.img.session > 0 && phase >= providerIdentityPhase {
+			// Keep the claim, but never reopen the old identity session KV.
+			const root = `store_dir: "/data"`
+			if strings.Count(manifest, root) != 1 {
+				return errRevision
+			}
+			manifest = strings.Replace(manifest, root, fmt.Sprintf(`store_dir: "/data/session-%d"`, r.img.session), 1)
+		}
 		// dcctl withdraws the console route by UID. An old Helm uninstall
 		// must never delete it by name, even after a replacement.
 		if phase == providerPublishPhase {
@@ -190,7 +198,7 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 	return nil
 }
 
-func (r *providerRollout) scope() string { return "dcctl-provider/" + r.p.digest() + "/" + r.o.Request }
+func (r *providerRollout) scope() string { return "dcctl-provider/" + r.p.digest() + "/" + r.origin() }
 
 func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, error) {
 	if rel == nil || rel.Name != FleetManagerReleaseName || rel.Namespace != r.p.Namespace || rel.Version < 1 || rel.Info == nil || rel.Chart == nil || rel.Chart.Metadata == nil || rel.Chart.Metadata.Name != FleetManagerReleaseName || rel.Chart.Metadata.AppVersion != r.img.operator.Tag || len(rel.Hooks) != 0 {
@@ -204,7 +212,7 @@ func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, 
 		if phase != providerObserverPhase && rel.Info.Description != r.scope() {
 			return 0, errRevision
 		}
-		if rel.Info.Status != release.StatusDeployed && !(phase != providerObserverPhase && rel.Info.Status == release.StatusPendingUpgrade) {
+		if rel.Info.Status != release.StatusDeployed && !((phase != providerObserverPhase || r.uninstalling() && rel.Info.Description == r.scope()) && rel.Info.Status == release.StatusPendingUpgrade) {
 			return 0, errRevision
 		}
 		actual, err := manifestObjects(rel.Manifest)
@@ -430,6 +438,12 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 				return err
 			}
 			if missing {
+				if kind == "StatefulSet" && r.img.session > 0 {
+					pvc, e := r.c.typed.CoreV1().PersistentVolumeClaims(r.p.Namespace).Get(ctx, brokerClaim, metav1.GetOptions{})
+					if e != nil || retainedClaim(pvc, l.state.Objects["PersistentVolumeClaim/"+brokerClaim]) != nil {
+						return errReceipt
+					}
+				}
 				if err = l.plan(ctx, "create "+key, ""); err != nil {
 					return err
 				}

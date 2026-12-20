@@ -127,6 +127,35 @@ For an external issuer, register the exact console origin followed by
 external sign-in before relying on it. If the issuer refuses the client, use the
 error code on the sign-in page to check the client ID and redirect URI.
 
+## Uninstall and reattach a provider {#provider-uninstall}
+
+Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim.
+
+```sh
+dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
+  --plan provider.json --request remove-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+dcctl withdraws both routes, checks Gateway closure, removes the provider workloads and verifies that the controllers, pods, Services, policies, ServiceAccount and broker configuration are gone. It leaves the observer running and lists the retained namespace, Helm history, identity and Fleet databases, broker PVC, escrow, generated Secrets and both ownership records. An ordinary observer uninstall refuses provider state. If interrupted, keep traffic closed and repeat the same request. Investigate any UID mismatch before continuing.
+
+To reconnect the same realm, reuse the plan and files with a new request. Omit the enrollment password. dcctl authenticates the retained state and stages privately before checking the endpoints and publishing. Each reattachment uses a new browser key and a fresh session directory on the retained broker volume. Check available space first. Users sign in again.
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request attach-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+### Manual retirement
+
+1. Complete provider uninstall. Verify the [paired backups](./fleet-provider-databases.md#backup-and-restore) and record the plan, Helm revision and object UIDs from `fleet-provider-lifecycle`. Stop on missing or conflicting ownership evidence. Use UID and resource version preconditions for deletions.
+2. Have the DBA retire only the verified provider schemas, grants and markers. This removes accounts, keys, project history and permissions. Leave customer databases and logins in place.
+3. Removing the verified broker claim retires its session storage. Check the backing volume, reclaim policy and snapshots with the storage owner first. Removing the listed generated Secrets retires workload credentials, trust, browser keys and the intent seed.
+4. Remove the reservation and lifecycle ConfigMaps last in the namespace. This ends dcctl resume and ownership tracking. Keep the observer unless separately retiring its verified release and history. Leave the Gateway, certificates, input Secrets, shared CRDs and unrelated objects alone. Retire escrow separately under the retention policy only when encrypted backups no longer need it.
+
 ## Uninstall {#uninstall}
 
 ```bash

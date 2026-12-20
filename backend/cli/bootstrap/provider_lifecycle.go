@@ -43,6 +43,10 @@ type providerReceipt struct {
 	RevisionUID, PreviousRevisionUID                      types.UID
 	Objects                                               map[string]types.UID // Kind/name, all in Namespace
 	Operation                                             providerOperation
+	// The immutable Secrets and ownership stamps retain the original request.
+	Origin     string `json:",omitempty"`
+	Session    int    `json:",omitempty"`
+	BackupPair string `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -131,7 +135,8 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 		l.state = expected
 	} else {
 		s := &l.state
-		if op := s.Operation; op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target {
+		// advance only changes the candidate. start persists it after the second inventory.
+		if op := s.Operation; (op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target) && !s.advance(expected.Operation) {
 			if op.Phase != completedPhase {
 				return op.conflict()
 			}
@@ -170,7 +175,7 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	}
 	s := &l.state
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore") || !validProviderPhase(s.Operation.Phase) {
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall") || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
 	l.current = cm

@@ -296,6 +296,7 @@ func (p providerPlan) validManagedInventory() bool {
 }
 
 type providerImages struct {
+	session                        int
 	operator                       fleetImage
 	provider, identity, broker, ui string
 }
@@ -342,6 +343,9 @@ func providerInstallValues(p providerPlan, img providerImages, phase providerIns
 		console := map[string]interface{}{
 			"origin": strings.TrimSuffix(p.Callback, builtinProviderCallback), "clientId": p.Client,
 			"frontendDigest": img.ui, "replicasReady": phase == providerPublishPhase,
+		}
+		if img.session > 0 {
+			console["keySecretName"] = img.browser()
 		}
 		if p.ExternalIssuer != "" {
 			console["external"] = map[string]interface{}{"issuer": p.ExternalIssuer, "clientId": p.ExternalClient}

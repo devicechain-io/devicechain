@@ -389,7 +389,7 @@ func (r *providerRollout) exposure(ctx context.Context, open int) error {
 		}
 	}
 	for i := 0; i < open; i++ {
-		if !seen[i] {
+		if !seen[i] && !(r.uninstalling() && r.fence.lifecycle.state.Operation.Phase == "withdrawing") {
 			return fmt.Errorf("missing route %s", r.routes[i].name)
 		}
 	}

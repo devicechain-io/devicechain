@@ -261,6 +261,17 @@ func (s providerSecrets) checkRoot(ctx context.Context, key string) error {
 	return nil
 }
 
+func (s providerSecrets) derived(name, k string) ([]byte, error) {
+	if len(s.seed) == 0 {
+		return nil, errCustody
+	}
+	raw, err := hkdf.Key(sha256.New, s.seed, nil, "dcctl/provider/"+s.target+"/"+s.request+"/"+name+"/"+k, 32)
+	if err != nil {
+		return nil, errCustody
+	}
+	return []byte(base64.StdEncoding.EncodeToString(raw)), nil
+}
+
 func (s providerSecrets) publish(ctx context.Context, key string, um, fleet *providerConnection, dbCA, brokerCA []byte) error {
 	if _, err := s.ensure(ctx, providerRoot, map[string][]byte{"root-key": []byte(key)}); err != nil {
 		return err
@@ -282,7 +293,7 @@ func (s providerSecrets) publish(ctx context.Context, key string, um, fleet *pro
 		{"fleet-standing", nil, []string{"credential"}},
 	} {
 		random := plan.random
-		if s.install != nil {
+		if s.install != nil || s.offline != nil && s.offline.lifecycle != nil && s.offline.lifecycle.state.Operation.Kind == "restore" {
 			// Only the offline intent holds the independent install seed. Pin
 			// every generated value across lost replies and detect replacement
 			// even when the substitute is a valid 32-byte key.
@@ -298,11 +309,11 @@ func (s providerSecrets) publish(ctx context.Context, key string, um, fleet *pro
 					plan.fixed[k] = nil
 					continue
 				}
-				raw, err := hkdf.Key(sha256.New, s.seed, nil, "dcctl/provider/"+s.target+"/"+s.request+"/"+plan.name+"/"+k, 32)
+				value, err := s.derived(plan.name, k)
 				if err != nil {
-					return errCustody
+					return err
 				}
-				plan.fixed[k] = []byte(base64.StdEncoding.EncodeToString(raw))
+				plan.fixed[k] = value
 			}
 			random = nil
 		}

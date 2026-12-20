@@ -97,7 +97,7 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 		return errReceipt
 	}
 	routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
-	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.Operation.Request
+	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.origin()
 	var problems []error
 	for _, i := range []int{1, 0} {
 		t := routes[i]

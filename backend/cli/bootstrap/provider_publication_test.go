@@ -315,12 +315,18 @@ func TestProviderDelayedCreation(t *testing.T) {
 		time.AfterFunc(time.Second, func() { committed <- f.d.Tracker().Create(tlsRouteGVR, o, "fleet") })
 		return true, nil, errors.New("timed out")
 	})
-	require.ErrorContains(t, f.run(), "acknowledgement lost")
+	err := f.run()
+	require.ErrorContains(t, err, "acknowledgement lost")
+	require.ErrorContains(t, err, "unacknowledged")
 	require.NoError(t, <-committed)
-	for _, target := range f.r.routes {
-		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
-		require.True(t, apierrors.IsNotFound(err), target.name)
-	}
+	// The issuer was acknowledged. A delayed console create was not,
+	// so even an exact stamp must not authorize deleting its UID.
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err))
+	saved, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.NoError(t, err)
+	require.EqualValues(t, "delayed", saved.(*unstructured.Unstructured).GetUID())
+	require.Equal(t, "withdrawing", f.r.fence.lifecycle.state.Operation.Phase)
 }
 
 func TestProviderRouteOwnership(t *testing.T) {
@@ -422,13 +428,18 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm, err := cms.Get(ctx, refs[0].(map[string]any)["name"].(string), metav1.GetOptions{})
 	require.NoError(t, err)
 	frozen := cm.Immutable
+	// Inject customer-side changes outside dcctl's write recorder. A
+	// replacement with the same CA must still fail the pinned version.
+	configs := v1.SchemeGroupVersion.WithResource("configmaps")
+	original := cm.DeepCopy()
 	cm.Immutable = nil
-	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	require.NoError(t, f.k.Tracker().Update(configs, cm, "fleet"))
 	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
 	cm.Immutable = frozen
-	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	cm.UID = "replacement"
+	require.NoError(t, f.k.Tracker().Update(configs, cm, "fleet"))
+	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
+	require.NoError(t, f.k.Tracker().Update(configs, original, "fleet"))
 	require.NoError(t, r.backendTLS(ctx, g))
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)
