@@ -12,9 +12,10 @@ const entry = process.env.WIDGET_LAB_ENTRY
   ? path.resolve(process.cwd(), process.env.WIDGET_LAB_ENTRY)
   : path.resolve(import.meta.dirname, 'src/default-entry.ts');
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  build: mode === 'scene3d' ? { rolldownOptions: { input: 'scene.html' } } : {},
   base: './',
   plugins: [react()],
   resolve: { alias: { 'widget-lab:entry': entry } },
   server: { port: 5176 },
-});
+}));
