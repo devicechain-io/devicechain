@@ -482,8 +482,8 @@ describe('what is validated is what would be sent', () => {
 
   // 🔴 No branding-height case here, deliberately, and the reason is worth
   // recording: that state is unreachable from BOTH directions. The field is
-  // <input type="number">, which filters non-numeric text in the browser and in
-  // jsdom, and the server decodes logoMaxHeight into an *int, so a string value
+  // NumberField, which filters invalid drafts, and the server decodes
+  // logoMaxHeight into an *int, so a string value
   // is refused before it could ever be stored. The guard in that editor's
   // validate is kept as the counterpart of this one — so the rule lives beside
   // its sibling rather than depending on an input attribute staying put — but a

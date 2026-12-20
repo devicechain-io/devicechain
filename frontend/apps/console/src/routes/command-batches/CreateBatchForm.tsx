@@ -37,6 +37,7 @@ import {
 } from '@devicechain/widgets';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
@@ -94,6 +95,9 @@ const ALL_OR_NOTHING_ID = 'batch-all-or-nothing';
 const PARTIAL_ID = 'batch-partial';
 
 export function CreateBatchForm({ onFired }: { onFired: (batch: CreatedCommandBatch) => void }) {
+  // A number box holding text that is not a number would be left out of the command, so the
+  // button waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation('commandBatches');
 
   // ── target ───────────────────────────────────────────────────────────────
@@ -237,6 +241,7 @@ export function CreateBatchForm({ onFired }: { onFired: (batch: CreatedCommandBa
   const commandKey = usingPicker ? selectedKey : freeName.trim();
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     // 🔴 SYNCHRONOUS, and before anything else. The button is disabled while `busy`, but
     // that is React state and it lands on the next render; this ref closes the window in
     // between. What it protects is not "one extra request" — it is the TOKEN. Re-issuing
@@ -490,13 +495,15 @@ export function CreateBatchForm({ onFired }: { onFired: (batch: CreatedCommandBa
       )}
 
       {useTypedForm ? (
-        <CommandParameterForm
-          params={params}
-          values={paramValues}
-          errors={paramErrors}
-          disabled={busy}
-          onChange={(name, value) => setParamValues((prev) => ({ ...prev, [name]: value }))}
-        />
+        <NumberValidityScope validity={numbers}>
+          <CommandParameterForm
+            params={params}
+            values={paramValues}
+            errors={paramErrors}
+            disabled={busy}
+            onChange={(name, value) => setParamValues((prev) => ({ ...prev, [name]: value }))}
+          />
+        </NumberValidityScope>
       ) : (
         <FormField
           label={t('payloadLabel')}
@@ -556,7 +563,8 @@ export function CreateBatchForm({ onFired }: { onFired: (batch: CreatedCommandBa
       <Button
         onClick={submit}
         loading={busy}
-        disabled={busy || allowPartial === null}
+        disabled={busy || allowPartial === null || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
       >
         <Send size={14} /> {t('fireBatch')}
       </Button>

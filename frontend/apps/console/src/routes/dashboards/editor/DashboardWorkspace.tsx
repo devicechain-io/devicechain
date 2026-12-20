@@ -8,6 +8,8 @@
 // cell-snapped canvas + the widget config panel. Editing is gated on dashboard:write
 // (the server enforces it too — this just hides a button the caller can't use).
 
+import { NumberField } from '@/components/ui/number-field';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
@@ -171,25 +173,25 @@ function CanvasSettings({
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceColumns')}
         value={grid.columns}
         min={1}
         onChange={(v) => commit(setCanvasGrid(definition, { columns: v }), 'columns')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceMinCellSize')}
         value={grid.minCellSize}
         min={1}
         onChange={(v) => commit(setCanvasGrid(definition, { minCellSize: v }), 'minCellSize')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspaceGutter')}
         value={gutter}
         min={0}
         onChange={(v) => commit(setCanvasGrid(definition, { gutter: v }), 'gutter')}
       />
-      <NumberField
+      <WorkspaceNumberField
         label={t('workspacePadding')}
         value={padding}
         min={0}
@@ -214,7 +216,7 @@ function CanvasSettings({
           className="h-9 w-36"
         />
         {mode !== 'fill' && (
-          <NumberField label={t('workspacePx')} value={fixedPx} min={1} onChange={setFixedPx} />
+          <WorkspaceNumberField label={t('workspacePx')} value={fixedPx} min={1} onChange={setFixedPx} />
         )}
       </div>
       <div className="flex items-center gap-2">
@@ -294,9 +296,9 @@ function CanvasSettings({
   );
 }
 
-// NumberField — a labelled compact integer input that only commits finite values (a
+// WorkspaceNumberField — a labelled compact integer input that only commits finite values (a
 // transient empty/NaN input keeps the last good value rather than writing a 0/NaN box).
-function NumberField({
+function WorkspaceNumberField({
   label,
   value,
   min,
@@ -309,17 +311,17 @@ function NumberField({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <label className="whitespace-nowrap text-sm text-muted-foreground">{label}</label>
-      <Input
-        type="number"
+      <span className="whitespace-nowrap text-sm text-muted-foreground">{label}</span>
+      <NumberField
+        aria-label={label}
         min={min}
         value={value}
-        onChange={(e) => {
+        onValueChange={(raw) => {
           // An empty field is a transient edit state, not a value — committing it
           // would read `Number('') === 0` and (for a min-0 field like Gap) snap 0 back
           // into the box the user just cleared. Only commit a real in-range number.
-          if (e.target.value === '') return;
-          const v = Number(e.target.value);
+          if (raw === '') return;
+          const v = Number(raw);
           if (Number.isFinite(v) && v >= min) onChange(v);
         }}
         className="h-9 w-20"
@@ -600,6 +602,9 @@ export function DashboardWorkspace({
   const dataHub = preview ? synthetic : liveHub;
 
   const dirty = isDirty(working, saved);
+  // A number box holding text that is not a number leaves the board on its previous value, so
+  // Save waits until it is fixed rather than storing a number the person has already replaced.
+  const numbers = useNumberValidity();
   // The board was stored in the previous grid format and its layout was mapped onto the current
   // one approximately when it loaded. Saving writes the current format, which is what retires the
   // notice, so a converted board can be saved even before anything else is edited.
@@ -806,6 +811,7 @@ export function DashboardWorkspace({
   };
 
   const save = () => {
+    if (numbers.unreadable) return;
     const snapshot = working; // persist exactly what we serialize; later edits stay dirty
     setSaveState({ kind: 'saving' });
     // name tracks the (editable) title so a save never orphans the list label. The
@@ -930,7 +936,8 @@ export function DashboardWorkspace({
     ) : null;
 
   const saveButton = (
-    <Button size="sm" onClick={save} disabled={!(dirty || converted) || saveState.kind === 'saving'}>
+    <Button size="sm" onClick={save} disabled={!(dirty || converted) || saveState.kind === 'saving' || numbers.unreadable}
+      disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
       {saveState.kind === 'saving' ? t('workspaceSaving') : t('common:save')}
     </Button>
   );
@@ -1134,6 +1141,7 @@ export function DashboardWorkspace({
   }
 
   return (
+    <NumberValidityScope validity={numbers}>
     <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
@@ -1419,5 +1427,6 @@ export function DashboardWorkspace({
       registry={registry}
     />
     </div>
+    </NumberValidityScope>
   );
 }

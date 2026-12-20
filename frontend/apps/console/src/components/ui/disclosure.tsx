@@ -5,33 +5,30 @@ import { useId, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-/**
- * A heading that shows or hides its content on click. It replaces the browser's native
- * disclosure element, whose look and behaviour the console cannot control. Collapsed by
- * default; the trigger is a real button, so it takes focus, Enter and Space and announces
- * whether it is expanded.
- */
-export function Disclosure({ summary, defaultOpen = false, className, children }: {
+/** A button that announces and toggles the visibility of its content. */
+export function Disclosure({
+  summary, defaultOpen = false, keepMounted = false, children, className, triggerClassName, contentClassName,
+}: {
   summary: ReactNode;
   defaultOpen?: boolean;
-  className?: string;
+  keepMounted?: boolean;
   children: ReactNode;
+  className?: string;
+  triggerClassName?: string;
+  contentClassName?: string;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const panel = useId();
+  const contentId = useId();
   return (
     <div className={className}>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panel}
-        onClick={() => setOpen(value => !value)}
-        className="inline-flex items-center gap-1 rounded-sm text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      >
-        <ChevronRight aria-hidden className={cn('size-4 transition-transform', open && 'rotate-90')} />
+      <button type="button"
+        aria-expanded={open} aria-controls={contentId} onClick={() => setOpen(value => !value)}
+        className={cn('inline-flex min-h-6 max-w-full items-center gap-1 rounded-sm text-start text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+          triggerClassName)}>
+        <ChevronRight aria-hidden className={cn('size-4 shrink-0 motion-safe:transition-transform rtl:rotate-180', open && 'rotate-90 rtl:rotate-90')} />
         {summary}
       </button>
-      <div id={panel} hidden={!open}>{open && children}</div>
+      <div id={contentId} hidden={!open} className={contentClassName}>{(open || keepMounted) && children}</div>
     </div>
   );
 }

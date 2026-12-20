@@ -8,6 +8,10 @@ const elementMessages = {
   input: 'Use the component library for inputs, including Checkbox, RadioGroup, ColorPicker and FilePicker.',
   textarea: 'Use the themed Textarea.',
   button: 'Use Button, IconButton, ToggleButton or SegmentedControl from the component library.',
+  details: 'Use Disclosure from the component library.',
+  summary: 'Use the Disclosure label from the component library.',
+  progress: 'Use Progress from the component library.',
+  meter: 'Use a themed indicator from the component library.',
 };
 
 export function nativeElements(tags) {
