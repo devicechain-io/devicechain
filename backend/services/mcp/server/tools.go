@@ -71,9 +71,10 @@ type ListDevicesInput struct {
 // entity identifiers and stay addressable at the top level; the name, description and external
 // id are text a device, an integration or an operator chose, so they sit under Untrusted.
 type DeviceSummary struct {
-	Token      string           `json:"token" prov:"id"`
-	DeviceType string           `json:"deviceType,omitempty" prov:"id"`
-	Untrusted  *DeviceUntrusted `json:"untrusted,omitempty"`
+	Token      string             `json:"token" prov:"id"`
+	DeviceType string             `json:"deviceType,omitempty" prov:"id"`
+	Untrusted  *DeviceUntrusted   `json:"untrusted,omitempty"`
+	ESIM       *DeviceESIMSummary `json:"esim,omitempty"`
 }
 
 // DeviceUntrusted is the free text of a device. Who writes a device name is not settled (a
@@ -99,13 +100,21 @@ func newDeviceSummary(token, name, description, externalID, deviceType string) D
 
 // ListDevicesOutput is the list_devices tool output.
 type ListDevicesOutput struct {
-	Devices      []DeviceSummary `json:"devices"`
-	TotalRecords int             `json:"totalRecords"`
+	Devices         []DeviceSummary `json:"devices"`
+	TotalRecords    int             `json:"totalRecords"`
+	ESIMUnavailable bool            `json:"esimUnavailable,omitempty" jsonschema:"true if the answering server could not serve eSIM inventory during a rolling upgrade"`
 }
 
 var listDevicesQuery = newDocument("device-management", `query ListDevices($criteria: DeviceSearchCriteria!) {
   devices(criteria: $criteria) {
     results { token name description externalId deviceType { token } }
+    pagination { totalRecords }
+  }
+}`)
+
+var listDevicesWithESIMQuery = newDocument("device-management", `query ListDevicesWithESIM($criteria: DeviceSearchCriteria!) {
+  devices(criteria: $criteria) {
+    results { token name description externalId deviceType { token } `+deviceESIMSelection+` }
     pagination { totalRecords }
   }
 }`)
@@ -127,27 +136,20 @@ func (t *Tools) ListDevices(ctx context.Context, req *mcp.CallToolRequest, in Li
 
 	var resp struct {
 		Devices struct {
-			Results []struct {
-				Token       string `json:"token"`
-				Name        string `json:"name"`
-				Description string `json:"description"`
-				ExternalId  string `json:"externalId"`
-				DeviceType  struct {
-					Token string `json:"token"`
-				} `json:"deviceType"`
-			} `json:"results"`
+			Results    []deviceResult `json:"results"`
 			Pagination struct {
 				TotalRecords int `json:"totalRecords"`
 			} `json:"pagination"`
 		} `json:"devices"`
 	}
-	if err := t.gql.Query(ctx, listDevicesQuery, token, map[string]any{"criteria": criteria}, &resp); err != nil {
+	unavailable, err := t.queryDeviceInventory(ctx, listDevicesWithESIMQuery, listDevicesQuery, token, map[string]any{"criteria": criteria}, &resp)
+	if err != nil {
 		return nil, ListDevicesOutput{}, err
 	}
 
-	out := ListDevicesOutput{TotalRecords: resp.Devices.Pagination.TotalRecords}
+	out := ListDevicesOutput{TotalRecords: resp.Devices.Pagination.TotalRecords, ESIMUnavailable: unavailable}
 	for _, d := range resp.Devices.Results {
-		out.Devices = append(out.Devices, newDeviceSummary(d.Token, d.Name, d.Description, d.ExternalId, d.DeviceType.Token))
+		out.Devices = append(out.Devices, d.summary())
 	}
 	return provenanceResult(out), out, nil
 }

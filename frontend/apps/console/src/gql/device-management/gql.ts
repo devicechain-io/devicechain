@@ -110,6 +110,8 @@ type Documents = {
     "\n  query DeviceNames($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      token\n      name\n    }\n  }\n": typeof types.DeviceNamesDocument,
     "\n  query DeviceByToken($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      externalId\n      aliases {\n        scheme\n        value\n      }\n      metadata\n      createdAt\n      enabled\n      disabledAt\n      gateway {\n        token\n        name\n      }\n      deviceType {\n        id\n        token\n        name\n        icon\n        backgroundColor\n        foregroundColor\n        borderColor\n      }\n    }\n  }\n": typeof types.DeviceByTokenDocument,
     "\n  query DeviceInstalledPosition($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      installedPosition {\n        latitude\n        longitude\n      }\n    }\n  }\n": typeof types.DeviceInstalledPositionDocument,
+    "\n  query DeviceESIM($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      esim {\n        eid\n        iccid\n        activeProfile\n        connectivityProvider\n        source\n        observedAt\n      }\n    }\n  }\n": typeof types.DeviceEsimDocument,
+    "\n  mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {\n    seedDeviceEsim(request: $request)\n  }\n": typeof types.SeedDeviceEsimDocument,
     "\n  query DeviceTokenQuarantine($token: String!) {\n    deviceTokenQuarantine(token: $token) {\n      quarantined\n    }\n  }\n": typeof types.DeviceTokenQuarantineDocument,
     "\n  mutation CreateDevice($request: DeviceCreateRequest) {\n    createDevice(request: $request) {\n      id\n      token\n      name\n      description\n      externalId\n      metadata\n      createdAt\n      enabled\n      disabledAt\n      deviceType {\n        id\n        token\n        name\n        icon\n        backgroundColor\n        foregroundColor\n        borderColor\n      }\n    }\n  }\n": typeof types.CreateDeviceDocument,
     "\n  mutation CreateDevices($request: DeviceBulkCreateRequest!) {\n    createDevices(request: $request) {\n      id\n      token\n      name\n    }\n  }\n": typeof types.CreateDevicesDocument,
@@ -320,6 +322,8 @@ const documents: Documents = {
     "\n  query DeviceNames($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      token\n      name\n    }\n  }\n": types.DeviceNamesDocument,
     "\n  query DeviceByToken($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      externalId\n      aliases {\n        scheme\n        value\n      }\n      metadata\n      createdAt\n      enabled\n      disabledAt\n      gateway {\n        token\n        name\n      }\n      deviceType {\n        id\n        token\n        name\n        icon\n        backgroundColor\n        foregroundColor\n        borderColor\n      }\n    }\n  }\n": types.DeviceByTokenDocument,
     "\n  query DeviceInstalledPosition($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      installedPosition {\n        latitude\n        longitude\n      }\n    }\n  }\n": types.DeviceInstalledPositionDocument,
+    "\n  query DeviceESIM($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      esim {\n        eid\n        iccid\n        activeProfile\n        connectivityProvider\n        source\n        observedAt\n      }\n    }\n  }\n": types.DeviceEsimDocument,
+    "\n  mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {\n    seedDeviceEsim(request: $request)\n  }\n": types.SeedDeviceEsimDocument,
     "\n  query DeviceTokenQuarantine($token: String!) {\n    deviceTokenQuarantine(token: $token) {\n      quarantined\n    }\n  }\n": types.DeviceTokenQuarantineDocument,
     "\n  mutation CreateDevice($request: DeviceCreateRequest) {\n    createDevice(request: $request) {\n      id\n      token\n      name\n      description\n      externalId\n      metadata\n      createdAt\n      enabled\n      disabledAt\n      deviceType {\n        id\n        token\n        name\n        icon\n        backgroundColor\n        foregroundColor\n        borderColor\n      }\n    }\n  }\n": types.CreateDeviceDocument,
     "\n  mutation CreateDevices($request: DeviceBulkCreateRequest!) {\n    createDevices(request: $request) {\n      id\n      token\n      name\n    }\n  }\n": types.CreateDevicesDocument,
@@ -815,6 +819,14 @@ export function graphql(source: "\n  query DeviceByToken($tokens: [String!]!) {\
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query DeviceInstalledPosition($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      installedPosition {\n        latitude\n        longitude\n      }\n    }\n  }\n"): typeof import('./graphql').DeviceInstalledPositionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query DeviceESIM($tokens: [String!]!) {\n    devicesByToken(tokens: $tokens) {\n      esim {\n        eid\n        iccid\n        activeProfile\n        connectivityProvider\n        source\n        observedAt\n      }\n    }\n  }\n"): typeof import('./graphql').DeviceEsimDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation SeedDeviceEsim($request: DeviceESIMSeedRequest!) {\n    seedDeviceEsim(request: $request)\n  }\n"): typeof import('./graphql').SeedDeviceEsimDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

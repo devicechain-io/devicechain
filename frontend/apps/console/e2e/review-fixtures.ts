@@ -184,9 +184,9 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
   return { index, token: args.token ?? (root && name === 'tenant' ? 'harbor-operations' : undefined) };
 };
 
-export function sessionToken(tenant = 'harbor-operations') {
+export function sessionToken(tenant = 'harbor-operations', authorities = ['*']) {
   // A local display fixture. Every network request is handled by Playwright.
-  const claims = { tenant, username: 'mira@example.test', roles: ['operator'], authorities: ['*'], typ: 'access', exp: 2_100_000_000 };
+  const claims = { tenant, username: 'mira@example.test', roles: ['operator'], authorities, typ: 'access', exp: 2_100_000_000 };
   return `fixture.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
 }
 
@@ -213,7 +213,7 @@ export async function navigateReview(page: Page, requested: string, inApp: boole
   }
 }
 
-export async function prepareReview(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string) {
+export async function prepareReview(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string, authorities?: string[]) {
   let route = initialRoute;
   const api: { operation: string; errors: string[] }[] = [];
   const errors: string[] = [];
@@ -263,7 +263,7 @@ export async function prepareReview(page: Page, initialRoute: string, state: Rev
     if (route === '/login/sso/complete' && state !== 'empty') {
       sessionStorage.setItem('dc-sso-pending', JSON.stringify({ verifier: 'local-review-fixture' }));
     }
-  }, { admin: route.startsWith('/admin'), anonymous: publicRoutes.has(route), language, theme, token: sessionToken(), route, state });
+  }, { admin: route.startsWith('/admin'), anonymous: publicRoutes.has(route), language, theme, token: sessionToken(undefined, authorities), route, state });
   return {
     api, errors, quiet: () => pending.size === 0 && Date.now() - lastResponse > 140,
     begin(nextRoute: string) {

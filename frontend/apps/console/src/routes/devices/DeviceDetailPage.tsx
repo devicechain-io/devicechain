@@ -4,6 +4,7 @@
 import { lazy, Suspense } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import '@/i18n/lazy/deviceEsim';
 import { AlertTriangle, HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { PageShell } from '@/components/ui/page-shell';
@@ -28,7 +29,7 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority, isScoped } from '@devicechain/client';
-import { getDevice, deleteDevice } from '@/lib/api/device-management';
+import { getDevice, deleteDevice, getDeviceESIM } from '@/lib/api/device-management';
 import { getDeviceState, getLatestMeasurements, getDroppedMeasurements } from '@/lib/api/device-state';
 import { listPresenceTransitions } from '@/lib/api/event-management';
 import { EventHistory } from '@/components/EventHistory';
@@ -47,6 +48,7 @@ import { DeviceLocationPanel } from '@/routes/devices/DeviceLocationPanel';
 import { DeviceConfigurationPanel } from '@/routes/devices/DeviceConfigurationPanel';
 import { DeviceUpdatesPanel } from '@/routes/devices/DeviceUpdatesPanel';
 import { DeviceProvisioningPanel } from '@/routes/devices/DeviceProvisioningPanel';
+import { DeviceESIMPanel } from './DeviceESIMPanel';
 import { DeviceAlarmsPanel } from '@/routes/devices/DeviceAlarmsPanel';
 import { DroppedMeasurementsNotice, DroppedMeasurementsTable } from '@/routes/devices/DroppedMeasurements';
 import { mayWrite } from '@/lib/scope';
@@ -100,6 +102,12 @@ export default function DeviceDetailPage() {
 
   const [version, reload] = useReload();
   const { data: device, loading, error } = useQuery(() => getDevice(token), [token, version], [token]);
+  const canReadESIM = hasAuthority(claims, 'device:read');
+  const canReadESIMIdentifiers = hasAuthority(claims, 'device:esim:identifiers:read');
+  const esim = useQuery(
+    () => canReadESIM ? getDeviceESIM(token) : Promise.resolve(null),
+    [version], [token, canReadESIM, canReadESIMIdentifiers],
+  );
   // The keys the platform discards from this device's messages. Read once, for the notice above
   // the tabs and the table on the Connectivity tab. A role without state:read, or any failure,
   // yields no notice (see DroppedMeasurementsNotice) rather than breaking the page.
@@ -113,6 +121,7 @@ export default function DeviceDetailPage() {
   const canReadUpdates = updates.present && updates.canRead;
   const visibleTabs: Record<string, boolean> = {
     overview: true, basic: true, assignment: !scoped, gateway: !scoped, facets: !scoped,
+    esim: canReadESIM && !!esim.data,
     connectivity: canReadState || canReadLocation || canReadEvents, events: canReadEvents,
     alarms: canReadAlarms, commands: canReadCommands || canSend, configuration: !scoped,
     updates: canReadUpdates, credentials: canManageCredentials, connect: canManageCredentials,
@@ -204,6 +213,7 @@ export default function DeviceDetailPage() {
         <TabsList aria-label={t('overviewDeviceTabs')} className="overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
           <TabsTrigger value="overview">{t('overviewTab')}</TabsTrigger>
           <TabsTrigger value="basic">{t('tabBasic')}</TabsTrigger>
+          {visibleTabs.esim && <TabsTrigger value="esim">{t('deviceEsim:title')}</TabsTrigger>}
           {!scoped && <TabsTrigger value="assignment">{t('tabAssignment')}</TabsTrigger>}
           {!scoped && <TabsTrigger value="gateway">{t('tabGateway')}</TabsTrigger>}
           {/* The device's share of the facet-value authoring surface the other three
@@ -264,6 +274,13 @@ export default function DeviceDetailPage() {
             </div>
           )}
         </TabsContent>
+        {visibleTabs.esim && esim.data && (
+          <TabsContent value="esim">
+            <DeviceESIMPanel key={device.token} token={device.token} inventory={esim.data.inventory}
+              canReadIdentifiers={canReadESIMIdentifiers} canRecord={canWriteDevice && canReadESIMIdentifiers}
+              onRefresh={esim.refetch} />
+          </TabsContent>
+        )}
         <TabsContent value="assignment">
           <SectionPanel>
             <DeviceAssignmentPanel deviceToken={device.token} onChanged={assignments.refetch} />
