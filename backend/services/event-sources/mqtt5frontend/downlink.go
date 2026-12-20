@@ -11,11 +11,13 @@ import (
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
+
+	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
 const (
 	originHeader     = "Devicechain-Mqtt5-Origin"
-	qosHeader        = "Devicechain-Mqtt5-Qos"
+	qosHeader        = messaging.MQTT5HeaderQoS
 	propertiesHeader = "Devicechain-Mqtt5-Properties"
 
 	maxDownlinkInflight = 256

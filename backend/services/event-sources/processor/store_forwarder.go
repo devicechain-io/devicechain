@@ -109,7 +109,7 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 		Key:     []byte(device),
 		Value:   msg.Value,
 		DedupID: msg.DedupID, // named by the reader over the store
-		Headers: msg.Headers,
+		Headers: messaging.StampDeviceAccepted(msg.Headers, msg.AppendTime),
 	}
 	if err := f.writer.WriteToDevice(core.WithTenant(ctx, tenant), device, out); err != nil {
 		f.failUntil = time.Now().Add(storeForwarderBackoff)

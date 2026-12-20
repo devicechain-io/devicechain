@@ -38,17 +38,22 @@ type stmtCounter struct {
 
 var stmtCounterSeq atomic.Int64
 
-// countQueries registers a statement recorder on the Api's database.
+// countQueries registers a statement recorder on the Api's database: Find and First run the
+// query callbacks, Scan and Row the row callbacks, and both are statements a lookup pays for.
 func countQueries(t *testing.T, api *Api) *stmtCounter {
 	t.Helper()
 	c := &stmtCounter{}
-	name := fmt.Sprintf("test:count-queries-%d", stmtCounterSeq.Add(1))
-	if err := api.RDB.Database.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
+	record := func(tx *gorm.DB) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.sql = append(c.sql, tx.Statement.SQL.String())
-	}); err != nil {
+	}
+	name := fmt.Sprintf("test:count-queries-%d", stmtCounterSeq.Add(1))
+	if err := api.RDB.Database.Callback().Query().After("gorm:query").Register(name, record); err != nil {
 		t.Fatalf("register statement counter: %v", err)
+	}
+	if err := api.RDB.Database.Callback().Row().After("gorm:row").Register(name, record); err != nil {
+		t.Fatalf("register row statement counter: %v", err)
 	}
 	return c
 }
@@ -112,7 +117,7 @@ func seedCredentialFixtureWithDeviceToken(t *testing.T, api *Api, stmts *stmtCou
 
 func newSQLiteCredentialFixture(t *testing.T) credFixture {
 	t.Helper()
-	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{})...)
+	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{})...)
 	return seedCredentialFixture(t, api, countQueries(t, api))
 }
 
@@ -177,6 +182,32 @@ func TestResolvingACredentialForTheCalloutIsOneStatement(t *testing.T) {
 		t.Fatalf("resolve: got (%v, %q, %v), want dev with its stored digest", d, stored, err)
 	}
 	requireOneJoinedStatement(t, f, "callout resolve")
+}
+
+// No connect lookup reads the hardware-replacement journal: the callout reads it once a connect is
+// authenticated (ConnectReplacement), so a wrong password, an unknown username and every event
+// check cost the one lookup statement and nothing more.
+func TestConnectLookupsDoNotReadTheReplacementJournal(t *testing.T) {
+	f := newSQLiteCredentialFixture(t)
+	now := time.Now()
+	if _, _, err := f.api.ResolveDeviceCredential(f.ctx, basic("cred-1", "wrong"), now); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	requireOneJoinedStatement(t, f, "password connect resolve")
+	f.stmts.reset()
+	d, err := f.api.AuthenticateDeviceConnect(f.ctx, accessToken("tok-1-0123456789abcdefghij"), now)
+	if err != nil || d.ConnectCredentialID == 0 {
+		t.Fatalf("access-token connect: %v, credential id %d", err, d.ConnectCredentialID)
+	}
+	requireOneJoinedStatement(t, f, "access-token connect")
+	f.stmts.reset()
+	if got := f.api.ConnectReplacement(f.ctx, d); got != 0 {
+		t.Fatalf("a device never replaced has replacement %d", got)
+	}
+	taken := f.stmts.taken()
+	if len(taken) != 1 || !strings.Contains(taken[0], "device_replacements") {
+		t.Fatalf("control: the grant's read is one statement over the journal, got %v", taken)
+	}
 }
 
 // bigMetadata is a 64 KiB JSON document: the kind of metadata the connect lookup must not
