@@ -308,6 +308,73 @@ say() { :; }
             assert receipt.read_text() == f"1234.2 {CANDIDATE} {sha} upgrade-{phase} skipped\n"
 
 
+RECEIPT_CALL = '-es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq'
+
+
+def provider_receipt_controls(tmp):
+    """Run hack/lib/provider-console-receipt.jq against good and bad companions, then prove the
+    battery itself can fail: a filter that is removed or always true must be caught by it."""
+    index, child, archive = "sha256:" + "b" * 64, "sha256:" + "c" * 64, "c" * 64
+    repos = ["dc-nats-server", "fleet-provider", "frontend", "operator", "user-management"]
+    refs = {r: f"ghcr.io/devicechain-io/{r}@{index}" for r in repos}
+    names = dict(
+        checks=["networkPolicy", "backendTLS", "ordinary", "interrupt", "retry", "publication"],
+        judges=["exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases"],
+        controls=["early-console", "early-issuer", "wrong-leaf", "bad-callback", "extra-grant",
+                  "surviving-grant", "changed-spec", "skip-empty"])
+    good = dict(session="session", archive="sha256:" + archive, manifest=index, retries=0,
+                checks=dict.fromkeys(names["checks"], "passed"), judges=dict.fromkeys(names["judges"], "passed"),
+                controls=dict.fromkeys(names["controls"], "rejected"),
+                images={r: dict(index=index, runtime=child, platform=child) for r in repos})
+    env = dict(os.environ, PROVIDER_ARCHIVE_SHA=archive, PROVIDER_MANIFEST=index, PROVIDER_REFS=json.dumps(refs))
+
+    def accepts(filter_file, doc, session="session", env=env, many=False):
+        data = "\n".join(json.dumps(d) for d in (doc if many else [doc]))
+        result = subprocess.run(["jq", "-es", "-L", "hack/lib", "--arg", "session", session, "-f", filter_file],
+                                input=data.encode(), capture_output=True, env=env, check=False)
+        assert result.returncode in (0, 1, 4), result.stderr.decode(errors="replace")
+        return result.returncode == 0  # the callers test the exit status of -e
+
+    bad = {}
+    for key in good:
+        bad["without " + key] = dict(doc={k: v for k, v in good.items() if k != key})
+    bad["extra key"] = dict(doc=dict(good, cookie="private"))
+    bad["stale session"] = dict(doc=good, session="stale")
+    bad["negative retries"] = dict(doc=dict(good, retries=-1))
+    bad["fractional retries"] = dict(doc=dict(good, retries=0.5))
+    bad["string retries"] = dict(doc=dict(good, retries="0"))
+    for group in names:
+        for name in names[group]:
+            bad[f"{group}.{name} skipped"] = dict(doc=dict(good, **{group: dict(good[group], **{name: "skipped"})}))
+    bad["image index differs"] = dict(doc=dict(good, images=dict(good["images"], operator=dict(
+        good["images"]["operator"], index="sha256:" + "d" * 64))))
+    bad["runtime is neither"] = dict(doc=dict(good, images=dict(good["images"], operator=dict(
+        good["images"]["operator"], runtime="sha256:" + "e" * 64))))
+    bad["another archive"] = dict(doc=dict(good, archive="sha256:" + "f" * 64))
+    bad["another manifest"] = dict(doc=dict(good, manifest="sha256:" + "f" * 64))
+    bad["ref for another index"] = dict(doc=good, env=dict(env, PROVIDER_REFS=json.dumps(
+        dict(refs, operator="ghcr.io/devicechain-io/operator@sha256:" + "f" * 64))))
+    bad["two documents"] = dict(doc=[good, good], many=True)
+    bad["no document"] = dict(doc=[], many=True)
+
+    def battery(filter_file):
+        """The cases a filter wrongly accepts; a filter that wrongly rejects the good one is an error."""
+        assert accepts(filter_file, good), f"{filter_file} rejects the good companion"
+        return [name for name, case in bad.items() if accepts(filter_file, **case)]
+
+    real = "hack/lib/provider-console-receipt.jq"
+    assert battery(real) == [], battery(real)
+    # Negative controls: the same battery must go red on a removed or always-true filter.
+    for label, body in (("always true", "true"), ("no filter", "."), ("session only", "length == 1 and .[0].session == $session")):
+        mutant = tmp / "receipt-mutant.jq"
+        mutant.write_text(body + "\n", encoding="utf-8")
+        assert battery(str(mutant)), f"receipt battery cannot tell the {label} filter from the real one"
+    # Both places that publish or check the receipt must name this very filter.
+    for source in ("hack/stamped-candidate.sh", "hack/lib/provider-console-live.sh"):
+        assert "provider-console-receipt.jq" in Path(source).read_text(encoding="utf-8"), source
+    assert RECEIPT_CALL in Path("hack/stamped-candidate.sh").read_text(encoding="utf-8")
+
+
 def jq_sources(intake):
     """Read the actual filters in the parts introduced for candidate qualification."""
     upgrade = Path("hack/upgrade-rig.sh").read_text(encoding="utf-8")
@@ -363,7 +430,9 @@ def jq_controls(tmp, intake):
                 tail = text[command.end():]
                 # File-based programs are replayed separately. The old image
                 # controls are already exercised by upgrade-rig selftest.
-                assert tail.startswith(("-e -f ", '"$change"')), (source, tail.splitlines()[0])
+                # The provider-console receipt filter is run for real, good and bad, by
+                # provider_receipt_controls below.
+                assert tail.startswith(("-e -f ", '"$change"', RECEIPT_CALL)), (source, tail.splitlines()[0])
         for call in calls:
             program = call["program"].strip("'").strip()
             if program == '"$defect"':
@@ -408,6 +477,7 @@ def main():
         fixture_controls(tmp)
         upgrade_controls()
         jq_controls(tmp, intake)
+        provider_receipt_controls(tmp)
 
 
 if __name__ == "__main__":
