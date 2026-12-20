@@ -3671,7 +3671,7 @@ dcctl instances release <instance> [flags]
 
 启动或继续整个集群的 Instance 存储重写。
 
-当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，可再次运行该命令继续。
+当 `dcctl install` 将现有 CRD 的存储版本切换为 `v1` 后，运行 `dcctl instances rewrite-storage --kube-context <context>`。该命令使用经过验证的控制平面快照回执，持有集群锁，通过 `v1` 端点重写 Instance，重新列出并核查对象，然后从 `status.storedVersions` 中移除 `v1beta1`。如果重写中断，请重新运行该命令。如果命令报告 `[v1]` 但缺少有效的重写证明，请按提示将 `v1beta1` 恢复到 CRD 的 `status.storedVersions`，然后重试。
 
 升级到 v2 需要证明仅使用 `v1` 存储。如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。
 

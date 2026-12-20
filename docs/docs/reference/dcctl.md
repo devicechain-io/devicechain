@@ -3677,7 +3677,8 @@ Run dcctl instances rewrite-storage --kube-context \<context> after dcctl instal
 an existing CRD to v1 storage. The command uses the verified control-plane snapshot
 receipt, holds the cluster lock, rewrites Instances through the v1 endpoint, checks a
 fresh inventory, and removes v1beta1 from status.storedVersions. Rerun it to resume an
-interrupted rewrite.
+interrupted rewrite. If the command reports [v1] without valid rewrite proof, follow its
+instruction to restore v1beta1 to the CRD's status.storedVersions, then rerun it.
 
 A v2 upgrade requires proof of v1-only storage. For a CRD created with v1 storage, the
 checkpoint written by dcctl install already provides that proof.
