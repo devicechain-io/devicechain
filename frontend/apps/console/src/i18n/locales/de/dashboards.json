@@ -1,4 +1,5 @@
 {
+  "canvasLabelOverflow": "Der Beschriftungstext wird abgeschnitten. Vergrößere die Höhe des Widgets, verkleinere die Schrift oder kürze den Text.",
   "widgetTypeAlarmTimeline": "Alarm-Zeitachse",
   "widgetTypePresenceTransitions": "Verbindungswechsel",
   "widgetLabelCommandConfirmation": "Vor dem Senden bestätigen",

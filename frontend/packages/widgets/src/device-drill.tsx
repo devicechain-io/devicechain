@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from './controls/base';
 import { isValidToken } from '@devicechain/client';
 import type { WidgetInstance } from '@devicechain/dashboards';
 import { css, fontVar, optString, spaceVar, useWidgetSelect, viewerLocale } from '@devicechain/widget-sdk';
@@ -32,7 +33,7 @@ export function DeviceDrill({ widget, children, boardLink = true }: { widget: Wi
   return (
     <div style={{ display: 'grid', gridTemplateRows: 'minmax(0, 1fr) auto', height: '100%', minWidth: 0 }}>
       {children}
-      <button
+      <Button
         type="button"
         onClick={linked ? () => linked(deviceToken) : choose}
         style={{
@@ -42,7 +43,7 @@ export function DeviceDrill({ widget, children, boardLink = true }: { widget: Wi
         }}
       >
         {linked ? openBoardLabel() : deviceSelectLabel(deviceToken)}
-      </button>
+      </Button>
     </div>
   );
 }

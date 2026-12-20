@@ -1,7 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Button } from '../../../packages/widgets/src/controls/base';
+import { Select } from '../../../packages/widgets/src/controls/select';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { readSharedBoard, ShareUnavailable, type SharedBoard, type SharePreset } from './share-api';
@@ -13,6 +15,7 @@ const PRESETS = { HOUR: 'shareHour', SIX_HOURS: 'shareSixHours', DAY: 'shareDay'
 
 export function SharedDashboard({ credential }: { credential: string | null }) {
   const { t } = useTranslation('view');
+  const rangeId = useId();
   const [state, setState] = useState<ShareState>(null);
   const [preset, setPreset] = useState<SharePreset>('HOUR');
   const [revision, setRevision] = useState(0);
@@ -46,22 +49,20 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
         <h1>{board?.payload.title || t('shareTitle')}</h1>
         <div className="share-actions">
           {board?.payload.widgets.some((widget) => widget.type === 'timeseries-chart') && (
-            <label>
-              {t('timeRange')}
-              <select value={preset} onChange={(event) => {
-                setState(null);
-                setPreset(event.target.value as SharePreset);
-              }}>
-                {Object.entries(PRESETS).map(([value, label]) => (
-                  <option key={value} value={value}>{t(label)}</option>
-                ))}
-              </select>
-            </label>
+            <div className="share-range">
+              <label htmlFor={rangeId}>{t('timeRange')}</label>
+              <Select id={rangeId} value={preset}
+                options={Object.entries(PRESETS).map(([value, label]) => ({ value, label: t(label) }))}
+                onValueChange={(value) => {
+                  setState(null);
+                  setPreset(value as SharePreset);
+                }} />
+            </div>
           )}
-          <button type="button" disabled={!state} onClick={() => {
+          <Button type="button" disabled={!state} onClick={() => {
             setState(null);
             setRevision((current) => current + 1);
-          }}>{t('shareRefresh')}</button>
+          }}>{t('shareRefresh')}</Button>
         </div>
       </header>
       {!state && <p role="status">{t('shareLoading')}</p>}

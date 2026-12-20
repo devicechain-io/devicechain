@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { hasAuthority, isScoped } from '@devicechain/client';
+import { lazy, Suspense, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentUser } from '@/auth/CurrentUserProvider';
@@ -10,7 +11,7 @@ import { PageShell } from '@/components/ui/page-shell';
 import { getAgentApprovalAccess } from '@/lib/api/agent-policy';
 import { listDashboards } from '@/lib/api/dashboard-list';
 import { listDevices } from '@/lib/api/device-management';
-import { AREA, useAreaStatus } from '@/lib/capabilities';
+import { AREA, useAreaStatus, useFunctionalAreaStatus } from '@/lib/capabilities';
 import { useQuery } from '@/lib/hooks/use-query';
 import { COMMAND_PROPOSAL_AREA } from '@/lib/proposal-areas';
 import { mayWrite } from '@/lib/scope';
@@ -25,6 +26,7 @@ const homeBody = 'w-full max-w-7xl space-y-4 px-4 sm:px-6';
 const attentionGrid = 'grid items-start gap-4 min-[960px]:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]';
 const workGrid = 'grid gap-4 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))]';
 const alarmProposalArea = 'device-management';
+const DemoPanel = lazy(() => import('./home/demo/DemoPanel'));
 
 export default function Home() {
   const { t } = useTranslation(['home', 'common']);
@@ -40,15 +42,24 @@ export default function Home() {
   const canManageDashboards = mayWrite(claims, 'dashboard:write');
   const updates = useUpdateAccess();
   const commandArea = useAreaStatus(AREA.commandDelivery);
+  const demoDeviceArea = useFunctionalAreaStatus('device-management');
+  const demoSourcesArea = useFunctionalAreaStatus('event-sources');
+  const demoEventArea = useFunctionalAreaStatus('event-management');
+  const demoProcessingArea = useFunctionalAreaStatus('event-processing');
+  const demoDashboardArea = useFunctionalAreaStatus('dashboard-management');
+  const canRunDemo = canReadDevices && canReadAlarms && canReadEvents && canReadDashboards &&
+    canManageDevices && canManageDashboards && !claims?.agentOrigin &&
+    [demoDeviceArea, demoSourcesArea, demoEventArea, demoProcessingArea, demoDashboardArea].every((area) => area === 'available');
   const canReviewAlarms = !scoped && canReadAlarms && hasAuthority(claims, 'alarm:write');
   const canReviewCommands = !scoped && commandArea === 'available' &&
     hasAuthority(claims, 'command:read') && hasAuthority(claims, 'command:write');
   const checkRegistry = canReadDevices && !scoped;
   const devices = useQuery(() => checkRegistry
     ? readPanel(() => listDevices({ pageNumber: 1, pageSize: 2 }))
-    : Promise.resolve(null), [], [checkRegistry]);
+    : Promise.resolve(null), [checkRegistry], [claims?.tenant]);
   const registry = devices.current?.results;
   const empty = registry?.length === 0;
+  const showSetup = empty || (devices.loading && devices.data?.results.length === 0);
   const firstDevice = registry?.length === 1 ? registry[0] : undefined;
   const dashboards = useQuery(() => canReadDashboards
     ? readPanel(async () => {
@@ -56,7 +67,7 @@ export default function Home() {
       return canManageDashboards ? results : results.filter((row) => row.publishedVersion != null);
     })
     : Promise.resolve(null), [], [canReadDashboards, canManageDashboards]);
-  const checkingRegistry = checkRegistry && devices.loading;
+  const checkingRegistry = checkRegistry && devices.loading && devices.data === null;
   const checkApprovals = !checkingRegistry && !empty && (canReviewAlarms || canReviewCommands);
   const approvalAccess = useQuery(() => checkApprovals ? readPanel(getAgentApprovalAccess) : Promise.resolve(null),
     [], [checkApprovals]);
@@ -67,17 +78,28 @@ export default function Home() {
   const showBulk = canReadDevices && !scoped;
   const showDisconnects = canReadState && canReadEvents;
   const showDashboards = canReadDashboards && dashboards.current !== null;
+  const refreshRegistry = devices.refetch;
+  const refreshDashboards = dashboards.refetch;
+  const refreshDemoResources = useCallback(() => {
+    refreshRegistry();
+    refreshDashboards();
+  }, [refreshRegistry, refreshDashboards]);
+  const demo = canRunDemo && claims && (
+    <Suspense fallback={null}>
+      <DemoPanel key={claims.tenant} tenant={claims.tenant} inline={showSetup} onResourcesChanged={refreshDemoResources} />
+    </Suspense>
+  );
 
   return (
     <PageShell
       title={user ? t('common:homeWelcome', { name: user.displayName }) : t('common:homeWelcomeAnon')}
-      description={t(empty ? 'setupIntro' : 'overviewIntro')}
+      description={t(showSetup ? 'setupIntro' : 'overviewIntro')}
       banner="dashboard"
       bodyClassName={homeBody}
     >
       {checkingRegistry ? <LoadingState description={t('checkingFleet')} className="h-24" /> : (
         <>
-          {(empty || firstDevice && (canManageDevices || canManageDashboards)) && (
+          {(showSetup || firstDevice && (canManageDevices || canManageDashboards)) && (
             <GettingStarted
               device={firstDevice}
               canManageDevices={canManageDevices}
@@ -85,10 +107,13 @@ export default function Home() {
               canReadDashboards={canReadDashboards}
               canManageDashboards={canManageDashboards}
               dashboards={dashboards}
-            />
+            >
+              {showSetup && demo}
+            </GettingStarted>
           )}
-          {!empty && (
+          {!showSetup && (
             <>
+              {demo}
               {devices.error && <PanelNote>{t('fleetUnknown')}</PanelNote>}
               <Totals canReadDevices={checkRegistry} canReadState={canReadState && !scoped} canReadAlarms={canReadAlarms} />
               <div className={attentionGrid}>

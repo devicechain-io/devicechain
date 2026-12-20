@@ -127,19 +127,20 @@ export function AlarmsPanel({ canReadDevices }: { canReadDevices: boolean }) {
 
 export function DisconnectsPanel({ canReadDevices }: { canReadDevices: boolean }) {
   const { t } = useTranslation('home');
-  const query = useQuery(() => readPanel(() => recentDisconnects(Date.now())));
+  const query = useQuery(() => readPanel(() => recentDisconnects(Date.now(), canReadDevices)), [], [canReadDevices]);
   return (
     <Panel title={t('disconnects')} description={t('disconnectsDescription')} query={query}>
       {({ rows, limited, missingState }) => (
         <>
           {rows.length > 0 ? (
             <ul className={rowListClass}>
-              {rows.map(({ deviceToken, presenceTime }) => (
+              {rows.map(({ deviceToken, name, presenceTime }) => (
                 <li key={deviceToken} className={rowClass}>
                   <div className="min-w-0 break-words">
                     {canReadDevices
-                      ? <PanelLink to={`/devices/${encodeURIComponent(deviceToken)}?tab=connectivity`}>{deviceToken}</PanelLink>
+                      ? <PanelLink to={`/devices/${encodeURIComponent(deviceToken)}?tab=connectivity`}>{name || deviceToken}</PanelLink>
                       : <span className="font-medium">{deviceToken}</span>}
+                    {canReadDevices && name && <span className="mt-0.5 block text-sm text-muted-foreground">{deviceToken}</span>}
                   </div>
                   <span className="shrink-0 text-xs text-muted-foreground"><Age value={presenceTime} /></span>
                 </li>

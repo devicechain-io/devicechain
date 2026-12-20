@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { GraphQLRequestError } from '@devicechain/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { resetAlarmNamesSupport } from '@/lib/api/alarms';
 import Home from './Home';
 
@@ -14,14 +15,16 @@ const mock = vi.hoisted(() => ({
   authorities: ['*'],
   scopeAnchors: [] as string[],
   updates: 'available',
+  demoAreas: [] as string[],
 }));
 vi.mock('@/auth/AuthProvider', () => ({
-  useAuth: () => ({ claims: { username: 'ann', authorities: mock.authorities, scopeAnchors: mock.scopeAnchors } }),
+  useAuth: () => ({ claims: { tenant: 'home-test', username: 'ann', authorities: mock.authorities, scopeAnchors: mock.scopeAnchors } }),
 }));
 vi.mock('@/auth/CurrentUserProvider', () => ({ useCurrentUser: () => ({ displayName: 'Ann' }) }));
 vi.mock('@/lib/capabilities', () => ({
   AREA: { updateManagement: 'update-management', commandDelivery: 'command-delivery' },
   useAreaStatus: (area: string) => area === 'update-management' ? mock.updates : 'available',
+  useFunctionalAreaStatus: (area: string) => mock.demoAreas.includes(area) ? 'available' : 'unknown',
 }));
 vi.mock('@devicechain/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/client')>();
@@ -33,8 +36,8 @@ const page = (results: unknown[], totalRecords: number | null = results.length) 
 });
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const forbidden = () => new GraphQLRequestError('Forbidden', 200, [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }]);
-const renderHome = () => render(<MemoryRouter><Home /></MemoryRouter>);
-type Args = { criteria?: Record<string, unknown>; deviceTokens?: string[] };
+const renderHome = () => render(<MemoryRouter><ConfirmProvider><Home /></ConfirmProvider></MemoryRouter>);
+type Args = { criteria?: Record<string, unknown>; deviceTokens?: string[]; tokens?: string[] };
 let calls: { op: string; args: Args }[];
 let answer: Record<string, (args: Args) => unknown>;
 
@@ -43,6 +46,7 @@ beforeEach(() => {
   mock.authorities = ['*'];
   mock.scopeAnchors = [];
   mock.updates = 'available';
+  mock.demoAreas = [];
   calls = [];
   const proposal = (token: string) => ({
     token, state: 'PROPOSED', kind: 'ALARM_ACK', proposerClient: token, proposerPrincipal: 'lee',
@@ -50,6 +54,7 @@ beforeEach(() => {
   });
   answer = {
     Devices: () => ({ devices: page([{ token: 'pump-1' }, { token: 'pump-2' }], 82) }),
+    DeviceNames: () => ({ devicesByToken: [] }),
     DeviceTypes: () => ({ deviceTypes: page([{ token: 'pump' }]) }),
     AlarmsNamed: () => ({ alarms: page([{
       token: 'high-temp', alarmKey: 'High temperature', originatorType: 'DEVICE', originatorToken: 'pump-1',
@@ -98,6 +103,38 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Console home', () => {
+  it('offers the live demo only with a whole-tenant grant, every required authority and all five areas', async () => {
+    const authorities = ['device:read', 'device:write', 'dashboard:read', 'dashboard:write', 'event:read', 'alarm:read'];
+    const areas = ['device-management', 'event-sources', 'event-management', 'event-processing', 'dashboard-management'];
+    answer.Devices = () => ({ devices: page([]) });
+    mock.authorities = authorities;
+    mock.demoAreas = areas;
+    renderHome();
+    expect(await screen.findByRole('button', { name: 'Start live demo' })).toBeTruthy();
+    cleanup();
+
+    for (const missing of authorities) {
+      mock.authorities = authorities.filter((authority) => authority !== missing);
+      renderHome();
+      await screen.findByRole('heading', { name: missing === 'device:read' ? 'Welcome, Ann' : 'Get started' });
+      expect(screen.queryByRole('button', { name: 'Start live demo' })).toBeNull();
+      cleanup();
+    }
+    mock.authorities = authorities;
+    for (const missing of areas) {
+      mock.demoAreas = areas.filter((area) => area !== missing);
+      renderHome();
+      await screen.findByRole('heading', { name: 'Get started' });
+      expect(screen.queryByRole('button', { name: 'Start live demo' })).toBeNull();
+      cleanup();
+    }
+    mock.demoAreas = areas;
+    mock.scopeAnchors = ['customer:north'];
+    renderHome();
+    await screen.findByRole('heading', { name: 'Welcome, Ann' });
+    expect(screen.queryByRole('button', { name: 'Start live demo' })).toBeNull();
+  });
+
   it('shows latest active alarms, current disconnects, running work and dashboard links with bounded reads', async () => {
     renderHome();
     expect((await screen.findByRole('link', { name: 'High temperature on pump-1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
@@ -132,6 +169,48 @@ describe('Console home', () => {
     expect(calls.filter(({ op, args }) => op === 'Alarms' && args.criteria?.pageSize === 1)).toHaveLength(5);
   });
 
+  it('requests names once for every displayed disconnect and keeps the token visible', async () => {
+    answer.StateChangeEvents = () => ({ stateChangeEvents: page(
+      ['pump-1', 'pump-2', 'pump-3', 'pump-4', 'pump-5', 'pump-6', 'pump-1']
+        .map((deviceToken) => ({ deviceToken, state: 'DISCONNECTED' })),
+    ) });
+    answer.DeviceStatesByDeviceToken = ({ deviceTokens = [] }) => ({ deviceStatesByDeviceToken:
+      deviceTokens.map((deviceToken, index) => ({
+        deviceToken, active: false, presenceSource: 'ASSERTED', presenceTime: ago(index + 1),
+      })),
+    });
+    answer.DeviceNames = () => ({ devicesByToken: [
+      { token: 'pump-2', name: '  ' },
+      { token: 'pump-1', name: 'Intake pump' },
+    ] });
+    renderHome();
+    const panel = within((await screen.findByRole('heading', { name: 'Recent disconnects' })).closest('section')!);
+    const named = await panel.findByRole('link', { name: 'Intake pump' });
+    expect(named.getAttribute('href')).toBe('/devices/pump-1?tab=connectivity');
+    expect(within(named.closest('li')!).getByText('pump-1')).toBeTruthy();
+    expect(panel.getByRole('link', { name: 'pump-2' })).toBeTruthy();
+    expect(panel.getByRole('link', { name: 'pump-3' })).toBeTruthy();
+    expect(panel.queryByText('pump-6')).toBeNull();
+    expect(calls.filter(({ op }) => op === 'DeviceNames').map(({ args }) => args.tokens))
+      .toEqual([['pump-1', 'pump-2', 'pump-3', 'pump-4', 'pump-5']]);
+  });
+
+  it('keeps the token link when the device-name batch fails', async () => {
+    answer.DeviceNames = () => { throw new Error('registry unavailable'); };
+    renderHome();
+    expect((await screen.findByRole('link', { name: 'pump-1' })).getAttribute('href'))
+      .toBe('/devices/pump-1?tab=connectivity');
+    expect(calls.filter(({ op }) => op === 'DeviceNames')).toHaveLength(1);
+  });
+
+  it('shows the plain token without querying the registry for a caller without device read', async () => {
+    mock.authorities = ['state:read', 'event:read'];
+    renderHome();
+    expect(await screen.findByText('pump-1')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'pump-1' })).toBeNull();
+    expect(calls.some(({ op }) => op === 'DeviceNames')).toBe(false);
+  });
+
   it('hides a refused total, shows a failed one as unknown and never as zero, and reads only what the caller may', async () => {
     answer.AlarmsNamed = () => ({ alarms: page([]) });
     answer.Alarms = ({ criteria }) => {
@@ -153,6 +232,16 @@ describe('Console home', () => {
     await screen.findByRole('link', { name: 'Critical: 2' });
     expect(calls.some(({ op }) => ['Devices', 'DeviceStateCount'].includes(op))).toBe(false);
     expect(screen.queryByRole('link', { name: /^Devices/ })).toBeNull();
+  });
+
+  it('shows a missing presence count as unknown and a reported zero as zero', async () => {
+    answer.DeviceStateCount = ({ criteria }) => ({
+      deviceStates: { pagination: { totalRecords: criteria?.active ? 0 : null } },
+    });
+    renderHome();
+    const totals = await screen.findByRole('navigation', { name: 'Totals' });
+    expect(await within(totals).findByRole('link', { name: 'Online: 0' })).toBeTruthy();
+    expect(within(totals).getByRole('link', { name: 'Offline: —' })).toBeTruthy();
   });
 
   it('names the alarm and its device when the service has the names, and falls back to key and token when it has none', async () => {

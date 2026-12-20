@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -231,5 +232,49 @@ else:
 	cmd.Stdin = strings.NewReader(probe)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("ci-complete fixture launcher: %v\n%s", err, out)
+	}
+}
+
+// A module that replaces another one goes untidy in its OWN go.sum when the replaced module gains a
+// requirement, while its own files stay untouched. The tidy guard therefore has to be selected by
+// any go.mod or go.sum change and judge every module, and it must not be excluded as CI-only.
+func TestTidyGuardIsSelectedByAnyModuleFileChange(t *testing.T) {
+	script, err := os.ReadFile("../../../../hack/pre-pr.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row string
+	for _, line := range strings.Split(string(script), "\n") {
+		if strings.HasPrefix(line, "go-mod-tidy|") {
+			row = strings.TrimRight(line, "\r")
+		}
+	}
+	if row == "" {
+		t.Fatal("pre-pr.sh has no go-mod-tidy check")
+	}
+	// check_regex: everything after the third |, re-joined.
+	fields := strings.Split(row, "|")
+	selecting := regexp.MustCompile(strings.Join(fields[3:], "|"))
+	for _, path := range []string{
+		"backend/services/device-state/go.mod",
+		"backend/services/device-state/go.sum",
+		"backend/services/event-processing/go.sum",
+		"go.work",
+		"hack/check-go-mod-tidy.sh",
+	} {
+		if !selecting.MatchString(path) {
+			t.Errorf("a change to %s does not select the tidy guard", path)
+		}
+	}
+	for _, path := range []string{"backend/core/rdb/rdb.go", "docs/docs/index.md", "go.work.sum"} {
+		if selecting.MatchString(path) {
+			t.Errorf("a change to %s selects the tidy guard", path)
+		}
+	}
+	if strings.Contains(string(script), "\ncheck-go-mod-tidy.sh|") {
+		t.Error("check-go-mod-tidy.sh is still listed in EXCLUDED_GUARDS")
+	}
+	if !strings.Contains(string(script), "\nrun_go_mod_tidy() {") {
+		t.Error("pre-pr.sh has no run_go_mod_tidy")
 	}
 }

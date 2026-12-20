@@ -24,7 +24,7 @@ Certificate authentication is arriving in stages. In the console you can create 
 certificate credentials to devices and create certificate provisioning profiles. A device whose
 certificate is registered as a credential can connect to the MQTT broker with it, and a device whose
 certificate chains to a certificate profile's trust anchor registers itself on its first connect.
-In-place certificate renewal is available as an opt-in Preview through GraphQL. See [What works today with certificates](#certificates-today).
+In-place certificate renewal is available as an opt-in Preview in the Console and through GraphQL. See [What works today with certificates](#certificates-today).
 :::
 
 ## Provisioning profiles {#provisioning-profiles}
@@ -157,6 +157,18 @@ That rule shows where you expect a device for such a profile. In the device form
 id** to the certificate's common name and leave the token empty, or set the token to the derived
 value. A device expected for a certificate profile cannot change its external id afterwards. A tenant
 may hold up to eight certificate profiles.
+
+Open a certificate profile and find **Certificate renewal** (Preview). Members with `device:write`
+can change the policy using **Save renewal settings**.
+
+- **Allow in-place certificate renewal** is off by default.
+- **Grace period** is zero by default. Enter it in hours or days, up to seven days; it is stored as
+  whole seconds. It allows renewal for that long after the old certificate expires. The grace period never extends authentication.
+- **Retire the old certificate when the replacement first connects successfully** is off by
+  default. When off, the old certificate expires on schedule.
+
+For replacement requirements and the restriction on OCSP-enabled anchors, see
+[Renew a certificate in place](../guides/device-x509.md#renewal).
 
 ## What works today with certificates {#certificates-today}
 

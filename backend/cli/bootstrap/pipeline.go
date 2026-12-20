@@ -296,6 +296,8 @@ type State struct {
 	// switched on. Both are read for the downgrade precheck (envelopedowngrade.go).
 	FromImageVersion    string
 	EnvelopesResolvedOn bool
+	// Set by the live Helm bridge check, including on an admitted retry.
+	drainDeviceWriters func(context.Context) error
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
 	// EnvelopesEnabledAt and EnvelopesOffMarks are the Instance's envelope annotations.

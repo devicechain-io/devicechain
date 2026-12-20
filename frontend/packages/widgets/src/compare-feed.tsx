@@ -60,6 +60,7 @@ import { Explained } from './no-reading';
 import { aggregateStrings } from './aggregate-strings';
 import { newestActual, readingStrings, useReadingRefresh, type ReadingLoad } from './reading-feeds';
 import { chartHistory, chartInterval, wantsExactSeed, type BucketStat } from './reading-options';
+import { Tooltip } from './controls/tooltip';
 
 export const FLUSH_MS = 250;
 const MINUTE_MS = 60_000;
@@ -390,9 +391,8 @@ function CompareBody({
   if (historyFailed > 0) facts.push({ full: statistic ? words.failed(undefined) : strings.historyFailed(historyFailed), short: strings.historyFailedShort(historyFailed) });
   if (thresholds.length > 0) facts.push({ full: statistic ? strings.thresholdShort : strings.thresholdNote, short: strings.thresholdShort });
   const badge = (
-    <span
+    <Tooltip text={statistic ? bucketText : strings.bucketedTitle(bucket)}><span
       data-compare-bucket={bucket}
-      title={statistic ? bucketText : strings.bucketedTitle(bucket)}
       style={{
         padding: `0 ${spaceVar(1)}`,
         fontSize: fontVar('xs'),
@@ -403,7 +403,7 @@ function CompareBody({
       }}
     >
       {bucketText}
-    </span>
+    </span></Tooltip>
   );
   const noteStyle = { flexShrink: 0, padding: `${spaceVar(1)} ${spaceVar(2)}`, fontSize: fontVar('xs'), color: css('muted-foreground') } as const;
   return (
@@ -416,17 +416,17 @@ function CompareBody({
           the width (five devices on a phone) and where a threshold's label sits, and the badge
           covered both. */}
       {compact ? (
-        <div data-compare-notes={facts.length > 0 ? '' : undefined} data-compare-compact="" title={facts.map((f) => f.full).join(' ')} style={noteStyle}>
+        <Tooltip text={facts.map((f) => f.full).join(' ')}><div data-compare-notes={facts.length > 0 ? '' : undefined} data-compare-compact="" style={noteStyle}>
           {badge}
           {facts.map((f) => ` · ${f.short}`).join('')}
-        </div>
+        </div></Tooltip>
       ) : (
-        <div data-compare-notes={facts.length > 0 ? '' : undefined} title={facts.length > 0 ? facts.map((f) => f.full).join(' ') : undefined} style={noteStyle}>
+        <Tooltip text={facts.length > 0 ? facts.map((f) => f.full).join(' ') : undefined}><div data-compare-notes={facts.length > 0 ? '' : undefined} style={noteStyle}>
           <div>{badge}</div>
           {facts.map((f) => (
             <div key={f.full}>{f.full}</div>
           ))}
-        </div>
+        </div></Tooltip>
       )}
     </div>
   );

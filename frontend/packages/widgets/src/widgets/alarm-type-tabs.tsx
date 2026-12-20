@@ -20,6 +20,7 @@ import { useRef, type CSSProperties, type KeyboardEvent } from 'react';
 
 import { alarmStrings, type AlarmStrings } from '../alarm-strings';
 import { severityColor } from './severity';
+import { Button } from '../controls/base';
 
 export interface AlarmTypeTabsProps {
   // Every tab to show, All excluded.
@@ -86,7 +87,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
         const tab = token === null ? undefined : tabs[i - 1];
         const active = token === current;
         return (
-          <button
+          <Button
             key={token ?? '\u0000all'}
             ref={(el) => {
               if (el) refs.current.set(token, el);
@@ -106,7 +107,7 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
             {tab && tab.active > 0 ? (
               <Badge tab={tab} colors={severity} strings={strings} />
             ) : null}
-          </button>
+          </Button>
         );
       })}
     </div>

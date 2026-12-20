@@ -14,6 +14,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFleetLatestTwoConnectionsPostgres(t *testing.T) {
+	api := newPostgresProjectionApi(t, "fleetpool")
+	unit := "W"
+	for _, tenant := range fleetTenants {
+		seedFleetLatest(t, api, tenant, "meter", 1, 7, &unit, 0)
+	}
+	checkFleetLatestPool(t, api)
+}
+
 // The roster join, the FILTER aggregates and the unit checks are PostgreSQL SQL: jsonb_each_text,
 // a row-value IN and timestamptz comparison, none of which the SQLite fixtures evaluate.
 func TestFleetLatestOnPostgres(t *testing.T) {
@@ -34,7 +43,7 @@ func TestFleetLatestOnPostgres(t *testing.T) {
 	roster := map[string]uint64{"fresh-1": 1, "fresh-2": 2, "stale": 3, "missing": 4, "moved": 9}
 	api.FleetMembership = fleetRosterFunc(func() map[string]uint64 { return roster })
 	typ := "sensor"
-	got, err := api.readFleetLatestMeasurement(ctx, FleetLatestTarget{DeviceTypeToken: &typ}, "power", time.Minute)
+	got, err := api.readFleetLatestMeasurement(ctx, db, FleetLatestTarget{DeviceTypeToken: &typ}, "power", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, int32(5), got.VisibleMembers)
 	require.Equal(t, int32(2), got.Contributing)
@@ -46,7 +55,7 @@ func TestFleetLatestOnPostgres(t *testing.T) {
 
 	// A reused token with another incarnation contributes nothing.
 	roster = map[string]uint64{"fresh-1": 99, "fresh-2": 2}
-	got, err = api.readFleetLatestMeasurement(ctx, FleetLatestTarget{DeviceTypeToken: &typ}, "power", time.Minute)
+	got, err = api.readFleetLatestMeasurement(ctx, db, FleetLatestTarget{DeviceTypeToken: &typ}, "power", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, int32(1), got.Contributing)
 	require.Equal(t, 10.0, *got.Sum)
@@ -54,7 +63,7 @@ func TestFleetLatestOnPostgres(t *testing.T) {
 	// Mixed fresh units are refused.
 	seed("fresh-w", 5, 1, &w, 0)
 	roster = map[string]uint64{"fresh-1": 1, "fresh-w": 5}
-	_, err = api.readFleetLatestMeasurement(ctx, FleetLatestTarget{DeviceTypeToken: &typ}, "power", time.Minute)
+	_, err = api.readFleetLatestMeasurement(ctx, db, FleetLatestTarget{DeviceTypeToken: &typ}, "power", time.Minute)
 	var refusal *FleetLatestError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, "FLEET_MIXED_UNITS", refusal.Code)

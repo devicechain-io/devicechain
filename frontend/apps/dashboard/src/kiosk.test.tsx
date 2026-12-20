@@ -670,7 +670,7 @@ describe('the time range', () => {
     });
     const pill = document.querySelector('[data-time-range-absolute]') as HTMLElement;
     expect(pill.textContent).toContain(t('view:absFixed'));
-    expect(pill.getAttribute('title')).toContain('(UTC)');
+    expect(pill.getAttribute('aria-description')).toContain('(UTC)');
     expect(document.querySelector('[data-time-range-paused]')).toBeNull();
     expect(document.querySelector('[data-time-range-notice]')).toBeNull();
 

@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { reviewPath, reviewResponse, reviewRoutes, sessionToken, type ReviewState } from './review-fixtures';
+import { prepareReview, publicRoutes, reviewPath, reviewRoutes, type ReviewState } from './review-fixtures';
 import type { AxeResults, RunOnly } from 'axe-core';
 
 const axePath = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
@@ -104,73 +104,10 @@ const comparison = new Set([
   '/', '/devices', '/devices/:token', '/dashboards', '/approvals', '/alarms', '/events',
   '/members', '/roles', '/assets', '/admin/tenants', '/admin/tiers', '/admin/identities', '/admin/roles',
 ]);
-const publicRoutes = new Set(['/login', '/login/sso/complete', '/invitation']);
-
-async function prepare(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string) {
-  let route = initialRoute;
-  const api: { operation: string; errors: string[] }[] = [];
-  const errors: string[] = [];
-  const pending = new Set<string>();
-  let nextRequest = 0;
-  let lastResponse = Date.now();
-  page.on('pageerror', (error) => errors.push(error.message));
-  await page.routeWebSocket('**/api/**', (socket) => {
-    socket.onMessage((message) => {
-      const request = JSON.parse(String(message));
-      if (request.type === 'connection_init') socket.send(JSON.stringify({ type: 'connection_ack' }));
-    });
-  });
-  const origin = new URL(baseURL).origin;
-  await page.route('**/*', async (intercept) => {
-    const url = new URL(intercept.request().url());
-    if (url.origin !== origin) return intercept.abort();
-    if (!url.pathname.startsWith('/api/')) return intercept.continue();
-    const area = /^\/api\/(.+)\/graphql$/.exec(url.pathname)?.[1];
-    if (!area || intercept.request().method() !== 'POST') return intercept.fulfill({ status: 404 });
-    const body = intercept.request().postDataJSON();
-    const operation = body.operationName ?? /(?:query|mutation)\s+(\w+)/.exec(body.query)?.[1] ?? 'anonymous';
-    const key = `${operation}:${nextRequest++}`;
-    pending.add(key);
-    let result;
-    try {
-      result = await reviewResponse(area, body, state, route);
-    } catch (error) {
-      result = { errors: [{ message: `Review fixture: ${String(error)}` }] };
-    }
-    api.push({ operation, errors: result.errors?.map(({ message }) => message) ?? [] });
-    try {
-      await intercept.fulfill({ json: result });
-    } finally {
-      pending.delete(key);
-      lastResponse = Date.now();
-    }
-  });
-  await page.addInitScript(({ admin, anonymous, language, theme, token, route, state }) => {
-    localStorage.setItem('dc.locale', language);
-    localStorage.setItem('dc-theme', theme);
-    if (!anonymous) {
-      localStorage.setItem('dc-identity', JSON.stringify({ identityToken: token, superuser: admin,
-        memberships: [{ tenant: 'harbor-operations', roles: ['operator'], ssoRequired: false }], method: 'password' }));
-      if (!admin) localStorage.setItem('dc-auth', JSON.stringify({ accessToken: token, refreshToken: token }));
-    }
-    if (route === '/login/sso/complete' && state !== 'empty') {
-      sessionStorage.setItem('dc-sso-pending', JSON.stringify({ verifier: 'local-review-fixture' }));
-    }
-  }, { admin: route.startsWith('/admin'), anonymous: publicRoutes.has(route), language, theme, token: sessionToken(), route, state });
-  return {
-    api, errors, quiet: () => pending.size === 0 && Date.now() - lastResponse > 140,
-    begin(nextRoute: string) {
-      route = nextRoute;
-      api.length = 0;
-      errors.length = 0;
-      lastResponse = Date.now();
-    },
-  };
-}
 
 const mode = process.env.CONSOLE_REVIEW;
 
-async function capture(page: Page, session: Awaited<ReturnType<typeof prepare>>, route: string,
+async function capture(page: Page, session: Awaited<ReturnType<typeof prepareReview>>, route: string,
   state: ReviewState, width: number, theme: string, language: string, navigateInApp = false, surface?: 'dashboard-create') {
   session.begin(route);
   const requested = reviewPath(route, state);
@@ -240,7 +177,7 @@ async function capture(page: Page, session: Awaited<ReturnType<typeof prepare>>,
 if (mode === 'checks') {
   test('shared chrome keeps the header and table keyboard-accessible on a phone', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await prepare(page, '/devices', 'populated', 'de', 'light', baseURL!);
+    await prepareReview(page, '/devices', 'populated', 'de', 'light', baseURL!);
     await page.goto('/devices', { waitUntil: 'domcontentloaded' });
     const action = page.locator('[data-shot="device-new-button"]');
     await expect(action).toBeVisible();
@@ -262,7 +199,7 @@ if (mode === 'checks') {
 
   for (const theme of themes) {
     test(`shared primary actions clear 4.5:1 in ${theme}`, async ({ page, baseURL }) => {
-      await prepare(page, '/dashboards', 'populated', 'en', theme, baseURL!);
+      await prepareReview(page, '/dashboards', 'populated', 'en', theme, baseURL!);
       await page.goto('/dashboards', { waitUntil: 'domcontentloaded' });
       const button = page.locator('[data-shot="new-button"]');
       await expect(button).toBeVisible();
@@ -287,7 +224,7 @@ if (mode === 'checks') {
 
   test('shared admin sidebar labels pass axe contrast', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 970 });
-    await prepare(page, '/admin/tenants', 'populated', 'en', 'light', baseURL!);
+    await prepareReview(page, '/admin/tenants', 'populated', 'en', 'light', baseURL!);
     await page.goto('/admin/tenants', { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('table').locator('tbody tr')).toHaveCount(3);
     const audit = await measure(page);
@@ -317,7 +254,7 @@ if (mode && mode !== 'checks') {
       test(`${label} ${state} ${width} ${theme} ${language}`, async ({ page, baseURL }) => {
         test.setTimeout(Math.max(30_000, routes.length * 12_000));
         await page.setViewportSize({ width, height: width === 390 ? 844 : 970 });
-        const session = await prepare(page, first, state, language, theme, baseURL!);
+        const session = await prepareReview(page, first, state, language, theme, baseURL!);
         for (const [index, route] of routes.entries()) {
           await test.step(route, () => capture(page, session, route, state, width, theme, language, index > 0));
         }

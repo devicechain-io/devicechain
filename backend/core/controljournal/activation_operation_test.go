@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -369,6 +370,8 @@ func TestOwnerOperationShape(t *testing.T) {
 		}), false},
 		"a decision with nanoseconds":     {released(func(r *ActivationReceipt) { r.ObservedAt = r.ObservedAt.Add(1) }), false},
 		"a decision that expires":         {released(func(r *ActivationReceipt) { r.ValidUntil = &f.op.Deadline }), false},
+		"a decision with evidence":        {released(func(r *ActivationReceipt) { r.Evidence = []byte("more") }), false},
+		"a decision about a pod":          {released(func(r *ActivationReceipt) { r.Subject = f.op.Boot.PodUID }), false},
 		"an abort":                        {released(func(r *ActivationReceipt) { r.Kind = ReceiptAbort }), false},
 		"another owner's decision":        {released(func(r *ActivationReceipt) { r.Owner = DeviceManagement }), false},
 		"another tenant's decision":       {released(func(r *ActivationReceipt) { r.TenantId = "other" }), false},
@@ -385,23 +388,26 @@ func TestOwnerOperationShape(t *testing.T) {
 		})
 	}
 
-	// The journal's limit on evidence is also the limit on the release inside a request.
-	// No signer makes a longer one, so the payload is placed behind another one's header.
-	for size, want := range map[int]bool{maxActivationEvidence: true, maxActivationEvidence + 1: false} {
+	// The release travels in base64, so the request fills up before the release alone would.
+	// The signer, the owner and Valid have to agree on the last size that fits.
+	filled := func(n int) OwnerOperation {
 		long := f.op
-		long.Action, long.RequestID = ReceiptReleased, ""
-		proof := long.ActivationProof
-		proof.ErasureEpoch = nil
-		r := ActivationReceipt{ActivationProof: proof, Owner: UserManagement, Kind: ReceiptRelease, Subject: StoreSubject, ObservedAt: f.now}
-		short, err := json.Marshal(r)
+		long.Action, long.RequestID = ReceiptReleased, strings.Repeat("r", n)
+		long.Release = f.release(t, func(r *ActivationReceipt) { r.RequestID = long.RequestID })
+		return long
+	}
+	size := func(o OwnerOperation) int {
+		data, err := json.Marshal(o)
 		require.NoError(t, err)
-		long.RequestID = strings.Repeat("r", size-activationEvidenceHeader-len(short))
-		r.RequestID = long.RequestID
-		payload, err := json.Marshal(r)
-		require.NoError(t, err)
-		long.Release = append(f.release(t, nil)[:activationEvidenceHeader:activationEvidenceHeader], payload...)
-		require.Len(t, long.Release, size)
-		require.Equal(t, want, long.Valid(), "%d bytes", size)
+		return len(data)
+	}
+	most := sort.Search(MaxOwnerBytes/2, func(n int) bool { return size(filled(n)) > MaxOwnerBytes }) - 1
+	require.Less(t, len(filled(most).Release), maxActivationEvidence)
+	for n, want := range map[int]bool{most: true, most + 1: false} {
+		long := filled(n)
+		_, err := long.Encode()
+		require.Equal(t, want, err == nil, "%d bytes", size(long))
+		require.Equal(t, want, long.Valid(), "%d bytes", size(long))
 	}
 
 	// A later round of the same operation has the same binding. Another operation has not.

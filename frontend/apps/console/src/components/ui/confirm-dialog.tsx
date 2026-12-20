@@ -134,7 +134,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             {...(description == null ? { 'aria-describedby': undefined } : {})}
             data-shot="confirm"
             className={cn(
-              'fixed left-1/2 top-1/2 z-50 grid w-full max-w-md -translate-x-1/2 -translate-y-1/2 gap-4',
+              'fixed left-1/2 top-1/2 z-50 grid w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4',
               'rounded-lg border bg-background p-6 shadow-lg',
               'data-[state=open]:animate-in data-[state=closed]:animate-out',
               'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
@@ -151,7 +151,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
                 </DialogPrimitive.Description>
               )}
             </div>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button variant="outline" onClick={() => settle(false)}>
                 {cancelLabel}
               </Button>

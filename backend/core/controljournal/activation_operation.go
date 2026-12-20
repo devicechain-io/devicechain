@@ -53,8 +53,14 @@ func (o OwnerOperation) receipt(observed time.Time, evidence []byte) ActivationR
 	return r
 }
 
-// Valid checks the request alone. It says nothing about who signed it.
+// Valid checks the request alone, its size on the wire included. It says nothing about who
+// signed it.
 func (o OwnerOperation) Valid() bool {
+	_, err := o.Encode()
+	return err == nil
+}
+
+func (o OwnerOperation) validShape() bool {
 	device := o.Owner == CommandDelivery && o.committed()
 	return o.Boot.valid() && o.Owner == o.Boot.Area && (o.Action != ReceiptHandoffsClear || o.Subject == o.Boot.PodUID) &&
 		!o.Deadline.IsZero() && o.Deadline.Location() == time.UTC && o.Deadline.Nanosecond()%1000 == 0 &&
@@ -66,7 +72,7 @@ func (o OwnerOperation) Valid() bool {
 // releases checks that Release states user-management's decision on this very operation.
 func (o OwnerOperation) releases() bool {
 	var r ActivationReceipt
-	if len(o.Release) <= activationEvidenceHeader || len(o.Release) > maxActivationEvidence ||
+	if len(o.Release) <= activationEvidenceHeader ||
 		o.Release[0] != activationEvidenceVersion || decodeOwner(o.Release[activationEvidenceHeader:], &r) != nil {
 		return false
 	}
@@ -79,7 +85,7 @@ func (o OwnerOperation) releases() bool {
 
 // Encode returns the bytes for the registry to sign as PurposeActivationBinding.
 func (o OwnerOperation) Encode() ([]byte, error) {
-	if !o.Valid() {
+	if !o.validShape() {
 		return nil, ErrOwnerProof
 	}
 	return ownerBytes(o)

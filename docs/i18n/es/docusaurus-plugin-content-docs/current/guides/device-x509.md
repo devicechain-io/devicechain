@@ -196,7 +196,16 @@ Como en todos los rechazos de dispositivos, el dispositivo solo ve el código de
 
 ## Renovar un certificado en el mismo dispositivo {#renewal}
 
-Después de crear un perfil de aprovisionamiento por certificado, habilita la renovación con la mutación GraphQL en vista previa `setProvisioningProfileRenewal`. La mutación requiere `device:write`.
+Abre el perfil de aprovisionamiento por certificado en la consola y usa **Renovación de certificados**
+(Vista previa) para permitir la renovación en el dispositivo, establecer el periodo de gracia en
+segundos o retirar el certificado anterior cuando el de reemplazo se conecte correctamente por
+primera vez. La renovación y la retirada anticipada están desactivadas por defecto, y el periodo de
+gracia vale cero segundos. El periodo de gracia permite renovar hasta siete días después de que
+caduque el certificado anterior y nunca amplía la validez para autenticarse.
+
+Para guardar en la consola o usar la mutación GraphQL en vista previa
+`setProvisioningProfileRenewal` hace falta el permiso `device:write`. Por ejemplo, para habilitar
+la renovación mediante GraphQL:
 
 ```graphql
 mutation EnableCertificateRenewal($token: String!) {

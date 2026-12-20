@@ -20,6 +20,7 @@ import { useContext } from 'react';
 
 import type { AggregateStat } from './aggregate-strings';
 import { BroadcastMotionContext } from './broadcast-motion';
+import { Tooltip } from './controls/tooltip';
 
 /** One sample of a trend line: `at` is the time in epoch milliseconds, `value` the reading at that time. */
 export interface TrendPoint {
@@ -114,7 +115,7 @@ export function Sparkline({
   const g = sparklineGeometry(points, height, bucketSeconds);
   if (g.points === 0) return null;
   return (
-    <div data-sparkline={g.points} role="img" aria-label={label} title={label} style={{ position: 'relative', height, width: '100%', flex: '0 0 auto' }}>
+    <Tooltip text={label}><div data-sparkline={g.points} role="img" aria-label={label} style={{ position: 'relative', height, width: '100%', flex: '0 0 auto' }}>
       <svg viewBox={`0 0 ${VIEW_WIDTH} ${height}`} preserveAspectRatio="none" width="100%" height={height} style={{ display: 'block', overflow: 'visible' }} aria-hidden="true">
         {g.points > 1 ? (
           <path d={g.d} fill="none" stroke={css('muted-foreground')} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
@@ -140,6 +141,6 @@ export function Sparkline({
           }}
         />
       ) : null}
-    </div>
+    </div></Tooltip>
   );
 }

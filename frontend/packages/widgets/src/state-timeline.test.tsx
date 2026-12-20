@@ -114,7 +114,7 @@ describe('rendering and binding', () => {
     const run = container.querySelector('[data-lane="run"]')!;
     expect([...run.querySelectorAll('[data-segment]')].map((s) => s.getAttribute('data-segment'))).toEqual(['1', '0', '2', 'none']);
     expect(run.querySelector('[data-segment="0"]')?.getAttribute('data-threshold-level')).toBe('critical');
-    expect(run.querySelector('[data-segment="2"]')?.getAttribute('title')).toContain('Fault');
+    expect(run.querySelector('[data-segment="2"]')?.getAttribute('aria-description')).toContain('Fault');
     const legend = container.querySelector('[data-state-legend]')!.textContent!;
     for (const word of ['Stopped', 'Running', 'Fault', 'No readings']) expect(legend).toContain(word);
   });

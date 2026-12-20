@@ -240,6 +240,12 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			if err != nil || !idle {
 				return errors.Join(errControlDeferred, err)
 			}
+			// The stage only holds writers back through the guard. A read-back relies on it too.
+			if tx.Dialector.Name() == "postgres" {
+				if err := inspectHandoffGuard(tx); err != nil {
+					return errors.Join(errControlDeferred, err)
+				}
+			}
 			if same && staged && i.State == op.Phase {
 				return nil
 			}
