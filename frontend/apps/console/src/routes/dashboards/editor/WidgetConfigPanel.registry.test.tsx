@@ -14,6 +14,9 @@ import { createWidgetRegistry, defineWidget } from '@devicechain/widget-sdk';
 import { WidgetConfigPanel } from './WidgetConfigPanel';
 import { TANK_ID, registryWithTank } from './testExtension';
 
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast }) }));
+
 vi.mock('./EntityPicker', () => ({
   EntityPicker: () => null,
   SharedDeviceTypeCatalogue: ({ children }: { children: unknown }) => children,
@@ -70,15 +73,44 @@ describe('a settings panel for a widget only the registry knows', () => {
   it('renders a number field bounded by the schema, whatever the key is called', () => {
     const onChange = renderPanel({ zq: 3 });
     const input = screen.getByDisplayValue('3') as HTMLInputElement;
-    expect(input.type).toBe('number');
-    expect(input.min).toBe('1');
-    expect(input.max).toBe('10');
+    expect(input.type).toBe('text');
+    expect(input.getAttribute('aria-valuemin')).toBe('1');
+    expect(input.getAttribute('aria-valuemax')).toBe('10');
     fireEvent.change(input, { target: { value: '99' } });
     fireEvent.blur(input);
     expect(lastOptions(onChange).zq).toBe(10);
     fireEvent.change(input, { target: { value: '0' } });
     fireEvent.blur(input);
     expect(lastOptions(onChange).zq).toBe(1);
+  });
+
+  it('keeps unreadable numeric text visible after blur without writing it to the widget', () => {
+    const onChange = renderPanel({ zq: 3 });
+    const input = screen.getByDisplayValue('3') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '1e' } });
+    fireEvent.blur(input);
+
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.value).toBe('1e');
+    expect(screen.getByText('Enter a valid number.').id).toBeTruthy();
+    expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(screen.getByText('Enter a valid number.').id);
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '4' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(lastOptions(onChange).zq).toBe(4);
+  });
+
+  it('reports a discarded invalid number when leaving widget settings', () => {
+    toast.mockClear();
+    const onChange = renderPanel({ zq: 3 });
+    fireEvent.change(screen.getByDisplayValue('3'), { target: { value: '1e999' } });
+    cleanup();
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith('An invalid number was discarded. The previous value was kept.', 'error');
   });
 
   it('offers an enum its declared values, worded by the package', () => {

@@ -29,7 +29,7 @@ import { fleetStrings } from '../fleet-strings';
 import { niceDomain } from '../category-geometry';
 import { LevelEmpty } from '../level-readout';
 import { Explained } from '../no-reading';
-import { Tooltip } from '../controls/tooltip';
+import { Tooltip, TruncatedText } from '../controls/tooltip';
 
 // The width of a character of the chart font, as a share of its size: an estimate for the room a
 // label needs. Wide enough for digits and capitals, so a label is trimmed rather than overlapped.
@@ -151,6 +151,8 @@ function Bars({
   const few = items.length <= MAX_LABELLED_BARS;
   const widest = (texts: string[]) => texts.reduce((n, t) => Math.max(n, t.length), 0) * charPx;
   const tickText = domain.ticks.map(fmt);
+  const tickWidth = Math.min(W * 0.4, widest(tickText) * 1.25);
+  const tickHeight = font * 1.4;
 
   // The plot box. Vertical: value ticks down the left, category labels along the bottom, room
   // above for the unit and the tallest bar's value. Horizontal: category labels down the left,
@@ -164,7 +166,7 @@ function Bars({
     y0 = pad;
     y1 = H - catLabelH;
   } else {
-    x0 = widest(tickText) + pad * 2;
+    x0 = tickWidth + pad * 2;
     x1 = W - pad;
     y0 = topH;
     y1 = H - catLabelH;
@@ -221,9 +223,9 @@ function Bars({
         ) : (
           <g key={t}>
             <line x1={x0} x2={x1} y1={y1 - d} y2={y1 - d} style={{ stroke: css('border') }} />
-            <text x={x0 - pad} y={y1 - d + font * 0.35} textAnchor="end" style={{ ...text, ...muted }}>
-              {tickText[i]}
-            </text>
+            <foreignObject x={pad} y={y1 - d - tickHeight / 2} width={tickWidth} height={tickHeight}>
+              <TruncatedText style={{ ...text, color: muted.fill, lineHeight: `${tickHeight}px`, textAlign: 'end' }}>{tickText[i]}</TruncatedText>
+            </foreignObject>
           </g>
         );
       })}

@@ -202,6 +202,8 @@
   "widgetListMoveUp": "Subir la fila {{n}}",
   "widgetListMoveDown": "Bajar la fila {{n}}",
   "widgetClosePanel": "Cerrar panel",
+  "widgetNumberInvalid": "Introduce un número válido.",
+  "widgetNumberDiscarded": "Se descartó un número no válido. Se conservó el valor anterior.",
   "widgetUnknownTitle": "Widget no compatible",
   "widgetUnknownType": "Tipo: {{type}}",
   "widgetUnknownBody": "Este widget se añadió en una versión más reciente, por lo que esta consola no puede mostrarlo ni configurarlo. Se guarda sin cambios, y aún puedes moverlo, cambiar su tamaño o eliminarlo.",

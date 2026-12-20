@@ -27,6 +27,7 @@ function stubElementSize(width: number, height: number) {
       observe() {
         this.cb([{ contentRect: { width, height } }]);
       }
+      unobserve() {}
       disconnect() {}
     },
   );

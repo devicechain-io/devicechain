@@ -29,6 +29,7 @@ import {
 } from '@devicechain/widget-sdk';
 
 import { fleetStrings } from '../fleet-strings';
+import { TruncatedText } from '../controls/tooltip';
 import { LevelEmpty, LevelReadout } from '../level-readout';
 import { Explained } from '../no-reading';
 import { lastActivityMs, presenceKind } from '../presence-model';
@@ -91,7 +92,7 @@ export function DeviceStatus({ widget, data }: WidgetProps) {
             <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <LevelReadout text={figure} color={color} size={fit} scale={scale} />
             </div>
-            <div
+            <TruncatedText
               data-device-status-caption=""
               style={{
                 flex: '0 0 auto',
@@ -99,13 +100,10 @@ export function DeviceStatus({ widget, data }: WidgetProps) {
                 textAlign: 'center',
                 fontSize: fontVar('sm'),
                 color: css('muted-foreground'),
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
               }}
             >
               {caption}
-            </div>
+            </TruncatedText>
           </div>
         );
       }}
