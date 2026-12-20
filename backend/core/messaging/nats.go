@@ -3466,8 +3466,12 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	if err := natscfg.Fetch.ValidateAgainst(nmgr.ackWait()); err != nil {
 		return err
 	}
+	name := nmgr.Microservice.FunctionalArea
+	if id := nmgr.Microservice.BrokerBootID; id != "" {
+		name += "/" + id
+	}
 	opts := []nats.Option{
-		nats.Name(nmgr.Microservice.FunctionalArea),
+		nats.Name(name),
 		nats.MaxReconnects(-1),
 		nats.RetryOnFailedConnect(true),
 		// The area's own reply-inbox prefix: the broker lets this login subscribe to

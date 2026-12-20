@@ -80,11 +80,11 @@ func required(phase string, census cr.Census) []cr.Requirement {
 	case prepareActivation:
 		return append([]cr.Requirement{storeProof(cj.UserManagement, cj.ReceiptCensus)}, both(cj.ReceiptStaged)...)
 	case drainActivation:
-		needs := append(both(cj.ReceiptWritersIdle), storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
-		for _, pod := range census.Writers[cj.CommandDelivery] {
-			needs = append(needs, cr.Requirement{Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: pod.UID})
+		needs := both(cj.ReceiptWritersIdle)
+		for _, boot := range census.Boots {
+			needs = append(needs, cr.Requirement{Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: boot.BootID})
 		}
-		return needs
+		return append(needs, storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear))
 	case commitActivation:
 		return both(cj.ReceiptAck)
 	case ackActivation:
@@ -172,6 +172,36 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers()) != 0) {
 		return errActivationFenced
 	}
+	// Never use a PREPARE inventory. Re-enumerate before COMMIT too,
+	// including after a lease takeover. A new container can keep UID and IP.
+	if row.Phase == drainActivation || row.Phase == quiesceActivation {
+		if !set.complete(prepareActivation, census) {
+			return errActivationFenced
+		}
+		boots, err := c.registered(ctx, census, row.proof(hash))
+		if err != nil {
+			return err
+		}
+		if err := census.BindBoots(boots); err != nil {
+			return fmt.Errorf("%w: %w", errActivationFenced, err)
+		}
+		current := make(map[string]bool, len(boots))
+		for _, boot := range boots {
+			current[boot.BootID] = true
+		}
+		for need := range set {
+			if need.Kind == cj.ReceiptHandoffsClear && !current[need.Subject] {
+				return c.advance(ctx, row, generation, census, true)
+			}
+		}
+		if set.has(cj.CommandDelivery, cj.ReceiptGrantsClear) {
+			for _, need := range required(drainActivation, census) {
+				if _, ok := set[need]; !ok {
+					return fmt.Errorf("%w: missing %s for %s", errActivationFenced, need.Kind, need.Subject)
+				}
+			}
+		}
+	}
 	// After COMMIT we must finish the committed round, never authorize
 	// another decision. New replicas inherit the store fence.
 	if !pre {
@@ -209,14 +239,20 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			}
 			receipt, err = c.owners(ctx, census, proof, need, release)
 			if err != nil {
+				if need.Kind == cj.ReceiptHandoffsClear {
+					return fmt.Errorf("command boot %s: %w", need.Subject, err)
+				}
 				return err
 			}
 			if !matchesReceipt(receipt, proof, need) {
-				return errActivationFenced
+				return fmt.Errorf("%w: %s for %s", errActivationFenced, need.Kind, need.Subject)
 			}
 			observed, err := rdb.WallNow(db, time.Now)
 			if err != nil {
 				return err
+			}
+			if need.Kind == cj.ReceiptHandoffsClear && receipt.ObservedAt.Before(set[storeProof(cj.CommandDelivery, cj.ReceiptStaged)].ObservedAt) {
+				return fmt.Errorf("%w: command boot %s answered before staging", errActivationFenced, need.Subject)
 			}
 			if receipt.ObservedAt.After(observed) || receipt.ObservedAt.Before(row.CreatedAt.Truncate(time.Microsecond)) ||
 				(pre && receipt.ValidUntil == nil) || (!pre && receipt.ValidUntil != nil) {

@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -108,10 +107,18 @@ func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjecti
 	return api.currentBinding(tx, i.ActivationBinding, now)
 }
 
-// errHandoffsUnproven refuses HANDOFFS_CLEAR for every tenant. Reservations account for the
-// sends of an enforced tenant only, so nothing here can prove that a send made in SHADOW has
-// left this pod.
-var errHandoffsUnproven = fmt.Errorf("%w: handoffs made before activation are not accounted for", errControlDeferred)
+// RegisteredShadowBoots is the command owner's DRAIN inventory. The
+// collector must use a WRITERS_IDLE read-back for this exact operation.
+// In particular a failed PREPARE cannot yield an empty inventory.
+func (api *Api) RegisteredShadowBoots(ctx context.Context, op controljournal.OwnerOperation) ([]controljournal.ShadowBoot, error) {
+	if op.Action != controljournal.ReceiptWritersIdle {
+		return nil, errControlDeferred
+	}
+	if _, err := api.ApplyControlOperation(ctx, op); err != nil {
+		return nil, err
+	}
+	return api.shadowBoots(ctx)
+}
 
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
 // the database time of the state it left or read. UM's signature covers the tenant's
@@ -135,7 +142,7 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 		// The stage keeps it clear. One transaction cannot also take the activation lock: a
 		// writer holds that lock shared while it waits for the table this check locks. The
 		// read-back confirms that the stage is this operation's. The check dates the receipt.
-		observed, clear, err := api.CommandGrantsClear(ctx, control.PolicyStamp{Tenant: op.TenantId, Epoch: op.Epoch, Revision: op.Revision})
+		observed, clear, err := api.CommandGrantsClear(ctx, control.PolicyStamp{Tenant: op.TenantId, Epoch: op.Epoch, Revision: op.Revision}, op.ClearedBoots...)
 		if err != nil || !clear {
 			return time.Time{}, errors.Join(errControlDeferred, err)
 		}
@@ -145,7 +152,20 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 		}
 		return observed, nil
 	case controljournal.ReceiptHandoffsClear:
-		return time.Time{}, errHandoffsUnproven
+		// Read the committed stage BEFORE inspecting local state. Checking
+		// zero beforehand could miss a send that won just before PREPARE.
+		command.ReadBack = true
+		if _, err := api.applyCommandOperation(ctx, command); err != nil {
+			return time.Time{}, err
+		}
+		s := api.shadow
+		if s == nil || s.boot.BootID != op.Subject || s.boot.PodUID != op.Boot.PodUID || s.boot.PodName != op.Boot.PodName {
+			return time.Time{}, unresolvedBoot(op.Subject)
+		}
+		if err := s.drained(ctx, s.count(op.TenantId)); err != nil {
+			return time.Time{}, err
+		}
+		// Date the answer and recheck the same stage after any PONG.
 	case controljournal.ReceiptAck:
 		command.Phase = controljournal.OwnerCommitted
 		if _, err := api.applyCommandOperation(ctx, command); err != nil {

@@ -1,6 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package messaging provides the broker clients for DeviceChain services.
+//
+// Pattern: prove a failed device publish has left the NATS reconnect buffer
+// Use: DevicePublishBarrier, PublishBarrier.Clear
+// Replaces: treating a publish timeout or reconnect notification as proof of wire exit
+// Example: backend/services/command-delivery/processor/CommandDeliveryProcessor.go capture the writer connection before the SHADOW send
+// Not for: proving delivery, settlement, or the outcome of a reserved send
+// Tags: NATS, reconnect, SHADOW, flush
 package messaging
 
 import (
@@ -25,6 +33,58 @@ type CommandSendWriter interface {
 	PrepareDeviceSend(context.Context, string, Message) (handoff.Digest,
 		func(time.Duration) (handoff.Outcome, handoff.Digest, error), error)
 }
+
+// PublishBarrier pins the connection used by a synchronous device writer, and which
+// of its sockets can have carried the publish. A replacement manager's connection
+// cannot speak for its predecessor, nor can a new socket speak for an old one.
+type PublishBarrier struct {
+	conn *nats.Conn
+	// reconnects is the connection's reconnect count on the only socket whose PONG
+	// proves anything about the publish.
+	reconnects uint64
+}
+
+// DevicePublishBarrier captures the writer before WriteToDevice. A writer
+// without a known connection yields a barrier that can never clear.
+func DevicePublishBarrier(writer MessageWriter) PublishBarrier {
+	w, ok := writer.(*natsWriter)
+	if !ok || w.nmgr.nc == nil {
+		return PublishBarrier{}
+	}
+	b := PublishBarrier{conn: w.nmgr.nc, reconnects: w.nmgr.nc.Stats().Reconnects}
+	if !b.conn.IsConnected() {
+		// The publish goes to the reconnect buffer, or to the next socket.
+		b.reconnects++
+	}
+	return b
+}
+
+// Clear requires a round trip after the failed publish, on the socket that carried it.
+//
+// The reconnect buffer is covered. In nats.go v1.56 doReconnect holds the connection lock
+// through flushReconnectPendingItems and doneWithPending. FlushWithContext takes that lock
+// to append its PING to the same writer, so the PONG cannot precede the buffered publication.
+//
+// An earlier socket is not. If the connection was replaced after the publish was written,
+// the kernel can still be retransmitting those bytes to the old server, which may read them
+// long after a new server has answered. That PONG proves nothing, so the barrier never
+// clears, and only a fence outside this process can settle the publish. The count moves
+// before the new socket is used and never goes back, so checking it after the PONG covers
+// a replacement during the round trip too. A failed handshake also moves it, which can
+// only keep a barrier closed.
+//
+// Avoid adding pings to an already disconnected client's reconnect buffer.
+func (b PublishBarrier) Clear(ctx context.Context) bool {
+	return b.conn != nil && b.conn.IsConnected() && b.sameSocket() && b.conn.FlushWithContext(ctx) == nil && b.sameSocket()
+}
+
+// Unprovable distinguishes a lost socket from a temporarily slow round
+// trip or a buffered write still waiting for its first connection.
+func (b PublishBarrier) Unprovable() bool {
+	return b.conn == nil || b.conn.IsClosed() || b.conn.Stats().Reconnects > b.reconnects
+}
+
+func (b PublishBarrier) sameSocket() bool { return b.conn.Stats().Reconnects == b.reconnects }
 
 func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, msg Message) (handoff.Digest,
 	func(time.Duration) (handoff.Outcome, handoff.Digest, error), error) {

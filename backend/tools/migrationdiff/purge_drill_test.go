@@ -391,6 +391,9 @@ const (
 // either would delete a real user because someone else's tenant was removed.
 func seedShared(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_boots
+		(boot_id, pod_name, pod_uid, node_name, release, process_key_id, started_at)
+		VALUES ('drill-boot','cd','uid','node','v2','drill-boot',now()) ON CONFLICT DO NOTHING`)
 	mustExec(t, db, `INSERT INTO "user-management".iam_identities (id, email, password_hash)
 	             VALUES (?, 'shared@example.com', 'x')`, sharedIdentityID)
 	mustExec(t, db, `INSERT INTO "user-management".iam_roles (id, token, scope)
@@ -622,6 +625,7 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		"membership_id = ?", 2005), "the bystander's join row was taken with the victim's")
 
 	// The shared rows the exemption registry claims are safe really were.
+	assert.Equal(t, int64(1), count(t, db, `"command-delivery".command_shadow_boots`, "boot_id = ?", "drill-boot"))
 	assert.Equal(t, int64(1), count(t, db, `"user-management".iam_identities`, "id = ?", sharedIdentityID),
 		"the purge deleted a PERSON because one of their tenants was removed")
 	assert.Equal(t, int64(1), count(t, db, `"user-management".iam_roles`, "id = ?", sharedRoleID),

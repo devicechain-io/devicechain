@@ -66,6 +66,7 @@ func TestClaimsV20CDExactCatalogAndLegacyCompanion(t *testing.T) {
 	}
 	for range 2 {
 		require.NoError(t, NewDispatchGateSchema().Migrate(tx))
+		require.NoError(t, NewShadowHandoffsSchema().Migrate(tx))
 	}
 	require.NoError(t, tx.SavePoint("handoff").Error)
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".command_dispatch_reservations DISABLE TRIGGER dc_protect_attempt`).Error)
@@ -83,7 +84,7 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	api := newPostgresApiOn(t, "dcclaimsowner")
 	sys := core.WithSystemContext(t.Context())
 	db := api.RDB.DB(sys)
-	require.NoError(t, db.Exec(`TRUNCATE command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities, control_activation_releases,
+	require.NoError(t, db.Exec(`TRUNCATE command_shadow_boots, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities, control_activation_releases,
 		control_activation_stages, control_admission_policies, purged_tenants`).Error)
 	for _, tenant := range []string{"active", "peer"} {
 		ctx := core.WithTenant(t.Context(), tenant)
@@ -100,10 +101,26 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 			}
 		}
 	}
+	registerTestBoot(t, api, "cd", "v2")
+	active := core.WithTenant(t.Context(), "active")
+	claim, leave, err := api.EnterShadowSend(active)
+	require.NoError(t, err)
 	plan, err := tenantpurge.Classify(sys, db)
 	require.NoError(t, err)
 	_, err = tenantpurge.Sweep(sys, db, plan, "active", time.Now().UTC(), nil)
 	require.NoError(t, err)
+	var exempt bool
+	for _, e := range plan.OfClass(tenantpurge.ClassExempt) {
+		if e.Table.Schema == "command-delivery" && e.Table.Name == "command_shadow_boots" {
+			exempt = true
+		}
+	}
+	require.True(t, exempt)
+	require.ErrorContains(t, api.shadowClear(sys, nil), api.shadow.boot.BootID)
+	require.Same(t, claim.Value(shadowClaimKey{}), api.shadow.count("active"))
+	require.Error(t, api.StopShadowSends(sys))
+	leave()
+	require.NoError(t, api.StopShadowSends(sys))
 	for _, row := range []any{&commandIdentity{}, &commandRelease{}, &dispatchGate{}} {
 		var tenants []string
 		require.NoError(t, db.Model(row).Pluck("tenant_id", &tenants).Error)

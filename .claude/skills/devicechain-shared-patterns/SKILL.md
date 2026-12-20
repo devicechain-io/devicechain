@@ -41,6 +41,7 @@ How to choose:
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
+| prove a failed device publish has left the NATS reconnect buffer | `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` | `backend/core/messaging` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
@@ -108,6 +109,14 @@ How to choose:
 - **Example:** backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
 - **Not for:** deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
 - **Tags:** device identity, devicesByToken, incarnation, createdAt, token to id
+
+### prove a failed device publish has left the NATS reconnect buffer
+
+- **Use:** `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` (`backend/core/messaging`)
+- **Replaces:** treating a publish timeout or reconnect notification as proof of wire exit
+- **Example:** backend/services/command-delivery/processor/CommandDeliveryProcessor.go capture the writer connection before the SHADOW send
+- **Not for:** proving delivery, settlement, or the outcome of a reserved send
+- **Tags:** NATS, reconnect, SHADOW, flush
 
 ### look up rows by a caller-supplied list of tokens or ids
 

@@ -370,3 +370,35 @@ func TestReadinessRequiresInventoryBeforeReadingStoreEvidence(t *testing.T) {
 		}, check(t.Context(), "acme", "1"))
 	}
 }
+
+func TestBindBoots(t *testing.T) {
+	live := func() Census {
+		return Census{Writers: map[string][]Writer{controljournal.CommandDelivery: {{Name: "cd-1", UID: "u1"}, {Name: "cd-2", UID: "u2"}}}}
+	}
+	one := controljournal.ShadowBoot{BootID: "k1", PodName: "cd-1", PodUID: "u1"}
+	two := controljournal.ShadowBoot{BootID: "k2", PodName: "cd-2", PodUID: "u2"}
+	restarted := controljournal.ShadowBoot{BootID: "k3", PodName: "cd-2", PodUID: "u2"}
+	for name, tc := range map[string]struct {
+		boots []controljournal.ShadowBoot
+		want  string
+	}{
+		"every writer registered":   {[]controljournal.ShadowBoot{one, two}, ""},
+		"a restart keeps both keys": {[]controljournal.ShadowBoot{one, two, restarted}, ""},
+		"orphan pod":                {[]controljournal.ShadowBoot{one, two, {BootID: "k9", PodName: "cd-9", PodUID: "u9"}}, "boot k9 (pod cd-9)"},
+		"reused uid":                {[]controljournal.ShadowBoot{one, {BootID: "k2", PodName: "cd-9", PodUID: "u2"}}, "boot k2 (pod cd-9)"},
+		"duplicate":                 {[]controljournal.ShadowBoot{one, two, one}, "boot k1"},
+		"unregistered writer":       {[]controljournal.ShadowBoot{one}, "command writer u2 has no registered boot"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := live()
+			err := c.BindBoots(tc.boots)
+			if tc.want == "" {
+				require.NoError(t, err)
+				require.Equal(t, tc.boots, c.Boots)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+			require.Empty(t, c.Boots)
+		})
+	}
+}
