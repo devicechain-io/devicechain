@@ -89,6 +89,7 @@
   "searchFailed": "La búsqueda falló. Inténtalo de nuevo.",
   "searching": "Buscando…",
   "select": "Seleccionar…",
+  "scrollableTable": "Tabla desplazable",
   "sidebar": "Barra lateral",
   "sidebarMobileDescription": "Muestra la barra lateral móvil.",
   "tenantFallback": "Inquilino",
