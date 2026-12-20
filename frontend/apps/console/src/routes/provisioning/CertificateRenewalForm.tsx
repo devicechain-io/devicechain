@@ -3,7 +3,6 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -77,7 +76,7 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
   };
 
   return (
-    <SectionPanel title={t('renewalTitle')} action={<Badge variant="secondary">{t('renewalPreview')}</Badge>}>
+    <SectionPanel title={t('renewalTitle')}>
       <div className="space-y-4">
         {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
         <p className="text-sm text-muted-foreground">{t('renewalDefaults')}</p>

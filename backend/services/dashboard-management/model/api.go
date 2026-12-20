@@ -115,7 +115,7 @@ type Api struct {
 	// ShareTargets confirms the customers and groups a dashboard is shared with. Nil refuses
 	// every share that names one (ErrSharesUnverifiable); it changes nothing else.
 	ShareTargets ShareChecker
-	// ShareLinks enables public dashboard share links (Preview) for the tenants it names. Nil
+	// ShareLinks enables public dashboard share links for the tenants it names. Nil
 	// leaves them off for every tenant, which is the default.
 	ShareLinks *ShareLinkPolicy
 }

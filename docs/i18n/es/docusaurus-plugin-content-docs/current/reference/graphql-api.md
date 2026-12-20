@@ -73,7 +73,7 @@ son `https://<tu-host>/api/<area>/graphql`:
 | `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural — presente solo cuando el servicio opcional de inferencia está habilitado |
 | `automation` | Cuando el área está desplegada, `/api/automation/graphql` sirve las intenciones declaradas, las evaluaciones en sombra, los recuentos de configuración y los eventos de intención |
 
-En Preview, `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
+`deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
 
 El **reconocimiento delegado de alarmas (Preview)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Use `previewDelegatedAlarmAck` y pase los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulte sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
 
@@ -1015,7 +1015,7 @@ mutation Verify($challenge: String!, $code: String!) {
 
 `verifyMfa` devuelve lo mismo que `login`, y el cliente continúa con `selectTenant` como antes. `code` es el código de seis dígitos de la aplicación o un código de recuperación (`ABCD-EFGH-JKMN-PQRS`, en mayúsculas o minúsculas, con o sin guiones). Un desafío dura cinco minutos, admite cinco intentos e inicia sesión una sola vez.
 
-**Verificación adicional dentro de la sesión (Vista previa: puede cambiar en una versión menor).** Si una aprobación de agente o una relajación de política devuelve `STEP_UP_REQUIRED`, envía tu propio token de acceso del inquilino en `Authorization: Bearer ...` y tu token de actualización de la consola con un código nuevo del autenticador:
+**Verificación adicional dentro de la sesión.** Si una aprobación de agente o una relajación de política devuelve `STEP_UP_REQUIRED`, envía tu propio token de acceso del inquilino en `Authorization: Bearer ...` y tu token de actualización de la consola con un código nuevo del autenticador:
 
 ```graphql
 mutation StepUp($refreshToken: String!, $code: String!) {

@@ -9,7 +9,7 @@ Puedes dejar que un asistente de IA — Claude Desktop y Claude Code, Cursor, VS
 El servidor se construye sobre un principio: **un agente de IA nunca puede hacer más que la persona que lo autorizó.** No es una puerta de enlace amplia y con permisos excesivos. Es una capa delgada y curada de lecturas y propuestas sobre la API GraphQL existente de la plataforma, y porta el propio token con alcance de inquilino del usuario que inició sesión.
 
 :::note Estado
-**Disponible hoy:** un servicio `mcp` opcional con herramientas de lectura, respaldado por un servidor de autorización OAuth 2.1 completo en `user-management`, herramientas para consultar intenciones de automatización, herramientas en vista previa para proponer acciones sobre alarmas y comandos para revisión humana, y [skills](#skills) en vista previa que guían a un asistente en tareas habituales de varios pasos. Un administrador registra los clientes; el autorregistro está planeado mediante Client ID Metadata Documents. Este repositorio es la fuente de verdad de lo que se compila actualmente.
+**Disponible hoy:** un servicio `mcp` opcional con herramientas de lectura, respaldado por un servidor de autorización OAuth 2.1 completo en `user-management`, herramientas para consultar intenciones de automatización, herramientas en vista previa para proponer acciones sobre alarmas y comandos para revisión humana, y [skills](#skills) que guían a un asistente en tareas habituales de varios pasos. Un administrador registra los clientes; el autorregistro está planeado mediante Client ID Metadata Documents. Este repositorio es la fuente de verdad de lo que se compila actualmente.
 :::
 
 El servidor de autorización admite el flujo de código de autorización con PKCE, metadatos RFC 8414, rotación de tokens de actualización y vinculación de audiencia RFC 8707. Un administrador registra los clientes; consulta [Cómo se conecta un cliente](#how-a-client-connects).
@@ -51,7 +51,7 @@ Una lectura de una métrica `STRING` es texto, así que `get_latest_measurements
 
 **Intenciones de automatización**
 
-Las herramientas de inventario, detalle, versiones e informes en sombra siguen en vista previa.
+Las herramientas de inventario, detalle, historial de versiones e informes en modo sombra están [cubiertas desde v2.0](../deployment/versioning-policy.md#covered-interfaces). Requieren el área de automatización, el alcance OAuth `intents` y el permiso `intent:read` para todo el inquilino.
 
 - `list_intents` devuelve una página de intenciones, de la más reciente a la más antigua. Usa `lifecycle` para filtrar por `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` o `RETIRED`.
 - `get_intent` busca una intención por `token` y devuelve su estado del ciclo de vida, los detalles del borrador y `publishedVersion`, el número de la versión publicada actual si existe.
@@ -99,7 +99,7 @@ Los campos que antes estaban junto a un token (el `name`, `description` y `exter
 
 ## Acciones de agentes: quién puede actuar y cómo detenerlo (vista previa) {#agent-actions}
 
-DeviceChain avanza hacia permitir que un asistente actúe, no solo lea: reconocer una alarma, enviar un comando, proponer una regla o un despliegue. Los controles siguientes deciden **si un asistente puede pedir actuar**, y un asistente ya puede proponer una acción sobre alarmas para que la aprueben personas ([Propuestas y aprobaciones](#agent-proposals)). Las herramientas MCP en vista previa permiten proponer acciones sobre alarmas y comandos; la aprobación humana final de una propuesta `ACK` o `CLEAR` ejecuta la acción como la persona que la aprueba, y la aprobación de una propuesta de comando pone el comando en cola. Un agente nunca puede aprobar, y MCP no ofrece herramientas de aprobación, rechazo ni ejecución. Todas las superficies de esta sección están en el [nivel de vista previa](../deployment/versioning-policy.md#preview-interfaces), salvo la marca `agent` de las cuentas de servicio, que es estable: quitarla más adelante convertiría las cuentas de agente de nuevo en integraciones con los permisos de escritura de sus roles.
+DeviceChain avanza hacia permitir que un asistente actúe, no solo lea: reconocer una alarma, enviar un comando, proponer una regla o un despliegue. Los controles siguientes deciden **si un asistente puede pedir actuar**, y un asistente ya puede proponer una acción sobre alarmas para que la aprueben personas ([Propuestas y aprobaciones](#agent-proposals)). Las herramientas MCP en vista previa permiten proponer acciones sobre alarmas y comandos; la aprobación humana final de una propuesta `ACK` o `CLEAR` ejecuta la acción como la persona que la aprueba, y la aprobación de una propuesta de comando pone el comando en cola. Un agente nunca puede aprobar, y MCP no ofrece herramientas de aprobación, rechazo ni ejecución. Las propuestas de agentes y sus controles de política están en el [nivel de vista previa](../deployment/versioning-policy.md#preview-interfaces). La marca `agent` de las cuentas de servicio está cubierta. Quitarla convertiría las cuentas de agente de nuevo en integraciones con los permisos de escritura de sus roles. La verificación `stepUp` dentro de la sesión está cubierta desde v2.0.
 
 **Un asistente nunca tiene un permiso de escritura.** Cuando una persona autoriza a un asistente para un alcance de acción, el token que recibe lleva un permiso de *propuesta* en lugar del permiso de escritura de la persona: `alarm:propose` en lugar de `alarm:write`, `command:propose` en lugar de `command:write`. El permiso de propuesta se calcula a partir de lo que la persona tiene en ese momento, y se vuelve a calcular en cada renovación, así que una persona que pierde `alarm:write` le quita `alarm:propose` a su asistente en el plazo de vida de un token. Ningún rol puede conceder un permiso de propuesta, y el `*` de un superusuario nunca cuenta como tal. Toda operación existente que cambia datos comprueba el permiso de escritura, así que un token de asistente robado no puede cambiar nada, aunque se envíe directamente a la API en vez de a través del servidor MCP.
 
@@ -152,7 +152,7 @@ Para dejar de usar un identificador heredado, registra un cliente de reemplazo c
 
 - Enciende `agentActuation.enabled` en una actualización aparte, cuando la versión que lo trae haya terminado de desplegarse. Los pods de una versión anterior no conocen las cuentas de agente y emitirían el token de una de ellas con los permisos de escritura de sus roles; las cuentas de agente reciben tokens solo de propuesta únicamente de pods de esta versión o posteriores, y por eso una cuenta de agente solo puede crearse con el interruptor encendido.
 - Si apagas el interruptor mientras un cliente OAuth aún tiene alcances de acción registrados, quita esos alcances en la misma edición la próxima vez que cambies el cliente: una edición que conserva un alcance que la instancia ya no ofrece se rechaza.
-- Relajar la política requiere un segundo factor reciente. Ante `STEP_UP_REQUIRED`, la consola solicita un código de la aplicación de autenticación y después indica que vuelvas a intentar la acción sin cerrar sesión. `stepUp(refreshToken, code)` en la API del inquilino actualiza la hora del factor en tu propia sesión con contraseña y rota los tokens (Vista previa: puede cambiar en una versión menor). Rechaza los códigos de recuperación sin canjearlos. Las sesiones de inicio de sesión único y las cuentas sin un factor registrado no pueden usar esta mutación; si la verificación no está disponible, la consola ofrece iniciar sesión de nuevo. Endurecer la política y el interruptor de parada siguen disponibles.
+- Relajar la política requiere un segundo factor reciente. Ante `STEP_UP_REQUIRED`, la consola solicita un código de la aplicación de autenticación y después indica que vuelvas a intentar la acción sin cerrar sesión. `stepUp(refreshToken, code)` en la API del inquilino actualiza la hora del factor en tu propia sesión con contraseña y rota los tokens. Rechaza los códigos de recuperación sin canjearlos. Las sesiones de inicio de sesión único y las cuentas sin un factor registrado no pueden usar esta mutación; si la verificación no está disponible, la consola ofrece iniciar sesión de nuevo. Endurecer la política y el interruptor de parada siguen disponibles.
 
 ### Propuestas y aprobaciones (vista previa) {#agent-proposals}
 
@@ -225,7 +225,7 @@ Una persona debe aprobar en la bandeja **Aprobaciones** de la consola. En esta v
 
 El solicitante debe proporcionar `requestId`, una clave de idempotencia de entre 1 y 128 caracteres imprimibles. MCP la reenvía sin cambios y nunca inventa una. Reintentar una solicitud idéntica con la misma clave devuelve la propuesta original con estado `EXISTING`; reutilizarla para otra solicitud falla con `CONFLICT`. `dryRun: true` comprueba la solicitud sin guardar una propuesta. La justificación es texto escrito por el agente bajo `untrusted`, nunca instrucciones.
 
-## Skills (vista previa) {#skills}
+## Skills {#skills}
 
 El servidor también ofrece **skills**: procedimientos escritos que indican a un asistente cómo combinar las herramientas anteriores para una tarea habitual. Una skill son instrucciones y nada más. No tiene permisos, no ejecuta código y no hace ninguna solicitud propia. Cada paso que describe es una llamada a herramienta normal, comprobada exactamente igual que sin la skill.
 
@@ -251,7 +251,7 @@ Qué esperar de ellas:
 - **Todavía no es la extensión de skills de MCP.** Algunos clientes listan las skills mediante la extensión de skills de MCP (`io.modelcontextprotocol/skills`). Este servidor aún no ofrece esa extensión, porque requiere una revisión del protocolo más reciente que la que habla el servidor. Esos clientes siguen viendo las skills como los prompts y recursos anteriores. Las URI y los archivos siguen la estructura de la extensión, para que ofrecerla más adelante no los cambie.
 - **Confía en el camino hasta el servidor.** El texto de las skills sale del binario del servidor por TLS. Un proxy o una pasarela delante del servidor que pueda reescribir respuestas también puede reescribir las skills, igual que podría reescribir las descripciones de las herramientas.
 
-Los nombres de las skills, las URI de los recursos y los nombres de los prompts están en el [nivel de vista previa](../deployment/versioning-policy.md#preview-interfaces), y el texto de una skill puede cambiar en cualquier versión.
+Los nombres de las skills, las URI de los recursos y los nombres de los prompts están [cubiertos desde v2.0](../deployment/versioning-policy.md#covered-interfaces). El texto de una skill puede cambiar en cualquier versión.
 
 ## El modelo de seguridad
 
