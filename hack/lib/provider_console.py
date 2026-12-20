@@ -16,6 +16,7 @@ import socket
 import ssl
 import subprocess as sp
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -74,11 +75,9 @@ def wait_for(fn, seconds=90):
 
 
 @contextlib.contextmanager
-def forward(ns, resource, remote, local="", address="127.0.0.1", watch=True, procs=None):
+def forward(ns, resource, remote, local="", address="127.0.0.1", watch=True):
     with sp.Popen([*kubectl, "-n", ns, "port-forward", "--address", address, resource,
                    f"{local}:{remote}"], stdout=sp.PIPE, text=True) as proc:
-        if procs is not None:
-            procs.append(proc)
         try:
             require(select.select([proc.stdout], [], [], 45)[0])
             match = re.match(r"Forwarding from 127\.0\.0\.\d+:(\d+) -> ", proc.stdout.readline())
@@ -448,28 +447,78 @@ def sql(query, db="rig-provider-fleet", ns="dc-system", cluster="dc-rdb"):
 RETRIES = 0
 
 
-def pending(mode, binary="check"):
+def pump(a, b):
+    def run(src, dst):
+        with contextlib.suppress(OSError):
+            while data := src.recv(65536):
+                dst.sendall(data)
+            dst.shutdown(socket.SHUT_WR)
+    side = threading.Thread(target=run, args=(b, a), daemon=True)
+    side.start()
+    run(a, b)
+    side.join(30)
+
+
+@contextlib.contextmanager
+def redial(address, ns, resource, remote):
     # `kubectl port-forward` exits ("lost connection to pod") the first time the pod side resets a
-    # connection, which a verifier that probes TLS and roles does on a healthy cluster. Each check
-    # gets fresh forwards. A result is retried ONLY when a forward had already exited by the time
-    # the check returned, because then its answer is not about the product. A check whose forwards
-    # lived is accepted as it stands, including a refusal naming TLS or authentication, so neither
-    # a control nor an intermittent product fault can be retried into a pass. Retries are counted
-    # into the verdict and logged, without any content, to the private log.
+    # connection, which the verifier does on a healthy cluster (its sessions end with a reset). One
+    # long-lived forward would therefore die under the check and turn later connections into
+    # "TLS connection or authentication failed". Here every client connection gets a forward of its
+    # own, so a reset can only end the connection that caused it. Nothing is ever retried on the
+    # RESULT: only a forward that never reached "Forwarding from" or never accepted the dial, before
+    # a byte passed, is started again (three tries, each counted into the verdict and logged without
+    # content to the private log). A connection that failed after bytes passed stays failed, and
+    # the check's answer, a refusal included, is taken as it stands.
     global RETRIES
-    for attempt in range(5):
-        procs = []
-        with forward("dc-system", "svc/dc-rdb-rw", 5432, 5432, "127.0.0.2", watch=False, procs=procs), \
-             forward("dci-rig-managed", "svc/dc-tsdb-rw", 5432, 5432, "127.0.0.3", watch=False, procs=procs):
-            result = sp.run([*private, "./"+binary, mode], stdout=sp.PIPE, text=True)
-            lost = any(proc.poll() is not None for proc in procs)
-        if not lost:
-            require(result.returncode in (0, 1))
-            return dict(exit=result.returncode, problems=json.loads(result.stdout))
-        RETRIES += 1
-        print(f"database check {mode}/{binary}: a port-forward exited during attempt {attempt+1}; retrying",
-              file=sys.stderr, flush=True)
-    require(False)
+    stop = threading.Event()
+
+    def serve(client):
+        global RETRIES
+        with client:
+            for attempt in range(3):
+                started = False
+                try:
+                    with forward(ns, resource, remote, watch=False) as port, \
+                            socket.create_connection(("127.0.0.1", port), 10) as upstream:
+                        started = True
+                        pump(client, upstream)
+                        return
+                except (ValueError, OSError):
+                    if started:
+                        return
+                    RETRIES += 1
+                    print(f"database forward {address}: not ready in attempt {attempt+1}; starting another",
+                          file=sys.stderr, flush=True)
+
+    def accept(listener):
+        while not stop.is_set():
+            try:
+                client = listener.accept()[0]
+            except (TimeoutError, OSError):
+                continue
+            threading.Thread(target=serve, args=(client,), daemon=True).start()
+
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((address, remote))
+        listener.listen()
+        listener.settimeout(0.2)
+        acceptor = threading.Thread(target=accept, args=(listener,), daemon=True)
+        acceptor.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            acceptor.join(5)
+
+
+def pending(mode, binary="check"):
+    with redial("127.0.0.2", "dc-system", "svc/dc-rdb-rw", 5432), \
+         redial("127.0.0.3", "dci-rig-managed", "svc/dc-tsdb-rw", 5432):
+        result = sp.run([*private, "./"+binary, mode], stdout=sp.PIPE, text=True)
+    require(result.returncode in (0, 1))
+    return dict(exit=result.returncode, problems=json.loads(result.stdout))
 
 
 def databases(v):
