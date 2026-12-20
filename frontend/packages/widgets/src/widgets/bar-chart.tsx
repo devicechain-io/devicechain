@@ -151,7 +151,7 @@ function Bars({
   const few = items.length <= MAX_LABELLED_BARS;
   const widest = (texts: string[]) => texts.reduce((n, t) => Math.max(n, t.length), 0) * charPx;
   const tickText = domain.ticks.map(fmt);
-  const tickWidth = Math.min(W * 0.4, widest(tickText) * 1.25);
+  const tickWidth = Math.min(W * 0.4, widest(tickText));
   const tickHeight = font * 1.4;
 
   // The plot box. Vertical: value ticks down the left, category labels along the bottom, room

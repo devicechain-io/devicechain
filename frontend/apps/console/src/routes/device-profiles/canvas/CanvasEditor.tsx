@@ -31,6 +31,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { TokenField } from '@/components/ui/token-field';
@@ -343,10 +344,13 @@ function CanvasEditorInner({
   const fresh = compile.status === 'done' && compile.forKey === key;
   // An existing rule additionally needs a fidelity verdict that permits a save: anything else
   // means the save would replace the stored rule with something nobody confirmed represents it.
-  const canSave = fresh && !!result?.ok && (editing ? allowsSave(fidelity) : token.trim().length > 0) && !busy;
+  // A number box holding text that is not a number leaves the node on its previous number, so
+  // Save waits until it is fixed instead of storing the number the person has replaced.
+  const numbers = useNumberValidity();
+  const canSave = fresh && !!result?.ok && (editing ? allowsSave(fidelity) : token.trim().length > 0) && !busy && !numbers.unreadable;
 
   const save = async () => {
-    if (!fresh || !result?.ok || !result.definition) return;
+    if (!fresh || !result?.ok || !result.definition || numbers.unreadable) return;
     // A second, independent guard: a disabled button is not an authorization check. No UI path
     // reaches this line with a refusing verdict today; it is here so one added later cannot.
     if (editing && !allowsSave(fidelity)) return;
@@ -408,6 +412,7 @@ function CanvasEditorInner({
   const graphWarnings = (result?.diagnostics ?? []).filter((d) => !d.nodeId && d.severity === 'warning');
 
   return (
+    <NumberValidityScope validity={numbers}>
     <div className="flex flex-col gap-4" data-console-shortcuts="editor">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       <FidelityNotice fidelity={fidelity} onRetry={onRetry} />
@@ -426,7 +431,8 @@ function CanvasEditorInner({
         </label>
         <div className="flex items-center gap-3 pb-1">
           <CompileStatus status={compile.status} result={result} />
-          <Button onClick={save} loading={busy} disabled={!canSave}>
+          <Button onClick={save} loading={busy} disabled={!canSave}
+            disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
             {editing ? t('common:saveChanges') : t('canvasCreateRule')}
           </Button>
         </div>
@@ -561,6 +567,7 @@ function CanvasEditorInner({
         onTrace={setTrace}
       />
     </div>
+    </NumberValidityScope>
   );
 }
 

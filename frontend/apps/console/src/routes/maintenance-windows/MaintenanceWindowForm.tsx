@@ -10,6 +10,7 @@
 
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -71,6 +72,9 @@ export function MaintenanceWindowForm({
   entity?: MaintenanceWindow;
   onDone: (message: string) => void;
 }) {
+  // A number box holding text that is not a number reads as blank, which would clear the
+  // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
+  const numbers = useNumberValidity();
   const { t } = useTranslation(['entities', 'common']);
   const editing = entity != null;
   const storedSlots = useMemo(() => (entity ? parseSlots(entity.slots) : null), [entity]);
@@ -98,6 +102,7 @@ export function MaintenanceWindowForm({
   const dirty = request !== null && Object.keys(request).length > 0;
 
   const submit = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
     try {
@@ -128,67 +133,70 @@ export function MaintenanceWindowForm({
   }
 
   return (
-    <div className="space-y-4">
-      {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      {editing && (
-        <OpeningPanel
-          key={`${entity.updatedAt}|${entity.timezone}|${entity.slots}`}
-          token={entity.token}
-        />
-      )}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="mw-token"
-        description={editing ? t('entities:maintenanceWindowTokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="mw-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="mw-token"
-            entityType="maintenance-window"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('entities:maintenanceWindowTokenPlaceholder')}
+    <NumberValidityScope validity={numbers}>
+      <div className="space-y-4">
+        {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
+        {editing && (
+          <OpeningPanel
+            key={`${entity.updatedAt}|${entity.timezone}|${entity.slots}`}
+            token={entity.token}
           />
         )}
-      </FormField>
-      <FormField label={t('common:colName')} htmlFor="mw-name">
-        <Input id="mw-name" value={name} onChange={(ev) => setName(ev.target.value)} />
-      </FormField>
-      <FormField label={t('common:colDescription')} htmlFor="mw-description">
-        <Textarea
-          id="mw-description"
-          value={description}
-          onChange={(ev) => setDescription(ev.target.value)}
-        />
-      </FormField>
-      <FormField
-        label={t('entities:maintenanceWindowTimezone')}
-        htmlFor="mw-timezone"
-        description={t('entities:maintenanceWindowTimezoneHelp')}
-      >
-        <Combobox
-          id="mw-timezone"
-          options={zoneOptions}
-          value={timezone}
-          onChange={setTimezone}
-          allowClear={false}
-        />
-      </FormField>
-      <FormField label={t('entities:maintenanceWindowSlots')}>
-        <SlotEditor slots={slots} onChange={setSlots} disabled={busy} />
-      </FormField>
-      <div className="flex gap-2">
-        <Button
-          onClick={submit}
-          loading={busy}
-          disabled={busy || !hints.ok || (editing ? !dirty : !token.trim())}
+        <FormField
+          label={t('common:colToken')}
+          htmlFor="mw-token"
+          description={editing ? t('entities:maintenanceWindowTokenFixed') : undefined}
         >
-          {editing ? t('common:saveChanges') : t('entities:maintenanceWindowCreateAction')}
-        </Button>
+          {editing ? (
+            <Input id="mw-token" value={token} disabled />
+          ) : (
+            <TokenField
+              id="mw-token"
+              entityType="maintenance-window"
+              value={token}
+              onChange={setToken}
+              seed={name}
+              placeholder={t('entities:maintenanceWindowTokenPlaceholder')}
+            />
+          )}
+        </FormField>
+        <FormField label={t('common:colName')} htmlFor="mw-name">
+          <Input id="mw-name" value={name} onChange={(ev) => setName(ev.target.value)} />
+        </FormField>
+        <FormField label={t('common:colDescription')} htmlFor="mw-description">
+          <Textarea
+            id="mw-description"
+            value={description}
+            onChange={(ev) => setDescription(ev.target.value)}
+          />
+        </FormField>
+        <FormField
+          label={t('entities:maintenanceWindowTimezone')}
+          htmlFor="mw-timezone"
+          description={t('entities:maintenanceWindowTimezoneHelp')}
+        >
+          <Combobox
+            id="mw-timezone"
+            options={zoneOptions}
+            value={timezone}
+            onChange={setTimezone}
+            allowClear={false}
+          />
+        </FormField>
+        <FormField label={t('entities:maintenanceWindowSlots')}>
+          <SlotEditor slots={slots} onChange={setSlots} disabled={busy} />
+        </FormField>
+        <div className="flex gap-2">
+          <Button
+            onClick={submit}
+            loading={busy}
+            disabled={busy || !hints.ok || (editing ? !dirty : !token.trim()) || numbers.unreadable}
+          disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
+          >
+            {editing ? t('common:saveChanges') : t('entities:maintenanceWindowCreateAction')}
+          </Button>
+        </div>
       </div>
-    </div>
+    </NumberValidityScope>
   );
 }

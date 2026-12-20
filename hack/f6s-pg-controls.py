@@ -204,7 +204,7 @@ def validate_report(report, major, image_id, commit, plants, fields=None, prefix
     fields = FIELDS if fields is None else fields
     if (
         report["version"] != 1
-        or report["commit"] != commit
+        or report.get("commit") != commit
         or not re.fullmatch(r"[0-9a-f]{40}", commit)
         or report["image_id"] != image_id
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)

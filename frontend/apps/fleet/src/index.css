@@ -54,7 +54,7 @@
     @apply bg-background text-foreground;
     font-family: 'Inter Variable', system-ui, sans-serif;
   }
-  button, select { cursor: pointer; }
+  button { cursor: pointer; }
   :focus-visible { @apply outline-2 outline-offset-2 outline-ring; }
   h1 { @apply text-2xl font-semibold tracking-tight sm:text-3xl; }
   h2 { @apply text-lg font-semibold tracking-tight; }

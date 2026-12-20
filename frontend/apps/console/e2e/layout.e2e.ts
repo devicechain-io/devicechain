@@ -345,7 +345,7 @@ for (const [route, slug] of [['/alarms', 'alarms'], ['/dashboards/:token', 'dash
       await page.evaluate(() => document.fonts.ready);
       await shot(page, `${slug}-1024-${lang}-${theme}`, true);
       const controls = header.locator('h1, button:visible, a[href]:visible, [role="combobox"]:visible');
-      await expect(controls).toHaveCount(slug === 'alarms' ? 6 : 16);
+      await expect(controls).toHaveCount(slug === 'alarms' ? 6 : 17);
       for (const control of await controls.all()) {
         expect.soft(await control.evaluate(clippingOf), await control.textContent() ?? '').toEqual([]);
       }

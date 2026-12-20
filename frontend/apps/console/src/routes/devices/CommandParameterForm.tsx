@@ -14,13 +14,14 @@ import { useTranslation } from 'react-i18next';
 import type { CommandParameter } from '@devicechain/dashboards';
 import { isScalar } from '@devicechain/widgets';
 import { Input } from '@/components/ui/input';
+import { NumberField } from '@/components/ui/number-field';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FormField } from '@/components/ui/form-field';
 import { HintText } from '@/components/ui/hint-text';
 import { Combobox } from '@/components/ui/combobox';
 
-// numericStep picks the <Input type="number"> step for a scalar param: whole
+// numericStep picks the NumberField step for a scalar param: whole
 // steps for INT, unconstrained for DOUBLE. Hoisted out of the JSX tree (rather
 // than an inline ternary) so its 'any' step token — a technical HTML attribute
 // value, not user text — never reaches the i18n literal-string lint, which walks
@@ -162,16 +163,13 @@ export function CommandParameterForm({
         }
 
         const numeric = param.dataType === 'INT' || param.dataType === 'DOUBLE';
+        const field = { value: values[param.name] ?? '', disabled, placeholder: param.default ?? '' };
         return (
           <FormField key={param.name} label={label} description={describe(param, t)}>
-            <Input
-              type={numeric ? 'number' : 'text'}
-              step={numericStep(param.dataType)}
-              value={values[param.name] ?? ''}
-              disabled={disabled}
-              placeholder={param.default ?? ''}
-              onChange={(e) => onChange(param.name, e.target.value)}
-            />
+            {numeric
+              ? <NumberField {...field} step={numericStep(param.dataType)} emptyOnInvalid
+                  onValueChange={(raw) => onChange(param.name, raw)} />
+              : <Input {...field} onChange={(e) => onChange(param.name, e.target.value)} />}
             {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
           </FormField>
         );

@@ -61,13 +61,13 @@ func TestF6LEvidence(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	candidate, previous := "sha256:"+strings.Repeat("b", 64), "sha256:"+strings.Repeat("c", 64)
 	request := fmt.Sprintf(`{"commit":%q,"runID":"fresh","platform":"kind","context":"kind-f6l","namespace":"dci-perf","key":"mode",
-		"image":"dm:new","imageDigest":%q,"previous":"dm:v1.16.0","previousDigest":%q,
+		"image":"dm:new","imageDigest":%q,"previous":"dm:v1.18.3","previousDigest":%q,
 		"mqtt":1000,"http":500,"durationSeconds":420,"issuedUnix":1}`, commit, candidate, previous)
 	change := `{"Token":"fresh","Targets":100000,"Committed":100000,"SealNS":59999999999,"PostNS":333333333333,
 		"Key":"mode","ContractDigest":"sealed","MaxPostsPerSecond":400,"SettleDeadlineSeconds":3600,
 		"StartedAt":"1970-01-01T00:13:21Z","PostedAt":"1970-01-01T00:20:00Z"}`
 	writers := fmt.Sprintf(`{"uid":"new","image":"dm:new","imageID":"ghcr.io/dc/dm@%s","ready":true,"restarts":0,"forwarded":true}`, candidate)
-	old := fmt.Sprintf(`{"uid":"old","image":"dm:v1.16.0","imageID":"containerd://%s","ready":true,"restarts":0,"previous":true}`, previous)
+	old := fmt.Sprintf(`{"uid":"old","image":"dm:v1.18.3","imageID":"containerd://%s","ready":true,"restarts":0,"previous":true}`, previous)
 	files := map[string]string{
 		"overlap.json":      `{"startActivated":false}`,
 		"snapshot.json":     `{"token":"fresh-snap","complete":true,"deviceCount":100000}`,
@@ -94,6 +94,7 @@ func TestF6LEvidence(t *testing.T) {
 		alterAfterSeal               bool
 	}{
 		{name: "clean"},
+		{name: "old baseline", reason: "invalid run request", file: "request", old: "v1.18.3", new: "v1.16.0"},
 		{name: "slow", reason: "committed posts", file: "change.json", old: "333333333333", new: "334000000000"},
 		{name: "wrong candidate", reason: "wrong build", file: "converged.json", old: candidate, new: previous},
 		{name: "wrong previous", reason: "wrong build", file: "pods-overlap.json", old: previous, new: candidate},

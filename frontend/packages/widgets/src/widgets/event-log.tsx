@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Button } from '../controls/base';
-import { TruncatedText } from '../controls/tooltip';
 import { rangeWindow, type RangeWindow, type TimeRangeState } from '@devicechain/dashboards';
 import { fontVar, formatDateTime, optString, spaceVar, useWidgetTimeRange, useWidgetTimeZone, WidgetFrame, type WidgetProps } from '@devicechain/widget-sdk';
 import { useContext, useEffect, useState } from 'react';
@@ -11,6 +10,9 @@ import { EVENT_PAGE_SIZE, type DeviceEventPage, type EventPageReader } from '../
 import { IncidentContext } from '../incident-context';
 import { incidentStrings } from './incident-strings';
 
+// A one-line state message wraps inside the box and scrolls when even that is too small.
+const NOTE = { height: '100%', overflow: 'auto', overflowWrap: 'anywhere' } as const;
+
 export function EventLog({ widget }: WidgetProps) {
   const { readEventPage } = useContext(IncidentContext);
   const range = useWidgetTimeRange();
@@ -18,8 +20,8 @@ export function EventLog({ widget }: WidgetProps) {
   const words = incidentStrings();
   return (
     <WidgetFrame title={optString(widget.options, 'title') || words.log}>
-      {!deviceToken?.trim() ? <TruncatedText role="status">{words.selectDevice}</TruncatedText>
-        : !range || !readEventPage ? <TruncatedText role="status">{words.unavailable}</TruncatedText>
+      {!deviceToken?.trim() ? <div role="status" style={NOTE}>{words.selectDevice}</div>
+        : !range || !readEventPage ? <div role="status" style={NOTE}>{words.unavailable}</div>
         : <EventPages key={JSON.stringify([deviceToken, range.spanSeconds, range.paused, range.pausedAt])}
             deviceToken={deviceToken} range={range} readEventPage={readEventPage} />}
     </WidgetFrame>

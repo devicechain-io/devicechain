@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { KnownWidgetInstance, WidgetOptionSpecs } from '@devicechain/dashboards';
 import { createWidgetRegistry, defineWidget } from '@devicechain/widget-sdk';
 
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { WidgetConfigPanel } from './WidgetConfigPanel';
 import { TANK_ID, registryWithTank } from './testExtension';
 
@@ -72,10 +73,9 @@ describe('a settings panel for a widget only the registry knows', () => {
   // schema. A number is bounded by ITS declared bounds, and the bounds hold on commit.
   it('renders a number field bounded by the schema, whatever the key is called', () => {
     const onChange = renderPanel({ zq: 3 });
-    const input = screen.getByDisplayValue('3') as HTMLInputElement;
-    expect(input.type).toBe('text');
-    expect(input.getAttribute('aria-valuemin')).toBe('1');
-    expect(input.getAttribute('aria-valuemax')).toBe('10');
+    const input = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
+    expect(input.min).toBe('1');
+    expect(input.max).toBe('10');
     fireEvent.change(input, { target: { value: '99' } });
     fireEvent.blur(input);
     expect(lastOptions(onChange).zq).toBe(10);
@@ -84,33 +84,48 @@ describe('a settings panel for a widget only the registry knows', () => {
     expect(lastOptions(onChange).zq).toBe(1);
   });
 
-  it('keeps unreadable numeric text visible after blur without writing it to the widget', () => {
-    const onChange = renderPanel({ zq: 3 });
-    const input = screen.getByDisplayValue('3') as HTMLInputElement;
+  // The panel applies a setting as it is typed and the workspace saves the board elsewhere. A
+  // number box whose text is not a number keeps the previous number, so the panel has to tell the
+  // saving editor, which turns its Save off (DashboardWorkspace.viewport.test.tsx).
+  it('tells the saving editor while a number box holds text that is not a number', () => {
+    const seen: boolean[] = [];
+    function Saver() {
+      const validity = useNumberValidity();
+      seen.push(validity.unreadable);
+      return (
+        <NumberValidityScope validity={validity}>
+          <WidgetConfigPanel widget={tank({ zq: 3 })} registry={registryWithTank()} datasource={undefined}
+            onChange={vi.fn()} onDatasource={vi.fn()} onClose={vi.fn()} />
+        </NumberValidityScope>
+      );
+    }
+    render(<Saver />);
+    const input = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
     fireEvent.change(input, { target: { value: '1e' } });
-    fireEvent.blur(input);
-
-    expect(input.getAttribute('aria-invalid')).toBe('true');
-    expect(input.value).toBe('1e');
-    expect(screen.getByText('Enter a valid number.').id).toBeTruthy();
-    expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(screen.getByText('Enter a valid number.').id);
-    expect(onChange).not.toHaveBeenCalled();
-
+    expect(seen[seen.length - 1]).toBe(true);
     fireEvent.change(input, { target: { value: '4' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(input.getAttribute('aria-invalid')).toBeNull();
-    expect(lastOptions(onChange).zq).toBe(4);
+    expect(seen[seen.length - 1]).toBe(false);
   });
 
-  it('reports a discarded invalid number when leaving widget settings', () => {
+  // Main's number box keeps the text and blocks Save, but closing the panel drops it without a word.
+  it('says an unreadable number was discarded when the panel closes, and only then', () => {
     toast.mockClear();
     const onChange = renderPanel({ zq: 3 });
-    fireEvent.change(screen.getByDisplayValue('3'), { target: { value: '1e999' } });
+    const input = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
+    fireEvent.change(input, { target: { value: '1e' } });
+    expect(toast).not.toHaveBeenCalled();
     cleanup();
-
     expect(onChange).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledWith('An invalid number was discarded. The previous value was kept.', 'error');
+
+    toast.mockClear();
+    renderPanel({ zq: 3 });
+    const fixed = screen.getAllByRole<HTMLInputElement>('spinbutton').find(field => field.value === '3')!;
+    fireEvent.change(fixed, { target: { value: '1e' } });
+    fireEvent.change(fixed, { target: { value: '4' } });
+    cleanup();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it('offers an enum its declared values, worded by the package', () => {

@@ -533,6 +533,33 @@ self_test() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
 
+  # Run the receipt wrapper against a no-op drill. Only the two release
+  # runners own receipts, even if a queue shard runs the same command.
+  (
+    local wrapper="$PWD/hack/stamped-candidate.sh"
+    export LC_ALL=C
+    cd "$tmp"
+    mkdir hack
+    printf 'exit 0\n' > hack/upgrade-rig.sh
+    # shellcheck disable=SC2329 # invoked by the exported-function child shell
+    git() { echo "$GITHUB_SHA"; }
+    export -f git
+    export GITHUB_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa GITHUB_RUN_ID=11 GITHUB_RUN_ATTEMPT=2
+    export GITHUB_REF_NAME=v2.0.0-rc.1 RUNNER_TEMP="$tmp" DC_UPGRADE_CANDIDATE=1
+    for job in drill claims; do
+      GITHUB_JOB="$job" bash "$wrapper" upgrade roll upgrade
+    done
+    GITHUB_JOB=claims bash "$wrapper" upgrade claims claims
+    GITHUB_JOB=claims bash "$wrapper" upgrade claims-complete ranwhat
+    for job in attributes bulkchange claims_cd claims_store; do
+      DC_UPGRADE_CANDIDATE=0 GITHUB_JOB="$job" bash "$wrapper" upgrade claims claims
+      if GITHUB_JOB="$job" bash "$wrapper" upgrade roll upgrade 2>/dev/null; then
+        echo "queue shard $job admitted to release layout"; exit 1
+      fi
+    done
+    [[ "$(printf '%s\n' rc-receipts/*.receipt | sed 's|rc-receipts/||')" == $'upgrade-claims-complete.receipt\nupgrade-claims.receipt\nupgrade-roll.receipt' ]]
+  )
+
   # --- claim 1: completeness -------------------------------------------------
   local without_migrations=()
   for p in "${GATE_PATHS[@]}"; do
@@ -609,7 +636,11 @@ for runner, phases in [
         sys.exit(f"{runner} must start directly after scope")
     selected = []
     for step in job["steps"]:
-        command = step.get("run", "").removeprefix("hack/upgrade-rig.sh ")
+        command = step.get("run", "")
+        # The workflow runs each phase through the stamped-candidate wrapper:
+        # `bash hack/stamped-candidate.sh upgrade <receipt phase> <rig command>`.
+        if command.startswith("bash hack/stamped-candidate.sh upgrade "):
+            command = command.removeprefix("bash hack/stamped-candidate.sh upgrade ").partition(" ")[2]
         if command not in common + ["claims", "control", "operator", "infra", "oldpods", "executor",
                                     "attrlock", "attrguard", "stringmetric", "bulkchange", "reviewroll"]:
             continue

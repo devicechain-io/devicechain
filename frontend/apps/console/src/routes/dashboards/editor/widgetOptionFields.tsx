@@ -40,7 +40,7 @@ import {
 } from '@devicechain/dashboards';
 import type { WidgetEditorServices } from '@devicechain/widget-sdk';
 import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
-import { Fragment, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -49,12 +49,10 @@ import { IconButton } from '@/components/ui/icon-button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
-import { HintText } from '@/components/ui/hint-text';
 import { Input } from '@/components/ui/input';
+import { NumberField } from '@/components/ui/number-field';
 import { Textarea } from '@/components/ui/textarea';
-import { useToast } from '@/components/ui/toast';
 
-import { isNumericText, NumberField } from '../../../../../../packages/widgets/src/controls/number-field';
 import { EntityPicker, SharedDeviceTypeCatalogue, type EntityKind } from './EntityPicker';
 import { editorControlOf, hostControl, type ControlEditorProps } from './controlEditors';
 import { enumChoiceLabel, enumPlaceholder, fieldHelp, fieldLabel, useMessageLookup } from './optionWording';
@@ -389,6 +387,8 @@ function ListField({
                     fieldSpec={fieldSpec}
                     value={row[field]}
                     onChange={(v) => {
+                      // A required field cannot be cleared: the row would be invalid and the
+                      // validated write would refuse it, so a blank keeps the last good value.
                       if (v === undefined && fieldSpec.required) return;
                       setCell(index, field, v);
                     }}
@@ -473,7 +473,6 @@ function ListCell({
           value={typeof value === 'number' && Number.isFinite(value) ? value : undefined}
           onChange={onChange}
           ariaLabel={ariaLabel}
-          required={fieldSpec.required}
         />
       );
     case 'enum':
@@ -578,8 +577,9 @@ function optNumber(widget: ResolvedWidgetInstance, key: string): number | undefi
 // writes the corrected value straight back into the field, so each of those is
 // visible and unrecoverable without retyping.
 //
-// The draft stays local until blur or Enter commits a readable value. Keep invalid
-// text after blur so it can be fixed without retyping the whole value.
+// So the draft is held locally while the field has focus and reconciled when it is
+// not. min/max/step drive keyboard stepping. The clamp also applies to typed
+// values at commit, including options whose schema permits fractions.
 //
 // The bounds come from the descriptor's own spec rather than a second copy of the same numbers
 // here, so the panel and the validator cannot disagree about one option. They can
@@ -590,49 +590,29 @@ function NumberInput({
   value,
   onChange,
   ariaLabel,
-  required,
 }: {
   spec: NumberOptionSpec;
   value: number | undefined;
   onChange: (value: number | undefined) => void;
   ariaLabel?: string;
-  required?: boolean;
 }) {
-  const { t } = useTranslation('dashboards');
-  const { toast } = useToast();
-  const errorId = useId();
   const [draft, setDraft] = useState<string | null>(null);
-  const invalid = draft !== null && (draft === '' ? !!required : !isNumericText(draft));
 
-  const reportDiscard = useEffectEvent(() => {
-    if (invalid) toast(t('widgetNumberDiscarded'), 'error');
-  });
-  useEffect(() => () => reportDiscard(), []);
-
-  const commit = () => {
-    if (draft === null || invalid) return;
+  const commit = (raw: string) => {
     setDraft(null);
-    onChange(draft === '' ? undefined : clampNumberOption(spec, Number(draft)));
+    onChange(raw === '' ? undefined : clampNumberOption(spec, Number(raw)));
   };
 
   return (
-    <>
-      <NumberField
-        as={Input}
-        aria-label={ariaLabel}
-        aria-required={required || undefined}
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? errorId : undefined}
-        className="aria-invalid:border-destructive"
-        value={draft ?? (value === undefined ? '' : String(value))}
-        min={spec.min}
-        max={spec.max}
-        step={1}
-        onValueChange={setDraft}
-        onBlur={commit}
-        onKeyDown={(event) => { if (event.key === 'Enter') commit(); }}
-      />
-      {invalid && <HintText id={errorId} size="md" className="mt-1 wrap-anywhere text-destructive">{t('widgetNumberInvalid')}</HintText>}
-    </>
+    <NumberField
+      aria-label={ariaLabel}
+      value={draft ?? value ?? ''}
+      min={spec?.min}
+      max={spec?.max}
+      step={spec?.integer ? 1 : undefined}
+      inputMode={spec?.integer ? 'numeric' : 'decimal'}
+      onValueChange={setDraft}
+      onCommit={commit}
+    />
   );
 }

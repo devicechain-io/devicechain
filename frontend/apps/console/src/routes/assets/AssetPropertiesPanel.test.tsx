@@ -126,3 +126,24 @@ describe('AssetPropertiesPanel booleans', () => {
     await waitFor(() => expect(sentProperties()).toBeUndefined());
   });
 });
+
+// The panel saves with a button, not a form. A number box holding text that is not a number
+// reads as blank, which would drop the property, so Save waits until the text is fixed.
+describe('AssetPropertiesPanel numbers', () => {
+  it('does not save while a number holds text that is not a number', async () => {
+    const contract = JSON.stringify([{ name: 'vendor', dataType: 'STRING' }, { name: 'capacity', dataType: 'INT' }]);
+    await renderPanel(JSON.stringify({ capacity: 40 }), contract);
+    const field = screen.getByDisplayValue('40');
+    fireEvent.change(field, { target: { value: '4e' } });
+    const save = screen.getByRole('button', { name: /save|guardar/i }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(sentProperties()).toBeUndefined();
+
+    fireEvent.change(field, { target: { value: '45' } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(sentProperties()).toBeTruthy());
+    expect(JSON.parse(sentProperties() as string)).toEqual({ capacity: 45 });
+  });
+});

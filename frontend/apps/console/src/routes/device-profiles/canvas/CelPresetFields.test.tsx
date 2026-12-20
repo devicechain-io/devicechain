@@ -18,12 +18,12 @@ it('keeps labels and inputs scoped to each preset editor when several are mounte
     <CelPresetFields context="event" onApply={onSecondApply} />
     <CelPresetFields context="event" math onApply={vi.fn()} />
   </>);
-  const editors = Array.from(container.querySelectorAll('details'));
+  const editors = screen.getAllByRole('button', { name: 'Build an expression' }).map(trigger => trigger.parentElement!);
   editors.forEach((editor) => {
-    fireEvent.click(within(editor).getByText('Build an expression'));
+    fireEvent.click(within(editor).getByRole('button', { name: 'Build an expression' }));
     editor.querySelectorAll('label').forEach((label) => {
       expect(label.htmlFor).not.toBe('');
-      expect(document.getElementById(label.htmlFor)?.closest('details')).toBe(editor);
+      expect(editors.find(preset => preset.contains(document.getElementById(label.htmlFor)))).toBe(editor);
     });
   });
   const ids = Array.from(container.querySelectorAll('[id]'), (element) => element.id);
