@@ -26,10 +26,9 @@ var (
 var enableAreaCmd = &cobra.Command{
 	Use:   "enable-area <provider> <instance> <area> [<area>...]",
 	Short: "Turn on a functional area on a running instance",
-	Long: `Deploys one or more functional areas on an instance that is already running —
-for example outbound-connectors, ai-inference, mcp or automation (a Preview) on
-an instance bootstrapped with the default profile. It is the day-2 form of
-'dcctl bootstrap --enable-area'.
+	Long: `Deploys one or more functional areas on a running instance. For example,
+you can add outbound-connectors, ai-inference, mcp or automation to an instance
+set up with the default profile. At bootstrap, use 'dcctl bootstrap --enable-area'.
 
 The area names are checked against the area catalog before anything touches the
 cluster, and the instance's resulting area set is checked for unmet dependencies
@@ -54,15 +53,16 @@ named is already declared and the instance's last run ended Ready, nothing is
 changed. When the last run did not end Ready, it applies the instance again,
 which finishes an earlier enable-area that stopped part of the way.
 
-Some areas need configuration before they do useful work — ai-inference needs a
-model provider registered by an administrator, for example, and automation (a
-Preview) answers only a holder of intent:read, which no role grants by default.
-Enabling the area deploys it; it does not configure it.
+Some areas need configuration after deployment. An administrator must register
+a model provider for ai-inference. Reading intents requires intent:read, which
+no built-in role grants. Intent management and observation are covered by the
+versioning policy. The automationInfo query and intent promotion review remain
+in Preview. Intent activation is also in Preview and is unavailable in v2.0.
 
 To take an area out again, see 'dcctl disable-area'. It is limited to the areas
-that keep their data in a schema of their own (automation, a Preview); every other
-area stays, because an enabled area may hold data, and taking it out of the
-deployment would leave that data with nothing serving it.`,
+that keep their data in a schema of their own. Automation is the only area
+that meets this condition today. Every other area stays, because it may hold data,
+and removing it would leave that data with nothing serving it.`,
 	Example: `  # Add the outbound connectors area to an instance
   dcctl enable-area local devicechain outbound-connectors
 

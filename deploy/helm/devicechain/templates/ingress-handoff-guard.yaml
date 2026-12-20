@@ -6,16 +6,17 @@ SPDX-License-Identifier: Apache-2.0
 {{- /*
 This chart renders no Ingress objects. Helm prunes them from the previous release manifest
 even if their live ownership annotations have changed. If DNS still points at the controller
-that serves them, traffic stops. Refuse the upgrade unless ingress.removeLegacyRoutes says
-the routes may go. `dcctl upgrade --drop-legacy-ingress` sets it after its own checks.
+that serves them, traffic stops. On an upgrade that can read the cluster, refuse to render
+if legacy Ingress objects are found and ingress.removeLegacyRoutes is false.
+`dcctl upgrade --drop-legacy-ingress` sets it after its own checks.
 
 Only an upgrade that has not acknowledged the removal reads the cluster, so a fresh install and
 the checked drop need no permission to list Ingress objects there; the unacknowledged upgrade
 needs `list` on ingresses.networking.k8s.io in the instance namespace.
 
-A renderer with no cluster (`helm template`, a client dry run, a GitOps controller) sees no
-objects and renders. For a controller that prunes, the live check in NOTES.txt must run before
-the sync: a chart cannot refuse what it cannot see. This template emits no resources.
+A render that cannot read the cluster, such as `helm template` or a client-side dry run,
+skips this check. A later sync that prunes can still delete the old Ingress objects. Check
+the live routes as described in NOTES.txt before that sync. This template emits no resources.
 */ -}}
 {{- if and .Release.IsUpgrade (not .Values.ingress.removeLegacyRoutes) -}}
 {{- $namespace := include "devicechain.instanceNamespace" . -}}
