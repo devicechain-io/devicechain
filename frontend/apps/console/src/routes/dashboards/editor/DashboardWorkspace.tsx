@@ -1151,7 +1151,7 @@ export function DashboardWorkspace({
           </Button>
         </div>
       }
-      action={mode === 'edit' ? editActions : viewActions}
+      action={mode === 'edit' ? editActions : publishedOnly ? undefined : viewActions}
       // Both modes are full-bleed: the dashboard surface manages its own single
       // scroll region. A non-full-bleed body (padding + its own overflow-auto)
       // around a fixed-height renderer that ALSO scrolls produced a spurious
@@ -1211,7 +1211,7 @@ export function DashboardWorkspace({
               </div>
             )}
           </div>
-        ) : undefined
+        ) : publishedOnly ? <div className="px-4 py-2 sm:px-6">{viewActions}</div> : undefined
       }
       fullBleed
     >
