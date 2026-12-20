@@ -293,6 +293,28 @@ describe('instance defaults reuse the tenant editors', () => {
 
     expect(saveButton().disabled).toBe(true);
   });
+
+  it('blocks saving instance branding with a reason while the logo height is unreadable', async () => {
+    await renderWith([setting(BRANDING, '{"title":"Original","logoMaxHeight":28}'), setting(BASEMAP, '{}')]);
+    fireEvent.change(screen.getByDisplayValue('Original'), { target: { value: 'Updated' } });
+    expect(saveButton().disabled).toBe(false);
+
+    const height = screen.getByRole('spinbutton', { name: /logo max height/i });
+    fireEvent.change(height, { target: { value: '28x' } });
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByRole('button', {
+      name: /save override/i,
+      description: 'Fix the highlighted number first.',
+    })).toBe(saveButton());
+    fireEvent.click(saveButton());
+    expect(setSettingMock).not.toHaveBeenCalled();
+
+    // Leaving the tab discards the field's unreadable text. It must keep the last valid height.
+    selectTab('Map');
+    selectTab('Branding');
+    expect(screen.getByRole('spinbutton', { name: /logo max height/i })).toHaveProperty('value', '28');
+    expect(saveButton().disabled).toBe(false);
+  });
 });
 
 describe('the tab bar', () => {
@@ -479,18 +501,6 @@ describe('what is validated is what would be sent', () => {
     expect(saveButton().disabled).toBe(true);
     expect(screen.getByText(/not a number|no es un número/i)).toBeTruthy();
   });
-
-  // 🔴 No branding-height case here, deliberately, and the reason is worth
-  // recording: that state is unreachable from BOTH directions. The field is
-  // NumberField, which filters invalid drafts, and the server decodes
-  // logoMaxHeight into an *int, so a string value
-  // is refused before it could ever be stored. The guard in that editor's
-  // validate is kept as the counterpart of this one — so the rule lives beside
-  // its sibling rather than depending on an input attribute staying put — but a
-  // test asserting it would be asserting against a state nothing can produce.
-  //
-  // The reachable branding equivalent is a non-hex colour, which is a text input
-  // and is covered above.
 });
 
 // 🔴 locale.default is the only setting whose stored value is a BARE JSON STRING

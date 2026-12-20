@@ -61,6 +61,29 @@ it('does not rewrite existing CEL until the author explicitly applies valid inpu
   expect(onApply).toHaveBeenCalledWith('"temp" in m && m["temp"] > 20.0');
 });
 
+it('blocks applying a CEL preset with a reason while its number is unreadable', () => {
+  const onApply = vi.fn();
+  render(<CelPresetFields context="detection" onApply={onApply} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Build an expression' }));
+
+  const value = screen.getByRole('spinbutton', { name: 'Value' });
+  fireEvent.change(value, { target: { value: '20' } });
+  expect(screen.getByRole('button', { name: 'Use expression' })).toHaveProperty('disabled', false);
+
+  fireEvent.change(value, { target: { value: '20x' } });
+  const apply = screen.getByRole('button', {
+    name: 'Use expression',
+    description: 'Fix the highlighted number first.',
+  });
+  expect(apply).toHaveProperty('disabled', true);
+  fireEvent.click(apply);
+  expect(onApply).not.toHaveBeenCalled();
+
+  fireEvent.change(value, { target: { value: '21' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use expression' }));
+  expect(onApply).toHaveBeenCalledWith('hasValue && value > 21.0');
+});
+
 it('offers Math without manufacturing a default operand', () => {
   const onApply = vi.fn();
   render(<CelPresetFields context="event" math onApply={onApply} />);

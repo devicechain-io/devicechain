@@ -3,6 +3,7 @@
 
 import { Disclosure } from '@/components/ui/disclosure';
 import { NumberField } from '@/components/ui/number-field';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -21,6 +22,7 @@ export function CelPresetFields({ context, math = false, onApply }: { context: C
   const [metric, setMetric] = useState('');
   const [op, setOp] = useState(math ? '*' : '>');
   const [number, setNumber] = useState('');
+  const numbers = useNumberValidity();
   const selectedContext = math ? mathContext : context;
   const expression = buildCelPreset(kind, selectedContext, metric, op, number);
   return (
@@ -47,11 +49,20 @@ export function CelPresetFields({ context, math = false, onApply }: { context: C
           </Select>
         </FormField>
         <FormField label={t('inspectorValueLabel')} htmlFor={`${id}-number`}>
-          <NumberField emptyOnInvalid inputMode="decimal" id={`${id}-number`} value={number} onValueChange={(raw) => setNumber(raw)} />
+          <NumberValidityScope validity={numbers}>
+            <NumberField emptyOnInvalid inputMode="decimal" id={`${id}-number`} value={number} onValueChange={(raw) => setNumber(raw)} />
+          </NumberValidityScope>
         </FormField>
       </>}
       {expression && <pre className="overflow-auto text-xs">{expression}</pre>}
-      <Button type="button" disabled={expression === null} onClick={() => { if (expression !== null) onApply(expression); }}>{t('celPresetApply')}</Button>
+      <Button
+        type="button"
+        disabled={expression === null || numbers.unreadable}
+        disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
+        onClick={() => { if (expression !== null && !numbers.unreadable) onApply(expression); }}
+      >
+        {t('celPresetApply')}
+      </Button>
     </Disclosure>
   );
 }

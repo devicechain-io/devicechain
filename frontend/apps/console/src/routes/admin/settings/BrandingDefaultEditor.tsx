@@ -87,10 +87,8 @@ function toJson(form: BrandingDefaultForm): string {
     const raw = form[k].trim();
     if (raw !== '') out[k] = raw;
   }
-  // Same rule as the basemap camera fields: toJson is TOTAL, so a half-typed
-  // height is written through as text for validate to refuse. Omitting it would
-  // drop it silently; coercing it would write NaN, which JSON.stringify renders
-  // as null — a height cleared without being asked.
+  // A stored string that cannot be read as a number survives serialization so
+  // validate can refuse it. Live unreadable drafts are blocked by the panel.
   const height = form.logoMaxHeight.trim();
   if (height !== '') out.logoMaxHeight = Number.isFinite(Number(height)) ? Number(height) : height;
   return JSON.stringify(out);

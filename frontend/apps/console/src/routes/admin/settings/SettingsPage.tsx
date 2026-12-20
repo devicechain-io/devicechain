@@ -34,6 +34,7 @@ import { QueryBoundary } from '@/components/ui/query-boundary';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -211,6 +212,7 @@ function SettingPanel({
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const numbers = useNumberValidity();
 
   const { section, value } = draft;
   const json = section.toJson(value);
@@ -222,6 +224,7 @@ function SettingPanel({
   const unreadable = section === RAW_JSON_SECTION && SECTIONS[setting.key] !== undefined;
 
   const save = async () => {
+    if (numbers.unreadable) return;
     setFormError(null);
     setBusy(true);
     try {
@@ -278,7 +281,9 @@ function SettingPanel({
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       {unreadable && <ErrorBanner message={t('unreadableValueWarning')} />}
 
-      <section.Body draft={value} onChange={onDraftChange} />
+      <NumberValidityScope validity={numbers}>
+        <section.Body draft={value} onChange={onDraftChange} />
+      </NumberValidityScope>
 
       {/* The blocking reason is stated even when nothing is dirty yet: an operator
           who opens a tab on a value that is already broken should be told why,
@@ -293,7 +298,8 @@ function SettingPanel({
       )}
 
       <div className="flex gap-2">
-        <Button onClick={save} loading={busy} disabled={busy || !dirty || issue !== null}>
+        <Button onClick={save} loading={busy} disabled={busy || !dirty || issue !== null || numbers.unreadable}
+          disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
           {t('saveOverrideButton')}
         </Button>
         <Button variant="outline" onClick={reset} disabled={busy || !setting.overridden}>

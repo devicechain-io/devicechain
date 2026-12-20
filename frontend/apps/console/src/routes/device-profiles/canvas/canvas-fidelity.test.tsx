@@ -186,6 +186,34 @@ const canvasAuthored = (graph: object) => {
   return rule(lower(g).definition as string, { authoringGraph: g });
 };
 
+describe('canvas numeric drafts', () => {
+  it.each(['inspector', 'CEL preset'])('blocks Save with a reason for an unreadable %s number', async (editor) => {
+    compilesFaithfully();
+    open(canvasAuthored(thresholdGraph(30)));
+    await settled();
+    if (editor === 'CEL preset') {
+      addNode('Branch');
+      fireEvent.click(screen.getByRole('button', { name: 'Build an expression' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'node threshold-0001' }));
+    }
+    await waitFor(() => expect(saveBtn().disabled).toBe(false));
+
+    const value = screen.getByRole('spinbutton', { name: 'Value' });
+    fireEvent.change(value, { target: { value: '30x' } });
+    expect(saveBtn().disabled).toBe(true);
+    expect(screen.getByRole('button', {
+      name: 'Save changes',
+      description: 'Fix the highlighted number first.',
+    })).toBe(saveBtn());
+    fireEvent.click(saveBtn());
+    expect(updateMock).not.toHaveBeenCalled();
+
+    fireEvent.change(value, { target: { value: '31' } });
+    await waitFor(() => expect(saveBtn().disabled).toBe(false));
+  });
+});
+
 // ── The defects ─────────────────────────────────────────────────────────────
 
 describe('opening a stored rule the canvas cannot show in full', () => {
