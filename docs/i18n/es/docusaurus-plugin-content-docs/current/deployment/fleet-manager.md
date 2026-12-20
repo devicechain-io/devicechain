@@ -39,10 +39,12 @@ de instancias no instala ni el tipo `FleetManager` ni el modo de gestor de flota
 - Un clúster de Kubernetes que actúe como clúster de gestión, y un kube-context para él.
 - Permiso para crear un namespace, una CustomResourceDefinition, un ClusterRole y un
   ClusterRoleBinding en ese clúster.
-- Una versión publicada de `dcctl`, o Helm con soporte para OCI si instalas el chart directamente.
-  `dcctl` instala la imagen del operador de su propia versión por digest.
+- El `dcctl` publicado para la versión que quieras instalar.
 
 ## Instalar {#install}
+
+[Verifica la versión](./verifying-releases.md#script) antes de instalarla. El `dcctl` publicado
+incluye el chart del gestor de flota y fija la imagen del operador por el digest de esa versión.
 
 ```bash
 dcctl fleet-manager install --kube-context <management-context>
@@ -60,19 +62,14 @@ sin cambiar nada, añade `--dry-run`.
 | `--image-tag`, `--image-digest` | Instala otra imagen del operador en lugar de la de esta versión, para una compilación de desarrollo de `dcctl`. |
 | `--dry-run` | Comprueba el clúster y genera la release sin cambiar nada. |
 
-A partir de v1.18, las versiones publican el chart del gestor de flota en
-`oci://ghcr.io/devicechain-io/charts/devicechain-fleet`. [Verifica la versión](./verifying-releases.md#script)
-antes de instalarlo. Asigna a `TAG` la etiqueta de la versión verificada (por ejemplo, `v1.18.0`)
-y a `FLEET_CHART_DIGEST` y `OPERATOR_DIGEST` los digests verificados `sha256:...` de
-`charts/devicechain-fleet` y `operator`, respectivamente.
+Si compilaste `dcctl` desde el código fuente, asigna a `TAG` la etiqueta de la imagen del operador
+y a `OPERATOR_DIGEST` su digest verificado `sha256:...`. Usa la compilación de `dcctl` que
+corresponde a esa versión.
 
 ```bash
-helm install devicechain-fleet "oci://ghcr.io/devicechain-io/charts/devicechain-fleet@$FLEET_CHART_DIGEST" \
-  --kube-context <management-context> --namespace dc-fleet --create-namespace \
-  --set-string "image.tag=$TAG" --set-string "image.digest=$OPERATOR_DIGEST"
+dcctl fleet-manager install --kube-context <management-context> \
+  --image-tag "$TAG" --image-digest "$OPERATOR_DIGEST"
 ```
-
-Para instalar desde el código fuente de la misma versión, usa `deploy/helm/devicechain-fleet` como ruta del chart y conserva los mismos ajustes de imagen.
 
 ## Comprobarlo {#verify}
 
@@ -85,8 +82,9 @@ El gestor de flota escribe una línea de registro cada vez que observa el regist
 
 ## Ejecutarlo de nuevo {#rerun}
 
-Si la instalación es solo de observación, vuelve a ejecutar `dcctl fleet-manager install` para
-actualizar la misma release. Si el proveedor está habilitado, usa `helm upgrade` y vuelve a pasar
+Para actualizar una instalación que solo ejecuta el observador, ejecuta `dcctl fleet-manager install`
+con el binario de `dcctl` de la versión de destino y el mismo contexto y espacio de nombres que
+usaste para instalarla. Si el proveedor está habilitado, usa `helm upgrade` y vuelve a pasar
 el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
 proveedor para la versión de destino.
 
@@ -103,6 +101,8 @@ Solo puede ejecutarse un gestor de flota por clúster.
 ## Publicar la consola del proveedor {#provider-console}
 
 El inicio de sesión desde el navegador es opcional. Usa Helm para desplegar el proveedor.
+[`dcctl fleet-manager provider install --dry-run`](../reference/dcctl.md#dcctl-fleet-manager-provider-install)
+comprueba el plan y muestra qué se instalaría.
 Prepara el servicio de identidad dedicado, el cliente registrado, los Secrets de confianza
 y de sesión y el digest de la imagen firmada de la interfaz. El emisor debe estar
 accesible durante la instalación. En el espacio de nombres de la versión, configura el

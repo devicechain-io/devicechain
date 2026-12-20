@@ -29,42 +29,63 @@ func verdict(needs map[string]job, attempt string) error {
 	default:
 		return fmt.Errorf("unknown scope decision %q", wanted)
 	}
-	expected := "success"
-	if wanted == "false" {
-		expected = "skipped"
+	layout := scope.Outputs["layout"]
+	if layout != "queue" && layout != "standard" {
+		return fmt.Errorf("unknown upgrade layout %q", layout)
 	}
-	for _, name := range []string{"drill", "claims"} {
+	clusterJobs := []string{"drill", "claims", "claims_cd", "claims_store", "attributes", "bulkchange"}
+	for _, name := range append(clusterJobs, "target") {
 		j, ok := needs[name]
 		if !ok {
 			return fmt.Errorf("%s is missing from the required check's dependencies", name)
 		}
+		expected := "skipped"
+		if wanted == "true" && (layout == "queue" || name == "drill" || name == "claims") {
+			expected = "success"
+		}
 		if j.Result != expected {
 			return fmt.Errorf("%s result %q, expected %q", name, j.Result, expected)
 		}
-		if wanted == "true" && j.Outputs["passed"] != attempt {
+		if expected == "success" && j.Outputs["passed"] != attempt {
 			return fmt.Errorf("%s has no completed verdict for attempt %s", name, attempt)
 		}
 	}
 	if wanted == "false" {
 		return nil
 	}
-	drill, claims := needs["drill"].Outputs, needs["claims"].Outputs
-	if drill["baseline"] == "" || drill["baseline"] != claims["baseline"] || drill["mode"] != claims["mode"] {
-		return fmt.Errorf("runners disagree on baseline or drill mode")
+	drill := needs["drill"].Outputs
+	mode := drill["mode"]
+	if mode != "data" && mode != "recreate" {
+		return fmt.Errorf("unknown drill mode %q", mode)
 	}
-	switch drill["mode"] {
-	case "recreate":
-		return nil // The refusal drill did not deploy a target.
-	case "data":
-		for _, stage := range []string{"before", "after"} {
-			if drill[stage] == "" || drill[stage] != claims[stage] {
-				return fmt.Errorf("%s upgrade: missing or different running image digests\ndrill: %s\nclaims: %s", stage, drill[stage], claims[stage])
+	if layout == "queue" && mode == "data" {
+		for _, leg := range []struct{ job, part string }{
+			{"claims", "device-management"},
+			{"claims_cd", "command-delivery"},
+			{"claims_store", "store"},
+		} {
+			if part := needs[leg.job].Outputs["claims_part"]; part != leg.part {
+				return fmt.Errorf("%s claims part %q, expected %q", leg.job, part, leg.part)
 			}
 		}
-		return nil
-	default:
-		return fmt.Errorf("unknown drill mode %q", drill["mode"])
 	}
+	if layout == "standard" {
+		clusterJobs = clusterJobs[:2]
+	}
+	for _, name := range clusterJobs[1:] {
+		result := needs[name].Outputs
+		if drill["baseline"] == "" || drill["baseline"] != result["baseline"] || mode != result["mode"] {
+			return fmt.Errorf("drill and %s disagree on baseline or drill mode", name)
+		}
+		if mode == "data" {
+			for _, stage := range []string{"before", "after"} {
+				if drill[stage] == "" || drill[stage] != result[stage] {
+					return fmt.Errorf("%s upgrade: missing or different running image digests\ndrill: %s\n%s: %s", stage, drill[stage], name, result[stage])
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func main() {
@@ -77,6 +98,6 @@ func main() {
 		fmt.Printf("::error::%s\n", strings.ReplaceAll(err.Error(), "\n", "%0A"))
 		os.Exit(1)
 	}
-	fmt.Printf("Upgrade gate passed (scope=%s, drill=%s, claims=%s).\n",
-		needs["scope"].Outputs["run"], needs["drill"].Result, needs["claims"].Result)
+	fmt.Printf("Upgrade gate passed (scope=%s, layout=%s).\n",
+		needs["scope"].Outputs["run"], needs["scope"].Outputs["layout"])
 }

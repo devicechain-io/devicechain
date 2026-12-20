@@ -43,16 +43,15 @@ dcctl upgrade local my-instance --version <new-version>
 
 To reduce shedding of a tenant's compliant traffic after a short platform stall, opt in to
 lag-credited metering. The default remains `legacy`; `lagCredit` has not yet been through a
-production-scale round. Put this top-level Helm value in your tuning overlay, alongside your
-other settings:
+production-scale test. Add this setting to your tuning file.
 
 ```yaml title="tuning.yaml"
 eventSources:
   ingestMetering: lagCredit
 ```
 
-Apply it with `dcctl upgrade <provider> <instance> --values tuning.yaml`, or supply the same
-value to Helm. Enable it after upgrading event-sources to v1.4; older releases refuse this mode.
+Apply it with `dcctl upgrade <provider> <instance> --values tuning.yaml`. Enable it after
+upgrading event-sources to v1.4. Older releases refuse this mode.
 The chart sets `EVENT_SOURCES_INGEST_METERING` on event-sources pods. This is not a key under
 `instance.config` or `functionalAreas.event-sources.config`. Unknown modes are refused. To
 return to the previous metering, change the value to `legacy` and apply the overlay again.

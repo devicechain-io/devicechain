@@ -126,8 +126,8 @@ cosign verify ghcr.io/devicechain-io/charts/devicechain:0.25.0 \
 A tag is a pointer, and a registry can move it. `cosign verify` prints the digest it verified;
 deploy **that** (`image@sha256:...`) and what you ran is what you checked. If you mirror images into
 your own registry, copy the signatures with them (`cosign copy`), or verify before mirroring and
-record the digests. For the fleet chart, use its verified OCI digest in the
-[fleet manager install command](./fleet-manager.md#install).
+record the digests. To [install the fleet manager](./fleet-manager.md#install), use the released
+`dcctl` for the version you verified. It includes the chart and pins the operator image by digest.
 
 To refuse unsigned images at admission rather than by hand, enforce the same identity and issuer
 with an admission policy such as [Sigstore's policy controller](https://docs.sigstore.dev/policy-controller/overview/).
