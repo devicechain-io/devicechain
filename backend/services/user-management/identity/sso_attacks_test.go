@@ -1143,8 +1143,7 @@ func TestASenderOverItsOwnAllowanceDoesNotDrainTheGlobalBucket(t *testing.T) {
 func TestStateStoreFullFailsClosedAndPasswordSignInSurvives(t *testing.T) {
 	e := newSsoEnv(t)
 	ctx := context.Background()
-	tiny, err := e.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "sso-state-tiny", MaxBytes: 4096, TTL: SsoStateTTL})
-	require.NoError(t, err)
+	tiny := identityTestBucket(t, e.js, nats.KeyValueConfig{Bucket: "sso-state-tiny", MaxBytes: 4096, TTL: SsoStateTTL})
 	e.m.ssoStateKV = tiny
 
 	_, challenge := verifierPair()
@@ -1159,7 +1158,7 @@ func TestStateStoreFullFailsClosedAndPasswordSignInSurvives(t *testing.T) {
 
 	// Password sign-in does not use the bucket.
 	e.createMember(t, "pw@example.com", "pw-1")
-	_, err = e.m.Login(ctx, "pw@example.com", "pw-1")
+	_, err := e.m.Login(ctx, "pw@example.com", "pw-1")
 	require.NoError(t, err)
 }
 

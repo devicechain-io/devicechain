@@ -4,8 +4,10 @@
 package identity
 
 import (
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
@@ -19,5 +21,10 @@ var logSink *dctest.LogSink
 
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
-	os.Exit(m.Run())
+	code := m.Run()
+	if err := dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopIdentityBroker); err != nil {
+		fmt.Fprintf(os.Stderr, "identity tests: shared JetStream broker teardown: %v\n", err)
+		code = 1
+	}
+	os.Exit(code)
 }

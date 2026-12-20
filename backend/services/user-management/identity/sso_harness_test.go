@@ -24,10 +24,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/secrets"
-	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/golang-jwt/jwt/v5"
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
@@ -294,25 +292,6 @@ func (r *recMetrics) count(connection, outcome string) int {
 	return r.logins[connection+"/"+outcome]
 }
 
-// jetStream starts an in-process JetStream server and returns its context.
-func jetStream(t *testing.T) nats.JetStreamContext {
-	t.Helper()
-	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host: "127.0.0.1", Port: -1, ServerName: "sso-test",
-		JetStream: true, StoreDir: dctest.JetStreamStoreDir(t),
-	})
-	require.NoError(t, err)
-	go srv.Start()
-	require.True(t, srv.ReadyForConnections(10*time.Second), "the test broker never became ready")
-	t.Cleanup(srv.Shutdown)
-	nc, err := nats.Connect(srv.ClientURL())
-	require.NoError(t, err)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	require.NoError(t, err)
-	return js
-}
-
 // ssoEnv is a Manager wired for single sign-on over the session harness, with a stub
 // provider, a tenant connection "acme-idp" serving acme (domain acme-corp.com), and the
 // REAL callback handler on a mux.
@@ -330,10 +309,8 @@ func newSsoEnv(t *testing.T) *ssoEnv {
 	base := newSessionEnv(t)
 	e := &ssoEnv{sessionEnv: base, op: newStubOP(t), metrics: &recMetrics{}}
 	e.js = jetStream(t)
-	state, err := e.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "sso-state", TTL: SsoStateTTL})
-	require.NoError(t, err)
-	codes, err := e.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "sso-codes", TTL: SsoCodeTTL})
-	require.NoError(t, err)
+	state := identityTestBucket(t, e.js, nats.KeyValueConfig{Bucket: "sso-state", TTL: SsoStateTTL})
+	codes := identityTestBucket(t, e.js, nats.KeyValueConfig{Bucket: "sso-codes", TTL: SsoCodeTTL})
 
 	m := base.m
 	m.issuerUrl = ssoTestIssuerURL

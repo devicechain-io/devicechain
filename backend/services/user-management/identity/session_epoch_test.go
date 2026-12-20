@@ -15,12 +15,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -52,31 +50,16 @@ type sessionEnv struct {
 	key   *rsa.PrivateKey
 }
 
-// jetStreamKV starts an in-process JetStream server and returns two KV buckets on it:
+// jetStreamKV creates two isolated buckets on the shared JetStream server:
 // the refresh-token store and the authorization-code store.
 func jetStreamKV(t *testing.T) (refresh, codes nats.KeyValue) {
 	t.Helper()
-	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host: "127.0.0.1", Port: -1, ServerName: "session-epoch-test",
-		JetStream: true, StoreDir: dctest.JetStreamStoreDir(t),
-	})
-	require.NoError(t, err)
-	go srv.Start()
-	require.True(t, srv.ReadyForConnections(10*time.Second), "the test broker never became ready")
-	t.Cleanup(srv.Shutdown)
-
-	nc, err := nats.Connect(srv.ClientURL())
-	require.NoError(t, err)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	require.NoError(t, err)
-	bucket, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "refresh-tokens"})
-	require.NoError(t, err)
+	js := jetStream(t)
+	bucket := identityTestBucket(t, js, nats.KeyValueConfig{Bucket: "refresh-tokens"})
 	// Wrapped as the service wraps it: every sign-in check and code redemption reads from the leader.
-	refresh, err = messaging.NewLeaderReadKV(js, bucket)
+	refresh, err := messaging.NewLeaderReadKV(js, bucket)
 	require.NoError(t, err)
-	bucket, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "oauth-codes"})
-	require.NoError(t, err)
+	bucket = identityTestBucket(t, js, nats.KeyValueConfig{Bucket: "oauth-codes"})
 	codes, err = messaging.NewLeaderReadKV(js, bucket)
 	require.NoError(t, err)
 	return refresh, codes
@@ -86,13 +69,10 @@ func newSessionEnv(t *testing.T) *sessionEnv {
 	t.Helper()
 	base := newMintTestEnv(t)
 
-	// A key this test holds, so it can also sign the one kind of token the issuer now
+	// Keep access to the fixture key so the test can also sign the one kind of token the issuer now
 	// refuses to mint: one with no session epoch at all, as every token issued before
 	// the epoch existed is.
-	key, err := auth.GenerateKeyPair()
-	require.NoError(t, err)
-	base.m.issuer = auth.NewIssuer(key, "https://as.example.com", time.Minute, time.Hour)
-	base.m.validator = auth.NewValidator(&key.PublicKey)
+	key := sharedMintSigningKey(t)
 	base.validator = base.m.validator
 
 	refresh, codes := jetStreamKV(t)
