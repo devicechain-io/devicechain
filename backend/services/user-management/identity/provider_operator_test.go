@@ -69,16 +69,47 @@ func TestProviderEnrollmentStorageFailure(t *testing.T) {
 	}
 	post(t, "missing@example.org", temp, http.StatusForbidden)
 	post(t, p.First, rand.Text(), http.StatusForbidden)
-	var inside bool
+	var fails func(tx *gorm.DB) bool
 	require.NoError(t, p.DB.Callback().Query().Before("gorm:query").Register("test:storage", func(tx *gorm.DB) {
-		_, pending := tx.Statement.Dest.(*providerEnrollment)
-		if pending == inside {
+		if fails(tx) {
 			tx.AddError(errors.New("private database diagnostic"))
 		}
 	}))
-	t.Run("identity lookup", func(t *testing.T) { post(t, p.First, temp, http.StatusServiceUnavailable) })
-	inside = true
-	t.Run("pending enrollment", func(t *testing.T) { post(t, p.First, temp, http.StatusServiceUnavailable) })
+	// Whatever fails, an address that exists and one that does not get the same answer.
+	for name, c := range map[string]struct {
+		fails  func(tx *gorm.DB) bool
+		status int
+	}{
+		"identity lookup": {func(*gorm.DB) bool { return true }, http.StatusServiceUnavailable},
+		"identity lock": {func(tx *gorm.DB) bool {
+			_, locking := tx.Statement.Clauses["FOR"]
+			return locking
+		}, http.StatusForbidden},
+		"pending enrollment": {func(tx *gorm.DB) bool {
+			_, pending := tx.Statement.Dest.(*providerEnrollment)
+			return pending
+		}, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reached := false
+			fails = func(tx *gorm.DB) bool { reached = c.fails(tx) || reached; return c.fails(tx) }
+			post(t, p.First, temp, c.status)
+			require.True(t, reached)
+			post(t, "missing@example.org", temp, c.status)
+		})
+	}
+	// The attempt store fails before it can say whether the password matches.
+	fails = func(*gorm.DB) bool { return false }
+	working := m.credentials
+	m.credentials = nil
+	post(t, p.First, temp, http.StatusForbidden)
+	m.credentials = working
+	post(t, "missing@example.org", temp, http.StatusForbidden)
+	// Once the password has matched, the caller is told of a failure.
+	fails = func(tx *gorm.DB) bool {
+		return tx.Statement.Schema != nil && strings.Contains(tx.Statement.Schema.Table, "mfa")
+	}
+	post(t, p.First, temp, http.StatusServiceUnavailable)
 }
 
 func TestProviderSeedAndRefusals(t *testing.T) {

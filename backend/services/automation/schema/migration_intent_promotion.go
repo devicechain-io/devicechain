@@ -100,13 +100,16 @@ func NewIntentPromotionSchema() *gormigrate.Migration {
 					}
 				}
 			}
-			// Every digest change clears the binding, including an old writer's
-			// edit away and back. A new writer replaces it after the edit in
-			// the same transaction.
+			// Every change of the draft digest or of the published version clears
+			// the binding. An old writer's edit away and back would otherwise
+			// revive it, and after its publish or rollback the authors it names
+			// may have no unpublished work left. A new writer stores its own
+			// after the update, in the same transaction.
 			if db.Dialector.Name() == "sqlite" {
 				return db.Exec(`CREATE TRIGGER IF NOT EXISTS intent_draft_authors
-					AFTER UPDATE OF draft_digest ON intents FOR EACH ROW
+					AFTER UPDATE OF draft_digest, published_version ON intents FOR EACH ROW
 					WHEN NEW.draft_digest IS DISTINCT FROM OLD.draft_digest
+						OR NEW.published_version IS DISTINCT FROM OLD.published_version
 					BEGIN UPDATE intent_authorship SET draft_authors = NULL
 					WHERE tenant_id = NEW.tenant_id AND intent_id = NEW.id AND version = 0; END`).Error
 			}
@@ -120,7 +123,8 @@ func NewIntentPromotionSchema() *gormigrate.Migration {
 				if err := tx.Exec(`CREATE OR REPLACE FUNCTION invalidate_intent_draft_authors() RETURNS trigger LANGUAGE plpgsql AS $$
 				DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
 				BEGIN
-				IF NEW.draft_digest IS DISTINCT FROM OLD.draft_digest AND
+				IF (NEW.draft_digest IS DISTINCT FROM OLD.draft_digest OR
+					NEW.published_version IS DISTINCT FROM OLD.published_version) AND
 					(has_table_privilege(attribution, 'SELECT') OR
 					EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
 						WHERE c.oid = attribution AND r.rolname = current_user)) THEN
@@ -132,7 +136,7 @@ func NewIntentPromotionSchema() *gormigrate.Migration {
 					return err
 				}
 				return tx.Exec(`CREATE OR REPLACE TRIGGER intent_draft_authors
-				AFTER UPDATE OF draft_digest ON intents FOR EACH ROW
+				AFTER UPDATE OF draft_digest, published_version ON intents FOR EACH ROW
 				EXECUTE FUNCTION invalidate_intent_draft_authors()`).Error
 			})
 		},
