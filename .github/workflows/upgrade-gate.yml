@@ -690,6 +690,7 @@ jobs:
           name="target-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           builder=drill
           if [[ "$UPGRADE_LAYOUT" == queue ]]; then builder=target; fi
+          absent=0
           while true; do
             # The builder's state is read first, so a builder that has ended can no longer
             # add the artifact the second read looks for. A failed read is tried again.
@@ -702,7 +703,18 @@ jobs:
                 echo "::error::The $builder job ended without handing over a target in this attempt. See its log. If only failed jobs were re-run, re-run all jobs instead."
                 exit 1
                 ;;
-              0:* | unread:*) sleep 5 ;;
+              0:)
+                # An empty listing that stays empty means the sibling builder was left out
+                # of this rerun. A builder that is merely slow to be listed gets a minute,
+                # and any other state or a failed read starts the count again.
+                absent=$((absent + 1))
+                if [[ "$GITHUB_RUN_ATTEMPT" != 1 && "$absent" -ge 12 ]]; then
+                  echo "::error::The $builder job is absent from attempt $GITHUB_RUN_ATTEMPT and cannot build this attempt's target. Re-run all jobs."
+                  exit 1
+                fi
+                sleep 5
+                ;;
+              0:* | unread:*) absent=0; sleep 5 ;;
               *) echo "::error::Unexpected artifact count for $name: $count"; exit 1 ;;
             esac
           done
