@@ -146,10 +146,6 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 		// sees the credential the first one minted, so it retires that too. Exactly one
 		// live credential, both swaps journalled.
 		//
-		// The only write to the devices row in this transaction forgets the outgoing unit's
-		// eSIM inventory below. That describes the hardware and is no part of the identity
-		// this operation promises to leave untouched.
-		//
 		// 🔴 THE SQLITE HARNESS CANNOT MEASURE THIS, and that is a property of locks
 		// rather than a gap to be closed here. glebarez/sqlite registers a "FOR" clause
 		// builder that silently DROPS clause.Locking — the statement renders as a plain
@@ -163,11 +159,8 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 			return err
 		}
 
-		// An unrecorded inventory is left alone, so an ordinary replacement writes nothing here.
-		if locked.ESIM.ObservedAt != nil {
-			if err := clearESIMOnTx(tx, device.ID); err != nil {
-				return err
-			}
+		if err := clearESIMOnTx(tx, device.ID); err != nil {
+			return err
 		}
 
 		// Every live, enabled credential this device holds, with no page. This is a raw
@@ -223,6 +216,7 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	// The retired credentials may be held in memory by any replica: drop them, after the
 	// commit, so the unit taken out of service stops authenticating on its next event.
 	api.evictDeviceCredentials(ctx, device.TenantId, device.ID)
+	api.evictDeviceByToken(ctx, device.Token)
 	// The unit taken out of service held a session on its old credentials: end it, so the
 	// replacement hardware is the only thing that is that device.
 	kickErr := api.endDeviceSessions(ctx, device.TenantId, messaging.SessionKickDeviceReplaced, device.Token)
@@ -327,6 +321,13 @@ func (api *Api) DeviceReplacements(ctx context.Context,
 		return nil, db.Error
 	}
 
+	devices := make([]*Device, len(results))
+	for i := range results {
+		devices[i] = results[i].Device
+	}
+	if err := loadESIM(api.RDB.DB(ctx), devices...); err != nil {
+		return nil, err
+	}
 	return &DeviceReplacementSearchResults{
 		Results:    results,
 		Pagination: pag,

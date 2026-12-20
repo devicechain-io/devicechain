@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
@@ -27,7 +28,7 @@ import (
 func TestRecordESIMObservation(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceReplacement{}, &rdb.AuditEvent{}))
+	require.NoError(t, db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceReplacement{}, &rdb.AuditEvent{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterAuditJournal(db))
 	api := NewApi(&rdb.RdbManager{Database: db})
@@ -63,6 +64,7 @@ func TestRecordESIMObservation(t *testing.T) {
 
 	fresh := &Device{}
 	require.NoError(t, db.WithContext(ctx).First(fresh, old.ID).Error)
+	require.NoError(t, loadESIM(db.WithContext(ctx), fresh))
 	require.Equal(t, report.ICCID, fresh.ESIM.ICCID)
 	require.Nil(t, fresh.ESIM.ActiveProfile, "replacement ICCID inherited the old profile")
 	require.Nil(t, fresh.ESIM.ConnectivityProvider, "replacement ICCID inherited the old provider")
@@ -100,6 +102,7 @@ func TestRecordESIMObservation(t *testing.T) {
 	stale.Name = sql.NullString{String: "renamed", Valid: true}
 	require.NoError(t, db.WithContext(ctx).Save(stale).Error)
 	require.NoError(t, db.WithContext(ctx).First(fresh, old.ID).Error)
+	require.NoError(t, loadESIM(db.WithContext(ctx), fresh))
 	require.Equal(t, stale.Name, fresh.Name)
 	require.Equal(t, report, fresh.ESIM)
 	cached, err := json.Marshal(fresh)
@@ -112,8 +115,10 @@ func TestRecordESIMObservation(t *testing.T) {
 	require.Len(t, audit, 2)
 	require.Equal(t, "operator", audit[0].Actor)
 	require.Equal(t, "DEVICE_REPORT", audit[1].Actor)
+	require.Equal(t, "create", audit[0].Operation)
+	require.Equal(t, "update", audit[1].Operation)
 	for _, event := range audit {
-		require.Equal(t, "update", event.Operation)
+		require.Equal(t, "device_esim", event.TableName)
 		require.Equal(t, strconv.FormatUint(uint64(old.ID), 10), event.EntityPK)
 		require.False(t, event.OccurredTime.Before(seedAt))
 		require.Empty(t, event.EntityLabel)
@@ -199,9 +204,9 @@ func esimFixture(t *testing.T) (*Api, context.Context, *Device, *Device) {
 
 func storedESIM(t *testing.T, api *Api, ctx context.Context, id uint) ESIMInventory {
 	t.Helper()
-	var device Device
-	require.NoError(t, api.RDB.DB(ctx).First(&device, id).Error)
-	return device.ESIM
+	var row DeviceESIM
+	require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", id).Limit(1).Find(&row).Error)
+	return row.ESIMInventory
 }
 
 func TestESIMIdentifierBelongsToOneDevice(t *testing.T) {
@@ -242,6 +247,7 @@ func TestESIMIdentifierBelongsToOneDevice(t *testing.T) {
 	// Deleting the holder frees them.
 	_, err = api.DeleteDevice(ctx, a.Token)
 	require.NoError(t, err)
+	require.Empty(t, storedESIM(t, api, ctx, a.ID))
 	changed, err = api.RecordESIMObservation(ctx, b.ID, ESIMInventory{EID: eid, ICCID: iccid, Source: ESIMDeviceReport, ObservedAt: &later})
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -354,5 +360,88 @@ func TestESIMModelFiltersSelectRowsAndTotals(t *testing.T) {
 			got = append(got, row.ID)
 		}
 		require.ElementsMatch(t, tc.want, got)
+	}
+}
+
+func TestESIMWarmReplicaReadsCurrentObservation(t *testing.T) {
+	api, ctx, a, _ := esimFixture(t)
+	kv := msgtest.NewMemoryKV()
+	writer := NewCachedApi(api, &Caches{DeviceByToken: kv.NewCache()})
+	api.CacheEvictor = writer
+	reader := NewCachedApi(NewApi(api.RDB), &Caches{DeviceByToken: kv.NewCache()})
+	at := time.Now().Add(-time.Minute)
+	in := ESIMInventory{EID: strp("89049032123451234512345678901235"), Source: ESIMDeviceReport, ObservedAt: &at}
+	changed, err := writer.RecordESIMObservation(ctx, a.ID, in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	warm, err := reader.DevicesByToken(ctx, []string{a.Token})
+	require.NoError(t, err)
+	require.Len(t, warm, 1)
+	require.Equal(t, in.EID, warm[0].ESIM.EID)
+	hits, deletes := kv.Gets, kv.Deletes
+	at = at.Add(time.Second)
+	in.EID = strp("89049032000000000000000000001230")
+	changed, err = writer.RecordESIMObservation(ctx, a.ID, in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, deletes+1, kv.Deletes)
+	// No broadcast reaches this replica. It still serves its local device.
+	got, err := reader.DevicesByToken(ctx, []string{a.Token})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, hits, kv.Gets)
+	require.Equal(t, in.EID, got[0].ESIM.EID)
+}
+
+func TestESIMBatchBoundAndLiveJoin(t *testing.T) {
+	api, ctx, a, b := esimFixture(t)
+	at := time.Now().Add(-time.Minute)
+	in := ESIMInventory{EID: strp("89049032123451234512345678901235"), Source: ESIMDeviceReport, ObservedAt: &at}
+	changed, err := api.RecordESIMObservation(ctx, a.ID, in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	db := api.RDB.DB(ctx)
+	queries := 0
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:esim_batches", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "JOIN device_esim") {
+			queries++
+			require.LessOrEqual(t, len(tx.Statement.Vars), rdb.KeyBatchSize+1)
+		}
+	}))
+	rows := []*Device{a, b, a}
+	for i := 1; i <= rdb.KeyBatchSize; i++ {
+		rows = append(rows, &Device{Model: gorm.Model{ID: b.ID + uint(i)}})
+	}
+	require.NoError(t, loadESIM(db, rows...))
+	require.Equal(t, 2, queries)
+	require.Equal(t, in.EID, a.ESIM.EID)
+	require.Empty(t, b.ESIM)
+	require.NoError(t, db.Delete(&Device{}, a.ID).Error)
+	require.NoError(t, loadESIM(db, a))
+	require.Empty(t, a.ESIM)
+	require.Equal(t, in.EID, storedESIM(t, api, ctx, a.ID).EID)
+	changed, err = api.RecordESIMObservation(ctx, b.ID, in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Empty(t, storedESIM(t, api, ctx, a.ID))
+}
+
+func TestESIMImportPreservesObservation(t *testing.T) {
+	api, ctx := newImportApi(t)
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&DeviceReplacement{}))
+	rows := importRows(1)
+	require.EqualValues(t, 1, mustImport(t, api, ctx, rows, DeviceImportModeNone, false).Created)
+	require.Zero(t, countOf(t, api, ctx, &DeviceESIM{}))
+	devices, err := api.DevicesByToken(ctx, []string{rows[0].Token})
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	in := ESIMInventory{EID: strp("89049032123451234512345678901235"), Source: ESIMDeviceReport, ObservedAt: &at}
+	changed, err := api.RecordESIMObservation(ctx, devices[0].ID, in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	for _, dry := range []bool{true, false} {
+		require.EqualValues(t, 1, mustImport(t, api, ctx, rows, DeviceImportModeNone, dry).Exists)
+		require.Equal(t, in, storedESIM(t, api, ctx, devices[0].ID))
 	}
 }

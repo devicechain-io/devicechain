@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func esimPostgresDevices(t *testing.T, api *Api, ctx context.Context) (*Device, *Device) {
@@ -30,171 +31,185 @@ func esimPostgresDevices(t *testing.T, api *Api, ctx context.Context) (*Device, 
 	return a, b
 }
 
-// A claim waits for the competing transaction and rejects the duplicate before sending an
-// UPDATE with an identifier. A direct write then verifies the separate storage constraint.
 func TestESIMConcurrentDuplicateIsRefusedPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
-	stamp := time.Now().UnixNano()
-	tenant := fmt.Sprintf("esim-race-%d", stamp)
-	ctx := core.WithTenant(context.Background(), tenant)
-	a, b := esimPostgresDevices(t, api, ctx)
-	at := time.Now().Add(-time.Hour)
 	for name, in := range map[string]ESIMInventory{
-		"esim_eid":   {EID: strp("89049032123451234512345678901235")},
-		"esim_iccid": {ICCID: strp("8947010000123456784")},
+		"eid":   {EID: strp("89049032123451234512345678901235")},
+		"iccid": {ICCID: strp("8947010000123456784")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			at = at.Add(time.Minute)
+			tenant := fmt.Sprintf("esim-race-%d", time.Now().UnixNano())
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 30*time.Second)
+			defer cancel()
+			a, b := esimPostgresDevices(t, api, ctx)
+			at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 			in.Source, in.ObservedAt = ESIMDeviceReport, &at
-			id := in.EID
-			if id == nil {
-				id = in.ICCID
-			}
+
+			// Hold the claim lock so both writers try their first INSERT.
 			tx := api.RDB.DB(ctx).Begin()
 			require.NoError(t, tx.Error)
 			defer tx.Rollback()
 			require.NoError(t, tx.Exec(`SELECT pg_advisory_xact_lock(?)`, rdb.AdvisoryLockKey(tenant+"\x00esim-claim\x00")).Error)
-			require.NoError(t, writeESIMColumns(tx, a.ID, map[string]any{name: *id}))
-			done := make(chan error, 1)
-			go func() {
-				if in.ICCID != nil {
-					in.ICCID = strp(*in.ICCID + "F")
-				}
-				_, err := api.RecordESIMObservation(ctx, b.ID, in)
-				done <- err
-			}()
-			waitForBlockedBackend(t, api.RDB.Database)
-			require.NoError(t, tx.Commit().Error)
-			select {
-			case err := <-done:
-				require.ErrorIs(t, err, ErrESIMIdentifierInUse)
-				require.NotContains(t, err.Error(), *id)
-			case <-time.After(30 * time.Second):
-				t.Fatal("the duplicate did not finish after the first write committed")
+			type result struct {
+				id      uint
+				changed bool
+				err     error
 			}
-			err := writeESIMColumns(api.RDB.DB(ctx), b.ID, map[string]any{name: *id})
-			require.True(t, rdb.IsUniqueViolation(err), "the index also refuses a write outside the observation writer")
-			// Another tenant may hold the same identifier.
-			otherCtx := core.WithTenant(context.Background(), fmt.Sprintf("esim-other-%s-%d", name[5:], stamp))
-			other, _ := esimPostgresDevices(t, api, otherCtx)
-			changed, err := api.RecordESIMObservation(otherCtx, other.ID, in)
-			require.NoError(t, err)
-			require.True(t, changed)
+			done := make(chan result, 2)
+			for _, id := range []uint{a.ID, b.ID} {
+				go func() {
+					obs := in
+					if id == b.ID && in.ICCID != nil {
+						obs.ICCID = strp(*in.ICCID + "F")
+					}
+					changed, err := api.RecordESIMObservation(ctx, id, obs)
+					done <- result{id, changed, err}
+				}()
+			}
+			require.Eventually(t, func() bool {
+				var waiters int
+				err := tx.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+					AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`).Scan(&waiters).Error
+				return err == nil && waiters == 2
+			}, 10*time.Second, 10*time.Millisecond)
+			require.NoError(t, tx.Commit().Error)
+			one, two := <-done, <-done
+			if two.changed {
+				one, two = two, one
+			}
+			require.NoError(t, one.err)
+			require.True(t, one.changed)
+			require.False(t, two.changed)
+			require.ErrorIs(t, two.err, ErrESIMIdentifierInUse)
+			require.Empty(t, storedESIM(t, api, ctx, two.id))
+			// An out-of-band duplicate is also refused by the unique index.
+			err := api.RDB.DB(ctx).Create(&DeviceESIM{ID: two.id, ESIMInventory: in}).Error
+			require.True(t, rdb.IsUniqueViolation(err))
 		})
 	}
-
-	// A soft-deleted device does not keep its identifiers.
-	require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("id = ?", a.ID).Update("deleted_at", time.Now()).Error)
-	at = at.Add(time.Minute)
-	changed, err := api.RecordESIMObservation(ctx, b.ID, ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at})
-	require.NoError(t, err)
-	require.True(t, changed)
 }
 
-// A failed concurrent build leaves an invalid index under the final name. The replay must
-// rebuild it: IF NOT EXISTS alone would skip it, and nothing would be unique.
-func TestESIMMigrationReplayRebuildsAnInvalidIndexPostgres(t *testing.T) {
+func TestESIMOldDeleteAndRecreatePostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	for _, hard := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hard=%t", hard), func(t *testing.T) {
+			ctx := core.WithTenant(t.Context(), fmt.Sprintf("esim-delete-%d", time.Now().UnixNano()))
+			ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
+			a, b := esimPostgresDevices(t, api, ctx)
+			at := time.Now().Add(-time.Minute)
+			in := ESIMInventory{EID: strp("89049032123451234512345678901235"), ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+			changed, err := api.RecordESIMObservation(ctx, a.ID, in)
+			require.NoError(t, err)
+			require.True(t, changed)
+			db := api.RDB.DB(ctx)
+			if hard {
+				db = db.Unscoped()
+			}
+			require.NoError(t, db.Delete(&Device{}, a.ID).Error)
+			require.Equal(t, in.EID, storedESIM(t, api, ctx, a.ID).EID)
+			recreated := recreateDeviceAfterTokenQuarantine(t, api, ctx, &DeviceCreateRequest{Token: a.Token, DeviceTypeToken: "modem"})
+			require.NotEqual(t, a.ID, recreated.ID)
+			found, err := api.DevicesByToken(ctx, []string{a.Token})
+			require.NoError(t, err)
+			require.Len(t, found, 1)
+			require.Empty(t, found[0].ESIM)
+			no, yes := false, true
+			absent, err := api.Devices(ctx, DeviceSearchCriteria{HasESIM: &no, Pagination: rdb.Pagination{PageSize: 1}})
+			require.NoError(t, err)
+			require.EqualValues(t, 2, absent.Pagination.TotalRecords)
+			require.Len(t, absent.Results, 1)
+			require.Empty(t, absent.Results[0].ESIM)
+			for _, filter := range []DeviceSearchCriteria{{EID: in.EID}, {ICCID: in.ICCID}, {HasESIM: &yes}} {
+				page, err := api.Devices(ctx, filter)
+				require.NoError(t, err)
+				require.Empty(t, page.Results)
+				require.Zero(t, page.Pagination.TotalRecords)
+			}
+			changed, err = api.RecordESIMObservation(ctx, b.ID, in)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Empty(t, storedESIM(t, api, ctx, a.ID))
+			page, err := api.Devices(ctx, DeviceSearchCriteria{EID: in.EID, ICCID: in.ICCID})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, page.Pagination.TotalRecords)
+			require.Len(t, page.Results, 1)
+			require.Equal(t, b.ID, page.Results[0].ID)
+			require.Equal(t, in.ICCID, page.Results[0].ESIM.ICCID)
+			deleted, err := api.DeleteDevice(ctx, b.Token)
+			require.NoError(t, err)
+			require.True(t, deleted)
+			require.Empty(t, storedESIM(t, api, ctx, b.ID))
+		})
+	}
+}
+
+func TestESIMTenantIsolationAndPurgePostgres(t *testing.T) {
+	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcesimpurge%d", time.Now().UnixNano()), schema.Migrations)
+	api := NewApi(mgr)
+	at := time.Now().Add(-time.Minute)
+	in := ESIMInventory{EID: strp("89049032123451234512345678901235"), ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+	for _, tenant := range []string{"victim", "other"} {
+		ctx := core.WithTenant(t.Context(), tenant)
+		ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.DeviceESIMIdentifiersRead)}})
+		a, _ := esimPostgresDevices(t, api, ctx)
+		changed, err := api.RecordESIMObservation(ctx, a.ID, in)
+		require.NoError(t, err)
+		require.True(t, changed)
+		page, err := api.Devices(ctx, DeviceSearchCriteria{EID: in.EID})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, page.Pagination.TotalRecords)
+		require.Len(t, page.Results, 1)
+		require.Equal(t, a.ID, page.Results[0].ID)
+		require.Equal(t, in.ICCID, page.Results[0].ESIM.ICCID)
+	}
+	sys := core.WithSystemContext(t.Context())
+	plan, err := tenantpurge.Classify(sys, mgr.Database)
+	require.NoError(t, err)
+	var tenantColumn string
+	for _, entry := range plan.OfClass(tenantpurge.ClassDirect) {
+		if entry.Table.String() == "device-management.device_esim" {
+			tenantColumn = entry.Column
+		}
+	}
+	require.Equal(t, "tenant_id", tenantColumn)
+	attrprotocol.RegisterPurge(plan)
+	_, err = tenantpurge.Sweep(sys, mgr.Database, plan, "victim", time.Now(), nil)
+	require.NoError(t, err)
+	var rows []DeviceESIM
+	require.NoError(t, mgr.Database.WithContext(sys).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "other", rows[0].TenantId)
+}
+
+func TestESIMMigrationReplayPostgres(t *testing.T) {
 	instance := fmt.Sprintf("dcesimreplay%d", time.Now().UnixNano())
 	mgr := postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
 	ctx := core.WithTenant(t.Context(), "esim-replay")
-	a, b := esimPostgresDevices(t, NewApi(mgr), ctx)
-	db := mgr.Database.WithContext(core.WithSystemContext(context.Background()))
-	valid := func(name string) (ok bool) {
-		t.Helper()
-		require.NoError(t, db.Raw(`SELECT i.indisvalid AND i.indisunique FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
- JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'device-management' AND c.relname = ?`, name).Scan(&ok).Error)
-		return ok
-	}
-	for column, identifier := range map[string]string{"esim_eid": "89049032123451234512345678901235", "esim_iccid": "8947010000123456784"} {
-		name := "uix_devices_tenant_" + column
-		require.True(t, valid(name))
-		require.NoError(t, db.Exec(`DROP INDEX CONCURRENTLY "device-management".`+name).Error)
-		for _, device := range []*Device{a, b} {
-			require.NoError(t, writeESIMColumns(mgr.DB(ctx), device.ID, map[string]any{column: identifier}))
-		}
-		err := db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ` + name +
-			` ON "device-management".devices (tenant_id, ` + column + `) WHERE deleted_at IS NULL AND ` + column + ` IS NOT NULL`).Error
-		require.True(t, rdb.IsUniqueViolation(err))
-		require.False(t, valid(name))
-		require.NoError(t, writeESIMColumns(mgr.DB(ctx), b.ID, map[string]any{column: nil}))
-	}
+	api := NewApi(mgr)
+	oldDevice, _ := esimPostgresDevices(t, api, ctx)
+	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
+	at := time.Now().Add(-time.Minute)
+	inventory := ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
+	changed, err := api.RecordESIMObservation(ctx, oldDevice.ID, inventory)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NoError(t, db.Exec(`DROP INDEX "device-management".uix_device_esim_eid`).Error)
 	for range 2 {
 		require.NoError(t, schema.NewDeviceESIMSchema().Migrate(db))
-		require.True(t, valid("uix_devices_tenant_esim_eid"))
-		require.True(t, valid("uix_devices_tenant_esim_iccid"))
+		for _, name := range []string{"uix_device_esim_eid", "uix_device_esim_iccid"} {
+			require.True(t, db.Migrator().HasIndex(&DeviceESIM{}, name))
+		}
+		require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
 	}
-}
-
-// Exercise a prepared old-pod read across the actual ALTER, and a legacy update
-// after pgx has discarded the invalid plan. A held old read bounds the DDL wait.
-func TestESIMMigrationKeepsOldDeviceWritesPostgres(t *testing.T) {
-	migrations := schema.Migrations
-	migration := schema.NewDeviceESIMSchema()
-	require.Equal(t, migration.ID, migrations[len(migrations)-1].ID)
-	instance := fmt.Sprintf("dcesimskew%d", time.Now().UnixNano())
-	mgr := postgresRdbManagerWithMigrations(t, instance, migrations[:len(migrations)-1])
-	ctx := core.WithTenant(t.Context(), "old-pod")
-	oldDevice, _ := esimPostgresDevices(t, NewApi(mgr), ctx)
-	schemaDB := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
-	require.NoError(t, func() error {
-		conn := mgr.DB(ctx)
-		// Read through the pool, as the previous release's pods do. A connection pinned with
-		// Connection() never drops its cached plan and keeps failing; a pooled one is discarded
-		// on the first failure, so the next read succeeds.
-		read := func(db *gorm.DB) error {
-			var device Device
-			err := db.Raw(`SELECT * FROM "device-management".devices WHERE tenant_id = ? AND token = ?`,
-				oldDevice.TenantId, oldDevice.Token).Scan(&device).Error
-			if err == nil {
-				require.Equal(t, oldDevice.ID, device.ID)
-			}
-			return err
-		}
-		require.NoError(t, read(conn))
-		held := conn.Begin()
-		defer held.Rollback()
-		require.NoError(t, read(held))
-		wait, cancel := context.WithTimeout(schemaDB.Statement.Context, 3*time.Second)
-		defer cancel()
-		require.True(t, rdb.IsLockNotAvailable(migration.Migrate(schemaDB.WithContext(wait))))
-		require.NoError(t, held.Rollback().Error)
-		require.NoError(t, migration.Migrate(schemaDB))
-		// Whichever pooled connection serves a read may or may not hold the old plan. Every
-		// refusal must be the cached-plan one, and reads settle within a few tries.
-		for attempt := 0; ; attempt++ {
-			err := read(conn)
-			if err == nil && attempt > 0 {
-				break
-			}
-			if err != nil {
-				require.Equal(t, "0A000", rdb.SQLState(err))
-			}
-			require.Less(t, attempt, 8, "reads did not recover from the cached plan failure")
-		}
-		for range 3 {
-			require.NoError(t, read(conn))
-		}
-
-		at := time.Now().Add(-time.Minute)
-		inventory := ESIMInventory{ICCID: strp("8947010000123456784"), Source: ESIMDeviceReport, ObservedAt: &at}
-		changed, err := NewApi(mgr).RecordESIMObservation(ctx, oldDevice.ID, inventory)
-		require.NoError(t, err)
-		require.True(t, changed)
-		require.NoError(t, conn.Exec(`UPDATE "device-management".devices SET name = ? WHERE tenant_id = ? AND id = ?`,
-			"legacy update", oldDevice.TenantId, oldDevice.ID).Error)
-		var got Device
-		require.NoError(t, conn.First(&got, oldDevice.ID).Error)
-		require.Equal(t, "legacy update", got.Name.String)
-		require.Equal(t, inventory.ICCID, got.ESIM.ICCID)
-		// An old pod journals the replacement using its original columns only.
-		require.NoError(t, conn.Exec(`INSERT INTO "device-management".device_replacements
-			(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
-			VALUES (?, ?, now(), '[]', 'new-unit', 'ACCESS_TOKEN')`, oldDevice.TenantId, oldDevice.ID).Error)
-		require.Equal(t, ESIMInventory{}, storedESIM(t, NewApi(mgr), ctx, oldDevice.ID))
-		require.NoError(t, migration.Migrate(schemaDB))
-		require.NoError(t, read(conn))
-		return nil
-	}())
+	conn := mgr.DB(ctx)
+	require.NoError(t, conn.Exec(`UPDATE "device-management".devices SET name = ? WHERE tenant_id = ? AND id = ?`,
+		"legacy update", oldDevice.TenantId, oldDevice.ID).Error)
+	require.Equal(t, inventory.ICCID, storedESIM(t, api, ctx, oldDevice.ID).ICCID)
+	// Old pods journal a replacement but never issue inventory DML.
+	require.NoError(t, conn.Exec(`INSERT INTO "device-management".device_replacements
+		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
+		VALUES (?, ?, now(), '[]', 'new-unit', 'ACCESS_TOKEN')`, oldDevice.TenantId, oldDevice.ID).Error)
+	require.Empty(t, storedESIM(t, api, ctx, oldDevice.ID))
 }
 
 func TestESIMRefusesUnredactedSQLLoggingPostgres(t *testing.T) {

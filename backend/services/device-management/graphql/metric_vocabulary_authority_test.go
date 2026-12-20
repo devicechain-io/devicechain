@@ -27,7 +27,7 @@ func metricVocabularyCtx(t *testing.T) context.Context {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceType{}, &model.DeviceProfile{},
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{},
 		&model.GeoFenceSetVersion{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

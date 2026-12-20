@@ -616,13 +616,28 @@ func (api *Api) legacySecretOf(db *gorm.DB, id uint) (sql.NullString, error) {
 
 // Get device credentials by id.
 func (api *Api) DeviceCredentialsById(ctx context.Context, ids []uint) ([]*DeviceCredential, error) {
-	return rdb.FindByIds[DeviceCredential](api.RDB.DB(ctx).Preload("Device"), ids)
+	found, err := rdb.FindByIds[DeviceCredential](api.RDB.DB(ctx).Preload("Device"), ids)
+	if err != nil {
+		return nil, err
+	}
+	return api.credentialsWithESIM(ctx, found)
 }
 
 // Get device credentials by token.
 func (api *Api) DeviceCredentialsByToken(ctx context.Context, tokens []string) ([]*DeviceCredential, error) {
 	found := make([]*DeviceCredential, 0)
 	if err := rdb.FindByKeys(api.RDB.DB(ctx).Preload("Device"), &found, "token", tokens); err != nil {
+		return nil, err
+	}
+	return api.credentialsWithESIM(ctx, found)
+}
+
+func (api *Api) credentialsWithESIM(ctx context.Context, found []*DeviceCredential) ([]*DeviceCredential, error) {
+	devices := make([]*Device, len(found))
+	for i := range found {
+		devices[i] = found[i].Device
+	}
+	if err := loadESIM(api.RDB.DB(ctx), devices...); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -679,7 +694,13 @@ func (api *Api) DeviceCredentials(ctx context.Context, criteria DeviceCredential
 		return nil, db.Error
 	}
 
-	// Wrap as search results.
+	devices := make([]*Device, len(results))
+	for i := range results {
+		devices[i] = results[i].Device
+	}
+	if err := loadESIM(api.RDB.DB(ctx), devices...); err != nil {
+		return nil, err
+	}
 	return &DeviceCredentialSearchResults{
 		Results:    results,
 		Pagination: pag,

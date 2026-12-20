@@ -279,7 +279,7 @@ type Device struct {
 	InstalledPosition
 
 	// ESIM is written only by RecordESIMObservation. Exclude it from the device cache's JSON.
-	ESIM ESIMInventory `gorm:"embedded;embeddedPrefix:esim_" json:"-"`
+	ESIM ESIMInventory `gorm:"-" json:"-"`
 
 	// ExpectedSince is when the device's membership of its current profile began — the base
 	// of the detection engine's never-reported dead-man clock. A re-type of the device, or a

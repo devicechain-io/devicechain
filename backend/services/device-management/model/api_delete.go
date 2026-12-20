@@ -572,6 +572,9 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 					}
 				}
 			}
+			if err := clearESIMOnTx(tx, id); err != nil {
+				return nil, err
+			}
 			if err := tx.Unscoped().Where("device_id = ?", id).Delete(&DeviceReplacement{}).Error; err != nil {
 				return nil, err
 			}

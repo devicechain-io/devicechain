@@ -219,6 +219,8 @@ ALTER TABLE ONLY "device-management".device_credentials
 ALTER TABLE ONLY "device-management".device_credentials
  ADD CONSTRAINT fk_device_credentials_trust_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY "device-management".device_credentials ALTER COLUMN id SET DEFAULT nextval('"device-management".device_credentials_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_esim
+ ADD CONSTRAINT device_esim_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".device_management_migrations
  ADD CONSTRAINT device_management_migrations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_past_revoked_serials
@@ -608,10 +610,8 @@ CREATE FUNCTION "device-management".clear_esim_after_replacement() RETURNS trigg
  LANGUAGE plpgsql
  AS $$
 BEGIN
- UPDATE "device-management".devices
- SET esim_eid = NULL, esim_iccid = NULL, esim_active_profile = NULL,
- esim_connectivity_provider = NULL, esim_source = NULL, esim_observed_at = NULL
- WHERE id = NEW.device_id AND tenant_id = NEW.tenant_id AND esim_observed_at IS NOT NULL;
+ DELETE FROM "device-management".device_esim
+ WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id;
  RETURN NEW;
 END;
 $$;
@@ -2416,6 +2416,16 @@ CREATE TABLE "device-management".device_credentials (
  certificate_pem text,
  certificate_renewal_pending boolean DEFAULT false NOT NULL
 );
+CREATE TABLE "device-management".device_esim (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ eid text,
+ iccid text,
+ active_profile text,
+ connectivity_provider text,
+ source text NOT NULL,
+ observed_at timestamp with time zone NOT NULL
+);
 CREATE TABLE "device-management".device_management_migrations (
  id character varying(255) NOT NULL
 );
@@ -2618,13 +2628,7 @@ CREATE TABLE "device-management".devices (
  installed_accuracy numeric(12,4),
  installed_source text,
  installed_updated_at timestamp with time zone,
- state_generation bigint,
- esim_eid text,
- esim_iccid text,
- esim_active_profile text,
- esim_connectivity_provider text,
- esim_source text,
- esim_observed_at timestamp with time zone
+ state_generation bigint
 );
 CREATE TABLE "device-management".effect_permits (
  tenant_id character varying(128) NOT NULL,
@@ -3371,6 +3375,8 @@ CREATE UNIQUE INDEX uix_detection_rules_tenant_token ON "device-management".dete
 CREATE UNIQUE INDEX uix_device_aliases_device_scheme ON "device-management".device_aliases USING btree (device_id, scheme);
 CREATE UNIQUE INDEX uix_device_aliases_tenant_scheme_value ON "device-management".device_aliases USING btree (tenant_id, scheme, value);
 CREATE UNIQUE INDEX uix_device_credentials_tenant_token ON "device-management".device_credentials USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_device_esim_eid ON "device-management".device_esim USING btree (tenant_id, eid);
+CREATE UNIQUE INDEX uix_device_esim_iccid ON "device-management".device_esim USING btree (tenant_id, iccid);
 CREATE UNIQUE INDEX uix_device_profile_versions_profile_version ON "device-management".device_profile_versions USING btree (device_profile_id, version);
 CREATE UNIQUE INDEX uix_device_profiles_tenant_token ON "device-management".device_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_revocation_issuers_identity ON "device-management".device_revocation_issuers USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name);
@@ -3378,8 +3384,6 @@ CREATE UNIQUE INDEX uix_device_revocation_lists_identity ON "device-management".
 CREATE UNIQUE INDEX uix_device_trust_anchors_tenant_fingerprint ON "device-management".device_trust_anchors USING btree (tenant_id, fingerprint_sha256) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_trust_anchors_tenant_token ON "device-management".device_trust_anchors USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_types_tenant_token ON "device-management".device_types USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
-CREATE UNIQUE INDEX uix_devices_tenant_esim_eid ON "device-management".devices USING btree (tenant_id, esim_eid) WHERE ((deleted_at IS NULL) AND (esim_eid IS NOT NULL));
-CREATE UNIQUE INDEX uix_devices_tenant_esim_iccid ON "device-management".devices USING btree (tenant_id, esim_iccid) WHERE ((deleted_at IS NULL) AND (esim_iccid IS NOT NULL));
 CREATE UNIQUE INDEX uix_devices_tenant_external_id ON "device-management".devices USING btree (tenant_id, external_id) WHERE ((deleted_at IS NULL) AND (external_id IS NOT NULL));
 CREATE UNIQUE INDEX uix_devices_tenant_token ON "device-management".devices USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_dr_scope_ref ON "device-management".detection_rule_scope_refs USING btree (device_profile_id, rule_token);

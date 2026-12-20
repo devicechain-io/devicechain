@@ -19,7 +19,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -33,20 +32,67 @@ const (
 // ESIMInventory is a snapshot: one observation of the unit's eUICC. A nil field was absent
 // from the observation, and recording it clears the stored value; no field is carried over
 // from an earlier observation, so identifiers and labels always belong together.
-//
-// The read-only tags keep general device updates, including saves of stale structs,
-// from writing these columns. The inventory writer supplies an explicit SET clause.
-//
-// A nil ObservedAt on a Device means "nothing recorded" only when the row was read in full.
-// The device-by-token cache and the credential lookups do not carry these columns, so a
-// cached or authenticated Device can look unrecorded when it is not.
 type ESIMInventory struct {
-	EID                  *string    `gorm:"column:eid;type:text;<-:false" json:"-"`
-	ICCID                *string    `gorm:"column:iccid;type:text;<-:false" json:"-"`
-	ActiveProfile        *string    `gorm:"type:text;<-:false"`
-	ConnectivityProvider *string    `gorm:"type:text;<-:false"`
-	Source               ESIMSource `gorm:"type:text;<-:false"`
-	ObservedAt           *time.Time `gorm:"<-:false"`
+	EID                  *string `gorm:"column:eid" json:"-"`
+	ICCID                *string `gorm:"column:iccid" json:"-"`
+	ActiveProfile        *string
+	ConnectivityProvider *string
+	Source               ESIMSource `gorm:"not null"`
+	ObservedAt           *time.Time `gorm:"not null"`
+}
+
+// DeviceESIM belongs to a device incarnation. Device IDs come from the
+// devices sequence and do not follow a token through delete and recreate.
+// Naming the device key ID also gives the audit journal its numeric subject.
+type DeviceESIM struct {
+	TenantId      string `gorm:"size:128;primaryKey;not null"`
+	ID            uint   `gorm:"column:device_id;primaryKey;autoIncrement:false"`
+	ESIMInventory `gorm:"embedded"`
+}
+
+func (DeviceESIM) TableName() string { return "device_esim" }
+
+// Read through Device so the live, tenant and customer predicates also apply
+// to cache hits. Never take inventory from a cached copy or look it up by token.
+func loadESIM(db *gorm.DB, devices ...*Device) error {
+	ids := make([]uint, 0, len(devices))
+	for _, device := range devices {
+		if device != nil {
+			ids = append(ids, device.ID)
+		}
+	}
+	rows, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]DeviceESIM, error) {
+		var rows []DeviceESIM
+		err := db.Model(&Device{}).Select("device_esim.*").
+			Joins("JOIN device_esim ON device_esim.tenant_id = devices.tenant_id AND device_esim.device_id = devices.id").
+			Where("devices.id IN ?", batch).Find(&rows).Error
+		return rows, err
+	})
+	if err != nil {
+		return errESIMRead
+	}
+	byID := make(map[uint]DeviceESIM, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	for _, device := range devices {
+		if device != nil {
+			row := byID[device.ID]
+			device.ESIM = ESIMInventory{}
+			if row.TenantId == device.TenantId {
+				device.ESIM = row.ESIMInventory
+			}
+		}
+	}
+	return nil
+}
+
+func loadDevicePageESIM(db *gorm.DB, devices []Device) error {
+	rows := make([]*Device, len(devices))
+	for i := range devices {
+		rows[i] = &devices[i]
+	}
+	return loadESIM(db, rows...)
 }
 
 const (
@@ -178,8 +224,8 @@ func validESIMLabel(label *string) bool {
 // the stored value, and an empty string is refused, so a caller maps "not reported" to nil.
 // The observation time alone determines which source wins.
 //
-// False with no error means the observation changed nothing: it is stale or a duplicate, it is
-// it predates the unit now in the field (ReplaceDevice),
+// False with no error means the observation is stale or a duplicate,
+// predates the unit now in the field (ReplaceDevice),
 // or the tenant has no such device. An identifier another device holds is
 // ErrESIMIdentifierInUse, but only for an observation that would otherwise be recorded.
 func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observation ESIMInventory) (bool, error) {
@@ -217,6 +263,7 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 	// Driver error text can include bound values. Suppress SQL tracing here and return
 	// a fixed error so the caller can safely log or classify a failed observation.
 	db := api.RDB.DB(ctx).Session(&gorm.Session{Logger: logger.Discard})
+	var token string
 	recorded := false
 	err = db.Transaction(func(tx *gorm.DB) error {
 		// The row lock orders this with ReplaceDevice and with other observations of the same
@@ -228,7 +275,12 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 			}
 			return err
 		}
-		if stored := current.ESIM; stored.ObservedAt != nil && !observedAt.After(*stored.ObservedAt) {
+		token = current.Token
+		var stored DeviceESIM
+		if err := tx.Where("device_id = ?", deviceID).Limit(1).Find(&stored).Error; err != nil {
+			return err
+		}
+		if stored.ObservedAt != nil && !observedAt.After(*stored.ObservedAt) {
 			return nil
 		}
 		var replaced []DeviceReplacement
@@ -242,40 +294,53 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 		if err := protectESIMSQL(tx); err != nil {
 			return err
 		}
-		// Serialise claims within the tenant before checking for duplicates. This keeps
-		// expected conflicts out of PostgreSQL's unique-violation DETAIL, which can
-		// include the key even when bind parameters are redacted.
+		// Lock order, including first inserts: own device, tenant claim lock,
+		// then inventory deletes and insert/update. Never lock a second device.
+		// The liveness probe is a plain MVCC read. A racing delete/replacement
+		// can still own a live identifier at that read, or have released it.
+		// Neither path waits for the claim lock while holding inventory.
+		// Checking under this lock keeps expected conflicts out of PostgreSQL's
+		// unique-violation DETAIL, which can include the key even with redacted binds.
 		if tx.Dialector.Name() == "postgres" {
 			key := rdb.AdvisoryLockKey(tenant + "\x00esim-claim\x00")
 			if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, key).Error; err != nil {
 				return err
 			}
 		}
-		for column, id := range map[string]*string{"esim_eid": observation.EID, "esim_iccid": iccid} {
-			if id == nil {
-				continue
-			}
-			var holders int64
-			if err := tx.Model(&Device{}).Where(column+" = ?", *id).Where("id <> ?", deviceID).
-				Count(&holders).Error; err != nil {
-				return err
-			}
-			if holders > 0 {
-				return ErrESIMIdentifierInUse
-			}
+		// At READ COMMITTED a waiter sees the preceding claim. Old deletes
+		// leave at most one holder per unique key. Reap only those without
+		// a live device, before either unique index can reject the write.
+		live := tx.Model(&Device{}).Select("1").
+			Where("devices.tenant_id = device_esim.tenant_id AND devices.id = device_esim.device_id")
+		conflicts := func() *gorm.DB {
+			return tx.Model(&DeviceESIM{}).Where("device_id <> ?", deviceID).
+				Where("(eid = ? OR iccid = ?)", observation.EID, iccid)
 		}
+		if err := conflicts().Where("NOT EXISTS (?)", live).Delete(&DeviceESIM{}).Error; err != nil {
+			return err
+		}
+		var holders int64
+		if err := conflicts().Count(&holders).Error; err != nil {
+			return err
+		}
+		if holders > 0 {
+			return ErrESIMIdentifierInUse
+		}
+
 		recorded = true
-		return writeESIMColumns(tx, deviceID, map[string]any{
-			"esim_eid":                   observation.EID,
-			"esim_iccid":                 iccid,
-			"esim_active_profile":        observation.ActiveProfile,
-			"esim_connectivity_provider": observation.ConnectivityProvider,
-			"esim_source":                observation.Source,
-			"esim_observed_at":           observedAt,
-		})
+		observation.ICCID, observation.ObservedAt = iccid, &observedAt
+		row := DeviceESIM{TenantId: tenant, ID: deviceID, ESIMInventory: observation}
+		if stored.ObservedAt == nil {
+			return tx.Create(&row).Error
+		}
+		return tx.Model(&stored).Select("eid", "iccid", "active_profile", "connectivity_provider", "source", "observed_at").Updates(&row).Error
 	})
 	switch {
 	case err == nil:
+		if recorded {
+			api.evictDeviceCredentials(ctx, tenant, deviceID)
+			api.evictDeviceByToken(ctx, token)
+		}
 		return recorded, nil
 	case conflict.Is(err), rdb.IsUniqueViolation(err):
 		return false, ErrESIMIdentifierInUse
@@ -292,15 +357,5 @@ func (api *Api) RecordESIMObservation(ctx context.Context, deviceID uint, observ
 // clearESIMOnTx forgets a unit's eSIM when the unit leaves the field. The identifiers belong to
 // the hardware, so they become free for whichever device it is fitted to next.
 func clearESIMOnTx(tx *gorm.DB, deviceID uint) error {
-	return writeESIMColumns(tx, deviceID, map[string]any{
-		"esim_eid": nil, "esim_iccid": nil, "esim_active_profile": nil,
-		"esim_connectivity_provider": nil, "esim_source": nil, "esim_observed_at": nil,
-	})
-}
-
-// writeESIMColumns is the one statement that writes the snapshot; the columns are read-only to
-// every other update (see ESIMInventory).
-func writeESIMColumns(tx *gorm.DB, deviceID uint, columns map[string]any) error {
-	return tx.Model(&Device{Model: gorm.Model{ID: deviceID}}).Where("id = ?", deviceID).
-		Clauses(clause.Assignments(columns)).Updates(map[string]any{}).Error
+	return tx.Where("device_id = ?", deviceID).Delete(&DeviceESIM{}).Error
 }

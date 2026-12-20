@@ -422,9 +422,35 @@ func relationshipsBySourceKey(tenant string, sourceId uint) string {
 // next event rather than waiting out the TTL. Multi-token lookups and lookups
 // without a tenant in context bypass the cache and go straight to the DB.
 func (capi *CachedApi) DevicesByToken(ctx context.Context, tokens []string) ([]*Device, error) {
+	found, err := capi.deviceRowsByToken(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	// Inventory is never cached. Even a replica that missed the eviction
+	// checks the device is live and reads its latest observation.
+	if err := loadESIM(capi.RDB.DB(ctx), found...); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// DevicesByTokenForEvent keeps the event hot path on the cached device
+// projection. Like credential authentication it needs no eSIM observation.
+func DevicesByTokenForEvent(ctx context.Context, api DeviceManagementApi, tokens []string) ([]*Device, error) {
+	switch a := api.(type) {
+	case *CachedApi:
+		return a.deviceRowsByToken(ctx, tokens)
+	case *Api:
+		return a.deviceRowsByToken(ctx, tokens)
+	default:
+		return api.DevicesByToken(ctx, tokens)
+	}
+}
+
+func (capi *CachedApi) deviceRowsByToken(ctx context.Context, tokens []string) ([]*Device, error) {
 	tenant, hasTenant := cacheTenant(ctx)
 	if !hasTenant || len(tokens) != 1 {
-		return capi.Api.DevicesByToken(ctx, tokens)
+		return capi.Api.deviceRowsByToken(ctx, tokens)
 	}
 
 	key := deviceByTokenKey(tenant, tokens[0])
@@ -433,7 +459,7 @@ func (capi *CachedApi) DevicesByToken(ctx context.Context, tokens []string) ([]*
 	}
 
 	gen := capi.caches.DeviceByToken.Generation()
-	matches, err := capi.Api.DevicesByToken(ctx, tokens)
+	matches, err := capi.Api.deviceRowsByToken(ctx, tokens)
 	if err != nil {
 		return nil, err
 	}

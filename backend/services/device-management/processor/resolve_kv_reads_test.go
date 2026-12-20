@@ -76,7 +76,7 @@ func newCountingResolveRig(t *testing.T, scoped bool,
 }
 
 // resolveRigTables are the tables the resolve path reads.
-var resolveRigTables = []any{&model.Device{}, &model.DeviceType{}, &model.DeviceProfile{},
+var resolveRigTables = []any{&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{},
 	&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
 	&model.DetectionRule{}, &model.DetectionRuleScopeRef{}, &model.EntityRelationship{},
 	&model.EntityRelationshipType{}, &model.GeoFenceSetVersion{}, &model.EntityGroupFacetRef{},

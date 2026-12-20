@@ -178,6 +178,8 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".device_esim (tenant_id, device_id, eid, source, observed_at)
+	             VALUES (?, ?, '89049032123451234512345678901235', 'DEVICE_REPORT', now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_proposals
 	               (created_at, expires_at, tenant_id, token, membership, customer, request_id, principal, session_id, digest, terms)
 	             VALUES (now(), now() + interval '15 minutes', ?, 'shared-proposal', 'shared-member',

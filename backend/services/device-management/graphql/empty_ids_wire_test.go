@@ -29,7 +29,7 @@ func deviceIdTestCtx(t *testing.T) context.Context {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Device{}); err != nil {
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 

@@ -221,6 +221,9 @@ func (api *Api) DeviceGateway(ctx context.Context, device *Device) (*Device, err
 	if err != nil {
 		return nil, err
 	}
+	if err := loadESIM(api.RDB.DB(ctx), &gateway); err != nil {
+		return nil, err
+	}
 	return &gateway, nil
 }
 
@@ -245,6 +248,9 @@ func (api *Api) deviceChildrenOf(ctx context.Context, gatewayId uint, pagination
 	db.Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
+	}
+	if err := loadDevicePageESIM(api.RDB.DB(ctx), results); err != nil {
+		return nil, err
 	}
 	return &DeviceSearchResults{Results: results, Pagination: pag}, nil
 }

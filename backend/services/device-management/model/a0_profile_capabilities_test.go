@@ -16,7 +16,7 @@ func capabilityModelFixture(t *testing.T) (*Api, context.Context, *DeviceProfile
 	t.Helper()
 	api, ctx := semanticTestApi(t)
 	api.ProfileCapabilitiesEnabled = true
-	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(context.Background())).AutoMigrate(&Device{}))
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(context.Background())).AutoMigrate(&Device{}, &DeviceESIM{}))
 	profile, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: "lighting"})
 	require.NoError(t, err)
 	_, err = api.SetDeviceProfileConfigurationDeclaration(ctx, profile.Token, []ConfigurationKey{

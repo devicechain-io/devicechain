@@ -63,7 +63,7 @@ func (api *Api) suppressionTargetsInScope(ctx context.Context, w *AlarmSuppressi
 	for _, target := range w.Targets {
 		switch target.Type {
 		case "DEVICE":
-			found, err := api.DevicesByToken(ctx, []string{target.Token})
+			found, err := api.deviceRowsByToken(ctx, []string{target.Token})
 			if err != nil {
 				return false, err
 			}
@@ -196,7 +196,7 @@ func (api *Api) filterSuppressionWindowsInScope(ctx context.Context, rows []Alar
 	}
 	visible := map[string]bool{}
 	for start := 0; start < len(tokens); start += rdb.MaxLookupKeys {
-		found, err := api.DevicesByToken(ctx, tokens[start:min(start+rdb.MaxLookupKeys, len(tokens))])
+		found, err := api.deviceRowsByToken(ctx, tokens[start:min(start+rdb.MaxLookupKeys, len(tokens))])
 		if err != nil {
 			return nil, err
 		}
