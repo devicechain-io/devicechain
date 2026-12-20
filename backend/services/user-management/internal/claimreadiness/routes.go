@@ -4,6 +4,7 @@
 package claimreadiness
 
 import (
+	"maps"
 	"slices"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -44,6 +45,24 @@ func (c Census) RouteBlockers(tenant string) []cj.ReadinessBlocker {
 		}
 		if matches != 1 || !clear {
 			out = append(out, cj.ReadinessBlocker{Area: r.area, Code: r.route + "_EXCLUSION_UNPROVEN", Subject: subject})
+		}
+	}
+	return append(out, c.unrecognizedRoutes()...)
+}
+
+// An owner can report a route this build does not know, or one that is another owner's to judge.
+// Whatever it says about that route, nothing here has judged it, so it blocks.
+func (c Census) unrecognizedRoutes() []cj.ReadinessBlocker {
+	var out []cj.ReadinessBlocker
+	for _, owner := range slices.Sorted(maps.Keys(c.Evidence)) {
+		for _, v := range c.Evidence[owner].Routes {
+			known := false
+			for _, r := range excludedRoutes {
+				known = known || (r.owner == owner && r.route == v.Route)
+			}
+			if !known {
+				out = append(out, cj.ReadinessBlocker{Area: owner, Code: "ROUTE_UNRECOGNIZED", Subject: v.Route})
+			}
 		}
 	}
 	return out

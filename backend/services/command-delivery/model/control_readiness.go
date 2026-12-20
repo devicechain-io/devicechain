@@ -175,12 +175,13 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) er
 		{"MARK_COMMAND_SENT", "markCommandSent", claimableStatusStrings()},
 		{"CONFIRM_COMMAND_DISPATCH", "confirmCommandDispatch", []string{CommandSent.String()}},
 	} {
-		var devices []string
-		if err := tx.Model(&Command{}).Where("tenant_id = ? AND status IN ?", out.Tenant, check.statuses).Order("id").Limit(1).Pluck("device_token", &devices).Error; err != nil {
+		subject, err := controljournal.RouteSubject("command:claim ("+check.operation+"), commands it can take",
+			tx.Model(&Command{}).Where("tenant_id = ? AND status IN ?", out.Tenant, check.statuses))
+		if err != nil {
 			return err
 		}
-		if len(devices) > 0 {
-			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: "command:claim (" + check.operation + ") for device " + devices[0]})
+		if subject != "" {
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: subject})
 		}
 	}
 	return nil

@@ -74,10 +74,10 @@ type downlinkMode struct {
 	until time.Time
 }
 
-// shadow reports whether a downlink may be written for the tenant now.
-func (m *downlinkModes) shadow(ctx context.Context, tenant string) bool {
+// shadow reports whether a downlink may be written for the tenant, and until when.
+func (m *downlinkModes) shadow(ctx context.Context, tenant string) (time.Time, bool) {
 	if tenant == "" {
-		return false
+		return time.Time{}, false
 	}
 	m.mu.Lock()
 	answer, ok := m.known[tenant]
@@ -85,15 +85,15 @@ func (m *downlinkModes) shadow(ctx context.Context, tenant string) bool {
 	if !ok || !time.Now().Before(answer.until) {
 		select {
 		case <-ctx.Done():
-			return false
+			return time.Time{}, false
 		case result := <-m.reads.DoChan(tenant, func() (any, error) { return m.ask(tenant) }):
 			if result.Err != nil {
-				return false
+				return time.Time{}, false
 			}
 			answer = result.Val.(downlinkMode)
 		}
 	}
-	return answer.mode == control.ModeShadow && time.Now().Before(answer.until)
+	return answer.until, answer.mode == control.ModeShadow && time.Now().Before(answer.until)
 }
 
 func (m *downlinkModes) ask(tenant string) (downlinkMode, error) {

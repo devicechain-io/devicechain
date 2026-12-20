@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -42,6 +43,24 @@ type RouteEvidence struct {
 	Route    string
 	Subject  string
 	Excluded bool
+}
+
+// routeCountLimit bounds what the full read spends on a count. The exact size of a large fleet
+// does not matter here.
+const routeCountLimit = 1000
+
+// RouteSubject names a setting and how many of the query's rows hold it, or is empty when none do.
+// A platform operator without the tenant's read authorities sees it, so it never carries a token
+// or another value the customer chose.
+func RouteSubject(setting string, query *gorm.DB) (string, error) {
+	var ids []uint
+	if err := query.Limit(routeCountLimit).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return "", err
+	}
+	if len(ids) == routeCountLimit {
+		return fmt.Sprintf("%s: %d or more", setting, routeCountLimit), nil
+	}
+	return fmt.Sprintf("%s: %d", setting, len(ids)), nil
 }
 
 type ReadinessEvidence struct {

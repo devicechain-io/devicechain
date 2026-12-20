@@ -1365,7 +1365,7 @@ type Query {
 type ControlRouteEvidence {
     """Route checked by the owning store."""
     route: String!
-    """Tenant setting or example device requiring attention."""
+    """Tenant setting requiring attention, and how many objects hold it. Never names one."""
     subject: String!
     """Whether previous sends have drained and the route is fenced against reopening."""
     excluded: Boolean!

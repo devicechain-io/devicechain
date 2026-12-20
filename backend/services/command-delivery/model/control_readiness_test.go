@@ -215,19 +215,20 @@ func TestCommandRouteEvidenceReadsDurableState(t *testing.T) {
 	ctx := as(tenantCtx(), personClaims())
 	cmd := enqueueFor(t, api, ctx, "command", "pump")
 	db := api.RDB.DB(ctx)
-	check := func(want string) {
+	check := func(want, subject string) {
 		out := controljournal.ReadinessEvidence{Tenant: "acme"}
 		require.NoError(t, commandRouteEvidence(db, &out))
 		require.Len(t, out.Routes, 1)
 		require.Equal(t, want, out.Routes[0].Route)
-		require.Contains(t, out.Routes[0].Subject, "pump")
+		// An exact subject: the device token a customer chose must not be in it.
+		require.Equal(t, subject, out.Routes[0].Subject)
 		require.False(t, out.Routes[0].Excluded)
 	}
-	check("MARK_COMMAND_SENT")
+	check("MARK_COMMAND_SENT", "command:claim (markCommandSent), commands it can take: 1")
 	_, won, err := api.MarkSentByToken(ctx, cmd.Token)
 	require.NoError(t, err)
 	require.True(t, won)
-	check("CONFIRM_COMMAND_DISPATCH")
+	check("CONFIRM_COMMAND_DISPATCH", "command:claim (confirmCommandDispatch), commands it can take: 1")
 	other := controljournal.ReadinessEvidence{Tenant: "peer"}
 	require.NoError(t, commandRouteEvidence(api.RDB.DB(core.WithTenant(ctx, "peer")), &other))
 	require.Empty(t, other.Routes)

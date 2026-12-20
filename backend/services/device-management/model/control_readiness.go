@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -122,7 +123,7 @@ func matchesReadinessFloor(f control.ClaimFloor, tenant string, p rdb.EvidencePl
 
 // ReadReadiness supplies one tenant-routed, repeatable-read transaction.
 // Include disabled devices and dormant definitions: re-enabling either is
-// not a new boot. Report one concrete example per route, never credentials
+// not a new boot. Report settings and counts, never a token, a credential
 // or document contents. Empty results do not establish prior wire drain,
 // including sessions, PSK bindings and issuers outside this store.
 func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) error {
@@ -132,44 +133,47 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) err
 		route, setting string
 		query          *gorm.DB
 	}{
-		{"HTTP_PULL", "device type with commandChannel HTTP_PULL", tx.Model(&DeviceType{}).Where("command_channel = ?", CommandChannelHTTPPull)},
-		{"LWM2M", "LwM2M command definition", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "lwm2m.%")},
-		{"SPARKPLUG", "Sparkplug command definition", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "sparkplug.%")},
-		{"DESIRED_CONFIGURATION", "device with stored desired configuration", tx.Model(&Device{}).Where("id IN (?)", revisions)},
+		{"HTTP_PULL", "device types with commandChannel HTTP_PULL", tx.Model(&DeviceType{}).Where("command_channel = ?", CommandChannelHTTPPull)},
+		{"LWM2M", "LwM2M command definitions", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "lwm2m.%")},
+		{"SPARKPLUG", "Sparkplug command definitions", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "sparkplug.%")},
+		{"DESIRED_CONFIGURATION", "devices with stored desired configuration", tx.Model(&Device{}).Where("id IN (?)", revisions)},
 	} {
-		var tokens []string
-		if err := check.query.Where("tenant_id = ?", tenant).Order("id").Limit(1).Pluck("token", &tokens).Error; err != nil {
+		subject, err := controljournal.RouteSubject(check.setting, check.query.Where("tenant_id = ?", tenant))
+		if err != nil {
 			return err
 		}
-		if len(tokens) > 0 {
-			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: check.setting + " " + tokens[0]})
+		if subject != "" {
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: subject})
 		}
 	}
 	// A webhook lorawan_downlink connector may name an integration of any type, and the connectors
-	// live in another service's store. So every type present counts as a route, one example each.
-	var integrations []struct{ Type, Token string }
-	if err := tx.Model(&Integration{}).Select("type, MIN(token) AS token").Where("tenant_id = ?", tenant).
+	// live in another service's store. So every type present counts as a route.
+	var integrations []struct {
+		Type  string
+		Count int64
+	}
+	if err := tx.Model(&Integration{}).Select("type, COUNT(*) AS count").Where("tenant_id = ?", tenant).
 		Group("type").Order("type").Scan(&integrations).Error; err != nil {
 		return err
 	}
 	if len(integrations) > 0 {
 		names := make([]string, len(integrations))
 		for i, v := range integrations {
-			names[i] = v.Token + " (" + v.Type + ")"
+			names[i] = fmt.Sprintf("%s: %d", v.Type, v.Count)
 		}
 		out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: "LORAWAN",
 			Subject: "inbound integrations a lorawan_downlink connector can send through: " + strings.Join(names, ", ")})
 	}
 	// Neither OTA nor MQTT 5 requires a dedicated device type. A device
 	// can receive an assignment or connect without changing its profile.
-	var devices []string
-	if err := tx.Model(&Device{}).Where("tenant_id = ?", tenant).Order("id").Limit(1).Pluck("token", &devices).Error; err != nil {
+	devices, err := controljournal.RouteSubject("devices", tx.Model(&Device{}).Where("tenant_id = ?", tenant))
+	if err != nil {
 		return err
 	}
-	if len(devices) > 0 {
+	if devices != "" {
 		out.Routes = append(out.Routes,
-			controljournal.RouteEvidence{Route: "OTA", Subject: "OTA assignments and download grants possible for device " + devices[0]},
-			controljournal.RouteEvidence{Route: "MQTT5", Subject: "MQTT 5 sessions and queued downlinks not excluded for device " + devices[0]})
+			controljournal.RouteEvidence{Route: "OTA", Subject: "OTA assignments and download grants possible for " + devices},
+			controljournal.RouteEvidence{Route: "MQTT5", Subject: "MQTT 5 sessions and queued downlinks not excluded for " + devices})
 	}
 	return nil
 }

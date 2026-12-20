@@ -19,9 +19,9 @@ export interface PublishedSchema {
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'ai-inference/admin': { path: 'published-sdl/ai-inference-admin.graphql?v=9876d13600d0', plane: 'identity' },
-  'command-delivery': { path: 'published-sdl/command-delivery.graphql?v=ad462b013501', plane: 'tenant' },
+  'command-delivery': { path: 'published-sdl/command-delivery.graphql?v=bba520632d7d', plane: 'tenant' },
   'dashboard-management': { path: 'published-sdl/dashboard-management.graphql?v=40ee81e1d66b', plane: 'tenant' },
-  'device-management': { path: 'published-sdl/device-management.graphql?v=c8b2294fcceb', plane: 'tenant' },
+  'device-management': { path: 'published-sdl/device-management.graphql?v=e200c88a3464', plane: 'tenant' },
   'device-management/admin': { path: 'published-sdl/device-management-admin.graphql?v=9245865a4aad', plane: 'identity' },
   'device-state': { path: 'published-sdl/device-state.graphql?v=0f8c0c258381', plane: 'tenant' },
   'event-management': { path: 'published-sdl/event-management.graphql?v=d899b462eaf7', plane: 'tenant' },

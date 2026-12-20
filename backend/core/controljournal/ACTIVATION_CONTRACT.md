@@ -169,9 +169,10 @@ broker acknowledgement says nothing about a downstream adapter's queue.
 
 Every route below has its own `_EXCLUSION_UNPROVEN` blocker. The full
 readiness scan reads the tenant's command and device stores. The subject
-identifies a setting or gives one example, including dormant definitions
-and disabled devices. Removing the example cannot establish that already
-issued responses, packets or download capabilities have drained. This
+names a setting and how many objects hold it, dormant definitions and
+disabled devices included. It never names one of them: an operator without
+the tenant's read authorities sees it. A count of zero cannot establish that
+already issued responses, packets or download capabilities have drained. This
 build supplies no positive production drain proof for these routes.
 Only protocol tests simulate a tenant with all exclusions established.
 
@@ -194,7 +195,8 @@ behind a gateway. It needs a route of its own before it does.
 
 Check exclusions at request, commit and takeover, including acknowledgement
 and release. Enforcing owners refuse legacy claims and excluded handoffs
-even if the route is configured later.
+even if the route is configured later. A route the coordinator does not
+recognize, or one reported by the wrong owner, blocks as `ROUTE_UNRECOGNIZED`.
 
 A return to SHADOW is not unconditional. Once an activation is released, a
 lost exclusion does not stop the return. While the activation is still open it
@@ -204,8 +206,14 @@ again, or through the signed ABORT that is still missing (see below).
 
 The MQTT 5 listener asks device-management for the tenant's mode before it
 writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
-A staged tenant gets no SHADOW answer, so clearing evidence for MQTT5 has to
-wait that long after STAGED, plus one socket write timeout.
+A staged tenant gets no SHADOW answer, and a socket write ends with the
+answer or the grant, whichever ends first. So clearing evidence for MQTT5 has
+to wait that long after STAGED.
+
+Two known limits:
+
+* The mode question travels on the CONNECT authorization subject. A v1.18 device-management pod drops it, so a listener that can enforce closes the session at its next downlink. The question needs a versioned subject with its own capacity before any listener depends on it.
+* Route evidence is one scan. It carries no stage, epoch or expiry, and a route can change between the scan and COMMIT, ACK or release. Clearing evidence has to be a fenced receipt from the owner, bound to the stage and held through release.
 
 Review new call sites in `TestEveryActuationPathConsultsControlClaims` and
 new reservation sites in `TestCommandHandoffSiteInventory`.

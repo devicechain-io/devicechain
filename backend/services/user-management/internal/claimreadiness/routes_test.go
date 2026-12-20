@@ -62,3 +62,35 @@ func TestOnlyFullReadRequestsRoutes(t *testing.T) {
 		}
 	}
 }
+
+// Evidence this build does not recognize names a way to send that nothing here has judged.
+func TestUnrecognizedRouteEvidenceBlocks(t *testing.T) {
+	clear := func() Census {
+		c := Census{Evidence: map[string]cj.ReadinessEvidence{}}
+		for _, r := range excludedRoutes {
+			e := c.Evidence[r.owner]
+			e.Tenant = "acme"
+			e.Routes = append(e.Routes, cj.RouteEvidence{Route: r.route, Excluded: true})
+			c.Evidence[r.owner] = e
+		}
+		return c
+	}
+	require.Empty(t, clear().RouteBlockers("acme"))
+	for name, tc := range map[string]struct{ owner, route string }{
+		"unknown":         {cj.DeviceManagement, "CARRIER_PIGEON"},
+		"empty":           {cj.CommandDelivery, ""},
+		"wrong owner":     {cj.CommandDelivery, "MQTT5"},
+		"unexpected area": {"update-management", "OTA"},
+	} {
+		for _, excluded := range []bool{true, false} {
+			t.Run(name, func(t *testing.T) {
+				c := clear()
+				e := c.Evidence[tc.owner]
+				e.Tenant = "acme"
+				e.Routes = append(e.Routes, cj.RouteEvidence{Route: tc.route, Excluded: excluded})
+				c.Evidence[tc.owner] = e
+				require.Equal(t, []cj.ReadinessBlocker{{Area: tc.owner, Code: "ROUTE_UNRECOGNIZED", Subject: tc.route}}, c.RouteBlockers("acme"))
+			})
+		}
+	}
+}
