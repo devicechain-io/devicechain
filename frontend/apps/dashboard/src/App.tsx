@@ -32,6 +32,7 @@ import {
 import {
   createDeviceResolver,
   createEntityLister,
+  liveDashboardInventory,
   boardSpanFromSearch,
   effectiveBindings,
   fleetViewerKey,
@@ -1165,8 +1166,9 @@ export function View({
     [search, linkSearch],
   );
   const bound = useBoundDevices({ definition, resolver, address });
-  const { selection, select } = bound;
-  const bindings = useViewerBindings(definition, base, selection, resolver, lister);
+  const { selection, select, clear, withoutClears } = bound;
+  const settledBindings = useViewerBindings(definition, base, selection, resolver, lister);
+  const bindings = useMemo(() => withoutClears(settledBindings), [withoutClears, settledBindings]);
   const candidates = useSlotCandidates(definition, bindings, resolver, lister);
   // ONE hub for this view's lifetime (per resolver + authorities), torn down on unmount.
   // It holds no bindings: a selection reaches the renderer as new `bindings`, and only the
@@ -1367,6 +1369,7 @@ export function View({
                   bindings={bindings}
                   select={select}
                   candidates={candidates}
+                  inventory={definition.inventorySlot ? { source: liveDashboardInventory, clear } : undefined}
                   openBoard={onOpenBoard}
                   stateNavigation={stateNavigation}
                   density={density ?? undefined}

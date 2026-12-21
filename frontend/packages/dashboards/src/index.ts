@@ -152,6 +152,7 @@ export {
   resolveConcrete,
   setSlotScope,
   setBoardPicker,
+  setInventorySlot,
   setSlotCandidates,
   anchorSlotNames,
   type ConcreteSelector,
@@ -161,6 +162,8 @@ export {
 // a root context-selector (ADR-039 selection amendment).
 export { resolveSlotCandidates } from './candidates';
 export { createEntityLister } from './entity-lister';
+export { liveDashboardInventory } from './inventory';
+export type { DashboardInventory, InventoryGroup, InventoryPage, InventoryRow } from './inventory';
 
 export {
   WIDGET_TYPES,

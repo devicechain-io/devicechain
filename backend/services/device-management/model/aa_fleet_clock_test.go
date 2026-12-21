@@ -51,7 +51,7 @@ type fleetSQLRecorder struct {
 
 func (r *fleetSQLRecorder) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
 	r.calls = append(r.calls, fleetSQLCall{q, args})
-	if r.returning != "" && strings.Contains(strings.ToLower(q), "returning clock_timestamp()") {
+	if r.returning != "" && strings.Contains(strings.ToLower(q), "returning `last_error_at`") {
 		return r.ConnPool.QueryContext(ctx, r.returning)
 	}
 	if strings.Contains(q, "FROM `fleet_operations`") {
@@ -83,6 +83,8 @@ func TestFleetPostgresPacerFailsClosedWithoutItsTenantRow(t *testing.T) {
 
 func TestFleetPostgresRetryDeadlineUsesDatabaseTime(t *testing.T) {
 	api, recorder := fleetRecordedPG(t)
+	// The recorder intercepts the statement, so retain FOR clauses that SQLite normally drops.
+	delete(api.RDB.Database.ClauseBuilders, "FOR")
 	old := fleetClock
 	fleetClock = func() time.Time {
 		t.Error("PostgreSQL retry must not read fleetClock")
@@ -91,17 +93,23 @@ func TestFleetPostgresRetryDeadlineUsesDatabaseTime(t *testing.T) {
 	t.Cleanup(func() { fleetClock = old })
 	// The line's statement returns the database time it ran at; stand in for it with a typed column.
 	stamped := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-	_, err := recorder.ConnPool.ExecContext(context.Background(), "CREATE TABLE fleet_retry_stamp (recorded_at DATETIME)")
+	_, err := recorder.ConnPool.ExecContext(context.Background(), "CREATE TABLE fleet_retry_stamp (last_error_at DATETIME)")
 	require.NoError(t, err)
 	_, err = recorder.ConnPool.ExecContext(context.Background(), "INSERT INTO fleet_retry_stamp VALUES (?)", stamped)
 	require.NoError(t, err)
-	recorder.returning = "SELECT recorded_at FROM fleet_retry_stamp"
+	recorder.returning = "SELECT last_error_at FROM fleet_retry_stamp"
 	require.NoError(t, api.RecordFleetLineRetry(context.Background(), 42, "DEVICE_BUSY", time.Now().Add(3*time.Second)))
 	// The line's retry, stamped on the database's clock and returning that time; then the operation's last
 	// error, carrying exactly that time and only over an older one.
 	require.Len(t, recorder.calls, 3)
 	line := strings.ToLower(recorder.calls[1].query)
-	for _, part := range []string{"next_attempt_at", "clock_timestamp()", "returning clock_timestamp() as recorded_at"} {
+	for _, part := range []string{
+		"`next_attempt_at`=clock_timestamp()",
+		"`last_error_at`=clock_timestamp()",
+		"`last_error_attempt`=attempts + 1",
+		"for no key update",
+		"returning `last_error_at`",
+	} {
 		require.Contains(t, line, part)
 	}
 	for _, arg := range recorder.calls[1].args {

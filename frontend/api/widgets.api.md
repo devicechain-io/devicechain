@@ -150,6 +150,8 @@ export interface BoundDevices {
     problems: LinkProblems | null;
     dismiss: () => void;
     retry: () => void;
+    clear: (slot: string) => void;
+    withoutClears: (bindings: Record<string, SlotBinding>) => Record<string, SlotBinding>;
 }
 ```
 
@@ -270,6 +272,10 @@ export interface DashboardRendererProps {
     sizing?: CanvasSizing;
     select?: WidgetSelect;
     candidates?: WidgetCandidates;
+    inventory?: {
+        source: DashboardInventory;
+        clear: (slot: string) => void;
+    };
     openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
     timeZone?: string;
     themeRoot?: Element;

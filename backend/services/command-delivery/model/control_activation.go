@@ -5,7 +5,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -18,6 +20,10 @@ import (
 
 var errControlDeferred = errors.New("control admission could not be verified, retry the command")
 
+// errAbortProjectionMismatch refuses an ABORT whose projection no longer
+// matches the release it would restore. It is a deferral like any other.
+var errAbortProjectionMismatch = fmt.Errorf("%w: the projection does not match the release an abort would restore", errControlDeferred)
+
 // Only isolated fixtures supply a boundary. Dormant writers must never wait
 // for a policy lock, even if the evidence pool or journal is unavailable.
 func (api *Api) checksControl() bool {
@@ -26,6 +32,25 @@ func (api *Api) checksControl() bool {
 
 // sharedOwnerFence is the writers' side of the lock every activation step takes.
 const sharedOwnerFence = "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 20270405000106))"
+
+// transactionIsolation names the reading transaction's isolation level.
+const transactionIsolation = "SELECT current_setting('transaction_isolation')"
+
+// activationTx returns the options for a transaction that reads the
+// activation under the owner fence: READ COMMITTED on postgres, whatever the
+// database's default, so each read sees the state the fence admitted. Inside
+// an open transaction it returns none and the outer transaction's level
+// applies; readCommandActivation defers unless that level is READ COMMITTED.
+// With no control boundary nothing reads the activation, and none either.
+func (api *Api) activationTx(db *gorm.DB) []*sql.TxOptions {
+	if !api.checksControl() || db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return nil
+	}
+	return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
+}
 
 // BrokerDispatchEnforced resolves the authoritative local policy before the
 // broker chooses its claim path. A staged or unreadable tenant returns an error.
@@ -49,13 +74,34 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return active, core.ErrNoTenant
 	}
+	if opts := api.activationTx(db); opts != nil {
+		// Outside a transaction each statement would be its own, releasing the
+		// fence before the reads it guards. Read inside one at READ COMMITTED.
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			active, err = api.readCommandActivation(tx, delivery)
+			return err
+		}, opts...)
+		return active, err
+	}
 	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
 	// Take the owner fence before the policy row, in an activation step's order.
 	// The guard takes it later in this transaction anyway, and asking for it with
-	// the policy row already locked could deadlock with such a step.
+	// the policy row already locked could deadlock with such a step. The reads
+	// below must see the state the fence admits: a REPEATABLE READ snapshot can
+	// predate the transition the fence waited for, so any isolation but READ
+	// COMMITTED defers. Every transaction that reaches here is opened with
+	// activationTx, so that refusal is only for a caller that broke the rule.
 	if db.Dialector.Name() == "postgres" {
 		if err := db.Exec(sharedOwnerFence, tenant).Error; err != nil {
 			return active, err
+		}
+		var isolation string
+		if err := db.Raw(transactionIsolation).Scan(&isolation).Error; err != nil {
+			return active, err
+		}
+		if isolation != "read committed" {
+			return active, errControlDeferred
 		}
 	}
 	if delivery {

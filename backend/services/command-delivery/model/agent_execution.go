@@ -233,7 +233,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 			return err
 		}
 		return nil
-	})
+	}, api.activationTx(api.RDB.DB(attrCtx))...)
 	if rdb.IsIdleInTransactionTimeout(err) || (decisionAsked && actiongate.ConnectionLost(err)) {
 		return nil, actiongate.ErrPolicyUnavailable
 	}

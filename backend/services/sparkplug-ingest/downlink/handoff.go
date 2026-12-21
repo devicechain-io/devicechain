@@ -167,12 +167,15 @@ type sparkplugPermit struct {
 	job     *job
 }
 
-func (p sparkplugPermit) Consume(send func(time.Duration) error) error {
-	return p.SendOnce.Consume(func(remaining time.Duration) error {
+func (p sparkplugPermit) Consume(send func(startBy time.Time) error) error {
+	return p.SendOnce.Consume(func(startBy time.Time) error {
 		if target, ok := p.job.src.Locate(p.job.device); !ok || target != p.job.target {
 			return host.ErrSessionDown
 		}
-		return send(min(remaining, time.Until(p.startBy)))
+		if p.startBy.Before(startBy) {
+			startBy = p.startBy
+		}
+		return send(startBy)
 	})
 }
 
