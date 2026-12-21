@@ -911,14 +911,23 @@ func newReceipts(tx *gorm.DB, tenant string, rows []Row) ([]Row, error) {
 	return fresh, nil
 }
 
+// LockCaptureFence keeps every purge of this store from planting or lifting its
+// fence until tx ends, so an incarnation read under it still holds at commit.
+// It never waits: while a purge is changing the fence it fails.
+func LockCaptureFence(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("LOCK TABLE purged_tenants IN SHARE MODE NOWAIT").Error
+}
+
 // A completed purge is the durable incarnation boundary for reuse of a token.
 // A NOWAIT lock serializes with planting and lifting the fence.
 func captureFence(tx *gorm.DB, tenant string) (*rdb.PurgedTenant, error) {
-	if tx.Dialector.Name() == "postgres" {
-		if err := tx.Exec("LOCK TABLE purged_tenants IN SHARE MODE NOWAIT").Error; err != nil {
-			return nil, err
-		}
-	} else if !tx.Migrator().HasTable(&rdb.PurgedTenant{}) {
+	if err := LockCaptureFence(tx); err != nil {
+		return nil, err
+	}
+	if tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&rdb.PurgedTenant{}) {
 		return nil, nil
 	}
 	var latest rdb.PurgedTenant

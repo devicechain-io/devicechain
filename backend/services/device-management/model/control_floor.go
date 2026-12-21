@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -28,7 +29,7 @@ func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlac
 		return floor, errors.New("claim floor requires a routed tenant")
 	}
 	floor.Tenant, floor.Group, floor.Placement = tenant, placement.Group, placement.Generation
-	err = api.commandControlReadTx(ctx, func(tx *gorm.DB) error {
+	read := func(tx *gorm.DB) error {
 		now, err := fleetDBNow(tx)
 		if err != nil {
 			return err
@@ -59,15 +60,60 @@ func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlac
 			floor.Generation, floor.CoverageEpoch = head.Generation, head.CoverageEpoch
 		}
 		return nil
-	})
+	}
+	err = api.commandEvidence.withSlot(func() error { return api.controlReadOnPlacement(ctx, placement, read) })
 	if err == nil && (api.RDB.EvidencePlacementOf(ctx) != placement || !floor.Valid()) {
 		err = errors.New("claim floor placement or version is unavailable")
 	}
 	return floor, err
 }
 
+const controlFloorRelayPage = 64
+
+// controlFloorRelayCursor is the last tenant that a relay pass tried in each store. It lives
+// in memory: a restarted replica begins again, which costs at most one round.
+type controlFloorRelayCursor struct {
+	sync.Mutex
+	after map[int]string
+}
+
+func (c *controlFloorRelayCursor) at(group int) string {
+	c.Lock()
+	defer c.Unlock()
+	return c.after[group]
+}
+
+func (c *controlFloorRelayCursor) advance(group int, tenant string) {
+	c.Lock()
+	defer c.Unlock()
+	if c.after == nil {
+		c.after = make(map[int]string)
+	}
+	c.after[group] = tenant
+}
+
+// pendingControlFloors names at most one page of tenants with an unpublished head: those
+// after the cursor first, then from the beginning.
+func pendingControlFloors(db *gorm.DB, after string) ([]string, error) {
+	page := func(where string, limit int) (tenants []string, err error) {
+		err = db.Model(&ControlClaimHead{}).
+			Where("(published_generation < generation OR published_coverage_epoch < coverage_epoch)").
+			Where(where, after).Order("tenant_id").Limit(limit).Pluck("tenant_id", &tenants).Error
+		return tenants, err
+	}
+	tenants, err := page("tenant_id > ?", controlFloorRelayPage)
+	if err != nil || after == "" || len(tenants) == controlFloorRelayPage {
+		return tenants, err
+	}
+	wrapped, err := page("tenant_id <= ?", controlFloorRelayPage-len(tenants))
+	return append(tenants, wrapped...), err
+}
+
 // RelayControlFloors publishes pending committed generations. Concurrent relays
 // can publish the same generation. Acknowledging it cannot clear a later one.
+//
+// Each pass resumes after the last tenant that was tried, whatever came of it. Tenants
+// that stay pending therefore cannot keep a later one from its turn.
 func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Context, control.ClaimFloor) error) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -83,16 +129,19 @@ func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Con
 			}
 		}
 		var tenants []string
-		err := api.commandEvidence.withSlot(func() error {
-			return store.WithContext(core.WithSystemContext(ctx)).Model(&ControlClaimHead{}).
-				Where("published_generation < generation OR published_coverage_epoch < coverage_epoch").
-				Order("tenant_id").Limit(64).Pluck("tenant_id", &tenants).Error
+		err := api.commandEvidence.withSlot(func() (err error) {
+			tenants, err = pendingControlFloors(store.WithContext(core.WithSystemContext(ctx)), api.controlFloorRelayCursor.at(group))
+			return err
 		})
 		if err != nil {
 			failed = errors.Join(failed, err)
 			continue
 		}
 		for _, tenant := range tenants {
+			if ctx.Err() != nil {
+				return errors.Join(failed, ctx.Err())
+			}
+			api.controlFloorRelayCursor.advance(group, tenant)
 			tenantCtx := core.WithTenant(ctx, tenant)
 			// The physical store can stay at generation zero while the
 			// published observation follows the tenant's live generation.
@@ -112,11 +161,29 @@ func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Con
 	return failed
 }
 
+// errControlFloorMoved rolls back the acknowledgement of a floor whose route changed.
+var errControlFloorMoved = errors.New("claim floor route moved before its acknowledgement")
+
+// acknowledgeControlFloor records that a floor was published, unless anything it was
+// published for has changed since.
+//
+// Locked until commit: the claim head, and the purge fence, so neither a new claim nor a
+// purge can come between the checks and the commit.
+//
+// Only sampled: the clock, the routing table and the owner's endorsement. The last two live
+// in this process, where no database lock holds them. They are read after the UPDATE, the
+// last statement that can wait, so a change is missed only if it lands between that check
+// and the commit. The head is then recorded as published for the previous route.
+// Command-delivery recovers from that as it does from a lost message: its corrective pass
+// reads each tenant's floor from here and never consults these two columns.
 func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, placement rdb.EvidencePlacement, floor control.ClaimFloor) error {
 	if placement.Group != floor.Group || api.RDB.EvidencePlacementOf(ctx) != placement {
 		return nil
 	}
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := controljournal.LockCaptureFence(tx); err != nil {
+			return err
+		}
 		var head ControlClaimHead
 		query := tx.Where("generation = ? AND coverage_epoch = ? AND (published_generation < generation OR published_coverage_epoch < coverage_epoch)",
 			floor.Generation, floor.CoverageEpoch)
@@ -127,14 +194,18 @@ func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, placem
 		if res.Error != nil || res.RowsAffected == 0 || head.TenantId != floor.Tenant {
 			return res.Error
 		}
-		// Check the incarnation of the locked head at the original observation
-		// time, but require continuity to still be valid after publication.
+		// A successor of a purged tenant can carry the same counters. The
+		// observation time tells its head from the one that was published.
 		incarnation, err := controljournal.EvidenceIncarnation(tx, floor.Tenant, floor.ObservedAt)
 		if err != nil {
 			return err
 		}
 		if (!incarnation.Epoch.IsZero() || floor.Incarnation != 0) && incarnation.Epoch.UnixMicro() != floor.Incarnation {
 			return nil
+		}
+		if err := tx.Model(&head).Where("generation = ? AND coverage_epoch = ?", floor.Generation, floor.CoverageEpoch).
+			UpdateColumns(map[string]any{"published_generation": floor.Generation, "published_coverage_epoch": floor.CoverageEpoch}).Error; err != nil {
+			return err
 		}
 		live := placement.Generation
 		if attributeClaimsEnabled {
@@ -149,9 +220,12 @@ func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, placem
 			live = route.Live
 		}
 		if live != floor.Placement || api.RDB.EvidencePlacementOf(ctx) != placement {
-			return nil
+			return errControlFloorMoved
 		}
-		return tx.Model(&head).Where("generation = ? AND coverage_epoch = ?", floor.Generation, floor.CoverageEpoch).
-			UpdateColumns(map[string]any{"published_generation": floor.Generation, "published_coverage_epoch": floor.CoverageEpoch}).Error
+		return nil
 	})
+	if errors.Is(err, errControlFloorMoved) {
+		return nil
+	}
+	return err
 }
