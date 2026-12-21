@@ -72,7 +72,7 @@ executes an in-memory Tea/teatest loop and checks the adopted Bubbles APIs.
 | `github.com/sahilm/fuzzy` | `v0.1.3` | MIT |
 | `github.com/xo/terminfo` | `v1.0.0` | MIT |
 | `github.com/yuin/goldmark` | `v1.4.13` | MIT |
-| `golang.org/x/crypto` | `v0.61.0` | BSD-3-Clause, Go-patent-grant |
+| `golang.org/x/crypto` | `v0.62.0` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/exp` | `v0.0.0-20260410095643-746e56fc9e2f` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/exp` | `v0.0.0-20261014143641-f0251eb4aa3e` | BSD-3-Clause, Go-patent-grant |
 | `golang.org/x/mod` | `v0.44.0` | BSD-3-Clause, Go-patent-grant |

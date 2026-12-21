@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/devicechain-io/dc-microservice v0.0.1
-	github.com/nats-io/nats-server/v2 v2.15.4
+	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/rs/zerolog v1.35.1
