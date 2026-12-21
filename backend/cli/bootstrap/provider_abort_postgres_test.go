@@ -38,6 +38,13 @@ import (
 // hold. Each case then changes one thing the way a switch would and checks
 // that the same proof, as the abort runs it after its aborting CAS, refuses.
 //
+// Scope: the receipt stays at draining, so this test calls the proof the
+// way abort does, before its CAS (with a decision) and after it (without),
+// but never runs the CAS or abort itself. That abort calls the proof again
+// after the CAS, before anything it cannot take back, is shown against the
+// fake database by TestProviderRotateAbortRecheck and the interruption
+// tests.
+//
 // Runs with DCCTL_TEST_POSTGRES_URL (a superuser URL), in the migration
 // matrix's dcctl stage, which fails a skip.
 func TestProviderAbortProofPostgres(t *testing.T) {
@@ -225,13 +232,15 @@ func (a *abortPostgres) requireHeld(t *testing.T) {
 	}
 	tx := a.superuserTx(t, a.credential)
 	defer tx.Rollback(context.Background())
-	var free bool
-	err := tx.QueryRow(t.Context(), lock).Scan(&free)
 	if a.credential == "adoption" {
-		require.Error(t, err, "the project row was not locked while the decision ran")
+		// Only lock_not_available proves the row was locked: any other
+		// error (or none) is not evidence of the hold.
+		_, err := tx.Exec(t.Context(), lock)
+		require.True(t, rdb.IsLockNotAvailable(err), "the project row was not locked while the decision ran: %v", err)
 		return
 	}
-	require.NoError(t, err)
+	var free bool
+	require.NoError(t, tx.QueryRow(t.Context(), lock).Scan(&free))
 	require.False(t, free, "the advisory lock was free while the decision ran")
 }
 
@@ -346,17 +355,19 @@ func requireProviderPasswords(t *testing.T, super *pgx.Conn, um, fleet string) {
 		_, err = super.Exec(ctx, "SELECT pg_reload_conf()")
 		require.NoError(t, err)
 	}
-	hbaMu.Lock()
-	write(line + hba)
-	hbaMu.Unlock()
+	// Registered before the write, which can fail the test part way: the
+	// line comes out again either way, and the lock is never left held.
 	t.Cleanup(func() {
 		hbaMu.Lock()
 		defer hbaMu.Unlock()
 		var now string
-		if super.QueryRow(context.Background(), "SELECT pg_read_file(current_setting('hba_file'))").Scan(&now) == nil {
+		if super.QueryRow(context.Background(), "SELECT pg_read_file(current_setting('hba_file'))").Scan(&now) == nil && strings.Contains(now, line) {
 			write(strings.Replace(now, line, "", 1))
 		}
 	})
+	hbaMu.Lock()
+	defer hbaMu.Unlock()
+	write(line + hba)
 }
 
 var hbaMu sync.Mutex
