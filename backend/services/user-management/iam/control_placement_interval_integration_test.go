@@ -191,11 +191,18 @@ func TestClaimsV20IntervalClosesWhenThePurgeRemovesThePin(t *testing.T) {
 
 // A route change waits behind an admission that holds the placement config FOR SHARE, and then
 // sees the interval that admission committed. A writer that changes the route before it takes the
-// config row is refused while the admission holds that row, instead of passing the guard before
-// the interval exists. The negative control removes the guard's own config lock and shows such a
-// writer moving a route the admission protected.
+// config row is refused at once while the admission holds that row, instead of passing the guard
+// before the interval exists. Two planted guards show what each judgement catches: one that takes
+// no config lock lets such a writer move a protected route, and one that waits for the lock leaves
+// the writer stuck behind the admission instead of refused.
 func TestClaimsV20IntervalWritersTakeTheConfigFirst(t *testing.T) {
-	for _, mode := range []string{"config first", "route first", "negative control: guard takes no config lock"} {
+	const (
+		configFirst = "config first"
+		routeFirst  = "route first"
+		unlocked    = "negative control: guard takes no config lock"
+		waiting     = "negative control: guard waits for the config lock"
+	)
+	for _, mode := range []string{configFirst, routeFirst, unlocked, waiting} {
 		t.Run(mode, func(t *testing.T) {
 			_, db, row, vp := intervalFixture(t)
 			intervals := func() *gorm.DB {
@@ -206,59 +213,95 @@ func TestClaimsV20IntervalWritersTakeTheConfigFirst(t *testing.T) {
 			var interval controlPlacementInterval
 			require.NoError(t, intervals().Take(&interval).Error)
 			require.NoError(t, intervals().Delete(&controlPlacementInterval{}).Error)
-			if mode != "config first" && mode != "route first" {
+			if planted := map[string]string{unlocked: "", waiting: "FOR UPDATE"}; mode == unlocked || mode == waiting {
 				var def string
 				require.NoError(t, db.Raw(`SELECT pg_get_functiondef('"user-management".guard_control_placement_assignment'::regproc)`).Scan(&def).Error)
-				planted := strings.Replace(def, "FOR UPDATE NOWAIT", "", 1)
-				require.NotEqual(t, def, planted)
-				require.NoError(t, db.Exec(planted).Error)
+				changed := strings.Replace(def, "FOR UPDATE NOWAIT", planted[mode], 1)
+				require.NotEqual(t, def, changed)
+				require.NoError(t, db.Exec(changed).Error)
 			}
 			admission := db.Begin()
 			require.NoError(t, admission.Error)
 			defer admission.Rollback()
+			var holder int
+			require.NoError(t, admission.Raw("SELECT pg_backend_pid()").Scan(&holder).Error)
 			require.NoError(t, admission.Exec("SELECT 1 FROM iam_partition_config WHERE id = 1 FOR SHARE").Error)
 			require.NoError(t, admission.Create(&interval).Error)
-			done := make(chan error, 1)
+
+			// The mover runs on a connection of its own, so its backend can be named.
+			pids, done := make(chan int, 1), make(chan error, 1)
 			go func() {
-				done <- db.Transaction(func(tx *gorm.DB) error {
-					if mode == "config first" {
-						if err := tx.Exec("SELECT 1 FROM iam_partition_config WHERE id = 1 FOR UPDATE").Error; err != nil {
-							return err
-						}
-					}
-					if err := tx.Exec("UPDATE iam_vpartition_assignments SET shard_group = 1 WHERE vpartition = ?", vp).Error; err != nil {
+				done <- db.Connection(func(conn *gorm.DB) error {
+					var pid int
+					if err := conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
 						return err
 					}
-					return tx.Exec("UPDATE iam_partition_config SET generation = generation + 1 WHERE id = 1").Error
+					pids <- pid
+					return conn.Transaction(func(tx *gorm.DB) error {
+						if mode == configFirst {
+							if err := tx.Exec("SELECT 1 FROM iam_partition_config WHERE id = 1 FOR UPDATE").Error; err != nil {
+								return err
+							}
+						}
+						if err := tx.Exec("UPDATE iam_vpartition_assignments SET shard_group = 1 WHERE vpartition = ?", vp).Error; err != nil {
+							return err
+						}
+						return tx.Exec("UPDATE iam_partition_config SET generation = generation + 1 WHERE id = 1").Error
+					})
 				})
 			}()
-			if mode == "route first" {
-				err := <-done
+			var mover int
+			select {
+			case mover = <-pids:
+			case err := <-done:
+				t.Fatalf("the mover never started: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the mover never started")
+			}
+			finished := func(within time.Duration) (error, bool) {
+				select {
+				case err := <-done:
+					return err, true
+				case <-time.After(within):
+					return nil, false
+				}
+			}
+			// Judged from a third connection: this mover, blocked by this admission.
+			blocked := func() bool {
+				var is bool
+				return db.Raw("SELECT ?::int = ANY(pg_blocking_pids(?::int))", holder, mover).Scan(&is).Error == nil && is
+			}
+			if mode == routeFirst {
+				err, ok := finished(10 * time.Second)
+				require.True(t, ok, "the route-first writer waited on the config row instead of being refused")
 				require.Equal(t, "55006", rdb.SQLState(err))
 				require.ErrorContains(t, err, "must lock iam_partition_config")
 				require.NoError(t, admission.Commit().Error)
 				return
 			}
-			require.Eventually(t, func() bool {
-				var waiting int64
-				err := admission.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting).Error
-				return err == nil && waiting >= 1
-			}, 10*time.Second, 10*time.Millisecond, "the writer waits on the config row")
+			require.Eventually(t, blocked, 10*time.Second, 10*time.Millisecond, "the writer waits behind the admission")
+			if mode == waiting {
+				// The same route-first writer as above, now stuck instead of refused: the bounded
+				// receive in the route-first judgement would fail rather than hang.
+				_, ok := finished(time.Second)
+				require.False(t, ok, "a guard that waits does not refuse the route-first writer")
+			}
 			require.NoError(t, admission.Commit().Error)
-			err := <-done
+			err, ok := finished(10 * time.Second)
+			require.True(t, ok, "the writer did not finish after the admission committed")
 			var moved int64
 			require.NoError(t, db.Model(&VPartitionAssignment{}).Where("vpartition = ? AND shard_group = 1", vp).Count(&moved).Error)
-			if mode == "config first" {
-				require.Equal(t, "55006", rdb.SQLState(err))
-				require.ErrorContains(t, err, "held by a control activation")
-				require.Zero(t, moved)
+			if mode == unlocked {
+				require.NoError(t, err, "the unlocked guard let the writer through")
+				require.EqualValues(t, 1, moved, "a protected route moved")
+				var protected int64
+				require.NoError(t, intervals().Where("protected AND broken_generation IS NULL").Count(&protected).Error)
+				require.EqualValues(t, 1, protected, "and the interval still claims it")
 				return
 			}
-			require.NoError(t, err, "the unlocked guard let the writer through")
-			require.EqualValues(t, 1, moved, "a protected route moved")
-			var protected int64
-			require.NoError(t, intervals().Where("protected AND broken_generation IS NULL").Count(&protected).Error)
-			require.EqualValues(t, 1, protected, "and the interval still claims it")
+			require.Equal(t, "55006", rdb.SQLState(err))
+			require.ErrorContains(t, err, "held by a control activation")
+			require.Zero(t, moved)
 		})
 	}
 }

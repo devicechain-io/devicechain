@@ -201,8 +201,13 @@ abort as a capability probe. Never take the answer from the operator.
   database default, because completion removes the pin. UM's continuity
   predicate is the plain group and generation comparison plus an unbroken
   interval on the same route that began no later than the pin and the request's
-  epoch; missing history is not continuity. Resume checks it under the request
-  lock before any owner call, as every later step does.
+  epoch; missing history is not continuity. Resume checks it in a preflight
+  transaction that commits before the first owner call, so a request that was
+  never continuous does not reach an owner. The transition after that call
+  takes the request row FOR UPDATE and checks continuity again, so a move or
+  purge between the two is refused there. The previous release's shard rig
+  changed routes before it locked the config row: run against this schema, it
+  is refused with 55006 while an admission holds that row.
 * Resolve on **each attempt**, outside the transaction, against a fresh,
   complete deployment inventory including leaving writers. Require the exact
   container, process key and unexpired registry endorsement. Attest every
