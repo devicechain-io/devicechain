@@ -215,6 +215,10 @@ LANGUAGE plpgsql SECURITY INVOKER AS $control$` + handoffSource() + `$control$`)
 }
 
 func inspectHandoffGuard(tx *gorm.DB) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := verifyCommandShapes(tx, ownerShapesV20); err != nil {
 		return err
 	}

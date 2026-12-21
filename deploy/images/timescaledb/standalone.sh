@@ -57,6 +57,8 @@ export PGDATA=/tmp/pgdata
   # WAL records -- which is the same mechanism that makes cnpg#10840 fatal for
   # TimescaleDB specifically rather than merely cosmetic.
   echo "shared_preload_libraries = 'timescaledb'"
+  # hack/migration-diff.sh proves that a prepared transaction holds back the writer floor.
+  echo "max_prepared_transactions = 4"
   # Do not phone home from a throwaway CI container.
   echo "timescaledb.telemetry_level = off"
 } >> "$PGDATA/postgresql.conf"

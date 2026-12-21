@@ -6,6 +6,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
@@ -41,7 +41,7 @@ func TestClaimsV20CDWriterCompatibility(t *testing.T) {
 
 func TestClaimsV20CDWriterCatalog(t *testing.T) {
 	db := newPostgresApiOn(t, "dccdadmit").RDB.DB(core.WithSystemContext(t.Context()))
-	writeradmission.Catalog(t, db, CheckControlWriterAdmission)
+	writeradmission.Catalog(t, db, CheckControlWriterAdmission, inspectHandoffGuard)
 }
 
 func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {
@@ -74,70 +74,52 @@ func TestClaimsV20CDWriterSnapshotBeforeInstall(t *testing.T) {
 	writeradmission.SnapshotBeforeInstall(t, open(n), func() { open(n + 1) })
 }
 
-// A v1.18 batch enqueue inserts command_batches, then commands, in one
-// transaction. An installer that overlaps it must not already hold commands
-// while it waits for command_batches. The control installs in the reverse
-// order and must deadlock with the batch.
-func TestClaimsV20CDWriterInstallFollowsBatchOrder(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		reverse bool
-	}{{"batch order", false}, {"control: reverse order", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			instance := fmt.Sprintf("dccdorder%d", time.Now().UnixNano())
-			id := NewControlWriterAdmissionSchema().ID
-			n := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
-			require.Positive(t, n)
-			db := postgresApiThrough(t, instance, n).RDB.DB(core.WithSystemContext(t.Context()))
-			relations := strings.Fields(writerRelations)
-			if tc.reverse {
-				slices.Reverse(relations)
-			}
-			batch := db.Begin()
-			require.NoError(t, batch.Error)
-			defer batch.Rollback()
-			require.NoError(t, batch.Exec(`INSERT INTO command_batches(tenant_id,token,name,target_kind,allow_partial,resolved,accepted)
- VALUES ('peer','batch','start','DEVICES',false,1,1)`).Error)
+// cdBeforeInterlock returns a new database one migration short of the interlock, and
+// that migration's index.
+func cdBeforeInterlock(t *testing.T) (db *gorm.DB, instance string, n int) {
+	instance = fmt.Sprintf("dccdpre%d", time.Now().UnixNano())
+	id := NewControlWriterAdmissionSchema().ID
+	n = slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
+	require.Positive(t, n)
+	return postgresApiThrough(t, instance, n).RDB.DB(core.WithSystemContext(t.Context())), instance, n
+}
 
-			installer := db.Begin()
-			require.NoError(t, installer.Error)
-			defer installer.Rollback()
-			require.NoError(t, installer.Exec("SET LOCAL lock_timeout='10s'").Error)
-			var pid int
-			require.NoError(t, installer.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
-			installed := make(chan error, 1)
-			go func() { installed <- installWriterAdmission(installer, relations) }()
-			require.Eventually(t, func() bool {
-				var waiting bool
-				return db.Raw("SELECT cardinality(pg_blocking_pids(?)) > 0", pid).Scan(&waiting).Error == nil && waiting
-			}, 10*time.Second, 5*time.Millisecond, "the installer never reached the open batch")
+func TestClaimsV20CDWriterFirstRaiseDrains(t *testing.T) {
+	writeradmission.FirstRaiseDrains(t, func(t *testing.T) (*gorm.DB, func()) {
+		db, instance, n := cdBeforeInterlock(t)
+		return db, func() { postgresApiThrough(t, instance, n+1) }
+	})
+}
 
-			require.NoError(t, batch.Exec("SET LOCAL lock_timeout='5s'").Error)
-			err := batch.Exec(`INSERT INTO commands(tenant_id,token,device_token,name,status) VALUES ('peer','batch-1','pump','start','QUEUED')`).Error
-			if tc.reverse {
-				// The two wait on each other; Postgres aborts whichever side runs
-				// the deadlock check first, so either one may carry the error.
-				batch.Rollback()
-				var installErr error
-				select {
-				case installErr = <-installed:
-				case <-time.After(10 * time.Second):
-					t.Fatal("installer still blocked")
-				}
-				require.True(t, rdb.IsLockNotAvailable(err) || rdb.IsDeadlock(err) || rdb.IsDeadlock(installErr),
-					"control: reverse install order did not deadlock the batch: batch=%v installer=%v", err, installErr)
-				return
-			}
-			require.NoError(t, err, "the installer held commands while waiting for command_batches")
-			require.NoError(t, batch.Commit().Error)
-			select {
-			case err := <-installed:
-				require.NoError(t, err)
-			case <-time.After(10 * time.Second):
-				t.Fatal("installer still blocked after the batch committed")
-			}
-			require.NoError(t, CheckControlWriterAdmission(installer))
-			require.NoError(t, installer.Commit().Error)
-		})
+// A v1.18 batch enqueue inserts command_batches, then commands, in one transaction.
+// A purge deletes command_batches long before control_admission_policies. No single
+// install order suits both, so the installer must never wait while it holds a lock.
+func TestClaimsV20CDWriterInstallOverlaps(t *testing.T) {
+	writeradmission.InstallOverlaps(t, func(t *testing.T) (*gorm.DB, func() error) {
+		db, _, _ := cdBeforeInterlock(t)
+		return db, func() error { return NewControlWriterAdmissionSchema().Migrate(db) }
+	}, strings.Fields(writerRelations), CheckControlWriterAdmission, func(t *testing.T, db *gorm.DB) []writeradmission.Overlap {
+		return []writeradmission.Overlap{
+			{
+				Name: "batch insert",
+				Before: []string{`INSERT INTO command_batches(tenant_id,token,name,target_kind,allow_partial,resolved,accepted)
+ VALUES ('peer','batch','start','DEVICES',false,1,1)`},
+				After:   []string{`INSERT INTO commands(tenant_id,token,device_token,name,status) VALUES ('peer','batch-1','pump','start','QUEUED')`},
+				Waiting: []string{"commands", "command_batches"},
+			},
+			writeradmission.PurgeOverlap(t, db, "command-delivery", "command_batches",
+				[]string{"control_admission_policies", "command_batches"}),
+		}
+	})
+}
+
+func TestClaimsV20CDWriterHistoricalReplay(t *testing.T) {
+	instance := fmt.Sprintf("dccdhist%d", time.Now().UnixNano())
+	open := func() *gorm.DB {
+		return newPostgresApiOn(t, instance).RDB.DB(core.WithSystemContext(t.Context()))
 	}
+	writeradmission.HistoricalReplay(t, open(), Migrations, NewCommandOwnerV20().ID, NewControlWriterAdmissionSchema().ID,
+		"command_delivery_migrations", func() { open() }, func(tx *gorm.DB) error {
+			return errors.Join(inspectHandoffGuard(tx), CheckControlRecovery(tx), CheckControlRouteExclusions(tx))
+		})
 }

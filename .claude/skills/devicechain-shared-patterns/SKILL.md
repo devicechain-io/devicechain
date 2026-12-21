@@ -39,6 +39,7 @@ How to choose:
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
+| lock several busy tables in a migration without deadlocking live transactions | `rdb.TableLocks.Acquire`, `rdb.TableLockWait` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
@@ -208,6 +209,14 @@ How to choose:
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### lock several busy tables in a migration without deadlocking live transactions
+
+- **Use:** `rdb.TableLocks.Acquire`, `rdb.TableLockWait` (`backend/core/rdb`)
+- **Replaces:** one LOCK TABLE a, b, c with a lock_timeout, or CREATE TRIGGER on one table after another, which waits for the next table while holding the last and deadlocks with any writer or purge that uses them in another order
+- **Example:** backend/services/device-management/schema/migration_control_writer_admission.go locks.Acquire(tx)
+- **Not for:** a single table (a short lock_timeout is enough) or row locks; the caller retries the whole transaction a bounded number of times
+- **Tags:** LOCK TABLE, NOWAIT, SHARE ROW EXCLUSIVE, trigger, deadlock, migration, lock order
 
 ### verify a serving pool against the migration ledger and runtime grants
 

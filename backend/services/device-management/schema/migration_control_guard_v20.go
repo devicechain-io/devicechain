@@ -137,6 +137,10 @@ func NewControlGuardV20Schema() *gormigrate.Migration {
 // It refuses a raised isolation default too. The revision guard lets such a writer pass
 // until the tenant is enforced, and an old snapshot could outlast the activation.
 func CheckControlGuardV20(tx *gorm.DB) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := requireReadCommittedDefault(tx); err != nil {
 		return err
 	}
@@ -150,6 +154,10 @@ func CheckControlGuardV20(tx *gorm.DB) error {
 }
 
 func inspectDeviceCatalog(tx *gorm.DB, final bool) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := checkOwnerTables(tx); err != nil {
 		return err
 	}

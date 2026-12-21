@@ -78,13 +78,17 @@ func (deviceControlReleaseV20Snapshot) ddl() string {
 const ownerMigrationAttempts = 3
 
 func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migration {
+	return boundedOwnerMigration(id, ownerMigrationAttempts, install)
+}
+
+func boundedOwnerMigration(id string, attempts int, install func(*gorm.DB) error) *gormigrate.Migration {
 	return &gormigrate.Migration{ID: id, Migrate: func(db *gorm.DB) error {
 		if db.Dialector.Name() == "sqlite" {
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(db.Statement.Context, 30*time.Second)
 		defer cancel()
-		return retryOwnerMigration(ctx, func() error {
+		return retryOwnerMigration(ctx, attempts, func() error {
 			return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				for _, q := range []string{`SET LOCAL search_path = pg_catalog, "device-management", pg_temp`, "SET LOCAL lock_timeout = '500ms'", "SET LOCAL statement_timeout = '10s'"} {
 					if err := tx.Exec(q).Error; err != nil {
@@ -98,17 +102,17 @@ func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migrati
 }
 
 // retryOwnerMigration runs attempt until it succeeds, fails with anything but
-// a lock timeout or deadlock, or has used ownerMigrationAttempts, with a
-// jittered pause between attempts.
-func retryOwnerMigration(ctx context.Context, attempt func() error) error {
+// a lock timeout or deadlock, or has used its attempts, with a jittered pause
+// between them.
+func retryOwnerMigration(ctx context.Context, attempts int, attempt func() error) error {
 	for n := 1; ; n++ {
 		err := attempt()
-		if n == ownerMigrationAttempts || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
+		if n == attempts || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(ctx.Err(), err)
 		case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)):
 		}
 	}

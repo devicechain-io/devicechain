@@ -93,6 +93,10 @@ func NewCommandOwnerV20() *gormigrate.Migration {
 // Both IDs have the bounded retry envelope of the frozen arm migration.
 // Only retry a lock conflict, never retry a catalog mismatch.
 func commandMigrationV20(id string, install func(*gorm.DB) error) *gormigrate.Migration {
+	return boundedCommandMigration(id, 3, install)
+}
+
+func boundedCommandMigration(id string, attempts int, install func(*gorm.DB) error) *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: id,
 		Migrate: func(db *gorm.DB) error {
@@ -108,12 +112,12 @@ func commandMigrationV20(id string, install func(*gorm.DB) error) *gormigrate.Mi
 					}
 					return install(tx)
 				})
-				if attempt == 3 || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
+				if attempt == attempts || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
 					return err
 				}
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return errors.Join(ctx.Err(), err)
 				case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)):
 				}
 			}

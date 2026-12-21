@@ -65,6 +65,45 @@ var rawSQLAllowList = []siteEntry{
 			"transaction; it reads and writes no row",
 	},
 
+	{
+		Path: "backend/core/test/writeradmission/drain.go", Func: "tryRaise", Count: 2,
+		Why: "the floor row carries an always-NULL tenant marker, and the attempt is rolled back. The " +
+			"statements before it create one role and grant it that row",
+	},
+	{
+		Path: "backend/core/test/writeradmission/drain.go", Func: "FirstRaiseDrains", Count: 9,
+		Why: "strict snapshots read and upsert the literal fixture tenant peer in a disposable database. The " +
+			"other statements change the instance floor or swap its routine for a planted control",
+	},
+	{
+		Path: "backend/core/test/writeradmission/drain.go", Func: "newerSessionsDoNotHoldTheRaise", Count: 1,
+		Why: "a rolled-back change of the instance floor, whose tenant marker is always NULL",
+	},
+	{
+		Path: "backend/core/test/writeradmission/drain.go", Func: "stampIsMaintained", Count: 4,
+		Why: "the instance floor row only, whose tenant marker is always NULL",
+	},
+	{
+		Path: "backend/core/test/writeradmission/overlap.go", Func: "InstallOverlaps", Count: 1,
+		Why: "the control locks fixed fixture tables in a disposable database and touches no row",
+	},
+	{
+		Path: "backend/core/test/writeradmission/overlap.go", Func: "overlap", Count: 2,
+		Why: "the half-done transactions insert for the literal fixture tenant peer or delete for the literal " +
+			"tenant victim, in a disposable database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/replay.go", Func: "HistoricalReplay", Count: 3,
+		Why: "removes and rereads one migration marker, which belongs to no tenant, and weakens one guard " +
+			"trigger of a disposable database as a control",
+	},
+
+	// --- ddl-catalog: the lock step of a migration ---
+	{
+		Path: "backend/core/rdb/table_locks.go", Func: "TableLocks.Acquire", Count: 1,
+		Why: "LOCK TABLE over names the calling migration states in code. It reads and writes no row",
+	},
+
 	// --- qualification ---
 	{
 		Path: "backend/core/test/handoffqual/durable.go", Func: "readProjection", Count: 1,

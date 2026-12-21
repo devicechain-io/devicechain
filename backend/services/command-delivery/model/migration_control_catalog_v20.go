@@ -89,6 +89,10 @@ SELECT coalesce((SELECT bool_and(valid) FROM actual),false)
   AND coalesce(current_setting('devicechain.attr_purge_tenant',true),'')=''`
 
 func inspectCommandGuard(tx *gorm.DB, final bool) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := verifyCommandShapes(tx, ownerShapesV20); err != nil {
 		return err
 	}

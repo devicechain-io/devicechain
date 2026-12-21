@@ -10,6 +10,7 @@
 package writeradmission
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // v1.18 refreshPolicyFor assigns these four columns even on a same-revision
@@ -91,35 +93,65 @@ func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.D
 	onlyOwnerWrites(t, db)
 }
 
-// guardedWriteGrants counts write privileges on guarded tables held by anyone but the owner.
-const guardedWriteGrants = `SELECT count(*) FROM pg_catalog.pg_trigger t
- JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
- CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x
+// guardedWriters counts who could write a guarded table besides its owner: every
+// table or column grant to another grantee, and every other login that can write one
+// by any route, membership in the owner included. SET ROLE reaches a role's rights
+// even without inheriting them, so each role the login can become is asked too.
+const guardedWriters = `WITH guarded AS (
+ SELECT c.oid, c.relowner, c.relacl FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
  WHERE t.tgname = 'dc_admit_control_writer' AND c.relnamespace = current_schema()::regnamespace
- AND x.grantee <> c.relowner AND x.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE')`
+), grants AS (
+ SELECT oid, relowner, relacl AS acl FROM guarded WHERE relacl IS NOT NULL
+ UNION ALL SELECT g.oid, g.relowner, a.attacl FROM guarded g JOIN pg_catalog.pg_attribute a ON a.attrelid = g.oid
+ WHERE a.attacl IS NOT NULL
+)
+SELECT (SELECT count(*) FROM grants CROSS JOIN LATERAL aclexplode(acl) x
+  WHERE x.grantee <> relowner AND x.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE'))
+ + (SELECT count(*) FROM pg_catalog.pg_roles r WHERE r.rolcanlogin AND NOT r.rolsuper AND EXISTS (
+  SELECT FROM guarded g JOIN pg_catalog.pg_roles m ON m.oid = r.oid OR pg_has_role(r.oid, m.oid, 'SET')
+  WHERE r.oid <> g.relowner AND (has_table_privilege(m.oid, g.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+   OR has_any_column_privilege(m.oid, g.oid, 'INSERT,UPDATE'))))`
 
-// onlyOwnerWrites pins the assumption that makes the guard inert at floor 0. The
+// onlyOwnerWrites pins the assumption behind the floor-0 compatibility claim. The
 // guard runs as the writer and locks the floor row, which needs UPDATE on it, and
 // only the schema owner holds that. Every area pod writes as that owner today, so
-// a role granted DML on a guarded table would be a new kind of writer the floor-0
-// guard refuses. The control grants one in a rolled-back transaction.
+// any other role able to write a guarded table would be a writer the floor-0 guard
+// refuses. Each control plants one such route in a rolled-back transaction.
 func onlyOwnerWrites(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	var n int
-	require.NoError(t, db.Raw(guardedWriteGrants).Scan(&n).Error)
+	require.NoError(t, db.Raw(guardedWriters).Scan(&n).Error)
 	require.Zero(t, n, "a role other than the schema owner can write a guarded table")
-	tx := db.Begin()
-	require.NoError(t, tx.Error)
-	defer tx.Rollback()
-	require.NoError(t, tx.Exec("GRANT INSERT ON control_admission_policies TO PUBLIC").Error)
-	require.NoError(t, tx.Raw(guardedWriteGrants).Scan(&n).Error)
-	require.Equal(t, 1, n, "control: a planted PUBLIC insert grant is counted")
+	const joinOwner = "; DO $$BEGIN EXECUTE format('GRANT %I TO dc_wa_login', current_user); END$$"
+	for _, plant := range []string{
+		"GRANT INSERT ON control_admission_policies TO PUBLIC",
+		"GRANT INSERT (tenant_id) ON control_admission_policies TO PUBLIC",
+		"CREATE ROLE dc_wa_group NOLOGIN; GRANT UPDATE (effective) ON control_admission_policies TO dc_wa_group",
+		"CREATE ROLE dc_wa_login LOGIN" + joinOwner,
+		"CREATE ROLE dc_wa_login LOGIN NOINHERIT" + joinOwner,
+		"CREATE ROLE dc_wa_login LOGIN; GRANT pg_write_all_data TO dc_wa_login",
+	} {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		err := tx.Exec(plant).Error
+		if err == nil {
+			err = tx.Raw(guardedWriters).Scan(&n).Error
+		}
+		require.NoError(t, tx.Rollback().Error)
+		require.NoError(t, err, plant)
+		require.Positive(t, n, "control: not counted: %s", plant)
+	}
 }
 
 // Catalog plants each defect in isolation and rolls it back before the next.
-func Catalog(t *testing.T, db *gorm.DB, check func(*gorm.DB) error) {
+// pass is one full owner readiness inspection: it must read the interlock catalog
+// once, however many tables it checks, and still refuse every planted defect.
+func Catalog(t *testing.T, db *gorm.DB, check, pass func(*gorm.DB) error) {
 	t.Helper()
 	checkMajor(t, db)
+	counted := &catalogReads{Interface: db.Logger}
+	require.NoError(t, pass(db.Session(&gorm.Session{Logger: counted})))
+	require.Equal(t, 1, counted.n, "interlock catalog reads in one readiness pass")
 	for _, plant := range []string{
 		"ALTER TABLE control_admission_policies DISABLE TRIGGER dc_admit_control_writer",
 		"ALTER TABLE control_activation_undo ENABLE TRIGGER dc_admit_control_writer",
@@ -137,11 +169,25 @@ func Catalog(t *testing.T, db *gorm.DB, check func(*gorm.DB) error) {
 		tx := db.Begin()
 		require.NoError(t, tx.Error)
 		require.NoError(t, tx.Exec(plant).Error)
-		err := check(tx)
+		err, passErr := check(tx), pass(tx)
 		require.NoError(t, tx.Rollback().Error)
 		require.ErrorContains(t, err, "catalog", plant)
+		require.ErrorContains(t, passErr, "catalog", plant)
 	}
 	require.NoError(t, check(db))
+}
+
+// catalogReads counts the statements that read the whole interlock catalog.
+type catalogReads struct {
+	logger.Interface
+	n int
+}
+
+func (c *catalogReads) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
+	if stmt, _ := fc(); strings.Contains(stmt, "dc_truncate_writer_registrations") {
+		c.n++
+	}
+	c.Interface.Trace(ctx, begin, fc, err)
 }
 
 const raise = "UPDATE control_writer_admission SET minimum_protocol=3"
@@ -162,6 +208,7 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	require.True(t, rdb.IsLockNotAvailable(busy.Exec(raise).Error), "raise passed an admitted writer")
 	require.NoError(t, busy.Rollback().Error)
 	require.NoError(t, first.Commit().Error)
+	awaitDrain(t, db)
 	const projection = "SELECT revision,synced_at FROM control_admission_policies WHERE tenant_id='peer' AND effective='SHADOW'"
 	var before, after time.Time
 	var revision int
