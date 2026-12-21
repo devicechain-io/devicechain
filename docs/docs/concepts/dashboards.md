@@ -249,6 +249,12 @@ The address can carry parameters, so a bookmark or a wall display opens the righ
 
 A parameter with an unrecognized value is ignored and a warning is written to the browser console; the board still loads with that setting at its default.
 
+#### Wallboard evidence {#wallboard-evidence}
+
+Enable **Include view context in board downloads** in the console dashboard editor and publish the board. In the signed-in dashboard viewer, **Download board data** packages the visible widgets' available CSV and PNG files into a ZIP. It also includes `board-context.json` with the capture time, the active selection made in the viewer, the board's time window, and the last successful update. Paused and fixed windows record their start and end in UTC. Live boards record the rolling span. Some widgets have their own time windows, so use the files alongside the board context.
+
+**Refresh data** requests new data for the current selection and range, including when the board is paused. A failed feed shows a stale-data message. Kiosk mode with controls shows the evidence buttons alongside fullscreen, and an opted-in board in a playlist retries a failed connection-related preload at the next switch. Use the standard dashboard view to download evidence from a board that also has a broadcast show.
+
 #### Playlists {#playlists}
 
 A wall display that should cycle through several boards uses `rotate`:

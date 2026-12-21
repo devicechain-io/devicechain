@@ -98,7 +98,12 @@ export function usesDashboardStates(definition: Pick<DashboardDefinition, 'widge
     dashboardWidgets(definition).some((widget) => widgetStateTarget(widget) !== undefined);
 }
 
-/** The format a board is written in: the states format only when it carries states, else palette-driven. */
-export function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): number {
-  return usesDashboardStates(definition) ? STATES_SCHEMA_VERSION : schemaVersionFor(definition.canvas);
+/**
+ * The format a board is written in: the states format when it carries states or any other
+ * board-level field a release without them would silently drop (the wallboard evidence
+ * opt-in), else palette-driven. That format is one an older release refuses whole.
+ */
+export function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'wallboardEvidence'>): number {
+  return usesDashboardStates(definition) || definition.wallboardEvidence === true
+    ? STATES_SCHEMA_VERSION : schemaVersionFor(definition.canvas);
 }

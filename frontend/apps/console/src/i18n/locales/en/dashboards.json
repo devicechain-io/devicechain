@@ -191,6 +191,7 @@
   "widgetElevationRaised": "Raised",
   "widgetElevationFloating": "Floating",
   "workspacePalette": "Palette",
+  "workspaceWallboardEvidence": "Include view context in board downloads",
   "workspacePaletteStandard": "Standard",
   "workspacePaletteOperator": "Operator (high-performance)",
   "workspaceConvertedNotice": "Converted from the previous grid. Review the layout, then save to keep it in the new format.",

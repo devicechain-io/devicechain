@@ -188,13 +188,14 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
       return withStoredFields(state, parsed, OWNED_STATE_KEYS);
     });
   }
-  // The format this release writes for this board (a newer one was refused above): the states
-  // format when it carries states, the palette format when it carries a palette, else the current one.
-  def.schemaVersion = schemaVersionOf(def);
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
   const broadcast = parseBroadcastShow(raw.broadcast);
   if (broadcast) def.broadcast = withStoredFields(raw.broadcast, broadcast, OWNED_BROADCAST_KEYS);
+  if (typeof raw.wallboardEvidence === 'boolean') def.wallboardEvidence = raw.wallboardEvidence;
+  // The format this release writes for this board (a newer one was refused above): the states
+  // format when it carries states or the wallboard evidence opt-in, the palette format when it carries a palette, else the current one.
+  def.schemaVersion = schemaVersionOf(def);
   validatePlacements(def);
   // Only a conversion that changed something worth reviewing leaves a mark: a re-laid-out grid
   // (an empty board has no layout to review), or a chart that lost its sample-count window. A
@@ -619,7 +620,7 @@ function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undef
 // intentional absence) always win over stored data.
 const OWNED_BOARD_KEYS = {
   schemaVersion: true, title: true, canvas: true, widgets: true, slots: true, timeRange: true,
-  broadcast: true, states: true, convertedFrom: true, convertedWindows: true,
+  broadcast: true, states: true, wallboardEvidence: true, convertedFrom: true, convertedWindows: true,
 } satisfies Record<keyof DashboardDefinition, true>;
 const OWNED_CANVAS_KEYS = {
   grid: true, sizing: true, breakpoints: true, frame: true, density: true, palette: true,

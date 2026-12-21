@@ -186,7 +186,17 @@ export function Playlist({ tokens, everySeconds, load, renderBoard, search, chro
     if (shown === null || tokens.length < 2 || preloaded.current === shown.visit) return;
     if (elapsed >= everyMs - PRELOAD_LEAD_MS) {
       preloaded.current = shown.visit;
-      void ask(stepIndex(shown.index, 1, tokens.length));
+      const index = stepIndex(shown.index, 1, tokens.length);
+      const pending = ask(index);
+      if (shown.loaded.definition.wallboardEvidence === true) {
+        // A transient failure before the cut says nothing about whether the board can
+        // open at its turn. Let the existing switch attempt read it again.
+        void pending.then((result) => {
+          if ('error' in result && result.error.code === 'dashboardFetchFailed' && cache.current.get(index) === pending) {
+            cache.current.delete(index);
+          }
+        });
+      }
     }
   }, [shown, elapsed, everyMs, ask, tokens.length]);
 

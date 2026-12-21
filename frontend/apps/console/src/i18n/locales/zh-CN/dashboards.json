@@ -191,6 +191,7 @@
   "widgetElevationRaised": "抬升",
   "widgetElevationFloating": "悬浮",
   "workspacePalette": "配色",
+  "workspaceWallboardEvidence": "在仪表板下载中包含视图上下文",
   "workspacePaletteStandard": "标准",
   "workspacePaletteOperator": "操作员（高性能）",
   "workspaceConvertedNotice": "已从旧版网格转换。请检查布局并保存，以保留新格式。",
