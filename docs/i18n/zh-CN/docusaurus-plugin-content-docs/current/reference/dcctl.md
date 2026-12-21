@@ -2507,12 +2507,13 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider regrant](#dcctl-fleet-manager-provider-regrant)	 - Preview. Approve one reviewed external permission held in quarantine after restore
 * [dcctl fleet-manager provider reset](#dcctl-fleet-manager-provider-reset)	 - Preview. Reset credentials and require fresh enrollment
 * [dcctl fleet-manager provider resolve](#dcctl-fleet-manager-provider-resolve)	 - Preview. Show a provider account's current incarnation
-* [dcctl fleet-manager provider restore](#dcctl-fleet-manager-provider-restore)	 - Preview. Verify both backups, invalidate built-in grants and quarantine external grants
+* [dcctl fleet-manager provider restore](#dcctl-fleet-manager-provider-restore)	 - 预览。验证提供商配对备份并离线恢复
 * [dcctl fleet-manager provider resume](#dcctl-fleet-manager-provider-resume)	 - Preview. Continue an interrupted provider bootstrap
 * [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
 * [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - 预览。暂停登录并轮换提供方凭据
+* [dcctl fleet-manager provider uninstall](#dcctl-fleet-manager-provider-uninstall)	 - 预览。将提供商控制台版本恢复为仅运行观察者
 * [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - 预览版。升级由 dcctl 管理的提供方控制台
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
@@ -2730,6 +2731,10 @@ The installer records ownership and progress in the observer namespace.
 Retry with the original request. A live retry withdraws acknowledged routes
 from interrupted publication before checking installation prerequisites.
 
+执行 provider uninstall 后，使用新请求 ID 和原来的托管文件及信任文件。
+离线恢复后，沿用 restore 的请求 ID。两种情况均省略 --temporary-file。
+安装时会在私有环境中验证保留的状态，用户需重新登录。
+
 Exit status: 0 when the console is published and verified, 20 when the private
 workloads are ready and the first operator has to enroll and be finalized, 1 for
 every other result. With status 20 the only line on standard output is
@@ -2924,7 +2929,13 @@ dcctl fleet-manager provider resolve [flags]
 
 ## dcctl fleet-manager provider restore {#dcctl-fleet-manager-provider-restore}
 
-Preview. Verify both backups, invalidate built-in grants and quarantine external grants
+预览。验证提供商配对备份并离线恢复
+
+### Synopsis
+
+运行此命令前，从带有相同恢复点标记的备份还原两个数据库。
+使用新集群、已授权的计划和原始密钥托管文件。重试和后续 provider install 均沿用同一请求 ID。
+发布前请复核撤销记录和隔离的授权。参见 https://docs.devicechain.io/deployment/fleet-provider-databases#backup-and-restore
 
 ```
 dcctl fleet-manager provider restore [flags]
@@ -3112,6 +3123,46 @@ dcctl fleet-manager provider rotate [flags]
       --passphrase-file string     Preview. Escrow passphrase file
       --plan string                Preview. Path to the public provider JSON plan
       --request string             Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider uninstall {#dcctl-fleet-manager-provider-uninstall}
+
+预览。将提供商控制台版本恢复为仅运行观察者
+
+### Synopsis
+
+使用新的请求 ID 和原来的计划、密钥托管文件及信任文件。
+撤下两条路由，移除所属的提供商工作负载并确认它们均已停止。
+保留两个数据库、消息代理卷、密钥托管文件、生成的 Secret 和回执。
+中断后使用同一请求重试。彻底移除需手动操作。
+
+```
+dcctl fleet-manager provider uninstall [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --console-ca string        Preview. Path to the independent console CA bundle
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for uninstall
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

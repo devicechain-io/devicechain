@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +24,9 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 	strict "sigs.k8s.io/json"
 )
 
@@ -32,6 +35,23 @@ type ProviderInstallOptions struct {
 	ProviderOptions
 	ConsoleCA, BuiltinCA, ExternalPins, ExternalCA string
 	DryRun, ReplacePendingTrust                    bool
+	// A dry run found a completed uninstall or restore to reattach.
+	retained bool
+}
+
+// The receipt of a completed uninstall or restore means the next install
+// reattaches the retained state, which takes no enrollment password. The
+// live run authenticates the receipt. This read only shapes the preview.
+func providerRetained(ctx context.Context, k kubernetes.Interface, ns string) bool {
+	cm, err := k.CoreV1().ConfigMaps(ns).Get(ctx, lifecycleName, metav1.GetOptions{})
+	if err != nil {
+		return false
+	}
+	var s struct{ Operation struct{ Kind, Phase string } }
+	if json.Unmarshal([]byte(cm.Data[lifecycleKey]), &s) != nil || s.Operation.Phase != completedPhase {
+		return false
+	}
+	return s.Operation.Kind == "uninstall" || s.Operation.Kind == "restore"
 }
 
 // InstallProvider renders all phases before preparing the offline realm.
@@ -80,6 +100,9 @@ func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out
 	if planErr == nil {
 		console, planProblems = p.installProblems(o.Namespace)
 		problems = append(problems, planProblems...)
+	}
+	if o.DryRun && namespaceOK && cluster.typed != nil {
+		o.retained = providerRetained(ctx, cluster.typed, o.Namespace)
 	}
 	problems = append(problems, o.inputProblems(p, planErr == nil, console)...)
 
@@ -141,7 +164,11 @@ func (o ProviderInstallOptions) inputProblems(p providerPlan, planRead bool, con
 		{"--console-ca", o.ConsoleCA, "the independent console CA bundle"},
 		{"--builtin-ca", o.BuiltinCA, "the built-in issuer CA bundle"},
 	}
-	if o.DryRun || o.TemporaryFile != "" {
+	switch {
+	case o.retained && o.TemporaryFile != "":
+		problems = append(problems, errors.New("--temporary-file: omit the enrollment password when reattaching a retained or restored provider"))
+	case o.retained:
+	case o.DryRun || o.TemporaryFile != "":
 		files = append(files, inputFile{"--temporary-file", o.TemporaryFile, "the one-time enrollment password"})
 	}
 	if p.ExternalIssuer != "" || p.ExternalClient != "" || o.ExternalPins != "" || o.ExternalCA != "" {
@@ -296,6 +323,7 @@ func (p providerPlan) validManagedInventory() bool {
 }
 
 type providerImages struct {
+	session                        int
 	operator, observer             fleetImage
 	provider, identity, broker, ui string
 }
@@ -345,6 +373,9 @@ func providerInstallValues(p providerPlan, img providerImages, phase providerIns
 		console := map[string]interface{}{
 			"origin": strings.TrimSuffix(p.Callback, builtinProviderCallback), "clientId": p.Client,
 			"frontendDigest": img.ui, "replicasReady": phase == providerPublishPhase,
+		}
+		if img.session > 0 {
+			console["keySecretName"] = img.browser()
 		}
 		if p.ExternalIssuer != "" {
 			console["external"] = map[string]interface{}{"issuer": p.ExternalIssuer, "clientId": p.ExternalClient}

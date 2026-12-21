@@ -36,5 +36,6 @@ func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	flags.StringVar(&o.CandidateFile, "candidate-file", "", "Preview. Private file with the new password or adoption JSON")
 	flags.StringVar(&o.CandidateSecret, "candidate-secret", "", "Preview. Immutable Secret with plan, request and candidate")
 	flags.BoolVar(&o.Compromised, "compromised", false, "Preview. Replace signing trust and invalidate all sessions and built-in grants")
+	providerFileArguments(sub)
 	return sub
 }

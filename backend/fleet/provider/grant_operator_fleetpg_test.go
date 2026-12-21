@@ -61,8 +61,12 @@ func TestFleetPGGrantFences(t *testing.T) {
 	require.ErrorIs(t, restore(), context.Canceled)
 	require.NoError(t, db.Model(&providerGrantAction{}).Where("request = ?", "restore").Count(&n).Error)
 	require.Zero(t, n)
+	// A rolled-back restore is no evidence for publication.
+	require.ErrorIs(t, g.Restored(ctx, "restore", "fresh"), errGrant)
 	g.BeforeCommit = nil
 	require.NoError(t, restore())
 	require.NoError(t, db.Model(&providerGrantAction{}).Where("request = ?", "restore").Count(&n).Error)
 	require.EqualValues(t, 1, n)
+	require.NoError(t, g.Restored(ctx, "restore", "fresh"))
+	require.ErrorIs(t, g.Restored(ctx, "restore", "other"), errGrant)
 }

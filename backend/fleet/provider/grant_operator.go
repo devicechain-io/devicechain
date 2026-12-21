@@ -140,6 +140,33 @@ WHERE project_id = ? AND issuer <> ? ON CONFLICT DO NOTHING`, g.Project, g.Issue
 	})
 }
 
+// Restored proves this database holds the restore that quarantined its
+// external grants: the prepared project, no conflicting receipt (a restore
+// may precede finalization) and the restore action this request recorded
+// for the new cluster. A snapshot from before the restore matches on
+// everything else.
+func (g GrantOperator) Restored(ctx context.Context, request, cluster string) error {
+	if request == "" || cluster == "" {
+		return errGrant
+	}
+	tx := g.DB.WithContext(ctx)
+	var n int64
+	if tx.Model(&providerProject{}).Where("id = ?", g.Project).Count(&n).Error != nil || n != 1 {
+		return errGrant
+	}
+	if _, err := g.receipt(tx); err != nil {
+		return errGrant
+	}
+	var actions []providerGrantAction
+	if err := tx.Where("request = ?", request).Limit(2).Find(&actions).Error; err != nil || len(actions) != 1 {
+		return errGrant
+	}
+	if a := actions[0]; a.Operation != "restore" || a.Subject != cluster || a.ProjectID != g.Project || a.Incarnation != g.Binding {
+		return errGrant
+	}
+	return nil
+}
+
 func (g GrantOperator) receipt(tx *gorm.DB) (bool, error) {
 	var rows []providerBootstrap
 	if err := tx.Limit(2).Find(&rows).Error; err != nil {
