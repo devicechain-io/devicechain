@@ -30,7 +30,8 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
-		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}, &shadowBoot{}))
+		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
+		&commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}, &shadowBoot{}))
 	// ActivationBinding also supplies the composite release key. The
 	// identity has a stronger, tenant-only conflict key in PostgreSQL.
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)

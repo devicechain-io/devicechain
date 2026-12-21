@@ -38,17 +38,16 @@ func attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Acti
 	if !attributeClaimsEnabled {
 		return control.Activation{}, nil
 	}
-	return readAttributeActivation(tx, route)
+	return readAttributeActivation(tx, route, true)
 }
 
-// readAttributeActivation is attributeActivation without the dormant fast path. A writer never
-// calls it directly: a dormant writer must not wait on a policy read.
-func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
-	var active control.Activation
+// A previously issued revision can be replayed without reading claim or
+// policy evidence. It still has to pass the independent delivery hold.
+func lockAttributeActivation(tx *gorm.DB, delivery bool) (*gorm.DB, string, error) {
 	ctx := controlFactContext(tx.Statement.Context)
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
-		return active, core.ErrNoTenant
+		return nil, "", core.ErrNoTenant
 	}
 	db := tx.WithContext(ctx)
 	// Take the same tenant key as the legacy-writer trigger before reading
@@ -62,11 +61,29 @@ func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.
 			Isolation string
 		}
 		if err := db.Raw("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0)) AS acquired, current_setting('transaction_isolation') AS isolation", tenant).Scan(&fence).Error; err != nil {
-			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+			return nil, "", fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
 		if !fence.Acquired || fence.Isolation != "read committed" {
-			return active, errControlDeferred
+			return nil, "", errControlDeferred
 		}
+	}
+	if delivery {
+		if err := controljournal.RequireDeliveryOpen(db, tenant); err != nil {
+			return nil, "", errors.Join(errControlDeferred, err)
+		}
+	}
+	return db, tenant, nil
+}
+
+// readAttributeActivation is attributeActivation without the dormant fast path. A writer never
+// calls it directly: a dormant writer must not wait on a policy read. Claim mutation rounds pass
+// delivery=false: they must still be able to settle their dispatch seals while a delivery hold
+// stands, but they cannot issue a configuration delivery.
+func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
+	var active control.Activation
+	db, tenant, err := lockAttributeActivation(tx, delivery)
+	if err != nil {
+		return active, err
 	}
 	var policy controlProjection
 	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "requested", "effective", "revision", "activation_epoch").

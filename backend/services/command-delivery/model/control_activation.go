@@ -35,6 +35,11 @@ func (api *Api) BrokerDispatchEnforced(ctx context.Context) (bool, error) {
 }
 
 func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
+	return api.readCommandActivation(db, true)
+}
+
+// Settlement and status still need the original released gate while held.
+func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activation, error) {
 	var active control.Activation
 	if !api.checksControl() {
 		return active, nil
@@ -51,6 +56,11 @@ func (api *Api) commandActivation(db *gorm.DB) (control.Activation, error) {
 	if db.Dialector.Name() == "postgres" {
 		if err := db.Exec(sharedOwnerFence, tenant).Error; err != nil {
 			return active, err
+		}
+	}
+	if delivery {
+		if err := controljournal.RequireDeliveryOpen(db, tenant); err != nil {
+			return active, errors.Join(errControlDeferred, err)
 		}
 	}
 	var policy commandProjection
