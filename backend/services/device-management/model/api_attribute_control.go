@@ -134,12 +134,12 @@ func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery 
 		if !i.matchesRelease(r) || !policy.matches(i) {
 			return active, errControlDeferred
 		}
-		if !ownerPlacement(i.binding(), route) {
-			return active, errControlDeferred
-		}
 		now, err := controlClaimNow(db)
 		if err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		}
+		if _, err := controljournal.CheckPlacement(db.Statement.Context, controljournal.DeviceManagement, i.binding(), route, now, false); err != nil {
+			return active, errControlDeferred
 		}
 		epoch, err := controlEpoch(db, tenant, now)
 		if err != nil || epoch != i.ErasureEpoch {

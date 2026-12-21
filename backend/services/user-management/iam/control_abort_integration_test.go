@@ -35,7 +35,7 @@ func raceAbort(t *testing.T, abortFirst bool) {
 	owners := installAbortOwners(commit, db)
 	abort := testCoordinator(s)
 	abort.worker = "abort worker"
-	abort.abort, abort.scan = owners, owners.census
+	abort.abort, abort.scan, abort.discovery = owners, owners.census, owners
 	in := requested(key.tenant)
 	_, err = commit.Request(ctx, in)
 	require.NoError(t, err)

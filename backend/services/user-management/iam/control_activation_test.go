@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
@@ -114,8 +115,8 @@ func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence [
 func cleanCensus() cr.Census {
 	return cr.Census{
 		Writers: map[string][]cr.Writer{
-			cj.DeviceManagement: {{UID: "dm", ExpectedArea: true, Trusted: true, IP: "127.0.0.1"}},
-			cj.CommandDelivery:  {{Name: "one", UID: "cd1", ExpectedArea: true, Trusted: true, IP: "127.0.0.2"}, {Name: "two", UID: "cd2", ExpectedArea: true, Trusted: true, IP: "127.0.0.3"}},
+			cj.DeviceManagement: {{Name: "dm", ContainerID: "dm-0", UID: "dm", ExpectedArea: true, Trusted: true, IP: "127.0.0.1"}},
+			cj.CommandDelivery:  {{Name: "one", ContainerID: "cd1-0", UID: "cd1", ExpectedArea: true, Trusted: true, IP: "127.0.0.2"}, {Name: "two", ContainerID: "cd2-0", UID: "cd2", ExpectedArea: true, Trusted: true, IP: "127.0.0.3"}},
 			cj.UserManagement:   {{Name: "um", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{
@@ -156,6 +157,7 @@ func testCoordinator(s *Store) *Coordinator {
 		return v
 	}, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
 	c.canEnforce = true
+	c.discovery = newDiscoveryFixture(c, s.db.Database)
 	return c
 }
 func requested(tenant string) ControlRequest {
@@ -166,6 +168,20 @@ func coordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
 	s, _ := activationFixture(t)
 	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}))
 	return testCoordinator(s), requested("acme")
+}
+
+// Owner calls require an authoritative route. Keep the journal-only
+// fixture for preflight and for proving dormant status reads no placement.
+func placedCoordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
+	t.Helper()
+	c, in := coordinatorFixture(t)
+	s := c.store
+	s.db.Microservice = &core.Microservice{InstanceId: "instance", FunctionalArea: "user-management"}
+	db := s.sys(t.Context())
+	require.NoError(t, db.AutoMigrate(&PartitionConfig{}, &VPartitionAssignment{}, &TenantVPartitionOverride{}, &controlPlacementInterval{}))
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	return c, in
 }
 
 func TestActivationRequiresEveryRouteFence(t *testing.T) {
@@ -225,7 +241,7 @@ func TestActivationPreflight(t *testing.T) {
 }
 
 func TestActivationRestartAndAcknowledgements(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	db := c.store.sys(ctx)
 	status, err := c.Request(ctx, in)
@@ -327,7 +343,7 @@ func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
 		"returned": {func(t *testing.T, c *Coordinator) { enforce(t, c, 6); back(t, c, 6) }, 2, control.ModeShadow, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			armed, _ := coordinatorFixture(t)
+			armed, _ := placedCoordinatorFixture(t)
 			state.prepare(t, armed)
 			ctx := t.Context()
 			db := armed.store.sys(ctx)
@@ -397,7 +413,7 @@ func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
 
 // The switch alone does not arm a build: an epoch opened with no owner wired never finishes.
 func TestCoordinatorWithoutOwnersIsClosed(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	c.owners = nil
 	require.True(t, c.canEnforce)
 	status, err := c.Request(t.Context(), in)
@@ -408,7 +424,7 @@ func TestCoordinatorWithoutOwnersIsClosed(t *testing.T) {
 }
 
 func TestDrainCoversBothBootsBeforeStoreCheck(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -446,7 +462,7 @@ func TestDrainCoversBothBootsBeforeStoreCheck(t *testing.T) {
 func TestDrainNeedsEveryRegisteredBoot(t *testing.T) {
 	for _, missing := range []string{"orphan", "same-pod", "legacy"} {
 		t.Run(missing, func(t *testing.T) {
-			c, in := coordinatorFixture(t)
+			c, in := placedCoordinatorFixture(t)
 			ctx := t.Context()
 			c.registered = func(ctx context.Context, v cr.Census, p cj.ActivationProof) ([]cj.ShadowBoot, error) {
 				var staged int64
@@ -488,7 +504,7 @@ func TestActivationRejectsIncompleteAndForeignReceipts(t *testing.T) {
 		storeProof(cj.CommandDelivery, cj.ReceiptGrantsClear), {Owner: cj.CommandDelivery, Kind: cj.ReceiptHandoffsClear, Subject: "k2"},
 		storeProof(cj.CommandDelivery, cj.ReceiptAck), storeProof(cj.DeviceManagement, cj.ReceiptReleased)} {
 		t.Run(string(bad.Kind)+bad.Owner, func(t *testing.T) {
-			c, in := coordinatorFixture(t)
+			c, in := placedCoordinatorFixture(t)
 			ctx := t.Context()
 			_, err := c.Request(ctx, in)
 			require.NoError(t, err)
@@ -516,7 +532,7 @@ func TestActivationRejectsIncompleteAndForeignReceipts(t *testing.T) {
 }
 
 func TestActivationSupersession(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -540,7 +556,7 @@ func TestActivationSupersession(t *testing.T) {
 }
 
 func TestActivationEpochExhaustion(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	require.NoError(t, c.store.sys(ctx).Create(&activationEvent{TenantId: in.Tenant, Incarnation: 1, Epoch: math.MaxInt64, Revision: 1, Step: prepareActivation, Actor: "operator", Reason: "last"}).Error)
 	_, err := c.Request(ctx, in)
@@ -548,7 +564,7 @@ func TestActivationEpochExhaustion(t *testing.T) {
 }
 
 func TestActivationFailedFinalReceiptStaysFenced(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -567,7 +583,7 @@ func TestActivationFailedFinalReceiptStaysFenced(t *testing.T) {
 }
 
 func TestQueuedReturnAndPolicyFence(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -600,7 +616,7 @@ func TestQueuedReturnAndPolicyFence(t *testing.T) {
 }
 
 func TestReturnRequestIdentity(t *testing.T) {
-	c, activate := coordinatorFixture(t)
+	c, activate := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, activate)
 	require.NoError(t, err)
@@ -669,7 +685,7 @@ func TestReturnRequestIdentity(t *testing.T) {
 }
 
 func TestShadowNoOpReplay(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	c.canEnforce = false
 	in.Target = control.ModeShadow
@@ -745,7 +761,7 @@ func TestShadowNoOpCompletesWithoutAReceipt(t *testing.T) {
 		"no scanner":    nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, in := coordinatorFixture(t)
+			c, in := placedCoordinatorFixture(t)
 			in.Target = control.ModeShadow
 			c.scan = scan
 			for range 2 {
@@ -770,7 +786,7 @@ func TestShadowNoOpCompletesWithoutAReceipt(t *testing.T) {
 
 // The state is judged again after the census, which runs outside the locks.
 func TestShadowNoOpRechecksAfterTheCensus(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	in.Target = control.ModeShadow
 	c.scan = func(ctx context.Context, _, _ string) cr.Census {
 		_, err := c.store.SetControlAdmissionPolicy(ctx, in.Tenant, control.ModeInherit, 1, "other", "change")
@@ -782,7 +798,7 @@ func TestShadowNoOpRechecksAfterTheCensus(t *testing.T) {
 }
 
 func TestShadowReceiptsAreBoundedAtOneRevision(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	in.Target = control.ModeShadow
 	first := in
 	for i := range maxShadowReceipts + 2 {
@@ -813,7 +829,7 @@ func TestShadowReceiptsAreBoundedAtOneRevision(t *testing.T) {
 // A return that read an older policy must not run on the revisions of the activation it
 // would queue behind.
 func TestStaleReturnIsNotQueued(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -834,7 +850,7 @@ func TestStaleReturnIsNotQueued(t *testing.T) {
 }
 
 func TestShadowNoOpReturnsItsOwnReceipt(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	require.NoError(t, c.store.sys(ctx).Create(&Tenant{Token: "peer", Enabled: true}).Error)
 	in.Tenant, in.Target = "peer", control.ModeShadow
@@ -855,7 +871,7 @@ func TestShadowNoOpReturnsItsOwnReceipt(t *testing.T) {
 }
 
 func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	require.NoError(t, c.store.sys(ctx).Create(&Tenant{Token: "peer", Enabled: true}).Error)
 	in.Tenant = "peer"
@@ -873,7 +889,7 @@ func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
 func TestActivationTakeoverLosesRouteExclusion(t *testing.T) {
 	for _, steps := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(steps), func(t *testing.T) {
-			c, in := coordinatorFixture(t)
+			c, in := placedCoordinatorFixture(t)
 			ctx := t.Context()
 			_, err := c.Request(ctx, in)
 			require.NoError(t, err)
@@ -904,7 +920,7 @@ func TestActivationTakeoverLosesRouteExclusion(t *testing.T) {
 }
 
 func TestActivationTakeoverAfterPartialAck(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -939,7 +955,7 @@ func TestActivationTakeoverAfterPartialAck(t *testing.T) {
 func TestActivationRechecksBeforeCommit(t *testing.T) {
 	for _, fault := range []string{"blocker", "expired", "disabled", "stale", "closed", "missing grant", "missing writer", "missing handoff", "late boot"} {
 		t.Run(fault, func(t *testing.T) {
-			c, in := coordinatorFixture(t)
+			c, in := placedCoordinatorFixture(t)
 			ctx := t.Context()
 			db := c.store.sys(ctx)
 			_, err := c.Request(ctx, in)
@@ -1017,7 +1033,7 @@ func TestActivationRejectsRecreatedOwnerBeforeSigning(t *testing.T) {
 }
 
 func TestSamePodRestartRestagesBeforeCommit(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -1035,7 +1051,7 @@ func TestSamePodRestartRestagesBeforeCommit(t *testing.T) {
 }
 
 func TestNewCensusRestagesBeforeDrain(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -1056,7 +1072,7 @@ func TestNewCensusRestagesBeforeDrain(t *testing.T) {
 }
 
 func TestOpenEpochReportsStaleInstanceRevision(t *testing.T) {
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
 	_, err := c.Request(ctx, in)
 	require.NoError(t, err)
@@ -1097,7 +1113,7 @@ func TestRecoveryRefusesOldWriters(t *testing.T) {
 	for _, fault := range []string{"old issuer", "old replica", "early owner", "unattested owner", "incapable owner"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx := t.Context()
-			c, in := coordinatorFixture(t)
+			c, in := placedCoordinatorFixture(t)
 			bad := cleanCensus()
 			owner := bad.Evidence[cj.CommandDelivery]
 			switch fault {

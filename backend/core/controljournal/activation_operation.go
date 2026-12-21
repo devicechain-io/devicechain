@@ -45,6 +45,8 @@ type OwnerOperation struct {
 	// This lets the owner verify the decision even after a registry rotation.
 	Abort    []byte            `json:",omitempty"`
 	AbortKey ed25519.PublicKey `json:",omitempty"`
+	// Separately signed by UM and rechecked under the owner fence.
+	Continuity []byte `json:",omitempty"`
 	// For CD GRANTS_CLEAR, UM signs the boot IDs whose HANDOFFS_CLEAR
 	// answers it verified for this exact proof. CD rechecks the registry.
 	ClearedBoots []string `json:",omitempty"`
@@ -121,6 +123,15 @@ func openOperation(authorization []byte, live OwnerBoot, keys KeyLookup, now tim
 	if err != nil || decodeOwner(data, &o) != nil || !o.Valid() || o.Boot != live ||
 		!now.Before(o.Deadline) || o.Deadline.After(now.Add(OperationLifetime)) {
 		return OwnerOperation{}, ErrOwnerProof
+	}
+	if len(o.Continuity) != 0 {
+		s, err := openContinuity(o.Continuity, keys, now)
+		p := o.ActivationProof
+		p.ErasureEpoch = nil
+		if err != nil || s.Instance != live.Instance || !reflect.DeepEqual(s.ActivationProof, p) || s.Floors == nil ||
+			!s.Floors.Matches(live.Area, *o.ErasureEpoch) || o.DeviceErasureEpoch != nil && *o.DeviceErasureEpoch != s.Floors.Device {
+			return OwnerOperation{}, ErrOwnerProof
+		}
 	}
 	return o, nil
 }

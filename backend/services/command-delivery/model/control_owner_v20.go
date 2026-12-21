@@ -54,13 +54,16 @@ func sameBinding(a, b controljournal.ActivationBinding) bool {
 }
 
 func (api *Api) currentBinding(tx *gorm.DB, b controljournal.ActivationBinding, now time.Time) error {
+	return api.checkBinding(tx, b, now, false)
+}
+
+func (api *Api) checkBinding(tx *gorm.DB, b controljournal.ActivationBinding, now time.Time, previous bool) error {
 	placement := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 	inc, err := controljournal.EvidenceIncarnation(tx, b.TenantId, now)
 	if err != nil {
 		return err
 	}
-	if !inc.Known || !placement.Known || placement.Group != int(b.PlacementGroup) ||
-		placement.Generation != uint64(b.PlacementEpoch) || b.ErasureEpoch == nil ||
+	if _, err := controljournal.CheckPlacement(tx.Statement.Context, controljournal.CommandDelivery, b, placement, now, previous); err != nil || !inc.Known || b.ErasureEpoch == nil ||
 		dispatchEpoch(b.TenantId, placement, inc).epoch != *b.ErasureEpoch {
 		return errControlDeferred
 	}
@@ -99,6 +102,10 @@ func (i commandIdentity) matchesRelease(r commandRelease, p commandProjection) b
 // releasedProjection reads the database clock itself, and only for a tenant that has been
 // through an activation.
 func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjection) error {
+	return api.checkRelease(tx, tenant, p, false)
+}
+
+func (api *Api) checkRelease(tx *gorm.DB, tenant string, p commandProjection, previous bool) error {
 	var i commandIdentity
 	var r commandRelease
 	if err := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&i).Error; err != nil {
@@ -117,7 +124,7 @@ func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjecti
 	if err != nil {
 		return err
 	}
-	return api.currentBinding(tx, i.ActivationBinding, now)
+	return api.checkBinding(tx, i.ActivationBinding, now, previous)
 }
 
 // RegisteredShadowBoots is the command owner's DRAIN inventory. The
@@ -133,14 +140,39 @@ func (api *Api) RegisteredShadowBoots(ctx context.Context, op controljournal.Own
 	return api.shadowBoots(ctx)
 }
 
+// AnswerControlFloor shares the owner lock order and exact restoration
+// checks with ABORT. The probe never applies an operation.
+func (api *Api) AnswerControlFloor(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	if !api.checksControl() {
+		return nil, errControlDeferred
+	}
+	return process.AnswerFloor(ctx, controljournal.CommandDelivery, request, api.PlacementMirror, api.probeControlFloor)
+}
+
+func (api *Api) probeControlFloor(ctx context.Context, s controljournal.Continuity, abort []byte) (rdb.TenantIncarnation, time.Time, error) {
+	var inc rdb.TenantIncarnation
+	at, err := api.applyCommandOperation(ctx, commandOperation{Binding: s.ActivationBinding, Abort: abort, Deadline: s.Deadline, Phase: controljournal.OwnerPrepared, probe: &inc})
+	return inc, at, err
+}
+
 // AnswerControlOperation binds the decision to this boot before touching the
 // database. Answer signs only after the independent owner transaction commits.
 func (api *Api) AnswerControlOperation(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
-	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) { return api.ApplyControlOperation(ctx, op) })
+	if !api.checksControl() {
+		return nil, errControlDeferred
+	}
+	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) {
+		return api.ApplyControlOperation(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+	})
 }
 
 func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
-	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) { return api.applyDelivery(ctx, op) })
+	if !api.checksControl() {
+		return nil, errControlDeferred
+	}
+	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) {
+		return api.applyDelivery(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+	})
 }
 
 func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOperation) (time.Time, error) {
@@ -223,6 +255,7 @@ func provisionedGate(tx *gorm.DB, b controljournal.ActivationBinding, device *in
 }
 
 type commandOperation struct {
+	probe         *rdb.TenantIncarnation
 	Abort         []byte
 	Delivery      *controljournal.DeliveryOperation
 	Binding       controljournal.ActivationBinding
@@ -240,6 +273,10 @@ type commandOperation struct {
 func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) (time.Time, error) {
 	var observed time.Time
 	b := op.Binding
+	probe := op.probe
+	if probe != nil {
+		b.ErasureEpoch = new(int64)
+	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || tenant != b.TenantId || core.IsSystemContext(ctx) ||
 		!op.Phase.ValidFor(controljournal.CommandDelivery) || b.Incarnation == 0 || b.Epoch <= 0 || b.Revision <= 0 ||
@@ -299,6 +336,20 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		if !now.Before(op.Deadline) {
 			return errControlDeferred
 		}
+		if probe != nil {
+			*probe, err = controljournal.EvidenceIncarnation(tx, tenant, now)
+			if err != nil || !probe.Known {
+				return errControlDeferred
+			}
+			if !probe.Epoch.IsZero() {
+				*b.ErasureEpoch = probe.Epoch.UnixMicro()
+			}
+			binding, err = b.Canonical()
+			if err != nil {
+				return err
+			}
+			hash = sha256.Sum256(binding)
+		}
 		if err := api.currentBinding(tx, b, now); err != nil {
 			return err
 		}
@@ -335,7 +386,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			}
 			return controljournal.ApplyDelivery(tx, *delivery)
 		}
-		if len(op.Abort) != 0 {
+		if probe != nil || len(op.Abort) != 0 {
 			prepared := i.State == controljournal.OwnerPrepared
 			if prepared && (!same || !staged || i.CommittedAt != nil || i.ReleasedAt != nil) || !prepared && s.TenantId != "" {
 				return errControlDeferred
@@ -344,7 +395,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			if i.TenantId != "" {
 				current = &i
 			}
-			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, func(previous *commandIdentity) error {
+			verify := func(previous *commandIdentity) error {
 				var r commandRelease
 				if err := tx.Where("tenant_id = ?", tenant).Order("incarnation DESC, epoch DESC").Limit(1).Find(&r).Error; err != nil {
 					return err
@@ -362,7 +413,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 					return errAbortProjectionMismatch
 				} else if !previous.matchesRelease(r, p) {
 					return errControlDeferred
-				} else if err := api.currentBinding(tx, previous.ActivationBinding, now); err != nil {
+				} else if err := api.checkBinding(tx, previous.ActivationBinding, now, true); err != nil {
 					return err
 				}
 				var used int64
@@ -373,7 +424,11 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 					return errControlDeferred
 				}
 				return nil
-			})
+			}
+			if probe != nil {
+				return controljournal.CheckUndo(tx, b, current, prepared, verify)
+			}
+			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, verify)
 		}
 		if op.Phase == controljournal.OwnerPrepared {
 			idle, err := dispatchIdle(tx, tenant)
@@ -387,7 +442,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 				(i.TenantId != "" && i.Incarnation != b.Incarnation) {
 				return errControlDeferred
 			}
-			if err := api.releasedProjection(tx, tenant, p); err != nil {
+			if err := api.checkRelease(tx, tenant, p, true); err != nil {
 				return err
 			}
 			var reused int64

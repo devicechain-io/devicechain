@@ -28,7 +28,7 @@ const (
 
 func ActivationStoreForTest(t *testing.T) (*Store, *rdb.RdbManager, ControlRequest) {
 	t.Helper()
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	return c.store, c.store.db, in
 }
 
