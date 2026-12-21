@@ -111,3 +111,24 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	require.ErrorIs(t, exact(older), rdb.ErrChainNotApplied, "a ledger with a hole must not pass for the source either")
 	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 }
+
+// An upgrade proves adoption isolation against the qualified source's grant
+// manifest, the one dcctl supplies, not this build's. A database granted
+// this build's manifest passes against that manifest and fails against
+// another one.
+func TestFleetPGUpgradeAdoptionUsesTheSuppliedManifest(t *testing.T) {
+	f := newInstallFixture(t)
+	f.prepare(t)
+	ctx := t.Context()
+	// An upgrade starts from an install whose adoption was activated.
+	require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+	const differ = "fleet runtime privileges differ from this release"
+	require.Empty(t, f.VerifyUpgradeAdoption(ctx, "a", installKey, RuntimeGrants()).Problems)
+	source := slices.Clone(RuntimeGrants())
+	require.Greater(t, len(source), 1)
+	r := f.VerifyUpgradeAdoption(ctx, "a", installKey, source[:len(source)-1])
+	require.Contains(t, r.Problems, differ)
+	require.NotEqual(t, "adoption verified", r.State)
+	// The source check leaves no session behind to block the next proof.
+	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+}
