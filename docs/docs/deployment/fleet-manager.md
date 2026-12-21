@@ -167,6 +167,8 @@ dcctl withdraws both routes, checks Gateway closure, removes the provider worklo
 
 To reconnect the same realm, reuse the plan and files with a new request. Omit the enrollment password. dcctl authenticates the retained state and stages privately before checking the endpoints and publishing. Each reattachment uses a new browser key and a fresh session directory on the retained broker volume. Check available space first. Users sign in again.
 
+In this release, uninstall starts only from an installation that has not been upgraded or had a credential rotated. dcctl refuses any other before changing anything. Upgrade and rotation are likewise refused after a reattachment or an offline restore.
+
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
   --plan provider.json --request attach-1 --escrow /vault/provider.escrow \

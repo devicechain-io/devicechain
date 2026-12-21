@@ -153,6 +153,8 @@ dcctl 撤下两条路由，验证网关已关闭访问，移除提供商工作�
 
 重新连接同一身份域时，沿用原计划和文件，使用新请求并省略注册密码。dcctl 验证保留的状态，在私有环境部署并检查各端点后再发布。每次重新连接都使用新的浏览器密钥和原消息代理卷上的新会话目录。请先检查剩余空间。用户需要重新登录。
 
+在此版本中，只能卸载未升级过且未轮换过任何凭据的安装。对于其他安装，dcctl 会在做出任何更改之前拒绝。同样，重新连接或离线恢复之后也会拒绝升级和轮换。
+
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
   --plan provider.json --request attach-1 --escrow /vault/provider.escrow \

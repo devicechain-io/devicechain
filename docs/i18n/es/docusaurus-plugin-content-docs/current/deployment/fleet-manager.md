@@ -168,6 +168,8 @@ dcctl retira las dos rutas, verifica el cierre del Gateway, elimina las cargas d
 
 Para volver a conectar el mismo dominio, reutiliza el plan y los archivos con una solicitud nueva. Omite la contraseña de registro. dcctl autentica el estado conservado, prepara las cargas en privado y verifica los endpoints antes de publicar. Cada reconexión usa una clave de navegador nueva y otro directorio de sesiones en el mismo volumen del broker. Comprueba el espacio disponible. Los usuarios vuelven a iniciar sesión.
 
+En esta versión, la desinstalación solo parte de una instalación que no se haya actualizado ni haya rotado ninguna credencial. dcctl rechaza cualquier otra antes de cambiar nada. Del mismo modo, la actualización y la rotación se rechazan tras una reconexión o una restauración sin conexión.
+
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
   --plan provider.json --request attach-1 --escrow /vault/provider.escrow \
