@@ -26,6 +26,9 @@ const m = vi.hoisted(() => ({
   workerUrls: [] as string[],
   fit: vi.fn(),
   jump: vi.fn(),
+  projectionScale: 1000,
+  events: new Map<string, Set<() => void>>(),
+  fenceData: vi.fn(),
 }));
 
 vi.mock('maplibre-gl', () => {
@@ -33,6 +36,7 @@ vi.mock('maplibre-gl', () => {
     style: unknown;
     container: HTMLElement;
     setPaintProperty = vi.fn();
+    sources = new Map<string, { type: string; setData: typeof m.fenceData }>();
     constructor(options: { container: HTMLElement; style: unknown }) {
       this.style = options.style;
       this.container = options.container;
@@ -45,9 +49,23 @@ vi.mock('maplibre-gl', () => {
     jumpTo() { m.jump(); }
     fitBounds() { m.fit(); }
     getBearing() { return 0; }
+    getCenter() { return { lng: 0 }; }
+    project([lng, lat]: [number, number]) { return { x: lng * m.projectionScale, y: -lat * m.projectionScale }; }
     getContainer() { return this.container; }
-    on(event: string, handler: () => void) { if (event === 'load') queueMicrotask(handler); }
-    off() {}
+    on(event: string, handler: () => void) {
+      if (event === 'load') queueMicrotask(handler);
+      const handlers = m.events.get(event) ?? new Set();
+      handlers.add(handler);
+      m.events.set(event, handlers);
+    }
+    off(event: string, handler: () => void) { m.events.get(event)?.delete(handler); }
+    isStyleLoaded() { return true; }
+    getSource(id: string) { return this.sources.get(id); }
+    addSource(id: string, source: { type: string; data: unknown }) {
+      m.fenceData(source.data);
+      this.sources.set(id, { type: source.type, setData: m.fenceData });
+    }
+    addLayer() {}
     remove() {
       const entry = m.maps.find((x) => x.style === this.style);
       if (entry) entry.removed = true;
@@ -174,6 +192,9 @@ let xhrOpenSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   m.maps.length = 0;
   m.markers.length = 0;
+  m.projectionScale = 1000;
+  m.events.clear();
+  m.fenceData.mockClear();
   fetchSpy = vi.fn(() => Promise.reject(new Error('no test may reach the network')));
   vi.stubGlobal('fetch', fetchSpy);
   xhrOpenSpy = vi.spyOn(XMLHttpRequest.prototype, 'open');
@@ -980,6 +1001,7 @@ function mapSource() {
     subscribeLocations: vi.fn<WidgetDataSource['subscribeLocations']>(() => () => {}),
     isDatasourceAvailable: async () => true,
     readMapEntityLocations: vi.fn<NonNullable<WidgetDataSource['readMapEntityLocations']>>(),
+    readMapGeofences: vi.fn<NonNullable<WidgetDataSource['readMapGeofences']>>(),
   } satisfies WidgetDataSource;
 }
 
@@ -1013,6 +1035,106 @@ describe('opt-in map markers', () => {
     expect(source.subscribeAlarms).not.toHaveBeenCalled();
     expect(source.subscribePresence).not.toHaveBeenCalled();
     expect(source.readMapEntityLocations).not.toHaveBeenCalled();
+    expect(source.readMapGeofences).not.toHaveBeenCalled();
+  });
+
+  it('opens a dense cluster by keyboard and preserves focus and camera on a fix update', async () => {
+    const pick = vi.fn();
+    const configured = widget({ clusterLocations: true, tileUrl: TILE_URL, selectionTarget: 'machine' });
+    const [dozer, truck] = twoDevices().locations;
+    const oldFix = new Date(Date.now() - 20 * 60_000).toISOString();
+    const fleet = state({
+      deviceTokens: ['dozer-1', 'truck-4', 'remote', 'outside-scope'],
+      locations: [{ ...dozer, occurredTime: oldFix }, { ...truck, occurredTime: null },
+        sample({ deviceToken: 'remote', latitude: 34 })],
+    });
+    const board = (data: LocationStreamState) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <WidgetSelectProvider select={pick}><MapWidget widget={configured} data={data} /></WidgetSelectProvider>
+      </MapRuntimeProvider>
+    );
+    const view = rtlRender(board(fleet));
+    const group = await screen.findByRole('button', { name: 'Devices in this cluster (2)' });
+    expect(screen.getAllByTestId('map-marker')).toHaveLength(2);
+    group.focus();
+    fireEvent.keyDown(group, { key: 'Enter' });
+    const member = screen.getByRole('button', { name: /dozer-1.*Stale fix/ });
+    expect(document.activeElement).toBe(member);
+    expect(screen.getByRole('button', { name: /truck-4.*Fix time unknown/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /outside-scope/ })).toBeNull();
+    const fits = m.fit.mock.calls.length;
+    view.rerender(board({ ...fleet, locations: [{ ...fleet.locations[0], latitude: 33.747 }, ...fleet.locations.slice(1)] }));
+    expect(document.activeElement).toBe(member);
+    expect(member.textContent).toContain('33.747000');
+    expect(m.fit.mock.calls).toHaveLength(fits);
+    expect(m.maps).toHaveLength(1);
+    fireEvent.click(member);
+    expect(pick).toHaveBeenCalledWith({ slot: 'machine', binding: { kind: 'device', deviceToken: 'dozer-1' } });
+    fireEvent.keyDown(member, { key: 'Escape' });
+    expect(document.activeElement).toBe(group);
+
+    // The same fixes spread into separate markers as the camera zooms in.
+    m.projectionScale = 20_000;
+    act(() => { for (const handler of m.events.get('moveend') ?? []) handler(); });
+    expect(screen.queryByRole('button', { name: 'Devices in this cluster (2)' })).toBeNull();
+    expect(document.activeElement).toBe(marker('dozer-1'));
+    expect(screen.getAllByTestId('map-marker')).toHaveLength(3);
+    expect(m.fit.mock.calls).toHaveLength(fits);
+    view.rerender(board({ ...fleet, forbidden: true }));
+    expect(screen.queryByTestId('map-marker')).toBeNull();
+  });
+
+  it('applies the clustering setting to an already mounted preview', async () => {
+    const data = twoDevices();
+    const board = (clusterLocations: boolean) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <MapWidget widget={widget({ clusterLocations })} data={data} />
+      </MapRuntimeProvider>
+    );
+    const view = rtlRender(board(false));
+    expect(await screen.findAllByTestId('map-marker')).toHaveLength(2);
+    const canvas = screen.getByTestId('map-canvas');
+    view.rerender(board(true));
+    expect(await screen.findByRole('button', { name: 'Devices in this cluster (2)' })).toBeTruthy();
+    expect(screen.getByTestId('map-canvas')).toBe(canvas);
+    view.rerender(board(false));
+    expect(await screen.findAllByTestId('map-marker')).toHaveLength(2);
+    expect(screen.getByTestId('map-canvas')).toBe(canvas);
+    expect(m.maps).toHaveLength(1);
+  });
+
+  it('draws only selected readable geofences and reports missing geometry independently of fix age', async () => {
+    const source = mapSource();
+    const geometry = JSON.stringify({
+      kind: 'POLYGON_2D', geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [0, 1], [0, 0]]] },
+    });
+    source.readMapGeofences.mockResolvedValueOnce([
+      { token: 'yard', name: 'Main yard', geometry },
+      { token: 'invalid', name: 'Broken fence', geometry: 'invalid' },
+      { token: 'unrequested', name: 'Unrequested fence', geometry },
+    ]).mockRejectedValueOnce(new Error('scope unsupported'));
+    const board = (geofenceTokens: string) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <MapDataSourceContext.Provider value={source}>
+          <MapWidget widget={widget({ clusterLocations: true, geofenceTokens })} data={twoDevices()} />
+        </MapDataSourceContext.Provider>
+      </MapRuntimeProvider>
+    );
+    const view = rtlRender(board('yard, missing, invalid, yard'));
+    await screen.findByText(/Geofences · Main yard/);
+    expect(source.readMapGeofences).toHaveBeenCalledWith(['invalid', 'missing', 'yard']);
+    expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
+    expect(m.fenceData).toHaveBeenLastCalledWith({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', geometry: JSON.parse(geometry).geometry, properties: { name: 'Main yard' } }],
+    });
+
+    view.rerender(board('other'));
+    await screen.findByText('Some selected geofences are unavailable');
+    expect(screen.queryByText(/Main yard/)).toBeNull();
+    expect(m.fenceData).toHaveBeenLastCalledWith({ type: 'FeatureCollection', features: [] });
+    expect(screen.getAllByTestId('map-marker').length).toBeGreaterThan(0);
+    expect(m.maps).toHaveLength(1);
   });
 
   it('colours by the bound measurement band, announces it, and follows light and dark palettes', async () => {
