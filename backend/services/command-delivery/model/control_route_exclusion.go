@@ -118,6 +118,18 @@ func (e CommandRouteExclusion) closureDigest() ([]byte, error) {
 	return sum[:], err
 }
 
+// ErrCommandRouteEvidenceInvalid is a CLOSED record that no longer matches its digest.
+// Readiness ignores it; closing the route again restarts it at a new generation.
+var ErrCommandRouteEvidenceInvalid = errors.New("the route's closure record does not match its evidence digest; close the route again")
+
+func (e CommandRouteExclusion) verifyClosed() error {
+	digest, err := e.closureDigest()
+	if err != nil || string(digest) != string(e.EvidenceDigest) {
+		return ErrCommandRouteEvidenceInvalid
+	}
+	return nil
+}
+
 type legacyRouteKey struct{}
 
 // withLegacyRoute marks a claim as taken through one of the routes above, so applyDispatch
@@ -209,6 +221,11 @@ func routeFenceError(err error) error {
 func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 	fn func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error) (CommandRouteExclusion, error) {
 	var row CommandRouteExclusion
+	// Off, nothing here may touch the record: a build that does not fence its claims must
+	// not mark a closing route closed, nor lift one, while those claims bypass the lock.
+	if !routeExclusionEnabled {
+		return row, ErrCommandRouteClosureUnavailable
+	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || !commandRoute(route) {
 		return row, errControlDeferred
@@ -275,7 +292,10 @@ func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason stri
 		return CommandRouteExclusion{}, errControlDeferred
 	}
 	return api.routeChange(ctx, route, false, func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error {
-		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(key) {
+		// Only a CLOSED record that still matches its digest stands; a corrupted one restarts
+		// at a new generation, CLOSING, so the refusal holds while it is settled again.
+		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(key) &&
+			(row.State != RouteClosed || row.verifyClosed() == nil) {
 			return nil
 		}
 		next := CommandRouteExclusion{TenantId: key.tenant, Route: route, State: RouteClosing,
@@ -314,7 +334,9 @@ func (api *Api) SettleCommandRoute(ctx context.Context, route string) (CommandRo
 			return errControlDeferred
 		}
 		if row.State == RouteClosed {
-			return nil
+			// A record that no longer matches its digest is no evidence; say so rather than
+			// report a settled closure readiness will refuse.
+			return row.verifyClosed()
 		}
 		var sent int64
 		if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", key.tenant, CommandSent.String()).
@@ -349,7 +371,8 @@ func (api *Api) SettleCommandRoute(ctx context.Context, route string) (CommandRo
 func routeReopenFenced(tx *gorm.DB, tenant string) (bool, error) {
 	for _, q := range []*gorm.DB{
 		tx.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant),
-		tx.Model(&controljournal.DeliveryHold{}).Where("tenant_id = ?", tenant),
+		// A returned hold is kept as history; only one still outstanding fences.
+		tx.Model(&controljournal.DeliveryHold{}).Where("tenant_id = ? AND returned_epoch IS NULL", tenant),
 		tx.Model(&controljournal.Policy{}).Where("tenant_id = ? AND (effective <> ? OR activation_epoch IS NOT NULL)", tenant, control.ModeShadow),
 		tx.Model(&commandIdentity{}).Where("tenant_id = ? AND (state <> ? OR target <> ?)", tenant, controljournal.OwnerReleased, control.ModeShadow),
 	} {
