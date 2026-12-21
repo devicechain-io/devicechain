@@ -138,11 +138,20 @@ func (s providerReceipt) validRotation() bool {
 		return false
 	}
 	switch rot.Step {
-	case "staging", "draining", "switching", "proving", "retiring", "retired":
+	case "staging", "draining", "switching", "proving", "retiring", "retired", "aborting", "restoring":
+	case "aborted":
+		if s.Operation.Phase != completedPhase {
+			return false
+		}
 	default:
 		return false
 	}
-	if s.Operation.Phase == completedPhase && rot.Step != "retired" {
+	if s.Operation.Phase == completedPhase && rot.Step != "retired" && rot.Step != "aborted" {
+		return false
+	}
+	// A compromised rotation is never aborted.
+	restored := rot.Step == "restoring" || rot.Step == "aborted"
+	if rot.Compromised && (restored || rot.Step == "aborting") {
 		return false
 	}
 	names := (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements()
@@ -153,8 +162,12 @@ func (s providerReceipt) validRotation() bool {
 		}
 		want[base] = id
 	}
-	for _, base := range names {
-		want[base] = s.Operation.Request
+	// Once the staged Secrets are gone the receipt names exactly the
+	// generation the rotation started from.
+	if !restored {
+		for _, base := range names {
+			want[base] = s.Operation.Request
+		}
 	}
 	return len(names) != 0 && maps.Equal(want, s.Generations)
 }
@@ -210,7 +223,11 @@ func (r *providerRollout) drainedDeployment(live *unstructured.Unstructured, key
 		return false
 	}
 	rot := r.fence.lifecycle.state.Rotation
-	if rot == nil || rot.Step != "draining" && rot.Step != "switching" {
+	switch {
+	case rot == nil:
+		return false
+	case rot.Step == "draining", rot.Step == "switching", undoing(rot.Step):
+	default:
 		return false
 	}
 	old := r

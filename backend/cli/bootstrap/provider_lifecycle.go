@@ -397,5 +397,11 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	}
 	live.Operation.Phase = completedPhase
 	live.Operation.Withdrawal = nil
+	// A restored rotation completes as aborted in the same CAS.
+	if rot := live.Rotation; rot != nil && rot.Step == "restoring" {
+		done := *rot
+		done.Step = "aborted"
+		live.Rotation = &done
+	}
 	return l.save(ctx, live)
 }

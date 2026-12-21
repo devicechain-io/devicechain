@@ -70,8 +70,13 @@ func (x *rotationRun) inputs(ctx context.Context) error {
 		return errInstallEscrow
 	}
 	x.next = maps.Clone(x.run.inputs)
-	switch o.Credential {
-	case "identity-db", "fleet-db", "adoption":
+	switch {
+	case o.Abort:
+		// An abort keeps the current inputs and never reads a candidate.
+		if o.CandidateFile != "" || o.CandidateSecret != "" || len(o.replacements()) == 0 {
+			return errAbortInputs
+		}
+	case o.Credential == "identity-db" || o.Credential == "fleet-db" || o.Credential == "adoption":
 		b, e := o.candidate(ctx, x.run)
 		if e != nil {
 			return e
@@ -95,7 +100,7 @@ func (x *rotationRun) inputs(ctx context.Context) error {
 			}
 			x.next[key] = b
 		}
-	case "trust", "signing":
+	case o.Credential == "trust" || o.Credential == "signing":
 		if o.CandidateFile != "" || o.CandidateSecret != "" {
 			return errCandidate
 		}
@@ -128,7 +133,7 @@ func (x *rotationRun) trustChange(ctx context.Context, from providerGenerations)
 	if err != nil {
 		return errCustody
 	}
-	if x.o.Credential != "trust" {
+	if x.o.Credential != "trust" || x.o.Abort {
 		if !reflect.DeepEqual(old.Data, r.trust) {
 			return errCandidate
 		}
@@ -226,7 +231,8 @@ func (x *rotationRun) outputs(ctx context.Context, g providerGenerations, next, 
 	run := *x.run
 	run.s.refs = g
 	run.s.inspect = !stage
-	run.s.requireAll = next && !stage && x.r.fence.lifecycle.state.Rotation.Step != "staging"
+	// Staging creates them, and an abort deletes them while aborting.
+	run.s.requireAll = next && !stage && !x.mayLackNext()
 	if next {
 		run.inputs = x.next
 	}
@@ -242,4 +248,9 @@ func (x *rotationRun) outputs(ctx context.Context, g providerGenerations, next, 
 		_, err = run.s.ensure(ctx, consoleTrust, x.r.trust)
 	}
 	return err
+}
+
+func (x *rotationRun) mayLackNext() bool {
+	step := x.r.fence.lifecycle.state.Rotation.Step
+	return step == "staging" || step == "aborting"
 }

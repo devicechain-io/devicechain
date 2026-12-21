@@ -3102,6 +3102,9 @@ signing 在离线状态下生成新的密封密钥。
 两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
 结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
 重试时使用同一请求和相同输入。
+在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
+CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
+该请求仍视为已使用。泄露后的轮换无法中止。
 
 ```
 dcctl fleet-manager provider rotate [flags]
@@ -3110,6 +3113,7 @@ dcctl fleet-manager provider rotate [flags]
 ### Options
 
 ```
+      --abort[=true|false]         预览。撤销尚未切换任何凭据的未完成轮换
       --builtin-ca string          Preview. Path to the built-in issuer CA bundle
       --candidate-file string      预览。包含新密码或接管密钥 JSON 的私有文件
       --candidate-secret string    预览。包含 plan、request 和 candidate 的不可变 Secret
