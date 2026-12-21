@@ -44,9 +44,8 @@ on:
       # 🔴 The same holds for every file in deploy/images/timescaledb that is not
       # an input to the published image, so the list names the image's inputs
       # rather than the directory. `publish` builds from versions.conf (the
-      # build-args) and the Dockerfile, and from nothing else: it does not run
-      # build.sh, and the Dockerfile COPYs nothing from the directory. A push that
-      # touched only the smoke test or another harness file (smoke.sh, smoke.sql,
+      # build-args), the Dockerfile and the files it copies. A push that touched
+      # only the smoke test or another harness file (smoke.sh, smoke.sql,
       # standalone.sh, verify-compat.sh, build.sh, README.md) used to attempt a
       # publish of an unchanged revision and leave the same meaningless red run.
       # Those edits are still fully exercised: the pull_request trigger above
@@ -55,6 +54,7 @@ on:
       # this directory, add that file here.
       - 'deploy/images/timescaledb/versions.conf'
       - 'deploy/images/timescaledb/Dockerfile'
+      - 'deploy/images/timescaledb/verify-packagecloud-key.sh'
       - 'deploy/images/timescaledb/pg-minor.sh'
   # Rebuild on demand — a base-image CVE fix lands in the CNPG base without any
   # change here, and the pins in versions.conf are what make that rebuild safe.
@@ -118,6 +118,9 @@ jobs:
 
       - name: PG minor derivation self-test
         run: ${{ env.DIR }}/pg-minor.sh --self-test
+
+      - name: Packagecloud signing key self-test
+        run: sh "${DIR}/verify-packagecloud-key.sh" --self-test
 
       # 🔴 The base ref is the event's real base, not HEAD~1.
       #
