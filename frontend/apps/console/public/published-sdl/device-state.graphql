@@ -371,6 +371,13 @@ input DeviceStateSearchCriteria {
     pageSize: Int!
     """Only devices whose active flag equals this value. Omit to include both."""
     active: Boolean
+    """
+    Only devices whose presence source equals this value: ASSERTED (a transport reported the
+    connect and disconnect) or INFERRED (decided from activity and the inactivity timeout). With
+    active false, ASSERTED is a reported disconnect and INFERRED is silence. Any other value is
+    refused. Omit to include both.
+    """
+    presenceSource: String
 }
 
 """One page of device states."""
