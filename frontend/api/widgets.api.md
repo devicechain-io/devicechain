@@ -150,6 +150,8 @@ export interface BoundDevices {
     problems: LinkProblems | null;
     dismiss: () => void;
     retry: () => void;
+    clear: (slot: string) => void;
+    withoutClears: (bindings: Record<string, SlotBinding>) => Record<string, SlotBinding>;
 }
 ```
 
@@ -270,6 +272,10 @@ export interface DashboardRendererProps {
     sizing?: CanvasSizing;
     select?: WidgetSelect;
     candidates?: WidgetCandidates;
+    inventory?: {
+        source: DashboardInventory;
+        clear: (slot: string) => void;
+    };
     openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
     timeZone?: string;
     themeRoot?: Element;
@@ -279,6 +285,7 @@ export interface DashboardRendererProps {
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
     broadcastMotion?: boolean;
+    stateNavigation?: StateNavigation;
 }
 ```
 
@@ -15618,10 +15625,20 @@ export declare const builtinWidgetDescriptors: {
 };
 ```
 
+## `~dashboard-state-view:StateNavigation`
+
+```ts
+export interface StateNavigation {
+    search: string;
+    navigate: (params: URLSearchParams) => void;
+    resolver?: Pick<DeviceResolver, 'deviceExists' | 'deviceType'>;
+}
+```
+
 ## `~definition-options:WidgetCarrier`
 
 ```ts
-type WidgetCarrier = Pick<DashboardDefinition, 'widgets'>;
+type WidgetCarrier = Pick<DashboardDefinition, 'widgets' | 'states'>;
 ```
 
 ## `~event-markers-types:EventMarkersView`

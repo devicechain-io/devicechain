@@ -44,6 +44,11 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 			tx.Statement.SQL.Reset()
 			tx.Statement.SQL.WriteString("SELECT synced_at FROM control_admission_policies LIMIT 1")
 		}
+		// Nor does it have isolation levels: it serializes every transaction.
+		if tx.Statement.SQL.String() == transactionIsolation {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT 'read committed'")
+		}
 	}))
 	installReleasedCommandOwner(t, db, 17, 3)
 	now := time.Now().UTC()

@@ -96,11 +96,26 @@ func (f *providerInstallFence) acquire(ctx context.Context, kubeContext string) 
 	if err != nil {
 		return errTarget
 	}
-	f.claim, err = acquireClaim(ctx, f.k, ns, "", kubeContext, f.target)
-	if err != nil {
-		return fmt.Errorf("cannot acquire dcctl cluster lease: %w", err)
+	var targetErr error
+	check := func(ctx context.Context) error {
+		targetErr = f.target(ctx)
+		return targetErr
 	}
-	return nil
+	f.claim, err = acquireClaim(ctx, f.k, ns, "", kubeContext, check)
+	if err == nil {
+		return nil
+	}
+	f.claim = nil
+	// The API server's reply is not dcctl's to print. Keep dcctl's own target
+	// refusal and a held lock's coordinates. Say everything else in our words.
+	var busy *ClaimHeldError
+	switch {
+	case targetErr != nil && errors.Is(err, targetErr), errors.As(err, &busy):
+		return err
+	case apierrors.IsForbidden(err):
+		return fmt.Errorf("cannot acquire dcctl cluster lease: this account cannot create Leases (coordination.k8s.io) in namespace %q", ns)
+	}
+	return errors.New("cannot acquire dcctl cluster lease. Check the management cluster and retry")
 }
 
 // Every live entry point waits out a predecessor's last bounded request

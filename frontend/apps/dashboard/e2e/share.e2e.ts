@@ -84,6 +84,34 @@ async function mockShare(page: Page, fixture: Omit<typeof board, 'payload'> & { 
 }
 
 const shareTitle = 'Hourly water temperature readings from the secondary circulation pump';
+
+test('opens and restores a pinned public detail and refuses an unexposed route', async ({ page }) => {
+  await mockShare(page, {
+    ...board,
+    payload: {
+      ...board.payload,
+      fullPage: true,
+      widgets: board.payload.widgets.map((widget) => widget.type === 'latest-card' ? { ...widget, pushState: 's1' } : widget),
+      states: [{
+        id: 's1', name: 'Pump detail', widgets: [{
+          id: 'detail', type: 'latest-card', layout: layout(0), series: [seriesId], options: { title: 'Pump reading' },
+        }],
+      }],
+    },
+  });
+  await page.goto(`${viewer}#${credential}`);
+  await expect(page.locator('[data-full-page]')).toBeVisible();
+  await page.getByRole('button', { name: 'Open detail view' }).click();
+  await expect(page).toHaveURL(/boardState=s1$/);
+  await expect(page.getByRole('heading', { name: 'Pump reading' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Open detail view' })).toBeVisible();
+  await page.goto(`${viewer}?boardState=s1#${credential}`);
+  await expect(page.getByRole('heading', { name: 'Pump reading' })).toBeVisible();
+  await page.goto(`${viewer}?boardState=s1&boardState=s2#${credential}`);
+  await expect(page.getByRole('alert')).toHaveText('This detail view is unavailable.');
+  await expect(page.getByRole('heading', { name: 'Pump reading' })).toHaveCount(0);
+});
 const shareSubtitle = 'Storage tank and return line';
 const tooltipBoard = {
   ...board,

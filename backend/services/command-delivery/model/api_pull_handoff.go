@@ -264,15 +264,15 @@ func (client PullHandoffClient) sendPull(ctx context.Context, w http.ResponseWri
 		}
 		evidence := PullHandoffEvidence{Size: len(body)}
 		var called atomic.Bool
-		err = once.Consume(func(remaining time.Duration) error {
+		err = once.Consume(func(startBy time.Time) error {
 			// The wrapper must refuse reuse. Never write twice if it does not.
 			if !called.CompareAndSwap(false, true) {
 				return errors.New("HTTP pull authorization already consumed")
 			}
-			if remaining <= 0 || bounded.Err() != nil {
+			if !time.Now().Before(startBy) || bounded.Err() != nil {
 				return errors.New("HTTP pull start budget expired")
 			}
-			deadline := time.Now().Add(remaining)
+			deadline := startBy
 			if earliest.Before(deadline) {
 				deadline = earliest
 			}

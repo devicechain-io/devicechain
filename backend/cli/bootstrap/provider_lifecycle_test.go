@@ -648,3 +648,38 @@ func TestSourceChartObserver(t *testing.T) {
 		}
 	}
 }
+
+// Another writer can leave the receipt's data byte-for-byte the same and
+// still have written it, or recreate the reservation with the same data.
+// Either one ends this holder's authority before its next write.
+func TestProviderSameDataDriftUnderTheLease(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, drift := range []string{"receipt", "reservation"} {
+		t.Run(drift, func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.bad = "receipt"
+			require.ErrorContains(t, f.run(), "finalization")
+			f.writes = nil
+			ctx := t.Context()
+			gvr := v1.SchemeGroupVersion.WithResource("configmaps")
+			require.NoError(t, f.r.fence.check(ctx))
+			switch drift {
+			case "receipt":
+				cm := f.r.fence.lifecycle.current.DeepCopy()
+				cm.ResourceVersion += "0"
+				require.NoError(t, f.k.Tracker().Update(gvr, cm, "fleet"))
+			case "reservation":
+				obj, err := f.k.Tracker().Get(gvr, "fleet", reservationName)
+				require.NoError(t, err)
+				cm := obj.(*v1.ConfigMap).DeepCopy()
+				require.NoError(t, f.k.Tracker().Delete(gvr, "fleet", reservationName))
+				cm.UID = "recreated"
+				require.NoError(t, f.k.Tracker().Add(cm))
+			}
+			require.Error(t, f.r.fence.check(ctx))
+			require.Error(t, f.r.begin(ctx, providerPublishPhase))
+			require.Empty(t, f.writes)
+		})
+	}
+}

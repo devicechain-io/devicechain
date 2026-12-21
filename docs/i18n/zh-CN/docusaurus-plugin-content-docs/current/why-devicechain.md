@@ -54,7 +54,7 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 - **批量变更。** 控制台支持启动、暂停、恢复和中止变更，也可以准备撤销操作供审批。根据设备快照执行共享配置变更仍处于预览阶段，需要显式启用。通过显式设备列表修改分面、设备启用状态和组成员关系也仍处于预览阶段。参见[批量变更](./guides/bulk-changes.md)。
 - **仪表板场景轮播。** 播放场景轮播需要登录展台模式查看器。公开分享链接打开的是已保存仪表板版本的只读视图。参见[公开仪表板分享链接](./user-guide/dashboards.md#public-dashboard-share-links)。
 - **MCP 操作。** 可选的 [MCP 服务器](./concepts/mcp.md)提供读取工具，以及用于提出告警操作和命令的预览工具。这些提案必须经人工批准才能执行。
-- **Fleet 提供方控制台。** 控制台处于预览阶段。拥有所需项目权限的用户可以查看清单并接受仅用于观察的计划。创建和运维实例需要其他工具。在此预览阶段，通过 `dcctl fleet-manager provider install` 安装的提供方暂无升级途径。参见 [Fleet 管理器](./deployment/fleet-manager.md#rerun)。
+- **Fleet 提供方控制台。** 控制台处于预览阶段。拥有所需项目权限的用户可以查看清单并接受仅用于观察的计划。创建和运维实例需要其他工具。对于通过 dcctl 安装的控制台，请使用目标版本的 `dcctl fleet-manager provider upgrade`，并提供原始计划、托管文件和信任文件。支持的版本和具体步骤见[升级提供方控制台](./deployment/fleet-manager.md#rerun)。
 - **Kubernetes 以外的平台。** 平台运行在 Kubernetes 上。本地实例运行在 [kind](./quickstart/first-device.md) 集群中,正式实例运行在你自己的集群中。
 - **外部密钥管理器。** 密钥由实例根密钥加密保存。存储在设计上允许由密钥管理器接管,但目前没有随附任何一个。参见[密钥处理](./concepts/architecture.md#secret-handling)。
 - **兼容性承诺的范围。** 自 v1.0.0 起，受承诺保护的接口（例如设备通信协议、稳定版 GraphQL API 和 npm 包的公开导出）在次版本和补丁版本中不会发生不兼容的变更。预览功能和承诺范围之外的设置仍可能在次版本中变更。参见[版本策略](./deployment/versioning-policy.md)。

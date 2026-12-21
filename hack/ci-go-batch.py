@@ -6,6 +6,10 @@
   python3 -I hack/ci-go-batch.py regenerate /path/to/timings.jsonl > durations.new
   python3 -I hack/ci-go-batch.py bootstrap /path/to/timings.jsonl > bootstrap.new
   # Review complete full-race samples, then install bootstrap.new as hack/ci-bootstrap-ms.json.
+  # The first table was seeded from eight green PR runs' D23 bootstrap legs (same plain + race
+  # pass-Elapsed sum go-ci-race.sh records), because the nightly samples predated the provider
+  # console tests' growth (TestProviderPublicationInterruptions: 133 s there, 480-580 s since),
+  # and dealing by name had put four of those serial tests on one shard, past its 30m timeout.
   python3 -I hack/ci-go-batch.py discover  # DISCOVERED_MODULES + WORKSPACE_MODULES -> partition
   python3 -I hack/ci-go-batch.py select    # GO_BATCHES + DISCOVERED_MODULES + GITHUB_EVENT_NAME; selection JSON on stdin
   python3 -I hack/ci-go-batch.py estimate  # current full-run slot estimate

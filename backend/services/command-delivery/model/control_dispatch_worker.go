@@ -581,7 +581,13 @@ func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch
 		return false
 	}
 	saved := false
-	err = api.ControlJournal.WithCapture(ctx, key.tenant, key.placement, func(tx *gorm.DB, survives func(time.Time, rdb.TenantIncarnation) bool) error {
+	// The run reads the activation, so an enforcing build pins READ COMMITTED.
+	// A dormant one reads none and keeps the database default, as before.
+	capture := api.ControlJournal.WithCapture
+	if api.checksControl() {
+		capture = api.ControlJournal.WithActivationCapture
+	}
+	err = capture(ctx, key.tenant, key.placement, func(tx *gorm.DB, survives func(time.Time, rdb.TenantIncarnation) bool) error {
 		if !survives(verdict.ReadAt, rdb.TenantIncarnation{Epoch: timeFromDispatchEpoch(key.epoch), Known: key.known}) {
 			return nil
 		}

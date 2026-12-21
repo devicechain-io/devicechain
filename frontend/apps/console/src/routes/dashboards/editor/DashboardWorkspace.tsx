@@ -10,6 +10,7 @@
 
 import { NumberField } from '@/components/ui/number-field';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -23,6 +24,7 @@ import {
   clearWidgetDatasource,
   copyWidget,
   createEntityLister,
+  liveDashboardInventory,
   duplicateWidget,
   DEFAULT_CANVAS_DENSITY,
   DEFAULT_CANVAS_PALETTE,
@@ -45,10 +47,13 @@ import {
   setCanvasSizing,
   setSlotScope,
   setBoardPicker,
+  setInventorySlot,
   setSlotCandidates,
   boardSpanFromSearch,
   boardTargetParams,
   withBoardRange,
+  withStateStack,
+  readStateStack,
   setTitle,
   UNKNOWN_WIDGET_TYPE,
   isResolvedWidget,
@@ -93,6 +98,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { PageShell } from '@/components/ui/page-shell';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import './dashboard-phone.css';
 import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
@@ -127,12 +133,13 @@ import { exportDefinitionJson, exportTemplate } from './exportDefinition';
 import { DashboardImportDrawer } from '../import/DashboardImportDrawer';
 import { ShareDashboardDrawer } from '../ShareDashboardDrawer';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
-import { useEditHistory, type EditAction, type EditLabel } from './useEditHistory';
+import { useEditHistory, type EditAction, type EditHistoryControls, type EditLabel } from './useEditHistory';
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
 
 const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
+const StateEditor = lazy(() => import('./StateEditor'));
 
 type SaveState = { kind: 'clean' } | { kind: 'saving' } | { kind: 'error'; message: string };
 
@@ -302,6 +309,24 @@ function CanvasSettings({
           allowClear={false}
           className="h-9 w-40"
         />
+      </div>
+      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Checkbox
+          checked={definition.wallboardEvidence === true}
+          onCheckedChange={(on) => commit({ ...definition, wallboardEvidence: on === true }, 'wallboard-evidence')}
+        />
+        {t('workspaceWallboardEvidence')}
+      </label>
+      <div className="flex items-center gap-2">
+        <label htmlFor="board-page-layout" className="text-sm text-muted-foreground">{t('statePageLayout')}</label>
+        <Select id="board-page-layout" value={definition.canvas.fullPage ? 'full' : 'standard'}
+          onChange={(value) => {
+            const { fullPage: _previous, ...canvas } = definition.canvas;
+            commit({ ...definition, canvas: value === 'full' ? { ...canvas, fullPage: true } : canvas }, 'page-layout');
+          }}>
+          <SelectItem value="standard">{t('stateStandardPage')}</SelectItem>
+          <SelectItem value="full">{t('stateFullPage')}</SelectItem>
+        </Select>
       </div>
     </div>
   );
@@ -531,7 +556,27 @@ export function DashboardWorkspace({
     target.current?.focus();
   }, [mode, compact]);
   // The working copy, as an undo/redo history (see useEditHistory for when it resets).
-  const [working, history] = useEditHistory(loaded);
+  const [board, boardHistory] = useEditHistory(loaded);
+  const [editingState, setEditingState] = useState('');
+  const [statesOpen, setStatesOpen] = useState(false);
+  const activeState = mode === 'edit' ? board.states?.find(({ id }) => id === editingState) : undefined;
+  const working = useMemo(() => activeState ? { ...board, widgets: activeState.widgets } : board, [board, activeState]);
+  const history: EditHistoryControls = {
+    ...boardHistory,
+    commit: (edit, label, key) => boardHistory.commit((current) => {
+      if (!activeState) return typeof edit === 'function' ? edit(current) : edit;
+      const state = current.states?.find(({ id }) => id === activeState.id);
+      if (!state) return current;
+      const projection = { ...current, widgets: state.widgets };
+      const next = typeof edit === 'function' ? edit(projection) : edit;
+      return pruneSlots({
+        ...next,
+        ...(current.slots || next.slots ? { slots: { ...current.slots, ...next.slots } } : {}),
+        widgets: current.widgets,
+        states: next.states?.map((entry) => entry.id === state.id ? { ...entry, widgets: next.widgets } : entry),
+      });
+    }, label, key && activeState ? `${activeState.id}:${key}` : key),
+  };
   // What the last undo, redo, duplicate, copy or paste did, for a screen reader.
   const [announcement, setAnnouncement] = useState('');
   // Widgets pasted without their binding, and why: shown until each is bound (see stillUnbound).
@@ -564,6 +609,8 @@ export function DashboardWorkspace({
   const {
     selection,
     select,
+    clear: clearInventorySlot,
+    withoutClears,
     reset: resetSelection,
     phase: linkPhase,
     problems: linkProblems,
@@ -589,6 +636,19 @@ export function DashboardWorkspace({
   // concern only — it never touches the definition, so it can't affect dirty/save.
   const [preview, setPreview] = useState(false);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [leftFullPage, setLeftFullPage] = useState(false);
+  const fullPage = mode === 'view' && board.canvas.fullPage && !leftFullPage;
+  const navigateState = (params: URLSearchParams) => {
+    const delta = (readStateStack(params.toString())?.length ?? 0) - (readStateStack(location.search)?.length ?? 0);
+    const pushed = location.state?.stateDrillDepth ?? 0;
+    if (delta < 0 && pushed >= -delta) {
+      navigate(delta);
+      return;
+    }
+    navigate({ search: params.size ? `?${params}` : '' }, {
+      replace: delta <= 0, state: { ...location.state, stateDrillDepth: delta > 0 ? pushed + 1 : 0 },
+    });
+  };
   // Local display state: changing the preview never enters the definition or undo history.
   const [viewportWidth, setViewportWidth] = useState<number | undefined>();
   const viewportFindings = useMemo(
@@ -607,7 +667,8 @@ export function DashboardWorkspace({
   // a drill selection re-subscribes only the widgets bound to the re-pointed slot.
   const base = useMemo(() => effectiveBindings(working), [working]);
   const entityLister = useMemo(() => createEntityLister(), []);
-  const bindings = useViewerBindings(working, base, selection, resolver, entityLister);
+  const settledBindings = useViewerBindings(working, base, selection, resolver, entityLister);
+  const bindings = useMemo(() => withoutClears(settledBindings), [withoutClears, settledBindings]);
   const bindingsKey = useMemo(() => JSON.stringify(bindings), [bindings]);
   // The context/entity-selector candidate provider (ADR-039 selection amendment): a
   // scoped slot's members come from the resolver, a root slot's from the tenant entity
@@ -625,7 +686,7 @@ export function DashboardWorkspace({
   const liveHub = useDashboardHub(resolver, claims?.authorities);
   const dataHub = preview ? synthetic : liveHub;
 
-  const dirty = isDirty(working, saved);
+  const dirty = isDirty(board, saved);
   // A number box holding text that is not a number leaves the board on its previous value, so
   // Save waits until it is fixed rather than storing a number the person has already replaced.
   const numbers = useNumberValidity();
@@ -833,11 +894,12 @@ export function DashboardWorkspace({
     setSelectedId(null);
     resetSelection(); // drop any drill selection so the other mode starts from the defaults
     setMode(mode === 'edit' ? 'view' : 'edit');
+    setLeftFullPage(false);
   };
 
   const save = () => {
     if (numbers.unreadable) return;
-    const snapshot = working; // persist exactly what we serialize; later edits stay dirty
+    const snapshot = board; // persist exactly what we serialize; later edits stay dirty
     setSaveState({ kind: 'saving' });
     // name tracks the (editable) title so a save never orphans the list label. The
     // description is deliberately NOT named: the editor does not own it, and an omitted
@@ -873,15 +935,15 @@ export function DashboardWorkspace({
   // DELETES authored values, so the author gets the same review-then-save (or discard)
   // they get for any other change, and the same conflict precondition on the way out.
   const stripUnknown = () => {
-    const next = stripUnknownOptions(working, { catalog: registry.catalog });
+    const next = stripUnknownOptions(board, { catalog: registry.catalog });
     // Identity is the no-op signal (see stripUnknownOptions). Not a dirty-state concern:
     // isDirty compares serializations, so an equal-but-new object would not read as an
     // edit either way — this just distinguishes "nothing to remove" from "removed".
-    if (next === working) {
+    if (next === board) {
       toast(t('workspaceNoUnknownOptions'));
       return;
     }
-    history.commit(next, { action: 'strip' });
+    boardHistory.commit(next, { action: 'strip' });
     toast(t('workspaceUnknownOptionsRemoved'));
   };
 
@@ -889,17 +951,22 @@ export function DashboardWorkspace({
   // the repair above it lands as an ordinary unsaved edit, so the author reviews it before saving.
   // `fitToLimits` returns the same object when nothing needed fixing.
   const fitLimits = () => {
-    const next = fitToLimits(working, spanLimitsFor(registry));
-    if (next === working) {
+    const limits = spanLimitsFor(registry);
+    const next = fitToLimits(board, limits);
+    const states = board.states?.map((state) => {
+      const widgets = fitToLimits({ ...board, widgets: state.widgets }, limits).widgets;
+      return widgets === state.widgets ? state : { ...state, widgets };
+    });
+    if (next === board && !states?.some((state, i) => state !== board.states?.[i])) {
       toast(t('layoutAlreadyFits'));
       return;
     }
-    history.commit(next, { action: 'fit' });
+    boardHistory.commit(states ? { ...next, states } : next, { action: 'fit' });
     toast(t('layoutFitted'));
   };
   // Whether the board has anything the publish would refuse on layout: offers the repair in the
   // toolbar as soon as it exists, not only once the publish drawer is open.
-  const layoutBlocked = useMemo(() => publishLayoutBlockers(working, registry).length > 0, [working, registry]);
+  const layoutBlocked = useMemo(() => publishLayoutBlockers(board, registry).length > 0, [board, registry]);
 
   // After a rollback the server draft IS the chosen version; re-baseline working +
   // saved to it (seeding the title from the name like the initial load) so the
@@ -985,8 +1052,8 @@ export function DashboardWorkspace({
       return;
     }
     try {
-      const exported = template ? exportTemplate(working, registry.catalog) : undefined;
-      await navigator.clipboard.writeText(exported?.json ?? exportDefinitionJson(working, false));
+      const exported = template ? exportTemplate(board, registry.catalog) : undefined;
+      await navigator.clipboard.writeText(exported?.json ?? exportDefinitionJson(board, false));
       toast(exported?.omittedUnknown ? t('workspaceTemplateCopiedOmittingUnknown')
         : template ? t('workspaceTemplateCopied') : t('workspaceDefinitionCopied'));
     } catch (err) {
@@ -994,7 +1061,7 @@ export function DashboardWorkspace({
     }
   };
   const downloadExport = () => {
-    const blob = new Blob([exportDefinitionJson(working, false)], { type: 'application/json' });
+    const blob = new Blob([exportDefinitionJson(board, false)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1276,6 +1343,77 @@ export function DashboardWorkspace({
     );
   }
 
+  const boardView = (
+        // The runtime measures the selected width even when it exceeds this pane.
+        // Only fixed previews need an outer horizontal scroll region.
+        <div className={fullPage ? 'h-full min-h-0' : viewportWidth === undefined ? 'h-full min-h-0 p-4' : 'h-full min-h-0 min-w-0 overflow-auto p-4'}>
+          <div
+            data-testid={viewportWidth === undefined ? undefined : 'viewport-surface'}
+            className="h-full"
+            style={fullPage || viewportWidth === undefined ? undefined : { width: viewportWidth }}
+          >
+          {/* A deep link that cannot be honoured replaces the board: showing the board's default
+              device under a link that names another would be showing the wrong device. */}
+          {linkPhase === 'checking' ? (
+            <p className="p-4 text-sm text-muted-foreground" role="status">
+              {t('linkChecking')}
+            </p>
+          ) : linkPhase === 'refused' && linkProblems ? (
+            <BoundDevicesNotice
+              title={t('linkBlockedTitle')}
+              lines={describeBoundDevicesProblems(linkProblems, {
+                unknownSlot: (slot) => t('linkUnknownSlot', { slot }),
+                notADeviceSlot: (slot) => t('linkNotDeviceSlot', { slot }),
+                duplicateSlot: (slot) => t('linkDuplicateSlot', { slot }),
+                derivedSlot: (slot) => t('linkDerivedSlot', { slot }),
+                invalidToken: (slot, token) => t('linkInvalidToken', { slot, token }),
+                missing: (slot, token) => t('linkMissing', { slot, token }),
+                failed: (slot, token) => t('linkFailed', { slot, token }),
+              })}
+              dismissLabel={t('linkOpenWithout')}
+              onDismiss={dismissLink}
+              retryLabel={linkProblems.failed.length > 0 ? t('linkRetry') : undefined}
+              onRetry={retryLink}
+            />
+          ) : (
+          <DashboardRenderer
+            definition={working}
+            // eslint-disable-next-line i18next/no-literal-string
+            sizing={fullPage ? 'fill' : undefined}
+            stateNavigation={mode === 'view' ? {
+              search: location.search,
+              navigate: navigateState,
+              resolver: !preview ? resolver : undefined,
+            } : undefined}
+            hub={dataHub}
+            registry={registry}
+            actions={viewportWidth === undefined ? dataHub : undefined}
+            seedHistory={!preview}
+            timeRange={timeRange}
+            setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
+            readEventPage={!preview && viewportWidth === undefined && mode === 'view' ? readDeviceEventPage : undefined}
+            bindings={mode === 'edit' ? editBindings : bindings}
+            // No drill in preview: synthetic alarm rows carry fabricated originator
+            // tokens, and a drill would poison the live selection overlay with a token
+            // that's not a real member (blanking the widgets after preview is turned off).
+            select={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : select}
+            openBoard={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : (target, range) => void leaveGuarded(() => {
+              navigate({ pathname: location.pathname, search: `?${withBoardRange(location.search, range)}` }, { replace: true, state: location.state });
+              const next = boardTargetParams(location.search, target, range);
+              next.set('published', '1');
+              navigate({ pathname: `/dashboards/${encodeURIComponent(target.boardToken)}`, search: `?${next}` }, { state: { boardDrill: location.key } });
+            })}
+            // Selector candidates likewise off in preview — synthetic data has no real
+            // entities to offer, and a pick would poison the live overlay.
+            candidates={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : candidates}
+            inventory={working.inventorySlot && !preview && viewportWidth === undefined && mode === 'view'
+              ? { source: liveDashboardInventory, clear: clearInventorySlot } : undefined}
+          />
+          )}
+          </div>
+        </div>
+  );
+
   return (
     <NumberValidityScope validity={numbers}>
     <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
@@ -1289,7 +1427,7 @@ export function DashboardWorkspace({
             variant="quiet"
             size="inline"
             className="gap-1 text-sm"
-            onClick={() => drilled ? navigate(-1) : void leaveGuarded(() => navigate('/dashboards'))}
+            onClick={() => drilled ? navigate(-1 - (location.state?.stateDrillDepth ?? 0)) : void leaveGuarded(() => navigate('/dashboards'))}
           >
             <ArrowLeft size={14} /> {drilled ? t('boardBack') : t('title')}
           </Button>
@@ -1321,8 +1459,8 @@ export function DashboardWorkspace({
               />
             </div>
             <CanvasSettings
-              definition={working}
-              onChange={(next, field) => history.commit(next, { action: 'canvas' }, `canvas:${field}`)}
+              definition={board}
+              onChange={(next, field) => boardHistory.commit(next, { action: 'canvas' }, `canvas:${field}`)}
             />
             {notices.length > 0 && (
               <div
@@ -1376,6 +1514,34 @@ export function DashboardWorkspace({
               ))}
             </ul>
           )}
+        </div>
+      )}
+      {mode === 'edit' && (
+        <div className="shrink-0">
+          <Button className="m-2" size="sm" variant="outline" aria-expanded={statesOpen}
+            onClick={() => setStatesOpen((open) => !open)}>{t('states')}</Button>
+          {statesOpen && <Suspense fallback={<p role="status">{t('states')}</p>}>
+            <StateEditor
+              board={board}
+              stateId={activeState?.id ?? ''}
+              choose={(id) => { history.seal(); setEditingState(id); setSelectedId(null); setPasteNotices([]); }}
+              commit={(next) => boardHistory.commit(next, { action: 'states' })}
+              selected={selected}
+              changeWidget={(widget) => history.commit(
+                pruneSlots(updateWidget(working, widget.id, widget)),
+                { action: 'options', name: widgetName(widget) },
+              )}
+              preview={() => {
+                const search = withStateStack(location.search, []).toString();
+                navigate({ search: search ? `?${search}` : '' }, {
+                  replace: true, state: { ...location.state, stateDrillDepth: 0 },
+                });
+                setPreview(true);
+                setViewportWidth(undefined);
+                toggleMode();
+              }}
+            />
+          </Suspense>}
         </div>
       )}
       {mode === 'edit' && viewportWidth === undefined ? (
@@ -1457,80 +1623,36 @@ export function DashboardWorkspace({
                 const slot = widgetSlotName(selected);
                 if (slot) history.commit((w) => setBoardPicker(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
               }}
+              inventorySlot={working.inventorySlot}
+              onInventorySlot={(enabled) => {
+                const slot = widgetSlotName(selected);
+                if (slot) history.commit((w) => setInventorySlot(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
+              }}
               onClose={() => setSelectedId(null)}
             />
           )}
         </div>
       ) : (
-        // The runtime measures the selected width even when it exceeds this pane.
-        // Only fixed previews need an outer horizontal scroll region.
-        <div className={viewportWidth === undefined ? 'h-full min-h-0 p-4' : 'h-full min-h-0 min-w-0 overflow-auto p-4'}>
-          <div
-            data-testid={viewportWidth === undefined ? undefined : 'viewport-surface'}
-            className="h-full"
-            style={viewportWidth === undefined ? undefined : { width: viewportWidth }}
-          >
-          {/* A deep link that cannot be honoured replaces the board: showing the board's default
-              device under a link that names another would be showing the wrong device. */}
-          {linkPhase === 'checking' ? (
-            <p className="p-4 text-sm text-muted-foreground" role="status">
-              {t('linkChecking')}
-            </p>
-          ) : linkPhase === 'refused' && linkProblems ? (
-            <BoundDevicesNotice
-              title={t('linkBlockedTitle')}
-              lines={describeBoundDevicesProblems(linkProblems, {
-                unknownSlot: (slot) => t('linkUnknownSlot', { slot }),
-                notADeviceSlot: (slot) => t('linkNotDeviceSlot', { slot }),
-                duplicateSlot: (slot) => t('linkDuplicateSlot', { slot }),
-                derivedSlot: (slot) => t('linkDerivedSlot', { slot }),
-                invalidToken: (slot, token) => t('linkInvalidToken', { slot, token }),
-                missing: (slot, token) => t('linkMissing', { slot, token }),
-                failed: (slot, token) => t('linkFailed', { slot, token }),
-              })}
-              dismissLabel={t('linkOpenWithout')}
-              onDismiss={dismissLink}
-              retryLabel={linkProblems.failed.length > 0 ? t('linkRetry') : undefined}
-              onRetry={retryLink}
-            />
-          ) : (
-          <DashboardRenderer
-            definition={working}
-            hub={dataHub}
-            registry={registry}
-            actions={viewportWidth === undefined ? dataHub : undefined}
-            seedHistory={!preview}
-            timeRange={timeRange}
-            setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
-            readEventPage={!preview && viewportWidth === undefined && mode === 'view' ? readDeviceEventPage : undefined}
-            bindings={mode === 'edit' ? editBindings : bindings}
-            // No drill in preview: synthetic alarm rows carry fabricated originator
-            // tokens, and a drill would poison the live selection overlay with a token
-            // that's not a real member (blanking the widgets after preview is turned off).
-            select={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : select}
-            openBoard={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : (target, range) => void leaveGuarded(() => {
-              navigate({ pathname: location.pathname, search: `?${withBoardRange(location.search, range)}` }, { replace: true, state: location.state });
-              const next = boardTargetParams(location.search, target, range);
-              next.set('published', '1');
-              navigate({ pathname: `/dashboards/${encodeURIComponent(target.boardToken)}`, search: `?${next}` }, { state: { boardDrill: location.key } });
-            })}
-            // Selector candidates likewise off in preview — synthetic data has no real
-            // entities to offer, and a pick would poison the live overlay.
-            candidates={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : candidates}
-          />
-          )}
-          </div>
-        </div>
+        fullPage ? (
+          <Dialog open onOpenChange={(open) => { if (!open) setLeftFullPage(true); }}>
+            <DialogContent aria-describedby={undefined} data-full-page="">
+              <DialogTitle className="sr-only">{heading}</DialogTitle>
+              {boardView}
+              <Button className="absolute right-2 bottom-2" size="sm"
+                onClick={() => setLeftFullPage(true)}>{t('stateExitFullPage')}</Button>
+            </DialogContent>
+          </Dialog>
+        ) : boardView
       )}
     </PageShell>
     {mode === 'edit' && broadcastOpen && (
       <Suspense fallback={<p role="status">{t('broadcastLoading')}</p>}>
         <BroadcastEditor
-          renderer={{ definition: working, bindings: editBindings, hub: synthetic, registry, seedHistory: false }}
+          renderer={{ definition: board, bindings: editBindings, hub: synthetic, registry, seedHistory: false }}
           close={() => setBroadcastOpen(false)}
           apply={(broadcast) => {
-            const { broadcast: _previous, ...board } = working;
-            history.commit(broadcast ? { ...board, broadcast } : board, { action: 'broadcast' });
+            const { broadcast: _previous, ...rest } = board;
+            boardHistory.commit(broadcast ? { ...rest, broadcast } : rest, { action: 'broadcast' });
             setBroadcastOpen(false);
           }}
         />
@@ -1544,7 +1666,7 @@ export function DashboardWorkspace({
         title={t('workspaceClone')}
         // Compact, as a save writes it: the pretty-printed export form can be larger than
         // the size limit for a board that is well inside it.
-        source={{ text: serializeDefinition(working), name: t('cloneName', { name: heading }) }}
+            source={{ text: serializeDefinition(board), name: t('cloneName', { name: heading }) }}
         onCreated={(created) => {
           toast(t('created', { token: created }));
           setCloneOpen(false);

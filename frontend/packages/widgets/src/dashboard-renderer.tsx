@@ -44,6 +44,7 @@ import {
   type CanvasGrid,
   type CanvasSizing,
   type DashboardDefinition,
+  type DashboardInventory,
   type GridLength,
   type GridPlacement,
   type RelativePlacement,
@@ -68,12 +69,14 @@ import {
   WidgetTokenStyles,
   type WidgetRegistry,
 } from '@devicechain/widget-sdk';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 
 import { measurementSpan, takesHistorySeed } from './binding-policy';
 import { readsPeriodHistory } from './period-history';
 import { chartHistory, chartPresentation, wantsExactSeed } from './reading-options';
-import { BoardDevicePicker, OpenBoardContext } from './board-navigation';
+import { BoardDevicePicker, OpenBoardContext, PushStateContext } from './board-navigation';
+import type { StateNavigation } from './dashboard-state-view';
+import { BoardInventory } from './board-inventory';
 import { ConnectedWidget } from './connected-widget';
 import { TooltipScope } from './controls/tooltip';
 import {
@@ -91,6 +94,8 @@ import { DefaultImageHotspotActions } from './image-hotspot-actions';
 import { IncidentContext } from './incident-context';
 import type { TimeRangeControls } from './time-range-bar';
 import { BroadcastMotionContext } from './broadcast-motion';
+
+const DashboardStateView = lazy(() => import('./dashboard-state-view'));
 
 export interface DashboardRendererProps {
   definition: DashboardDefinition;
@@ -127,6 +132,8 @@ export interface DashboardRendererProps {
   // target slot's options. Omit alongside `select` for a static/edit/preview mount — the
   // selector then renders inert.
   candidates?: WidgetCandidates;
+  /** Live inventory reads and the host operation that unbinds the inventory's device slot. */
+  inventory?: { source: DashboardInventory; clear: (slot: string) => void };
   // Opens a published board in the host, with the chosen device and current range.
   openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
   // The IANA zone widgets print instants in. Omit for the viewer's own zone (every live
@@ -157,9 +164,18 @@ export interface DashboardRendererProps {
   readEventPage?: EventPageReader;
   /** Add motion decoration to the widgets in a visible broadcast scene. */
   broadcastMotion?: boolean;
+  stateNavigation?: StateNavigation;
 }
 
-export function DashboardRenderer({
+export function DashboardRenderer(props: DashboardRendererProps) {
+  return props.stateNavigation && props.definition.states?.length
+    ? <Suspense fallback={null}>
+        <DashboardStateView Layout={DashboardLayout} {...props} stateNavigation={props.stateNavigation} />
+      </Suspense>
+    : <DashboardLayout {...props} />;
+}
+
+export function DashboardLayout({
   definition,
   hub,
   registry: registryProp,
@@ -169,6 +185,7 @@ export function DashboardRenderer({
   sizing,
   select,
   candidates,
+  inventory,
   openBoard,
   timeZone,
   themeRoot,
@@ -178,7 +195,12 @@ export function DashboardRenderer({
   setAbsoluteTimeRange,
   readEventPage,
   broadcastMotion = false,
-}: DashboardRendererProps) {
+  breadcrumbs,
+  pushState,
+}: DashboardRendererProps & {
+  breadcrumbs?: ReactNode;
+  pushState?: { label: string; open: (id: string, token: string) => void };
+}) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
   // widget whose concrete selector did not change keeps its subscription.
@@ -203,6 +225,12 @@ export function DashboardRenderer({
   // so no live buffer (samples from after the window) and no held snapshot carries across it.
   const windowKey = windowTag(range);
   const incident = useMemo(() => ({ setAbsolute: setAbsoluteTimeRange, readEventPage }), [setAbsoluteTimeRange, readEventPage]);
+  const inventoryName = definition.inventorySlot;
+  const inventorySlot = inventoryName && definition.slots && Object.prototype.hasOwnProperty.call(definition.slots, inventoryName)
+    ? definition.slots[inventoryName] : undefined;
+  const showInventory = !!(inventory && select && inventoryName && inventorySlot?.type === 'device' && !inventorySlot.scope);
+  const inventoryBinding = showInventory && inventoryName && bindings && Object.prototype.hasOwnProperty.call(bindings, inventoryName)
+    ? bindings[inventoryName] : undefined;
 
   const { grid, background: bg, frame: canvasFrame } = definition.canvas;
   const effectiveSizing = sizing ?? definition.canvas.sizing;
@@ -260,10 +288,17 @@ export function DashboardRenderer({
       <WidgetSelectProvider select={select}>
         <WidgetCandidatesProvider candidates={candidates}>
         <OpenBoardContext.Provider value={navigate}>
+        <PushStateContext.Provider value={pushState}>
         <DefaultImageHotspotActions.Provider value={hotspotActions}>
         <div style={{ padding: lengths.padding }}>
+          {breadcrumbs}
+          {showInventory && inventory && inventoryName && inventorySlot && (
+            <BoardInventory key={inventoryName} name={inventoryName} slot={inventorySlot} source={inventory.source}
+              selected={inventoryBinding?.kind === 'device' ? inventoryBinding.deviceToken : undefined} clear={inventory.clear} />
+          )}
           {select && candidates && Object.entries(definition.slots ?? {}).map(([name, slot]) => (
-            slot.boardPicker && slot.type === 'device' && !slot.scope ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
+            slot.boardPicker && slot.type === 'device' && !slot.scope && !(showInventory && name === inventoryName)
+              ? <BoardDevicePicker key={name} name={name} slot={slot} /> : null
           ))}
           {/* The query container: its width is the grid's, so 100cqw below is the grid width. */}
           <div style={{ containerType: 'inline-size' }}>
@@ -307,6 +342,7 @@ export function DashboardRenderer({
           </div>
         </div>
         </DefaultImageHotspotActions.Provider>
+        </PushStateContext.Provider>
         </OpenBoardContext.Provider>
         </WidgetCandidatesProvider>
       </WidgetSelectProvider>

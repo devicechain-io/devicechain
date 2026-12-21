@@ -23,6 +23,7 @@ import type {
 } from './types';
 import { UNKNOWN_WIDGET_TYPE, WIDGET_TYPES, type KnownWidgetInstance } from './types';
 import { isRecord } from './is-record';
+import { dashboardWidgets } from './dashboard-states';
 
 const BUILTIN_TYPES: ReadonlySet<string> = new Set(WIDGET_TYPES);
 
@@ -138,9 +139,10 @@ export interface UnresolvedWidgetReport {
 // A publish gate uses it: loading, layout edits and draft saves stay possible, but a new
 // version should not be published while a widget cannot be resolved. A placeholder built
 // by an older parser (no reason) is reported as unregistered.
-export function unresolvedWidgets(definition: Pick<DashboardDefinition, 'widgets'>): UnresolvedWidgetReport[] {
+export function unresolvedWidgets(definition: Pick<DashboardDefinition, 'widgets' | 'states'>): UnresolvedWidgetReport[] {
   const out: UnresolvedWidgetReport[] = [];
-  for (const w of definition.widgets as readonly WidgetInstance[]) {
+  const widgets: readonly WidgetInstance[] = dashboardWidgets(definition);
+  for (const w of widgets) {
     if (w.type !== UNKNOWN_WIDGET_TYPE) continue;
     const storedType = typeof w.raw.type === 'string' ? w.raw.type : '';
     out.push({

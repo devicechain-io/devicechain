@@ -248,7 +248,15 @@ for a nonexpiring receipt. Reject late replies and retry with a fresh envelope.
    recheck deadline on the database clock, exact catalogue, tenant lifecycle,
    incarnation, placement, local purge floor, binding and canonical binding hash.
    Refuse conflicting epochs, mismatched stages, unavailable history and any
-   COMMITTED or RELEASED state for this epoch.
+   COMMITTED or RELEASED state for this epoch. Refuse a PREPARED abort whose
+   projection no longer matches the release it would restore. Restored, that
+   release would refuse every send, and nothing repairs the projection. The
+   recovery tests reach this with a projection written by hand (a SHADOW row
+   with no activation epoch). That is a control, not a sequence a tagged release
+   produces: a v1.18 refresh leaves activation_epoch set, and the v2.0
+   constraint refuses that for SHADOW. Writer admission must still hold before
+   an owner accepts PREPARE, not only before enforcement is armed, so that no
+   writer that ignores the stage moves the projection while it is open.
 3. In one transaction persist a tombstone keyed by tenant, incarnation and epoch
    with the original request ID, binding hash and exact ABORT bytes. For PREPARED,
    restore the before-image and remove only the matching stage. A never-staged
@@ -274,6 +282,27 @@ timestamps. A lock or read failure cannot authorize a write. Only owner COMMIT
 may install the staged revision. Test a delayed SHADOW refresh between UM COMMIT
 and owner ACK after a queued return is promoted behind ABORT. ACK must still
 advance the projection, and ordinary refresh must work again after stage removal.
+
+A command send takes the shared side of the same lock only to check the activation
+and any delivery hold. It commits that check and writes afterwards, so an owner
+step never waits on a device. Its attempt stays IN_FLIGHT until the holder settles
+it after the write, and PREPARE and COMMIT require no open attempt. A hold stops
+the sends that check after it. A send checked before it may still START until
+its start deadline: the absolute instant fixed when command-delivery granted the
+right. Every layer down to the transport carries that instant, or an earlier one
+of its own, and never re-bases a duration on its own clock, so a sender paused
+after the check gains nothing. Today the right never leaves command-delivery's
+process. A remote client, if one is ever added, fixes the instant on its own
+clock from the moment it sent the begin, deducts the clock uncertainty it can
+bound from Remaining, and refuses a reply it cannot bound, so the reply's
+transit time never extends the budget. The promise bounds the start of the write only.
+Once the broker request has started, its PubAck has a separate wait of up to five
+seconds. An HTTP pull answer is stricter: its write must also finish by the
+instant, which is the connection's write deadline.
+Every transaction that reads the activation under the fence opens at READ
+COMMITTED itself, whatever the database default, because a snapshot taken
+before the lock wait can predate the transition the fence admitted. A read
+inside a transaction its caller opened at a stricter level defers instead.
 
 A crash before decision commit requires another attempt. Afterwards, a replacement
 worker verifies the journal and sends only missing requests with fresh envelopes,
@@ -453,7 +482,7 @@ Also before enforcement is switched on:
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Make user-management and both owners agree on placement. Today user-management accepts a newer generation in the same group while the device-management and command-delivery owners still require the pinned generation exactly, so user-management can report a released request active that both owners refuse. All three must accept a newer generation only with continuity evidence: the same group now does not prove the tenant never moved away and back.
-* Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
+* Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.

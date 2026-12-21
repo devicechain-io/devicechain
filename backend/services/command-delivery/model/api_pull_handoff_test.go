@@ -167,17 +167,17 @@ func (f *pullHandoffFake) VerifyAuthorization(_ context.Context, reply handoff.E
 	return nil
 }
 
-func (p *pullFakeOnce) Consume(send func(time.Duration) error) error {
+func (p *pullFakeOnce) Consume(send func(time.Time) error) error {
 	if p.used {
 		return errors.New("already consumed")
 	}
 	p.used = true
 	if p.twice { // a wrapper that breaks its own contract
-		if err := send(time.Minute); err != nil {
+		if err := send(time.Now().Add(time.Minute)); err != nil {
 			return err
 		}
 	}
-	return send(time.Minute)
+	return send(time.Now().Add(time.Minute))
 }
 
 func (f *pullHandoffFake) SignSettlement(ctx context.Context, settlement handoff.Settlement,

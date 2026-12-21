@@ -353,8 +353,8 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error
 	}
-	var opts []*sql.TxOptions
-	if fenced {
+	opts := api.activationTx(q)
+	if fenced && opts == nil {
 		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
@@ -528,5 +528,5 @@ func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce
 		}
 		_, err = api.dispatchAdmission(tx, before, active, &current)
 		return err
-	})
+	}, api.activationTx(api.RDB.DB(ctx))...)
 }

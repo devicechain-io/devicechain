@@ -32,6 +32,7 @@
 // would misdescribe exactly which documents are protected.
 
 import {
+  dashboardWidgets,
   UNKNOWN_WIDGET_TYPE,
   validateOptions,
   type DashboardDefinition,
@@ -60,7 +61,7 @@ export interface DefinitionOptionIssue extends Omit<OptionIssue, 'widgetType'> {
 // A definition as this module reads it: only the widget list matters, so the fixture
 // tests and the console's in-flight editor state both satisfy it without either having
 // to be a fully parsed DashboardDefinition.
-type WidgetCarrier = Pick<DashboardDefinition, 'widgets'>;
+type WidgetCarrier = Pick<DashboardDefinition, 'widgets' | 'states'>;
 
 // validateDefinitionOptions reports every option issue on the board, in widget order.
 // An empty result means every widget's bag is one the renderer honors in full.
@@ -80,7 +81,7 @@ export function validateDefinitionOptions(
   definition: WidgetCarrier,
   options: DefinitionValidationOptions = {},
 ): DefinitionOptionIssue[] {
-  return definition.widgets.flatMap((widget) => {
+  return dashboardWidgets(definition).flatMap((widget) => {
     if (widget.type === UNKNOWN_WIDGET_TYPE) return [];
     const type = widget.type;
     const descriptor = descriptorFor(type, options.catalog);
@@ -134,12 +135,14 @@ function descriptorFor(type: string, catalog: WidgetCatalog | undefined): Widget
 // state write that would re-render the editor for no change.
 export function stripUnknownOptions<T extends WidgetCarrier>(definition: T, options: DefinitionValidationOptions = {}): T {
   let changed = false;
-  const widgets = definition.widgets.map((widget) => {
+  const strip = (widget: WidgetInstance) => {
     const stripped = stripUnknownWidgetOptions(widget, options.catalog);
     if (stripped !== widget) changed = true;
     return stripped;
-  });
-  return changed ? { ...definition, widgets } : definition;
+  };
+  const widgets = definition.widgets.map(strip);
+  const states = definition.states?.map((state) => ({ ...state, widgets: state.widgets.map(strip) }));
+  return changed ? { ...definition, widgets, ...(states ? { states } : {}) } : definition;
 }
 
 function stripUnknownWidgetOptions(widget: WidgetInstance, catalog: WidgetCatalog | undefined): WidgetInstance {

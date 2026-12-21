@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { withBindParams } from './deep-link';
+import { withStateStack } from './dashboard-states';
 import { isValidSpanSeconds, presetIdOf, rangeWindow, type TimeRangeState } from './time-range';
 
 export interface BoardTarget {
@@ -34,5 +35,5 @@ export function withBoardRange(search: string, range: TimeRangeState): URLSearch
 
 export function boardTargetParams(search: string, target: BoardTarget, range: TimeRangeState): URLSearchParams {
   const binds = target.slot && target.deviceToken ? { [target.slot]: target.deviceToken } : {};
-  return withBoardRange(withBindParams(search, binds), range);
+  return withBoardRange(withBindParams(withStateStack(search, []).toString(), binds), range);
 }

@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { openBoardLabel, useOpenBoard } from '../board-navigation';
+import { useDeviceNavigation } from '../board-navigation';
 
 // fleet-table -- one row per device of an anchor, one column per measurement. Each cell is that
 // DEVICE's own latest reading (the fleet feed keeps the device beside the value; the measurement
@@ -188,7 +188,8 @@ function Table({
   const range = useWidgetTimeRange();
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const openBoard = useOpenBoard(widget);
+  const navigation = useDeviceNavigation(widget);
+  const openBoard = navigation?.run;
   const drillTo = openBoard ?? (select && selectionTarget
     ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
     : undefined);
@@ -311,7 +312,7 @@ function Table({
                   <TooltipButton
                     type="button"
                     style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2 }}
-                    tip={openBoard ? openBoardLabel() : strings.drill(label)}
+                    tip={navigation?.label ?? strings.drill(label)}
                     onClick={() => drillTo(member.token)}
                   >
                     {label}
@@ -380,7 +381,7 @@ function Table({
                 <TooltipButton
                   type="button"
                   style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2, overflowWrap: 'anywhere' }}
-                  tip={openBoard ? openBoardLabel() : strings.drill(label)}
+                  tip={navigation?.label ?? strings.drill(label)}
                   onClick={() => drillTo(member.token)}
                 >
                   {label}

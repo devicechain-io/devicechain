@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { openBoardLabel, useOpenBoard } from '../board-navigation';
+import { useDeviceNavigation } from '../board-navigation';
 
 // map — the bound devices' last-known positions, on the location channel.
 //
@@ -187,8 +187,9 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   // it neither looks nor behaves clickable. Hook order: read before the early returns below.
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const openBoard = useOpenBoard(widget);
-  const openAction = openBoard ? openBoardLabel() : undefined;
+  const navigation = useDeviceNavigation(widget);
+  const openBoard = navigation?.run;
+  const openAction = navigation?.label;
   const pick: PickDevice | undefined = openBoard ??
     (select && selectionTarget
       ? (deviceToken) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })

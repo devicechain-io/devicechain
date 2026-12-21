@@ -10,9 +10,11 @@
 
 export * from './broadcast';
 export * from './broadcast-director';
+export * from './dashboard-states';
 
 export type {
   DashboardDefinition,
+  DashboardState,
   BoardTimeRange,
   Canvas,
   CanvasBackground,
@@ -150,6 +152,7 @@ export {
   resolveConcrete,
   setSlotScope,
   setBoardPicker,
+  setInventorySlot,
   setSlotCandidates,
   anchorSlotNames,
   type ConcreteSelector,
@@ -159,12 +162,15 @@ export {
 // a root context-selector (ADR-039 selection amendment).
 export { resolveSlotCandidates } from './candidates';
 export { createEntityLister } from './entity-lister';
+export { liveDashboardInventory } from './inventory';
+export type { DashboardInventory, InventoryGroup, InventoryPage, InventoryRow } from './inventory';
 
 export {
   WIDGET_TYPES,
   UNKNOWN_WIDGET_TYPE,
   CURRENT_SCHEMA_VERSION,
   PALETTE_SCHEMA_VERSION,
+  STATES_SCHEMA_VERSION,
   PLACEMENT_ANCHORS,
   PLACEMENT_MODES,
   RESERVED_PLACEMENT_MODES,

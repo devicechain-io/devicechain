@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"crypto/ed25519"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,6 +121,13 @@ func TestClaimsV20CDAbortFailsClosed(t *testing.T) {
 		"DELETE FROM control_activation_releases",
 		"CREATE TRIGGER fail_undo BEFORE DELETE ON control_activation_stages BEGIN SELECT RAISE(ABORT, 'late failure'); END",
 		"purge between stage and abort", "recreated tenant",
+		// A projection-mismatch control, set by hand: a SHADOW row with no
+		// activation epoch at the staged revision. No tagged release writes it (a
+		// v1.18 refresh leaves activation_epoch set, which the v2.0 constraint
+		// refuses for SHADOW). ABORT would restore an ENFORCE release that no
+		// longer matches the projection, and every send would then refuse, so
+		// the abort is refused instead.
+		"UPDATE control_admission_policies SET requested = 'SHADOW', effective = 'SHADOW', revision = 4, activation_epoch = NULL",
 	} {
 		t.Run(damage, func(t *testing.T) {
 			api, ctx := commandActivationFixture(t)
@@ -137,6 +145,11 @@ func TestClaimsV20CDAbortFailsClosed(t *testing.T) {
 			}
 			_, err := api.ApplyControlOperation(ctx, abortRequest(t, op, "cancel"))
 			require.Error(t, err)
+			if strings.HasPrefix(damage, "UPDATE control_admission_policies") {
+				require.ErrorIs(t, err, errAbortProjectionMismatch, "refused for the projection, not for another reason")
+			} else {
+				require.NotErrorIs(t, err, errAbortProjectionMismatch)
+			}
 			var n int64
 			require.NoError(t, db.Model(&j.ActivationAbort{}).Count(&n).Error)
 			require.Zero(t, n)
@@ -213,7 +226,7 @@ func TestClaimsV20CDHoldAllowsSettlement(t *testing.T) {
 		_, err = f.ReserveDispatch(f.ctx, f.request)
 		require.Error(t, err)
 		if begun {
-			require.Error(t, right.Consume(func(time.Duration) error { t.Fatal("held wire"); return nil }))
+			require.Error(t, right.Consume(func(time.Time) error { t.Fatal("held wire"); return nil }))
 		} else {
 			_, err = f.BeginSend(f.ctx, send)
 			require.Error(t, err)

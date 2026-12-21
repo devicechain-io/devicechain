@@ -101,6 +101,7 @@ function BulkChangeDetail({ token }: { token: string }) {
               )}
               {pacing && <Badge variant="outline" className="text-muted-foreground">{t('rateLimitPacing')}</Badge>}
             </div>
+            {pacing && <p className="text-sm text-muted-foreground">{t('rateLimitPacingDescription')}</p>}
             <dl className="space-y-2 text-sm">
               {change.pauseReason && (
                 <div><dt className="text-muted-foreground">{t('pauseReason')}</dt><dd>{change.pauseReason}</dd></div>

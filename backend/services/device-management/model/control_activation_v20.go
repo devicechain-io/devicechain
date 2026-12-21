@@ -271,13 +271,17 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 			}
 			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, func(previous *controlOwner) error {
 				if previous == nil {
-					if r.TenantId != "" || (p.TenantId != "" && (p.Effective != control.ModeShadow || p.ActivationEpoch != nil)) {
+					if r.TenantId != "" {
 						return errControlDeferred
 					}
+					if p.TenantId != "" && (p.Effective != control.ModeShadow || p.ActivationEpoch != nil) {
+						return errAbortProjectionMismatch
+					}
 				} else if previous.TenantId != tenant || previous.Incarnation != b.Incarnation || previous.ErasureEpoch != epoch || previous.Epoch >= b.Epoch ||
-					!ownerPlacement(previous.binding(), placement) ||
-					!previous.matchesRelease(r) || !p.matches(*previous) {
+					!ownerPlacement(previous.binding(), placement) || !previous.matchesRelease(r) {
 					return errControlDeferred
+				} else if !p.matches(*previous) {
+					return errAbortProjectionMismatch
 				}
 				var used int64
 				if err := tx.Model(&controlRelease{}).Where("tenant_id = ? AND request_id = ?", tenant, b.RequestID).Count(&used).Error; err != nil {
