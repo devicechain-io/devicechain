@@ -188,6 +188,8 @@ export interface WidgetConfigPanelProps {
   // slot. Undefined when the widget has no slot to filter.
   onCandidates?: (candidates: SlotCandidates | undefined) => void;
   onBoardPicker?: (enabled: boolean) => void;
+  inventorySlot?: string;
+  onInventorySlot?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -200,6 +202,8 @@ function WidgetConfigPanelBody({
   slots,
   onCandidates,
   onBoardPicker,
+  inventorySlot,
+  onInventorySlot,
   onChange,
   onDatasource,
   onFleet,
@@ -403,7 +407,8 @@ function WidgetConfigPanelBody({
             )}
 
             {onCandidates && slotName && slots && (
-              <SlotCandidatesFields slot={slots[slotName]} onCandidates={onCandidates} onBoardPicker={onBoardPicker} />
+              <SlotCandidatesFields slot={slots[slotName]} onCandidates={onCandidates} onBoardPicker={onBoardPicker}
+                inventory={inventorySlot === slotName} onInventorySlot={onInventorySlot} />
             )}
 
             {slotScoped ? (
@@ -749,10 +754,14 @@ function SlotCandidatesFields({
   slot,
   onCandidates,
   onBoardPicker,
+  inventory,
+  onInventorySlot,
 }: {
   slot: SlotDefinition | undefined;
   onCandidates: (candidates: SlotCandidates | undefined) => void;
   onBoardPicker?: (enabled: boolean) => void;
+  inventory: boolean;
+  onInventorySlot?: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation('dashboards');
   if (!slot || slot.scope) return null;
@@ -765,7 +774,14 @@ function SlotCandidatesFields({
           <Checkbox checked={!!slot.boardPicker} onCheckedChange={(checked) => onBoardPicker(checked === true)} />
           {t('widgetBoardPicker')}
         </label>
-        {slot.boardPicker && (
+        {onInventorySlot && <div>
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={inventory} onCheckedChange={(checked) => onInventorySlot(checked === true)} />
+            {t('widgetFleetInventory')}
+          </label>
+          <p className="text-xs text-muted-foreground">{t('widgetFleetInventoryHint')}</p>
+        </div>}
+        {(slot.boardPicker || inventory) && (
           <FormField label={t('widgetLabelPickerDeviceType')}>
             <EntityPicker kind={kind} value={slot.candidates?.deviceType ?? ''}
               onChange={(token) => onCandidates(token ? { deviceType: token } : undefined)} />

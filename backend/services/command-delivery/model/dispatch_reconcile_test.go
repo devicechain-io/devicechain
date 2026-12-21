@@ -603,7 +603,7 @@ func TestDispatchAuthorizationReachesTheHolder(t *testing.T) {
 	reply := right.Authorization()
 	require.Equal(t, h.OpAuthorize, reply.Certificate.Operation)
 	require.True(t, reply.Body.Grants(testDigest(send), send.Body.Attempts[0].Holder))
-	require.NoError(t, right.Consume(func(time.Duration) error { return nil }), "reading the answer spends nothing")
+	require.NoError(t, right.Consume(func(time.Time) error { return nil }), "reading the answer spends nothing")
 }
 
 func TestDispatchPendingDrainNamesTheAttempt(t *testing.T) {

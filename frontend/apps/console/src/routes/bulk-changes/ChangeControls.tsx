@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
-import type { BulkChangeReversalRequest, BulkChangeSafetyInput } from '@/gql/device-management/graphql';
+import type { BulkChangeReversalRequest, BulkChangeSafetyInput } from '@/gql/bulk-changes/graphql';
 import {
   abortBulkChange, pauseBulkChange, previewBulkChangeResume, previewBulkChangeReversal,
   resumeBulkChange, reverseBulkChange, startBulkChange, type BulkChange,

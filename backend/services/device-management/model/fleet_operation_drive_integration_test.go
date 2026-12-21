@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestFleetPostgresUndecidedErrorDoesNotAbortThePass(t *testing.T) {
@@ -81,6 +82,8 @@ func TestFleetPostgresConnectionLossRecordsARetry(t *testing.T) {
 	require.Equal(t, FleetPostingPlanned, line.Posting)
 	require.Equal(t, "CONNECTION_LOST", line.LastErrorCode)
 	require.Equal(t, int32(1), line.Attempts)
+	require.True(t, line.LastErrorAttempt.Valid)
+	require.Equal(t, line.Attempts, line.LastErrorAttempt.Int32)
 	require.True(t, line.NextAttemptAt.Valid)
 	require.Zero(t, p.attrCount(t, 0))
 	// The operation reports it as the last error the engine met, stamped on the database clock.
@@ -88,7 +91,41 @@ func TestFleetPostgresConnectionLossRecordsARetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "CONNECTION_LOST", rt.LastErrorCode)
 	require.True(t, rt.LastErrorAt.Valid)
+	require.True(t, line.LastErrorAt.Valid)
+	require.True(t, line.LastErrorAt.Time.Equal(rt.LastErrorAt.Time))
 	require.WithinDuration(t, fleetPGNow(t, p.api.RDB.DB(p.ctx)), rt.LastErrorAt.Time, time.Minute)
+}
+
+func TestFleetPostgresRetryTimestampFollowsTheLineLock(t *testing.T) {
+	p := newPostPG(t, "v1")
+	db := p.api.RDB.DB(p.ctx)
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	var line FleetOperationLine
+	lineID := p.lines[0].ID
+	require.NoError(t, holder.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&line, lineID).Error)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- p.api.RecordFleetLineRetry(p.ctx, lineID, "DEVICE_BUSY", time.Time{})
+	}()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		err := holder.Raw(`SELECT EXISTS (SELECT FROM pg_locks
+			WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked).Error
+		return err == nil && blocked
+	}, 10*time.Second, 10*time.Millisecond)
+	beforeRelease := fleetPGNow(t, holder)
+	require.NoError(t, holder.Commit().Error)
+	require.NoError(t, <-done)
+
+	require.NoError(t, db.First(&line, lineID).Error)
+	require.True(t, line.LastErrorAt.Valid)
+	require.False(t, line.LastErrorAt.Time.Before(beforeRelease))
+	rt, err := p.api.FleetOperationRuntimeOf(p.ctx, p.op)
+	require.NoError(t, err)
+	require.Equal(t, line.LastErrorAt, rt.LastErrorAt)
 }
 
 func TestFleetPostgresABusyHeadDoesNotStarveTheNextDueLine(t *testing.T) {

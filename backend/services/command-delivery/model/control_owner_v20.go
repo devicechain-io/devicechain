@@ -350,11 +350,17 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 					return err
 				}
 				if previous == nil {
-					if r.TenantId != "" || (p.TenantId != "" && (p.Effective != control.ModeShadow || p.ActivationEpoch != nil)) {
+					if r.TenantId != "" {
 						return errControlDeferred
 					}
-				} else if previous.TenantId != tenant || previous.Incarnation != b.Incarnation || previous.Epoch >= b.Epoch || previous.CommittedAt == nil ||
-					!previous.matchesRelease(r, p) {
+					if p.TenantId != "" && (p.Effective != control.ModeShadow || p.ActivationEpoch != nil) {
+						return errAbortProjectionMismatch
+					}
+				} else if previous.TenantId != tenant || previous.Incarnation != b.Incarnation || previous.Epoch >= b.Epoch || previous.CommittedAt == nil {
+					return errControlDeferred
+				} else if !p.matches(previous.ActivationBinding, true) {
+					return errAbortProjectionMismatch
+				} else if !previous.matchesRelease(r, p) {
 					return errControlDeferred
 				} else if err := api.currentBinding(tx, previous.ActivationBinding, now); err != nil {
 					return err

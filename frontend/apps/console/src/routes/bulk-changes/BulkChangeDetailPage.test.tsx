@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import type { BulkChange } from '@/lib/api/bulk-changes';
 import { formatDateTime } from '@/lib/format';
-import type { BulkChangeLinesQuery } from '@/gql/device-management/graphql';
+import type { BulkChangeLinesQuery } from '@/gql/bulk-changes/graphql';
 
 const { header, readContract, lines, gql } = vi.hoisted(() => ({
   header: vi.fn(), readContract: vi.fn(), lines: vi.fn(), gql: vi.fn(),
@@ -69,9 +69,11 @@ const line: BulkChangeLinesQuery['bulkChangeLines']['results'][number] = {
   code: null,
   detail: null,
   lastErrorCode: null,
+  lastErrorAt: null,
 };
 
 const lastErrorAt = '2026-12-15T12:01:02Z';
+const earlierErrorAt = '2026-12-15T11:14:00Z';
 
 function visit() {
   render(
@@ -140,7 +142,8 @@ describe('Bulk change detail', () => {
   it('shows a finished change and its applied line with a recovered error', async () => {
     header.mockResolvedValueOnce({ bulkChange: { ...change, lastErrorCode: 'DEADLOCK', lastErrorAt } });
     lines.mockResolvedValueOnce({
-      bulkChangeLines: { results: [{ ...line, lastErrorCode: 'DEADLOCK' }], pagination: { pageEnd: 1, totalRecords: 1 } },
+      bulkChangeLines: { results: [{ ...line, lastErrorCode: 'DEADLOCK', lastErrorAt: earlierErrorAt }],
+        pagination: { pageEnd: 1, totalRecords: 1 } },
     });
     visit();
 
@@ -149,8 +152,9 @@ describe('Bulk change detail', () => {
     const diagnostic = (await screen.findByText('Last error')).nextElementSibling as HTMLElement;
     expect(diagnostic.textContent).toContain('DEADLOCK');
     expect(within(diagnostic).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
-    expect(await screen.findByText('Recovered error · DEADLOCK')).toBeTruthy();
-    expect(screen.queryByText('Current retry error')).toBeNull();
+    const row = (await screen.findByText('Recovered error · DEADLOCK')).closest('tr')!;
+    expect(within(row).getByText(formatDateTime(earlierErrorAt)).getAttribute('datetime')).toBe(earlierErrorAt);
+    expect(screen.queryByText(/current retry error/i)).toBeNull();
   });
 
   it('keeps the latest historical error separate from a different line still retrying', async () => {
@@ -161,7 +165,8 @@ describe('Bulk change detail', () => {
     lines.mockResolvedValueOnce({
       bulkChangeLines: { results: [{ ...line, lastErrorCode: 'LOCK_TIMEOUT' }], pagination: { pageEnd: 1, totalRecords: 2 } },
     }).mockResolvedValueOnce({
-      bulkChangeLines: { results: [{ ...line, ordinal: 28, posting: 'PLANNED', lastErrorCode: 'DEVICE_BUSY' }],
+      bulkChangeLines: { results: [{ ...line, ordinal: 28, posting: 'PLANNED', settlement: null,
+        lastErrorCode: 'DEVICE_BUSY', lastErrorAt: earlierErrorAt }],
         pagination: { pageEnd: 1, totalRecords: 1 } },
     });
     visit();
@@ -171,19 +176,37 @@ describe('Bulk change detail', () => {
     expect(within(diagnostic).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
     expect(screen.getByText('Retrying').nextElementSibling?.textContent).toBe('1');
     expect(await screen.findByText('Recovered error · LOCK_TIMEOUT')).toBeTruthy();
-    expect(screen.queryByText('Current retry error')).toBeNull();
+    expect(screen.queryByText(/current retry error/i)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByText('Current retry error · DEVICE_BUSY')).toBeTruthy();
+    const row = (await screen.findByText('Current retry error · DEVICE_BUSY')).closest('tr')!;
+    expect(within(row).getByText(formatDateTime(earlierErrorAt)).getAttribute('datetime')).toBe(earlierErrorAt);
   });
+
+  it.each(['REFUSED', 'SKIPPED', 'CANCELLED', 'DISPATCHING', 'POSTING_UNKNOWN'] as const)(
+    'shows the recorded retry error and its time for a %s line',
+    async (posting) => {
+      lines.mockResolvedValueOnce({
+        bulkChangeLines: { results: [{ ...line, posting, settlement: null, lastErrorCode: 'DEVICE_BUSY', lastErrorAt }],
+          pagination: { pageEnd: 1, totalRecords: 1 } },
+      });
+      visit();
+
+      const row = (await screen.findByText('Last retryable error · DEVICE_BUSY')).closest('tr')!;
+      expect(within(row).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
+      expect(within(row).queryByText(/current retry error|recovered error/i)).toBeNull();
+    },
+  );
 
   it('shows no retry diagnostic before the first error', async () => {
     lines.mockResolvedValueOnce({
-      bulkChangeLines: { results: [line], pagination: { pageEnd: 1, totalRecords: 1 } },
+      bulkChangeLines: { results: [{ ...line, posting: 'PLANNED', settlement: null }],
+        pagination: { pageEnd: 1, totalRecords: 1 } },
     });
     visit();
 
-    expect(await screen.findByText('meter-27')).toBeTruthy();
-    expect(screen.queryByText(/last error code|current retry error|recovered error|last retryable error/i)).toBeNull();
+    const row = (await screen.findByText('meter-27')).closest('tr')!;
+    expect(within(row).getByText('—')).toBeTruthy();
+    expect(within(row).queryByText(/last error|current retry error|recovered error|last retryable error/i)).toBeNull();
   });
 
   it('shows RATE_LIMIT in a neutral pacing badge', async () => {
@@ -192,8 +215,9 @@ describe('Bulk change detail', () => {
     });
     visit();
 
-    const badge = await screen.findByText('Pacing: waiting for the rate limit');
+    const badge = await screen.findByText('Pacing');
     expect(badge.classList.contains('text-muted-foreground')).toBe(true);
+    expect(screen.getByText('Waiting for posting permits to become available for this change, its tenant, and the instance.')).toBeTruthy();
     expect(screen.getByText('Pacing since').nextElementSibling?.textContent).toBe(formatDateTime(lastErrorAt));
     expect(screen.queryByText('RATE_LIMIT')).toBeNull();
     expect(screen.queryByText('Waiting on a hold')).toBeNull();
@@ -229,11 +253,43 @@ describe('Bulk change detail', () => {
     visit();
 
     expect(await screen.findByText('Last error')).toBeTruthy();
-    expect(String(gql.mock.calls[1][1])).toContain('query BulkChangeWithoutRetryDiagnostics');
-    expect(String(gql.mock.calls[1][1])).not.toMatch(/lastErrorAt|retrying/);
+    const documents = gql.mock.calls.map(([, document]) => String(document));
+    const fallback = documents.find((document) => document.includes('query BulkChangeWithoutRetryDiagnostics'));
+    expect(fallback).toBeDefined();
+    expect(fallback).not.toMatch(/lastErrorAt|retrying/);
+    expect(screen.queryByText('Retrying')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(await screen.findByText('Last error')).toBeTruthy();
-    expect(screen.getByText(formatDateTime(lastErrorAt))).toBeTruthy();
+    expect(await screen.findByText(formatDateTime(lastErrorAt))).toBeTruthy();
+  });
+
+  it('keeps line diagnostics and pagination when an older responder lacks the line error time', async () => {
+    const message = 'Cannot query field "lastErrorAt" on type "BulkChangeLine".';
+    const { lastErrorAt: _missing, ...legacyLine } = line;
+    const pagination = { pageEnd: 1, totalRecords: 2 };
+    lines.mockRejectedValueOnce(new GraphQLRequestError(message, 200, [{ message }])).mockResolvedValueOnce({
+      bulkChangeLines: { results: [{ ...legacyLine, lastErrorCode: 'DEADLOCK' }], pagination },
+    }).mockResolvedValueOnce({
+      bulkChangeLines: { results: [{ ...line, ordinal: 28, lastErrorCode: 'DEVICE_BUSY', lastErrorAt }],
+        pagination: { pageEnd: 1, totalRecords: 1 } },
+    });
+    visit();
+
+    const row = (await screen.findByText('Recovered error · DEADLOCK')).closest('tr')!;
+    expect(row.querySelector('time')).toBeNull();
+    const lineDocuments = () => gql.mock.calls.map(([, document]) => String(document))
+      .filter((document) => document.includes('query BulkChangeLines'));
+    expect(lineDocuments()[0]).toMatch(/lastErrorAt/);
+    expect(lineDocuments()[1]).toContain('query BulkChangeLinesWithoutErrorTime');
+    expect(lineDocuments()[1]).not.toMatch(/lastErrorAt/);
+    expect(lines.mock.calls[0]).toEqual(lines.mock.calls[1]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    const nextRow = (await screen.findByText('Recovered error · DEVICE_BUSY')).closest('tr')!;
+    expect(within(nextRow).getByText(formatDateTime(lastErrorAt)).getAttribute('datetime')).toBe(lastErrorAt);
+    expect(lineDocuments()[2]).toMatch(/lastErrorAt/);
+    expect(lines).toHaveBeenLastCalledWith({
+      token: 'rollout', criteria: { pageNumber: 1, pageSize: 20, afterOrdinal: 27 },
+    });
   });
 
   it('shows the contract, operation totals and only planned counts per wave', async () => {

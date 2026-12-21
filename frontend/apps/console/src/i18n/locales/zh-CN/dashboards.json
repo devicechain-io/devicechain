@@ -1,4 +1,6 @@
 {
+  "widgetFleetInventory": "浏览设备清单",
+  "widgetFleetInventoryHint": "在实时仪表板中为此槽位显示分页设备清单、资产树和设备组。",
   "states": "状态",
   "stateLayout": "要编辑的布局",
   "stateOverview": "概览",
