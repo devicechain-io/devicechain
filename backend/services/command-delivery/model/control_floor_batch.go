@@ -109,8 +109,9 @@ const (
 )
 
 // readFloorBatch reads each tenant's floor from device-management until ctx ends.
-func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string) ([]control.ClaimFloor, []floorAttempt) {
-	facts := make([]control.ClaimFloor, len(tenants))
+func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string) ([]floorObservation, []floorAttempt) {
+	facts := make([]floorObservation, len(tenants))
+	signed, _ := api.ControlEvidence.(continuityFloorReader)
 	attempts := make([]floorAttempt, len(tenants))
 	// The existing device-management evidence pool admits two reads at once.
 	const concurrency = 2
@@ -123,11 +124,11 @@ func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string)
 					continue
 				}
 				call, cancel := context.WithTimeout(tctx, dispatchFloorReadTime)
-				fact, err := api.readControlFloor(call)
+				obs, err := api.readFloorObservation(call, signed)
 				cancel()
 				switch {
-				case err == nil && fact.Valid() && fact.Tenant == tenants[i]:
-					facts[i], attempts[i] = fact, floorRead
+				case err == nil && obs.fact.Valid() && obs.fact.Tenant == tenants[i] && (signed == nil || obs.evidence != nil):
+					facts[i], attempts[i] = obs, floorRead
 				case ctx.Err() == nil: // Otherwise the pass ended, not this tenant's own time.
 					attempts[i] = floorFailed
 				}
@@ -140,7 +141,7 @@ func (api *Api) readFloorBatch(ctx context.Context, group int, tenants []string)
 
 // writeFloorBatch stores the facts in one statement. If that fails it stores them one by
 // one, and returns the tenants whose own row was refused.
-func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, tenants []string, facts []control.ClaimFloor) (refused []string, err error) {
+func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, tenants []string, facts []floorObservation) (refused []string, err error) {
 	// Take the same fence as WithCapture, once for the batch. Resolve the
 	// incarnation under it and reject observations predating a completed purge.
 	if tx.Dialector.Name() == "postgres" {
@@ -171,23 +172,40 @@ func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, ten
 			return nil, err
 		}
 	}
+	// All statements must still be current after the locks. One clock
+	// round trip per row would consume the page's reserved write budget.
+	now, err := api.floorRouteTime(tx)
+	if err != nil {
+		return nil, err
+	}
 	rows := make([]commandControlFloor, 0, len(facts))
-	for i, fact := range facts {
+	for i, obs := range facts {
+		fact := obs.fact
 		tenant := tenants[i]
-		placement := api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant))
-		if !fact.Valid() || fact.Tenant != tenant || fact.Group != group || placement.Group != group ||
-			slices.Contains(busy, tenant) {
+		if !fact.Valid() || slices.Contains(busy, tenant) {
+			// Failed reads are ranked by the caller. A locked row is still pending.
+			continue
+		}
+		tctx := core.WithTenant(ctx, tenant)
+		placement := api.RDB.EvidencePlacementOf(tctx)
+		if fact.Tenant != tenant || fact.Group != group || placement.Group != group {
+			refused = append(refused, tenant)
 			continue
 		}
 		var epoch int64
 		if purge, found := latest[tenant]; found {
 			if purge.CompletedAt == nil || !fact.ObservedAt.After(*purge.CompletedAt) {
+				refused = append(refused, tenant)
 				continue
 			}
 			epoch = purge.Epoch.UnixMicro()
 		}
-		route, err := api.floorRoute(ctx, tx, dispatchTenantEpoch{tenant: tenant, epoch: epoch, placement: placement})
-		if err != nil || !acceptsFloor(route, fact) {
+		if obs.evidence != nil {
+			tctx = obs.evidence
+		}
+		route, err := api.floorRouteAt(tctx, dispatchTenantEpoch{tenant: tenant, epoch: epoch, placement: placement}, now)
+		if err != nil || obs.evidence != nil && route.Floors == nil || !acceptsFloor(route, fact) {
+			refused = append(refused, tenant)
 			continue
 		}
 		row := observedFloor(fact, epoch, true)
@@ -195,14 +213,14 @@ func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, ten
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
-		return nil, nil
+		return refused, nil
 	}
 	store := func(rows []commandControlFloor) error {
 		// A savepoint, so that a refusal costs no more than its own rows.
 		return tx.Transaction(func(tx *gorm.DB) error { return tx.Clauses(floorConflict(true)).Create(&rows).Error })
 	}
 	if store(rows) == nil {
-		return nil, nil
+		return refused, nil
 	}
 	for _, row := range rows {
 		if err := store([]commandControlFloor{row}); err != nil {
