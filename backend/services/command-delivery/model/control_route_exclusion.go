@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -119,15 +120,18 @@ func legacyRouteOf(ctx context.Context) string {
 // COMMITTED. That statement's snapshot then postdates the lock grant, which postdates any
 // CLOSING commit it waited for. Under a transaction snapshot taken before the wait, the claim
 // would read the route as open and commit after the closure counted its SENT rows.
-const routeLock = `SELECT current_setting('transaction_isolation') FROM (SELECT %s(hashtextextended(? || chr(31) || ?, 20270410000051))) l`
+const (
+	routeLockShared    = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended(? || chr(31) || ?, 20270410000051))) l`
+	routeLockExclusive = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock(hashtextextended(? || chr(31) || ?, 20270410000051))) l`
+)
 
 func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
-	fn := "pg_advisory_xact_lock_shared"
-	if exclusive {
-		fn = "pg_advisory_xact_lock"
-	}
 	var isolation string
-	if err := tx.Raw(fmt.Sprintf(routeLock, fn), tenant, route).Row().Scan(&isolation); err != nil {
+	query := tx.Raw(routeLockShared, tenant, route)
+	if exclusive {
+		query = tx.Raw(routeLockExclusive, tenant, route)
+	}
+	if err := query.Row().Scan(&isolation); err != nil {
 		return err
 	}
 	if isolation != "read committed" {
@@ -291,13 +295,20 @@ func (api *Api) SettleCommandRoute(ctx context.Context, route string) (CommandRo
 // readiness was read before the stage, and nothing rereads the route before release.
 // Only a tenant back in SHADOW, with no stage, no hold and every identity released to
 // SHADOW, may reopen.
-const routeReopenFenced = `SELECT
- EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages WHERE tenant_id = @tenant) OR
- EXISTS (SELECT 1 FROM "command-delivery".control_delivery_holds WHERE tenant_id = @tenant) OR
- EXISTS (SELECT 1 FROM "command-delivery".control_admission_policies WHERE tenant_id = @tenant
-         AND (effective <> 'SHADOW' OR activation_epoch IS NOT NULL)) OR
- EXISTS (SELECT 1 FROM "command-delivery".control_activation_identities WHERE tenant_id = @tenant
-         AND (state <> 'RELEASED' OR target <> 'SHADOW'))`
+func routeReopenFenced(tx *gorm.DB, tenant string) (bool, error) {
+	for _, q := range []*gorm.DB{
+		tx.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant),
+		tx.Model(&controljournal.DeliveryHold{}).Where("tenant_id = ?", tenant),
+		tx.Model(&controljournal.Policy{}).Where("tenant_id = ? AND (effective <> ? OR activation_epoch IS NOT NULL)", tenant, control.ModeShadow),
+		tx.Model(&commandIdentity{}).Where("tenant_id = ? AND (state <> ? OR target <> ?)", tenant, controljournal.OwnerReleased, control.ModeShadow),
+	} {
+		var n int64
+		if err := q.Count(&n).Error; err != nil || n != 0 {
+			return true, err
+		}
+	}
+	return false, nil
+}
 
 // ReopenCommandRoute lifts the refusal. It keeps the record, so the next closure starts at
 // a new generation and a reader can tell the two apart.
@@ -309,8 +320,8 @@ func (api *Api) ReopenCommandRoute(ctx context.Context, route, actor, reason str
 		if row.TenantId == "" || row.State == RouteOpen {
 			return nil
 		}
-		var fenced bool
-		if err := tx.Raw(routeReopenFenced, sql.Named("tenant", key.tenant)).Row().Scan(&fenced); err != nil {
+		fenced, err := routeReopenFenced(tx, key.tenant)
+		if err != nil {
 			return err
 		}
 		if fenced {

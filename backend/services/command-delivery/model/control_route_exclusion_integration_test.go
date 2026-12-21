@@ -143,11 +143,13 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 		`INSERT INTO control_activation_stages (tenant_id, prepared_epoch, prepared_revision) VALUES ('acme', 2, 2)`,
 		`INSERT INTO control_delivery_holds VALUES ('acme', 1, 1, sha256('binding'), NULL)`,
 		`INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, activation_epoch) VALUES ('acme', 'ENFORCE', 'ENFORCE', 2, 2)`,
+		`INSERT INTO control_activation_identities (tenant_id, incarnation, placement_group, placement_epoch, erasure_epoch,
+ epoch, revision, request_id, target, binding_hash, state, prepared_at) VALUES ('acme', 1, 0, 0, 0, 2, 2, 'open', 'SHADOW', sha256('b'), 'PREPARED', now())`,
 	} {
 		require.NoError(t, sys.Exec(fence).Error)
 		_, err := api.ReopenCommandRoute(ctx, RouteMarkCommandSent, "ops", "restore")
 		require.ErrorIs(t, err, ErrCommandRouteFenced, fence)
-		require.NoError(t, sys.Exec(`TRUNCATE control_activation_stages, control_delivery_holds, control_admission_policies`).Error)
+		require.NoError(t, sys.Exec(`TRUNCATE control_activation_stages, control_delivery_holds, control_admission_policies, control_activation_identities`).Error)
 	}
 	reopened, err := api.ReopenCommandRoute(ctx, RouteMarkCommandSent, "ops", "restore")
 	require.NoError(t, err)
