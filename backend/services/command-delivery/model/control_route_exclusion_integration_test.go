@@ -8,9 +8,11 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
@@ -180,6 +182,21 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 	require.NoError(t, sys.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ?", "acme", RouteMarkCommandSent).
 		Update("generation", 1).Error)
 	require.True(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded)
+	// Settle does not report such a record as settled; close restarts it, CLOSING, at a new
+	// generation, and it settles again.
+	require.NoError(t, sys.Exec(`UPDATE "command-delivery".control_route_exclusions SET closing_at = closing_at - interval '1 second' WHERE tenant_id = 'acme' AND route = ?`, RouteMarkCommandSent).Error)
+	_, err = api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	require.ErrorIs(t, err, ErrCommandRouteEvidenceInvalid)
+	recovered, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "repair")
+	require.NoError(t, err)
+	require.Equal(t, RouteClosing, recovered.State)
+	require.EqualValues(t, 2, recovered.Generation)
+	_, won, err = api.MarkSentByToken(ctx, "a2")
+	require.ErrorIs(t, err, ErrCommandRouteExcluded, "the refusal holds through the repair")
+	recovered, err = api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	require.NoError(t, err)
+	require.Equal(t, RouteClosed, recovered.State)
+	require.True(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded)
 
 	// Nothing reopens the route while an activation could rely on it.
 	for _, fence := range []string{
@@ -194,6 +211,8 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 		require.ErrorIs(t, err, ErrCommandRouteFenced, fence)
 		require.NoError(t, sys.Exec(`TRUNCATE control_activation_stages, control_delivery_holds, control_admission_policies, control_activation_identities`).Error)
 	}
+	// A hold already returned is kept as history and fences nothing, as at the delivery gate.
+	require.NoError(t, sys.Exec(`INSERT INTO control_delivery_holds VALUES ('acme', 1, 1, sha256('binding'), 2)`).Error)
 	reopened, err := api.ReopenCommandRoute(ctx, RouteMarkCommandSent, "ops", "restore")
 	require.NoError(t, err)
 	require.Equal(t, RouteOpen, reopened.State)
@@ -203,7 +222,7 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 	require.True(t, won, "a reopened route claims again")
 	closing, err = api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "retire again")
 	require.NoError(t, err)
-	require.EqualValues(t, 2, closing.Generation, "a new closure is a new generation")
+	require.EqualValues(t, 3, closing.Generation, "a new closure is a new generation")
 
 	// A purge erases the record with the tenant. A record surviving from before the
 	// purge would no longer match the binding, and would not count.
@@ -230,7 +249,7 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 	restarted, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "new incarnation")
 	require.NoError(t, err)
 	require.Equal(t, RouteClosing, restarted.State, "the refusal restarts, it does not lapse")
-	require.EqualValues(t, 3, restarted.Generation)
+	require.EqualValues(t, 4, restarted.Generation)
 	require.Equal(t, now.UnixMicro(), restarted.ErasureEpoch)
 }
 
@@ -332,9 +351,84 @@ func TestClaimsV20CDRouteFenceDormantPostgres(t *testing.T) {
 	require.NoError(t, err, "a dormant claim does not wait on the route's table")
 	require.True(t, won)
 
+	// Settle and reopen are refused before they look at the table, as close is: an off
+	// build must not finish or lift a closure its claims do not honour.
+	_, err = api.SettleCommandRoute(claimCtx, RouteMarkCommandSent)
+	require.ErrorIs(t, err, ErrCommandRouteClosureUnavailable)
+	_, err = api.ReopenCommandRoute(claimCtx, RouteMarkCommandSent, "ops", "back")
+	require.ErrorIs(t, err, ErrCommandRouteClosureUnavailable)
+
 	enableRouteExclusion(t, true)
 	_, won, err = api.MarkSentByToken(claimCtx, "d2")
 	require.ErrorIs(t, err, ErrCommandRouteBusy, "the control: the engaged fence reads the table, and its own bound ends the wait before the context does")
 	require.False(t, won)
 	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "d2"))
+}
+
+// The fenced claim on the path an enforcing build takes: the activation check is on and the
+// database defaults to REPEATABLE READ, so the claim's transaction is opened READ COMMITTED by
+// the activation read, not by the fence. The fence narrows lock_timeout for its own statements
+// only: the claim's UPDATE runs under the session's own setting, and so does the session's
+// next transaction after the fence refused one.
+func TestClaimsV20CDRouteFenceUnderActivationPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsroutestrict")
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionContinue
+	}
+	require.NotNil(t, api.activationTx(api.RDB.DB(ctx)), "the claim must take the activation path")
+	routeCommand(t, api, ctx, "s1")
+	routeCommand(t, api, ctx, "s2")
+	for name, value := range map[string]string{"default_transaction_isolation": "repeatable read", "lock_timeout": "7s"} {
+		require.NoError(t, sys.Exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET `+name+` = %L', current_database(), '`+value+`'); END $$`).Error)
+	}
+	t.Cleanup(func() {
+		reset := sys.WithContext(core.WithSystemContext(context.Background()))
+		for _, name := range []string{"default_transaction_isolation", "lock_timeout"} {
+			_ = reset.Exec(fmt.Sprintf(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %%I RESET %s', current_database()); END $$`, name)).Error
+		}
+	})
+	pool, err := sys.DB()
+	require.NoError(t, err)
+	pool.SetMaxIdleConns(0) // reconnect so the new defaults apply
+	pool.SetMaxIdleConns(10)
+	// Two connections: maintenance holds one below, so the claim and the read after it
+	// share the other.
+	pool.SetMaxOpenConns(2)
+	t.Cleanup(func() { pool.SetMaxOpenConns(0) })
+	var level, timeout string
+	require.NoError(t, sys.Raw("SELECT current_setting('transaction_isolation'), current_setting('lock_timeout')").Row().Scan(&level, &timeout))
+	require.Equal(t, "repeatable read", level)
+	require.Equal(t, "7s", timeout)
+
+	type inside struct{ level, timeout string }
+	seen := make(chan inside, 4)
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:route_strict_settings", func(tx *gorm.DB) {
+		if tx.Statement.Table != "commands" {
+			return
+		}
+		var got inside
+		if err := tx.Statement.ConnPool.QueryRowContext(tx.Statement.Context,
+			"SELECT current_setting('transaction_isolation'), current_setting('lock_timeout')").Scan(&got.level, &got.timeout); err != nil {
+			got.level = err.Error()
+		}
+		seen <- got
+	}))
+	t.Cleanup(func() { _ = api.RDB.Database.Callback().Update().Remove("test:route_strict_settings") })
+
+	_, won, err := api.MarkSentByToken(ctx, "s1")
+	require.NoError(t, err)
+	require.True(t, won)
+	require.Equal(t, inside{"read committed", "7s"}, <-seen, "the claim's UPDATE runs read committed under the session's own lock_timeout")
+
+	maintenance := sys.Begin()
+	defer maintenance.Rollback()
+	require.NoError(t, maintenance.Exec(`LOCK TABLE "command-delivery".control_route_exclusions IN ACCESS EXCLUSIVE MODE`).Error)
+	_, won, err = api.MarkSentByToken(ctx, "s2")
+	require.ErrorIs(t, err, ErrCommandRouteBusy)
+	require.False(t, won)
+	require.Empty(t, seen, "a refused claim writes nothing")
+	require.NoError(t, sys.Raw("SELECT current_setting('lock_timeout')").Row().Scan(&timeout))
+	require.Equal(t, "7s", timeout, "the session that took the refusal keeps its own lock_timeout")
+	require.NoError(t, maintenance.Rollback().Error)
+	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "s2"))
 }

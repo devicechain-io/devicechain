@@ -31,6 +31,7 @@ every ID already on `main`.
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
 | 20270410000011 | user-management | admission policy guard for open epochs |
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
+| 20270413000051 | command-delivery | durable route exclusion records |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -425,8 +426,9 @@ all exclusions established.
 `control_route_exclusions` holds one row per tenant and route, keyed by
 generation and bound to placement group, placement epoch and erasure epoch.
 Only a build that can enforce writes or reads it: with enforcement compiled
-off, `CloseCommandRoute` refuses with `ErrCommandRouteClosureUnavailable`
-and a legacy claim issues exactly the statements it did before the record
+off, `CloseCommandRoute`, `SettleCommandRoute` and `ReopenCommandRoute` all
+refuse with `ErrCommandRouteClosureUnavailable` before touching the table (an
+off build must not settle or lift a closure its claims ignore), and a legacy claim issues exactly the statements it did before the record
 existed, so a dormant build gains no dependency on the table.
 `CloseCommandRoute` writes CLOSING under the route's exclusive advisory lock.
 Each legacy claim takes the same lock shared, then reads the row in a later
@@ -443,15 +445,18 @@ the route and proves nothing. Settling needs a moment with nothing SENT:
 every command answered, cancelled or reconciled by the stranded-command
 pass, and none sent meanwhile. Readiness reports the route excluded only for
 a CLOSED row whose digest matches and whose binding is the tenant's current
-one. A purge sweeps the row. A stale row still refuses claims until it is
+one. Settling a CLOSED row whose digest no longer matches returns
+`ErrCommandRouteEvidenceInvalid`; closing it again restarts it CLOSING at a
+new generation, so the refusal holds while it settles again. A purge sweeps the row. A stale row still refuses claims until it is
 closed again at a new generation. `ReopenCommandRoute` also takes the owner
-lock, after the route lock, and refuses while the tenant has a stage, a
-delivery hold, a policy other than plain SHADOW, or an identity not released
+lock, after the route lock, and refuses while the tenant has a stage, an
+outstanding delivery hold (a returned one is history), a policy other than plain SHADOW, or an identity not released
 to SHADOW. So once the stage exists the closure holds through release.
 PREPARE does not reread the record: a reopen that commits after readiness
 read CLOSED and before the stage is installed is caught only by the next
 census, which then refuses to advance, and the tenant stays staged until the
-route is closed and settled again or the activation is aborted. A
+route is closed and settled again or the activation is aborted. Closing that
+gap is listed below, before enforcement. A
 previous-release pod does not know the record. The census refuses
 activation while one runs, and GRANTS_CLEAR at the stage still requires
 every SENT row to settle. A caller may still hold a command it took before
@@ -508,6 +513,7 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
+* Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Make user-management and both owners agree on placement. User-management now proves continuity from its placement intervals; the device-management and command-delivery owners still require the pinned generation exactly, so after an unrelated generation advance user-management can report a released request active that both owners refuse. The owners may accept a newer generation only against a fresh signed continuity statement from user-management, verified after their own lock waits. Their erasure identity is unaffected: it is the local purge epoch, and placement only keys the comparison.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
