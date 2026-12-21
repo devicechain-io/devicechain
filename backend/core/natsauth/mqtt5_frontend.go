@@ -85,6 +85,7 @@ func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, 
 	g.publish(messaging.MQTT5AuthorizeSubject(i), messaging.MQTT5HealthSubject(i), messaging.MQTT5MemberSubject(i, "*"),
 		messaging.MQTT5OwnerSubject(i), messaging.MQTT5ControlReply(i, "*"), messaging.MQTT5PresenceSubject(i))
 	g.publish(MQTT5StampedAuthorizeSubject(i), MQTT5StampedHealthSubject(i))
+	g.publish(messaging.MQTT5PolicySubject(i))
 	locks := messaging.KvStreamName(messaging.LockBucketName(i))
 	g.api("STREAM.INFO."+locks, "DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(i))
 	g.subscribe(messaging.MQTT5ControlSubject(i, "*"))
@@ -121,7 +122,8 @@ func mqtt5ResponderPermissions(instance string, p Permissions) Permissions {
 		jsAPI+"STREAM.INFO."+messaging.MQTT5ReplayStream(instance),
 		messaging.MQTT5ControlSubject(instance, "*"), jsAPI+"STREAM.INFO."+locks)
 	p.Subscribe.Allow = append(p.Subscribe.Allow, messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
-		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance), messaging.MQTT5ControlReply(instance, "*"))
+		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance), messaging.MQTT5PolicySubject(instance),
+		messaging.MQTT5ControlReply(instance, "*"))
 	slices.Sort(p.Publish.Allow)
 	slices.Sort(p.Subscribe.Allow)
 	p.Publish.Allow = slices.Compact(p.Publish.Allow)

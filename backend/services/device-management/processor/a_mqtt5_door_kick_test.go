@@ -243,6 +243,12 @@ type doorReply struct {
 // mutate, and returns the reply, or nil when none arrives within wait.
 func sendDoor(t *testing.T, rig *previewDoorRig, wait time.Duration, mutate func(*messaging.MQTT5DoorRequest)) *doorReply {
 	t.Helper()
+	return sendDoorOn(t, rig, messaging.MQTT5AuthorizeSubject(previewInstance), wait, mutate)
+}
+
+// sendDoorOn is sendDoor on the given route.
+func sendDoorOn(t *testing.T, rig *previewDoorRig, subject string, wait time.Duration, mutate func(*messaging.MQTT5DoorRequest)) *doorReply {
+	t.Helper()
 	key, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	defer key.Wipe()
@@ -265,7 +271,7 @@ func sendDoor(t *testing.T, rig *previewDoorRig, wait time.Duration, mutate func
 	sub, err := rig.authorizer.NC.SubscribeSync(reply)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, rig.authorizer.NC.PublishRequest(messaging.MQTT5AuthorizeSubject(previewInstance), reply, sealed))
+	require.NoError(t, rig.authorizer.NC.PublishRequest(subject, reply, sealed))
 	msg, err := sub.NextMsg(wait)
 	if errors.Is(err, nats.ErrTimeout) {
 		return nil
