@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -34,6 +35,15 @@ func (commandControlFloor) TableName() string { return "command_control_floors" 
 func (f commandControlFloor) sameVersion(other commandControlFloor) bool {
 	return f.Presence == other.Presence && f.Generation == other.Generation &&
 		f.CoverageEpoch == other.CoverageEpoch && f.SourceEpoch == other.SourceEpoch
+}
+
+// supersededBy reports that stored is the same key and that floorConflict keeps it over f.
+func (f commandControlFloor) supersededBy(stored commandControlFloor) bool {
+	if stored.TenantId != f.TenantId || stored.PlacementEpoch != f.PlacementEpoch || stored.Incarnation != f.Incarnation {
+		return false
+	}
+	return stored.ObservedAt.After(f.ObservedAt) || stored.SourceEpoch > f.SourceEpoch ||
+		stored.SourceEpoch == f.SourceEpoch && (stored.Generation > f.Generation || stored.CoverageEpoch > f.CoverageEpoch)
 }
 
 type commandControlVerdict struct {
@@ -113,6 +123,22 @@ func (api *Api) ObserveControlFloor(ctx context.Context, fact control.ClaimFloor
 	return api.ingestControlFloor(ctx, fact, false)
 }
 
+// errFloorPlacement refuses a floor that names another placement than the tenant's.
+var errFloorPlacement = fmt.Errorf("%w: the claim floor belongs to another placement", errControlDeferred)
+
+// SettleControlFloor applies a broker fact and reports whether its delivery is finished. One
+// for another placement is: no redelivery can make it apply, and the corrective pass reads
+// the tenant's own floor. Under enforcement the fact names the logical generation, which
+// can differ from this store's physical one, so only the signed route may judge it.
+func (api *Api) SettleControlFloor(ctx context.Context, fact control.ClaimFloor) bool {
+	place := api.RDB.EvidencePlacementOf(ctx)
+	if place.Group != fact.Group || !api.checksControl() && place.Generation != fact.Placement {
+		return true
+	}
+	err := api.ObserveControlFloor(ctx, fact)
+	return err == nil || errors.Is(err, errFloorPlacement)
+}
+
 func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor, corrective bool) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	placement := api.RDB.EvidencePlacementOf(ctx)
@@ -137,14 +163,23 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 			return rdb.ErrTenantPurged
 		}
 		route, err := api.floorRoute(ctx, tx, key)
-		if err != nil || !acceptsFloor(route, fact) {
+		if err != nil {
 			return errControlDeferred
+		}
+		if !acceptsFloor(route, fact) {
+			return errFloorPlacement
 		}
 		key.pin = route.Pin
 		row = observedFloor(fact, key.epoch, corrective)
 		row.PlacementEpoch = key.pin
-		res, err = persistControlFloor(tx, row, corrective)
-		return err
+		if res, err = persistControlFloor(tx, row, corrective); err != nil {
+			return err
+		}
+		// The upsert may have waited for another writer past the evidence's deadline.
+		if after, err := api.floorRoute(ctx, tx, key); err != nil || after.Pin != route.Pin || !acceptsFloor(after, fact) {
+			return errControlDeferred
+		}
+		return nil
 	})
 	if err != nil {
 		return err
