@@ -106,6 +106,10 @@ func TestQoS1RetryAndWorkerCrashReachDownstreamOnce(t *testing.T) {
 	require.Equal(t, id, got.Header.Get(nats.MsgIdHdr))
 	require.Equal(t, qos1Subject, got.Subject)
 	require.Equal(t, "original", string(got.Data))
+	accepted, ok := messaging.DevicePublishedAt(messaging.Message{AppendTime: got.Time,
+		Headers: map[string]string{messaging.HeaderDeviceAcceptedAt: got.Header.Get(messaging.HeaderDeviceAcceptedAt)}})
+	require.True(t, ok, "the copy states when the queue accepted the publish")
+	require.True(t, accepted.Equal(meta.Timestamp), "stated %v, accepted %v, copied %v", accepted, meta.Timestamp, got.Time)
 }
 
 func qos1Healthy() bool { return true }

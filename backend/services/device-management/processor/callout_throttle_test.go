@@ -56,6 +56,8 @@ type throttleRig struct {
 	clock    *stepClock
 	counter  *prometheus.CounterVec
 	resolves atomic.Int32
+	// replacements counts the replacement reads, which only a granted connect makes.
+	replacements atomic.Int32
 	// tenants is the context tenant of every lookup, in order.
 	tenantsMu sync.Mutex
 	tenants   []string
@@ -70,7 +72,7 @@ func newThrottleRig(t *testing.T, opts ...credential.Option) *throttleRig {
 		clock:   &stepClock{now: time.Unix(1_780_000_000, 0)},
 		counter: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "checks_total"}, []string{"kind", "outcome"}),
 	}
-	api := fakeAuthApi{secret: storedSecret, resolves: &rig.resolves,
+	api := fakeAuthApi{secret: storedSecret, resolves: &rig.resolves, replacements: &rig.replacements,
 		authFn: func(ctx context.Context, p *model.PresentedCredential) (*model.Device, error) {
 			tenant, _ := core.TenantFromContext(ctx)
 			rig.tenantsMu.Lock()
@@ -384,5 +386,27 @@ func TestNewCalloutResponderRequiresChecker(t *testing.T) {
 	r, err := NewCalloutResponder(nil, fakeAuthApi{}, nil, creds.IssuerSeed, "inst-1", nil, noFence)
 	if !errors.Is(err, errNoCredentialChecker) || r != nil {
 		t.Fatalf("got (%v, %v), want (nil, errNoCredentialChecker)", r, err)
+	}
+}
+
+// A wrong password costs the lookup and the compare and nothing else: the device's hardware
+// replacement is read only for a connect that is granted, so a refused attempt runs the same
+// single statement whether or not the username exists.
+func TestCalloutReadsTheReplacementOnlyForAGrantedConnect(t *testing.T) {
+	rig := newThrottleRig(t)
+	if rig.connect(t, "acme-corp:dev1", "wrong") {
+		t.Fatal("a wrong password was granted")
+	}
+	if rig.resolves.Load() != 1 {
+		t.Fatalf("control: the attempt must be looked up, got %d lookups", rig.resolves.Load())
+	}
+	if got := rig.replacements.Load(); got != 0 {
+		t.Fatalf("a refused connect read the replacement %d time(s)", got)
+	}
+	if !rig.connect(t, "acme-corp:dev1", storedSecret) {
+		t.Fatal("the correct password was refused")
+	}
+	if got := rig.replacements.Load(); got != 1 {
+		t.Fatalf("a granted connect read the replacement %d time(s), want 1", got)
 	}
 }

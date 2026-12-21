@@ -42,6 +42,16 @@ type fakeAuthApi struct {
 	// resolves counts ResolveDeviceCredential calls, when set: a call is the proof the
 	// Checker ADMITTED an attempt, since it looks the credential up only then.
 	resolves *atomic.Int32
+	// replacements counts ConnectReplacement calls, when set: the read a grant makes.
+	replacements *atomic.Int32
+}
+
+// ConnectReplacement answers no replacement, and counts the call.
+func (f fakeAuthApi) ConnectReplacement(context.Context, *model.Device) uint {
+	if f.replacements != nil {
+		f.replacements.Add(1)
+	}
+	return 0
 }
 
 // AuthenticateDeviceConnect is the only token check the fake answers: a responder that

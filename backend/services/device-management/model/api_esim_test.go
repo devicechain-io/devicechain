@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/glebarez/sqlite"
@@ -295,7 +296,7 @@ func TestReplaceDeviceForgetsTheOutgoingUnitsESIM(t *testing.T) {
 	// A report the outgoing unit sent before the swap may still be queued.
 	queued := replacedAt.Add(-time.Minute)
 	changed, err := api.RecordESIMObservation(ctx, a.ID, ESIMInventory{ICCID: iccid, Source: ESIMDeviceReport, ObservedAt: &queued})
-	require.NoError(t, err)
+	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(err))
 	require.False(t, changed)
 	require.Equal(t, ESIMInventory{}, storedESIM(t, api, ctx, a.ID))
 
@@ -307,6 +308,93 @@ func TestReplaceDeviceForgetsTheOutgoingUnitsESIM(t *testing.T) {
 	changed, err = api.RecordESIMObservation(ctx, b.ID, ESIMInventory{EID: eid, ICCID: iccid, Source: ESIMDeviceReport, ObservedAt: &after})
 	require.NoError(t, err)
 	require.True(t, changed)
+}
+
+func TestESIMReplacementSession(t *testing.T) {
+	api, ctx, device, _ := esimFixture(t)
+	old := seedCredential(t, api, ctx, device.Token, "old", "old-credential-0123456789abcdefghij", true, nil)
+	connect := func(cred *DeviceCredential) uint {
+		t.Helper()
+		connected, err := api.AuthenticateDeviceConnect(ctx, accessToken(cred.IssuedCredentialId), time.Now())
+		require.NoError(t, err)
+		return api.ConnectReplacement(ctx, connected)
+	}
+	require.Zero(t, connect(old), "a device that was never replaced")
+	at := time.Now().UTC().Add(-20 * time.Hour).Truncate(time.Microsecond)
+	report := ESIMInventory{ICCID: strp("8947010000123456784")}
+	apply := func(segment string, stamp time.Time) error {
+		return api.ApplyDeviceESIMReport(WithDeviceReportPublishTime(WithDeviceReportAppendTime(ctx, stamp), stamp), segment, report)
+	}
+	require.NoError(t, apply(device.Token, at.Add(-time.Second)))
+	api.SessionKicker = &recordingKicker{err: context.DeadlineExceeded}
+	first, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", at)
+	require.ErrorIs(t, err, ErrSessionsNotEnded)
+	require.Empty(t, storedESIM(t, api, ctx, device.ID))
+
+	_, err = api.AuthenticateDeviceConnect(ctx, accessToken(old.IssuedCredentialId), time.Now())
+	require.ErrorIs(t, err, ErrCredentialNotResolved)
+	require.Equal(t, first.Replacement.ID, connect(first.NewCredential))
+	// The per-event check reads the same credential and never names it for the read.
+	event, err := api.AuthenticateDevice(ctx, accessToken(first.NewCredential.IssuedCredentialId), time.Now())
+	require.NoError(t, err)
+	require.Zero(t, event.ConnectCredentialID)
+	require.Zero(t, api.ConnectReplacement(ctx, event))
+	incoming := messaging.DeviceReportSegment(device.Token, first.Replacement.ID)
+	// No kick, and a broker clock ahead of the journal's.
+	fast := at.Add(4 * time.Minute)
+	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(apply(device.Token, fast)))
+	require.Empty(t, storedESIM(t, api, ctx, device.ID))
+
+	seeded, err := api.SeedDeviceESIM(ctx, device.Token, ESIMInventory{ICCID: strp("8947010000123456792")})
+	require.NoError(t, err)
+	require.True(t, seeded)
+	// A slower broker stamps the incoming unit before both journal and seed.
+	slow := at.Add(-4 * time.Minute)
+	require.NoError(t, apply(incoming, slow))
+	require.Equal(t, ReportRejectedStale, refusalReason(apply(incoming, slow)))
+	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(apply(device.Token, fast)))
+	got := storedESIM(t, api, ctx, device.ID)
+	require.Equal(t, report.ICCID, got.ICCID)
+	require.Equal(t, slow, *got.ObservedAt)
+
+	// A second swap with an earlier clock must still win in lock order.
+	api.SessionKicker = nil
+	second, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", at.Add(-time.Second))
+	require.NoError(t, err)
+	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(apply(incoming, fast)))
+	// However late: a named unit that is no longer in the field never becomes current.
+	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(apply(incoming, at.Add(19*time.Hour))))
+	require.Empty(t, storedESIM(t, api, ctx, device.ID))
+	require.Equal(t, second.Replacement.ID, connect(second.NewCredential))
+	require.NoError(t, apply(messaging.DeviceReportSegment(device.Token, second.Replacement.ID), slow))
+
+	// Rotating the credential is not a replacement: the session still belongs to the same unit.
+	rotated := seedCredential(t, api, ctx, device.Token, "rotated", "new-credential-0123456789abcdefghij", true, nil)
+	require.Equal(t, second.Replacement.ID, connect(rotated))
+}
+
+// A unit whose firmware only knows the ordinary topic is recorded again by itself, once no session
+// opened before the swap can be open, and only on proof of when the broker accepted the report.
+func TestESIMOrdinaryTopicHealsAfterAReplacement(t *testing.T) {
+	require.Equal(t, 13*time.Hour, outgoingSessionLimit, "the documented wait; sessions last 12h in every release")
+	api, ctx, device, _ := esimFixture(t)
+	at := time.Now().UTC().Add(-20 * time.Hour).Truncate(time.Microsecond)
+	_, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", at)
+	require.NoError(t, err)
+	report := ESIMInventory{ICCID: strp("8947010000123456784")}
+	limit := at.Add(outgoingSessionLimit)
+	late := WithDeviceReportAppendTime(ctx, limit.Add(time.Hour))
+	for name, c := range map[string]context.Context{
+		// What a forwarder of an earlier release writes after a backlog.
+		"unproven":                  late,
+		"sent before, written late": WithDeviceReportPublishTime(late, at.Add(time.Hour)),
+		"at the limit":              WithDeviceReportPublishTime(late, limit),
+	} {
+		require.Equal(t, ReportRejectedReplacedUnit, refusalReason(api.ApplyDeviceESIMReport(c, device.Token, report)), name)
+		require.Empty(t, storedESIM(t, api, ctx, device.ID), name)
+	}
+	require.NoError(t, api.ApplyDeviceESIMReport(WithDeviceReportPublishTime(late, limit.Add(time.Microsecond)), device.Token, report))
+	require.Equal(t, report.ICCID, storedESIM(t, api, ctx, device.ID).ICCID)
 }
 
 func TestESIMSQLLoggingGuardRefusesUnredactedParameters(t *testing.T) {
@@ -533,4 +621,59 @@ func TestESIMReportRefusedByTheErasureFenceThenAppliedWhenReleased(t *testing.T)
 	require.NoError(t, sys.Model(&rdb.PurgedTenant{}).Where("token = ?", tenant).Update("completed_at", done).Error)
 	require.NoError(t, apply(now.Add(-time.Second)), "counterweight: a released fence lets the report through")
 	require.NotNil(t, storedESIM(t, api, ctx, device.ID).ObservedAt)
+}
+
+// A unit its topic identifies has its first report recorded however far apart the clocks are, and
+// the time recorded for it is never one that has not happened.
+func TestESIMFirstReportOfANamedUnitIgnoresClocks(t *testing.T) {
+	for name, skew := range map[string]time.Duration{"broker far ahead": time.Hour, "broker far behind": -100 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx, device, _ := esimFixture(t)
+			// A second back: SQLite stamps the swap with this value as is, and a seed within the same
+			// microsecond would be dated before it (Postgres stamps both with clock_timestamp()).
+			res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", time.Now().Add(-time.Second))
+			require.NoError(t, err)
+			seeded, err := api.SeedDeviceESIM(ctx, device.Token, ESIMInventory{ICCID: strp("8947010000123456792")})
+			require.NoError(t, err)
+			require.True(t, seeded)
+			report := ESIMInventory{ICCID: strp("8947010000123456784")}
+			segment := messaging.DeviceReportSegment(device.Token, res.Replacement.ID)
+			stamp := time.Now().UTC().Add(skew).Truncate(time.Microsecond)
+			require.NoError(t, api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, stamp), segment, report))
+			got := storedESIM(t, api, ctx, device.ID)
+			require.Equal(t, report.ICCID, got.ICCID)
+			require.False(t, got.ObservedAt.After(time.Now()), "recorded as observed in the future: %v", got.ObservedAt)
+			if skew < 0 {
+				require.True(t, got.ObservedAt.Equal(stamp))
+				return
+			}
+			// Only the first: a later one dated ahead would block every report until then.
+			require.ErrorIs(t, api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, stamp.Add(time.Second)), segment, report),
+				ErrESIMObservationInFuture)
+			// Once the broker's clock is right its reports are recorded again.
+			require.NoError(t, api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, time.Now().Add(time.Second)), segment, report))
+		})
+	}
+}
+
+// The ordinary topic counts from the later of the swap and the moment the last re-enabled
+// credential of the outgoing unit went, and never while one is enabled.
+func TestESIMOrdinaryTopicCountsFromTheRelease(t *testing.T) {
+	swap := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	released := swap.Add(5 * time.Hour)
+	latest := DeviceReplacement{OccurredTime: swap}
+	latest.ID = 7
+	proof := func(published time.Time) esimReportProof { return esimReportProof{publishedAt: published} }
+
+	require.True(t, proof(swap.Add(outgoingSessionLimit+time.Second)).fromUnitAfter(latest))
+	latest.PriorUnitEnabled = true
+	require.False(t, proof(swap.Add(100*time.Hour)).fromUnitAfter(latest), "never while one is enabled")
+	latest.PriorUnitEnabled = false
+	latest.PriorUnitReleasedAt = &released
+	require.False(t, proof(swap.Add(outgoingSessionLimit+time.Second)).fromUnitAfter(latest))
+	require.True(t, proof(released.Add(outgoingSessionLimit+time.Second)).fromUnitAfter(latest))
+	require.False(t, esimReportProof{}.fromUnitAfter(latest), "no proof of publish time is never enough")
+	early := swap.Add(-time.Hour)
+	latest.PriorUnitReleasedAt = &early
+	require.False(t, proof(swap.Add(outgoingSessionLimit-time.Second)).fromUnitAfter(latest), "a release before the swap moves nothing")
 }

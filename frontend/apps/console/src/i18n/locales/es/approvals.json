@@ -7,7 +7,7 @@
   "notEnabled": "Las acciones de agentes no están habilitadas en esta instancia.",
   "empty": "No hay propuestas en este estado.",
   "stepUp": "Para aprobar se necesita verificar de nuevo un segundo factor",
-  "stepUpHelp": "Introduce un código nuevo de tu aplicación de autenticación. No se admiten códigos de recuperación. (Vista previa.)",
+  "stepUpHelp": "Introduce un código nuevo de tu aplicación de autenticación. No se admiten códigos de recuperación.",
   "signInAgain": "Volver a iniciar sesión",
   "agentActions": "Acciones de agentes",
   "inEffect": "Las acciones de agentes están activas.",

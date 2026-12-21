@@ -910,7 +910,10 @@ func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.Authorizati
 			return "", grantRefusedSessionBound
 		}
 	}
-	options = append(options, natsauth.WithDeviceUplink(c.deviceUplinks))
+	// The unit this session belongs to, as its credential sees it: a credential the replacement
+	// retired, or one re-enabled after it, never gets the incoming unit's id. Read here, once the
+	// connect is authenticated and admitted, so a refused attempt never pays for it.
+	options = append(options, natsauth.WithReplacement(c.api.ConnectReplacement(ctx, device)), natsauth.WithDeviceUplink(c.deviceUplinks))
 	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl, options...)
 	if err != nil {
 		log.Error().Err(err).Msg("Auth-callout failed to sign a device user JWT.")

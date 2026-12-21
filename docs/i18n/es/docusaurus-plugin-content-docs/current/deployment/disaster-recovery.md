@@ -674,7 +674,7 @@ crean los servicios en ejecución. No se puede añadir un stream o un bucket sin
 
 ### Exportar streams y contenido de objetos {#export-streams-objects}
 
-Los siguientes comandos de `v1.6.0` están en **vista previa**. Complementan las copias de bases de datos y el depósito de la clave raíz; no exportan ninguna base de datos ni la clave raíz, no eligen puntos de recuperación de las bases de datos ni coordinan el modo de mantenimiento.
+Los comandos `dcctl backup`, `dcctl backup inspect --verify` y `dcctl restore --plan` para streams y objetos, junto con el formato legible del manifiesto de copia de seguridad, están [cubiertos desde v2.0](./versioning-policy.md#covered-interfaces). Complementan las copias de bases de datos y el depósito de la clave raíz; no exportan ninguna base de datos ni la clave raíz, no eligen puntos de recuperación de las bases de datos ni coordinan el modo de mantenimiento.
 
 Detenga productores, consumidores, cargas y eliminaciones antes de exportar. Para el backend de archivos, monte o exporte localmente el PVC de blobs en modo de solo lectura: `--blob-directory` apunta a su raíz, que contiene el directorio de la instancia (`devicechain/` en este ejemplo). El comando no crea un Job de exportación del PVC. Un directorio de instancia ausente o una carga incompleta hace fallar la exportación. Para S3, omita `--blob-directory`: se usan la configuración desplegada de bucket/endpoint y la cadena estándar de credenciales AWS del operador, no credenciales extraídas de los pods de servicio.
 
