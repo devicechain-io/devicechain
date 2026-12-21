@@ -112,9 +112,10 @@ func (r *ReservedDispatch) cancelBeforeBegin(ctx context.Context) error {
 
 // Send begins once, consumes its verified authorization and records the
 // transport observation. A begin error gives no authority to send or cancel.
-// The callback must run synchronously and must issue at most one send.
+// The callback must run synchronously and must issue at most one send, and it
+// must not start that send at or after the instant it is given.
 func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
-	publish func(time.Duration) (handoff.Outcome, handoff.Digest, error)) error {
+	publish func(startBy time.Time) (handoff.Outcome, handoff.Digest, error)) error {
 	if !r.used.CompareAndSwap(false, true) {
 		return errors.New("cmddownlink: dispatch reservation already used")
 	}
@@ -162,16 +163,18 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 	var phase atomic.Int32
 	var observation handoff.Outcome
 	var evidence handoff.Digest
-	err = grant.Consume(func(remaining time.Duration) error {
-		remaining = min(remaining, time.Until(r.deadline))
-		if remaining <= 0 {
+	err = grant.Consume(func(startBy time.Time) error {
+		if r.deadline.Before(startBy) {
+			startBy = r.deadline
+		}
+		if !time.Now().Before(startBy) {
 			return errors.New("cmddownlink: dispatch authorization expired")
 		}
 		if !phase.CompareAndSwap(idle, publishing) {
 			return errors.New("cmddownlink: dispatch authorization already consumed")
 		}
 		var err error
-		observation, evidence, err = publish(remaining)
+		observation, evidence, err = publish(startBy)
 		if err != nil && observation == handoff.ConfirmedHandoff {
 			observation = handoff.Indeterminate // a failed send confirms nothing
 		}

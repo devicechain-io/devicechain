@@ -226,7 +226,7 @@ func TestReservedUnusedRightIsSettledAndClosed(t *testing.T) {
 	h.live(context.Background())
 	require.Equal(t, []handoff.Outcome{handoff.DefinitiveNoSend}, h.settlements)
 	require.NotZero(t, h.settled[0].SendHash)
-	require.Error(t, h.late(time.Minute), "a callback after Consume returned")
+	require.Error(t, h.late(time.Now().Add(time.Minute)), "a callback after Consume returned")
 	require.Empty(t, h.sent)
 }
 
@@ -424,7 +424,7 @@ type reservationHarness struct {
 	authorizationErr error
 	refuseConsume    bool
 	consumes         int
-	late             func(time.Duration) error
+	late             func(time.Time) error
 	statusNonce      string
 	changeAttempt    func(*handoff.Attempt)
 	replacedBy       *reservationConn
@@ -560,13 +560,13 @@ func (s testSendOnce) Authorization() handoff.Envelope[handoff.Authorization] {
 	return handoff.Envelope[handoff.Authorization]{Body: s.answer}
 }
 
-func (s testSendOnce) Consume(send func(time.Duration) error) error {
+func (s testSendOnce) Consume(send func(time.Time) error) error {
 	s.h.consumes++
 	s.h.late = send
 	if s.h.refuseConsume {
 		return errors.New("authorization expired")
 	}
-	return send(s.answer.Remaining)
+	return send(time.Now().Add(s.answer.Remaining))
 }
 
 func (h *reservationHarness) BeginSend(_ context.Context, send handoff.Envelope[handoff.Send]) (handoff.SendOnce, error) {

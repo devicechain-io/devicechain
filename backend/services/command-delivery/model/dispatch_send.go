@@ -18,8 +18,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// sendChecked runs after a right's last check commits and before its wire
+// call. Tests pause a sender there; it is nil in production.
+var sendChecked atomic.Pointer[func()]
+
 type sendRight struct {
-	deliver func(func(time.Duration) error) error
+	deliver func(func(time.Time) error) error
 	used    atomic.Bool
 	reply   h.Envelope[h.Authorization]
 }
@@ -27,7 +31,7 @@ type sendRight struct {
 // Authorization returns the signed answer for the holder to verify.
 func (r *sendRight) Authorization() h.Envelope[h.Authorization] { return r.reply }
 
-func (r *sendRight) Consume(send func(time.Duration) error) error {
+func (r *sendRight) Consume(send func(startBy time.Time) error) error {
 	if !r.used.CompareAndSwap(false, true) || send == nil {
 		return errControlDeferred
 	}
@@ -130,17 +134,35 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	if !time.Now().Before(until) {
 		return nil, errControlDeferred
 	}
-	// A right can sit unspent across a hold. Serialize its one use with
-	// the owner lock too, leaving the IN_FLIGHT record available to settle.
-	return &sendRight{reply: reply, deliver: func(send func(time.Duration) error) error {
-		return s.API.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	// A right can sit unspent across a hold or a stage, so its one use checks
+	// again under the owner fence. The write happens after that check commits:
+	// an owner step waits only 500ms for the fence and must not wait on a
+	// device. The attempt stays IN_FLIGHT until its holder settles it after
+	// the write, and PREPARE and COMMIT wait for that. A hold applied after the
+	// check stops only later sends; this one ends by its start budget.
+	// The wire is given the absolute instant fixed when the right was
+	// granted, never a duration re-based later: a sender paused after this
+	// check, or anywhere below it, finds that instant passed and does not
+	// start. The instant bounds the START of the write, not its end.
+	return &sendRight{reply: reply, deliver: func(send func(startBy time.Time) error) error {
+		db := s.API.RDB.DB(ctx)
+		err := db.Transaction(func(tx *gorm.DB) error {
 			active, err := s.API.commandActivation(tx)
-			left := time.Until(until)
-			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || left <= 0 {
+			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
-			return send(left)
-		})
+			return nil
+		}, s.API.activationTx(db)...)
+		if err != nil {
+			return err
+		}
+		if pause := sendChecked.Load(); pause != nil {
+			(*pause)()
+		}
+		if !time.Now().Before(until) {
+			return errControlDeferred
+		}
+		return send(until)
 	}}, nil
 }
 

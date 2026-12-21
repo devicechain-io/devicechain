@@ -123,7 +123,7 @@ func TestReservationContract(t *testing.T) {
 	}](t)
 	pinInterface[SendOnce, interface {
 		Authorization() Envelope[Authorization]
-		Consume(func(time.Duration) error) error
+		Consume(func(time.Time) error) error
 	}](t)
 }
 
