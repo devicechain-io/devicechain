@@ -523,6 +523,9 @@ jobs:
       - name: PostgreSQL 17 operand pull-or-build self-test
         run: bash hack/operand-image-ci.sh --self-test
 
+      - name: Actions cache cleanup self-test
+        run: python3 -I hack/actions-cache-cleanup.py --self-test
+
       # The silent-skip gate runs after `go test` in every go leg; prove once, here, that it
       # can fail (an unlisted skip is red, a listed one green, empty or malformed output exit 2).
       - name: silent-skip gate self-test
@@ -940,9 +943,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - &go-envtest-cache
-        name: Cache the envtest assets
+        name: Restore the envtest assets
+        id: envtest-cache
         if: matrix.entry.module == 'backend/k8s' || matrix.entry.module == 'backend/cli'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/dc-envtest
           key: envtest-${{ runner.os }}-${{ runner.arch }}-${{ steps.envtest-version.outputs.version }}
@@ -982,6 +986,18 @@ jobs:
           fi
           echo "envtest $version at $assets"
           echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+
+      # The k8s cache-saving leg also runs in the main warm-up. Its verified assets
+      # serve the CLI job and the separate PR race legs as well.
+      - name: Save the envtest assets
+        if: >-
+          matrix.entry.module == 'backend/k8s' && matrix.entry.cache_save &&
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.envtest-cache.outcome == 'success' && steps.envtest-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/dc-envtest
+          key: ${{ steps.envtest-cache.outputs.cache-primary-key }}
 
       # Which packages (and, for a shard, which tests) this leg runs; the test and race steps both
       # read the result. hack/go-leg.sh derives a catch-all as `go list ./...` minus the split
@@ -1420,14 +1436,23 @@ jobs:
   # ---------------------------------------------------------------------------
   subscriptions:
     runs-on: ubuntu-latest
+    env:
+      GO_BUILD_CACHE_WORKLOAD: ci-analyzers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - *go-toolchain
+      - *go-cache-path
+      # Share analyzer build outputs across the CI guard jobs. Keep downloads
+      # on the existing go mod download path and let http-routing seed the cache.
+      - &go-check-cache
+        name: Restore the Go build cache
+        id: go-check-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-[${{ env.GO_BUILD_CACHE_WORKLOAD || github.job }}]-${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -1489,14 +1514,14 @@ jobs:
   http-routing:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GO_BUILD_CACHE_WORKLOAD: ci-analyzers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *go-toolchain
+      - *go-cache-path
+      - *go-check-cache
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -1595,6 +1620,16 @@ jobs:
       - name: nothing is constructed in the wrong lifecycle phase
         run: hack/check-lifecycle-phase.sh
 
+      - &go-check-cache-save
+        name: Save the Go build cache
+        if: >-
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.go-check-cache.outcome == 'success' && steps.go-check-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-check-cache.outputs.cache-primary-key }}
+
   # ---------------------------------------------------------------------------
   # Data access: the query shapes that are unsafe in a way no call site shows.
   #
@@ -1615,14 +1650,14 @@ jobs:
   data-access:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GO_BUILD_CACHE_WORKLOAD: ci-analyzers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *go-toolchain
+      - *go-cache-path
+      - *go-check-cache
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -1764,8 +1799,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+          cache: false
 
       - name: migration-chain append guard self-test
         run: python3 hack/check-migration-chains.py --self-test
@@ -2233,8 +2267,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+          cache: false
 
       # Install the pinned tool once. The check below runs only the binary.
       - name: Install addlicense
@@ -2624,8 +2657,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
-          cache: true
-          cache-dependency-path: backend/tools/transportmatrix/go.mod
+          cache: false
 
       - name: Transport-matrix guard self-test
         run: hack/check-transport-matrix.sh --self-test
@@ -2761,8 +2793,24 @@ jobs:
           # Matches the frontend Dockerfile build stage (node:26-alpine) and
           # satisfies vite 8's engines floor (^20.19 || ^22.12 || >=24).
           node-version: 26
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          package-manager-cache: false
+
+      # Match setup-node's npm cache path and key so existing main entries still hit.
+      - name: Locate the npm cache
+        id: npm-cache-path
+        working-directory: .
+        run: |
+          cache_path="$(npm config get cache)"
+          arch="$(node -p process.arch)"
+          printf 'path=%s\narch=%s\n' "$cache_path" "$arch" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the npm cache
+        id: npm-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-path.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.npm-cache-path.outputs.arch }}-npm-${{ hashFiles('frontend/package-lock.json') }}
 
       # 🔴 BEFORE `npm ci`, deliberately: these tests need no dependencies, and what
       # they cover is the RELEASE plumbing — the ordered package list, the version
@@ -2880,8 +2928,10 @@ jobs:
         id: playwright
         run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the Playwright browser
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the Playwright browser
+        id: playwright-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.playwright.outputs.version }}-chromium-headless-shell
@@ -2933,6 +2983,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Save the npm cache
+        if: >-
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.npm-cache.outcome == 'success' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-path.outputs.path }}
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
+      - name: Save the Playwright browser
+        if: >-
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
+
   python-device-sdk:
     runs-on: ubuntu-latest
     defaults:
@@ -2980,11 +3048,9 @@ jobs:
       # is a direct dependency of backend/core, so `go build` yields exactly the version that
       # ships, with no second pin to keep in step and no checksum to maintain. A downloaded
       # release binary would be a version claim that drifts away from go.mod silently.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *go-toolchain
+      - *go-cache-path
+      - *go-check-cache
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -3158,6 +3224,8 @@ jobs:
 
           echo "packed and verified:"
           ls -1 "$RUNNER_TEMP/nupkg"
+
+      - *go-check-cache-save
 
   # ---------------------------------------------------------------------------
   # Unity package (sdks/unity) tier-1 verification: compile the Runtime + Sample C# against real
@@ -3414,11 +3482,9 @@ jobs:
       # COMPILED deny table against the RENDERED policy, so it runs two small commands
       # out of backend/core rather than scraping either source file. Reading the sources
       # is what made the previous version of that check unable to see a template edit.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *go-toolchain
+      - *go-cache-path
+      - *go-check-cache
 
       # Prefetch the module graph with a bounded retry, then a different-infrastructure
       # fallback, so one dropped stream from the module proxy does not fail this job
@@ -3937,6 +4003,8 @@ jobs:
           hack/check-oauth-discovery-routing.sh
           hack/check-oauth-discovery-routing.sh --self-test
 
+      - *go-check-cache-save
+
   # ---------------------------------------------------------------------------
   # OpenTofu: format, init (no backend), validate.
   # ---------------------------------------------------------------------------
@@ -4167,11 +4235,13 @@ jobs:
       # atomically, so what is there is whole, and keeping it lets the re-run skip the
       # providers that did download instead of hitting the outage for all of them again.
       - name: Save OpenTofu providers
-        if: always() && steps.tofu-plugins.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled() && steps.tofu-plugins.outcome == 'success' && steps.tofu-plugins.outputs.cache-hit != 'true' &&
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/tofu-plugins
-          key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/**/*.tf') }}
+          key: ${{ steps.tofu-plugins.outputs.cache-primary-key }}
 
   opentofu-premise-self-tests:
     runs-on: ubuntu-latest
@@ -4490,10 +4560,23 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            hack/api-report/package-lock.json
+          package-manager-cache: false
+
+      # Match setup-node's npm cache path and key so existing main entries still hit.
+      - name: Locate the npm cache
+        id: npm-cache-path
+        run: |
+          cache_path="$(npm config get cache)"
+          arch="$(node -p process.arch)"
+          printf 'path=%s\narch=%s\n' "$cache_path" "$arch" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the npm cache
+        id: npm-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-path.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.npm-cache-path.outputs.arch }}-npm-${{ hashFiles('frontend/package-lock.json', 'hack/api-report/package-lock.json') }}
 
       - name: Install the frontend and the API report tool
         run: |
@@ -4525,6 +4608,15 @@ jobs:
       - name: Declared removals are inside the deprecation window
         run: hack/check-deprecation-window.sh
 
+      - name: Save the npm cache
+        if: >-
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.npm-cache.outcome == 'success' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-path.outputs.path }}
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
   # ---------------------------------------------------------------------------
   # The payload decoder is a pure function of (document, input), and the readings it stores
   # must be byte-identical whichever CPU a replica runs on (a float operation fused into an
@@ -4540,11 +4632,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+      - *go-toolchain
+      - *go-cache-path
+      - *go-check-cache
 
       # backend/core is self-contained, so this job resolves and builds it alone (GOWORK=off)
       # instead of downloading every module in the workspace.
@@ -4567,6 +4657,8 @@ jobs:
           go test ./payloaddecode -run 'Determinism' -count=1 -timeout 10m -json |
             tee "$RUNNER_TEMP/determinism.json" | jq -rj 'select(.Action == "output") | .Output'
           bash ../../hack/check-no-silent-skips.sh "$RUNNER_TEMP/determinism.json" --determinism
+
+      - *go-check-cache-save
 
   # ---------------------------------------------------------------------------
   # Video recorder (hack/video-capture): the pure parts of the unattended console recorder -- shot-list
