@@ -198,6 +198,9 @@ func packagedHandler(ctx context.Context, db *gorm.DB, store provider.Store, val
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if r.URL.Path == "/auth/session" {
+			w.Header().Set("X-Fleet-Builtin-Signer", trust.BuiltinSigner())
+		}
 		handler.ServeHTTP(w, r)
 	}), nil
 }

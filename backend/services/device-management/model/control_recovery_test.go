@@ -1,0 +1,224 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"crypto/ed25519"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	j "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func abortRequest(t *testing.T, op j.OwnerOperation, reason string) j.OwnerOperation {
+	t.Helper()
+	proof := op.ActivationProof
+	proof.ErasureEpoch = nil
+	decision := j.AbortAuthorization{ActivationReceipt: j.ActivationReceipt{ActivationProof: proof, Owner: j.UserManagement, Kind: j.ReceiptAbort, Subject: j.StoreSubject, ObservedAt: op.Deadline.Add(-time.Minute)}, Actor: "alice", Reason: reason, DeviceFloor: *op.ErasureEpoch, CommandFloor: *op.ErasureEpoch}
+	raw, err := decision.Encode()
+	require.NoError(t, err)
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	signed, err := j.SignActivationEvidence(j.PurposeAbortAuthorization, key, raw)
+	require.NoError(t, err)
+	op.Action = j.ReceiptAborted
+	require.NoError(t, op.BindAbort(signed, func(string) (ed25519.PublicKey, error) { return key.Public().(ed25519.PublicKey), nil }))
+	return op
+}
+
+func recoveryStep(t *testing.T, api *Api, ctx context.Context, op j.OwnerOperation, kind j.ReceiptKind) error {
+	t.Helper()
+	op.Action = kind
+
+	if kind == j.ReceiptReleased {
+		op.Release = ownerRelease(op.ActivationProof, "issuer")
+	}
+	require.True(t, op.Valid())
+	_, err := api.ApplyControlOperation(ctx, op)
+	return err
+}
+
+func TestClaimsV20DMAbortRecovery(t *testing.T) {
+	for _, mode := range []string{"staged", "never staged", "pristine"} {
+		t.Run(mode, func(t *testing.T) {
+			e := claimsPost(t)
+			api, ctx := e.api, e.ctx
+			op := ownerFixture(ctx, 18, 4, control.ModeShadow)
+			db := api.RDB.DB(ctx)
+			if mode == "pristine" {
+				for _, row := range []any{&controlOwner{}, &controlRelease{}, &j.Policy{}} {
+					require.NoError(t, db.Where("tenant_id = ?", op.TenantId).Delete(row).Error)
+				}
+			}
+
+			var before, after controlOwner
+			require.NoError(t, db.Limit(1).Find(&before).Error)
+			if mode != "never staged" {
+				require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
+				op.ProofRound++
+				op.CensusHash[0]++
+				require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
+			}
+			abort := abortRequest(t, op, "cancel")
+			_, err := api.ApplyControlOperation(ctx, abort)
+			require.NoError(t, err)
+			require.NoError(t, db.Limit(1).Find(&after).Error)
+			require.Equal(t, before, after, "earlier release changed")
+
+			var tomb j.ActivationAbort
+			require.NoError(t, db.Take(&tomb).Error)
+			require.Equal(t, abort.Abort, tomb.Authorization)
+			for _, row := range []any{&j.ActivationUndo{}, &j.ActivationStage{}} {
+				var n int64
+				require.NoError(t, db.Model(row).Count(&n).Error)
+				require.Zero(t, n)
+			}
+			_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "different"))
+			require.Error(t, err)
+			for _, kind := range []j.ReceiptKind{j.ReceiptStaged, j.ReceiptWritersIdle, j.ReceiptAck, j.ReceiptReleased} {
+				require.Error(t, recoveryStep(t, api, ctx, op, kind), kind)
+			}
+			next := op
+			next.Epoch++
+			next.RequestID = "newer"
+			require.NoError(t, recoveryStep(t, api, ctx, next, j.ReceiptStaged))
+			// Lost answer on the original boot. A fresh envelope reads only the tombstone.
+			abort.Deadline = abort.Deadline.Add(time.Minute)
+			abort.Boot.ContainerID = "replacement"
+			_, err = api.ApplyControlOperation(ctx, abort)
+			require.NoError(t, err)
+			require.Error(t, recoveryStep(t, api, ctx, op, j.ReceiptAck), "late COMMIT")
+			require.NoError(t, recoveryStep(t, api, ctx, next, j.ReceiptAck))
+			_, err = api.ApplyControlOperation(ctx, abortRequest(t, next, "committed"))
+			require.Error(t, err)
+			require.NoError(t, recoveryStep(t, api, ctx, next, j.ReceiptReleased))
+			_, err = api.ApplyControlOperation(ctx, abortRequest(t, next, "released"))
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestClaimsV20DMAbortFailsClosed(t *testing.T) {
+	for _, damage := range []string{
+		"DELETE FROM control_activation_undo",
+		"DELETE FROM control_activation_stages",
+		"UPDATE control_activation_stages SET prepared_epoch = 19",
+		"UPDATE control_activation_identities SET binding_hash = zeroblob(32)",
+		"DELETE FROM control_activation_releases",
+		"CREATE TRIGGER fail_undo BEFORE DELETE ON control_activation_stages BEGIN SELECT RAISE(ABORT, 'late failure'); END",
+		"purge between stage and abort", "recreated tenant",
+	} {
+		t.Run(damage, func(t *testing.T) {
+			e := claimsPost(t)
+			api, ctx := e.api, e.ctx
+			op := ownerFixture(ctx, 18, 4, control.ModeShadow)
+			db := api.RDB.DB(ctx)
+			require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
+			switch damage {
+			case "purge between stage and abort":
+				at := time.Now().UTC().Add(-time.Hour)
+				require.NoError(t, db.Create(&rdb.PurgedTenant{Token: op.TenantId, Epoch: at, PlantedAt: at, CompletedAt: &at}).Error)
+			case "recreated tenant":
+				op.Incarnation++
+			default:
+				require.NoError(t, db.Exec(damage).Error)
+			}
+			_, err := api.ApplyControlOperation(ctx, abortRequest(t, op, "cancel"))
+			require.Error(t, err)
+			var n int64
+			require.NoError(t, db.Model(&j.ActivationAbort{}).Count(&n).Error)
+			require.Zero(t, n)
+			var current controlOwner
+			require.NoError(t, db.Take(&current).Error)
+			require.Equal(t, j.OwnerPrepared, current.State)
+		})
+	}
+}
+
+func exerciseDeliveryHold(t *testing.T, api *Api, ctx context.Context, op j.OwnerOperation) {
+	t.Helper()
+	db := api.RDB.DB(ctx)
+	op.Target = control.ModeEnforce
+	require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
+	hold := j.DeliveryOperation{Held: op.ActivationBinding, Boot: op.Boot, Deadline: op.Deadline}
+	apply := func(msg j.DeliveryOperation) error { _, err := api.applyDelivery(ctx, msg); return err }
+	// The coordinator has committed, but this owner has yet to ACK.
+	require.NoError(t, apply(hold))
+	require.Error(t, j.RequireDeliveryOpen(db, op.TenantId))
+	_, err := api.ApplyControlOperation(ctx, abortRequest(t, op, "too late"))
+	require.Error(t, err)
+	for _, kind := range []j.ReceiptKind{j.ReceiptAck, j.ReceiptReleased, j.ReceiptReleased} {
+		require.NoError(t, recoveryStep(t, api, ctx, op, kind))
+		require.NoError(t, apply(hold))
+	}
+	next := op
+	next.RequestID = "return"
+	next.Epoch++
+	next.Revision++
+	require.Error(t, recoveryStep(t, api, ctx, next, j.ReceiptStaged), "hold permits only SHADOW")
+	next.Target = control.ModeShadow
+	lift := hold
+	lift.Return = &next.ActivationProof
+	lift.Release = ownerRelease(next.ActivationProof, "issuer")
+	require.Error(t, apply(lift))
+	for _, kind := range []j.ReceiptKind{j.ReceiptStaged, j.ReceiptAck, j.ReceiptReleased} {
+		require.NoError(t, recoveryStep(t, api, ctx, next, kind))
+		require.Error(t, j.RequireDeliveryOpen(db, op.TenantId))
+	}
+	wrong := lift
+	wrong.Release = append([]byte(nil), lift.Release...)
+	wrong.Release[20] ^= 1
+	require.Error(t, apply(wrong))
+	require.Error(t, j.RequireDeliveryOpen(db, op.TenantId))
+	require.NoError(t, apply(lift))
+	require.NoError(t, apply(lift))
+	require.NoError(t, j.RequireDeliveryOpen(db, op.TenantId))
+	require.Error(t, apply(hold))
+}
+
+func TestClaimsV20DMDeliveryHold(t *testing.T) {
+	e := claimsPost(t)
+	api, ctx := e.api, e.ctx
+	op := ownerFixture(ctx, 18, 4, control.ModeShadow)
+	exerciseDeliveryHold(t, api, ctx, op)
+}
+
+func TestClaimsV20DMHoldStopsExistingRevision(t *testing.T) {
+	e := claimsPost(t)
+	op := ownerFixture(e.ctx, 17, 3, control.ModeEnforce)
+	recorder := &recordingDesired{}
+	e.api.DeviceDesiredPublisher = recorder
+	// Under a verified ENFORCE sendDesiredConfiguration also refuses the route outright, so this
+	// drives the hold check it shares with every delivery on its own.
+	send := func() error {
+		return e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error {
+			if _, _, err := lockAttributeActivation(tx, true); err != nil {
+				return err
+			}
+			recorder.PublishDesiredConfiguration(e.ctx, e.dev.Token, &DeviceConfigurationRevision{Revision: 1})
+			return nil
+		})
+	}
+	require.NoError(t, send())
+	req := deviceHold(e.dev.Token)
+	req.RequestID = uuid.NewString()
+	fake := installHoldFake(e.api)
+	fake.onSeal = blockSeal
+	_, pendingErr := e.api.PlaceControlHold(e.ctx, req)
+	require.ErrorContains(t, pendingErr, req.RequestID)
+	_, err := e.api.applyDelivery(e.ctx, j.DeliveryOperation{Held: op.ActivationBinding, Boot: op.Boot, Deadline: op.Deadline})
+	require.NoError(t, err)
+	require.Error(t, send())
+	require.Len(t, recorder.snapshot(), 1)
+	pod := NewApi(e.api.RDB)
+	installHoldFake(pod)
+	_, err = pod.PlaceControlHold(e.ctx, req)
+	require.NoError(t, err, "a pending claim must still settle")
+	require.Error(t, send(), "reopening the claim seal must leave the delivery hold intact")
+}

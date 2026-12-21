@@ -55,6 +55,10 @@ ALTER TABLE ONLY "command-delivery".command_shadow_observations
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".control_activation_aborts
+ ADD CONSTRAINT control_abort_request UNIQUE (tenant_id, incarnation, request_id);
+ALTER TABLE ONLY "command-delivery".control_activation_aborts
+ ADD CONSTRAINT control_activation_aborts_pkey PRIMARY KEY (tenant_id, incarnation, epoch);
 ALTER TABLE ONLY "command-delivery".control_activation_identities
  ADD CONSTRAINT control_activation_identities_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_activation_releases
@@ -63,12 +67,16 @@ ALTER TABLE ONLY "command-delivery".control_activation_releases
  ADD CONSTRAINT control_activation_releases_tenant_id_incarnation_request_i_key UNIQUE (tenant_id, incarnation, request_id);
 ALTER TABLE ONLY "command-delivery".control_activation_stages
  ADD CONSTRAINT control_activation_stages_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "command-delivery".control_activation_undo
+ ADD CONSTRAINT control_activation_undo_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_admission_journal
  ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
 ALTER TABLE ONLY "command-delivery".control_admission_policies
  ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_budget_scopes
  ADD CONSTRAINT control_budget_scopes_pkey PRIMARY KEY (tenant_id, scope);
+ALTER TABLE ONLY "command-delivery".control_delivery_holds
+ ADD CONSTRAINT control_delivery_holds_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_handoff_receipts
  ADD CONSTRAINT control_handoff_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id, phase);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs
@@ -858,6 +866,20 @@ CREATE TABLE "command-delivery".commands (
  control_writer text,
  control_kind text
 );
+CREATE TABLE "command-delivery".control_activation_aborts (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ binding_hash bytea NOT NULL,
+ request_id character varying(128) NOT NULL,
+ "authorization" bytea NOT NULL,
+ CONSTRAINT control_activation_aborts_authorization_check CHECK (((octet_length("authorization") >= 1) AND (octet_length("authorization") <= 65536))),
+ CONSTRAINT control_activation_aborts_binding_hash_check CHECK ((octet_length(binding_hash) = 32)),
+ CONSTRAINT control_activation_aborts_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT control_activation_aborts_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT control_activation_aborts_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT control_activation_aborts_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
 CREATE TABLE "command-delivery".control_activation_identities (
  tenant_id character varying(128) NOT NULL,
  incarnation bigint NOT NULL,
@@ -924,6 +946,20 @@ CREATE TABLE "command-delivery".control_activation_stages (
  prepared_revision bigint NOT NULL,
  CONSTRAINT control_prepared_stamp CHECK (((prepared_epoch > 0) AND (prepared_revision > 0)))
 );
+CREATE TABLE "command-delivery".control_activation_undo (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ binding_hash bytea NOT NULL,
+ previous bytea NOT NULL,
+ previous_hash bytea NOT NULL,
+ CONSTRAINT control_activation_undo_binding_hash_check CHECK ((octet_length(binding_hash) = 32)),
+ CONSTRAINT control_activation_undo_check CHECK ((previous_hash = sha256(previous))),
+ CONSTRAINT control_activation_undo_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT control_activation_undo_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT control_activation_undo_previous_check CHECK (((octet_length(previous) >= 1) AND (octet_length(previous) <= 65536))),
+ CONSTRAINT control_activation_undo_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
 CREATE TABLE "command-delivery".control_admission_journal (
  tenant_id character varying(128) NOT NULL,
  stage character varying(32) NOT NULL,
@@ -969,6 +1005,18 @@ CREATE TABLE "command-delivery".control_budget_scopes (
  tenant_id character varying(128) NOT NULL,
  scope character varying(128) NOT NULL,
  leases text NOT NULL
+);
+CREATE TABLE "command-delivery".control_delivery_holds (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ binding_hash bytea NOT NULL,
+ returned_epoch bigint,
+ CONSTRAINT control_delivery_holds_binding_hash_check CHECK ((octet_length(binding_hash) = 32)),
+ CONSTRAINT control_delivery_holds_check CHECK ((returned_epoch > epoch)),
+ CONSTRAINT control_delivery_holds_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT control_delivery_holds_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT control_delivery_holds_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
 CREATE TABLE "command-delivery".control_handoff_receipts (
  tenant_id character varying(128) NOT NULL,

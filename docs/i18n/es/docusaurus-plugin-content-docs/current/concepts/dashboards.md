@@ -98,6 +98,10 @@ Si ningún nivel tiene una fuente de teselas —un operador definió el valor po
 
 Leer posiciones también requiere la autoridad `location:read`. **No** la otorga la base de solo lectura que recibe cada miembro; consulta [ubicación de dispositivos](../guides/connecting-a-device.md). A quien no la tenga se le indica, en lugar de mostrarle un mapa vacío.
 
+Activa **Agrupar posiciones cercanas** en los ajustes del widget de mapa para agrupar los marcadores de dispositivos al nivel de zoom actual. Abre un grupo numerado con Intro o Espacio para explorar sus dispositivos, incluidos los que comparten coordenadas. Pulsa Escape para volver al mapa. Selecciona un marcador o un dispositivo del grupo para ver cuándo se registró su última posición. Por defecto, las posiciones de hace más de cinco minutos se marcan como desactualizadas. Ajusta **Marcar posiciones como desactualizadas tras (segundos)** a la frecuencia con la que informa la flota. Cada nueva posición actualiza el marcador y conserva la vista actual.
+
+Introduce los **Tokens de geocercas** separados por comas para superponer los límites seleccionados de la configuración actual. Puedes encontrar los tokens en **Geocercas** en la consola. La superposición usa el permiso `device:read` del usuario e indica si un límite no está disponible porque falta la geocerca o el alcance del usuario impide consultarla. Las posiciones de dispositivos siguen sujetas a los permisos de ubicación del usuario.
+
 ### Acciones y permisos
 
 Los widgets pueden portar **acciones**: reconocer o limpiar una alarma, o enviar un comando. El servidor autoriza cada acción contra los propios derechos con alcance de inquilino de quien la invoca. Por ejemplo, una acción que requiere `alarm:write` queda inerte para un visor de solo lectura.

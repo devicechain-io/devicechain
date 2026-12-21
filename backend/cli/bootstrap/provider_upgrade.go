@@ -213,10 +213,16 @@ func (u *providerUpgrade) liveRollout(ctx context.Context) error {
 	if err := live.brokerReady(ctx); err != nil {
 		return err
 	}
-	for _, name := range []string{identityService, providerService} {
-		if _, err := live.rollout(ctx, name); err != nil {
-			return err
-		}
+	// The workload must also be the one the publication recorded, as a
+	// recheck of the published release already requires. The issuer
+	// policy is one object for both revisions, just verified on r.
+	live.policyCA = r.policyCA
+	inventory, err := live.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if inventory.digest() != r.record.Workload {
+		return errors.New("published provider workload changed")
 	}
 	return nil
 }

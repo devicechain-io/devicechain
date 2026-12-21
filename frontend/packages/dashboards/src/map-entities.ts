@@ -16,6 +16,22 @@ export interface MapEntityLocations {
   status: 'ready' | 'partial' | 'forbidden' | 'unavailable';
 }
 
+export interface MapGeofence {
+  token: string;
+  name: string | null;
+  geometry: string;
+}
+
+const MAP_GEOFENCES = `query DashboardMapGeofences($tokens: [String!]!) {
+  geoFencesByToken(tokens: $tokens) { token name geometry }
+}` as TypedDocument<{ geoFencesByToken: MapGeofence[] }, { tokens: readonly string[] }>;
+
+export async function fetchMapGeofences(tokens: readonly string[]): Promise<MapGeofence[]> {
+  const data = await gql('device-management', MAP_GEOFENCES, { tokens });
+  const selected = new Set(tokens);
+  return data.geoFencesByToken.filter((fence) => selected.has(fence.token));
+}
+
 interface Coordinates {
   latitude: number;
   longitude: number;

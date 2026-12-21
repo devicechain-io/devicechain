@@ -2507,11 +2507,13 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider regrant](#dcctl-fleet-manager-provider-regrant)	 - Preview. Approve one reviewed external permission held in quarantine after restore
 * [dcctl fleet-manager provider reset](#dcctl-fleet-manager-provider-reset)	 - Preview. Reset credentials and require fresh enrollment
 * [dcctl fleet-manager provider resolve](#dcctl-fleet-manager-provider-resolve)	 - Preview. Show a provider account's current incarnation
-* [dcctl fleet-manager provider restore](#dcctl-fleet-manager-provider-restore)	 - Preview. Verify both backups, invalidate built-in grants and quarantine external grants
+* [dcctl fleet-manager provider restore](#dcctl-fleet-manager-provider-restore)	 - Vista previa. Verificar copias emparejadas del proveedor y restaurar sin conexión
 * [dcctl fleet-manager provider resume](#dcctl-fleet-manager-provider-resume)	 - Preview. Continue an interrupted provider bootstrap
 * [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+* [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - Vista previa. Rota una credencial del proveedor con el acceso suspendido
+* [dcctl fleet-manager provider uninstall](#dcctl-fleet-manager-provider-uninstall)	 - Vista previa. Volver a dejar solo el observador en la versión de la consola del proveedor
 * [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - Vista previa. Actualizar una consola de proveedor administrada con dcctl
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
@@ -2733,6 +2735,10 @@ The installer records ownership and progress in the observer namespace.
 Retry with the original request. A live retry withdraws acknowledged routes
 from interrupted publication before checking installation prerequisites.
 
+Después de provider uninstall, usa un ID nuevo y los archivos originales de custodia y confianza.
+Después de la restauración sin conexión, reutiliza el ID de restore. Omite --temporary-file en ambos casos.
+La instalación verifica el estado conservado en privado y exige iniciar sesión de nuevo.
+
 Exit status: 0 when the console is published and verified, 20 when the private
 workloads are ready and the first operator has to enroll and be finalized, 1 for
 every other result. With status 20 the only line on standard output is
@@ -2927,7 +2933,14 @@ dcctl fleet-manager provider resolve [flags]
 
 ## dcctl fleet-manager provider restore {#dcctl-fleet-manager-provider-restore}
 
-Preview. Verify both backups, invalidate built-in grants and quarantine external grants
+Vista previa. Verificar copias emparejadas del proveedor y restaurar sin conexión
+
+### Synopsis
+
+Antes de ejecutar el comando, restaura ambas bases de datos desde el mismo punto marcado.
+Usa un clúster nuevo, el plan autorizado y el archivo de custodia original. Mantén el mismo ID para los reintentos
+y para provider install. Revisa las revocaciones y los permisos en cuarentena antes de publicar.
+Consulta https://docs.devicechain.io/deployment/fleet-provider-databases#backup-and-restore
 
 ```
 dcctl fleet-manager provider restore [flags]
@@ -3067,6 +3080,95 @@ dcctl fleet-manager provider revoke-session [flags]
       --request string           Preview. Unique operation ID, reused only for a retry
       --session-file string      Preview. File containing the session ID
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider rotate {#dcctl-fleet-manager-provider-rotate}
+
+Vista previa. Rota una credencial del proveedor con el acceso suspendido
+
+### Synopsis
+
+Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
+Elige trust, identity-db, fleet-db, adoption o signing con --credential.
+Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
+--candidate-secret. signing genera una clave sellada sin conexión.
+Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
+sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
+de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
+usa la misma solicitud y los mismos archivos.
+
+```
+dcctl fleet-manager provider rotate [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
+      --candidate-file string      Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
+      --candidate-secret string    Vista previa. Secret inmutable con plan, request y candidate
+      --compromised[=true|false]   Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas
+      --console-ca string          Preview. Path to the independent console CA bundle
+      --credential string          Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)
+      --escrow string              Preview. Fleet root-key escrow file
+      --external-ca string         Preview. Path to the external issuer CA bundle
+      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]          help for rotate
+      --passphrase-file string     Preview. Escrow passphrase file
+      --plan string                Preview. Path to the public provider JSON plan
+      --request string             Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider uninstall {#dcctl-fleet-manager-provider-uninstall}
+
+Vista previa. Volver a dejar solo el observador en la versión de la consola del proveedor
+
+### Synopsis
+
+Usa un ID de solicitud nuevo y el plan, el archivo de custodia y los archivos de confianza originales.
+Retira ambas rutas, elimina las cargas propias del proveedor y comprueba su ausencia.
+Conserva las dos bases de datos, el volumen del broker, el archivo de custodia, los Secrets generados y los comprobantes.
+Tras una interrupción, repite la misma solicitud. La retirada completa es manual.
+
+```
+dcctl fleet-manager provider uninstall [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
+      --console-ca string        Preview. Path to the independent console CA bundle
+      --escrow string            Preview. Fleet root-key escrow file
+      --external-ca string       Preview. Path to the external issuer CA bundle
+      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]        help for uninstall
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --request string           Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

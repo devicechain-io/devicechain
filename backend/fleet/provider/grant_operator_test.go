@@ -174,3 +174,25 @@ func TestProviderPrepareLeaseRollback(t *testing.T) {
 	g.BeforePrepareCommit = nil
 	require.NoError(t, g.Prepare(t.Context(), make([]byte, 32), false))
 }
+
+// A database reverted to a snapshot from before the restore has the right
+// project, verifier and receipt, but not the restore that quarantined its
+// external grants. Publication must see the difference.
+func TestRestoredRequiresTheMatchingRestoreAction(t *testing.T) {
+	ctx := t.Context()
+	g := grantFixture(t)
+	// A restore may run before the original install was finalized.
+	require.NoError(t, g.Restore(ctx, "early", "fresh", make([]byte, 32)))
+	require.NoError(t, g.Restored(ctx, "early", "fresh"))
+	g = grantFixture(t)
+	require.NoError(t, g.Finalize(ctx, "admin", "inc1.original"))
+	require.ErrorIs(t, g.Restored(ctx, "restore", "fresh"), errGrant)
+	require.NoError(t, g.Restore(ctx, "restore", "fresh", make([]byte, 32)))
+	require.NoError(t, g.Restored(ctx, "restore", "fresh"))
+	require.ErrorIs(t, g.Restored(ctx, "restore", "another"), errGrant)
+	require.ErrorIs(t, g.Restored(ctx, "other", "fresh"), errGrant)
+	require.ErrorIs(t, (GrantOperator{DB: g.DB, Project: "second", Binding: g.Binding}).Restored(ctx, "restore", "fresh"), errGrant)
+	require.ErrorIs(t, (GrantOperator{DB: g.DB, Project: g.Project, Binding: "other"}).Restored(ctx, "restore", "fresh"), errGrant)
+	require.NoError(t, g.DB.Exec("DELETE FROM provider_grant_actions WHERE request = ?", "restore").Error)
+	require.ErrorIs(t, g.Restored(ctx, "restore", "fresh"), errGrant)
+}

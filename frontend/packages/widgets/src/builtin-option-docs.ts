@@ -128,6 +128,9 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
     rotateByHeading: 'Draw an arrow pointing in the direction reported by the device fix. A fix without heading stays a dot.',
     labelMeasurement: 'The measurement whose value is printed beside each device marker. A one-minute average from stored history is prefixed with ≈ until a live reading arrives. Blank hides the label.',
     showInstalledLocations: 'Add visible installed asset positions and area boundary markers. Requires installed location access and a data source that supports the layer.',
+    clusterLocations: 'Group nearby fixes at the current zoom and show fix age when a device is selected.',
+    fixStaleAfterSeconds: 'With clustering enabled, highlight fix age after this many seconds. Defaults to 300 seconds.',
+    geofenceTokens: 'Comma-separated tokens of current geofences to overlay. Requires device read access.',
   },
   'fleet-table': {
     'thresholds.measurement': 'The measurement or numeric metadata column to colour. Use metadata:<key> for metadata.',

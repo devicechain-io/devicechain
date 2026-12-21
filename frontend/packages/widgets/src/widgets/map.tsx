@@ -51,9 +51,12 @@ import {
   optBoolean,
   optString,
   optThresholds,
+  optNumber,
+  useNow,
   useSeverityColors,
   useWidgetSelect,
   useWidgetThemeRoot,
+  useWidgetTimeRange,
   viewerLocale,
   WidgetFrame,
   type WidgetProps,
@@ -74,6 +77,9 @@ import { alarmStrings } from '../alarm-strings';
 import { presenceStrings } from '../presence-strings';
 import { statusGridStrings } from '../status-grid-strings';
 import { severityColor } from './severity';
+import { Button } from '../controls/base';
+import { TooltipScope } from '../controls/tooltip';
+import { clusterMapFixes, fixAge, fleetMapWords, longitudeNear, setGeofenceLayer, useMapGeofences } from './map-fleet';
 
 // The MapLibre pieces this widget drives. A TYPE-only import is erased at build time,
 // so naming them here creates no static dependency on the library — the value only ever
@@ -158,6 +164,9 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   const labelMeasurement = optString(widget.options, 'labelMeasurement')?.trim() || undefined;
   const heading = optBoolean(widget.options, 'rotateByHeading') === true;
   const installed = optBoolean(widget.options, 'showInstalledLocations') === true;
+  const clustered = optBoolean(widget.options, 'clusterLocations') === true;
+  const fences = useMapGeofences(data.forbidden && !installed ? undefined : optString(widget.options, 'geofenceTokens'));
+  const enhanced = clustered || fences !== undefined;
   const thresholds = optThresholds(widget.options, 'thresholds');
   const signals = useMarkerSignals(widget.datasource, [...new Set(positions.map((p) => p.deviceToken))], colour, measurement, labelMeasurement);
   const layer = useMapEntityLocations(installed);
@@ -283,7 +292,8 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
       hollow,
       pointing: heading && position.heading != null && Number.isFinite(position.heading) ? position.heading : undefined,
       label,
-      interactive: styled,
+      interactive: styled || clustered,
+      ...(clustered ? { occurredTime: position.occurredTime } : {}),
     };
   });
   if (installed && layer && (layer.status === 'ready' || layer.status === 'partial')) {
@@ -302,7 +312,7 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
     }
   }
 
-  if (!installed && data.loading && positions.length === 0) {
+  if (!enhanced && !installed && data.loading && positions.length === 0) {
     return (
       <WidgetFrame title={title}>
         <MapNotice heading={sharedStrings().loading} />
@@ -310,7 +320,7 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
     );
   }
 
-  if (!installed && positions.length === 0) {
+  if (!enhanced && !installed && positions.length === 0) {
     // Two different empty states, because they call for two different actions: bind the
     // widget, or wait for a device to report.
     return (
@@ -332,8 +342,10 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
     !layer ? sharedStrings().loading : layer.status === 'ready'
       ? (points.some((point) => point.kind) ? undefined : words.empty)
       : words[layer.status],
-  ].filter(Boolean).join(' · ') : undefined;
-  if (points.length === 0) {
+  ].filter(Boolean).join(' · ') : enhanced && positions.length === 0
+    ? (data.loading ? sharedStrings().loading : data.error ? sharedStrings().dataUnavailable : sharedStrings().noPositions)
+    : undefined;
+  if (!enhanced && points.length === 0) {
     return <WidgetFrame title={title}><MapNotice heading={notices || sharedStrings().noPositions} /></WidgetFrame>;
   }
   return (
@@ -344,6 +356,9 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
         runtime={runtime}
         pick={pick}
         heading={heading}
+        clustered={clustered}
+        staleAfter={Math.max(1, optNumber(widget.options, 'fixStaleAfterSeconds') ?? 300)}
+        fences={fences}
         notice={notices}
         cameraKey={JSON.stringify([widget.datasource, installed && layer !== undefined])}
       />
@@ -373,12 +388,14 @@ function PlainPanel({
   choose,
   selectable,
   selected,
+  openCluster,
 }: {
   positions: MapPoint[];
   note: string;
-  choose: (key: string) => void;
+  choose: (key: string, members?: readonly string[]) => void;
   selectable: boolean;
   selected: string | undefined;
+  openCluster?: string;
 }) {
   const points = projectToPanel(positions);
   return (
@@ -399,6 +416,7 @@ function PlainPanel({
           choose={choose}
           selectable={selectable}
           selected={selected === position.key}
+          expanded={openCluster === position.key}
           style={{
             position: 'absolute',
             left: `${points[i].x * 100}%`,
@@ -452,6 +470,9 @@ function LiveMap({
   heading,
   notice,
   cameraKey,
+  clustered,
+  staleAfter,
+  fences,
 }: {
   basemap: { tileUrl: string; attribution: string | null } | null;
   positions: MapPoint[];
@@ -460,25 +481,52 @@ function LiveMap({
   heading: boolean;
   notice: string | undefined;
   cameraKey: string;
+  clustered: boolean;
+  staleAfter: number;
+  fences: ReturnType<typeof useMapGeofences>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const themeRoot = useWidgetThemeRoot();
   const themeRootRef = useRef(themeRoot);
   themeRootRef.current = themeRoot;
   const mapRef = useRef<{ map: MapLibreMap; renderer: MapLibreRuntime } | null>(null);
+  const fenceMap = useRef<MapLibreMap | null>(null);
   const markersRef = useRef(new Map<string, {
     marker: MapLibreMarker;
     element: HTMLElement;
     latitude: number;
     longitude: number;
     appearance: string;
+    members: readonly string[];
   }>());
   const fitted = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState<MapStatus>('loading');
   const [selected, setSelected] = useState<string | undefined>();
+  const [opened, setOpened] = useState<{ key: string; members: readonly string[]; cameraKey: string }>();
+  const [viewport, setViewport] = useState(0);
+  const firstMemberRef = useRef<HTMLButtonElement>(null);
+  const openCluster = clustered && opened?.cameraKey === cameraKey ? opened : undefined;
+  const members = openCluster?.members.flatMap((key) => positions.find((point) => point.key === key) ?? []);
+  const enhanced = clustered || fences !== undefined;
+  const words = fleetMapWords();
+  const range = useWidgetTimeRange();
+  // Fixes are the latest known positions, so an absolute window (which pauses at its end)
+  // is no reference for their age: that stays the wall clock. An ordinary pause freezes it.
+  const pausedAt = range?.absolute ? undefined : range?.pausedAt;
+  const clock = useNow(15_000, clustered && pausedAt === undefined);
+  const now = pausedAt ?? clock;
   const selectable = pick !== undefined;
-  const detail = positions.find((point) => point.key === selected && point.interactive)?.description;
-  const choose = (key: string) => {
+  const describe = (point: MapPoint) => clustered && point.deviceToken
+    ? `${point.description} · ${fixAge(point.occurredTime, now, staleAfter)}`
+    : point.description;
+  const selectedPoint = positions.find((point) => point.key === selected && point.interactive);
+  const detail = selectedPoint && describe(selectedPoint);
+  const choose = (key: string, members?: readonly string[]) => {
+    if (members) {
+      setOpened({ key, members, cameraKey });
+      return;
+    }
     const point = positions.find((candidate) => candidate.key === key);
     if (!point) return;
     if (point.interactive) setSelected((previous) => previous === key ? undefined : key);
@@ -486,6 +534,25 @@ function LiveMap({
   };
   const chooseRef = useRef(choose);
   chooseRef.current = choose;
+
+  useLayoutEffect(() => {
+    if (openCluster) firstMemberRef.current?.focus();
+  }, [openCluster]);
+
+  useLayoutEffect(() => {
+    if (opened && (!openCluster || !members?.length)) setOpened(undefined);
+  }, [opened, openCluster, members?.length]);
+
+  const closeCluster = () => {
+    const markers = markersRef.current;
+    const liveTrigger = openCluster && (markers.get(openCluster.key) ?? [...markers.values()].find(
+      ({ members }) => members.some((key) => openCluster.members.includes(key)),
+    ))?.element;
+    const trigger = liveTrigger ?? bodyRef.current?.querySelector<HTMLElement>('[role="button"][aria-expanded="true"]');
+    setOpened(undefined);
+    if (trigger) trigger.focus();
+    else containerRef.current?.querySelector<HTMLElement>('canvas')?.focus();
+  };
 
   const tileUrl = basemap?.tileUrl ?? null;
   const attribution = basemap?.attribution ?? null;
@@ -537,6 +604,7 @@ function LiveMap({
       fitted.current = undefined;
       mapRef.current?.map.remove();
       mapRef.current = null;
+      fenceMap.current = null;
     };
     // 🔴 Keyed on runtime.workerUrl, NOT on `runtime`. A host that builds the runtime
     // inline in JSX hands a new object every render; depending on the object would tear the
@@ -561,6 +629,31 @@ function LiveMap({
     return () => { map.off('rotate', rotate); };
   }, [status, heading, tileUrl, attribution, landAttribution, runtime.workerUrl]);
 
+  useLayoutEffect(() => {
+    const map = mapRef.current?.map;
+    if (!clustered || status !== 'ready' || !map) return;
+    const moved = () => setViewport((value) => value + 1);
+    map.on('moveend', moved);
+    map.on('resize', moved);
+    return () => {
+      map.off('moveend', moved);
+      map.off('resize', moved);
+    };
+  }, [clustered, status, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+
+  const fenceData = fences?.data;
+  useEffect(() => {
+    const map = mapRef.current?.map;
+    if (status !== 'ready' || !map || (!fenceData && fenceMap.current !== map)) return;
+    const update = () => {
+      setGeofenceLayer(map, fenceData ?? { type: 'FeatureCollection', features: [] });
+      fenceMap.current = map;
+    };
+    if (fenceMap.current === map || map.isStyleLoaded()) update();
+    else map.on('load', update);
+    return () => { map.off('load', update); };
+  }, [status, JSON.stringify(fenceData), tileUrl, attribution, landAttribution, runtime.workerUrl]);
+
   // Position and presentation can change independently. Keep each DOM element so a
   // viewer focused on its marker remains there while either feed updates.
   useLayoutEffect(() => {
@@ -568,21 +661,36 @@ function LiveMap({
     if (status !== 'ready' || !loaded) return;
     const { map, renderer } = loaded;
     const markers = markersRef.current;
-    const keys = new Set(positions.map((p) => p.key));
+    const visible = clustered ? clusterPoints(positions, (point) => map.project([
+      longitudeNear(point.longitude, map.getCenter().lng), point.latitude,
+    ])) : positions;
+    const keys = new Set(visible.map((p) => p.key));
+    let focusedMembers: readonly string[] | undefined;
+    // Regrouping (zoom, pan, a fix moving) can dissolve or reshape the open cluster. A list
+    // that no longer matches a current cluster exactly is closed, and focus follows its members.
+    const memberKey = (list: readonly string[]) => [...list].sort().join('\u0000');
+    const reshaped = openCluster !== undefined && !visible.some(
+      (point) => point.members !== undefined && memberKey(point.members) === memberKey(openCluster.members));
+    if (reshaped) {
+      focusedMembers = openCluster.members;
+      setOpened(undefined);
+    }
     for (const [key, entry] of markers) {
       if (!keys.has(key)) {
+        if (enhanced && entry.element === entry.element.ownerDocument.activeElement) focusedMembers = entry.members;
         entry.marker.remove();
         markers.delete(key);
       }
     }
-    for (const position of positions) {
+    for (const position of visible) {
       const { key, latitude, longitude } = position;
+      const expanded = !reshaped && openCluster?.key === key;
       const appearance = JSON.stringify([position.description, position.color, position.hollow, position.pointing,
-        position.label, position.interactive, selectable, selected === key]);
+        position.label, position.interactive, selectable, selected === key, enhanced, expanded]);
       const entry = markers.get(key);
       if (entry) {
         if (entry.appearance !== appearance) {
-          drawMarker(entry.element, position, selectable, selected === key);
+          drawMarker(entry.element, position, selectable, selected === key, expanded);
           entry.appearance = appearance;
         }
         if (entry.latitude !== latitude || entry.longitude !== longitude) {
@@ -592,10 +700,14 @@ function LiveMap({
         continue;
       }
       const element = document.createElement('div');
-      drawMarker(element, position, selectable, selected === key);
-      wireMarker(element, () => chooseRef.current(key));
+      drawMarker(element, position, selectable, selected === key, expanded);
+      wireMarker(element, () => chooseRef.current(key, position.members));
       const marker = new renderer.Marker({ element }).setLngLat([longitude, latitude]).addTo(map);
-      markers.set(key, { marker, element, latitude, longitude, appearance });
+      markers.set(key, { marker, element, latitude, longitude, appearance, members: position.members ?? [key] });
+    }
+    if (focusedMembers) {
+      const replacement = [...markers.values()].find(({ members }) => members.some((key) => focusedMembers.includes(key)));
+      (replacement?.element ?? containerRef.current?.querySelector('canvas'))?.focus();
     }
 
     if (fitted.current === cameraKey || positions.length === 0) return;
@@ -604,28 +716,68 @@ function LiveMap({
       map.jumpTo({ center: [positions[0].longitude, positions[0].latitude], zoom: SINGLE_DEVICE_ZOOM });
     } else if (positions.length > 1) {
       const bounds = new renderer.LngLatBounds();
-      for (const p of positions) bounds.extend([p.longitude, p.latitude]);
-      map.fitBounds(bounds, { padding: 40, animate: false });
+      for (const p of positions) bounds.extend([
+        clustered ? longitudeNear(p.longitude, positions[0].longitude) : p.longitude, p.latitude,
+      ]);
+      map.fitBounds(bounds, { padding: 40, animate: false, ...(clustered ? { maxZoom: SINGLE_DEVICE_ZOOM } : {}) });
     }
-  }, [status, JSON.stringify(positions), selectable, selected, cameraKey, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
+    openCluster?.key, tileUrl, attribution, landAttribution, runtime.workerUrl]);
 
   const panel = status === 'unavailable'
-    ? <PlainPanel positions={positions} note={sharedStrings().mapUnavailable} choose={choose} selectable={selectable} selected={selected} />
+    ? <PlainPanel positions={clustered ? clusterPoints(positions, (point) => ({
+        x: point.longitude * 1e9, y: point.latitude * 1e9,
+      })) : positions} note={sharedStrings().mapUnavailable} choose={choose} selectable={selectable} selected={selected}
+      openCluster={openCluster?.key} />
     : <div ref={containerRef} data-testid="map-canvas" style={{ width: '100%', height: '100%' }} />;
-  return (
-    <div style={{ position: 'relative', height: '100%' }}>
+  const fenceNotice = fences && (fences.loading ? words.loadingFences
+    : fences.incomplete || status === 'unavailable' ? words.unavailableFences : undefined);
+  const fenceNames = status === 'ready' && fenceData?.features.map(({ properties }) => properties.name).join(', ');
+  const body = (
+    <div ref={bodyRef} style={{ position: 'relative', height: '100%' }}>
       {panel}
-      {(notice || detail) && (
-        <div role="status" style={{
+      {(notice || detail || fenceNotice || fenceNames) && (
+        <div role="status" tabIndex={fenceNames ? 0 : undefined} style={{
           position: 'absolute', top: 0, left: 0, right: 0, padding: '4px 8px', fontSize: fontVar('sm'),
           color: css('foreground'), background: css('card'), pointerEvents: 'none',
+          ...(enhanced ? { maxHeight: '35%', overflow: 'auto', overflowWrap: 'anywhere', pointerEvents: 'auto' } : {}),
         }}>
           {notice && <div>{notice}</div>}
+          {fenceNotice && <div>{fenceNotice}</div>}
+          {fenceNames && <div>{words.fences} · {fenceNames}</div>}
           {detail && <div data-testid="map-marker-detail">{detail}</div>}
+        </div>
+      )}
+      {members && members.length > 0 && (
+        <div role="region" aria-label={words.cluster(members.length.toLocaleString(viewerLocale()))}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              closeCluster();
+            }
+          }}
+          style={{
+            position: 'absolute', insetInlineEnd: 8, bottom: 36, width: 'min(24rem, calc(100% - 16px))',
+            boxSizing: 'border-box', maxHeight: '55%', padding: 6,
+            background: css('card'), color: css('foreground'), border: `1px solid ${css('border')}`,
+            borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 4, fontSize: fontVar('sm'),
+          }}
+        >
+          <Button onClick={closeCluster} style={{ alignSelf: 'start', minHeight: 24 }}>{words.close}</Button>
+          <div style={{ overflow: 'auto', display: 'grid', gridAutoRows: 'max-content', gap: 4, padding: 2 }}>
+            {members.map((point, index) => (
+              <Button key={point.key} ref={index === 0 ? firstMemberRef : undefined}
+                aria-pressed={selected === point.key} onClick={() => choose(point.key)}
+                style={{ minHeight: 28, textAlign: 'start', overflowWrap: 'anywhere' }}>
+                {describe(point)}
+              </Button>
+            ))}
+          </div>
         </div>
       )}
     </div>
   );
+  return <TooltipScope>{body}</TooltipScope>;
 }
 
 // ---- Shared bits ------------------------------------------------------------
@@ -645,6 +797,26 @@ interface MapPoint {
   pointing?: number;
   label?: string;
   interactive: boolean;
+  occurredTime?: string | null;
+  members?: readonly string[];
+  count?: string;
+}
+
+function clusterPoints(positions: MapPoint[], project: (point: MapPoint) => { x: number; y: number }): MapPoint[] {
+  const devices = positions.filter((p) => p.deviceToken !== undefined);
+  const installed = positions.filter((p) => p.deviceToken === undefined);
+  const words = fleetMapWords();
+  return [...clusterMapFixes(devices, project).map((group) => {
+    if (group.length === 1) return group[0];
+    const members = group.map((point) => point.key);
+    const count = group.length.toLocaleString(viewerLocale());
+    return {
+      key: `cluster:${JSON.stringify(members)}`, members, count, interactive: true,
+      longitude: group.reduce((sum, p) => sum + longitudeNear(p.longitude, group[0].longitude), 0) / group.length,
+      latitude: group.reduce((sum, p) => sum + p.latitude, 0) / group.length,
+      description: words.cluster(count),
+    };
+  }), ...installed];
 }
 
 // The clickable box around a selectable marker's dot (WCAG 2.5.8 asks for 24 px).
@@ -668,12 +840,15 @@ const MARKER_DOT_STYLE = {
   cursor: 'default',
 } as const;
 
-function drawMarker(el: HTMLElement, point: MapPoint, selectable: boolean, selected: boolean) {
+function drawMarker(el: HTMLElement, point: MapPoint, selectable: boolean, selected: boolean,
+  expanded = false,
+) {
   const button = point.interactive || (selectable && point.deviceToken !== undefined);
   el.dataset.testid = 'map-marker';
   if (point.deviceToken !== undefined) el.dataset.device = point.deviceToken;
   if (point.kind) el.dataset.mapEntity = point.kind;
-  el.title = point.description;
+  el.removeAttribute('title');
+  el.dataset.widgetTooltip = point.description;
   el.setAttribute('aria-label', point.description);
   if (button) {
     el.setAttribute('role', 'button');
@@ -682,9 +857,21 @@ function drawMarker(el: HTMLElement, point: MapPoint, selectable: boolean, selec
     el.removeAttribute('role');
     el.removeAttribute('tabindex');
   }
-  if (point.interactive) el.setAttribute('aria-pressed', String(selected));
+  if (point.members) {
+    el.setAttribute('aria-expanded', String(expanded));
+  } else if (point.interactive) el.setAttribute('aria-pressed', String(selected));
   else el.removeAttribute('aria-pressed');
   el.replaceChildren();
+  if (point.members) {
+    el.textContent = point.count ?? '';
+    Object.assign(el.style, MARKER_HIT_STYLE, {
+      width: 'auto', minWidth: '32px', height: '32px', boxSizing: 'border-box', padding: '0 5px',
+      color: css('primary-foreground'), background: css('primary'),
+      border: `2px solid ${css('card')}`, borderRadius: '999px', boxShadow: MARKER_DOT_STYLE.boxShadow,
+      fontSize: fontVar('sm'), fontWeight: '700',
+    });
+    return;
+  }
   if (!button) {
     Object.assign(el.style, MARKER_DOT_STYLE, { display: '', alignItems: '', justifyContent: '' });
     return;
@@ -751,21 +938,24 @@ function Marker({
   choose,
   selectable,
   selected,
+  expanded,
 }: {
   position: MapPoint;
   style: CSSProperties;
-  choose: (key: string) => void;
+  choose: (key: string, members?: readonly string[]) => void;
   selectable: boolean;
   selected: boolean;
+  expanded?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const chooseRef = useRef(choose);
   chooseRef.current = choose;
   useLayoutEffect(() => {
     const el = ref.current!;
-    return wireMarker(el, () => chooseRef.current(position.key));
+    return wireMarker(el, () => chooseRef.current(position.key, position.members));
   }, [position.key]);
-  useLayoutEffect(() => drawMarker(ref.current!, position, selectable, selected), [position, selectable, selected]);
+  useLayoutEffect(() => drawMarker(ref.current!, position, selectable, selected, expanded),
+    [position, selectable, selected, expanded]);
   return <div ref={ref} style={style} />;
 }
 
