@@ -393,7 +393,10 @@ func renderProviderInstall(p providerPlan, images providerImages, out io.Writer)
 }
 
 func renderProviderInstallPhase(ch *chart.Chart, p providerPlan, images providerImages, phase providerInstallPhase) (map[string]string, error) {
-	data, err := chartutil.ToRenderValues(ch, providerInstallValues(p, images, phase), chartutil.ReleaseOptions{
+	return renderProviderValues(ch, p, providerInstallValues(p, images, phase))
+}
+func renderProviderValues(ch *chart.Chart, p providerPlan, values map[string]any) (map[string]string, error) {
+	data, err := chartutil.ToRenderValues(ch, values, chartutil.ReleaseOptions{
 		Name: FleetManagerReleaseName, Namespace: p.Namespace, Revision: 1,
 	}, chartutil.DefaultCapabilities)
 	if err != nil {

@@ -25,6 +25,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
@@ -34,6 +35,11 @@ import (
 var ErrAwaitingEnrollment = errors.New("private rollout ready. Complete provider enroll and separately authorized provider finalize, then repeat install without --temporary-file. For uncertain enrollment, compare provider resolve with the original incarnation and use provider recover if needed")
 
 type providerRollout struct {
+	refs                 providerGenerations
+	previous             *providerRollout
+	firstRevision        int
+	signer               string
+	retiredPods          map[types.UID]bool
 	source               *providerRollout // qualified pre-upgrade chart, never supplied by Helm
 	sourceRevisionNumber int
 	upgradeSchemas       [2]providerUpgradeSchema
@@ -173,7 +179,7 @@ func (r *providerRollout) custody(ctx context.Context) (*providerRun, string, st
 	if err != nil {
 		return nil, "", "", err
 	}
-	s := providerSecrets{api: r.c.typed.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: o.Request, install: r.fence, inspect: true, requireAll: true}
+	s := providerSecrets{refs: r.refs, api: r.c.typed.CoreV1().Secrets(p.Namespace), binding: p.binding(), target: p.digest(), cluster: p.ClusterUID, request: o.Request, install: r.fence, inspect: true, requireAll: true}
 	key, fp, err := providerEscrow(o.Escrow, o.PassphraseFile, s.binding, false)
 	if err != nil || s.authenticate(ctx, fp) != nil || len(s.seed) == 0 {
 		return nil, "", "", errInstallEscrow
@@ -371,6 +377,10 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 			return err
 		}
 	}
+	return r.proveAndPublish(ctx, nil)
+}
+
+func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(context.Context) error) (err error) {
 	inventory, err := r.snapshot(ctx)
 	if err != nil {
 		return err
@@ -394,6 +404,14 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	} else {
 		if err = r.unchanged(ctx, inventory, 0); err != nil {
 			return err
+		}
+		if retire != nil {
+			if err = retire(ctx); err != nil {
+				return err
+			}
+			if err = r.unchanged(ctx, inventory, 0); err != nil {
+				return err
+			}
 		}
 		if err = r.publish(ctx, inventory); err != nil {
 			return err
@@ -530,6 +548,14 @@ func (r *providerRollout) unchanged(ctx context.Context, inventory privateInvent
 	now, err := r.snapshot(ctx)
 	if err != nil {
 		return err
+	}
+	if r.retiredPods != nil {
+		if !reflect.DeepEqual(inventory, now) {
+			return errors.New("provider endpoints changed after rotation proof")
+		}
+		if err = r.rotationConsumers(ctx, &now); err != nil {
+			return err
+		}
 	}
 	if r.source != nil && (!maps.Equal(inventory.identity.endpoints, now.identity.endpoints) || !maps.Equal(inventory.console.endpoints, now.console.endpoints)) {
 		return errors.New("provider endpoint replaced after private verification")

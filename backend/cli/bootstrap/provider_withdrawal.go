@@ -73,6 +73,9 @@ func (l *providerLifecycle) withdrawOperation(ctx context.Context, dyn dynamic.I
 	closing.f = &providerInstallFence{k: l.f.k, uid: l.f.uid, claim: l.f.claim, lifecycle: &closing}
 	next := l.state
 	next.Operation = op
+	if op.Request != l.state.Operation.Request || op.Kind != l.state.Operation.Kind {
+		next = l.state.begin(op)
+	}
 	if saved := next.Operation.Withdrawal; saved != nil {
 		if saved.Operation != w.Operation {
 			return errReceipt
@@ -102,7 +105,7 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 		return errReceipt
 	}
 	routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
-	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.Operation.installRequest()
+	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.installID()
 	var problems []error
 	for _, i := range []int{1, 0} {
 		t := routes[i]

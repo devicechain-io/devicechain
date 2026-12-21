@@ -12,7 +12,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | Need | Use | Package |
 | --- | --- | --- |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
-| classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` | `backend/core/rdb` |
+| classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
@@ -181,7 +181,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 
 ### classify a Postgres error
 
-- **Use:** `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure` (`backend/core/rdb`)
+- **Use:** `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` (`backend/core/rdb`)
 - **Replaces:** comparing a raw SQLSTATE string, a pgconn.PgError code, or strings.Contains(err.Error(), "deadlock"), which misses the sibling state (a 55P03-only check missed 40P01)
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that

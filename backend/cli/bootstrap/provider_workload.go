@@ -39,6 +39,7 @@ func (r *providerRollout) secretVersions(ctx context.Context) (map[string]string
 	versions := map[string]string{}
 	for _, name := range []string{"fleet-identity-db", providerRoot, "fleet-identity-tls", "fleet-identity-broker", "fleet-identity-broker-tls",
 		"fleet-db", "fleet-auth", "fleet-tls", "fleet-browser", "fleet-standing", consoleTrust} {
+		name = r.refs.name(name)
 		obj, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil || obj.Immutable == nil || !*obj.Immutable || obj.UID == "" || obj.ResourceVersion == "" || obj.DeletionTimestamp != nil {
 			return nil, providerSecretError(name)
