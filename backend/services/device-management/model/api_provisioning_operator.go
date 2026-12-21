@@ -172,47 +172,50 @@ func (api *Api) RevokeProvisionedDevices(ctx context.Context, profileToken strin
 	var disabled []DeviceCredential
 	var profileId uint
 	var tenant string
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		disabled = disabled[:0]
-		profile, err := lockProfileByToken(tx, profileToken)
-		if err != nil {
-			return err
-		}
-		profileId, tenant = profile.ID, profile.TenantId
-		// Include disabled rows: an enable could be queued on a device.
-		pins, err := lockWithdrawal(tx, tx.Where("provisioning_profile_id = ?", profile.ID), false)
-		if err != nil {
-			return err
-		}
-		var pinIDs []uint
-		for _, pin := range pins {
-			if pin.Enabled || pin.CertificateRenewalPending {
-				pinIDs = append(pinIDs, pin.ID)
-			}
-		}
-		if err := rdb.ForEachKeyBatch(pinIDs, func(batch []uint) error {
-			var rows []DeviceCredential
-			if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
-				Model(&rows).Where("id IN ?", batch).
-				Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil {
+	// A move that commits while this waits on a credential's old owner is retried.
+	err := retryWithdrawal(func() error {
+		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			disabled = disabled[:0]
+			profile, err := lockProfileByToken(tx, profileToken)
+			if err != nil {
 				return err
 			}
-			disabled = append(disabled, rows...)
-			return nil
-		}); err != nil || len(disabled) == 0 {
-			return err
-		}
-		// Record the kick with the disable, in the same transaction: a repeat finds nothing
-		// enabled, and must still know which devices' sessions were never confirmed ended.
-		ids := make([]uint, 0, len(disabled))
-		for _, c := range disabled {
-			ids = append(ids, c.DeviceId)
-		}
-		tokens, err := deviceTokensOf(tx, ids)
-		if err != nil {
-			return err
-		}
-		return api.queueSessionKicksOnTx(tx, tenant, profileId, tokens)
+			profileId, tenant = profile.ID, profile.TenantId
+			// Include disabled rows: an enable could be queued on a device.
+			pins, err := lockWithdrawal(tx, tx.Where("provisioning_profile_id = ?", profile.ID), false)
+			if err != nil {
+				return err
+			}
+			var pinIDs []uint
+			for _, pin := range pins {
+				if pin.Enabled || pin.CertificateRenewalPending {
+					pinIDs = append(pinIDs, pin.ID)
+				}
+			}
+			if err := rdb.ForEachKeyBatch(pinIDs, func(batch []uint) error {
+				var rows []DeviceCredential
+				if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
+					Model(&rows).Where("id IN ?", batch).
+					Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil {
+					return err
+				}
+				disabled = append(disabled, rows...)
+				return nil
+			}); err != nil || len(disabled) == 0 {
+				return err
+			}
+			// Record the kick with the disable, in the same transaction: a repeat finds nothing
+			// enabled, and must still know which devices' sessions were never confirmed ended.
+			ids := make([]uint, 0, len(disabled))
+			for _, c := range disabled {
+				ids = append(ids, c.DeviceId)
+			}
+			tokens, err := deviceTokensOf(tx, ids)
+			if err != nil {
+				return err
+			}
+			return api.queueSessionKicksOnTx(tx, tenant, profileId, tokens)
+		})
 	})
 	if err != nil {
 		return 0, err

@@ -6,6 +6,8 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -109,6 +111,8 @@ func lockWithdrawal(tx, query *gorm.DB, nowait bool) ([]DeviceCredential, error)
 	if len(owners) == 0 {
 		return nil, nil
 	}
+	// One ascending order across batches, as every device-first writer takes it.
+	slices.Sort(owners)
 	pinned := make(map[uint]bool, len(owners))
 	if err := rdb.ForEachKeyBatch(owners, func(batch []uint) error {
 		var ids []uint
@@ -128,10 +132,28 @@ func lockWithdrawal(tx, query *gorm.DB, nowait bool) ([]DeviceCredential, error)
 	}
 	for _, c := range locked {
 		if !pinned[c.DeviceId] {
-			return nil, unitswap.ErrBlocked
+			return nil, errOwnersMoved
 		}
 	}
 	return locked, nil
+}
+
+// errOwnersMoved is lockWithdrawal's refusal when a credential changed owner between the
+// owner read and the credential lock (a concurrent move committed). It is a
+// unitswap.ErrBlocked, so a caller that does not retry still fails closed; a withdrawal
+// retries its whole transaction (retryWithdrawal), which re-reads the owner in force.
+var errOwnersMoved = fmt.Errorf("%w: a credential changed owner while it was being withdrawn; retry", unitswap.ErrBlocked)
+
+// retryWithdrawal runs a withdrawal transaction again, a bounded number of times, while it
+// reports errOwnersMoved. The transaction must reset whatever it accumulates on each run.
+func retryWithdrawal(run func() error) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = run(); !errors.Is(err, errOwnersMoved) {
+			return err
+		}
+	}
+	return err
 }
 
 // Lock hierarchy (containment) or profiles (by ID) first, then devices
