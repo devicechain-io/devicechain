@@ -10,13 +10,14 @@ import (
 )
 
 const (
+	FleetKindOTAAssign         = "ota.assign"
 	FleetKindFacetsSet         = "facets.set"
 	FleetKindDevicesSetEnabled = "devices.setEnabled"
 	FleetKindGroupsMembership  = "groups.membership"
 )
 
 // fleetKnownKinds lists the operation kinds this build understands, including dormant Preview kinds.
-var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership}
+var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership, FleetKindOTAAssign}
 
 // FleetKindAvailability describes explicit-device execution on the answering build.
 type FleetKindAvailability struct {

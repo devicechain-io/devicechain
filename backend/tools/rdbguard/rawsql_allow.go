@@ -706,12 +706,6 @@ var rawJoinAllowList = []siteEntry{
 			"tenant-scoped write that resolves the type by token in the same tenant",
 	},
 	{
-		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.rosterEntries", Count: 2,
-		Why: "joins device_types and device_profiles through the device's type id and the type's " +
-			"profile id, keys written under tenant-scoped writes that resolve both by token in the " +
-			"same tenant",
-	},
-	{
 		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.DeviceThresholdAttributePage", Count: 1,
 		Why: "joins devices through entity_attributes.entity_id, written by a tenant-scoped attribute " +
 			"write that resolves the entity token under the same tenant",

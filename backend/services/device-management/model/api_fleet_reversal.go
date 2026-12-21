@@ -739,7 +739,7 @@ func fleetRevisionsChangedKey(db *gorm.DB, devID uint, key string, from sql.Null
 // FleetOperationByID reads one operation of the caller's tenant, or nil.
 func (api *Api) FleetOperationByID(ctx context.Context, id int64) (*FleetOperation, error) {
 	var op FleetOperation
-	err := api.RDB.DB(ctx).First(&op, id).Error
+	err := fleetVisibleOperations(ctx, api.RDB.DB(ctx)).First(&op, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -752,7 +752,7 @@ func (api *Api) FleetOperationByID(ctx context.Context, id int64) (*FleetOperati
 // FleetReversalsOf lists the reversals of an operation, oldest first.
 func (api *Api) FleetReversalsOf(ctx context.Context, op *FleetOperation) ([]FleetOperation, error) {
 	out := make([]FleetOperation, 0)
-	err := api.RDB.DB(ctx).Where("reversal_of = ?", op.ID).Order("id").Find(&out).Error
+	err := fleetVisibleOperations(ctx, api.RDB.DB(ctx)).Where("reversal_of = ?", op.ID).Order("id").Find(&out).Error
 	return out, err
 }
 

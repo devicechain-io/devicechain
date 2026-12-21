@@ -125,7 +125,19 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "LINE_ERROR_TIME_REFUSALS",
 		Why:    "listBulkChangeLines asks for each line's lastErrorAt, and on an older pod's refusal of exactly that field sends BulkChangeLinesWithoutErrorTime; the lines then show no error time",
 	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "planBulkChange",
+		Why:    otaAssignSkew,
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "createBulkChange",
+		Why:    otaAssignSkew,
+	},
 }
+
+const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 

@@ -147,6 +147,7 @@ func fleetRequiredProtocol(kind, target string) ledger.DriverProtocol {
 func fleetProtocolFor(kind, target string, claims bool) ledger.DriverProtocol {
 	snapshot := target == fleetTargetKindSnapshot
 	return ledger.RequiredProtocol(ledger.ProtocolFeatures{
+		OTAAssignment: kind == FleetKindOTAAssign,
 		ControlClaims: claims,
 		KindDispatch:  kind != FleetKindConfigSet,
 		Snapshot:      snapshot,

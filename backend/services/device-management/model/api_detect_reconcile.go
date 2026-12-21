@@ -164,8 +164,8 @@ func (api *Api) rosterEntries(ctx context.Context, where func(*gorm.DB) *gorm.DB
 		Select("devices.id AS device_id, devices.token AS device_token, " +
 			"devices.expected_since AS expected_since, devices.created_at AS created_at, " +
 			"device_profiles.token AS profile_token, devices.disabled_at AS disabled_at").
-		Joins("LEFT JOIN device_types ON device_types.id = devices.device_type_id AND device_types.deleted_at IS NULL").
-		Joins("LEFT JOIN device_profiles ON device_profiles.id = device_types.profile_id AND device_profiles.deleted_at IS NULL")
+		Joins("LEFT JOIN device_types ON device_types.id = devices.device_type_id AND device_types.tenant_id = devices.tenant_id AND device_types.deleted_at IS NULL").
+		Joins("LEFT JOIN device_profiles ON device_profiles.id = device_types.profile_id AND device_profiles.tenant_id = device_types.tenant_id AND device_profiles.deleted_at IS NULL")
 	if err := where(q).Order("devices.id").Scan(&rows).Error; err != nil {
 		return nil, err
 	}

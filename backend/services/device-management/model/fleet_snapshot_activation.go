@@ -221,7 +221,7 @@ func (api *Api) CreateFleetSnapshotOperation(ctx context.Context, token *string,
 		return nil, err
 	}
 	if token == nil || *token == "" || req == nil || req.Kind != FleetKindConfigSet || len(req.DeviceTokens) != 0 ||
-		req.FacetsSet != nil || req.GroupsMembership != nil || req.DevicesSetEnabled != nil || (keys == nil) == (req.ConfigSet == nil) {
+		req.OTAAssign != nil || req.FacetsSet != nil || req.GroupsMembership != nil || req.DevicesSetEnabled != nil || (keys == nil) == (req.ConfigSet == nil) {
 		return nil, fleetErr(FleetCodeInvalidRequest, "provide one snapshot and either configSet or snapshotKeys")
 	}
 	if !api.snapshotActivated() {

@@ -98,6 +98,7 @@ type FleetOperationCreateRequestInput struct {
 	FacetsSet         *FleetFacetsSetInput
 	DevicesSetEnabled *FleetDevicesSetEnabledInput
 	GroupsMembership  *FleetGroupsMembershipInput
+	OTAAssign         *model.FleetOTAAssignIntent
 	DeviceTokens      []string
 	Safety            *FleetOperationCreateSafetyInput
 }
@@ -118,7 +119,7 @@ func (in FleetConfigSetInput) intent() model.FleetConfigSetIntent {
 }
 
 func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreateRequest {
-	req := &model.FleetOperationCreateRequest{Token: in.Token, Name: in.Name, Kind: in.Kind, DeviceTokens: in.DeviceTokens}
+	req := &model.FleetOperationCreateRequest{Token: in.Token, Name: in.Name, Kind: in.Kind, DeviceTokens: in.DeviceTokens, OTAAssign: in.OTAAssign}
 	if in.ConfigSet != nil {
 		cs := in.ConfigSet.intent()
 		req.ConfigSet = &cs
@@ -156,6 +157,17 @@ type FleetLineSearchCriteriaInput struct {
 
 // ---- queries and mutations ----
 
+// Stop authority remains device:write. Enforce artifact visibility on the
+// returned row separately, so lack of read permission never vetoes a stop.
+func (r *SchemaResolver) fleetOperationResult(ctx context.Context, op *model.FleetOperation) (*FleetOperationResolver, error) {
+	if op.Kind == model.FleetKindOTAAssign {
+		if err := auth.Authorize(ctx, auth.ArtifactRead); err != nil {
+			return nil, &model.FleetOperationError{Code: "FORBIDDEN", Message: "the operation succeeded but reading its result requires artifact:read"}
+		}
+	}
+	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+}
+
 func (r *SchemaResolver) BulkChange(ctx context.Context, args struct{ Token string }) (*FleetOperationResolver, error) {
 	if _, err := fleetCaller(ctx, fleetReadAuthorities...); err != nil {
 		return nil, err
@@ -164,7 +176,7 @@ func (r *SchemaResolver) BulkChange(ctx context.Context, args struct{ Token stri
 	if err != nil || op == nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 func (r *SchemaResolver) BulkChanges(ctx context.Context, args struct {
@@ -250,7 +262,7 @@ func (r *SchemaResolver) CreateBulkChange(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 type FleetOperationSafetyInputArg struct {
@@ -303,7 +315,7 @@ func (r *SchemaResolver) StartBulkChange(ctx context.Context, args struct{ Token
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 // Pause and abort need device:write only: an administrator who has lost fleet:operate can still stop an
@@ -317,7 +329,7 @@ func (r *SchemaResolver) PauseBulkChange(ctx context.Context, args struct{ Token
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 func (r *SchemaResolver) AbortBulkChange(ctx context.Context, args struct{ Token string }) (*FleetOperationResolver, error) {
@@ -329,7 +341,7 @@ func (r *SchemaResolver) AbortBulkChange(ctx context.Context, args struct{ Token
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 func (r *SchemaResolver) ResumeBulkChange(ctx context.Context, args struct {
@@ -345,7 +357,7 @@ func (r *SchemaResolver) ResumeBulkChange(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 type FleetResumePreviewResolver struct{ M model.FleetResumePreview }
@@ -374,7 +386,7 @@ func (r *SchemaResolver) ResolveAmbiguousBulkChangeLines(ctx context.Context, ar
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 type FleetReversalRequestInput struct {
@@ -424,7 +436,7 @@ func (r *SchemaResolver) ReverseBulkChange(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
+	return r.fleetOperationResult(ctx, op)
 }
 
 type FleetReversalPreviewResolver struct{ M model.FleetReversalPreview }
@@ -598,6 +610,9 @@ func (r *FleetOperationResolver) Safety() *FleetOperationSafetyResolver {
 }
 
 func (r *FleetOperationResolver) EvidenceCapability() (*FleetEvidenceCapabilityResolver, error) {
+	if r.M.Kind == model.FleetKindOTAAssign {
+		return &FleetEvidenceCapabilityResolver{kind: r.M.Kind}, nil
+	}
 	complete, err := r.S.GetApi(r.C).FleetReportCaptureComplete(r.C, &r.M)
 	if err != nil {
 		return nil, err
@@ -654,6 +669,8 @@ func (r *FleetEvidenceCapabilityResolver) BrokerFailClosed() bool { return r.bro
 func (r *FleetEvidenceCapabilityResolver) ReportLog() bool        { return r.reportLog }
 func (r *FleetEvidenceCapabilityResolver) Note() string {
 	switch r.kind {
+	case model.FleetKindOTAAssign:
+		return "OTA evidence comes from the update attempt. A reservation committed before an abort can still create an assignment after the abort."
 	case model.FleetKindGroupsMembership:
 		return "The platform records the committed static group membership change as SERVER_APPLIED. This verdict requires no device report."
 	case model.FleetKindDevicesSetEnabled:
@@ -797,6 +814,13 @@ func (r *FleetOperationLineResolver) ResolvedAt() *string {
 }
 
 type FleetOperationPlanResolver struct{ M *model.FleetPlan }
+
+func (r *FleetOperationPlanResolver) OTAContract() *string {
+	if r.M.Kind != model.FleetKindOTAAssign {
+		return nil
+	}
+	return &r.M.ContractBody
+}
 
 func (r *FleetOperationPlanResolver) AdmittedCount() int32   { return clampInt32(int64(r.M.Admitted)) }
 func (r *FleetOperationPlanResolver) RefusedCount() int32    { return clampInt32(int64(r.M.Refused)) }

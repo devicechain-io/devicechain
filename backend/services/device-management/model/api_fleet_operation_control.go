@@ -63,19 +63,20 @@ const (
 
 // Dispatch states and event kinds the control path writes.
 const (
-	FleetDispatchRunning    = string(ledger.DispatchRunning)
-	FleetDispatchPaused     = string(ledger.DispatchPaused)
-	FleetDispatchAborted    = string(ledger.DispatchAborted)
-	FleetPostingCancelled   = string(ledger.PostingCancelled)
-	FleetPostingPosted      = string(ledger.PostingPosted)
-	fleetEventStart         = "START"
-	fleetEventPause         = "PAUSE"
-	fleetEventResume        = "RESUME"
-	fleetEventAbort         = "ABORT"
-	fleetEventHandover      = "HANDOVER"
-	fleetEventExpire        = "EXPIRE"
-	fleetStartAuthorities   = "device:write fleet:operate"
-	fleetEvidenceClosedText = "CLOSED"
+	FleetDispatchRunning     = string(ledger.DispatchRunning)
+	FleetDispatchPaused      = string(ledger.DispatchPaused)
+	FleetDispatchAborted     = string(ledger.DispatchAborted)
+	FleetPostingCancelled    = string(ledger.PostingCancelled)
+	FleetPostingPosted       = string(ledger.PostingPosted)
+	fleetEventStart          = "START"
+	fleetEventPause          = "PAUSE"
+	fleetEventResume         = "RESUME"
+	fleetEventAbort          = "ABORT"
+	fleetEventHandover       = "HANDOVER"
+	fleetEventExpire         = "EXPIRE"
+	fleetStartAuthorities    = "device:write fleet:operate"
+	fleetOTAStartAuthorities = fleetStartAuthorities + " artifact:write"
+	fleetEvidenceClosedText  = "CLOSED"
 )
 
 // fleetFenceWait bounds how long a control transition waits for the posters in flight. Each poster
@@ -147,6 +148,12 @@ type FleetResumeSafety struct {
 }
 
 func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error {
+	if fleetOTAExplicit(op) && fleetKindExecutable(op.Kind) {
+		switch transition {
+		case fleetEventStart, fleetEventResume, fleetEventAbort:
+			return nil
+		}
+	}
 	switch transition {
 	case fleetEventPause:
 		return nil
@@ -340,6 +347,12 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 	}
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventStart, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+		if op.Kind == FleetKindOTAAssign {
+			if err := checkFleetOTAWriter(ctx, by.Name); err != nil {
+				return nil, nil, err
+			}
+			by.Authorities = fleetOTAStartAuthorities
+		}
 		if op.Dispatch != FleetDispatchReady {
 			return nil, nil, illegal(op, "started")
 		}
@@ -813,6 +826,14 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 	if op == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
+	if op.Kind == FleetKindOTAAssign {
+		if err := checkFleetOTAWriter(ctx, ""); err != nil {
+			return nil, err
+		}
+		if err := checkFleetOTARead(ctx, op); err != nil {
+			return nil, err
+		}
+	}
 	if err := api.fleetControlRefusal(op, fleetEventResume); err != nil {
 		return nil, err
 	}
@@ -846,6 +867,11 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 	}
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventResume, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+		if op.Kind == FleetKindOTAAssign {
+			if err := checkFleetOTAWriter(ctx, by.Name); err != nil {
+				return nil, nil, err
+			}
+		}
 		if op.Dispatch != FleetDispatchPaused {
 			return nil, nil, illegal(op, "resumed")
 		}
