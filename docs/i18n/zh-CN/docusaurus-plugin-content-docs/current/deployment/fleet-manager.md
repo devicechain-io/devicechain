@@ -79,8 +79,29 @@ kubectl --context <management-context> -n dc-fleet get deployment devicechain-fl
 并使用安装时的上下文和命名空间。
 对于在 v1.18 中通过 Helm Chart 启用的提供方，请运行 `helm upgrade` 并再次传入提供方的 values 文件，
 其中应包含 `provider.enabled: true` 和目标版本的提供方镜像摘要。请先按 v2.0 升级说明，
-在提供方的数据库 Secret 中加入 `ca.crt`；该 Secret 的 `dsn` 需要使用 `sslmode=verify-full`，且主机名须与服务器证书匹配。在此预览版中，暂不支持升级通过
-`dcctl fleet-manager provider install` 安装的提供方。
+在提供方的数据库 Secret 中加入 `ca.crt`；该 Secret 的 `dsn` 需要使用 `sslmode=verify-full`，且主机名须与服务器证书匹配。
+
+对于通过 dcctl 安装的控制台，请使用目标版本的 [provider upgrade](../reference/dcctl.md#dcctl-fleet-manager-provider-upgrade)。
+请同时备份两个数据库，准备好操作员 Secret、`PGSSLROOTCERT`、原有计划、托管文件和信任文件。
+操作期间禁止其他进程修改该安装。选择新的请求 ID。若已配置外部登录，还要传入原有的
+`--external-ca` 和 `--external-pins` 文件。
+
+```sh
+dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fleet \
+  --plan provider.json --request maintenance-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+升级期间登录会暂停。dcctl 关闭两条路由，分别以数据库所有者的身份先迁移身份库，再迁移 Fleet 库，
+并检查迁移记录和运行时权限。它会等待私有工作负载就绪，逐一验证所有端点，然后先发布签发方，再发布控制台。
+观察器继续运行，清单更新可能延迟。受管实例保持不变。
+
+可以协调同一版本。升级到后续补丁版本或下一个次版本时，目标版本必须已验证该版本组合。
+v2.0.0 没有符合条件的更早版本。dcctl 会在写入前拒绝未知构建、降级和跳过次版本的升级。
+退出码 0 表示已通过网关 HTTPS 验证并完成操作。若操作中断或退出码为 1，请检查操作记录和路由，
+使用**相同的请求 ID 和输入**重试。若路由 UID 无法确认，请从外部阻止流量，并通过 API 审计日志核实归属。
+切勿强制回滚或删除待处理的 Helm 修订版。
 
 `dcctl fleet-manager install` 会在进行任何更改前拒绝以下情况：
 

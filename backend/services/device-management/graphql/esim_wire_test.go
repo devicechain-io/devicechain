@@ -76,13 +76,9 @@ func TestESIMWireMasksIdentifiersOnNestedDevices(t *testing.T) {
 	}`, nil)
 	require.Empty(t, got.errs)
 	api := (&SchemaResolver{}).GetApi(ctx)
-	rows, err := api.DevicesByToken(ctx, []string{"dozer-01"})
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	eid, iccid, at := esimEID, esimICCID, time.Now().Add(time.Second)
-	changed, err := api.RecordESIMObservation(ctx, rows[0].ID, model.ESIMInventory{
-		EID: &eid, ICCID: &iccid, ObservedAt: &at, Source: model.ESIMDeviceReport,
-	})
+	// After a replacement an unproven device report is refused, so the operator seeds it.
+	eid, iccid := esimEID, esimICCID
+	changed, err := api.SeedDeviceESIM(ctx, "dozer-01", model.ESIMInventory{EID: &eid, ICCID: &iccid})
 	require.NoError(t, err)
 	require.True(t, changed)
 

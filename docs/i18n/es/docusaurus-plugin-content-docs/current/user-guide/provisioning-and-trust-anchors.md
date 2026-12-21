@@ -25,8 +25,7 @@ La autenticación por certificado llega por etapas. En la consola puedes crear a
 añadir credenciales de certificado a los dispositivos y crear perfiles de aprovisionamiento por
 certificado. Un dispositivo cuyo certificado está registrado como credencial puede conectarse con él
 al broker MQTT, y un dispositivo cuyo certificado encadena con el ancla de confianza de un perfil de
-certificado se registra solo en su primera conexión. La renovación en el mismo dispositivo está
-disponible en vista previa y se puede habilitar en la consola o mediante GraphQL. Consulta
+certificado se registra solo en su primera conexión. Puedes habilitar la renovación en el mismo dispositivo en la consola o mediante GraphQL. Consulta
 [Qué funciona hoy con certificados](#certificates-today).
 :::
 
@@ -170,7 +169,7 @@ indica como **Id externo** el nombre común del certificado y deja el token vac�
 el valor derivado. Un dispositivo esperado para un perfil por certificado no puede cambiar después su
 id externo. Un inquilino puede tener hasta ocho perfiles por certificado.
 
-Abre un perfil por certificado y busca **Renovación de certificados** (Vista previa). Los miembros
+Abre un perfil por certificado y busca **Renovación de certificados**. Los miembros
 con el permiso `device:write` pueden cambiar la política con **Guardar configuración de renovación**.
 
 - **Permitir la renovación de certificados en el dispositivo** está desactivado por defecto.

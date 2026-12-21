@@ -2620,10 +2620,10 @@ functionalAreas:
     # store, so it counts toward an instance's connection budget.
     config: {}
   automation:
-    # The automation area (Preview): the home of the intent layer. In this release it serves
-    # automationInfo (its limits, its compiler build, and that intents may not act) to a holder of
-    # intent:read, which no role grants by default. OPT-IN: held back from `default` while it is a
-    # Preview, shipped by `full`, or named explicitly (enabledFunctionalAreas: [..., automation]).
+    # The automation area hosts the intent layer. It serves automationInfo (limits, compiler build,
+    # and activation availability) to holders of intent:read, which no role grants by default.
+    # Intent activation remains in Preview and is unavailable in this release.
+    # OPT-IN: shipped by `full`, or named explicitly (enabledFunctionalAreas: [..., automation]).
     # It hard-depends on device-management (an intent targets devices) and reads a tenant's
     # standing from user-management, refusing every request while it cannot confirm it.
     #

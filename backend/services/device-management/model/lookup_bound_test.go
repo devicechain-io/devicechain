@@ -28,7 +28,7 @@ func keyList(n int) []string {
 func TestKeyLookupsAreBounded(t *testing.T) {
 	api := newPartialUpdateApi(t,
 		&Alarm{}, &AreaType{}, &Area{}, &AssetType{}, &Asset{}, &CommandDefinition{},
-		&DeviceProfile{}, &EntityRelationshipType{}, &EntityRelationship{}, &DeviceCredential{},
+		&DeviceProfile{}, &EntityRelationshipType{}, &EntityRelationship{}, &DeviceCredential{}, &DeviceReplacement{},
 		&Device{}, &DeviceType{}, &CustomerType{}, &Customer{}, &IssuedCustomerToken{}, &DetectionRule{}, &GeoFence{},
 		&EntityGroup{}, &IssuedGroupToken{}, &MetricDefinition{}, &ProvisioningProfile{}, &EntityAttribute{})
 	ctx := core.WithTenant(context.Background(), "acme")

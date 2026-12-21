@@ -86,8 +86,33 @@ binary for the target version and the same context and namespace you used to ins
 For a provider enabled on v1.18 through the Helm chart, use `helm upgrade` and pass your provider
 values file again, including `provider.enabled: true` and the provider image digest for the target
 release. Add `ca.crt` to the provider's database Secret first, as the v2.0 upgrade notes describe; the Secret's `dsn` needs `sslmode=verify-full` and a host matching the server certificate.
-Upgrading a provider installed with `dcctl fleet-manager provider install` is not available in this
-Preview yet.
+
+For a console installed with dcctl, use [provider upgrade](../reference/dcctl.md#dcctl-fleet-manager-provider-upgrade)
+from the target release. Back up both databases together. Keep the operator Secret,
+`PGSSLROOTCERT`, original plan, escrow and trust files available. Exclude other
+writers to the release. Choose a fresh request ID. For external login, also
+pass the original `--external-ca` and `--external-pins` files.
+
+```sh
+dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fleet \
+  --plan provider.json --request maintenance-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+Sign-in pauses while dcctl closes both routes, migrates identity then Fleet as
+their respective owners and verifies the migration records and runtime grants.
+It waits for the private workloads and checks every endpoint before publishing
+the issuer and then the console. The observer keeps running. Inventory may lag.
+Managed instances are unchanged.
+
+Use the same release to reconcile. A forward patch or move to the next minor
+requires a pair qualified by the target release. v2.0.0 has no earlier eligible
+source. Unknown builds, downgrades and skipped minors are refused before writes.
+Exit 0 reports completion after Gateway HTTPS checks. After an interruption or
+exit 1, check the receipt and routes. Retry with the **same request ID and inputs**.
+If a route UID is uncertain, block traffic externally and verify ownership in
+the API audit log. Never force a rollback or delete a pending Helm revision.
 
 `dcctl fleet-manager install` refuses the following before changing anything:
 

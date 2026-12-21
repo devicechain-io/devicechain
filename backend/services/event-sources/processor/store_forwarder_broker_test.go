@@ -35,6 +35,26 @@ import (
 // copy is skipped), one that forwards to the wrong subject (the device would not be the
 // responder), and a consumer that reads both copies.
 func TestACommandResponseReachesItsConsumerOnceFromTheStore(t *testing.T) {
+	forwardsOnceFromTheStore(t, streams.CommandResponses, messaging.MqttFailClosedResponses, "command-delivery", "dev-1", `{"commandToken":"c1"}`)
+}
+
+// The same for a device report, on both topics a replaced device's unit may use. The consumer
+// decides from the message whether the outgoing unit can have sent it, so the copy must say when
+// the store accepted the publish, and a subject that names the unit must be forwarded at all.
+func TestADeviceReportReachesItsConsumerOnceFromTheStore(t *testing.T) {
+	for _, segment := range []string{"dev-1", "dev-1~42"} {
+		t.Run(segment, func(t *testing.T) {
+			msg := forwardsOnceFromTheStore(t, streams.DeviceReports, messaging.MqttFailClosedReports, "device-management", segment, `{"v":1}`)
+			accepted, ok := messaging.DevicePublishedAt(msg)
+			require.True(t, ok, "headers %v", msg.Headers)
+			require.True(t, accepted.Before(msg.AppendTime), "accepted %v, forwarded %v", accepted, msg.AppendTime)
+			require.WithinDuration(t, msg.AppendTime, accepted, time.Minute)
+		})
+	}
+}
+
+func forwardsOnceFromTheStore(t *testing.T, suffix string, kind messaging.MqttFailClosedKind, area, segment, body string) messaging.Message {
+	t.Helper()
 	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true,
 		StoreDir: dctest.JetStreamStoreDir(t), NoLog: true, NoSigs: true,
 		MQTT: natsserver.MQTTOpts{Host: "127.0.0.1", Port: -1}})
@@ -75,21 +95,21 @@ func TestACommandResponseReachesItsConsumerOnceFromTheStore(t *testing.T) {
 				return err
 			}
 		}
-		w, err := n.NewWriter(streams.CommandResponses)
+		w, err := n.NewWriter(suffix)
 		writer = w
 		return err
 	})
 	var responses messaging.MessageReader
-	manager("command-delivery", func(n *messaging.NatsManager) error {
-		r, err := n.NewReader(streams.CommandResponses)
+	manager(area, func(n *messaging.NatsManager) error {
+		r, err := n.NewReader(suffix)
 		responses = r
 		return err
 	})
 
-	r, err := es.NewMqttMessageStoreReader(messaging.MqttFailClosedResponses)
+	r, err := es.NewMqttMessageStoreReader(kind)
 	require.NoError(t, err)
 	t.Cleanup(r.Close)
-	f := NewStoreForwarder(nil, streams.CommandResponses, r, writer)
+	f := NewStoreForwarder(nil, suffix, r, writer)
 	f.Start()
 	t.Cleanup(func() { f.Stop(context.Background()) })
 
@@ -101,7 +121,7 @@ func TestACommandResponseReachesItsConsumerOnceFromTheStore(t *testing.T) {
 	require.True(t, tok.WaitTimeout(10*time.Second))
 	require.NoError(t, tok.Error())
 	t.Cleanup(func() { c.Disconnect(100) })
-	pub := c.Publish(fmt.Sprintf("%s/%s/%s/dev-1", e2eInstance, e2eTenant, streams.CommandResponses), 1, false, `{"commandToken":"c1"}`)
+	pub := c.Publish(fmt.Sprintf("%s/%s/%s/%s", e2eInstance, e2eTenant, suffix, segment), 1, false, body)
 	require.True(t, pub.WaitTimeout(10*time.Second))
 	require.NoError(t, pub.Error())
 
@@ -111,15 +131,16 @@ func TestACommandResponseReachesItsConsumerOnceFromTheStore(t *testing.T) {
 		return responses.ReadMessage(ctx)
 	}
 	msg, err := read(15 * time.Second)
-	require.NoError(t, err, "the response never reached its consumer")
-	require.Equal(t, `{"commandToken":"c1"}`, string(msg.Value))
-	device, ok := messaging.ParseDeviceFromScopedSubject(msg.Subject, streams.CommandResponses)
+	require.NoError(t, err, "the publish never reached its consumer")
+	require.Equal(t, body, string(msg.Value))
+	device, ok := messaging.ParseDeviceFromScopedSubject(msg.Subject, suffix)
 	require.True(t, ok)
-	require.Equal(t, "dev-1", device, "the responder is the device the broker authorized")
+	require.Equal(t, segment, device, "the responder is the device the broker authorized")
 	_, gateway := msg.Headers["Nmqtt-Pub"]
 	require.False(t, gateway, "the consumer read the direct copy, not the store's")
 	require.True(t, strings.HasPrefix(msg.Headers[nats.MsgIdHdr], e2eTenant+".m"), "no store dedup id: %v", msg.Headers)
 	require.NoError(t, msg.Ack())
 	_, err = read(2 * time.Second)
-	require.ErrorIs(t, err, io.EOF, "the consumer read the response twice")
+	require.ErrorIs(t, err, io.EOF, "the consumer read the publish twice")
+	return msg
 }

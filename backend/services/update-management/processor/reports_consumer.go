@@ -274,6 +274,11 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 		done(core.ResultInvalid)
 		return
 	}
+	// The topic a hardware replacement adds (token~replacementId) is the device's own: only a
+	// session of the unit that replacement put in the field is granted it.
+	if device, _, ok := messaging.ParseDeviceReportSegment(token); ok {
+		token = device
+	}
 
 	rep, err := ota.DecodeDeviceReport(msg.Value)
 	if err != nil {

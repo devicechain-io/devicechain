@@ -10,7 +10,7 @@ import (
 	"gorm.io/datatypes"
 )
 
-// DashboardShareLink is a public share link (Preview): an anonymous, read-only grant to ONE
+// DashboardShareLink is a public share link: an anonymous, read-only grant to ONE
 // published version of one dashboard, showing the readings of ONE customer's devices, until it
 // expires or is revoked.
 //

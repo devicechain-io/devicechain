@@ -218,7 +218,7 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, struct
 		if err := structural(pollCtx, pdb); err != nil {
 			return "", false, err
 		}
-		missing, err := chainMissing(pollCtx, pdb, area, rdb.Migrations)
+		missing, err := chainMissing(pollCtx, pdb, area, rdb.Migrations, false)
 		if err != nil {
 			return "", false, err
 		}
@@ -304,11 +304,25 @@ func waitUntilApplied(ctx context.Context, area string, wait time.Duration,
 	}
 }
 
+// VerifyMigrationChain checks the serving login's access and every required ID.
+// During a rolling restart later additive IDs are allowed. Set exact only
+// when identifying a known source or target for an owner migration.
+func VerifyMigrationChain(ctx context.Context, db *gorm.DB, area string, migrations []*gormigrate.Migration, exact bool) error {
+	missing, err := chainMissing(ctx, db, area, migrations, exact)
+	if err != nil {
+		return err
+	}
+	if missing != "" {
+		return ErrChainNotApplied
+	}
+	return nil
+}
+
 // chainMissing returns a description of the first thing missing, or "" when the chain is
 // applied. A missing schema, bookkeeping table or not-yet-applied runtime grant is "not
 // applied", never a raw SQL error: the catalog is read from pg_class / pg_namespace and the
 // privilege functions, which need no privilege.
-func chainMissing(ctx context.Context, db *gorm.DB, area string, migrations []*gormigrate.Migration) (string, error) {
+func chainMissing(ctx context.Context, db *gorm.DB, area string, migrations []*gormigrate.Migration, exact bool) (string, error) {
 	var schemas int64
 	if err := db.Raw(`SELECT count(*) FROM pg_namespace WHERE nspname = ?`, area).
 		Scan(&schemas).Error; err != nil {
@@ -368,6 +382,9 @@ func chainMissing(ctx context.Context, db *gorm.DB, area string, migrations []*g
 	if err := db.Raw(fmt.Sprintf(`SELECT id FROM %s.%s`, QuoteIdentifier(area),
 		QuoteIdentifier(mtable))).Scan(&ids).Error; err != nil {
 		return "", fmt.Errorf("reading the %q migration table: %w", area, err)
+	}
+	if exact && len(ids) != len(migrations) {
+		return "unexpected migration ledger size", nil
 	}
 	recorded := make(map[string]bool, len(ids))
 	for _, id := range ids {

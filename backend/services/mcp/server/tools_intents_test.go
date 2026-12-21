@@ -25,10 +25,10 @@ func TestIntentToolCoverageInDiscovery(t *testing.T) {
 		"list_intent_plans":               false,
 		"get_intent_configuration_counts": false,
 		"list_intent_events":              false,
-		"list_intents":                    true,
-		"get_intent":                      true,
-		"get_intent_versions":             true,
-		"get_intent_shadow_report":        true,
+		"list_intents":                    false,
+		"get_intent":                      false,
+		"get_intent_versions":             false,
+		"get_intent_shadow_report":        false,
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.NotEmpty(t, descriptions[name], "missing tool description")

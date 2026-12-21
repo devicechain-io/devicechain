@@ -13,9 +13,9 @@ import (
 
 func TestESIMMigrationSnapshot(t *testing.T) {
 	migration := NewDeviceESIMSchema()
-	var ids []string
-	for _, entry := range Migrations {
-		ids = append(ids, entry.ID)
+	ids := make([]string, 0, len(Migrations))
+	for _, m := range Migrations {
+		ids = append(ids, m.ID)
 	}
 	require.Contains(t, ids, migration.ID)
 	require.Greater(t, migration.ID, "20270406000001")

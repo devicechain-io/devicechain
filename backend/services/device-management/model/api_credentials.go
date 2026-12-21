@@ -19,6 +19,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -833,6 +835,72 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 	found, result := api.presentedCredentials(ctx, credentialType, credentialId, authCredentialColumns, device)
 	markMetadataUnread(found)
 	return oneLiveCredential(result, found, credentialType, credentialId)
+}
+
+// ConnectReplacement is the id of the latest hardware replacement of the device, as the
+// credential that authenticated its connect sees it (Device.ConnectCredentialID), for the grant
+// of the session it opens (natsauth.WithReplacement): zero for a device never replaced, for a
+// credential of earlier hardware, for a device no connect lookup returned, and when the read fails.
+//
+// 🔴 THE CALLOUT CALLS IT ONLY AFTER AUTHENTICATION SUCCEEDED, just before it signs. A lookup does
+// not run it, so a refused connect (a wrong password above all) costs the same single statement
+// whether or not the username exists, and the event and decoder paths that share the lookups
+// never pay for it.
+//
+// 🔑 ONE SNAPSHOT DECIDES. The statement reads the credential's own PriorUnit and the journal
+// together, and the trigger that marks a replaced unit's credentials (PriorUnit) runs in the
+// transaction that writes the journal row. So the swap is either visible with its mark or not at
+// all: a credential of the outgoing unit is never paired with the incoming unit's id, even when
+// the swap commits between the lookup that found the credential and this read.
+//
+// 🔴 A CREDENTIAL OF EARLIER HARDWARE GETS ZERO. An operator may enable a credential a replacement
+// retired, and its unit then connects as before, but it must not be granted the topic of the unit
+// that took its place. What decides is whether the credential existed at the swap (PriorUnit), not
+// whether the swap retired it: one that was already disabled is the outgoing unit's as well.
+//
+// 🔴 IT IS NOT A COLUMN OF THE CREDENTIAL'S OWN LOOKUP, though that would save the round trip: a
+// gorm field the lookup could select is listed by every joined read of credentials that names no
+// columns, and Postgres refuses those reads. It is one primary-key read with one index probe
+// ("id + 0" keeps the planner on the device_id index; a bare MAX(id) may walk the primary key
+// backwards, which for a device never replaced reads the whole journal).
+//
+// A failure is zero, never a refusal: the session is granted as if no replacement happened, which
+// is everything a device never replaced needs, and a replaced unit is still accepted on its
+// ordinary topic once outgoingSessionLimit has passed. It is logged so it is not silent.
+func (api *Api) ConnectReplacement(ctx context.Context, device *Device) uint {
+	if device == nil || device.ConnectCredentialID == 0 {
+		return 0
+	}
+	column, err := connectReplacementColumn(api.RDB.Database)
+	var id uint
+	if err == nil {
+		err = api.RDB.DB(ctx).Model(&DeviceCredential{}).Select(column).
+			Where("device_credentials.id = ? AND device_credentials.device_id = ?", device.ConnectCredentialID, device.ID).
+			Scan(&id).Error
+	}
+	if err != nil {
+		// Sampled: in a reconnect storm against a sick database this would otherwise log once
+		// per connect.
+		connectReplacementLog.Warn().Err(err).Str("tenant", device.TenantId).
+			Msg("Device connect could not read the device's latest hardware replacement; the session is granted without a replacement id.")
+		return 0
+	}
+	return id
+}
+
+// connectReplacementLog keeps at most one ConnectReplacement failure line a minute.
+var connectReplacementLog = log.Sample(&zerolog.BurstSampler{Burst: 1, Period: time.Minute})
+
+// connectReplacementColumn is what connectReplacement selects from the credential's row. The
+// journal is matched on the credential's own tenant, which the tenant-scope callback has bound.
+func connectReplacementColumn(db *gorm.DB) (string, error) {
+	journal, err := journalTable(db, &DeviceReplacement{})
+	if err != nil {
+		return "", err
+	}
+	return "CASE WHEN device_credentials.prior_unit THEN 0 ELSE COALESCE((SELECT MAX(swap.id + 0) FROM " +
+		(&gorm.Statement{DB: db}).Quote(journal) + " AS swap WHERE swap.device_id = device_credentials.device_id" +
+		" AND swap.tenant_id = device_credentials.tenant_id AND swap.deleted_at IS NULL), 0) END", nil
 }
 
 // markMetadataUnread marks the device of each row a narrow lookup found as read without

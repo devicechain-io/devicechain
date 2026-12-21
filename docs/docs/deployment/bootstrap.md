@@ -1955,7 +1955,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 `dcctl disable-area` takes an area out of a running instance **and keeps its data**. In this
 release it works for an area that is bound to its own database login and its own mint credential:
-`automation` (a Preview). Any other area is refused, because an area may hold data, and taking it
+`automation`. Any other area is refused, because an area may hold data, and taking it
 out of the deployment would leave that data with nothing serving it.
 
 ```bash
