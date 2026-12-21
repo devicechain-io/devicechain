@@ -48,6 +48,18 @@ Two rules apply to what a minor release may add, so write your clients to tolera
 - **New values** can appear in an enumeration. Treat an unknown value as "something I do not handle yet",
   not as an error.
 
+The following interfaces are **covered from v2.0**:
+
+- **In-session verification.** `stepUp(refreshToken, code)` and its `AuthToken` result. The caller must use their own eligible password session with an enrolled authenticator.
+- **Recorded command provenance.** `Command.originClass`, `CommandBatch.originClass` and the classification meanings of `OriginClass`. Older rows can return null. `EMERGENCY` and `SAFETY` are reserved. Control-admission enforcement remains in Preview.
+- **Stream and object backup.** `dcctl backup`, `dcctl backup inspect --verify` and `dcctl restore --plan`, their flags and result meanings, and the readable backup manifest format. Verification checks the listed bytes. Planning checks identity and inventory and makes no changes. These operations do not establish a coordinated recovery checkpoint.
+- **MCP skills.** Skill names, `skill://` resource URIs and prompt names. Skill text can change in any release.
+- **Automation area opt-in and discovery.** The opt-in entry point (`--enable-area automation` and `dcctl enable-area` for `automation`), plus `automationInfo` and its dedicated types, including the limits, `compilerBuild` and the meaning of `activationServed`. The flag reports availability in the running release. Intent promotion review and activation remain in Preview.
+- **X.509 in-place renewal.** `setProvisioningProfileRenewal`, `X509RenewalPolicyInput`, the `x509RenewalEnabled`, `x509RenewalGraceSeconds` and `x509RetireOnFirstUse` fields, and the documented MQTT renewal behavior. Renewal remains opt-in and requires an anchor with OCSP disabled. Grace applies to renewal only.
+- **German in the Console.** German locale support and the persisted `de` selection. Translated wording can change in any release.
+- **Profile capabilities.** `deviceCapabilityDiscovery`, `setDeviceProfileCapabilityBindings`, their binding fields and dedicated types, the `SETPOINT` and `MEASURE` roles, and the `DEVICECHAIN_LIGHTING` pack identifier. Writing bindings still requires capability authoring to be enabled.
+- **MCP intent reads.** `list_intents`, `get_intent`, `get_intent_versions` and `get_intent_shadow_report`, including their arguments and result fields, paging, lifecycle filtering, the `untrusted` wrapper and report windows. These join the covered `list_intent_events`, `get_intent_configuration_counts` and `list_intent_plans` tools. The automation area and the required OAuth scope and tenant permissions still apply.
+
 ### Not covered: described in the release notes {#best-effort-interfaces}
 
 These can change in a minor release. When they do, the release notes and that release's section in
@@ -55,7 +67,7 @@ These can change in a minor release. When they do, the release notes and that re
 
 - Helm chart values and the instance configuration document
 - Metric names and alert names
-- The MCP tool catalog (tool names, inputs and result shapes)
+- The MCP tool catalog (tool names, inputs and result shapes), with the covered exceptions listed above
 
 ### Preview: may change in a minor release, for a limited time {#preview-interfaces}
 

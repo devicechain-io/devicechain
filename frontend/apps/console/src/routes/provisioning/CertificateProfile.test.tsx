@@ -202,10 +202,10 @@ describe('a certificate profile on screen', () => {
     profiles = [CERT_PROFILE];
   });
 
-  it('shows Preview, the stored defaults, and the limit on grace', async () => {
+  it('shows the stored defaults and the limit on grace', async () => {
     renderDetail();
     expect(await screen.findByRole('heading', { name: 'Certificate renewal' })).toBeTruthy();
-    expect(screen.getByText('Preview')).toBeTruthy();
+    expect(screen.queryByText('Preview')).toBeNull();
     expect(screen.getByRole('checkbox', { name: renewalEnabled }).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByRole<HTMLInputElement>('textbox', { name: graceLabel }).value).toBe('0');
     expect(selectedLabel(screen.getByRole('combobox', { name: unitLabel }))).toBe('Hours');

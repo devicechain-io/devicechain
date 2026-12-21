@@ -37,7 +37,7 @@ spec:
       targetPort: internal-auth
     {{- end }}
     {{- if or (eq $area "device-management") (eq $area "event-management") }}
-    {{- /* The share-link reader (Preview). ClusterIP only, never routed; it answers only
+    {{- /* The share-link reader. ClusterIP only, never routed; it answers only
     dashboard-management's service token with share-link:read. */}}
     - name: internal-share
       protocol: TCP

@@ -84,8 +84,7 @@ Choose a cadence that fits your traffic, recovery objectives and maintenance win
 | During capacity and certificate reviews | Compare storage growth and retention with available capacity; review expiring trust anchors and plan certificate rotation before expiry. | [Sizing](./sizing.md), [tuning](./tuning-an-instance.md), and [device certificates](./device-certificates.md). |
 | During access reviews and tenant offboarding | Review service accounts and roles; for deletion, verify completion and perform the operator-owned cleanup. | [Service accounts](../user-guide/service-accounts.md) and [tenant deletion](./tenant-deletion.md#operator-steps). |
 
-The stream/object commands are **Preview**: `dcctl backup inspect --verify` checks
-listed bytes, and `dcctl restore --plan` only plans. To restore objects, run
+`dcctl backup`, `dcctl backup inspect --verify` and `dcctl restore --plan` are [covered from v2.0](./versioning-policy.md#covered-interfaces), including the readable stream and object backup manifest format. Verification checks listed bytes, and planning is read-only. To restore objects, run
 `dcctl restore <instance> --from <backup-set> --apply --only object-store`. Stream restore
 is experimental and unsupported. Plan database recovery separately. Follow the freeze and verification requirements in
 [Exporting streams and object content](./disaster-recovery.md#export-streams-objects).

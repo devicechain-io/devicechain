@@ -255,6 +255,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		{"20270405000109", "CREATE TABLE iam_control_activation_returns", "ALTER TABLE iam_control_activation_returns ALTER COLUMN reason DROP NOT NULL"},
 		{"20270408000001", "CREATE TABLE iam_control_shadow_receipts", "ALTER TABLE iam_control_shadow_receipts ALTER COLUMN request_hash DROP NOT NULL"},
 		{"20270410000011", "CREATE TRIGGER guard_control_policy_epoch", "ALTER TABLE iam_control_admission_policy_revisions DISABLE TRIGGER guard_control_policy_epoch"},
+		{"20270410000021", "ALTER TABLE iam_control_activation_receipts", "DROP INDEX ux_control_epoch_decision"},
 	} {
 		id, prefix := tc.id, tc.prefix
 		i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
@@ -277,6 +278,12 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 			var absent bool
 			require.NoError(t, db.Raw("SELECT to_regprocedure('guard_control_policy_epoch()') IS NULL").Scan(&absent).Error)
 			require.True(t, absent)
+		} else if id == "20270410000021" {
+			var producer string
+			require.NoError(t, db.Raw(`SELECT pg_get_constraintdef(oid) FROM pg_constraint
+ WHERE conrelid='iam_control_activation_receipts'::regclass AND conname='control_receipt_producer'`).Scan(&producer).Error)
+			require.Contains(t, producer, "RELEASED")
+			require.NotContains(t, producer, "ABORTED")
 		} else {
 			require.Equal(t, "23514", rdb.SQLState(db.Exec(`INSERT INTO iam_control_admission_policy_revisions
 				VALUES ('acme',2,'ENFORCE','a','r',clock_timestamp())`).Error))

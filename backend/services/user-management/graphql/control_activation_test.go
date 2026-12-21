@@ -31,7 +31,7 @@ func TestAdminActivationWire(t *testing.T) {
  placement_group int,placement_epoch bigint,target text,proof_round bigint,lease_owner text,
  lease_until datetime,lease_generation bigint,created_at datetime,updated_at datetime,finished_at datetime,
  PRIMARY KEY(tenant_id,incarnation,request_id))`).Error)
-	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_receipts(tenant_id text,incarnation bigint,epoch bigint,proof_round bigint)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_receipts(tenant_id text,incarnation bigint,epoch bigint,proof_round bigint,kind text)").Error)
 	require.NoError(t, db.Exec("CREATE TABLE iam_control_shadow_receipts(tenant_id text,incarnation bigint,request_id text,request_hash blob,revision bigint)").Error)
 	require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_returns(tenant_id text,incarnation bigint,request_id text,request_hash blob,after_epoch bigint)").Error)
 	manager := &rdb.RdbManager{Database: db}
@@ -48,8 +48,9 @@ func TestAdminActivationWire(t *testing.T) {
 	schema := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
 	const input = `(request:{tenant:"acme",requestId:"change",expectedRevision:"0",expectedEffectiveRevision:"0",reason:"operator test"}) {requestId phase active epoch blockers{code}}}`
 	const activate = "mutation {requestTenantControlEnforcement" + input
+	const abort = `mutation {abortTenantControlActivation(request:{tenant:"acme",requestId:"change",expectedIncarnation:"1",expectedEpoch:"1",reason:"cancel"}){phase}}`
 	const shadow = "mutation {returnTenantControlToShadow" + input
-	const query = `{tenantControlActivation(tenant:"acme"){phase requestedMode active revision}}`
+	const query = `{tenantControlActivation(tenant:"acme"){phase requestedMode active revision incarnation revisionProvisional}}`
 	permissions := []string{string(auth.TenantRead), string(auth.TenantWrite)}
 	for _, caller := range []*auth.Claims{
 		{TokenType: auth.TokenTypeIdentity, Username: "reader"},
@@ -57,23 +58,43 @@ func TestAdminActivationWire(t *testing.T) {
 		{TokenType: auth.TokenTypeService, Username: "service", Authorities: permissions},
 		{TokenType: auth.TokenTypeIdentity, Username: "agent", ClientId: "client", Authorities: permissions},
 	} {
-		for _, doc := range []string{activate, shadow, query} {
-			require.NotEmpty(t, schema.Exec(auth.WithClaims(ctx, caller), doc, "", nil).Errors)
+		for _, doc := range []string{activate, abort, shadow, query} {
+			result := schema.Exec(auth.WithClaims(ctx, caller), doc, "", nil)
+			require.NotEmpty(t, result.Errors)
+			if doc == abort {
+				require.Contains(t, result.Errors[0].Message, auth.ErrForbidden.Error())
+			}
 		}
 	}
 	// tenant:read lets an operator watch an activation but never start or return one.
 	reader := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "watcher",
 		Authorities: []string{string(auth.TenantRead)}})
-	for _, doc := range []string{activate, shadow} {
+	for _, doc := range []string{activate, abort, shadow} {
 		result := schema.Exec(reader, doc, "", nil)
 		require.NotEmpty(t, result.Errors)
 		require.JSONEq(t, `null`, string(result.Data))
+		if doc == abort {
+			require.Contains(t, result.Errors[0].Message, auth.ErrForbidden.Error())
+		}
 	}
 	watched := schema.Exec(reader, query, "", nil)
 	require.Empty(t, watched.Errors)
 	require.JSONEq(t, `{"tenantControlActivation":null}`, string(watched.Data))
 	require.Zero(t, scans)
 	ctx = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator", Authorities: permissions})
+	refused := schema.Exec(ctx, abort, "", nil)
+	require.Len(t, refused.Errors, 1)
+	require.Contains(t, refused.Errors[0].Message, "needs the owning services")
+	missing := schema.Exec(ctx, strings.Replace(abort, `expectedIncarnation:"1",`, "", 1), "", nil)
+	require.NotEmpty(t, missing.Errors)
+	for _, value := range []string{"0", "-1", "18446744073709551616"} {
+		result := schema.Exec(ctx, strings.Replace(abort, `expectedIncarnation:"1"`, `expectedIncarnation:"`+value+`"`, 1), "", nil)
+		require.Len(t, result.Errors, 1)
+		require.Contains(t, result.Errors[0].Message, "invalid control activation incarnation")
+	}
+	invalid := schema.Exec(ctx, strings.Replace(abort, `expectedEpoch:"1"`, `expectedEpoch:"0"`, 1), "", nil)
+	require.Len(t, invalid.Errors, 1)
+	require.Contains(t, invalid.Errors[0].Message, "invalid control activation epoch")
 	blocked := schema.Exec(ctx, activate, "", nil)
 	require.Empty(t, blocked.Errors)
 	require.Contains(t, string(blocked.Data), `"phase":"BLOCKED"`)
@@ -93,7 +114,7 @@ func TestAdminActivationWire(t *testing.T) {
 	require.Equal(t, 1, scans)
 	result := schema.Exec(ctx, query, "", nil)
 	require.Empty(t, result.Errors)
-	require.JSONEq(t, `{"tenantControlActivation":{"phase":"COMPLETE","requestedMode":"SHADOW","active":false,"revision":"1"}}`, string(result.Data))
+	require.JSONEq(t, `{"tenantControlActivation":{"phase":"COMPLETE","requestedMode":"SHADOW","active":false,"revision":"1","incarnation":"1","revisionProvisional":false}}`, string(result.Data))
 	// Another build left this tenant enforcing. The wire names that, and nothing is scanned.
 	require.NoError(t, s.CreateTenant(t.Context(), &iam.Tenant{Token: "armed", Enabled: true}))
 	require.NoError(t, db.WithContext(core.WithSystemContext(t.Context())).Create(&iam.ControlAdmissionPolicyRevision{TenantId: "armed", Revision: 1, Requested: control.ModeEnforce, Actor: "other", Reason: "armed build"}).Error)

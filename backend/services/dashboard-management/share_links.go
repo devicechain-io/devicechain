@@ -23,7 +23,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// Public dashboard share links (Preview) are OFF unless the operator names the tenants they are
+// Public dashboard share links are OFF unless the operator names the tenants they are
 // for. Both settings are environment variables of dashboard-management alone (set through
 // functionalAreas.dashboard-management.extraEnv), never keys of the shared instance document:
 // a pod of the previous release parses that document and would refuse a key it does not know.
@@ -118,6 +118,6 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 		names = append(names, t)
 	}
 	sort.Strings(names)
-	log.Info().Strs("tenants", names).Str("keyId", key.KeyId()).Msg("Dashboard share links enabled (Preview).")
+	log.Info().Strs("tenants", names).Str("keyId", key.KeyId()).Msg("Dashboard share links enabled.")
 	return nil
 }

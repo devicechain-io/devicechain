@@ -267,6 +267,8 @@ func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
 			}
 			if name == issuerRoute || name == consoleRoute {
 				if r.phase != providerPublishPhase {
+					// Only a server dry run may reach a route before publication.
+					require.Equal(t, []string{metav1.DryRunAll}, a.(interface{ GetCreateOptions() metav1.CreateOptions }).GetCreateOptions().DryRun, "route %s created before publication", name)
 					return true, o, nil
 				}
 				require.NotEmpty(t, o.GetAnnotations()[operationKey])
