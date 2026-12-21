@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,6 +35,20 @@ var (
 	// matches the release it would restore. It is a deferral like any other.
 	errAbortProjectionMismatch = fmt.Errorf("%w: the projection does not match the release an abort would restore", errControlDeferred)
 )
+
+// attributeActivationTx pins PostgreSQL transactions that can read activation to
+// READ COMMITTED so the reads see the state admitted by the owner fence. Dormant
+// writers and other dialects keep their defaults. A savepoint inherits the outer
+// transaction's isolation, which lockAttributeActivation still checks.
+func attributeActivationTx(db *gorm.DB, readsActivation bool) []*sql.TxOptions {
+	if !readsActivation || db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return nil
+	}
+	return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
+}
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
@@ -610,10 +625,11 @@ func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	var active control.Activation
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 		return err
-	})
+	}, attributeActivationTx(db, true)...)
 	return err == nil && active.Verified && active.Mode == control.ModeEnforce, err
 }

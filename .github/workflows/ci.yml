@@ -520,6 +520,9 @@ jobs:
       - name: PostgreSQL 17 operand cache key self-test
         run: bash hack/pg17-operand-cache-key.sh --self-test
 
+      - name: PostgreSQL 17 operand pull-or-build self-test
+        run: bash hack/operand-image-ci.sh --self-test
+
       # The silent-skip gate runs after `go test` in every go leg; prove once, here, that it
       # can fail (an unlisted skip is red, a listed one green, empty or malformed output exit 2).
       - name: silent-skip gate self-test
@@ -1982,10 +1985,18 @@ jobs:
             echo "Verified and loaded the PG17 operand archive in ${SECONDS}s"
             exit 0
           fi
-          echo "PG17 operand cache miss or verification failure; rebuilding"
-          hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
-          echo "rebuilt=true" >> "$GITHUB_OUTPUT"
-          echo "Prepared the PG17 operand by local build in ${SECONDS}s"
+          # A miss pulls the published image BY DIGEST when the tree's tag is in
+          # the registry, and builds only when it is not (an operand bump's own
+          # PR); an inconclusive probe fails. A build depends on Timescale's apt
+          # repository, so it must not be the path every PR takes after an
+          # eviction. Only a build sets rebuilt=true: a pulled image is not
+          # archived, because pulling it again costs less than the cache space.
+          echo "PG17 operand cache miss or verification failure; pulling or rebuilding"
+          hack/operand-image-ci.sh operand:ci
+          if grep -qx 'source=built' "$GITHUB_OUTPUT"; then
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Prepared the PG17 operand in ${SECONDS}s"
 
       - id: verify
         name: migration-diff verify (PostgreSQL 17 operand image)

@@ -241,6 +241,7 @@ var claimsPaths = []claimsPath{
 		&claimsException{1, "OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."}},
 	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
+	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "admitUpdate", nil},
 	{claimsLW + "observe/manager.go", "Manager.observeOne", "conn.DoObserve", "",
 		&claimsException{1, "Telemetry subscription the platform opens itself. It carries no operator command and changes nothing on the device."}},
 	// The edge agent redelivers commands from its own durable inbox, where no cloud fence reaches.

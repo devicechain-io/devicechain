@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -92,6 +93,62 @@ func setClimate(api *Api, ctx context.Context, device, value string) error {
 	_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: device, Scope: "SHARED",
 		AttrKey: "climate", ValueType: "STRING", Value: &value})
 	return err
+}
+
+func TestClaimsV20DMDeliveryAndClaimUnderStrictDefault(t *testing.T) {
+	const database = "dcclaimsstrict"
+	api, ctx, tenant := controlPGOn(t, postgresRdbManagerWithMigrations(t, database, schema.Migrations))
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	forceClaimsWriter(t, tenant)
+	gate := installHoldFake(api)
+
+	sys := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, sys.Exec("ALTER DATABASE "+database+" SET default_transaction_isolation = 'repeatable read'").Error)
+	t.Cleanup(func() {
+		require.NoError(t, sys.Exec("ALTER DATABASE "+database+" RESET default_transaction_isolation").Error)
+	})
+	pool, err := sys.DB()
+	require.NoError(t, err)
+	pool.SetMaxIdleConns(0) // Existing connections retain their original default.
+	pool.SetMaxIdleConns(10)
+	var isolation string
+	require.NoError(t, sys.Raw("SHOW transaction_isolation").Scan(&isolation).Error)
+	require.Equal(t, "repeatable read", isolation)
+
+	t.Run("downlink", func(t *testing.T) {
+		mode, err := api.DownlinkMode(ctx)
+		require.NoError(t, err)
+		require.Equal(t, control.ModeEnforce, mode)
+	})
+	t.Run("dormant downlink", func(t *testing.T) {
+		// A dormant build still reads the policy for a listener that can enforce,
+		// so its transaction must open READ COMMITTED too, or the read defers.
+		attributeClaimsEnabled = false
+		defer func() { attributeClaimsEnabled = true }()
+		mode, err := api.DownlinkMode(ctx)
+		require.NoError(t, err)
+		require.Equal(t, control.ModeEnforce, mode)
+	})
+	t.Run("configuration delivery", func(t *testing.T) {
+		// The legacy desired channel is allowed for a tenant in SHADOW.
+		shadow := attributeTestTenant(tenant + "-shadow")
+		publisher := &recordingDesired{}
+		api.DeviceDesiredPublisher = publisher
+		require.NoError(t, api.sendDesiredConfiguration(shadow, "d-shadow", &DeviceConfigurationRevision{Revision: 1}))
+		require.Equal(t, []sentRevision{{token: "d-shadow", revision: 1}}, publisher.snapshot())
+	})
+	t.Run("attribute write", func(t *testing.T) {
+		require.NoError(t, setClimate(api, ctx, "d-humid", "temperate"))
+	})
+	t.Run("claim round", func(t *testing.T) {
+		claim, err := api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
+		require.NoError(t, err)
+		require.NotEmpty(t, claim.Token)
+		require.EqualValues(t, 1, controlGeneration(t, api, ctx))
+		require.Len(t, gate.seals, 1)
+		require.Len(t, gate.answers, 1)
+		require.Equal(t, handoff.Committed, gate.answers[0].Body.Kind)
+	})
 }
 
 // A pending hold is committed and visible to every pod before its drain is asked for.
