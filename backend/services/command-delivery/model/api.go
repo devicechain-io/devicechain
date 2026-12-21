@@ -689,7 +689,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 		conflicted = result.RowsAffected == 0
 		return nil
-	})
+	}, api.activationTx(api.RDB.DB(ctx))...)
 	if err != nil && scope.IsScoped() && !isCodedRefusal(err) {
 		taken, probeErr := api.tokenTaken(ctx, request.Token)
 		if probeErr != nil || !taken {

@@ -943,8 +943,24 @@ func captureSurvives(latest *rdb.PurgedTenant, capturedAt time.Time, incarnation
 }
 
 // WithCapture lets a legacy aggregate share the isolated sink and atomically
-// apply its conservative capture cutoff against tenant erasure.
+// apply its conservative capture cutoff against tenant erasure. Its
+// transaction runs at the database's default isolation.
 func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement,
+	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
+	return j.withCapture(ctx, tenant, placement, false, run)
+}
+
+// WithActivationCapture is WithCapture for a run that reads an activation
+// under its owner fence. On postgres its transaction opens at READ COMMITTED
+// whatever the database default: a snapshot taken before that lock wait would
+// miss the transition it waited for, and the read defers at any other level.
+// Every other capture keeps the default through WithCapture.
+func (j *Journal) WithActivationCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement,
+	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
+	return j.withCapture(ctx, tenant, placement, true, run)
+}
+
+func (j *Journal) withCapture(ctx context.Context, tenant string, placement rdb.EvidencePlacement, readCommitted bool,
 	run func(*gorm.DB, func(time.Time, rdb.TenantIncarnation) bool) error) error {
 	if err := checkCaptureTenant(ctx, tenant); err != nil {
 		return err
@@ -952,6 +968,10 @@ func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.
 	db := j.EvidenceDB(ctx, placement)
 	if db == nil {
 		return ErrStoreUnavailable
+	}
+	var opts []*sql.TxOptions
+	if readCommitted && db.Dialector.Name() == "postgres" {
+		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		latest, err := captureFence(tx, tenant)
@@ -961,7 +981,7 @@ func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.
 		return run(tx, func(at time.Time, incarnation rdb.TenantIncarnation) bool {
 			return captureSurvives(latest, at, incarnation)
 		})
-	})
+	}, opts...)
 }
 
 // EvidenceIncarnation resolves a capture on an auxiliary store. Callers use

@@ -260,7 +260,7 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 	if len(begin) == 0 && perr != nil {
 		return wire, perr
 	}
-	publish := func(time.Duration) error {
+	publish := func(time.Time) error {
 		f.mu.Lock()
 		f.pubs = append(f.pubs, pubRec{kind: kind, target: target, ref: ref, value: value, wire: wire})
 		f.mu.Unlock()
@@ -268,7 +268,7 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 		return perr
 	}
 	if len(begin) == 0 {
-		return wire, publish(time.Second)
+		return wire, publish(time.Now().Add(time.Second))
 	}
 	permit, err := begin[0](wire)
 	if err != nil {
@@ -276,7 +276,7 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 	}
 	// As the Host does: a right that was refused before its callback ran is no authorization.
 	used := false
-	err = permit.Consume(func(remaining time.Duration) error { used = true; return publish(remaining) })
+	err = permit.Consume(func(startBy time.Time) error { used = true; return publish(startBy) })
 	if err != nil && !used {
 		err = errors.Join(host.ErrCommandAuthorization, err)
 	}

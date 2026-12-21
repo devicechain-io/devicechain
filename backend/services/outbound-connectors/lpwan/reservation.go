@@ -135,12 +135,12 @@ func (a *Adapter) enqueueReserved(ctx context.Context, j *job, target connectors
 		// Closed by the first call, or by Consume returning without one, so no
 		// second or late callback can reach the network server.
 		var closed atomic.Bool
-		err = once.Consume(func(remaining time.Duration) error {
+		err = once.Consume(func(startBy time.Time) error {
 			if !closed.CompareAndSwap(false, true) {
 				return errors.New("lpwan: send authorization already used")
 			}
-			now := a.opts.Now()
-			budget := min(remaining, startBefore.Sub(now))
+			now, wall := a.opts.Now(), time.Now()
+			budget := min(startBy.Sub(now), startBefore.Sub(now))
 			timeout := a.opts.SendTimeout
 			if !j.expires.IsZero() {
 				commandRemaining := j.expires.Sub(now)
@@ -152,10 +152,11 @@ func (a *Adapter) enqueueReserved(ctx context.Context, j *job, target connectors
 				return sendErr
 			}
 			// Once the request starts, the enqueue still owns its ordinary
-			// response timeout. The authorization budget only bounds starts.
+			// response timeout. The authorization budget only bounds starts,
+			// and the request checks it again when its connection is up.
 			sendCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			queueID, sendErr = request.send(sendCtx, true)
+			queueID, sendErr = request.send(sendCtx, true, wall.Add(budget))
 			return sendErr
 		})
 		if closed.CompareAndSwap(false, true) {

@@ -494,7 +494,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		var insertErr error
 		written, insertErr = insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence, effect)
 		return insertErr
-	})
+	}, api.activationTx(api.RDB.DB(ctx))...)
 	if verdict != nil {
 		return nil, verdict
 	}

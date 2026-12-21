@@ -30,6 +30,9 @@ var (
 	attributeClaimsEnabled = control.Enforced
 	attributeBoundary      = (*controljournal.Journal).BoundaryFor
 	errControlDeferred     = errors.New("control admission could not be verified, retry the write")
+	// errAbortProjectionMismatch refuses an ABORT whose projection no longer
+	// matches the release it would restore. It is a deferral like any other.
+	errAbortProjectionMismatch = fmt.Errorf("%w: the projection does not match the release an abort would restore", errControlDeferred)
 )
 
 // Read the owning store's committed projection under the same transaction as
