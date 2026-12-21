@@ -130,6 +130,46 @@ func TestProviderUpgradeRecovery(t *testing.T) {
 	}
 }
 
+// A migration recorded in the receipt is not run again on a retry. One
+// interrupted before its receipt was saved is, and the database's own
+// idempotence absorbs it.
+func TestProviderUpgradeRetrySkipsRecordedMigrations(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, c := range []struct {
+		name  string
+		after []string
+		calls [2]int
+	}{
+		{"before receipt", []string{"update " + lifecycleName, "delete " + consoleRoute, "delete " + issuerRoute, "migrate 0"}, [2]int{2, 1}},
+		{"after receipt", []string{"update " + lifecycleName, "delete " + consoleRoute, "delete " + issuerRoute, "migrate 0", "update " + lifecycleName}, [2]int{1, 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := installedUpgrade(t, h)
+			img := f.r.img
+			f.cut = len(c.after)
+			var calls [2]int
+			db := func(ctx context.Context, index int, migrate bool) error {
+				if migrate {
+					calls[index]++
+				}
+				require.NoError(t, f.upgradeDB(ctx, index, migrate))
+				if f.cut == len(f.writes) {
+					panic("interrupted after write")
+				}
+				return nil
+			}
+			run := func() error { return f.upgrade("next", img, nil, db) }
+			require.PanicsWithValue(t, "interrupted after write", func() { _ = run() })
+			require.Equal(t, c.after, f.writes)
+			f.cut = 0
+			require.NoError(t, run())
+			require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+			require.Equal(t, c.calls, calls)
+		})
+	}
+}
+
 func TestProviderUpgradeStops(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
