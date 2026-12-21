@@ -249,3 +249,54 @@ func TestPolicyRefreshUsesOwnerLockOnPostgres(t *testing.T) {
 		})
 	}
 }
+
+// The refresher reads the stage after its wait on the owner lock. Under a REPEATABLE READ default
+// a snapshot taken before that wait would miss a stage the owner committed meanwhile, and copy
+// user-management's policy over the projection the stage is fencing.
+func TestPolicyRefreshReadsTheStageAfterItsLockWait(t *testing.T) {
+	for area, exclusive := range map[string]string{
+		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
+		CommandDelivery:  "SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))",
+	} {
+		t.Run(area, func(t *testing.T) {
+			db, schema := journalPostgres(t)
+			ctx := core.WithTenant(t.Context(), "a")
+			synced := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+				conn = conn.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true})
+				require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
+				require.NoError(t, conn.Exec("SET default_transaction_isolation = 'repeatable read'").Error)
+				defer func() { require.NoError(t, conn.Exec("RESET default_transaction_isolation").Error) }()
+				require.NoError(t, conn.Migrator().CreateTable(&ActivationStage{}, &Policy{}))
+				require.NoError(t, conn.Create(&Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 6, SyncedAt: synced}).Error)
+				var pid int
+				require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+				j := &Journal{
+					live:   &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: area}},
+					stores: map[int]*gorm.DB{0: conn},
+					source: func(context.Context, string) (Policy, error) {
+						return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+					},
+				}
+				owner := db.Begin()
+				defer owner.Rollback()
+				require.NoError(t, owner.Exec("SET LOCAL search_path TO "+schema).Error)
+				require.NoError(t, owner.Exec(exclusive, "a").Error)
+				done := make(chan error, 1)
+				go func() { done <- j.refreshPolicy(ctx, "a") }()
+				require.Eventually(t, func() bool {
+					var blocked bool
+					return owner.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Scan(&blocked).Error == nil && blocked
+				}, 10*time.Second, 10*time.Millisecond, "the refresher must wait on the owner lock")
+				require.NoError(t, owner.Create(&ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}).Error)
+				require.NoError(t, owner.Commit().Error)
+				require.NoError(t, <-done)
+				var projection Policy
+				require.NoError(t, conn.Take(&projection).Error)
+				require.EqualValues(t, 6, projection.Revision, "the stage fenced the refresh")
+				require.True(t, projection.SyncedAt.Equal(synced), "not even the timestamp moved")
+				return nil
+			}))
+		})
+	}
+}
