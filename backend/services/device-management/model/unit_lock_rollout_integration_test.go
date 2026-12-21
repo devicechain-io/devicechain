@@ -173,6 +173,7 @@ func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
 				_, err := rdb.LockPinned[DeviceCredential](old, original.ID, "UPDATE")
 				require.NoError(t, err)
 			}
+			deadlocks := watchDeadlocks(t, f.api)
 			held, release := parkDeleteRace(t, f.api, ctx, "query", "writer", lockedDeviceQuery)
 			defer release()
 			writer := make(chan error, 1)
@@ -241,6 +242,7 @@ func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
 					t.Fatalf("%s did not finish: %v", name, ctx.Err())
 				}
 			}
+			require.Zero(t, deadlocks.Load(), "the cycle reached the deadlock detector")
 			var child Device
 			require.NoError(t, db.First(&child, a).Error)
 			require.Equal(t, &b, child.GatewayId)
@@ -345,17 +347,38 @@ func TestLaterDeviceAgainstLegacyScanPostgres(t *testing.T) {
 			require.NoError(t, old.Error)
 			defer old.Rollback()
 			require.NoError(t, old.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, b).Error)
-			ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+			oldPID := backendPID(t, old)
+			deadlocks := watchDeadlocks(t, f.api)
+			ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 			defer cancel()
-			switch kind {
-			case "gateway":
-				_, err = f.api.AssignDeviceGateway(ctx, "a", "b")
-			case "type":
-				_, err = f.api.UpdateDeviceType(ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("next")})
-			case "provisioning":
-				_, err = f.api.DeleteProvisioningProfile(ctx, "ear")
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				switch kind {
+				case "gateway":
+					_, err = f.api.AssignDeviceGateway(ctx, "a", "b")
+				case "type":
+					_, err = f.api.UpdateDeviceType(ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("next")})
+				case "provisioning":
+					_, err = f.api.DeleteProvisioningProfile(ctx, "ear")
+				}
+				done <- err
+			}()
+			// A writer that waits for B holds A here, and the legacy statement below closes the cycle.
+			blocked := blockedOrDone(t, f.mgr.Database, oldPID, done)
+			finishLegacy := func() error {
+				if kind == "provisioning" {
+					return old.Exec(`UPDATE "device-management".devices SET expected_since = now() WHERE device_type_id = ?`, before.DeviceTypeId).Error
+				}
+				return old.Exec(`DELETE FROM "device-management".provisioning_profiles WHERE id = ?`, *before.ExpectedProvisioningProfileId).Error
 			}
-			require.ErrorIs(t, err, errDevicesBusy, "writer waited on later device B")
+			if blocked {
+				legacyErr := finishLegacy()
+				_ = old.Rollback().Error
+				writerErr := awaitResult(t, ctx, done, kind)
+				t.Fatalf("the writer held A and waited for B: %d deadlock(s) (40P01), v1.18 error %v, writer error %v", deadlocks.Load(), legacyErr, writerErr)
+			}
+			require.ErrorIs(t, <-done, errDevicesBusy, "writer waited on later device B")
 			var after Device
 			require.NoError(t, db.First(&after, a).Error)
 			require.Nil(t, after.GatewayId)
@@ -365,12 +388,9 @@ func TestLaterDeviceAgainstLegacyScanPostgres(t *testing.T) {
 			require.NoError(t, db.First(&typ, before.DeviceTypeId).Error)
 			require.Nil(t, typ.ProfileId)
 			require.NoError(t, old.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE NOWAIT`, a).Error)
-			if kind == "provisioning" {
-				require.NoError(t, old.Exec(`UPDATE "device-management".devices SET expected_since = now() WHERE device_type_id = ?`, typ.ID).Error)
-			} else {
-				require.NoError(t, old.Exec(`DELETE FROM "device-management".provisioning_profiles WHERE id = ?`, *before.ExpectedProvisioningProfileId).Error)
-			}
+			require.NoError(t, finishLegacy())
 			require.NoError(t, old.Commit().Error)
+			require.Zero(t, deadlocks.Load())
 		})
 	}
 }

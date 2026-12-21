@@ -468,6 +468,8 @@ func TestProvisioningProfileDeleteYieldsOnFirstEarmarkPostgres(t *testing.T) {
 
 // A NOWAIT loser is never visible in pg_stat_activity as a waiter.
 // Hold the failed attempt until the test commits its competing transaction.
+// PostgreSQL releases every lock of a transaction when a statement in it fails, so
+// the parked attempt holds none: this proves the yield, not what a held lock blocks.
 func parkUnitRefusal(t *testing.T, api *Api, table string) (<-chan struct{}, func()) {
 	t.Helper()
 	reached, release := make(chan struct{}), make(chan struct{})

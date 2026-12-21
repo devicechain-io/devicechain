@@ -41,7 +41,7 @@ import (
 //
 // The row carries BOTH Device and DeviceId. The association is what
 // CreateDeviceCredential has always written through; DeviceId is what a caller that
-// omits the association (`Omit("Device")`, as the replacement transaction does)
+// omits the association (`Omit(clause.Associations)`, as the replacement transaction does)
 // writes instead. Setting both means neither caller has to reach around this
 // function to get a correct row.
 func buildDeviceCredential(key *credential.DeviceSecretKey, device *Device, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
@@ -280,7 +280,7 @@ func (api *Api) CreateDeviceCredential(ctx context.Context, request *DeviceCrede
 		if err := AdmitUnit(tx, unit.ID, unit.UnitGeneration); err != nil {
 			return err
 		}
-		return boundedUnitWrite(tx, func() error { return tx.Omit("Device").Create(created).Error })
+		return boundedUnitWrite(tx, func() error { return tx.Omit(clause.Associations).Create(created).Error })
 	})
 	if err != nil {
 		return nil, err

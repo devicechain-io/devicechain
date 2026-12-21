@@ -125,7 +125,7 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, genera
 		}
 		return boundedUnitWrite(tx, func() error {
 			created.ReplacementGeneration = &generation
-			if err := tx.Omit("Device").Create(created).Error; err != nil {
+			if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 				return err
 			}
 			// The unique pin insert can wait for a concurrent retirement to remove the

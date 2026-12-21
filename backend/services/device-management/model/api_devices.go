@@ -513,7 +513,8 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 		}
 		// The aliases land with the device or not at all: an alias another device holds fails
 		// the whole create (CONFLICT) rather than leaving a device a sender cannot find.
-		if err := insertAliasesOnTx(tx, created.ID, aliases); err != nil {
+		// Bounded: the alias index can make this wait while the gateway is held.
+		if err := boundedUnitWrite(tx, func() error { return insertAliasesOnTx(tx, created.ID, aliases) }); err != nil {
 			return err
 		}
 		change, err = api.enrollNewEntitiesOnTx(ctx, tx, "device", []uint{created.ID})

@@ -72,7 +72,7 @@ func (api *Api) InitiateDeviceClaim(ctx context.Context, request *DeviceClaimIni
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id = ?", unit.ID).Take(existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			*existing = DeviceClaim{DeviceId: unit.ID, Device: &unit.Device, ClaimSecretDigest: secretDigest, Status: string(ClaimStatusOpen), ExpiresAt: expiresAt}
-			return tx.Omit("Device").Create(existing).Error
+			return tx.Omit(clause.Associations).Create(existing).Error
 		}
 		if err != nil {
 			return err
