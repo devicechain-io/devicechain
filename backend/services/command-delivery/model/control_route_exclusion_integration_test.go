@@ -236,3 +236,40 @@ func TestClaimsV20CDRouteClosureWaitsForClaimPostgres(t *testing.T) {
 	_, _, err = api.MarkSentByToken(ctx, "r2")
 	require.ErrorIs(t, err, ErrCommandRouteExcluded)
 }
+
+// A claim that starts while a closure holds the route's lock must read the record only
+// after it gets the lock. Read before the lock (or in the same statement, whose snapshot
+// predates the wait), it sees the route open and commits SENT after the closure returned.
+func TestClaimsV20CDRouteClaimReadsAfterTheLockPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsrouteorder")
+	routeCommand(t, api, ctx, "o1")
+	type pauseKey struct{}
+	entered, release := make(chan struct{}), make(chan struct{})
+	require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:route_close_pause", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(pauseKey{}) != nil && tx.Statement.Table == "control_route_exclusions" {
+			close(entered)
+			<-release
+		}
+	}))
+	closed := make(chan error, 1)
+	go func() {
+		_, err := api.CloseCommandRoute(context.WithValue(ctx, pauseKey{}, true), RouteMarkCommandSent, "ops", "retire")
+		closed <- err
+	}()
+	<-entered
+	claimed := make(chan error, 1)
+	go func() {
+		_, won, err := api.MarkSentByToken(ctx, "o1")
+		if err == nil && won {
+			err = errors.New("the claim won after the closure")
+		}
+		claimed <- err
+	}()
+	waitForLockWaiters(t, sys, 1)
+	close(release)
+	require.NoError(t, <-closed)
+	require.ErrorIs(t, <-claimed, ErrCommandRouteExcluded)
+	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "o1"))
+	_, err := api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	require.NoError(t, err, "nothing was taken, so the closure settles at once")
+}
