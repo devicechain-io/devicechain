@@ -80,10 +80,13 @@ func (api *Api) guardProfileBreakGlassFrom(ctx context.Context, tx *gorm.DB, ids
 		p, err := lockProfile(tx, id)
 		if err != nil {
 			if gone != 0 && id == gone && errors.Is(err, gorm.ErrRecordNotFound) {
-				if err := holdDeadProfile(ctx, tx, id); err != nil {
+				protected, err := holdDeadProfile(ctx, tx, id)
+				if err != nil {
 					return err
 				}
-				dead = append(dead, id)
+				if protected {
+					dead = append(dead, id)
+				}
 				continue
 			}
 			return err
@@ -121,34 +124,41 @@ const deadProfileReason = "The previous profile was deleted or does not belong t
 // soft-deleted profile, or another tenant's. The review trigger looks the old profile up by id
 // alone, so it locks that row FOR SHARE once the type or device is held; taking it here, in
 // ascending id order with the live profiles, is what keeps two such repairs from each waiting for
-// the other's.
-func holdDeadProfile(ctx context.Context, tx *gorm.DB, id uint) error {
+// the other's. It reports whether that row carries a protection policy the trigger would apply;
+// the lock keeps the policy from changing.
+//
+// The two reads run outside tenant isolation because the row may be another tenant's, which is
+// the case being repaired. They are by the one id this tenant's own type already names, they
+// return nothing to the caller but whether to journal, and they write nothing: the journal row
+// is written under the caller's own tenant (passDeadProfile).
+func holdDeadProfile(ctx context.Context, tx *gorm.DB, id uint) (bool, error) {
+	anyTenant := tx.WithContext(core.WithSystemContext(ctx))
 	var held []DeviceProfile
-	if err := tx.WithContext(core.WithSystemContext(ctx)).Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).
+	if err := anyTenant.Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).
 		Select("id", "tenant_id", "deleted_at").Where("id = ?", id).Find(&held).Error; err != nil {
-		return err
+		return false, err
+	}
+	if len(held) == 0 {
+		return false, nil // gone for good, and its policy with it
 	}
 	tenant, _ := core.TenantFromContext(ctx)
-	if len(held) == 1 && held[0].TenantId == tenant && !held[0].DeletedAt.Valid {
+	if held[0].TenantId == tenant && !held[0].DeletedAt.Valid {
 		// It came back since lockProfile missed it (a pod of the previous release can write a
 		// deleted profile back), so it is not dead and its own protection applies.
-		return ErrDeviceTypeProfileMoved
+		return false, ErrDeviceTypeProfileMoved
 	}
-	return nil
+	var required int64
+	err := anyTenant.Model(&AutomationReviewPolicy{}).Where("device_profile_id = ? AND required", id).Count(&required).Error
+	return required > 0, err
 }
 
 // passDeadProfile satisfies the review trigger for a dead profile that still carries a
 // protection policy. The trigger applies that policy by profile id, but nobody in this tenant can
 // meet or remove it, and it protects nothing here. The change is journalled like any other made
-// outside review, under a fixed reason. holdDeadProfile's lock keeps the policy from changing.
+// outside review, under a fixed reason.
 func passDeadProfile(ctx context.Context, tx *gorm.DB, id uint, action, target string) error {
 	if tx.Dialector.Name() != "postgres" {
 		return nil // the trigger is PostgreSQL's
-	}
-	var required int64
-	if err := tx.WithContext(core.WithSystemContext(ctx)).Model(&AutomationReviewPolicy{}).
-		Where("device_profile_id = ? AND required", id).Count(&required).Error; err != nil || required == 0 {
-		return err
 	}
 	row := &AutomationReviewBreakGlass{DeviceProfileId: id, Action: action, Target: target, Reason: deadProfileReason,
 		Actor: configurationActor(ctx), Amr: datatypes.JSON("[]")}
