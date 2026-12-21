@@ -170,9 +170,11 @@ type FleetOperationLine struct {
 	ReversesLineId  sql.NullInt64 `gorm:"type:bigint"`
 	OverrideChanged bool          `gorm:"not null;default:false"`
 
-	Attempts      int32 `gorm:"not null;default:0"`
-	NextAttemptAt sql.NullTime
-	LastErrorCode string `gorm:"not null;size:64;default:''"`
+	Attempts         int32 `gorm:"not null;default:0"`
+	NextAttemptAt    sql.NullTime
+	LastErrorCode    string `gorm:"not null;size:64;default:''"`
+	LastErrorAt      sql.NullTime
+	LastErrorAttempt sql.NullInt32 // Attempt that wrote LastErrorAt. Older writers only increment Attempts.
 
 	PostedAt   sql.NullTime
 	SettleBy   sql.NullTime

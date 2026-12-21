@@ -81,7 +81,11 @@ DISPATCHED con evidencias OPEN sigue esperando veredictos de los dispositivos. W
 
 ## Consultar líneas {#inspect-lines}
 
-En la consola, el cambio masivo muestra el último error que dio lugar a un reintento y cuándo ocurrió. El error figura como pendiente mientras quede alguna línea por reintentar y como superado cuando ya no quede ninguna. Si no se conoce el estado de los reintentos, la consola muestra el error registrado y la hora disponible sin indicar un estado. Los campos GraphQL `lastErrorCode` y `lastErrorAt` conservan el último error registrado aunque termine el envío. Cada línea conserva su propio código de error y el servidor guarda la hora solo para la operación. Una espera `RATE_LIMIT` aparece como control del ritmo mientras el ejecutor respeta el límite de frecuencia aprobado.
+La consola muestra el **Último error** de la operación y cuándo ocurrió, incluso después de que termine el envío. El contador **En reintento** indica por separado cuántas líneas esperan un reintento. Los campos de GraphQL correspondientes son `lastErrorCode`, `lastErrorAt` y `progress.retrying`.
+
+Una línea que espera un reintento muestra **Error con reintento pendiente**. Una línea que se envió después de un error recuperable muestra **Error superado**. Las líneas rechazadas, omitidas, canceladas y otras líneas con un error recuperable registrado muestran **Último error recuperable**. La consola incluye la hora del error de cada línea cuando está disponible. Las versiones anteriores del servicio GraphQL y los reintentos registrados antes de que se guardara la hora por línea pueden proporcionar solo el código de error.
+
+Una espera `RATE_LIMIT` aparece como **Control del ritmo**. Cuando la operación, el inquilino o la instancia alcanzan su límite de frecuencia de envío, el envío espera a que haya permisos disponibles.
 
 El cliente lee todas las páginas por orden de ordinal de entrada. Los filtros se aplican en el servidor. JSON incluye aplicación, resolución, fundamento de las evidencias, revisiones, errores y borrado de identificadores; CSV entrecomilla comas, comillas y saltos de línea.
 
