@@ -1475,7 +1475,15 @@ func (w *natsWriter) WriteToDevice(ctx context.Context, deviceToken string, msgs
 	// The device token is spliced into the subject, so it gets the same grammar
 	// check the tenant does: a token carrying "." / "*" / ">" would shift subject
 	// levels and could address messages outside its own device (ADR-042 / ADR-025).
-	if err := core.ValidateToken(deviceToken); err != nil {
+	token := deviceToken
+	if w.suffix == SubjectDeviceReports {
+		// The forwarders copy a report onto the subject it came in on, which after a hardware
+		// replacement may name the unit as well (DeviceReportSegment).
+		if device, _, ok := ParseDeviceReportSegment(deviceToken); ok {
+			token = device
+		}
+	}
+	if err := core.ValidateToken(token); err != nil {
 		return fmt.Errorf("messaging: refusing to publish to a subject for an invalid device token: %w", err)
 	}
 	return w.publish(ctx, deviceToken, msgs...)

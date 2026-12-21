@@ -108,9 +108,9 @@ func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence [
 func cleanCensus() cr.Census {
 	return cr.Census{
 		Writers: map[string][]cr.Writer{
-			cj.DeviceManagement: {{UID: "dm", ExpectedArea: true, IP: "127.0.0.1"}},
-			cj.CommandDelivery:  {{Name: "one", UID: "cd1", ExpectedArea: true, IP: "127.0.0.2"}, {Name: "two", UID: "cd2", ExpectedArea: true, IP: "127.0.0.3"}},
-			cj.UserManagement:   {{Name: "um", UID: "um", ExpectedArea: true, Trusted: true}}},
+			cj.DeviceManagement: {{UID: "dm", ExpectedArea: true, Trusted: true, IP: "127.0.0.1"}},
+			cj.CommandDelivery:  {{Name: "one", UID: "cd1", ExpectedArea: true, Trusted: true, IP: "127.0.0.2"}, {Name: "two", UID: "cd2", ExpectedArea: true, Trusted: true, IP: "127.0.0.3"}},
+			cj.UserManagement:   {{Name: "um", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{
 				{Route: "HTTP_PULL", Excluded: true}, {Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
@@ -254,7 +254,7 @@ func TestActivationRestartAndAcknowledgements(t *testing.T) {
 	in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
 	c.scan = func(context.Context, string, string) cr.Census {
 		v := cleanCensus()
-		v.Blockers = []cj.ReadinessBlocker{{Code: "NOT_READY"}}
+		v.Blockers = []cj.ReadinessBlocker{{Code: "POLICY_FLOOR_STALE"}}
 		return v
 	}
 	got, err = c.Request(ctx, in)
@@ -1047,4 +1047,113 @@ func TestNewCensusRestagesBeforeDrain(t *testing.T) {
 	status, err := c.Status(ctx, in.Tenant)
 	require.NoError(t, err)
 	require.Equal(t, prepareActivation, status.Phase)
+}
+
+func TestOpenEpochReportsStaleInstanceRevision(t *testing.T) {
+	c, in := coordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	back := in
+	back.Target, back.RequestID = control.ModeShadow, "back"
+	_, err = c.Request(ctx, back)
+	require.NoError(t, err)
+	// Simulate drift that predates the database guard. The tenant revision
+	// itself is current, and even the instance mode is unchanged.
+	require.NoError(t, c.store.sys(ctx).Create(&ControlAdmissionPolicyRevision{
+		Revision: 1, Requested: control.ModeShadow, Actor: "old", Reason: "overlap",
+	}).Error)
+	require.ErrorContains(t, c.Resume(ctx), ErrControlAdmissionPolicyRevision.Error())
+	closed := c.store.Coordinator(nil, nil, nil, "")
+	for _, reader := range []*Coordinator{c, closed} {
+		status, err := reader.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		changed := cj.ReadinessBlocker{Area: cj.UserManagement, Code: "POLICY_CHANGED"}
+		require.Contains(t, status.Blockers, changed)
+		if reader == closed {
+			fresh := in
+			fresh.RequestID = "retry"
+			refused, err := reader.Request(ctx, fresh)
+			require.NoError(t, err)
+			require.Contains(t, refused.Blockers, changed)
+		}
+		for _, replay := range []ControlRequest{in, back} {
+			status, err = reader.Request(ctx, replay)
+			require.NoError(t, err)
+			require.Contains(t, status.Blockers, changed)
+			require.True(t, status.Fenced)
+			require.False(t, status.Active)
+		}
+	}
+}
+
+func TestRecoveryRefusesOldWriters(t *testing.T) {
+	for _, fault := range []string{"old issuer", "old replica", "early owner", "unattested owner", "incapable owner"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := t.Context()
+			c, in := coordinatorFixture(t)
+			bad := cleanCensus()
+			owner := bad.Evidence[cj.CommandDelivery]
+			switch fault {
+			case "old issuer":
+				bad.Writers[cj.UserManagement] = append(bad.Writers[cj.UserManagement], cr.Writer{
+					Name: "old", UID: "old", ExpectedArea: true, IP: "127.0.0.5",
+				})
+			case "old replica":
+				bad.Blockers = []cj.ReadinessBlocker{{Area: cj.CommandDelivery, Code: "LIVE_OLD_WRITER", Subject: "two"}}
+			case "early owner":
+				owner.WriterProtocol = 2
+			case "unattested owner":
+				bad.Writers[cj.DeviceManagement][0].Trusted = false
+			case "incapable owner":
+				owner.CanEnforce = false
+			}
+			bad.Evidence[cj.CommandDelivery] = owner
+			overlap := func(context.Context, string, string) cr.Census { return bad }
+			current := c.scan
+			c.scan = overlap
+			status, err := c.Request(ctx, in)
+			require.NoError(t, err)
+			require.Equal(t, "BLOCKED", status.Phase)
+			c.scan = current
+			_, err = c.Request(ctx, in)
+			require.NoError(t, err)
+			for range 3 {
+				require.NoError(t, c.Resume(ctx))
+			}
+			// After COMMIT even a complete stage and an existing signing
+			// key must not let a takeover skip the writer census.
+			c.scan = overlap
+			c.owners = func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				t.Fatal("called an owner during overlap")
+				return cj.ActivationReceipt{}, nil
+			}
+			require.Error(t, c.Resume(ctx))
+			back := in
+			back.Target, back.RequestID = control.ModeShadow, "back"
+			back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+			_, err = c.Request(ctx, back)
+			require.ErrorIs(t, err, errActivationFenced)
+			status, err = c.Status(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.Equal(t, commitActivation, status.Phase)
+			require.False(t, status.DeviceAck || status.CommandAck)
+			ExpireLeaseForTest(t, c.store)
+			c = testCoordinator(c.store)
+			for range 3 {
+				require.NoError(t, c.Resume(ctx))
+			}
+			c.scan = overlap
+			_, err = c.Request(ctx, back)
+			require.ErrorIs(t, err, errActivationFenced)
+			c.scan = current
+			_, err = c.Request(ctx, back)
+			require.NoError(t, err)
+			c.scan = overlap
+			require.Error(t, c.Resume(ctx))
+			status, err = c.Status(ctx, in.Tenant)
+			require.NoError(t, err)
+			require.Equal(t, prepareActivation, status.Phase)
+		})
+	}
 }

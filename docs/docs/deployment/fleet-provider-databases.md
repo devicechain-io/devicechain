@@ -189,16 +189,19 @@ built-in account incarnations. Require fresh sign-in. Review permissions and
 use `resolve` and `grant` for approved accounts. Keep the external block until
 replacement is verified. Permit dcctl's Gateway probes from the operator host.
 
-A compromised rotation cannot be held back by the holder of a leaked
-credential. If you already deleted the console's routes, dcctl accepts their
-absence, but any route of the same name it did not create still stops it. If a
-database administrator already set the runtime login's password to the
-candidate, dcctl accepts that and uses it. If the database refuses both the
-current and the candidate password, for example because the holder changed it
-first, dcctl stops before any change. Have a database administrator set the
-runtime login's password to the candidate and end that login's sessions, then
-retry the same request. The Gateway must stay programmed: dcctl proves the
-console is closed through it before switching.
+A holder of a leaked credential cannot quietly survive a compromised rotation.
+If you already deleted the console's routes, dcctl accepts their absence, but
+any route of the same name it did not create still stops it. If a database
+administrator already set the runtime login's password to the candidate, dcctl
+accepts that and uses it. If the database refuses both the current and the
+candidate password, for example because the holder changed it first, dcctl stops
+before any change. Have a database administrator set the runtime login's
+password to the candidate and end that login's sessions, then retry the same
+request. A runtime login may end its own sessions, so a holder that already has
+a session can keep ending dcctl's. dcctl then stops and says so, without proving
+the change complete. Have a database administrator end the runtime login's
+sessions as a superuser, then retry the same request. The Gateway must stay
+programmed: dcctl proves the console is closed through it before switching.
 
 Rotation and upgrade share one record of the installation, so either may
 follow the other. Every request ID either one has used stays used.

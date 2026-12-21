@@ -22,13 +22,14 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
-import { rowLinkProps } from '@/routes/common';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
@@ -122,8 +123,12 @@ export default function RolloutsPage() {
               {data!.results.map((r) => {
                 const paused = pauseReasonText(t, r);
                 return (
-                  <DataTableRow key={r.id} {...rowLinkProps(() => open(r.token))}>
-                    <DataTableCell className="font-medium text-foreground">{r.name}</DataTableCell>
+                  <DataTableRow key={r.id} {...dataTableLinkedRow}>
+                    <DataTableCell className="font-medium text-foreground">
+                      <DataTableLink to={`/updates/rollouts/${encodeURIComponent(r.token)}`}>
+                        {r.name}
+                      </DataTableLink>
+                    </DataTableCell>
                     <DataTableCell className="whitespace-nowrap">
                       {r.artifact.name} {r.artifact.version}
                     </DataTableCell>

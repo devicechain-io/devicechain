@@ -109,6 +109,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"replay fails with a verdict", "replay", "verify workers failed: replay exit 1, witnesses exit 0"},
 		{"witness fails with named passes", "permit", "verify workers failed: replay exit 0, witnesses exit 1"},
 		{"missing claims witness", "claims", "missing PostgreSQL 16 pass for TestClaimsV20UMCrashReplayAndTenantErasure"},
+		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
@@ -320,8 +321,12 @@ witness_test() {
       done
       ;;
     *'^TestClaimsV20'*)
-      for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner; do
+      for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
+          PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
+          OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
+          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder; do
         if [[ "$WORKER_PLANT" == claims && "$suffix" == UMCrashReplayAndTenantErasure ]]; then continue; fi
+        if [[ "$WORKER_PLANT" == claims-policy && "$suffix" == LegacyPolicyIsolation ]]; then continue; fi
         echo "--- PASS: TestClaimsV20$suffix (0.01s)"
       done
       ;;

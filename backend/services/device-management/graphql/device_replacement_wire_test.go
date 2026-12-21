@@ -368,3 +368,50 @@ func TestReplaceDeviceAndDeviceReplacementsAgreeOnTheDevice(t *testing.T) {
 			read.DeviceReplacements.Results[0].Device.Token)
 	}
 }
+
+// 🔑 A replacement whose outgoing sessions could not be confirmed ended is committed, so the
+// mutation returns it with sessionsEnded false instead of failing. An error would null the result
+// and lose the new unit's credential, which cannot be read again: the operator would be left with
+// a device nothing can connect as. With the responder up, the same call reports true.
+func TestReplaceDeviceKeepsTheCredentialWhenSessionsCannotBeEnded(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	kicker := &wireKicker{}
+	api.SessionKicker = kicker
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const mutation = `mutation($request: DeviceReplaceRequest!) {
+  replaceDevice(request: $request) { newCredential { token credentialId } sessionsEnded }
+}`
+	replace := func() (credentialID string, ended bool) {
+		t.Helper()
+		res := schema.Exec(ctx, mutation, "", map[string]any{"request": map[string]any{"deviceToken": "dozer-01"}})
+		if len(res.Errors) != 0 {
+			t.Fatalf("an unconfirmed session end must not fail the replacement: %v", res.Errors)
+		}
+		var doc struct {
+			ReplaceDevice struct {
+				NewCredential struct{ Token, CredentialId string }
+				SessionsEnded bool
+			}
+		}
+		if err := json.Unmarshal(res.Data, &doc); err != nil {
+			t.Fatalf("decode result: %v", err)
+		}
+		return doc.ReplaceDevice.NewCredential.CredentialId, doc.ReplaceDevice.SessionsEnded
+	}
+
+	id, ended := replace()
+	if id == "" || ended {
+		t.Fatalf("with the responder down: credentialId %q, sessionsEnded %v; want the credential and false", id, ended)
+	}
+	cred, err := api.DeviceCredentialByCredentialId(ctx, string(model.CredentialAccessToken), id)
+	if err != nil || !cred.Enabled {
+		t.Fatalf("the returned credential is not the device's live one: %v %+v", err, cred)
+	}
+
+	kicker.up = true
+	if id, ended = replace(); id == "" || !ended {
+		t.Fatalf("with the responder up: credentialId %q, sessionsEnded %v", id, ended)
+	}
+}

@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/adminSettings';
+
 // The editor for locale.default: the console language every tenant inherits unless
 // it sets its own, and every user inherits unless they pick one from the switcher.
 //

@@ -7,7 +7,6 @@
 
 import '@/routes/trust-anchors/catalog';
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -20,7 +19,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useAuth } from '@/auth/AuthProvider';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { mayWrite } from '@/lib/scope';
 import { FormDrawer } from '@/components/registry';
 import {
@@ -29,6 +28,8 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { ProvisioningProfileForm } from './ProvisioningProfileForm';
@@ -39,7 +40,6 @@ const pageSize = 20;
 
 export default function ProvisioningProfilesPage() {
   const { t } = useTranslation('provisioning');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const { claims } = useAuth();
   const canWrite = mayWrite(claims, 'device:write');
@@ -108,9 +108,13 @@ export default function ProvisioningProfilesPage() {
               {results.map((p) => (
                 <DataTableRow
                   key={p.id}
-                  {...rowLinkProps(() => navigate(`/provisioning-profiles/${encodeURIComponent(p.token)}`))}
+                  {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">{p.name || p.token}</DataTableCell>
+                  <DataTableCell className="font-medium text-foreground">
+                    <DataTableLink to={`/provisioning-profiles/${encodeURIComponent(p.token)}`}>
+                      {p.name || p.token}
+                    </DataTableLink>
+                  </DataTableCell>
                   <DataTableCell>
                     <span className="font-mono text-xs text-foreground">{p.token}</span>
                   </DataTableCell>

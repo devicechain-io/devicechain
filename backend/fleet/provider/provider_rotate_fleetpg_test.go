@@ -86,6 +86,26 @@ func startStalledLogin(t *testing.T, dsn, database, user, password string) *stal
 	return &stalledLogin{conn: conn, fe: fe, final: []byte(without + ",p=" + base64.StdEncoding.EncodeToString(clientKey))}
 }
 
+// alive reports whether the opened session still answers a query.
+func (l *stalledLogin) alive() bool {
+	l.fe.Send(&pgproto3.Query{String: "SELECT 1"})
+	if l.fe.Flush() != nil {
+		return false
+	}
+	for {
+		msg, err := l.fe.Receive()
+		if err != nil {
+			return false
+		}
+		switch msg.(type) {
+		case *pgproto3.ErrorResponse:
+			return false
+		case *pgproto3.DataRow:
+			return true
+		}
+	}
+}
+
 // finish sends the held proof and reports whether a session opened.
 func (l *stalledLogin) finish() bool {
 	l.fe.Send(&pgproto3.SASLResponse{Data: l.final})
@@ -208,5 +228,84 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, changed)
 		require.False(t, stalled.finish(), "an old-password handshake begun before the change opened a session after it")
+	})
+
+	// The stalled handshake completes a few seconds after the commit, well
+	// inside the server's own timeout, so the session really opens. It must
+	// not outlive the rotation.
+	t.Run("a handshake completed after the commit does not survive", func(t *testing.T) {
+		t.Parallel()
+		f, roots, user := setup(t)
+		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword)
+		opened := make(chan bool, 1)
+		started := false
+		committed := func(ctx context.Context) error {
+			if started {
+				return nil
+			}
+			// The candidate logs in only once the change has committed.
+			c, err := f.Fleet.connect(ctx, roots, user, candidate)
+			if err != nil {
+				return nil
+			}
+			c.Close(ctx)
+			started = true
+			go func() {
+				time.Sleep(3 * time.Second)
+				opened <- stalled.finish()
+			}()
+			return nil
+		}
+		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, committed)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.True(t, started, "the fence never saw the commit")
+		require.True(t, <-opened, "the held handshake did not open a session, so this case proves nothing")
+		require.False(t, stalled.alive(), "a session opened with the old password after the change survived the rotation")
+	})
+
+	// A holder with a session from before the commit keeps ending every
+	// session of the role, dcctl's included. dcctl either wins and leaves no
+	// holder session, or stops with the administrator's step; after that
+	// step the same request completes.
+	t.Run("a holder ending dcctl's sessions gets the administrator's step", func(t *testing.T) {
+		t.Parallel()
+		f, roots, user := setup(t)
+		var holders []*pgx.Conn
+		killer := func(ctx context.Context) error {
+			c, err := f.Fleet.connect(ctx, roots, user, f.Fleet.RuntimePassword)
+			if err != nil {
+				return nil
+			}
+			holders = append(holders, c)
+			go func() {
+				for {
+					if _, err := c.Exec(context.Background(), `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
+			return nil
+		}
+		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, killer)
+		if err == nil {
+			t.Log("dcctl ended the holder before the holder ended dcctl")
+			require.True(t, changed)
+		} else {
+			t.Log("the holder kept ending dcctl's sessions")
+			require.ErrorIs(t, err, ErrRuntimeSessionsHeld)
+			// The administrator's step: end the role's sessions as a superuser.
+			require.NoError(t, f.fleet.Gorm.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ?", user).Error)
+			changed, err = f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
+			require.NoError(t, err)
+			require.True(t, changed)
+		}
+		require.NotEmpty(t, holders, "the holder never connected")
+		// The holder's own loop uses its connection, so ask the server.
+		var left int64
+		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE usename = ?", user).Scan(&left).Error)
+		require.Zero(t, left, "a holder session survived the rotation")
 	})
 }

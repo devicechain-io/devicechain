@@ -34,7 +34,7 @@ const (
 
 // WriterProtocol identifies the writer contract, independently of the ledger
 // protocol, tenant activation and qualification of the actual write paths.
-const WriterProtocol int32 = 2
+const WriterProtocol int32 = 3
 
 // RouteEvidence belongs to one full tenant store read. Excluded requires
 // proof of both prior drain and a fence against reopening. A missing row,
@@ -91,9 +91,9 @@ func ReadinessProbe(tenant string) ReadinessEvidence {
 // evidence. Transport support covers final handoff, retries and outstanding
 // grants, including reconnect, HTTP re-pull and nonce rotation.
 func (e ReadinessEvidence) WriterBlocker(area string) string {
-	// The bridge understands the probe but cannot enforce, regardless of
+	// The bridge and early v2 writers predate recovery, regardless of
 	// any capability fields in its reply.
-	if e.WriterProtocol == 1 {
+	if e.WriterProtocol == 1 || e.WriterProtocol == 2 {
 		return "LIVE_OLD_WRITER"
 	}
 	if e.WriterProtocol != WriterProtocol {

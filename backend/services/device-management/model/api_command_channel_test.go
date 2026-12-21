@@ -20,7 +20,7 @@ import (
 // a device on each, and an access-token credential for the pulled one.
 func pullFixture(t *testing.T) (*Api, context.Context) {
 	t.Helper()
-	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{})...)
+	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{})...)
 	ctx := partialUpdateCtx()
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "plain"})
 	require.NoError(t, err)

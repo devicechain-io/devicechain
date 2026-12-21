@@ -522,7 +522,7 @@ func TestPinnedWriterCensus(t *testing.T) {
 				require.Equal(t, []string{owner, "extra"}, writerNames(writers))
 				probed := false
 				peer := queryFunc(func(_ context.Context, url, tenant, _ string, vars map[string]any, out any) error {
-					e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: owner + "-uid", WriterProtocol: 2,
+					e := controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: owner + "-uid", WriterProtocol: controljournal.WriterProtocol,
 						CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}
 					if strings.Contains(url, extra.Status.PodIP) {
 						probed = true
@@ -576,6 +576,8 @@ func TestIssuerProofCoversEveryUserManagementPod(t *testing.T) {
 	released := testCatalogue("v1.18.0")
 	old := releasePod(released, "um-old", "user-management")
 	require.Equal(t, []string{"um-old"}, blocked(c, release(c, old)))
+	early := releasePod(testCatalogue("v2.0.0-rc.1"), "um-early", "user-management")
+	require.Equal(t, []string{"um-early"}, blocked(c, release(c, early)))
 	relabelled := old
 	relabelled.Metadata.Labels, relabelled.Spec.Volumes = nil, nil
 	relabelled.Spec.Containers = []container{{Name: "main", Image: pinned(released, "user-management")}}

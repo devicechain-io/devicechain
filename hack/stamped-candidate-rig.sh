@@ -2,6 +2,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
+set +x
 set -euo pipefail
 
 phase="${1:?candidate phase required}"
@@ -52,10 +53,7 @@ case "$phase" in
     DC_HPRIG_VERSION="$DC_RIG_STAMPED_TAG" DC_HPRIG_CONTROLS=all DC_HPRIG_BATCH=4 bash hack/harborpulse-rig.sh all
     ;;
   provider-console)
-    # dcctl fleet-manager install deploys the observer only. The published
-    # console instructions require a separate Helm configuration and rollout.
-    echo "provider-console: dcctl fleet-manager install cannot configure or deploy the provider console; customer-path sign-in, enrollment and project isolation cannot be qualified" >&2
-    exit 1
+    exec bash hack/stamped-candidate.sh provider-console
     ;;
   ota) DC_OTA_RIG_CASES='' bash hack/ota-rig.sh all ;;
   x509) DC_X509_RIG_RELEASE="$DC_RIG_STAMPED_TAG" DC_X509_RIG_OCSP=1 bash hack/x509-rig.sh all ;;

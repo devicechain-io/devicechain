@@ -3,7 +3,7 @@
 
 import { Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTrigger } from '@/components/ui/sidebar';
 import { AppSidebar, navLeaves, useVisibleNav } from '@/routes/AppSidebar';
 import { SearchButton } from '@/components/console-search/SearchButton';
 import { TenantChip } from '@/routes/TenantChip';
@@ -105,6 +105,7 @@ function TenantShell({ title, back }: { title: string; back: { to: string; label
   const nav = useVisibleNav();
   return (
     <SidebarProvider>
+      <SidebarSkipLink />
       <AppSidebar nav={nav} />
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-3 sm:px-4">
@@ -120,14 +121,14 @@ function TenantShell({ title, back }: { title: string; back: { to: string; label
             <TenantChip />
           </div>
         </header>
-        <div data-shot="page" className="app-gradient flex min-h-0 flex-1 flex-col">
+        <SidebarPage>
           {/* Key the boundary by route so a page crash auto-clears on navigation. */}
           <ErrorBoundary key={pathname}>
             <RouteSuspense>
               <Outlet />
             </RouteSuspense>
           </ErrorBoundary>
-        </div>
+        </SidebarPage>
       </SidebarInset>
     </SidebarProvider>
   );

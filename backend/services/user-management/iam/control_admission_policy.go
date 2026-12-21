@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -81,6 +82,8 @@ func (s *Store) ControlAdmissionPolicy(ctx context.Context, tenant string) (Cont
 	return policy, err
 }
 
+// Both setters request a fresh statement snapshot after lock waits, even
+// if the session default is stricter. This avoids retrying a stale snapshot.
 func (s *Store) SetControlAdmissionPolicy(ctx context.Context, tenant string, requested control.Mode,
 	expected int64, actor, reason string) (ControlAdmissionPolicyRevision, error) {
 	if _, err := control.ResolveV112Mode(requested, control.ModeShadow); err != nil {
@@ -109,7 +112,7 @@ func (s *Store) SetControlAdmissionPolicy(ctx context.Context, tenant string, re
 		current.InstanceRequested = instance.Requested
 		next, err = appendControlAdmissionPolicy(tx, current, requested, expected, actor, reason)
 		return err
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return next, err
 }
 
@@ -133,7 +136,7 @@ func (s *Store) SetInstanceControlAdmissionPolicy(ctx context.Context, requested
 		}
 		next, err = appendControlAdmissionPolicy(tx, current, requested, expected, actor, reason)
 		return err
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return next, err
 }
 

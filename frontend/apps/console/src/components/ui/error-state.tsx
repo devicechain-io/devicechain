@@ -29,8 +29,8 @@ export function ErrorState({ description, details, className, onRetry }: ErrorSt
     );
   }
   return (
-    <div role="alert" className={cn('flex h-64 flex-col items-center justify-center gap-3 px-4 py-4 text-center', className)} data-shot="error">
-      <p className="max-w-prose wrap-anywhere text-sm text-destructive">{description}</p>
+    <div className={cn('flex h-64 flex-col items-center justify-center gap-3 px-4 py-4 text-center', className)} data-shot="error">
+      <p role="alert" className="max-w-prose wrap-anywhere text-sm text-destructive">{description}</p>
       {retry}
     </div>
   );

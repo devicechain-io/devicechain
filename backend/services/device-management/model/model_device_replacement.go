@@ -95,6 +95,13 @@ type DeviceReplacement struct {
 	// NewCredentialType is that credential's type, denormalized so a reader does not
 	// need a join to see whether the fleet moved (say) from ACCESS_TOKEN to MQTT_BASIC.
 	NewCredentialType string `gorm:"not null;size:32"`
+
+	// PriorUnitEnabled is true while a credential of earlier hardware (one that existed at this
+	// replacement) is enabled on the device. Maintained by database triggers, never written here.
+	PriorUnitEnabled bool `gorm:"->;not null;default:false" json:"-"`
+	// PriorUnitReleasedAt is when the last such credential stopped being usable, nil if none ever
+	// was enabled after the replacement. Maintained by database triggers, never written here.
+	PriorUnitReleasedAt *time.Time `gorm:"->" json:"-"`
 }
 
 // DefaultOrder implements rdb.Sortable. Newest replacement first — this is a

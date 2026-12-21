@@ -29,7 +29,8 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useMetricUnits } from '@/lib/hooks/use-metric-units';
-import { OriginatorLink, formatAlarmValue, originatorLabel } from './alarmDisplay';
+import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
+import { OriginatorLink, alarmDisplayName, formatAlarmValue, originatorLabel } from './alarmDisplay';
 import { useToast } from '@/components/ui/toast';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -305,6 +306,7 @@ export default function AlarmsPage() {
 
   const results: Alarm[] = data?.results ?? [];
   const { suppressions, historyMarks } = useSuppressions(results.map(a => a.token), data);
+  const namesOf = useAlarmNames(results.map((a) => a.token), data);
   const unitOf = useMetricUnits(results.map((a) => (a.originatorType.toLowerCase() === 'device' ? a.originatorToken : null)));
   const selectable = results.filter(canAcknowledge);
   // What the bar acts on is the ticks that still belong to an acknowledgeable row: a live
@@ -455,7 +457,7 @@ export default function AlarmsPage() {
                         checked={selected.has(a.token)}
                         disabled={!canAcknowledge(a) || bulkBusy}
                         onCheckedChange={(v) => toggleOne(a.token, v === true)}
-                        aria-label={t('selectAlarm', { alarm: a.alarmKey })}
+                        aria-label={t('selectAlarm', { alarm: alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName }) })}
                       />
                     </DataTableCell>
                   )}
@@ -468,10 +470,10 @@ export default function AlarmsPage() {
                     <MaintenanceHistoryMark stamp={historyMarks.get(a.token)} />
                   </DataTableCell>
                   <DataTableCell className="font-mono text-xs text-foreground">
-                    <OriginatorLink alarm={a} />
+                    <OriginatorLink alarm={{ ...a, originatorName: namesOf(a.token)?.originatorName }} />
                   </DataTableCell>
                   <DataTableCell>
-                    <div className="font-medium text-foreground">{a.alarmKey}</div>
+                    <div className="font-medium text-foreground">{alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName })}</div>
                     <div className="font-mono text-xs text-muted-foreground">{a.metricKey}</div>
                   </DataTableCell>
                   <DataTableCell className="text-right tabular-nums text-foreground">

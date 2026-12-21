@@ -235,10 +235,12 @@ func (api *Api) authenticateCredential(ctx context.Context, presented *Presented
 }
 
 // withConnectExpiry returns a COPY of device carrying the expiry of the credential that
-// authenticated a connect (Device.ConnectCredentialExpiresAt). A copy, because the device a
+// authenticated a connect (Device.ConnectCredentialExpiresAt) and that credential's id
+// (Device.ConnectCredentialID, which ConnectReplacement reads by). A copy, because the device a
 // lookup returns can be shared with a cached credential row.
 func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 	d := *device
+	d.ConnectCredentialID = cred.ID
 	d.ConnectCredentialExpiresAt = cred.ExpiresAt
 	return &d
 }

@@ -137,7 +137,7 @@ describe('Console home', () => {
 
   it('shows latest active alarms, current disconnects, running work and dashboard links with bounded reads', async () => {
     renderHome();
-    expect((await screen.findByRole('link', { name: 'High temperature on pump-1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
+    expect((await screen.findByRole('link', { name: 'High temperature pump-1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
     expect(screen.getByText('Showing 1 of 13, newest first')).toBeTruthy();
     expect(screen.getByText(/12 minutes ago|13 minutes ago/)).toBeTruthy();
     expect((await screen.findByRole('link', { name: 'pump-1' })).getAttribute('href')).toBe('/devices/pump-1?tab=connectivity');
@@ -161,11 +161,11 @@ describe('Console home', () => {
     renderHome();
     const totals = await screen.findByRole('navigation', { name: 'Totals' });
     const tile = (name: string) => within(totals).findByRole('link', { name });
-    expect((await tile('Devices: 82')).getAttribute('href')).toBe('/devices');
-    expect((await tile('Online: 61')).getAttribute('href')).toBe('/devices');
-    expect((await tile('Offline: 9')).getAttribute('href')).toBe('/devices');
-    expect((await tile('Major: 4')).getAttribute('href')).toBe('/alarms?state=ACTIVE&severity=MAJOR');
-    expect((await tile('Critical: 13')).getAttribute('href')).toBe('/alarms?state=ACTIVE&severity=CRITICAL');
+    expect((await tile('Devices 82')).getAttribute('href')).toBe('/devices');
+    expect((await tile('Online 61')).getAttribute('href')).toBe('/devices');
+    expect((await tile('Offline 9')).getAttribute('href')).toBe('/devices');
+    expect((await tile('Major 4')).getAttribute('href')).toBe('/alarms?state=ACTIVE&severity=MAJOR');
+    expect((await tile('Critical 13')).getAttribute('href')).toBe('/alarms?state=ACTIVE&severity=CRITICAL');
     expect(calls.filter(({ op, args }) => op === 'Alarms' && args.criteria?.pageSize === 1)).toHaveLength(5);
   });
 
@@ -221,15 +221,15 @@ describe('Console home', () => {
     answer.DeviceStateCount = () => { throw new Error('unavailable'); };
     renderHome();
     const totals = await screen.findByRole('navigation', { name: 'Totals' });
-    await within(totals).findByRole('link', { name: 'Critical: 2' });
-    await waitFor(() => expect(within(totals).getByRole('link', { name: 'Minor: —' })).toBeTruthy());
-    expect(within(totals).getByRole('link', { name: 'Online: —' })).toBeTruthy();
+    await within(totals).findByRole('link', { name: 'Critical 2' });
+    await waitFor(() => expect(within(totals).getByRole('link', { name: 'Minor —' })).toBeTruthy());
+    expect(within(totals).getByRole('link', { name: 'Online —' })).toBeTruthy();
     expect(within(totals).queryByRole('link', { name: /^Major/ })).toBeNull();
     cleanup();
     calls.length = 0;
     mock.authorities = ['alarm:read'];
     renderHome();
-    await screen.findByRole('link', { name: 'Critical: 2' });
+    await screen.findByRole('link', { name: 'Critical 2' });
     expect(calls.some(({ op }) => ['Devices', 'DeviceStateCount'].includes(op))).toBe(false);
     expect(screen.queryByRole('link', { name: /^Devices/ })).toBeNull();
   });
@@ -240,8 +240,8 @@ describe('Console home', () => {
     });
     renderHome();
     const totals = await screen.findByRole('navigation', { name: 'Totals' });
-    expect(await within(totals).findByRole('link', { name: 'Online: 0' })).toBeTruthy();
-    expect(within(totals).getByRole('link', { name: 'Offline: —' })).toBeTruthy();
+    expect(await within(totals).findByRole('link', { name: 'Online 0' })).toBeTruthy();
+    expect(within(totals).getByRole('link', { name: 'Offline —' })).toBeTruthy();
   });
 
   it('names the alarm and its device when the service has the names, and falls back to key and token when it has none', async () => {
@@ -252,8 +252,8 @@ describe('Console home', () => {
         originatorToken: 'pump-2', originatorName: null, severity: 'MAJOR', raisedTime: ago(14) },
     ]) });
     renderHome();
-    expect((await screen.findByRole('link', { name: 'High temperature on Pump 1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
-    expect((await screen.findByRole('link', { name: 'low-flow on pump-2' })).getAttribute('href')).toBe('/devices/pump-2?tab=alarms');
+    expect((await screen.findByRole('link', { name: 'High temperature Pump 1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
+    expect((await screen.findByRole('link', { name: 'low-flow pump-2' })).getAttribute('href')).toBe('/devices/pump-2?tab=alarms');
   });
 
   it('shows key and token during cooldown and recovers names after the upgrade', async () => {
@@ -267,11 +267,11 @@ describe('Console home', () => {
       token: 'a1', alarmKey: 'high-temp', originatorType: 'DEVICE', originatorToken: 'pump-1', severity: 'CRITICAL', raisedTime: ago(12),
     }]) });
     renderHome();
-    expect((await screen.findByRole('link', { name: 'high-temp on pump-1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
+    expect((await screen.findByRole('link', { name: 'high-temp pump-1' })).getAttribute('href')).toBe('/devices/pump-1?tab=alarms');
     cleanup();
     calls.length = 0;
     renderHome();
-    await screen.findByRole('link', { name: 'high-temp on pump-1' });
+    await screen.findByRole('link', { name: 'high-temp pump-1' });
     expect(calls.some(({ op }) => op === 'AlarmsNamed')).toBe(false);
     cleanup();
 
@@ -281,7 +281,7 @@ describe('Console home', () => {
       originatorToken: 'pump-1', originatorName: 'Pump 1', severity: 'CRITICAL', raisedTime: ago(12),
     }]) });
     renderHome();
-    await screen.findByRole('link', { name: 'High temperature on Pump 1' });
+    await screen.findByRole('link', { name: 'High temperature Pump 1' });
     clock.mockRestore();
   });
 
@@ -301,7 +301,7 @@ describe('Console home', () => {
     mock.updates = 'absent';
     answer.AgentApprovalAccess = () => ({ agentApprovalAccess: { instanceEnabled: true, canApprove: false } });
     renderHome();
-    await screen.findByRole('link', { name: 'High temperature on pump-1' });
+    await screen.findByRole('link', { name: 'High temperature pump-1' });
     await waitFor(() => expect(calls.some(({ op }) => op === 'AgentApprovalAccess')).toBe(true));
     for (const op of ['Dashboards', 'StateChangeEvents', 'RolloutSummaries', 'AgentProposals', 'CommandAgentProposals']) {
       expect(calls.some((call) => call.op === op)).toBe(false);
@@ -311,7 +311,7 @@ describe('Console home', () => {
   it('never treats scoped visibility as an empty tenant or reads work above that scope', async () => {
     mock.scopeAnchors = ['customer:north'];
     renderHome();
-    await screen.findByRole('link', { name: 'High temperature on pump-1' });
+    await screen.findByRole('link', { name: 'High temperature pump-1' });
     expect(screen.queryByRole('heading', { name: 'Get started' })).toBeNull();
     expect(calls.some(({ op }) => ['Devices', 'DeviceStateCount', 'BulkChanges', 'AgentApprovalAccess', 'RolloutSummaries'].includes(op))).toBe(false);
   });
@@ -336,7 +336,7 @@ describe('Console home', () => {
     expect(screen.queryByRole('heading', { name: 'Bulk changes in progress' })).toBeNull();
     expect(screen.queryByText('No active alarms.')).toBeNull();
     answer.AlarmsNamed = () => ({ alarms: page([]) });
-    fireEvent.click(within(error.closest('[role="alert"]')!).getByRole('button', { name: 'Retry' }));
+    fireEvent.click(within(error.closest('section')!).getByRole('button', { name: 'Retry' }));
     await screen.findByText('No active alarms.');
     expect(calls.filter(({ op }) => op === 'Dashboards')).toHaveLength(1);
     expect(calls.filter(({ op }) => op === 'AlarmsNamed')).toHaveLength(2);
