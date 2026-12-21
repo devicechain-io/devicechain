@@ -570,3 +570,29 @@ func TestProviderUpgradeReceiptShape(t *testing.T) {
 		require.NoError(t, open.acceptUpgrade(want, open.Operation.Upgrade.To))
 	})
 }
+
+// Each forward-pair rule holds even when the pair table names the pair: a
+// downgrade, a skipped minor, and an entry whose source image is another
+// release are all refused.
+func TestProviderUpgradePairRules(t *testing.T) {
+	pair := func(from string) providerPair {
+		return providerPair{images: providerImages{operator: fleetImage{Tag: from}}}
+	}
+	target := func(to string) providerImages { return providerImages{operator: fleetImage{Tag: to}} }
+	pairs := providerPairs{
+		{"v2.1.0", "v2.0.0"}: pair("v2.1.0"),
+		{"v2.0.0", "v2.2.0"}: pair("v2.0.0"),
+		{"v2.0.0", "v2.0.1"}: pair("v2.0.2"),
+		{"v2.0.0", "v2.1.0"}: pair("v2.0.0"),
+		{"v2.1.0", "v2.1.1"}: pair("v2.1.0"),
+	}
+	for _, c := range []struct{ from, to string }{{"v2.1.0", "v2.0.0"}, {"v2.0.0", "v2.2.0"}, {"v2.0.0", "v2.0.1"}} {
+		_, err := pairs.source(c.from, target(c.to))
+		require.ErrorIs(t, err, errUpgradePair, "%s to %s", c.from, c.to)
+	}
+	for _, c := range []struct{ from, to string }{{"v2.0.0", "v2.1.0"}, {"v2.1.0", "v2.1.1"}} {
+		got, err := pairs.source(c.from, target(c.to))
+		require.NoError(t, err, "%s to %s", c.from, c.to)
+		require.Equal(t, c.from, got.images.operator.Tag)
+	}
+}
