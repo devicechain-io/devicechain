@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/google/uuid"
 	nats "github.com/nats-io/nats.go"
+	"github.com/rs/zerolog/log"
 )
 
 // leaseBucket is the JetStream KV bucket holding partition-ownership leases for
@@ -706,6 +707,7 @@ func (lease *Lease) releaseAttempts(ctx context.Context, rev uint64) (string, er
 		case ctx == nil:
 			return leaseReleaseUnconfirmed, err
 		}
+		log.Debug().Err(err).Str("lease_key", lease.key).Msg("Unconfirmed lease release entered retry backoff")
 		// The broker did not answer. Back off, for no longer than the window has left
 		// (an ended ctx or a closed window ends the pause at once), then retry only
 		// while both bounds still allow it. They are checked HERE, after the pause and

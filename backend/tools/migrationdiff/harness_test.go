@@ -310,7 +310,9 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge WriterCompatibility WriterCatalog WriterRaceAndReplay; do
+      for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge RouteExclusionPostgres \
+          RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
+          WriterCompatibility WriterCatalog WriterRaceAndReplay; do
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
         if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"

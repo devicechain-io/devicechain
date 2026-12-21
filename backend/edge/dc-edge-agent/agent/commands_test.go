@@ -216,6 +216,15 @@ func (r *cmdRig) ledger(token string) *ledgerEntry {
 	return le
 }
 
+// The work-queue stream retains each command until the consumer acknowledges it.
+func (r *cmdRig) waitInboxEmpty() {
+	r.t.Helper()
+	waitUntil(r.t, 10*time.Second, func() bool {
+		info, err := r.a.js.StreamInfo(cmdInboxStream)
+		return err == nil && info.State.Msgs == 0
+	})
+}
+
 // ---- tests ------------------------------------------------------------------------------
 
 // TestCommandRoundTrip: a command published for a child on the gateway topic reaches the
@@ -416,14 +425,20 @@ func TestUncertainDeliveryIsNeverRetried(t *testing.T) {
 func TestQueuedCommandSurvivesARestart(t *testing.T) {
 	down := &fakeAdapter{fn: func(int, string, []byte) error { return fmt.Errorf("%w: down", errNotSubmitted) }}
 	r := newCmdRig(t, down, nil)
-	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", ""))
+	env := cmdEnvelope("cmd-1", "dev1", "n1", "")
+	r.send("dev1", env)
 	waitUntil(t, 10*time.Second, func() bool { return down.count() >= 1 })
 
 	up := &fakeAdapter{}
 	r.restart(up, nil)
 	waitUntil(t, 20*time.Second, func() bool { return up.count() == 1 })
 	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stDelivered })
-	time.Sleep(2 * time.Second)
+	// Offer the restarted consumer another copy. A fresh message ID bypasses
+	// JetStream's publish deduplication so the ledger must suppress delivery.
+	if err := r.a.sealedPublish(cmdInboxPrefix+"dev1", env, "restart-replay"); err != nil {
+		t.Fatal(err)
+	}
+	r.waitInboxEmpty()
 	if up.count() != 1 {
 		t.Errorf("adapter calls after restart = %d, want 1", up.count())
 	}
@@ -565,13 +580,38 @@ func TestFullInboxRefusesDurablyAndTellsTheCloud(t *testing.T) {
 		}
 		return fmt.Errorf("%w: down", errNotSubmitted)
 	}}
-	r := newCmdRig(t, fa, func(c *config.Configuration) { c.Commands.InboxMaxBytes = config.MinCommandStreamBytes })
+	handled := make(chan string, 1)
+	r := newCmdRigAgent(t, fa, func(c *config.Configuration) {
+		c.Commands.InboxMaxBytes = config.MinCommandStreamBytes
+	}, func(a *Agent) {
+		onCommand := a.uplink.onCommand
+		a.uplink.onCommand = func(child string, raw []byte) bool {
+			ack := onCommand(child, raw)
+			select {
+			case handled <- string(raw):
+			case <-t.Context().Done():
+			}
+			return ack
+		}
+	})
+	sendAndWait := func(env []byte) {
+		t.Helper()
+		r.send("dev1", env)
+		select {
+		case got := <-handled:
+			if got != string(env) {
+				t.Fatal("the agent finished handling a different command")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the agent did not finish handling the command")
+		}
+	}
 	pad := fmt.Sprintf(`,"payload":%q`, strings.Repeat("x", 200*1024))
 
 	var refusedToken string
 	for i := 0; i < 12 && refusedToken == ""; i++ {
 		tok := fmt.Sprintf("cmd-%d", i)
-		r.send("dev1", cmdEnvelope(tok, "dev1", "n1", pad))
+		sendAndWait(cmdEnvelope(tok, "dev1", "n1", pad))
 		select {
 		case m := <-r.responses:
 			var body cloudResponse
@@ -596,13 +636,15 @@ func TestFullInboxRefusesDurablyAndTellsTheCloud(t *testing.T) {
 
 	// The cloud redelivers the refused command after the box recovers: still refused.
 	allow.Store(true)
-	r.send("dev1", cmdEnvelope(refusedToken, "dev1", "n1", pad))
+	r.waitInboxEmpty() // The retry drains the older commands and makes room for the redelivery.
+	sendAndWait(cmdEnvelope(refusedToken, "dev1", "n1", pad))
 	waitUntil(t, 10*time.Second, func() bool {
 		le, _, err := r.a.cmd.get(refusedToken)
 		// Refused is terminal: "expired" until the owed UNSENT answer is forwarded, "answered" after.
 		return err == nil && (le.State == stExpired || le.State == stAnswered)
 	})
-	time.Sleep(2 * time.Second)
+	// If the callback enqueued the redelivery, wait for the consumer to handle it too.
+	r.waitInboxEmpty()
 	for _, c := range fa.snapshot() {
 		if strings.Contains(c, `"token":"`+refusedToken+`"`) {
 			t.Errorf("a refused command was delivered: the redelivery was accepted")
