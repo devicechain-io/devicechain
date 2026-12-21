@@ -375,7 +375,12 @@ func (api *Api) CreateIntegration(ctx context.Context, request *IntegrationCreat
 		TokenDigest:    digest,
 		TokenIssuedAt:  time.Now().UTC(),
 	}
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		// Any integration can carry a lorawan_downlink connector's downlink.
+		if err := fenceDeviceRoute(tx, RouteLoRaWAN); err != nil {
+			return err
+		}
 		if err := lockIntegrationCreates(tx, tenant); err != nil {
 			return err
 		}
@@ -391,7 +396,7 @@ func (api *Api) CreateIntegration(ctx context.Context, request *IntegrationCreat
 			return err
 		}
 		return writeScope(tx, created.ID, scope)
-	})
+	}, routeTxOptions(db)...)
 	if err != nil {
 		return nil, err
 	}

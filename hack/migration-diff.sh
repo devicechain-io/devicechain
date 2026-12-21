@@ -519,7 +519,9 @@ stage_claims_journal() {
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
       ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
       ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
-      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
+      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres \
+      ClaimsV20DMRouteExclusionPostgres ClaimsV20DMRouteClosureWaitsForWriterPostgres ClaimsV20DMRouteClosureWaitsForDeliveryPostgres \
+      ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1

@@ -90,18 +90,27 @@ const SystemActorDeviceSync = "system:device-sync"
 // Check the current owner at the last common boundary and keep its shared
 // stage fence through publication. Unknown or staged policies, a refused route and a standing
 // delivery hold all defer delivery; the caller decides whether that is logged or returned.
+//
+// A build that closes routes holds DESIRED_CONFIGURATION's shared fence through publication
+// too, so a closure returns only once every delivery that passed it has been handed over.
 func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
-	if !attributeClaimsEnabled {
+	if !attributeClaimsEnabled && !routeExclusionEnabled {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := api.requireShadowRoute(tx); err != nil {
+	db := api.RDB.DB(ctx)
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := fenceDeviceRoute(tx, RouteDesiredConfiguration); err != nil {
 			return err
+		}
+		if attributeClaimsEnabled {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
+			}
 		}
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
-	})
+	}, routeTxOptions(db)...)
 }
 
 // publishMintedConfiguration delivers a freshly minted revision after its transaction has

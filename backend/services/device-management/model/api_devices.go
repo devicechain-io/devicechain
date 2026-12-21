@@ -131,13 +131,19 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		ModelName:           rdb.NullStrOf(request.Model),
 		CommandChannel:      commandChannel,
 	}
-	if attributeClaimsEnabled && commandChannel.String == CommandChannelHTTPPull {
-		err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := api.requireShadowRoute(tx); err != nil {
+	if commandChannel.String == CommandChannelHTTPPull && (attributeClaimsEnabled || routeExclusionEnabled) {
+		db := api.RDB.DB(ctx)
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := fenceDeviceRoute(tx, RouteHTTPPull); err != nil {
 				return err
 			}
+			if attributeClaimsEnabled {
+				if err := api.requireShadowRoute(tx); err != nil {
+					return err
+				}
+			}
 			return tx.Create(created).Error
-		})
+		}, routeTxOptions(db)...)
 	} else {
 		err = api.RDB.DB(ctx).Create(created).Error
 	}
@@ -259,10 +265,16 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 	}
 
 	repointed := !uintPtrEqual(oldProfileId, profileId)
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull {
-			if err := api.requireShadowRoute(tx); err != nil {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull {
+			if err := fenceDeviceRoute(tx, RouteHTTPPull); err != nil {
 				return err
+			}
+			if attributeClaimsEnabled {
+				if err := api.requireShadowRoute(tx); err != nil {
+					return err
+				}
 			}
 		}
 		if repointed {
@@ -296,7 +308,7 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		// device, so its updated_at stays.
 		return tx.Model(&Device{}).Where("device_type_id = ?", found.ID).
 			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
-	})
+	}, routeTxOptions(db)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}

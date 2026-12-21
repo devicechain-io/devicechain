@@ -375,6 +375,38 @@ Only protocol tests simulate a tenant with all exclusions established.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+**Device-management's routes have a durable record.**
+`control_route_exclusions` holds one row per tenant and route, keyed by
+generation and bound to placement group, placement epoch and erasure epoch.
+`CloseDeviceRoute` writes CLOSING under the route's exclusive advisory lock.
+Every write that opens the route takes the same lock shared, then reads the
+row in a later statement under READ COMMITTED; both waits are bounded to
+500ms (`ErrDeviceRouteBusy` past that, with nothing written). Settlement
+stores a digest on CLOSED. Readiness reports the route excluded only for a
+CLOSED row whose digest matches and whose binding is current. A purge sweeps
+the row; a stale row still refuses until it is closed again at a new
+generation. `ReopenDeviceRoute` takes the owner lock after the route lock and
+refuses while the tenant has a stage, a delivery hold, a policy other than
+plain SHADOW, or an identity not released to SHADOW. PREPARE does not reread
+the record, so a reopen between readiness and the stage is caught only by
+the next census, which then refuses to advance. Only a build that can enforce writes or reads it: with
+enforcement compiled off, `CloseDeviceRoute` refuses with
+`ErrDeviceRouteClosureUnavailable` and every write below issues exactly the
+statements it did before the record existed. The writes it fences are a
+device type set to HTTP_PULL, a command definition whose key starts
+`lwm2m.` or `sparkplug.`, the creation of any inbound integration (LORAWAN),
+and every desired configuration delivery, whose fence is held through the
+publish. `SettleDeviceRoute` requires that no row of the tenant opens the
+route, and the operator gets there by moving those types off HTTP_PULL and
+deleting or rekeying the definitions and integrations. Readiness requires the
+same in its own read, so a row written by a previous-release pod after
+settlement shows as a blocker again. DESIRED_CONFIGURATION has nothing to
+count: the closure waited for every delivery in flight, and a stored
+revision is only sent through the fence. A document already handed to the
+broker may still arrive. OTA and MQTT5 cannot be closed by this build: their
+evidence lives in update-management and the listeners, so
+`CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`.
+
 LORAWAN covers every type of inbound integration, because a webhook
 `lorawan_downlink` connector may name any of them. The edge agent's command
 inbox is a reviewed exemption: the cloud does not route commands to devices
