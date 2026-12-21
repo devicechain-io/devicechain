@@ -32,6 +32,7 @@ ALTER TABLE "command-delivery".control_admission_policies ENABLE ALWAYS TRIGGER 
 ALTER TABLE "command-delivery".control_budget_scopes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_delivery_holds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_handoff_receipts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_route_exclusions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_writer_admission ENABLE ALWAYS TRIGGER dc_no_truncate_writer_floor;
 ALTER TABLE "command-delivery".control_writer_admission ENABLE ALWAYS TRIGGER dc_preserve_writer_floor;
 ALTER TABLE "command-delivery".control_writer_generations ENABLE ALWAYS TRIGGER dc_change_writer_registration;
@@ -1222,6 +1223,7 @@ CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUN
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_budget_scopes FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_delivery_holds FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_handoff_receipts FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_route_exclusions FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "command-delivery".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
