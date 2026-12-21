@@ -113,6 +113,8 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
+		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
+		{"missing CD owner fixture witness", "claims-cd-fixture", "missing PostgreSQL 16 pass for TestShadowObservationRestart"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
 	} {
@@ -314,6 +316,19 @@ witness_test() {
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done
+      # The owner fixture tests exist only under the claimsfixture tag.
+      if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
+        for suffix in ClaimsV20CDApplyControlOperation ClaimsV20CDOwnerReadsBack ClaimsV20CDAbortRecovery \
+            ClaimsV20CDAbortFailsClosed ClaimsV20CDDeliveryHold ClaimsV20CDHoldAllowsSettlement ClaimsV20CDContinuity \
+            DeliveryReturnWithoutLocalHold ShadowAdmissionRequiresCommittedBoot ShadowRegistrationLostAnswer \
+            ShadowStageAndBootCoverage ShadowUnprovableSendRetainsBoot ShadowCleanupBudget ShadowObservationBlockers \
+            ShadowObservationAfterCrash ShadowObservationLostLook ShadowObservationExactBoot ShadowObservationStoredEvidence \
+            ShadowObservationRestart ShadowObservationStallBeforeDeletion ShadowObservationDropsAbandonedReviews \
+            ClaimsV20CDObservedClearance ClaimsV20CDClearanceMeetsTheUndo; do
+          if [[ "$WORKER_PLANT" == claims-cd-fixture && "$suffix" == ShadowObservationRestart ]]; then continue; fi
+          echo "--- PASS: Test$suffix (0.01s)"
+        done
+      fi
       ;;
     *'ClaimsV20DM'*)
       for suffix in V20DMRecoveryPostgres V20DMApplyControlOperationPostgres V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres; do
@@ -321,6 +336,14 @@ witness_test() {
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done
       echo "--- PASS: TestAttributeJournalHoldBracketsFleetPostingOnPostgres (0.01s)"
+      if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
+        for suffix in ApplyControlOperation OwnerLostReleasedAnswer OwnerAckReadsTheCommitBack ClaimsV20DMAbortRecovery \
+            ClaimsV20DMAbortFailsClosed ClaimsV20DMDeliveryHold ClaimsV20DMHoldStopsExistingRevision ClaimsV20DMContinuity \
+            DeliveryReturnWithoutLocalHold; do
+          if [[ "$WORKER_PLANT" == claims-dm-fixture && "$suffix" == ApplyControlOperation ]]; then continue; fi
+          echo "--- PASS: Test$suffix (0.01s)"
+        done
+      fi
       ;;
     *'^TestClaimsV20ActivationSigner'*)
       for suffix in FirstKey Registry Journal OldPod; do

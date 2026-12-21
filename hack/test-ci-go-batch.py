@@ -234,7 +234,7 @@ esac
         test_pr_receipts(root, records)
         for module in (first, second):
             short = module.rsplit("/", 1)[-1]
-            for command in ("gofmt -l .", "go build ./...", "go vet ./...", "go vet -tags integration interop ./...",
+            for command in ("gofmt -l .", "go build ./...", "go vet ./...", "go vet -tags integration interop claimsfixture ./...",
                             "go test -json -count=1 -timeout 20m ./..."):
                 assert short + ": " + command in calls, calls
             for helper in ("go-mod-download.sh " + module, "govulncheck.sh --ci " + module,

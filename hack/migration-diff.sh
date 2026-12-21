@@ -507,9 +507,18 @@ stage_claims_journal() {
       exit 1
     fi
   done
+  # Also run every fixture-dependent unit test moved out of the plain Go suite.
+  local dm_fixture_witnesses=(
+    ApplyControlOperation OwnerLostReleasedAnswer OwnerAckReadsTheCommitBack
+    ClaimsV20DMAbortRecovery ClaimsV20DMAbortFailsClosed ClaimsV20DMDeliveryHold
+    ClaimsV20DMHoldStopsExistingRevision ClaimsV20DMContinuity DeliveryReturnWithoutLocalHold
+  )
+  local dm_fixture_pattern
+  dm_fixture_pattern="$(IFS='|'; echo "${dm_fixture_witnesses[*]}")"
   echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
   if ! claims_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^Test(ClaimsV20DM.*|ClaimsWriterAndCleanupOnPostgres|AttributeJournalHoldBracketsFleetPostingOnPostgres)$' ./model 2>&1)"; then
+      DC_IT_PGMAJOR="$claims_major" go test -tags integration,claimsfixture -count=1 -timeout 5m -v \
+      -run "^Test(ClaimsV20DM.*|ClaimsWriterAndCleanupOnPostgres|AttributeJournalHoldBracketsFleetPostingOnPostgres|${dm_fixture_pattern})$" ./model 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
@@ -519,24 +528,41 @@ stage_claims_journal() {
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
       ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
       ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
-      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
+      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres "${dm_fixture_witnesses[@]}"; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1
     fi
   done
-  echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
+  local cd_witnesses=(
+    ClaimsV20CDRecoveryPostgres ClaimsV20CDApplyControlOperationPostgres
+    ClaimsV20CDConsumeStartBudgetPostgres ClaimsV20CDCrashReplayAndPurge
+    ClaimsV20CDRouteExclusionPostgres ClaimsV20CDRouteClosureWaitsForClaimPostgres
+    ClaimsV20CDRouteClaimReadsAfterTheLockPostgres ClaimsV20CDRouteFenceDormantPostgres
+    ClaimsV20CDRouteFenceUnderActivationPostgres
+    ClaimsV20CDApplyControlOperation ClaimsV20CDOwnerReadsBack ClaimsV20CDAbortRecovery
+    ClaimsV20CDAbortFailsClosed ClaimsV20CDDeliveryHold ClaimsV20CDHoldAllowsSettlement
+    ClaimsV20CDContinuity DeliveryReturnWithoutLocalHold
+    ShadowAdmissionRequiresCommittedBoot ShadowRegistrationLostAnswer ShadowStageAndBootCoverage
+    ShadowUnprovableSendRetainsBoot ShadowCleanupBudget
+    ShadowObservationBlockers ShadowObservationAfterCrash ShadowObservationLostLook
+    ShadowObservationExactBoot ShadowObservationStoredEvidence ShadowObservationRestart
+    ShadowObservationStallBeforeDeletion ShadowObservationDropsAbandonedReviews
+    ClaimsV20CDObservedClearance ClaimsV20CDClearanceMeetsTheUndo
+  )
+  local cd_pattern
+  cd_pattern="$(IFS='|'; echo "${cd_witnesses[*]}")"
+  echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
   if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres)$' ./model 2>&1)"; then
+      DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration,claimsfixture -count=1 -timeout 5m -v \
+      -run "^Test(${cd_pattern})$" ./model 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
-      RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
+  for witness in "${cd_witnesses[@]}"; do
+    if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
+      echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1
     fi
   done

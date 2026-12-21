@@ -62,7 +62,7 @@ while IFS= read -r entry; do
     check "go build" bash "$root/hack/go-ci-time.sh" "$module" build
     check "go vet" bash "$root/hack/go-ci-time.sh" "$module" vet
     check "workspace sum" bash "$root/hack/check-go-work-sum.sh" --module "$module"
-    check "go vet (build-tagged suites)" go vet -tags "integration interop" ./...
+    check "go vet (build-tagged suites)" go vet -tags "integration interop claimsfixture" ./...
     check govulncheck bash "$root/hack/govulncheck.sh" --ci "$module"
   fi
   if [ -s "$dir/leg-args" ]; then

@@ -1110,7 +1110,9 @@ jobs:
       # against nothing and rots silently — its first sign of trouble is the day someone
       # needs it and it no longer builds. The `integration` suite (event-management's
       # real-TimescaleDB write-path tests) and the `interop` suite (Leshan) both live
-      # behind tags for good reasons: they need a server this job does not have.
+      # behind tags for good reasons: they need a server this job does not have. The
+      # `claimsfixture` suite (the claims owner qualification fixture, kept out of every
+      # production build) runs in migration-diff verify; it is vetted here with the others.
       #
       # Vetting them RUNS nothing and needs no server; it only keeps them compiling
       # against the code they test. That is the cheap half of the guarantee, and it is
@@ -1118,7 +1120,7 @@ jobs:
       - name: go vet (build-tagged suites)
         if: matrix.entry.static
         working-directory: ${{ matrix.entry.module }}
-        run: go vet -tags "integration interop" ./...
+        run: go vet -tags "integration interop claimsfixture" ./...
 
       # dcctl ships for Windows, and its tests must at least COMPILE there: a test-only
       # dependency that does not build on Windows takes every test in its package down
@@ -1136,7 +1138,7 @@ jobs:
         working-directory: ${{ matrix.entry.module }}
         env:
           GOOS: windows
-        run: go vet -tags "integration interop" ./...
+        run: go vet -tags "integration interop claimsfixture" ./...
 
       # Known-vulnerability scan of this module's dependency graph. It lives here,
       # in the go matrix, rather than in a workflow of its own because govulncheck
@@ -2142,7 +2144,7 @@ jobs:
   # The integration-tagged suites, RUN rather than merely compiled.
   #
   # 🔴 UNTIL THIS JOB EXISTED, CI ONLY EVER VETTED THEM. The `go` job runs
-  # `go vet -tags "integration interop" ./...`, which type-checks a tagged test and never
+  # `go vet -tags "integration interop claimsfixture" ./...`, which type-checks a tagged test and never
   # executes it — so device-management's geofence TOCTOU test, event-management's hypertable
   # and compression tests, core/rdb's guest-connection tests and migrationdiff's purge drill
   # could all have been failing for months with no red mark anywhere. They exist precisely
