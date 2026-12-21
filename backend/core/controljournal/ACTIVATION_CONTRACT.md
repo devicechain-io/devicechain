@@ -511,9 +511,18 @@ provisioning profile, all write the parent's id alone, so a type deleted
 meanwhile cannot return past the fence. A provisioning profile's type, a
 device type's profile, and a command, metric or detection-rule definition's
 profile, have no foreign key. So the write holds the parent FOR SHARE from a
-recheck by id to its commit (a device type re-point already locks the old and
-the new profile FOR NO KEY UPDATE in the review guard, which refuses a profile
-that is gone), and only a write that actually moves the row
+recheck by id to its commit (a device type re-point instead locks the old and
+the new profile FOR NO KEY UPDATE in the review guard, which refuses a new
+profile that is gone and skips only an old one that is, so a type left naming
+a deleted profile can still be cleared or re-pointed; the update also requires
+the type to still name the profile it read, so a re-point that lost a race to
+another re-point is refused with `ErrDeviceTypeProfileMoved` rather than have
+the review trigger lock, after the type, a profile the guard never ordered;
+a device re-type likewise holds its old type FOR SHARE after the guard's
+profile and updates only from that type, refusing with `ErrDeviceTypeMoved`
+if the type or the device moved, so every one of these takes profile, then
+type, then device),
+and only a write that actually moves the row
 assigns the column: an update that restates the parent it already has writes
 nothing there, since the id it read may be one the row has since been moved
 off and that has since been deleted. `DeleteDeviceType` takes the type, and
@@ -525,15 +534,23 @@ either release waits on a delete's lock while holding something the delete
 needs. PostgreSQL grants a new FOR SHARE past a waiting FOR NO KEY UPDATE, so
 `DeleteDeviceProfile` bounds its wait (statement_timeout, 5s) and returns
 `ErrDeviceProfileBusy`, having deleted nothing, rather than wait for
-overlapping writers without end.
+overlapping writers without end. An automation review is inserted in a READ
+COMMITTED transaction that holds its profile FOR SHARE and finds its baseline
+activation again, so it is never written after the profile's delete removed
+the profile's unconsumed reviews. A review a v1.18 pod wrote after that delete
+names a profile no listing resolves and cannot be consumed; the query below
+does not look for it.
 
 A claim has no foreign key to its device and takes no lock on it here, so a
 redemption racing a device delete can still write an ownership edge for the
 deleted device. Ordering claim opening and redemption against the device is
 the unit-admission change (#4571), which locks the device before the claim
 write; this contract does not rely on claims until it lands. The deleted-parent
-test deletes the device from inside the claim write, so once that lock exists
-its claim cases must move the delete to another session and expect it to wait.
+test deletes the device from a separate session with a bounded lock wait. When
+the write holds the device (claims and credentials, once that change locks
+them), the test lets the write finish, judges it as a write on a live device,
+deletes the device through `DeleteDevice`, and requires its credentials and
+relationship edges to have gone with it.
 
 That guarantee needs both sides on this release. A v1.18 profile, type or
 definition write takes no lock, and a v1.18 type delete counts before it
@@ -582,7 +599,8 @@ COMMIT;
 
 A provisioning profile it names is repaired by moving it to an existing type
 or deleting it; a device type by pointing it at an existing profile or
-clearing its profile; a definition by deleting it. The query cannot detect a
+clearing its profile (the guard skips the missing old profile for exactly
+this); a definition by deleting it. The query cannot detect a
 parent that a v1.18 write re-inserted after its delete (the association
 upsert this release removes): that parent exists again, so nothing dangles,
 and it is repaired by deleting it again. It does not cover claims. Activation

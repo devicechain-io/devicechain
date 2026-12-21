@@ -48,8 +48,9 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 	var hookErr error
 	// deleteParent deletes the parent, and for a device its token's tombstone, each exactly once.
 	// Its wait for a row lock is bounded, and running out of it is reported as held rather than
-	// as an error: a write that holds its parent row (as claim writes will once they lock the
-	// device before writing) makes the delete wait for it instead of racing it.
+	// as an error: a write that holds its parent row (as a device writer does once it locks the
+	// device before writing) makes the delete wait for it instead of racing it; that case is then
+	// judged by its heldOutcome below.
 	deleteParent := func(bounded bool) (bool, error) {
 		var waited bool
 		err := sys.Transaction(func(tx *gorm.DB) error {
@@ -143,17 +144,21 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 		parent                   func(token string) error
 		write                    func(ctx context.Context, parent string) error
 		outcome                  func(t *testing.T, parent string, err error)
+		// heldOutcome judges a write that held its device, so the delete could only follow it
+		// (nil: this writer must never hold its parent). The device is then deleted through
+		// DeleteDevice, as an operator would, and must take what the write left on it.
+		heldOutcome func(t *testing.T, parent string, err error)
 	}{
 		{"claim open", "device_claims", "devices", device,
 			func(ctx context.Context, parent string) error {
 				_, err := api.InitiateDeviceClaim(ctx, &DeviceClaimInitiateRequest{DeviceToken: parent, ClaimSecret: secret})
 				return err
-			}, claimIs(ClaimStatusOpen)},
+			}, claimIs(ClaimStatusOpen), claimIs(ClaimStatusOpen)},
 		{"claim reopen", "device_claims", "devices", claimed,
 			func(ctx context.Context, parent string) error {
 				_, err := api.InitiateDeviceClaim(ctx, &DeviceClaimInitiateRequest{DeviceToken: parent, ClaimSecret: secret + "-again"})
 				return err
-			}, claimIs(ClaimStatusOpen)},
+			}, claimIs(ClaimStatusOpen), claimIs(ClaimStatusOpen)},
 		{"claim cancel", "device_claims", "devices", claimed,
 			func(ctx context.Context, parent string) error {
 				canceled, err := api.CancelDeviceClaim(ctx, parent)
@@ -161,18 +166,20 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 					return errors.New("the open claim was not cancelled")
 				}
 				return err
-			}, claimIs(ClaimStatusCanceled)},
+			}, claimIs(ClaimStatusCanceled), claimIs(ClaimStatusCanceled)},
 		{"claim redeem", "device_claims", "devices", claimed,
 			func(ctx context.Context, parent string) error {
 				_, err := api.ClaimDevice(ctx, &DeviceClaimRequest{DeviceToken: parent, ClaimSecret: secret, CustomerToken: "owner"}, time.Now())
 				return err
-			}, claimIs(ClaimStatusClaimed)},
+			}, claimIs(ClaimStatusClaimed), claimIs(ClaimStatusClaimed)},
 		{"credential create", "device_credentials", "devices", device,
 			func(ctx context.Context, parent string) error {
 				_, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{Token: "cred-" + parent, DeviceToken: parent,
 					CredentialType: string(CredentialAccessToken), CredentialId: "id-" + parent, Enabled: true})
 				return err
-			}, refusedBy("fk_device-management_device_credentials_device")},
+			}, refusedBy("fk_device-management_device_credentials_device"),
+			// Written for a device that still existed; DeleteDevice then removes it with the device.
+			func(t *testing.T, parent string, err error) { t.Helper(); require.NoError(t, err, parent) }},
 		{"area create", "areas", "area_types",
 			func(token string) error {
 				_, err := api.CreateAreaType(ctx, &AreaTypeCreateRequest{Token: token})
@@ -181,7 +188,7 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 			func(ctx context.Context, parent string) error {
 				_, err := api.CreateArea(ctx, &AreaCreateRequest{Token: "a-" + parent, AreaTypeToken: parent})
 				return err
-			}, refusedBy("fk_device-management_area_types_areas")},
+			}, refusedBy("fk_device-management_area_types_areas"), nil},
 		{"asset create", "assets", "asset_types",
 			func(token string) error {
 				_, err := api.CreateAssetType(ctx, &AssetTypeCreateRequest{Token: token})
@@ -190,7 +197,7 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 			func(ctx context.Context, parent string) error {
 				_, err := api.CreateAsset(ctx, &AssetCreateRequest{Token: "a-" + parent, AssetTypeToken: parent})
 				return err
-			}, refusedBy("fk_device-management_asset_types_assets")},
+			}, refusedBy("fk_device-management_asset_types_assets"), nil},
 		{"customer create", "customers", "customer_types",
 			func(token string) error {
 				_, err := api.CreateCustomerType(ctx, &CustomerTypeCreateRequest{Token: token})
@@ -199,7 +206,7 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 			func(ctx context.Context, parent string) error {
 				_, err := api.CreateCustomer(ctx, &CustomerCreateRequest{Token: "c-" + parent, CustomerTypeToken: parent})
 				return err
-			}, refusedBy("fk_device-management_customer_types_customers")},
+			}, refusedBy("fk_device-management_customer_types_customers"), nil},
 	} {
 		i++
 		table, parentTable, parent, fired, held, hookErr = c.table, c.parentTable, fmt.Sprintf("gone-%d-%s", i, c.table), false, false, nil
@@ -216,17 +223,27 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 		}
 		require.NoError(t, hookErr, "%s: the parent was deleted between its lookup and the write", c.name)
 		if held {
-			// The write held its parent, so the delete could only follow it. Only a claim write
-			// may do that (the device lock claim admission takes); the claim is then written for
-			// a device that existed, and the delete that follows must still succeed.
-			require.Equal(t, "device_claims", c.table, "%s: only a claim write holds its device", c.name)
-			waited, err := deleteParent(false)
-			require.NoError(t, err, "%s: the device is deleted once the claim write ends", c.name)
-			require.False(t, waited)
+			// The write held its device, so the delete could only follow it: the write is judged
+			// as one on a live device, and DeleteDevice must then remove the device with what the
+			// write left on it (its credentials, its ownership edges).
+			require.NotNil(t, c.heldOutcome, "%s: this writer must never hold its parent", c.name)
+			t.Logf("%s: the write held its device; the delete follows it", c.name)
+			c.heldOutcome(t, parent, err)
+			deleted, delErr := api.DeleteDevice(ctx, parent)
+			require.NoError(t, delErr, "%s: the device is deleted once the write ends", c.name)
+			require.True(t, deleted, c.name)
+			var credentials, edges int64
+			require.NoError(t, sys.Model(&DeviceCredential{}).Where("tenant_id = ? AND device_id = ?", tenant, deviceID).Count(&credentials).Error)
+			require.Zero(t, credentials, "%s: the device's credentials went with it", c.name)
+			require.NoError(t, sys.Model(&EntityRelationship{}).Where("tenant_id = ? AND ((source_type = ? AND source_id = ?) OR (target_type = ? AND target_id = ?))",
+				tenant, "device", deviceID, "device", deviceID).Count(&edges).Error)
+			require.Zero(t, edges, "%s: the device's edges went with it", c.name)
 		}
 		var n int64
 		require.NoError(t, sys.Table(`"device-management".`+c.parentTable).Where("tenant_id = ? AND token = ?", tenant, parent).Count(&n).Error)
 		require.Zero(t, n, "%s: the deleted %s row was not written back", c.name, c.parentTable)
-		c.outcome(t, parent, err)
+		if !held {
+			c.outcome(t, parent, err)
+		}
 	}
 }

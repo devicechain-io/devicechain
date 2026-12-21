@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +55,15 @@ func breakGlass(ctx context.Context, tx *gorm.DB, profile *DeviceProfile, action
 }
 
 func (api *Api) guardProfileBreakGlass(ctx context.Context, tx *gorm.DB, ids []uint, action, target string, reason *string) error {
+	return api.guardProfileBreakGlassFrom(ctx, tx, ids, 0, action, target, reason)
+}
+
+// guardProfileBreakGlassFrom is guardProfileBreakGlass for a change away from the profile gone,
+// which may no longer exist: a reference left dangling by an earlier release, the one thing the
+// repair of such a reference has to move away from. A profile that is gone has no policy to
+// protect it, so it is skipped rather than refused. Every profile that does exist is locked and
+// guarded as before, and gone is still locked first when it exists.
+func (api *Api) guardProfileBreakGlassFrom(ctx context.Context, tx *gorm.DB, ids []uint, gone uint, action, target string, reason *string) error {
 	if api.skipReviewGuardForOldPodTest {
 		return nil
 	}
@@ -66,6 +76,9 @@ func (api *Api) guardProfileBreakGlass(ctx context.Context, tx *gorm.DB, ids []u
 		}
 		p, err := lockProfile(tx, id)
 		if err != nil {
+			if gone != 0 && id == gone && errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
 			return err
 		}
 		profiles = append(profiles, p)

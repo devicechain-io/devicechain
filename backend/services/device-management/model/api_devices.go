@@ -182,6 +182,36 @@ func lockAdoptedProfile(tx *gorm.DB, profileID *uint, token *string) error {
 	return lockDeviceProfileForReference(tx, *profileID, named)
 }
 
+// ErrDeviceTypeProfileMoved is a re-point of a device type whose profile another request changed
+// after this one read it. Nothing was written; reread the type and retry.
+var ErrDeviceTypeProfileMoved = rdb.NewStaleWriteError("device type")
+
+// ErrDeviceTypeMoved is a re-type of a device whose type, or whose type's profile, another
+// request changed after this one read it. Nothing was written; reread the device and retry.
+var ErrDeviceTypeMoved = rdb.NewStaleWriteError("device")
+
+// pinDeviceTypeProfile holds the device type FOR SHARE and requires it still to name profile,
+// the one the caller has already locked. A device re-type locks the old type's profile in the
+// review guard and then lets the device trigger look that profile up again from the type; were
+// the type re-pointed in between, the trigger would ask for a profile this transaction never
+// ordered while it holds the device, which a concurrent re-point can hold while it waits for
+// the device. Holding the type keeps the profile the trigger finds the one already locked, in
+// the order a re-point takes them (profile, type, device).
+func pinDeviceTypeProfile(tx *gorm.DB, typeID uint, profile *uint) error {
+	var pinned []DeviceType
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "profile_id").
+		Where("id = ?", typeID).Find(&pinned).Error; err != nil {
+		return err
+	}
+	if len(pinned) == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	if !uintPtrEqual(pinned[0].ProfileId, profile) {
+		return ErrDeviceTypeMoved
+	}
+	return nil
+}
+
 // Update an existing device type, applying only the fields the caller actually
 // sent. The entity is looked up by the `token` ARGUMENT — the request payload no
 // longer carries one, so an update cannot move a type's token.
@@ -323,17 +353,44 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 			if profileId != nil {
 				ids = append(ids, *profileId)
 			}
-			if err := api.guardProfileBreakGlass(ctx, tx, ids, "REPOINT_TYPE", found.Token, breakGlassReason); err != nil {
+			// The old profile may be gone (a reference dangling from an earlier release): moving
+			// off it is how that is repaired.
+			var gone uint
+			if oldProfileId != nil {
+				gone = *oldProfileId
+			}
+			if err := api.guardProfileBreakGlassFrom(ctx, tx, ids, gone, "REPOINT_TYPE", found.Token, breakGlassReason); err != nil {
 				return err
 			}
 		}
 
-		res := rdb.AdvancingFrom(tx, found.UpdatedAt).Model(found).Omit(clause.Associations).
-			Where("id = ?", found.ID).Updates(assignments)
+		update := rdb.AdvancingFrom(tx, found.UpdatedAt).Model(found).Omit(clause.Associations).Where("id = ?", found.ID)
+		if repointed {
+			// Only from the profile the guard above locked. The review trigger locks the type's
+			// actual old profile FOR SHARE once it holds the type row; if another re-point moved
+			// the type since it was read, that profile is one this transaction never ordered,
+			// which a concurrent re-point can hold while it waits for the type. Matching nothing
+			// leaves the trigger unfired and the type unlocked, and the caller rereads.
+			if oldProfileId == nil {
+				update = update.Where("profile_id IS NULL")
+			} else {
+				update = update.Where("profile_id = ?", *oldProfileId)
+			}
+		}
+		res := update.Updates(assignments)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
+			if repointed {
+				var current []DeviceType
+				if err := tx.Select("id").Where("id = ?", found.ID).Find(&current).Error; err != nil {
+					return err
+				}
+				if len(current) == 1 {
+					return ErrDeviceTypeProfileMoved
+				}
+			}
 			return gorm.ErrRecordNotFound
 		}
 		if !repointed {
@@ -1157,6 +1214,9 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 					return err
 				}
 			}
+			if err := pinDeviceTypeProfile(tx, oldTypeId, oldType.ProfileId); err != nil {
+				return err
+			}
 		}
 
 		if len(assignments) == 0 && aliasesSet {
@@ -1166,12 +1226,27 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 			}
 		}
 		if len(assignments) != 0 {
-			res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(updated).Omit(clause.Associations).
-				Where("id = ?", updated.ID).Updates(assignments)
+			update := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(updated).Omit(clause.Associations).
+				Where("id = ?", updated.ID)
+			if retyped {
+				// Only from the type pinned above: the device trigger looks the profile up from the
+				// device's actual old type, and one another re-type moved it to is not pinned.
+				update = update.Where("device_type_id = ?", oldTypeId)
+			}
+			res := update.Updates(assignments)
 			if res.Error != nil {
 				return res.Error
 			}
 			if res.RowsAffected == 0 {
+				if retyped {
+					var current []Device
+					if err := tx.Select("id").Where("id = ?", updated.ID).Find(&current).Error; err != nil {
+						return err
+					}
+					if len(current) == 1 {
+						return ErrDeviceTypeMoved
+					}
+				}
 				return gorm.ErrRecordNotFound
 			}
 		}

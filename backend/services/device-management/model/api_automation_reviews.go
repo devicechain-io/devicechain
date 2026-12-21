@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Defaults apply to profiles without a stored protection policy.
@@ -267,7 +268,19 @@ func (api *Api) RunAutomationReview(ctx context.Context, person actiongate.Appro
 		return nil, err
 	}
 	r.Token = "acr_" + strings.TrimPrefix(token, actiongate.TokenPrefix)
-	if err := api.RDB.DB(ctx).Create(r).Error; err != nil {
+	// The comparison above ran outside any lock and can take a while. The review names its
+	// profile and baseline activation with no foreign key, so the insert holds the profile FOR
+	// SHARE from a recheck by id (lockDeviceProfileForReference): a profile delete that committed
+	// meanwhile is not found here, and one that starts now waits for this insert and then removes
+	// the review with the profile's other unconsumed reviews. The baseline needs no recheck of
+	// its own: activations are deleted only with their profile, which this lock holds.
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockDeviceProfileForReference(tx, profile.ID, profile.Token); err != nil {
+			return err
+		}
+		return tx.Omit(clause.Associations).Create(r).Error
+	}, readCommittedTx(db)...); err != nil {
 		if conflict.Is(err) {
 			prior, readErr := api.reviewByRequest(ctx, in.RequestId)
 			if readErr != nil {

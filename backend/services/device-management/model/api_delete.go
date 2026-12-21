@@ -484,8 +484,9 @@ const profileDeleteLockWait = "5s"
 //
 // The bound is statement_timeout, not lock_timeout: the lock statement waits on one holder at a
 // time, and lock_timeout restarts with each, so under overlapping writers every single wait stays
-// short while the statement never returns. Both settings are restored once the lock is held, so
-// the rest of the delete keeps the connection's own.
+// short while the statement never returns. Only statement_timeout is changed, transaction-locally,
+// and it is restored once the lock is held, so the rest of the delete keeps the connection's own
+// (an error rolls the transaction back, which ends the local setting too).
 func lockProfileForDelete(tx *gorm.DB, id uint, token string) (*DeviceProfile, error) {
 	if tx.Dialector.Name() != "postgres" {
 		return lockProfile(tx, id)
@@ -499,8 +500,10 @@ func lockProfileForDelete(tx *gorm.DB, id uint, token string) (*DeviceProfile, e
 	}
 	locked, err := lockProfile(tx, id)
 	if err != nil {
-		// A caller's own cancellation is also a canceled statement; only a bound is busy (this
-		// one, or a lock_timeout the connection carries).
+		// A caller's own cancellation is also a canceled statement, so it is not busy. Anything
+		// else that ends the wait while the caller is still there is reported busy: this bound, a
+		// lock_timeout the connection carries, or a server-side cancel (pg_cancel_backend), which
+		// PostgreSQL reports with the same SQLSTATE as the bound and deletes nothing either.
 		if (rdb.IsStatementCanceled(err) || rdb.IsLockNotAvailable(err)) && tx.Statement.Context.Err() == nil {
 			return nil, fmt.Errorf("device profile %q: %w", token, ErrDeviceProfileBusy)
 		}

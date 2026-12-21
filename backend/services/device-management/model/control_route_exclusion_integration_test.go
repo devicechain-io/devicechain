@@ -836,6 +836,226 @@ func TestClaimsV20DMTypeNeverOutlivesItsProfilePostgres(t *testing.T) {
 	})
 }
 
+// A re-point locks the type's old and new profile before it updates the type, and the review
+// trigger then locks the type's actual old profile once it holds the type row. A re-point whose
+// read is stale must not reach that trigger: the actual old profile is one it never ordered, and a
+// concurrent re-point can hold it while waiting for the type. Forced schedule: A reads T on P;
+// B moves T to Q and commits; C locks Q and S and pauses before updating T; A then re-points T
+// to R. A must be refused as stale without waiting, and C must then complete.
+func TestClaimsV20DMTypeRepointsDoNotDeadlockPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	for _, p := range []string{"rp-p", "rp-q", "rp-r", "rp-s"} {
+		_, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: p})
+		require.NoError(t, err)
+	}
+	from := "rp-p"
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "rp-type", ProfileToken: &from})
+	require.NoError(t, err)
+	type stepA struct{}
+	type stepC struct{}
+	cHolding, releaseC := make(chan struct{}), make(chan struct{})
+	cDone := make(chan error, 1)
+	var fired, cFired bool
+	var hookErr error
+	queries, updates := api.RDB.Database.Callback().Query(), api.RDB.Database.Callback().Update()
+	require.NoError(t, updates.Before("gorm:update").Register("test:dm_repoint_hold_c", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(stepC{}) == nil || cFired || tx.Statement.Table != "device_types" {
+			return
+		}
+		cFired = true
+		close(cHolding)
+		<-releaseC
+	}))
+	require.NoError(t, queries.After("gorm:after_query").Register("test:dm_repoint_stale_a", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(stepA{}) == nil || fired || tx.Statement.Table != "device_types" {
+			return
+		}
+		fired = true
+		if _, hookErr = api.UpdateDeviceType(ctx, "rp-type", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("rp-q")}); hookErr != nil {
+			return
+		}
+		go func() {
+			_, err := api.UpdateDeviceType(context.WithValue(ctx, stepC{}, true), "rp-type", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("rp-s")})
+			cDone <- err
+		}()
+		select {
+		case <-cHolding:
+		case err := <-cDone:
+			hookErr = fmt.Errorf("C finished before it paused: %v", err)
+		case <-time.After(20 * time.Second):
+			hookErr = errors.New("C never reached its update")
+		}
+	}))
+	t.Cleanup(func() {
+		_ = queries.Remove("test:dm_repoint_stale_a")
+		_ = updates.Remove("test:dm_repoint_hold_c")
+	})
+	aDone := make(chan error, 1)
+	go func() {
+		_, err := api.UpdateDeviceType(context.WithValue(ctx, stepA{}, true), "rp-type", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("rp-r")})
+		aDone <- err
+	}()
+	var aErr error
+	waitedOnC := false
+	select {
+	case aErr = <-aDone:
+	case <-time.After(10 * time.Second):
+		waitedOnC = true
+	}
+	close(releaseC)
+	if waitedOnC {
+		aErr = <-aDone
+	}
+	cErr := <-cDone
+	require.NoError(t, hookErr)
+	require.False(t, waitedOnC, "the stale re-point waited on a profile the concurrent re-point held (A: %v, C: %v)", aErr, cErr)
+	require.ErrorIs(t, aErr, ErrDeviceTypeProfileMoved, "the stale re-point is refused, writing nothing")
+	require.NoError(t, cErr, "the current re-point completes")
+	var current DeviceType
+	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "rp-type").Take(&current).Error)
+	var s DeviceProfile
+	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "rp-s").Take(&s).Error)
+	require.NotNil(t, current.ProfileId)
+	require.Equal(t, s.ID, *current.ProfileId)
+}
+
+// A device re-type locks its old type's profile in the review guard, and the device trigger
+// then looks that profile up again from the type. Were the type re-pointed in between, the
+// trigger would ask, while holding the device, for a profile a concurrent re-point holds while
+// it waits for that device (it stamps every device of the type). The re-type holds the type
+// after the profile, as a re-point takes them, so it waits for that re-point instead and is
+// refused as stale once the type has moved on, writing nothing.
+func TestClaimsV20DMStaleRetypeDoesNotDeadlockPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	for _, p := range []string{"rt-p", "rt-q", "rt-s"} {
+		_, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: p})
+		require.NoError(t, err)
+	}
+	from := "rt-p"
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "rt-from", ProfileToken: &from})
+	require.NoError(t, err)
+	_, err = api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "rt-to"})
+	require.NoError(t, err)
+	_, err = api.CreateDevice(ctx, &DeviceCreateRequest{Token: "rt-dev", DeviceTypeToken: "rt-from"})
+	require.NoError(t, err)
+	type stepX struct{}
+	type stepY struct{}
+	yHolding, releaseY := make(chan struct{}), make(chan struct{})
+	yDone := make(chan error, 1)
+	var fired, yFired bool
+	var yPID int64
+	var hookErr error
+	queries, updates := api.RDB.Database.Callback().Query(), api.RDB.Database.Callback().Update()
+	// Y, the current re-point, pauses holding both its profiles and the type, before it stamps
+	// the type's devices.
+	require.NoError(t, updates.Before("gorm:update").Register("test:dm_retype_hold_y", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(stepY{}) == nil || yFired || tx.Statement.Table != "devices" {
+			return
+		}
+		yFired = true
+		yPID = backendPID(t, tx)
+		close(yHolding)
+		<-releaseY
+	}))
+	// X, the re-type, has read the old type (on rt-p) when the type is re-pointed to rt-q and Y
+	// starts re-pointing it on to rt-s.
+	require.NoError(t, queries.After("gorm:after_query").Register("test:dm_retype_stale_x", func(tx *gorm.DB) {
+		if _, single := tx.Statement.Dest.(*DeviceType); !single || tx.Statement.Context.Value(stepX{}) == nil || fired {
+			return
+		}
+		fired = true
+		if _, hookErr = api.UpdateDeviceType(ctx, "rt-from", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("rt-q")}); hookErr != nil {
+			return
+		}
+		go func() {
+			_, err := api.UpdateDeviceType(context.WithValue(ctx, stepY{}, true), "rt-from", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("rt-s")})
+			yDone <- err
+		}()
+		select {
+		case <-yHolding:
+		case err := <-yDone:
+			hookErr = fmt.Errorf("Y finished before it paused: %v", err)
+		case <-time.After(20 * time.Second):
+			hookErr = errors.New("Y never reached its device stamp")
+		}
+	}))
+	t.Cleanup(func() {
+		_ = queries.Remove("test:dm_retype_stale_x")
+		_ = updates.Remove("test:dm_retype_hold_y")
+	})
+	xDone := make(chan error, 1)
+	go func() {
+		_, err := api.UpdateDevice(context.WithValue(ctx, stepX{}, true), "rt-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("rt-to")})
+		xDone <- err
+	}()
+	select {
+	case <-yHolding:
+	case err := <-xDone:
+		t.Fatalf("the re-type returned before the re-point paused: %v (hook: %v)", err, hookErr)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the re-point never paused (hook: %v)", hookErr)
+	}
+	// X now waits on Y, for the type (or, without the pin, for rt-q in the trigger, holding the
+	// device Y is about to stamp).
+	waitForRowWaiter(t, sys, xDone, "the stale re-type, behind the current re-point,", yPID, "%")
+	close(releaseY)
+	xErr, yErr := <-xDone, <-yDone
+	require.NoError(t, hookErr)
+	require.NoError(t, yErr, "the current re-point completes (X: %v)", xErr)
+	require.ErrorIs(t, xErr, ErrDeviceTypeMoved, "the stale re-type is refused, writing nothing")
+	var dev Device
+	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "rt-dev").Take(&dev).Error)
+	var fromType DeviceType
+	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "rt-from").Take(&fromType).Error)
+	require.Equal(t, fromType.ID, dev.DeviceTypeId, "the device stays on its type")
+	// The re-type succeeds once reread.
+	_, err = api.UpdateDevice(ctx, "rt-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("rt-to")})
+	require.NoError(t, err)
+}
+
+// A re-type checks the guard of the type it read the device on. If another re-type moved the
+// device meanwhile, the device trigger would look the profile up from a type this one never
+// pinned, so the update matches only the type it read and the stale re-type is refused.
+func TestClaimsV20DMStaleRetypeIsRefusedPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	for _, p := range []string{"sr-p", "sr-q"} {
+		_, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: p})
+		require.NoError(t, err)
+	}
+	for typ, profile := range map[string]string{"sr-a": "sr-p", "sr-b": "sr-q"} {
+		_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: typ, ProfileToken: &profile})
+		require.NoError(t, err)
+	}
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sr-c"})
+	require.NoError(t, err)
+	_, err = api.CreateDevice(ctx, &DeviceCreateRequest{Token: "sr-dev", DeviceTypeToken: "sr-a"})
+	require.NoError(t, err)
+	type stepX struct{}
+	var fired bool
+	var hookErr error
+	queries := api.RDB.Database.Callback().Query()
+	require.NoError(t, queries.After("gorm:after_query").Register("test:dm_retype_moved_x", func(tx *gorm.DB) {
+		if _, single := tx.Statement.Dest.(*DeviceType); !single || tx.Statement.Context.Value(stepX{}) == nil || fired {
+			return
+		}
+		fired = true
+		_, hookErr = api.UpdateDevice(ctx, "sr-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("sr-b")})
+	}))
+	t.Cleanup(func() { _ = queries.Remove("test:dm_retype_moved_x") })
+	_, err = api.UpdateDevice(context.WithValue(ctx, stepX{}, true), "sr-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("sr-c")})
+	require.True(t, fired)
+	require.NoError(t, hookErr, "the device was moved to sr-b while the re-type ran")
+	require.ErrorIs(t, err, ErrDeviceTypeMoved, "the re-type from sr-a is refused once the device is on sr-b")
+	var dev Device
+	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "sr-dev").Take(&dev).Error)
+	var b DeviceType
+	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "sr-b").Take(&b).Error)
+	require.Equal(t, b.ID, dev.DeviceTypeId, "the device stays where the other re-type put it")
+}
+
 // A profile delete waits for the writers holding its profile FOR SHARE, and PostgreSQL lets a new
 // FOR SHARE in past a waiting FOR NO KEY UPDATE. Writers that overlap without a gap would hold the
 // delete off for as long as they keep coming, so the delete's wait is bounded: past it the delete
