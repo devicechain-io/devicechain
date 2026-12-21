@@ -23,6 +23,8 @@ ALTER TABLE ONLY "update-management".audit_events ALTER COLUMN id SET DEFAULT ne
 ALTER TABLE ONLY "update-management".device_installed_components
  ADD CONSTRAINT device_installed_components_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".device_installed_components ALTER COLUMN id SET DEFAULT nextval('"update-management".device_installed_components_id_seq'::regclass);
+ALTER TABLE ONLY "update-management".ota_assignment_receipts
+ ADD CONSTRAINT ota_assignment_receipts_pkey PRIMARY KEY (tenant_id, source_instance, operation_id, line_id);
 ALTER TABLE ONLY "update-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY "update-management".secrets
@@ -201,6 +203,23 @@ CREATE TABLE "update-management".device_installed_components (
  observed_at timestamp with time zone NOT NULL,
  source character varying(16) NOT NULL,
  CONSTRAINT chk_installed_component_source CHECK (((source)::text = ANY ((ARRAY['INVENTORY'::character varying, 'UPDATED'::character varying])::text[])))
+);
+CREATE TABLE "update-management".ota_assignment_receipts (
+ tenant_id character varying(128) NOT NULL,
+ source_instance character varying(128) NOT NULL,
+ operation_id bigint NOT NULL,
+ line_id bigint NOT NULL,
+ device_token character varying(128) NOT NULL,
+ device_incarnation bigint NOT NULL,
+ artifact_id bigint NOT NULL,
+ artifact_token character varying(128) NOT NULL,
+ digest character varying(71) NOT NULL,
+ component character varying(64) NOT NULL,
+ minimum_trust character varying(16) NOT NULL,
+ assignment_token character varying(128) NOT NULL,
+ attempt_token character varying(128) NOT NULL,
+ refusal_code character varying(64) NOT NULL,
+ refusal_detail text NOT NULL
 );
 CREATE TABLE "update-management".purged_tenants (
  token character varying(128) NOT NULL,

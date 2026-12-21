@@ -322,6 +322,7 @@ var purgeSeedExemptions = map[string]string{
 	"update-management.secrets":                                  representedTenantPredicate,
 	"update-management.update_assignments":                       representedTenantPredicate,
 	"update-management.update_attempts":                          representedTenantPredicate,
+	"update-management.ota_assignment_receipts":                  representedTenantPredicate,
 	"update-management.update_management_migrations":             migrationTable,
 	"update-management.update_rollout_targets":                   representedTenantPredicate,
 	"update-management.update_rollouts":                          representedTenantPredicate,
