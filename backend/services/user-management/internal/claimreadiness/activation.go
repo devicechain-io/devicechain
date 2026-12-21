@@ -144,8 +144,15 @@ type Discovery interface {
 	Probe(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
 }
 
-type AbortTransport interface {
+// RecoveryTransport also confirms both delivery fences are clear before
+// the coordinator closes a released SHADOW return.
+type RecoveryTransport interface {
 	Discovery
+	Deliver(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
+}
+
+type AbortTransport interface {
+	RecoveryTransport
 	Send(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
 }
 
