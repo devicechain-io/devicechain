@@ -120,6 +120,15 @@ func TestClaimsV20DMDeliveryAndClaimUnderStrictDefault(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, control.ModeEnforce, mode)
 	})
+	t.Run("dormant downlink", func(t *testing.T) {
+		// A dormant build still reads the policy for a listener that can enforce,
+		// so its transaction must open READ COMMITTED too, or the read defers.
+		attributeClaimsEnabled = false
+		defer func() { attributeClaimsEnabled = true }()
+		mode, err := api.DownlinkMode(ctx)
+		require.NoError(t, err)
+		require.Equal(t, control.ModeEnforce, mode)
+	})
 	t.Run("configuration delivery", func(t *testing.T) {
 		// The legacy desired channel is allowed for a tenant in SHADOW.
 		shadow := attributeTestTenant(tenant + "-shadow")

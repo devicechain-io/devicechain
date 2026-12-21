@@ -246,6 +246,9 @@ func TestPolicyRefreshSeesStageCommittedDuringOwnerLockWait(t *testing.T) {
 				require.NoError(t, owner.Exec("SET LOCAL search_path TO "+schema).Error)
 				require.NoError(t, owner.Exec(exclusive, "a").Error)
 
+				// The refresh has its own one-second database budget, which covers
+				// the wait below and the owner's commit: a deadline error here means
+				// the runner was too slow, not that the stage was missed.
 				refreshed := make(chan error, 1)
 				go func() { refreshed <- j.refreshPolicy(ctx, "a") }()
 				// The refresher is blocked by the owner's lock before the stage exists.
