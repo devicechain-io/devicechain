@@ -17,9 +17,20 @@ export function exportDefinitionJson(definition: DashboardDefinition, template: 
 }
 
 export function exportTemplate(definition: DashboardDefinition, catalog: WidgetCatalog): { json: string; omittedUnknown: boolean } {
-  let template = definition;
-  for (const widget of definition.widgets) {
-    if (widget.type === UNKNOWN_WIDGET_TYPE) template = deleteWidget(template, widget.id);
+  const omitUnknown = (layout: DashboardDefinition) => {
+    let known = layout;
+    for (const widget of layout.widgets) {
+      if (widget.type === UNKNOWN_WIDGET_TYPE) known = deleteWidget(known, widget.id);
+    }
+    return known;
+  };
+  let template = omitUnknown(definition);
+  if (definition.states?.length) {
+    const states = definition.states.map((state) => {
+      const widgets = omitUnknown({ ...definition, widgets: state.widgets }).widgets;
+      return widgets === state.widgets ? state : { ...state, widgets };
+    });
+    if (states.some((state, index) => state !== definition.states?.[index])) template = { ...template, states };
   }
   template = stripUnknownDefinitionFields(stripUnknownOptions(template, { catalog }));
   return {

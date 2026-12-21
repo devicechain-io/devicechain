@@ -16,6 +16,8 @@ func TestSQLStatePredicates(t *testing.T) {
 		code                                    string
 		unavailable, canceled, full, contention bool
 	}{
+		{"28P01", false, false, false, false},
+		{"28000", false, false, false, false},
 		{"55P03", true, false, false, true},
 		{"40P01", false, false, false, true},
 		{"40001", false, false, false, true},
@@ -33,6 +35,9 @@ func TestSQLStatePredicates(t *testing.T) {
 		for _, err := range errs {
 			if got := SQLState(err); got != tc.code {
 				t.Errorf("SQLState(%v) = %q, want %q", err, got, tc.code)
+			}
+			if IsInvalidPassword(err) != (tc.code == "28P01") {
+				t.Errorf("wrong password classification for %v", err)
 			}
 			if IsDeadlock(err) != (tc.code == "40P01") || IsSerializationFailure(err) != (tc.code == "40001") ||
 				IsIdleInTransactionTimeout(err) != (tc.code == "25P03") {

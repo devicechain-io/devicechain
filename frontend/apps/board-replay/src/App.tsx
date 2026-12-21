@@ -23,7 +23,7 @@ import type { WidgetRegistry } from '@devicechain/host-widgets';
 import type { EmbedOptions } from './embed';
 import type { ReplayTheme } from './host-options';
 import { loadReplay, ReplayLoadError, type LoadedReplay } from './load';
-import { ProvenancePanel, ReplayHeader } from './ReplayHeader';
+import { ReplayHeader } from './ReplayHeader';
 import { TransportBar, replayState, useClockView } from './TransportBar';
 
 type Load =
@@ -48,6 +48,7 @@ export interface ReplayAppProps {
 // The embed is loaded only in embed mode. mount.tsx fetches it (loadEmbed) before it renders an
 // embed, so by the first render this resolves at once and the label is on the first frame.
 const Board = lazy(() => import('./Board').then((m) => ({ default: m.Board })));
+const ProvenancePanel = lazy(() => import('./ProvenancePanel'));
 
 export const loadEmbed = () => import('./EmbedPlayer');
 const EmbedView = lazy(loadEmbed);
@@ -104,7 +105,7 @@ export default function ReplayApp({ recordingUrl, boardUrl, fetchFn, origin, tic
             provenanceOpen={provenanceOpen}
             onToggleProvenance={() => setProvenanceOpen((v) => !v)}
           />
-          {recording && provenanceOpen && <ProvenancePanel recording={recording} />}
+          {recording && provenanceOpen && <Suspense fallback={null}><ProvenancePanel recording={recording} /></Suspense>}
           {load.status === 'loading' && <StatusBody />}
           {load.status === 'error' && <ErrorBody error={load.error} />}
           {load.status === 'ready' && <Player replay={load.replay} ticker={ticker} themeRoot={rootEl ?? undefined} />}

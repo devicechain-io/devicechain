@@ -259,7 +259,9 @@ func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
 				f.installTemplate(o)
 			}
 			if o.GetKind() == "StatefulSet" && a.GetVerb() == "create" {
-				require.NoError(t, f.k.Tracker().Add(&v1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: brokerClaim, Namespace: "fleet", UID: "pvc", Labels: map[string]string{"app.kubernetes.io/name": brokerService}}}))
+				if r.img.session == 0 {
+					require.NoError(t, f.k.Tracker().Add(&v1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: brokerClaim, Namespace: "fleet", UID: "pvc", Labels: map[string]string{"app.kubernetes.io/name": brokerService}}}))
+				}
 				yes := true
 				require.NoError(t, f.k.Tracker().Add(&v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: brokerService + "-0", Namespace: "fleet", UID: "broker", OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", APIVersion: "apps/v1", Name: brokerService, UID: o.GetUID(), Controller: &yes}}}, Spec: v1.PodSpec{Volumes: []v1.Volume{{Name: "store", VolumeSource: v1.VolumeSource{PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: brokerClaim}}}}}}))
 			}
@@ -423,7 +425,7 @@ func (f *rolloutFixture) judge(want string) {
 	} else {
 		require.Empty(t, out.String())
 		switch f.bad {
-		case "adoption", "foreign", "direct", "wrong host", "wrong CA", "wrong SAN", "unprogrammed", "stale gateway", "overlap":
+		case "adoption", "foreign", "direct", "wrong host", "wrong CA", "wrong SAN", "unprogrammed", "stale gateway", "overlap", "alias", "alias slice", "backend":
 			require.Empty(t, f.writes)
 		case "lost":
 			require.ErrorContains(t, err, "API audit logs")
@@ -508,6 +510,7 @@ func TestProviderPublication(t *testing.T) {
 		"unprogrammed": "Programmed", "wrong CA": "--console-ca", "wrong SAN": "hostname",
 		"empty": "EndpointSlice", "incomplete": "EndpointSlice", "port": "EndpointSlice", "unready": "EndpointSlice",
 		"frontend": "stamped image", "image": "stamped image", "overlap": "overlapping", "policy": "BackendTLSPolicy",
+		"alias": "alternate Service login selects", "alias slice": "alternate EndpointSlice login exposes", "backend": "alternate backend route",
 	} {
 		t.Run(bad, func(t *testing.T) {
 			f := newRolloutFixture(t, h)
@@ -515,6 +518,27 @@ func TestProviderPublication(t *testing.T) {
 			switch bad {
 			case "policy":
 				require.NoError(t, f.d.Tracker().Delete(gatewayGVR.GroupVersion().WithResource("backendtlspolicies"), "fleet", "identity"))
+			case "alias":
+				// A ClusterIP Service under another name, selecting a label the
+				// pod carries besides its own name, is a second way in.
+				api := f.k.CoreV1().Pods("fleet")
+				p, err := api.Get(t.Context(), "provider-0", metav1.GetOptions{})
+				require.NoError(t, err)
+				p.Labels["tier"] = "login"
+				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("pods"), p, "fleet"))
+				require.NoError(t, f.k.Tracker().Add(&v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "login", Namespace: "fleet"}, Spec: v1.ServiceSpec{Type: v1.ServiceTypeClusterIP, Selector: map[string]string{"tier": "login"}}}))
+			case "alias slice":
+				// No selector at all: a manually supplied slice names a console pod address.
+				require.NoError(t, f.k.Tracker().Add(&v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "login", Namespace: "fleet"}, Spec: v1.ServiceSpec{Type: v1.ServiceTypeClusterIP}}))
+				yes := true
+				require.NoError(t, f.k.Tracker().Add(&discovery.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "login", Namespace: "fleet", Labels: map[string]string{discovery.LabelServiceName: "login"}}, Endpoints: []discovery.Endpoint{{Addresses: []string{"10.1.1.1"}, Conditions: discovery.EndpointConditions{Ready: &yes}}}}))
+			case "backend":
+				// A route on another host that forwards to the identity Service.
+				obj := f.r.route(0)
+				obj.SetName("other")
+				obj.SetUID("customer")
+				require.NoError(t, unstructured.SetNestedStringSlice(obj.Object, []string{"elsewhere.example.net"}, "spec", "hostnames"))
+				require.NoError(t, f.d.Tracker().Create(httpRouteGVR, obj, "fleet"))
 			case "overlap":
 				obj := f.r.route(1)
 				obj.SetName("other")
@@ -584,6 +608,95 @@ func TestProviderPublication(t *testing.T) {
 				require.NoError(t, f.d.Tracker().Update(gatewayGVR, gw, "fleet"))
 			}
 			f.judge(want)
+		})
+	}
+}
+
+// The Gateway can report the issuer route before it accepts it. Publication
+// waits for acceptance after each route, so the console is never posted
+// beside an issuer that is not yet serving.
+func TestProviderPublicationWaitsForTheIssuer(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	reads := 0
+	f.d.PrependReactor("get", "httproutes", func(a kt.Action) (bool, runtime.Object, error) {
+		obj, err := f.d.Tracker().Get(httpRouteGVR, "fleet", a.(kt.GetAction).GetName())
+		if err != nil || a.(kt.GetAction).GetName() != issuerRoute || f.r.phase != providerPublishPhase {
+			return false, nil, nil
+		}
+		reads++
+		if reads > 1 {
+			return false, nil, nil
+		}
+		// First read after the POST: not yet accepted.
+		u := obj.(*unstructured.Unstructured).DeepCopy()
+		parents, _, _ := unstructured.NestedSlice(u.Object, "status", "parents")
+		require.Len(t, parents, 1)
+		parent := parents[0].(map[string]any)
+		accepted := testCondition("Accepted")
+		accepted["status"] = "False"
+		parent["conditions"] = []any{accepted, testCondition("ResolvedRefs")}
+		require.NoError(t, unstructured.SetNestedSlice(u.Object, []any{parent}, "status", "parents"))
+		return true, u, nil
+	})
+	consolePosted := 0
+	f.d.PrependReactor("create", "tlsroutes", func(kt.Action) (bool, runtime.Object, error) {
+		if f.r.phase == providerPublishPhase {
+			consolePosted = reads
+		}
+		return false, nil, nil
+	})
+	// Long enough for one more poll than the default fixture window.
+	require.NoError(t, f.runFor(3*time.Second))
+	require.Equal(t, providerPublishPhase, f.r.phase)
+	require.NoError(t, f.r.exposure(t.Context(), 2))
+	require.Greater(t, reads, 1)
+	require.Greater(t, consolePosted, 1, "console posted before the issuer was accepted")
+}
+
+// The broker's retained claim has no controller reference. Each link that
+// proves it belongs to the recorded StatefulSet is required on its own: the
+// claim's label, the ordinal-zero pod's controller, and that pod's store
+// volume naming the claim.
+func TestProviderBrokerClaimOwnership(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	r, ctx := f.r, t.Context()
+	require.NoError(t, r.readRevision(ctx))
+	key := "PersistentVolumeClaim/" + brokerClaim
+	s, err := r.ownership(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, "pvc", s.Objects[key])
+	pvcs, pods := f.k.CoreV1().PersistentVolumeClaims("fleet"), f.k.CoreV1().Pods("fleet")
+	claim, err := pvcs.Get(ctx, brokerClaim, metav1.GetOptions{})
+	require.NoError(t, err)
+	pod, err := pods.Get(ctx, brokerService+"-0", metav1.GetOptions{})
+	require.NoError(t, err)
+	for name, drift := range map[string]func(*v1.PersistentVolumeClaim, *v1.Pod){
+		"label":      func(c *v1.PersistentVolumeClaim, _ *v1.Pod) { c.Labels["app.kubernetes.io/name"] = "other" },
+		"controller": func(_ *v1.PersistentVolumeClaim, p *v1.Pod) { p.OwnerReferences[0].UID = "other" },
+		"volume":     func(_ *v1.PersistentVolumeClaim, p *v1.Pod) { p.Spec.Volumes[0].Name = "other" },
+		"claim": func(_ *v1.PersistentVolumeClaim, p *v1.Pod) {
+			p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "other"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, p := claim.DeepCopy(), pod.DeepCopy()
+			drift(c, p)
+			_, err := pvcs.Update(ctx, c, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = pods.Update(ctx, p, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = r.ownership(ctx)
+			require.EqualError(t, err, ownershipError(key).Error())
+			_, err = pvcs.Update(ctx, claim.DeepCopy(), metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = pods.Update(ctx, pod.DeepCopy(), metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = r.ownership(ctx)
+			require.NoError(t, err)
 		})
 	}
 }

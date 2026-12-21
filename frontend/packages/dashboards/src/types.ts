@@ -431,6 +431,8 @@ export interface KnownWidgetInstance {
   // Widget-specific options (series colors, unit, thresholds, …). Owned by the
   // widget package; opaque here.
   options?: Record<string, unknown>;
+  /** State to open when the viewer clicks a device on this widget. */
+  pushState?: string;
   // This widget's frame overrides, field by field over canvas.frame. Absent = the canvas's.
   frame?: WidgetFrameSpec;
   raw?: undefined;
@@ -585,6 +587,8 @@ export interface Canvas {
   palette?: CanvasPalette;
   /** Optional presentation hint. Older viewers can draw the board without it. */
   depth?: CanvasDepth;
+  /** Viewer presentation. Absent uses the host's standard page layout. */
+  fullPage?: true;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -702,6 +706,14 @@ export const CURRENT_SCHEMA_VERSION = 3;
 // board set back to `standard` is written in that format again.
 export const PALETTE_SCHEMA_VERSION = 4;
 
+// The format of a board that carries detail states, a widget's `pushState`, or `canvas.fullPage`.
+// It is the palette format plus those additions, and ONLY such a board is written in it, for the
+// same reason as the palette: a release that predates them rebuilds the board from the fields it
+// knows, so in format 3 or 4 its editor would open the board, drop the states and save the loss
+// on the first unrelated edit. A format it does not know it refuses whole ('schemaTooNew'). A
+// board that carries none of them keeps the format it has today.
+export const STATES_SCHEMA_VERSION = 5;
+
 // schemaVersionFor is the format a board with this canvas is written in (see above).
 export function schemaVersionFor(canvas: Pick<Canvas, 'palette'>): number {
   return canvas.palette !== undefined && canvas.palette !== DEFAULT_CANVAS_PALETTE
@@ -715,18 +727,32 @@ export interface BoardTimeRange {
   defaultSeconds: number;
 }
 
+export interface DashboardState {
+  /** Stable URL identifier. Renaming the state only changes its display name. */
+  id: string;
+  name: string;
+  widgets: WidgetInstance[];
+  /** Unscoped device slot overridden by the device clicked to enter this state. */
+  deviceSlot?: string;
+}
+
 export interface DashboardDefinition {
   schemaVersion: number;
   title: string;
   canvas: Canvas;
   widgets: WidgetInstance[];
+  states?: DashboardState[];
   // Named entity roles bound at mount (ADR-039 runtime binding). Optional — absent
   // on a dashboard that uses no slots.
   slots?: Record<string, SlotDefinition>;
+  /** Root device slot driven by the optional fleet inventory browser. */
+  inventorySlot?: string;
   // The board's time range (D-1). Optional: a board that names none draws the default hour.
   timeRange?: BoardTimeRange;
   /** Optional presentation for the kiosk viewer. The authored board layout remains independent. */
   broadcast?: import('./broadcast').BroadcastShow;
+  /** Include the displayed board context in downloads and enable wallboard feedback. */
+  wallboardEvidence?: boolean;
   // Set by the parser, NEVER stored: the schemaVersion of the document this definition was
   // converted from, when it was stored in an older format and its layout was mapped onto the
   // current grid approximately. An editor shows a "review the layout" notice while it is set;

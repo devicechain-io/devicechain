@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,6 +121,19 @@ func newInstallFixture(t *testing.T) installFixture {
 // CI's PostgreSQL 17 operand server trusts every host connection, and the check
 // refuses a server that does not ask for a password. Ask for one on these two
 // databases only. The rest of the suite depends on the trust.
+//
+// pg_hba.conf is one file for the whole server, and fixtures in parallel
+// subtests overlap. Each one registers its own line, and the file is always
+// rewritten as every registered line over the original. A fixture that ends
+// removes only its own line: restoring the file it read would drop the line
+// of a fixture that started after it and is still running.
+var hba struct {
+	sync.Mutex
+	original string
+	saved    bool
+	lines    map[string]string
+}
+
 func (f installFixture) requirePasswords(t *testing.T) {
 	t.Helper()
 	trusts := func() bool {
@@ -145,18 +159,46 @@ func (f installFixture) requirePasswords(t *testing.T) {
 			if err := tx.Exec("SELECT lo_export(?::oid, current_setting('hba_file'))", id).Error; err != nil {
 				return err
 			}
-			return tx.Exec("SELECT lo_unlink(?::oid)", id).Error
+			if err := tx.Exec("SELECT lo_unlink(?::oid)", id).Error; err != nil {
+				return err
+			}
+			return tx.Exec("SELECT pg_reload_conf()").Error
 		})
 	}
-	var before string
-	require.NoError(t, db.Raw("SELECT pg_read_file(current_setting('hba_file'))").Row().Scan(&before))
+	// Called with hba held.
+	rewrite := func() error {
+		keys := make([]string, 0, len(hba.lines))
+		for k := range hba.lines {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		for _, k := range keys {
+			b.WriteString(hba.lines[k])
+		}
+		b.WriteString(hba.original)
+		return write(b.String())
+	}
+	key := f.Fleet.Database
+	hba.Lock()
+	if !hba.saved {
+		require.NoError(t, db.Raw("SELECT pg_read_file(current_setting('hba_file'))").Row().Scan(&hba.original))
+		hba.saved, hba.lines = true, map[string]string{}
+	}
+	hba.lines[key] = "host " + f.Identity.Database + "," + f.Fleet.Database + " " + f.Identity.Database + "," + f.Identity.Database + "_user-management," +
+		f.Fleet.Database + "," + f.Fleet.Database + "_fleet all scram-sha-256\n"
+	err := rewrite()
+	hba.Unlock()
+	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, write(before))
-		require.NoError(t, db.Exec("SELECT pg_reload_conf()").Error)
+		hba.Lock()
+		defer hba.Unlock()
+		delete(hba.lines, key)
+		require.NoError(t, rewrite())
+		if len(hba.lines) == 0 {
+			hba.saved = false
+		}
 	})
-	require.NoError(t, write("host "+f.Identity.Database+","+f.Fleet.Database+" "+f.Identity.Database+","+f.Identity.Database+"_user-management,"+
-		f.Fleet.Database+","+f.Fleet.Database+"_fleet all scram-sha-256\n"+before))
-	require.NoError(t, db.Exec("SELECT pg_reload_conf()").Error)
 	require.Eventually(t, func() bool { return !trusts() }, 10*time.Second, 50*time.Millisecond)
 }
 
@@ -242,6 +284,50 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	check(f.InstallDatabases, Pending, "fleet owner wrong database marker")
 	check(f.InstallDatabases, Resuming)
 	check(f.InstallDatabases, Prepared, "user-management runtime wrong database marker")
+}
+
+// A runtime session that closes while the pending check is running is one
+// the check waits out, the way an activation does: a previous check's own
+// session can outlive its client briefly. One that stays open is refused,
+// as the held-open case in TestFleetPGInstallTargets shows.
+func TestFleetPGPendingWaitsForAClosingRuntimeSession(t *testing.T) {
+	f := newInstallFixture(t)
+	ctx := t.Context()
+	busy := f.login(t, true)
+	runtimeSessions := func() int {
+		var n int
+		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=?", f.Fleet.Database+"_fleet").Row().Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, runtimeSessions())
+	done := make(chan DatabaseReport, 1)
+	go func() { done <- f.VerifyDatabases(ctx, Pending) }()
+	// Close the busy session once the check's own runtime session has
+	// counted the other sessions. A check that waits is then polling; one
+	// that does not has already counted the busy session.
+	counted := func() bool {
+		var n int
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=? AND pid<>? AND query LIKE '%pg_stat_activity%'`,
+			f.Fleet.Database+"_fleet", busy.PgConn().PID()).Row().Scan(&n))
+		return n == 1
+	}
+	var report DatabaseReport
+	finished := false
+	require.Eventually(t, func() bool {
+		select {
+		case report = <-done:
+			finished = true
+			return true
+		default:
+			return counted()
+		}
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, busy.Close(ctx))
+	if !finished {
+		report = <-done
+	}
+	require.Empty(t, report.Problems)
+	require.Equal(t, "databases verified", report.State)
 }
 
 // Console trust is replaced only while this check passes, so one object in either

@@ -40,6 +40,12 @@ body {
   box-sizing: border-box;
 }
 
+.share-page[data-full-page] {
+  min-height: 100dvh;
+  box-sizing: border-box;
+  padding: 0;
+}
+
 .share-header, .share-actions {
   display: flex;
   align-items: center;

@@ -44,6 +44,7 @@ export type EditAction =
   | 'title'
   | 'canvas'
   | 'broadcast'
+  | 'states'
   | 'fit'
   | 'strip';
 

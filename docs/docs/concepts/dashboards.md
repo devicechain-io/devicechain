@@ -12,8 +12,17 @@ Available: the canvas editor (with undo and redo, duplicate, and copy and paste 
 Planned: richer data source selectors for relationship-graph traversal, per-breakpoint layout editing, and additional widgets.
 :::
 
-To add drill-down, set **Published board token** and **Device slot on destination board** on a supported widget.
-A table row, map marker or card can then open that published board with the selected device in the slot.
+## Drill down within a dashboard {#dashboard-states}
+
+Open **States** in the console editor and add a state for the detail view. Each state has its own widgets, and the dashboard uses the same grid settings and look across its states. To make the detail view follow the device you clicked, configure a detail widget with a device slot, then choose that slot under **Clicked device slot**. Other detail widgets can reuse it with **Use the clicked device**.
+
+Switch back to **Overview**, select a table, fleet table, alarm table, map, or latest-value card, and set **On device click, open state**. Choose **Preview drill-down** to try the action with synthetic data. In the console and `/dash`, **Back** or a breadcrumb returns to an earlier state. The URL remembers the path and chosen devices, and reopening it checks device access again. To open a different published dashboard instead, use **Published board token** and **Device slot on destination board**.
+
+For a public share link, a latest-value card can open a detail state that uses the public viewer’s supported widgets. The link freezes the reachable states and may show only the device and measurement pairs already shown in the overview. **Copy detail link** copies the URL for the current state with the share credential in its fragment.
+
+## Full-page layout {#full-page-layout}
+
+Choose **Full page** under **Page layout** to fill the viewport and hide the app chrome. The dashboard keeps its Depth look and displays the state breadcrumbs when you drill down. **Exit full page** returns to the standard view in the console or signed-in `/dash`. Broadcast shows continue to use their scene layouts in kiosk mode.
 
 ## The canvas
 
@@ -98,6 +107,10 @@ If no tier has a tile source — an operator set the instance default to `{}` an
 
 Reading positions also requires the `location:read` authority. It is **not** granted by the read-only baseline every member receives; see [device location](../guides/connecting-a-device.md). A viewer without it is told so, rather than shown an empty map.
 
+Enable **Cluster nearby fixes** in the Map widget settings to group device markers at the current zoom. Open a numbered cluster with Enter or Space to browse its devices, including devices at the same coordinates. Press Escape to return to the map. Select a marker or cluster member to see when its last fix was reported. Fixes older than five minutes are marked stale by default. Set **Mark fixes stale after (seconds)** to match the fleet's reporting cadence. A new fix updates the marker in place and preserves the current view.
+
+Enter comma-separated **Geofence tokens** to overlay selected boundaries from the current geofence configuration. Find the tokens under **Geofences** in the console. The overlay uses the viewer's `device:read` authority and reports unavailable boundaries for missing fences or viewers whose scope excludes the geofence read. Device positions still follow the viewer's location access.
+
 ### Actions and permissions
 
 Widgets can carry **actions**: acknowledge or clear an alarm, or send a command. The server authorizes each action against the caller's own tenant-scoped rights. For example, an action requiring `alarm:write` is inert for a read-only viewer.
@@ -138,6 +151,25 @@ over WebSocket](../reference/graphql-api.md#subscriptions-over-websocket)). The 
 viewer renews its access token shortly before it expires, so a board left running on a wall keeps
 receiving live data. If the renewal is refused, the viewer says so (see [Session
 refresh](#session-refresh-and-kiosk-mode)) instead of freezing.
+
+### Fleet inventory {#fleet-inventory}
+
+To add **Fleet inventory** to a live dashboard, edit a widget that uses a root device slot and enable
+**Browse fleet inventory** in its binding settings. The browser drives one slot per board. Every
+widget that follows that slot updates when you choose a device. A picker device type, if set, limits
+the listed devices.
+
+Open **Fleet inventory** above the widgets and choose how to browse.
+
+- **All devices** pages through the devices your account can read.
+- **Asset tree** loads root assets first. Choose an asset to see its devices and load the next level
+  of the hierarchy. Use **Parent level** to go back up.
+- **Device groups** offers static groups and dynamic groups with a published version. The roster
+  uses the version that was published when the group list loaded.
+
+Changing the browse context clears the device slot until you pick a device in that context. The
+roster uses your account's device access on every page. Group and asset hierarchy browsing require
+tenant-wide device access.
 
 ### Connection state and recovery {#connection-state-and-recovery}
 
@@ -235,6 +267,12 @@ The address can carry parameters, so a bookmark or a wall display opens the righ
 | `every` | seconds, 10 to 3600 | How long each board of a `rotate` playlist shows. 60 when absent. |
 
 A parameter with an unrecognized value is ignored and a warning is written to the browser console; the board still loads with that setting at its default.
+
+#### Wallboard evidence {#wallboard-evidence}
+
+Enable **Include view context in board downloads** in the console dashboard editor and publish the board. In the signed-in dashboard viewer, **Download board data** packages the visible widgets' available CSV and PNG files into a ZIP. It also includes `board-context.json` with the capture time, the active selection made in the viewer, the board's time window, and the last successful update. Paused and fixed windows record their start and end in UTC. Live boards record the rolling span. Some widgets have their own time windows, so use the files alongside the board context.
+
+**Refresh data** requests new data for the current selection and range, including when the board is paused. A failed feed shows a stale-data message. Kiosk mode with controls shows the evidence buttons alongside fullscreen, and an opted-in board in a playlist retries a failed connection-related preload at the next switch. Use the standard dashboard view to download evidence from a board that also has a broadcast show.
 
 #### Playlists {#playlists}
 

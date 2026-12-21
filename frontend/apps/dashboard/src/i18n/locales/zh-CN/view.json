@@ -1,7 +1,13 @@
 {
+  "shareCopyStateLink": "复制详情链接",
+  "shareStateLinkCopied": "已复制详情链接。",
+  "shareStateLinkCopyFailed": "无法复制详情链接。",
+  "exitFullPage": "退出全页",
   "boardBack": "返回上一个仪表板",
   "boardRefresh": "刷新数据",
   "boardLastUpdated": "上次更新于 {{time}}",
+  "boardMostRecentUpdate": "最近一次成功更新于 {{time}}",
+  "boardNoUpdate": "尚无成功更新",
   "boardStale": "刷新失败，数据已过时。",
   "boardDownload": "下载看板数据",
   "boardDownloading": "正在准备下载…",

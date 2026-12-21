@@ -11328,7 +11328,7 @@ type BulkChange implements Model & TokenReference {
   evidence: BulkChangeEvidence!
   """Why a paused operation is paused. Null when it is not."""
   pauseReason: String
-  """Why a running operation is waiting. Null when it is not."""
+  """Why a running operation is waiting. RATE_LIMIT means posting is paced while waiting for permits at the operation, tenant, or instance level. Null when there is no hold."""
   holdCode: String
   """Since when it has been waiting."""
   holdSince: String
@@ -11336,7 +11336,7 @@ type BulkChange implements Model & TokenReference {
   executor: BulkChangeExecutorState!
   """When a line was last applied."""
   lastProgressAt: String
-  """The code of the last error the engine met."""
+  """The most recent retryable error recorded by the engine for this operation, retained after dispatch finishes. See progress.retrying for the current count of lines awaiting retry."""
   lastErrorCode: String
   """When the engine met the error named by lastErrorCode, even after the operation finishes."""
   lastErrorAt: String
@@ -11420,6 +11420,8 @@ type BulkChangeLine {
   attempts: Int!
   """The code of the last retryable error."""
   lastErrorCode: String
+  """When this line's last retryable error was recorded. The time is retained after posting ends. Null if no time was recorded for the latest retry."""
+  lastErrorAt: String
   """Whether the line was applied over a change made since the original."""
   overrideChanged: Boolean!
   """Sign-in name of the person who resolved the line."""

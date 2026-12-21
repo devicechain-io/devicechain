@@ -10,6 +10,7 @@
 // binds each real entity once, and CompositeWidget-style sharing falls out for free.
 
 import { canScopeSlot } from './definition';
+import { dashboardWidgets } from './dashboard-states';
 import {
   UNKNOWN_WIDGET_TYPE,
   type AnchorTarget,
@@ -101,7 +102,7 @@ function findOrAddSlot(slots: Record<string, SlotDefinition>, binding: SlotBindi
 export function migrateToSlots(def: DashboardDefinition): DashboardDefinition {
   const slots: Record<string, SlotDefinition> = { ...(def.slots ?? {}) };
   let changed = false;
-  const widgets = def.widgets.map((w) => {
+  const migrate = (w: WidgetInstance): WidgetInstance => {
     const ds = w.datasource;
     // Leave an anchor that carries a Phase-2 `aggregation` as a concrete selector: the
     // slot model has no aggregation field, so slotting it would drop that (reserved)
@@ -116,11 +117,13 @@ export function migrateToSlots(def: DashboardDefinition): DashboardDefinition {
     // the widget reads, and slotting changes only WHICH ENTITY it reads them from.
     // Dropping it here would silently blank every map on the board at load time.
     return { ...w, datasource: slotSelector(slot, ds.measurements, ds.location) };
-  });
+  };
+  const widgets = def.widgets.map(migrate);
+  const states = def.states?.map((state) => ({ ...state, widgets: state.widgets.map(migrate) }));
   // Return the SAME reference (no spurious `slots:{}`) when nothing migrated, so the
   // early-out is a true no-op and the result round-trips byte-identically.
   if (!changed) return def;
-  return { ...def, widgets, slots };
+  return { ...def, widgets, slots, ...(states ? { states } : {}) };
 }
 
 // bindWidgetSlot points a widget at the slot for `binding` (creating/reusing it,
@@ -189,13 +192,30 @@ function collectRawSlotReferences(value: unknown, used: Set<string>, depth: numb
   for (const child of Object.values(rec)) collectRawSlotReferences(child, used, depth + 1);
 }
 
+// The settings a recognized record carries that this release does not own are kept beside it
+// under this symbol (see ./definition) and written back on save. A newer release's setting there
+// can name a slot, so those count as uses too, exactly as an unknown widget's raw object does.
+const RAW_FIELDS = Symbol.for('@devicechain/dashboards/rawFields');
+function collectPreservedSlotReferences(record: unknown, used: Set<string>): void {
+  if (typeof record !== 'object' || record === null) return;
+  collectRawSlotReferences((record as { [RAW_FIELDS]?: unknown })[RAW_FIELDS], used, 0);
+}
+
 // pruneSlots removes slots no widget references, and omits the `slots` key entirely
 // when none remain (so a dashboard that loses its last slot serializes clean).
 export function pruneSlots(def: DashboardDefinition): DashboardDefinition {
   if (!def.slots) return def;
   const defSlots = def.slots;
   const used = new Set<string>();
-  for (const w of def.widgets) {
+  collectPreservedSlotReferences(def, used);
+  collectPreservedSlotReferences(def.canvas, used);
+  for (const state of def.states ?? []) {
+    if (state.deviceSlot) used.add(state.deviceSlot);
+    collectPreservedSlotReferences(state, used);
+  }
+  for (const w of dashboardWidgets(def)) {
+    collectPreservedSlotReferences(w, used);
+    collectPreservedSlotReferences((w as { widget?: unknown }).widget, used);
     if (w.datasource?.kind === 'slot') used.add(w.datasource.slot);
     // A widget can also REFERENCE a slot without binding it: a context/entity-selector's
     // (and an alarm-table drill's) `options.selectionTarget` names the slot it re-points.
@@ -225,6 +245,10 @@ export function pruneSlots(def: DashboardDefinition): DashboardDefinition {
   }
   const slots: Record<string, SlotDefinition> = {};
   for (const [name, slot] of Object.entries(def.slots)) if (used.has(name)) slots[name] = slot;
+  if (def.inventorySlot && !used.has(def.inventorySlot)) {
+    const { inventorySlot: _drop, ...rest } = def;
+    def = rest;
+  }
   if (Object.keys(slots).length === 0) {
     const { slots: _drop, ...rest } = def;
     return rest;
@@ -250,6 +274,7 @@ export function setSlotScope(
   slotName: string,
   scope: SlotScope | undefined,
 ): DashboardDefinition {
+  if (scope && def.states?.some((state) => state.deviceSlot === slotName)) return def;
   if (!def.slots || !Object.prototype.hasOwnProperty.call(def.slots, slotName)) return def;
   const slots: Record<string, SlotDefinition> = { ...def.slots };
   const current = slots[slotName];
@@ -262,7 +287,19 @@ export function setSlotScope(
   if (!canScopeSlot(slots, slotName, scope.parent)) return def;
   const { boardPicker: _drop, ...rest } = current;
   slots[slotName] = { ...rest, scope: { parent: scope.parent, strategy: scope.strategy } };
-  return { ...def, slots };
+  return { ...setInventorySlot(def, slotName, false), slots };
+}
+
+/** Attach the inventory browser to one root device slot. */
+export function setInventorySlot(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition {
+  if (!enabled) {
+    if (def.inventorySlot !== slotName) return def;
+    const { inventorySlot: _drop, ...rest } = def;
+    return rest;
+  }
+  const slot = def.slots && Object.prototype.hasOwnProperty.call(def.slots, slotName) ? def.slots[slotName] : undefined;
+  if (slot?.type !== 'device' || slot.scope || def.inventorySlot === slotName) return def;
+  return { ...def, inventorySlot: slotName };
 }
 
 export function setBoardPicker(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition {

@@ -10,7 +10,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import type { BulkChangeCreateRequest } from '@/gql/device-management/graphql';
+import type { BulkChangeCreateRequest } from '@/gql/bulk-changes/graphql';
 import { createBulkChange, planBulkChange } from '@/lib/api/bulk-changes';
 import { searchDevices } from '@/lib/api/pickers';
 import { formatDuration, formatNumber } from '@/lib/format';

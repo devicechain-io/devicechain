@@ -15,26 +15,26 @@ import './share.css';
 // address bar and from this history entry, so a later copy of the address, a screen share or
 // the browser's history does not carry it. A reload therefore shows "unavailable": the person
 // opens the link they were sent again. The credential is never written to storage.
-let credential = takeFragmentCredential(window.location, window.history);
+let entry = { credential: takeFragmentCredential(window.location, window.history), revision: 0 };
 
 function subscribeToFragment(onChange: () => void) {
   // Pasting a different link into the same tab changes only the fragment.
   const listener = () => {
     if (!window.location.hash) return;
-    credential = takeFragmentCredential(window.location, window.history);
+    entry = { credential: takeFragmentCredential(window.location, window.history), revision: entry.revision + 1 };
     onChange();
   };
   window.addEventListener('hashchange', listener);
   return () => window.removeEventListener('hashchange', listener);
 }
 
-function currentCredential() {
-  return credential;
+function currentEntry() {
+  return entry;
 }
 
 function SharePage() {
-  const current = useSyncExternalStore(subscribeToFragment, currentCredential);
-  return <SharedDashboard key={current ?? ''} credential={current} />;
+  const current = useSyncExternalStore(subscribeToFragment, currentEntry);
+  return <SharedDashboard key={current.revision} credential={current.credential} />;
 }
 
 configureStrictCsp(true);

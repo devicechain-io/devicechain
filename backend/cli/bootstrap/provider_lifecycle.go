@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,6 +44,19 @@ type providerReceipt struct {
 	RevisionUID, PreviousRevisionUID                      types.UID
 	Objects                                               map[string]types.UID // Kind/name, all in Namespace
 	Operation                                             providerOperation
+	// The immutable Secrets and ownership stamps retain the original request.
+	Origin         string              `json:",omitempty"`
+	Session        int                 `json:",omitempty"`
+	BackupPair     string              `json:",omitempty"`
+	InstallRequest string              `json:",omitempty"`
+	Generations    providerGenerations `json:",omitempty"`
+	Rotation       *providerRotation   `json:",omitempty"`
+	UsedRequests   []string            `json:",omitempty"`
+	// The last completed upgrade, carried through later rotations.
+	Lineage *providerUpgradeLineage `json:",omitempty"`
+	// Requests that completed before an uninstall or reattachment took the
+	// receipt over. None of them may start another transition.
+	Retired []string `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -139,12 +153,22 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 	} else {
 		s := &l.state
 		if kind == "upgrade" {
+			// Upgrade does not yet carry a reattached or restored lineage.
+			if s.retainedLineage() {
+				return errReceipt
+			}
 			if err := s.acceptUpgrade(expected.Operation, version); err != nil {
 				return err
 			}
 			request, kind, version = s.Operation.Request, s.Operation.Kind, s.Version
 		}
-		if op := s.Operation; op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target {
+		op := s.Operation
+		// Rotation starts only from a completed install, upgrade or rotation
+		// outside a reattached or restored lineage. The receipt carries the
+		// install request and the upgrade lineage that stamp the release.
+		starting := kind == "rotate" && op.Phase == completedPhase && (op.Kind == "install" || op.Kind == "upgrade" || op.Kind == "rotate") && op.Request != request && !s.retainedLineage()
+		// advance only changes the candidate. start persists it after the second inventory.
+		if (op.Target != expected.Operation.Target || !starting && (op.Request != request || op.Kind != kind)) && !s.advance(expected.Operation) {
 			if op.Phase != completedPhase {
 				return op.conflict()
 			}
@@ -178,19 +202,33 @@ func (l *providerLifecycle) load(ctx context.Context) error {
 }
 
 func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
-	if cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || len(cm.Data) != 1 || len(cm.BinaryData) != 0 {
+	if cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || len(cm.OwnerReferences) != 0 || len(cm.Data) != 1 || len(cm.BinaryData) != 0 {
 		return errReceipt
 	}
 	s := &l.state
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "upgrade") || !validProviderPhase(s.Operation.Phase) {
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
-	if !s.validUpgrade() {
+	if !s.validUpgrade() || !s.validRetired() {
 		return errReceipt
 	}
 	l.current = cm
 	return nil
+}
+
+// Retired requests belong to a reattached lineage, never repeat, and
+// never include the origin or the request in progress.
+func (s providerReceipt) validRetired() bool {
+	if len(s.Retired) != 0 && s.Origin == "" {
+		return false
+	}
+	for i, id := range s.Retired {
+		if !fleetNamespaceRE.MatchString(id) || id == s.Origin || id == s.Operation.Request || slices.Contains(s.Retired[:i], id) {
+			return false
+		}
+	}
+	return true
 }
 
 func validProviderPhase(phase string) bool {
@@ -218,7 +256,7 @@ func (l *providerLifecycle) reservation(ctx context.Context, create bool) error 
 			return e
 		})
 	}
-	if err != nil || cm.UID == "" || cm.DeletionTimestamp != nil || cm.Immutable == nil || !*cm.Immutable || l.current == nil || cm.Data["receiptUID"] != string(l.current.UID) || l.state.ReservationUID != "" && l.state.ReservationUID != cm.UID {
+	if err != nil || cm.UID == "" || cm.DeletionTimestamp != nil || len(cm.OwnerReferences) != 0 || cm.Immutable == nil || !*cm.Immutable || l.current == nil || cm.Data["receiptUID"] != string(l.current.UID) || l.state.ReservationUID != "" && l.state.ReservationUID != cm.UID {
 		return fmt.Errorf("ConfigMap/%s conflicts with %w", reservationName, errReceipt)
 	}
 	if create && l.state.ReservationUID == "" {
@@ -347,7 +385,7 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	if live.Operation.Kind == "upgrade" {
 		live.Version = live.Operation.Upgrade.To
 	}
-	if live.Operation.Kind == "install" || live.Operation.Kind == "upgrade" {
+	if live.Operation.Kind == "install" || live.Operation.Kind == "upgrade" || live.Operation.Kind == "rotate" {
 		for _, key := range []string{"HTTPRoute/" + issuerRoute, "TLSRoute/" + consoleRoute} {
 			if live.Objects[key] == "" {
 				return ownershipError(key)

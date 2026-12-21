@@ -32,10 +32,13 @@ import {
 import {
   createDeviceResolver,
   createEntityLister,
+  liveDashboardInventory,
   boardSpanFromSearch,
   effectiveBindings,
   fleetViewerKey,
   withBindParams,
+  readStateStack,
+  withStateStack,
   type AbsoluteLinkRejection,
   type AbsoluteRange,
   type BoardTarget,
@@ -247,7 +250,7 @@ export default function App() {
           tokens={tokens}
           everySeconds={everySeconds}
           load={(boardToken) => loadPublishedDashboard(boardToken, '')}
-          search={window.location.search}
+          search={withStateStack(window.location.search, []).toString()}
           chrome={params.kioskChrome}
           renderBoard={({ loaded: board, search, onCutChange }) => (
             <View
@@ -293,7 +296,7 @@ export default function App() {
   const authorities = decodeToken(token)?.authorities ?? [];
   const visit = navigation.result;
   const viewParams = navigation.params ?? params;
-  const back = navigation.id ? () => window.history.back() : undefined;
+  const back = navigation.id ? () => window.history.go(-1 - (window.history.state?.stateDrillDepth ?? 0)) : undefined;
   if (navigation.id && (!visit || 'error' in visit)) {
     return (
       <main>
@@ -316,7 +319,7 @@ export default function App() {
       onChange={() => {
         // Leaving this board for another: the devices a link bound belong to THIS board's slots.
         const { pathname, search, hash } = window.location;
-        const kept = withBindParams(search, {});
+        const kept = withBindParams(withStateStack(search, []).toString(), {});
         window.history.replaceState(back ? null : window.history.state, '', `${pathname}${kept ? `?${kept}` : ''}${hash}`);
         navigation.reset();
         setLoaded(null);
@@ -1163,8 +1166,9 @@ export function View({
     [search, linkSearch],
   );
   const bound = useBoundDevices({ definition, resolver, address });
-  const { selection, select } = bound;
-  const bindings = useViewerBindings(definition, base, selection, resolver, lister);
+  const { selection, select, clear, withoutClears } = bound;
+  const settledBindings = useViewerBindings(definition, base, selection, resolver, lister);
+  const bindings = useMemo(() => withoutClears(settledBindings), [withoutClears, settledBindings]);
   const candidates = useSlotCandidates(definition, bindings, resolver, lister);
   // ONE hub for this view's lifetime (per resolver + authorities), torn down on unmount.
   // It holds no bindings: a selection reaches the renderer as new `bindings`, and only the
@@ -1192,15 +1196,43 @@ export function View({
   const rangeNotice = rejectedWindow ? rejectedLinkNote(rejectedWindow, timeLabels) : undefined;
 
   const title = definition.title || t('view:untitled');
+  const enhancedEvidence = definition.wallboardEvidence === true;
+  const evidenceView = enhancedEvidence ? { timeRange, selection, bindings } : undefined;
+  const evidenceControls = !enhancedEvidence || bound.phase === 'ready';
   const basemap = useTenantBasemapQuery();
-  if (kiosk && definition.broadcast && bound.phase !== 'checking' && bound.phase !== 'refused') {
+  const stack = readStateStack(search);
+  const hasStatePath = definition.states?.length && stack?.length !== 0;
+  const [leftFullPage, setLeftFullPage] = useState(false);
+  const fullPage = definition.canvas.fullPage && !leftFullPage;
+  const navigateState = (params: URLSearchParams) => {
+    const next = params.toString();
+    if (linkSearch !== undefined) {
+      setSearch(next ? `?${next}` : '');
+      return;
+    }
+    const delta = (readStateStack(next)?.length ?? 0) - (stack?.length ?? 0);
+    const { pathname, hash } = window.location;
+    const history = window.history;
+    const pushed = history.state?.stateDrillDepth ?? 0;
+    if (delta < 0 && pushed >= -delta) {
+      history.go(delta);
+      return;
+    }
+    const url = `${pathname}${next ? `?${next}` : ''}${hash}`;
+    if (delta > 0) history.pushState({ ...history.state, stateDrillDepth: pushed + 1 }, '', url);
+    else history.replaceState({ ...history.state, stateDrillDepth: 0 }, '', url);
+    setSearch(window.location.search);
+  };
+  const stateNavigation = { search, navigate: navigateState, resolver };
+  if (kiosk && definition.broadcast && (!definition.states?.length || stack?.length === 0) &&
+      bound.phase !== 'checking' && bound.phase !== 'refused') {
     return (
       <TenantBasemapProvider basemap={basemap}>
         <MapRuntimeProvider runtime={MAP_RUNTIME}>
           <Suspense fallback={<p role="status">{t('load:loading')}</p>}>
             <BroadcastView
               show={definition.broadcast}
-              renderer={{ definition, hub, registry, bindings, timeRange, density: density ?? undefined, palette: palette ?? undefined }}
+              renderer={{ definition, hub, registry, bindings, timeRange, stateNavigation, density: density ?? undefined, palette: palette ?? undefined }}
               chrome={kioskChrome}
               initiallyPaused={paused || Boolean(absolute)}
               onCutChange={onCutChange}
@@ -1223,29 +1255,32 @@ export function View({
     <div
       data-shot="dash-view"
       data-density={density ?? undefined}
-      style={{ display: 'flex', flexDirection: 'column', height: '100%' }}
+      data-full-page={fullPage ? '' : undefined}
+      style={{ display: 'flex', flexDirection: 'column', height: fullPage ? '100dvh' : '100%' }}
     >
-      {kiosk ? (
+      {kiosk || fullPage ? (
         <>
           {/* A wall display has no header, but a frozen board must never look live: the
               connection state floats in the corner opposite the fullscreen button. */}
           {/* Kept clear of the fullscreen button opposite: a fixed window's pill is long enough to
               reach it on a narrow screen, and wraps instead. */}
           <div
-            style={{
+            className={enhancedEvidence && kiosk && kioskChrome ? 'wallboard-evidence-header' : undefined}
+            style={enhancedEvidence && kiosk && kioskChrome ? undefined : {
               position: 'fixed',
-              top: 8,
+              ...(hasStatePath ? { bottom: 8 } : { top: 8 }),
               left: 8,
               zIndex: 10,
               display: 'flex',
               flexWrap: 'wrap',
               gap: 8,
-              maxWidth: kioskChrome ? 'calc(100% - 136px)' : 'calc(100% - 16px)',
+              maxWidth: kioskChrome || fullPage ? 'calc(100% - 136px)' : 'calc(100% - 16px)',
             }}
           >
             {/* chrome=0 hides it only while the board is live: a dropped board still says so. */}
-            <ConnectionStatus hub={hub} onlyWhenDown={!kioskChrome} />
-            <BoardEvidence title={title} evidence={evidence} refresh={refresh} quiet={!kioskChrome} controls={kioskChrome} />
+            <ConnectionStatus hub={hub} onlyWhenDown={!kiosk || !kioskChrome} />
+            <BoardEvidence title={title} evidence={evidence} refresh={refresh} view={evidenceView}
+              quiet={!kiosk || !kioskChrome} controls={kiosk && kioskChrome && evidenceControls} />
             {/* A wall board has no controls, but it must never be frozen without saying so. */}
             {timeRange.absolute ? (
               <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
@@ -1253,8 +1288,14 @@ export function View({
               timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />
             )}
             {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
+            {kiosk && kioskChrome && enhancedEvidence && <FullscreenButton inline />}
           </div>
-          {kioskChrome && <FullscreenButton />}
+          {kiosk && kioskChrome && !enhancedEvidence && <FullscreenButton />}
+          {!kiosk && fullPage && (
+            <div style={{ position: 'absolute', right: 8, bottom: 8, zIndex: 10 }}>
+              <HeaderButton onClick={() => setLeftFullPage(true)}>{t('view:exitFullPage')}</HeaderButton>
+            </div>
+          )}
         </>
       ) : (
         <header
@@ -1274,7 +1315,7 @@ export function View({
           <div style={{ flex: '1 1 auto', fontWeight: 600 }}>{title}</div>
           <TimeRangeBar state={timeRange} controls={timeRangeControls} labels={timeLabels} notice={rangeNotice} />
           <ConnectionStatus hub={hub} />
-          <BoardEvidence title={title} evidence={evidence} refresh={refresh} />
+          <BoardEvidence title={title} evidence={evidence} refresh={refresh} view={evidenceView} controls={evidenceControls} />
           <LocaleSwitcher />
           {onToggleTheme && (
             <HeaderButton onClick={onToggleTheme} data-shot="dash-theme-toggle">
@@ -1320,13 +1361,17 @@ export function View({
               <evidence.Provider>
                 <DashboardRenderer
                   definition={definition}
+                  // eslint-disable-next-line i18next/no-literal-string
+                  sizing={fullPage ? 'fill' : undefined}
                   hub={hub}
                   registry={registry}
                   actions={hub}
                   bindings={bindings}
                   select={select}
                   candidates={candidates}
+                  inventory={definition.inventorySlot ? { source: liveDashboardInventory, clear } : undefined}
                   openBoard={onOpenBoard}
+                  stateNavigation={stateNavigation}
                   density={density ?? undefined}
                   palette={palette ?? undefined}
                   timeRange={timeRange}

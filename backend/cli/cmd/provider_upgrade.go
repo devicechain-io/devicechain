@@ -28,14 +28,7 @@ func providerUpgradeCommand(kubeContext, namespace *string) *cobra.Command {
 	}
 	addProviderPlanFlag(sub.Flags(), &o.ProviderOptions)
 	addProviderRequestFlags(sub.Flags(), &o.ProviderOptions)
-	addProviderTrustFlags(sub, &o)
+	addProviderTrustFlags(sub.Flags(), &o)
+	providerFileArguments(sub)
 	return sub
-}
-
-func addProviderTrustFlags(sub *cobra.Command, o *bootstrap.ProviderInstallOptions) {
-	flags := sub.Flags()
-	flags.StringVar(&o.ConsoleCA, "console-ca", "", "Preview. Path to the independent console CA bundle")
-	flags.StringVar(&o.BuiltinCA, "builtin-ca", "", "Preview. Path to the built-in issuer CA bundle")
-	flags.StringVar(&o.ExternalPins, "external-pins", "", "Preview. Path to the external OIDC endpoint and callback pins")
-	flags.StringVar(&o.ExternalCA, "external-ca", "", "Preview. Path to the external issuer CA bundle")
 }

@@ -1,7 +1,13 @@
 {
+  "shareCopyStateLink": "Copy detail link",
+  "shareStateLinkCopied": "Detail link copied.",
+  "shareStateLinkCopyFailed": "Could not copy the detail link.",
+  "exitFullPage": "Exit full page",
   "boardBack": "Back to previous board",
   "boardRefresh": "Refresh data",
   "boardLastUpdated": "Last updated {{time}}",
+  "boardMostRecentUpdate": "Most recent successful update {{time}}",
+  "boardNoUpdate": "No successful update yet",
   "boardStale": "Data is stale. A refresh failed.",
   "boardDownload": "Download board data",
   "boardDownloading": "Preparing download…",
