@@ -596,9 +596,11 @@ func (rdb *RdbManager) TryAdvisoryLock(ctx context.Context, key int64, fn func()
 // per-transaction memo, which wraps the pool and not a bare connection; a transaction on this
 // handle reads the fence on each write instead of once, which is slower and never wrong.
 //
-// fn must not use the handle after it returns. The session is discarded if its statement_timeout
-// changed or if cleanup cannot confirm that the lock was released. fn must undo any other session
-// settings it changes.
+// fn must not use the handle after it returns. Cleanup always asks Postgres to release the lock
+// first, so the next holder never waits on a discarded session's teardown. The session is then
+// discarded if its statement_timeout changed or if cleanup cannot confirm that the lock was
+// released; a cleanup failure is logged and never changes what fn returned. fn must undo any
+// other session settings it changes.
 func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn func(db *gorm.DB) error) (bool, error) {
 	sqldb, err := rdb.Database.DB()
 	if err != nil {
@@ -623,16 +625,21 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// RESET would itself run under the statement_timeout left by fn. End
-		// the session if it changed or if even this check cannot complete.
+		// Release the lock even if the session must be discarded. Closing the
+		// connection does not wait for Postgres to release its locks, so the next
+		// window could otherwise contend with the session that just finished.
 		var released bool
-		err := conn.QueryRowContext(unlockCtx, `SELECT CASE WHEN current_setting('statement_timeout') = $2
-			THEN pg_advisory_unlock($1) ELSE false END`, key, statementTimeout).Scan(&released)
-		if err != nil || !released {
+		var currentTimeout string
+		err := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1), current_setting('statement_timeout')", key).
+			Scan(&released, &currentTimeout)
+		if err != nil || !released || currentTimeout != statementTimeout {
 			discardConn(conn)
 		}
-		if err != nil {
+		switch {
+		case err != nil:
 			log.Warn().Err(err).Msg("Could not confirm advisory session cleanup. Discarded the connection.")
+		case !released:
+			log.Warn().Int64("key", key).Msg("The advisory session no longer held its lock at cleanup. Discarded the connection.")
 		}
 	}()
 

@@ -56,11 +56,14 @@ func TestAdvisorySessionPoolReuseRequiresConfirmedCleanup(t *testing.T) {
 		acquireErr error
 		cleanupErr error
 		released   bool
+		timeout    string
+		wantClosed bool
 	}{
-		{name: "unchanged and unlocked", released: true},
-		{name: "timeout changed"},
-		{name: "cleanup timed out", cleanupErr: timeout},
-		{name: "acquire timed out", acquireErr: timeout},
+		{name: "unchanged and unlocked", released: true, timeout: "30s"},
+		{name: "changed and unlocked", released: true, timeout: "3min", wantClosed: true},
+		{name: "unlock not confirmed", timeout: "30s", wantClosed: true},
+		{name: "cleanup timed out", cleanupErr: timeout, wantClosed: true},
+		{name: "acquire timed out", acquireErr: timeout, wantClosed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -72,13 +75,12 @@ func TestAdvisorySessionPoolReuseRequiresConfirmedCleanup(t *testing.T) {
 						return nil, tc.acquireErr
 					}
 					return &advisoryTestRows{columns: []string{"locked", "timeout"}, values: [][]driver.Value{{true, "30s"}}}, nil
-				case `SELECT CASE WHEN current_setting('statement_timeout') = $2
-			THEN pg_advisory_unlock($1) ELSE false END`:
+				case "SELECT pg_advisory_unlock($1), current_setting('statement_timeout')":
 					require.NoError(t, ctx.Err(), "cleanup must run after caller cancellation")
 					if tc.cleanupErr != nil {
 						return nil, tc.cleanupErr
 					}
-					return &advisoryTestRows{columns: []string{"released"}, values: [][]driver.Value{{tc.released}}}, nil
+					return &advisoryTestRows{columns: []string{"released", "timeout"}, values: [][]driver.Value{{tc.released, tc.timeout}}}, nil
 				default:
 					t.Errorf("unexpected query: %s", query)
 					return nil, errors.New("unexpected query")
@@ -101,7 +103,7 @@ func TestAdvisorySessionPoolReuseRequiresConfirmedCleanup(t *testing.T) {
 				require.True(t, ran)
 				require.ErrorIs(t, err, callbackErr)
 			}
-			require.Equal(t, !tc.released, d.closed, "pool reused a session without confirmed cleanup or discarded a clean one")
+			require.Equal(t, tc.wantClosed, d.closed, "pool reused a session without confirmed cleanup or discarded a clean one")
 		})
 	}
 }
