@@ -189,7 +189,8 @@ func inspectDeviceCatalog(tx *gorm.DB, final bool) error {
  AND p.pronargs=0 AND p.provolatile='v' AND c.relkind='r' AND c.relpersistence='p') AS correct
  FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
  JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_language l ON l.oid=p.prolang
- WHERE c.oid='"device-management".entity_attributes'::regclass`).Scan(&rows).Error; err != nil {
+ WHERE c.oid='"device-management".entity_attributes'::regclass
+ AND (t.tgname <> 'dc_admit_control_writer' OR pg_catalog.to_regclass('"device-management".control_writer_admission') IS NULL)`).Scan(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) != len(expected) {

@@ -28,19 +28,21 @@ package rdbguard
 var rawSQLAllowList = []siteEntry{
 	// --- isolated PostgreSQL writer admission fixtures (integration only) ---
 	{
-		Path: "backend/core/test/writeradmission/postgres.go", Func: "Compatibility", Count: 3,
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Compatibility", Count: 4,
 		Why: "the warm legacy upsert and purge witness name the two fixture tenants peer and victim " +
-			"explicitly in a fresh owner database and check their projections after erasure",
+			"explicitly in a fresh owner database and check their projections after erasure. " +
+			"The instance floor and registration rows carry an always-NULL tenant marker and are read whole",
 	},
 	{
 		Path: "backend/core/test/writeradmission/postgres.go", Func: "Catalog", Count: 1,
 		Why: "the test plants fixed trigger and grant defects inside rollback-only transactions",
 	},
 	{
-		Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 10,
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 21,
 		Why: "legacy upserts and readback bind the literal tenant peer in a disposable database. " +
-			"Other probes change only the instance floor or issue zero-row DELETEs on fixture tables " +
-			"to exercise the statement guard before any row can be touched",
+			"Other probes change only the instance floor and login registrations, whose tenant marker " +
+			"is always NULL, or issue zero-row DELETEs on fixture tables to exercise the statement guard " +
+			"before any row can be touched",
 	},
 
 	// --- qualification ---

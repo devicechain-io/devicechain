@@ -58,5 +58,5 @@ func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {
 		var marker string
 		require.NoError(t, restarted.Raw("SELECT id FROM command_delivery_migrations WHERE id=?", id).Row().Scan(&marker))
 		require.Equal(t, id, marker)
-	}, []string{"commands", "command_batches", "command_control_verdicts", "command_dispatch_reservations", "command_dispatch_gates", "control_handoff_receipts"})
+	}, []string{"commands", "command_batches", "command_control_verdicts", "command_dispatch_reservations", "command_dispatch_gates", "control_handoff_receipts", "control_route_exclusions"})
 }

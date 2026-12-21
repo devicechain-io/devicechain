@@ -21,8 +21,11 @@ type writerAdmissionSnapshot struct {
 	Singleton                   bool
 	MinimumProtocol, Generation int64
 	RaisedAt                    *time.Time
-	TenantID                    *string
+	TenantID                    *string `gorm:"size:128;check:tenant_id IS NULL"`
 }
+
+// TableName lets the raw-SQL guards see the always-NULL tenant marker.
+func (writerAdmissionSnapshot) TableName() string { return "control_writer_admission" }
 
 func (writerAdmissionSnapshot) ddl() string {
 	return `CREATE TABLE "command-delivery".control_writer_admission (
@@ -39,8 +42,10 @@ type writerGenerationSnapshot struct {
 	RoleName  string
 	Principal uint32
 	Protocol  int64
-	TenantID  *string
+	TenantID  *string `gorm:"size:128;check:tenant_id IS NULL"`
 }
+
+func (writerGenerationSnapshot) TableName() string { return "control_writer_generations" }
 
 func (writerGenerationSnapshot) ddl() string {
 	return `CREATE TABLE "command-delivery".control_writer_generations (
@@ -99,7 +104,8 @@ const writerRelations = "control_admission_policies control_activation_stages co
 	"control_activation_releases control_activation_undo control_activation_aborts control_delivery_holds " +
 	"control_admission_journal control_budget_scopes " +
 	"commands command_batches command_control_verdicts command_control_floors command_dispatch_gates " +
-	"command_dispatch_reservations control_handoff_receipts command_shadow_boots command_shadow_observations"
+	"command_dispatch_reservations control_handoff_receipts command_shadow_boots command_shadow_observations " +
+	"control_route_exclusions"
 
 const writerSchema = `"command-delivery".`
 
@@ -175,6 +181,23 @@ func CheckControlWriterAdmission(tx *gorm.DB) error {
 		return errors.New("unexpected command-delivery control writer admission catalog")
 	}
 	return nil
+}
+
+// Historical validators also check today's owner and readiness evidence.
+// Preserve the original projection until the new catalog exists. Only a
+// fully verified interlock can account for the extra statement triggers.
+func writerTableCatalog(tx *gorm.DB, original string) (string, error) {
+	var installed bool
+	if err := tx.Raw(`SELECT pg_catalog.to_regclass('"command-delivery".control_writer_admission') IS NOT NULL`).Scan(&installed).Error; err != nil {
+		return "", err
+	}
+	if !installed {
+		return original, nil
+	}
+	if err := CheckControlWriterAdmission(tx); err != nil {
+		return "", err
+	}
+	return strings.Replace(original, "ON tgrelid=rel.oid", "ON tgrelid=rel.oid AND tgname <> 'dc_admit_control_writer'", 1), nil
 }
 
 // Match the full set by relation and trigger, including unexpected uses of
