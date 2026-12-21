@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -43,26 +44,53 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 	sys := api.RDB.DB(core.WithSystemContext(ctx))
 	type pauseKey struct{}
 	var table, parentTable, parent string
-	var fired bool
+	var fired, held bool
 	var hookErr error
+	// deleteParent deletes the parent, and for a device its token's tombstone, each exactly once.
+	// Its wait for a row lock is bounded, and running out of it is reported as held rather than
+	// as an error: a write that holds its parent row (as claim writes will once they lock the
+	// device before writing) makes the delete wait for it instead of racing it.
+	deleteParent := func(bounded bool) (bool, error) {
+		var waited bool
+		err := sys.Transaction(func(tx *gorm.DB) error {
+			if bounded {
+				if err := tx.Exec(`SET LOCAL lock_timeout = '2s'`).Error; err != nil {
+					return err
+				}
+			}
+			res := tx.Exec(`DELETE FROM "device-management".`+parentTable+` WHERE tenant_id = ? AND token = ?`, tenant, parent)
+			if res.Error != nil {
+				if bounded && rdb.IsLockNotAvailable(res.Error) {
+					waited = true
+				}
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return fmt.Errorf("deleted %d %s rows, want 1", res.RowsAffected, parentTable)
+			}
+			if parentTable != "devices" {
+				return nil
+			}
+			// A deleted device's token is quarantined, which alone refuses its re-insert; the
+			// quarantine ends (a sweep or an early release removes the tombstone), and what this
+			// test holds the write to must hold after that too.
+			res = tx.Exec(`DELETE FROM "device-management".device_token_tombstones WHERE tenant_id = ? AND token = ?`, tenant, parent)
+			if res.Error == nil && res.RowsAffected != 1 {
+				return fmt.Errorf("removed %d tombstones, want 1", res.RowsAffected)
+			}
+			return res.Error
+		})
+		if waited {
+			return true, nil
+		}
+		return false, err
+	}
 	hook := func(tx *gorm.DB) {
 		if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != table {
 			return
 		}
 		fired = true
-		res := sys.Exec(`DELETE FROM "device-management".`+parentTable+` WHERE tenant_id = ? AND token = ?`, tenant, parent)
-		if hookErr = res.Error; hookErr == nil && res.RowsAffected != 1 {
-			hookErr = fmt.Errorf("deleted %d %s rows, want 1", res.RowsAffected, parentTable)
-		}
-		if hookErr == nil && parentTable == "devices" {
-			// A deleted device's token is quarantined, which alone refuses its re-insert; the
-			// quarantine ends (a sweep or an early release removes the tombstone), and what this
-			// test holds the write to must hold after that too.
-			res = sys.Exec(`DELETE FROM "device-management".device_token_tombstones WHERE tenant_id = ? AND token = ?`, tenant, parent)
-			if hookErr = res.Error; hookErr == nil && res.RowsAffected != 1 {
-				hookErr = fmt.Errorf("removed %d tombstones, want 1", res.RowsAffected)
-			}
-		}
+		held, hookErr = deleteParent(true)
 	}
 	creates, updates := api.RDB.Database.Callback().Create(), api.RDB.Database.Callback().Update()
 	require.NoError(t, creates.Before("gorm:save_before_associations").Register("test:dm_parent_delete", hook))
@@ -174,7 +202,7 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 			}, refusedBy("fk_device-management_customer_types_customers")},
 	} {
 		i++
-		table, parentTable, parent, fired, hookErr = c.table, c.parentTable, fmt.Sprintf("gone-%d-%s", i, c.table), false, nil
+		table, parentTable, parent, fired, held, hookErr = c.table, c.parentTable, fmt.Sprintf("gone-%d-%s", i, c.table), false, false, nil
 		require.NoError(t, c.parent(parent), c.name)
 		if c.parentTable == "devices" {
 			var ids []uint
@@ -187,6 +215,15 @@ func TestClaimsV20DMDeletedParentStaysDeletedPostgres(t *testing.T) {
 			t.Fatalf("%s: the write never reached the hook: %v", c.name, err)
 		}
 		require.NoError(t, hookErr, "%s: the parent was deleted between its lookup and the write", c.name)
+		if held {
+			// The write held its parent, so the delete could only follow it. Only a claim write
+			// may do that (the device lock claim admission takes); the claim is then written for
+			// a device that existed, and the delete that follows must still succeed.
+			require.Equal(t, "device_claims", c.table, "%s: only a claim write holds its device", c.name)
+			waited, err := deleteParent(false)
+			require.NoError(t, err, "%s: the device is deleted once the claim write ends", c.name)
+			require.False(t, waited)
+		}
 		var n int64
 		require.NoError(t, sys.Table(`"device-management".`+c.parentTable).Where("tenant_id = ? AND token = ?", tenant, parent).Count(&n).Error)
 		require.Zero(t, n, "%s: the deleted %s row was not written back", c.name, c.parentTable)

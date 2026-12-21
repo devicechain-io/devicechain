@@ -292,12 +292,12 @@ func (api *Api) UpdateDetectionRule(ctx context.Context, token string,
 		assignments["entity_group_token"] = scopeToken
 		assignments["entity_group_version"] = scopeVersion
 	}
-	if request.DeviceProfileToken.Set {
-		profileID := updated.DeviceProfileId
-		if reparent != nil {
-			profileID = reparent.ID
-		}
-		assignments["device_profile_id"] = profileID
+	// Only a real move writes the column, and only after its target is locked below. A
+	// restated token (reparent == nil) writes nothing: the id read before this transaction may
+	// name a profile another writer has since moved the definition off, and a delete may have
+	// removed since, and writing it back would leave the definition on a profile that is gone.
+	if reparent != nil {
+		assignments["device_profile_id"] = reparent.ID
 	}
 	if len(assignments) == 0 && !request.AuthoredVia.Set {
 		return updated, nil

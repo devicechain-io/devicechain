@@ -321,7 +321,8 @@ witness_test() {
           V20DMRouteWriterReadsAfterTheLockPostgres V20DMRouteFenceDormantPostgres \
           V20DMRouteCancelledDeliveryHoldsTheRoutePostgres V20DMRouteDeletedTypeStaysDeletedPostgres \
           V20DMProfileNeverOutlivesItsTypePostgres V20DMRouteSettleAgreesWithReadinessPostgres \
-          V20DMDefinitionNeverOutlivesItsProfilePostgres V20DMDeletedParentStaysDeletedPostgres; do
+          V20DMDefinitionNeverOutlivesItsProfilePostgres V20DMDeletedParentStaysDeletedPostgres \
+          V20DMTypeNeverOutlivesItsProfilePostgres V20DMProfileDeleteWaitIsBoundedPostgres; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done

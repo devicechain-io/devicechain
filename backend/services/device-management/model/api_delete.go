@@ -467,6 +467,45 @@ func lockDeviceProfileForReference(tx *gorm.DB, id uint, token string) error {
 	return lockParentForReference[DeviceProfile](tx, id, "device profile", token)
 }
 
+// ErrDeviceProfileBusy is a profile delete that could not take its profile within
+// profileDeleteLockWait because definition or type writes kept it held. Nothing was deleted;
+// the delete can be retried.
+var ErrDeviceProfileBusy = errors.New("the device profile is being written by other requests; nothing was deleted, retry the delete")
+
+// profileDeleteLockWait bounds how long a profile delete waits for its profile row.
+const profileDeleteLockWait = "5s"
+
+// lockProfileForDelete is lockProfile with a bounded wait. Writers that name the profile hold it
+// FOR SHARE (lockDeviceProfileForReference), and PostgreSQL grants a new FOR SHARE on a row that
+// is already share-locked without queueing it behind a waiting FOR NO KEY UPDATE. A steady stream
+// of overlapping writers could therefore hold the delete off indefinitely. Past the bound the
+// delete gives up with ErrDeviceProfileBusy, having written nothing, instead of waiting without
+// end. The setting is restored once the lock is held, so the rest of the delete keeps the
+// connection's own lock_timeout.
+func lockProfileForDelete(tx *gorm.DB, id uint, token string) (*DeviceProfile, error) {
+	if tx.Dialector.Name() != "postgres" {
+		return lockProfile(tx, id)
+	}
+	var prior string
+	if err := tx.Raw(`SELECT current_setting('lock_timeout')`).Scan(&prior).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.Exec(`SELECT set_config('lock_timeout', ?, true)`, profileDeleteLockWait).Error; err != nil {
+		return nil, err
+	}
+	locked, err := lockProfile(tx, id)
+	if err != nil {
+		if rdb.IsLockNotAvailable(err) {
+			return nil, fmt.Errorf("device profile %q: %w", token, ErrDeviceProfileBusy)
+		}
+		return nil, err
+	}
+	if err := tx.Exec(`SELECT set_config('lock_timeout', ?, true)`, prior).Error; err != nil {
+		return nil, err
+	}
+	return locked, nil
+}
+
 func lockParentForReference[T any](tx *gorm.DB, id uint, kind, token string) error {
 	var held []T
 	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
@@ -506,7 +545,7 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 	var changed bool
 	db := api.RDB.DB(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
-		locked, err := lockProfile(tx, dp.ID)
+		locked, err := lockProfileForDelete(tx, dp.ID, token)
 		if err != nil {
 			return err
 		}

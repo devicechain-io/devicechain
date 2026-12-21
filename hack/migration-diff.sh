@@ -524,7 +524,8 @@ stage_claims_journal() {
       ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres \
       ClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres ClaimsV20DMRouteDeletedTypeStaysDeletedPostgres \
       ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres \
-      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres; do
+      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
+      ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1

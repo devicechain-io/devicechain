@@ -508,43 +508,83 @@ released. No device-management write saves a parent it read before the
 write as an association: a device, claim or credential (whose device was
 read with its type), and an area, asset, customer, definition or
 provisioning profile, all write the parent's id alone, so a type deleted
-meanwhile cannot return past the fence. A provisioning profile's type, and a
-command, metric or detection-rule definition's profile, have no foreign key.
-So the write holds the parent FOR SHARE from a recheck by id to its commit.
-`DeleteDeviceType` takes the type, and `DeleteDeviceProfile` the profile, FOR
-NO KEY UPDATE, and only then counts (type) or deletes (profile) what names it.
-Whichever comes second either refuses, finds the parent gone, or removes the
-row with it. Neither lock conflicts with a foreign-key check's KEY SHARE, so
-no insert of either release waits on a delete's lock while holding something
-the delete needs.
+meanwhile cannot return past the fence. A provisioning profile's type, a
+device type's profile, and a command, metric or detection-rule definition's
+profile, have no foreign key. So the write holds the parent FOR SHARE from a
+recheck by id to its commit, and only a write that actually moves the row
+assigns the column: an update that restates the parent it already has writes
+nothing there, since the id it read may be one the row has since been moved
+off and that has since been deleted. `DeleteDeviceType` takes the type, and
+`DeleteDeviceProfile` the profile, FOR NO KEY UPDATE, and only then counts
+(types and profiles) or deletes (definitions) what names it. Whichever comes
+second either refuses, finds the parent gone, or removes the row with it.
+Neither lock conflicts with a foreign-key check's KEY SHARE, so no insert of
+either release waits on a delete's lock while holding something the delete
+needs. PostgreSQL grants a new FOR SHARE past a waiting FOR NO KEY UPDATE, so
+`DeleteDeviceProfile` bounds its wait at 5s and returns
+`ErrDeviceProfileBusy`, having deleted nothing, rather than wait for
+overlapping writers without end.
 
-That guarantee needs both sides on this release. A v1.18 profile or
+A claim has no foreign key to its device and takes no lock on it here, so a
+redemption racing a device delete can still write an ownership edge for the
+deleted device. Ordering claim opening and redemption against the device is
+the unit-admission change (#4571), which locks the device before the claim
+write; this contract does not rely on claims until it lands. The deleted-parent
+test deletes the device from inside the claim write, so once that lock exists
+its claim cases must move the delete to another session and expect it to wait.
+
+That guarantee needs both sides on this release. A v1.18 profile, type or
 definition write takes no lock, and a v1.18 type delete counts before it
 locks. So while v1.18 pods run, either pairing can still leave a row naming a
-deleted parent. After the last v1.18 pod is gone, this query finds any such
-row left by the rollout (it should return nothing):
+deleted parent. After the last v1.18 pod is gone, run this query on every
+database that holds the device-management schema. It is read-only, takes no
+row locks, and its lock and statement timeouts make it give up rather than
+wait behind DDL, so it is safe on a live instance. It lists every row naming
+a parent missing or soft-deleted in its own tenant, and should return nothing:
 
 ```sql
-SELECT 'provisioning_profiles' AS tbl, c.tenant_id, c.token FROM "device-management".provisioning_profiles c
-  LEFT JOIN "device-management".device_types p ON p.id = c.device_type_id AND p.deleted_at IS NULL
+BEGIN READ ONLY;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '60s';
+SELECT 'provisioning_profiles' AS tbl, c.tenant_id, c.token
+  FROM "device-management".provisioning_profiles c
+  LEFT JOIN "device-management".device_types p
+    ON p.id = c.device_type_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
   WHERE c.deleted_at IS NULL AND p.id IS NULL
 UNION ALL
-SELECT 'command_definitions', c.tenant_id, c.token FROM "device-management".command_definitions c
-  LEFT JOIN "device-management".device_profiles p ON p.id = c.device_profile_id AND p.deleted_at IS NULL
+SELECT 'device_types', c.tenant_id, c.token
+  FROM "device-management".device_types c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND c.profile_id IS NOT NULL AND p.id IS NULL
+UNION ALL
+SELECT 'command_definitions', c.tenant_id, c.token
+  FROM "device-management".command_definitions c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
   WHERE c.deleted_at IS NULL AND p.id IS NULL
 UNION ALL
-SELECT 'metric_definitions', c.tenant_id, c.token FROM "device-management".metric_definitions c
-  LEFT JOIN "device-management".device_profiles p ON p.id = c.device_profile_id AND p.deleted_at IS NULL
+SELECT 'metric_definitions', c.tenant_id, c.token
+  FROM "device-management".metric_definitions c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
   WHERE c.deleted_at IS NULL AND p.id IS NULL
 UNION ALL
-SELECT 'detection_rules', c.tenant_id, c.token FROM "device-management".detection_rules c
-  LEFT JOIN "device-management".device_profiles p ON p.id = c.device_profile_id AND p.deleted_at IS NULL
+SELECT 'detection_rules', c.tenant_id, c.token
+  FROM "device-management".detection_rules c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
   WHERE c.deleted_at IS NULL AND p.id IS NULL;
+COMMIT;
 ```
 
-A profile it names is repaired by moving it to an existing type or deleting
-it; a definition by deleting it. Activation relies on neither until the
-rollout is complete.
+A provisioning profile it names is repaired by moving it to an existing type
+or deleting it; a device type by pointing it at an existing profile or
+clearing its profile; a definition by deleting it. The query cannot detect a
+parent that a v1.18 write re-inserted after its delete (the association
+upsert this release removes): that parent exists again, so nothing dangles,
+and it is repaired by deleting it again. It does not cover claims. Activation
+relies on none of these until the rollout is complete.
 `SettleDeviceRoute` requires that no device type of the tenant is on
 HTTP_PULL, and stores a digest on CLOSED; settling a CLOSED row counts
 again, so it agrees with readiness when a type came back. DESIRED_CONFIGURATION has nothing

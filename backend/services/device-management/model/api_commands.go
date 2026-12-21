@@ -242,12 +242,12 @@ func (api *Api) UpdateCommandDefinition(ctx context.Context, token string,
 	if request.ParameterSchema.Set {
 		assignments["parameter_schema"] = parameterSchemaJSON
 	}
-	if request.DeviceProfileToken.Set {
-		profileID := updated.DeviceProfileId
-		if reparent != nil {
-			profileID = reparent.ID
-		}
-		assignments["device_profile_id"] = profileID
+	// Only a real move writes the column, and only after its target is locked below. A
+	// restated token (reparent == nil) writes nothing: the id read before this transaction may
+	// name a profile another writer has since moved the definition off, and a delete may have
+	// removed since, and writing it back would leave the definition on a profile that is gone.
+	if reparent != nil {
+		assignments["device_profile_id"] = reparent.ID
 	}
 	if len(assignments) == 0 {
 		return updated, nil

@@ -142,8 +142,19 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 					return err
 				}
 			}
+			if err := lockAdoptedProfile(tx, profileId, request.ProfileToken); err != nil {
+				return err
+			}
 			return tx.Create(created).Error
 		}, fencedTxOptions(db, attributeClaimsEnabled)...)
+	} else if profileId != nil {
+		db := api.RDB.DB(ctx)
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := lockAdoptedProfile(tx, profileId, request.ProfileToken); err != nil {
+				return err
+			}
+			return tx.Create(created).Error
+		}, readCommittedTx(db)...)
 	} else {
 		err = api.RDB.DB(ctx).Create(created).Error
 	}
@@ -151,6 +162,24 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		return nil, err
 	}
 	return created, nil
+}
+
+// lockAdoptedProfile holds the profile a device type is about to name FOR SHARE until the
+// write commits (lockDeviceProfileForReference). device_types.profile_id is not a foreign key,
+// and the profile was resolved before this transaction: without the lock a profile delete could
+// count no type naming it, and commit, in between, and the type would be written naming a
+// profile that is gone. The delete takes the profile FOR NO KEY UPDATE before it counts, so it
+// waits for this write and then sees the type (ErrEntityInUse), or the write finds the profile
+// gone (not found). A nil id adopts no profile and locks nothing.
+func lockAdoptedProfile(tx *gorm.DB, profileID *uint, token *string) error {
+	if profileID == nil {
+		return nil
+	}
+	named := ""
+	if token != nil {
+		named = strings.TrimSpace(*token)
+	}
+	return lockDeviceProfileForReference(tx, *profileID, named)
 }
 
 // Update an existing device type, applying only the fields the caller actually
@@ -280,6 +309,13 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 				if err := api.requireShadowRoute(tx); err != nil {
 					return err
 				}
+			}
+		}
+		if request.ProfileToken.Set {
+			// The profile it now names is held until commit, as for a create (lockAdoptedProfile).
+			// The review trigger's own FOR SHARE on it does not check that it still exists.
+			if err := lockAdoptedProfile(tx, profileId, request.ProfileToken.Value); err != nil {
+				return err
 			}
 		}
 		if repointed {
