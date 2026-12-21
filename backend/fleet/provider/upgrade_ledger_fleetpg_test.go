@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -131,4 +132,38 @@ func TestFleetPGUpgradeAdoptionUsesTheSuppliedManifest(t *testing.T) {
 	require.NotEqual(t, "adoption verified", r.State)
 	// The source check leaves no session behind to block the next proof.
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+}
+
+// A database report carries dcctl's own words only. A server error raised
+// inside the activation, and a login refused with the password in hand,
+// reach the report as a fixed problem; neither the server's text nor a
+// password does.
+func TestFleetPGReportsCarryNoServerText(t *testing.T) {
+	f := newInstallFixture(t)
+	f.prepare(t)
+	ctx := t.Context()
+	const canary = "canary-7f3e9c41"
+	db := f.fleet.Gorm
+	require.NoError(t, db.Exec(`CREATE FUNCTION public.zz_canary() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION '`+canary+`'; END$$`).Error)
+	require.NoError(t, db.Exec(`CREATE TRIGGER zz_canary BEFORE INSERT ON fleet.provider_adoption_plans FOR EACH ROW EXECUTE FUNCTION public.zz_canary()`).Error)
+	require.ErrorContains(t, db.Exec(`INSERT INTO fleet.provider_adoption_plans (digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at) VALUES ('x','a','','','','-infinity')`).Error, canary)
+	clean := func(r DatabaseReport) {
+		t.Helper()
+		raw, err := json.Marshal(r)
+		require.NoError(t, err)
+		for _, secret := range []string{canary, f.Fleet.OwnerPassword, f.Fleet.RuntimePassword, f.Identity.OwnerPassword, f.Identity.RuntimePassword} {
+			require.NotContains(t, string(raw), secret)
+		}
+	}
+	r := f.ActivateAdoption(ctx, "a", installKey, alwaysOffline)
+	require.Equal(t, []string{"adoption probe preparation failed"}, r.Problems)
+	clean(r)
+	require.NoError(t, db.Exec(`DROP TRIGGER zz_canary ON fleet.provider_adoption_plans`).Error)
+	require.NoError(t, db.Exec(`DROP FUNCTION public.zz_canary()`).Error)
+
+	d := f.InstallDatabases
+	d.Fleet.RuntimePassword = canary + "-0123456789abcdef0123456789abcdef"
+	r = d.VerifyDatabases(ctx, Prepared)
+	require.Contains(t, r.Problems, "fleet runtime verified TLS connection or authentication failed")
+	clean(r)
 }
