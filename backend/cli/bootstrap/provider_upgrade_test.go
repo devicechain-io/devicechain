@@ -338,3 +338,40 @@ func TestProviderUpgradeWaitsForEachRoll(t *testing.T) {
 		})
 	}
 }
+
+// The workload digest leaves endpoints out, so a pod restarted from the same
+// template after the private probe keeps it. An upgrade refuses to publish an
+// endpoint it did not probe, and a retry probes the replacement.
+func TestProviderUpgradeRefusesAnUnprobedEndpoint(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	ctx := t.Context()
+	f.afterProbe = func() {
+		pods := f.k.CoreV1().Pods("fleet")
+		pod, e := pods.Get(ctx, "user-management-1", metav1.GetOptions{})
+		require.NoError(t, e)
+		pod.UID = "replacement"
+		pod.Status.ContainerStatuses[0].ContainerID = "new"
+		_, e = pods.Update(ctx, pod, metav1.UpdateOptions{})
+		require.NoError(t, e)
+		slices := f.k.DiscoveryV1().EndpointSlices("fleet")
+		s, e := slices.Get(ctx, identityService+"-slice", metav1.GetOptions{})
+		require.NoError(t, e)
+		s.Endpoints[1].TargetRef.UID = pod.UID
+		s.ResourceVersion = "2"
+		_, e = slices.Update(ctx, s, metav1.UpdateOptions{})
+		require.NoError(t, e)
+	}
+	img := f.r.img
+	err := f.upgrade("next", img, nil, f.upgradeDB)
+	require.ErrorContains(t, err, "provider endpoint replaced after private verification")
+	for _, w := range f.writes {
+		require.NotEqual(t, "create "+issuerRoute, w)
+		require.NotEqual(t, "create "+consoleRoute, w)
+	}
+	require.NoError(t, f.r.exposure(ctx, 0))
+	require.NoError(t, f.upgrade("next", img, nil, f.upgradeDB))
+	require.Len(t, f.checked, 4, "retry did not probe every endpoint again")
+	require.NoError(t, f.r.exposure(ctx, 2))
+}
