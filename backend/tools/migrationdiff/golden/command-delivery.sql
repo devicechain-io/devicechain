@@ -140,7 +140,7 @@ CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
  END;
  $$;
 CREATE FUNCTION "command-delivery".dc_admit_control_writer() RETURNS trigger
- LANGUAGE plpgsql SECURITY DEFINER
+ LANGUAGE plpgsql
  AS $$
 DECLARE
  minimum bigint;

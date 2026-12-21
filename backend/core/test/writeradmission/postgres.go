@@ -11,7 +11,6 @@ package writeradmission
 
 import (
 	"database/sql"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -89,38 +88,32 @@ func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.D
  AND EXISTS (SELECT FROM control_writer_admission WHERE minimum_protocol=0 AND generation=1 AND raised_at IS NULL AND tenant_id IS NULL)
  AND EXISTS (SELECT FROM control_writer_generations WHERE role_name=session_user AND protocol=3 AND tenant_id IS NULL)`).Scan(&ok).Error)
 	require.True(t, ok)
-	nonOwner(t, db)
+	onlyOwnerWrites(t, db)
 }
 
-// nonOwner writes a guarded table at floor 0 as a role that holds DML on it
-// and nothing on the interlock. The guard reads the floor as its owner, so the
-// write is admitted as before. The control makes the guard SECURITY INVOKER and
-// must be refused for the missing privilege on the floor.
-func nonOwner(t *testing.T, db *gorm.DB) {
+// guardedWriteGrants counts write privileges on guarded tables held by anyone but the owner.
+const guardedWriteGrants = `SELECT count(*) FROM pg_catalog.pg_trigger t
+ JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+ CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x
+ WHERE t.tgname = 'dc_admit_control_writer' AND c.relnamespace = current_schema()::regnamespace
+ AND x.grantee <> c.relowner AND x.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE')`
+
+// onlyOwnerWrites pins the assumption that makes the guard inert at floor 0. The
+// guard runs as the writer and locks the floor row, which needs UPDATE on it, and
+// only the schema owner holds that. Every area pod writes as that owner today, so
+// a role granted DML on a guarded table would be a new kind of writer the floor-0
+// guard refuses. The control grants one in a rolled-back transaction.
+func onlyOwnerWrites(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	role := fmt.Sprintf("dc_writer_nonowner_%d", time.Now().UnixNano())
-	schema := currentSchema(t, db)
-	require.NoError(t, db.Exec(`CREATE ROLE "`+role+`" NOLOGIN`).Error)
-	defer func() {
-		require.NoError(t, db.Exec(`DROP OWNED BY "`+role+`"`).Error)
-		require.NoError(t, db.Exec(`DROP ROLE "`+role+`"`).Error)
-	}()
-	require.NoError(t, db.Exec(`GRANT USAGE ON SCHEMA "`+schema+`" TO "`+role+`"`).Error)
-	require.NoError(t, db.Exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON control_admission_policies TO "`+role+`"`).Error)
-	write := func(plant string) error {
-		tx := db.Begin()
-		require.NoError(t, tx.Error)
-		defer tx.Rollback()
-		if plant != "" {
-			require.NoError(t, tx.Exec(plant).Error)
-		}
-		require.NoError(t, tx.Exec(`SET LOCAL ROLE "`+role+`"`).Error)
-		return tx.Exec(`INSERT INTO control_admission_policies (tenant_id,requested,effective,revision)
- VALUES ('nonowner','SHADOW','SHADOW',1)`).Error
-	}
-	require.NoError(t, write(""), "non-owner writer at floor 0")
-	require.Equal(t, "42501", rdb.SQLState(write("ALTER FUNCTION dc_admit_control_writer() SECURITY INVOKER")),
-		"control: an invoker guard needs the writer to read the floor")
+	var n int
+	require.NoError(t, db.Raw(guardedWriteGrants).Scan(&n).Error)
+	require.Zero(t, n, "a role other than the schema owner can write a guarded table")
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("GRANT INSERT ON control_admission_policies TO PUBLIC").Error)
+	require.NoError(t, tx.Raw(guardedWriteGrants).Scan(&n).Error)
+	require.Equal(t, 1, n, "control: a planted PUBLIC insert grant is counted")
 }
 
 // Catalog plants each defect in isolation and rolls it back before the next.
@@ -136,7 +129,7 @@ func Catalog(t *testing.T, db *gorm.DB, check func(*gorm.DB) error) {
 		"GRANT UPDATE ON control_writer_admission TO PUBLIC",
 		"GRANT INSERT(protocol) ON control_writer_generations TO PUBLIC",
 		"GRANT EXECUTE ON FUNCTION dc_admit_control_writer() TO PUBLIC",
-		"ALTER FUNCTION dc_admit_control_writer() SECURITY INVOKER",
+		"ALTER FUNCTION dc_admit_control_writer() SECURITY DEFINER",
 		"ALTER FUNCTION dc_preserve_writer_floor() SECURITY DEFINER",
 		"ALTER TABLE control_writer_generations ALTER COLUMN tenant_id TYPE text",
 	} {
@@ -272,10 +265,10 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
   PERFORM pg_catalog.pg_sleep(0.3);
   SELECT minimum_protocol INTO minimum FROM control_writer_admission WHERE singleton FOR SHARE;
   RETURN NULL; END`
-	require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, "+
+	require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog, "+
 		`"`+currentSchema(t, db)+`"`+" AS $control$"+lockLast+"$control$").Error)
 	controlErr := revokeWhileWaiting(t, db, "rc-control")
-	require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $writer$"+guard+"$writer$").Error)
+	require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $writer$"+guard+"$writer$").Error)
 	require.NoError(t, controlErr, "control: a guard that reads the registration first admits the revoked writer")
 }
 
@@ -355,7 +348,7 @@ func SnapshotBeforeInstall(t *testing.T, db *gorm.DB, install func()) {
 	strict := strings.Replace(guard, "INTO minimum", "INTO STRICT minimum", 1)
 	require.NotEqual(t, guard, strict)
 	replace := func(body string) {
-		require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $writer$"+body+"$writer$").Error)
+		require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $writer$"+body+"$writer$").Error)
 	}
 	replace(strict)
 	controlErr := control.Exec(legacyUpsert).Error

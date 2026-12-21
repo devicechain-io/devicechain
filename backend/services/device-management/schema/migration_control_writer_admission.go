@@ -152,13 +152,7 @@ func NewControlWriterAdmissionSchema() *gormigrate.Migration {
 				{"dc_change_writer_registration", writerRegistrationSource},
 			} {
 				name := writerSchema + fn.name + "()"
-				// The guard reads the floor as the schema owner, so a non-owner writer
-				// needs no privilege on the interlock; it still judges session_user.
-				security := ""
-				if fn.name == "dc_admit_control_writer" {
-					security = " SECURITY DEFINER"
-				}
-				if err := tx.Exec("CREATE FUNCTION " + name + " RETURNS trigger LANGUAGE plpgsql" + security + " SET search_path = pg_catalog AS $writer$" + fn.body + "$writer$; REVOKE ALL ON FUNCTION " + name + " FROM PUBLIC").Error; err != nil {
+				if err := tx.Exec("CREATE FUNCTION " + name + " RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $writer$" + fn.body + "$writer$; REVOKE ALL ON FUNCTION " + name + " FROM PUBLIC").Error; err != nil {
 					return err
 				}
 			}
@@ -253,7 +247,7 @@ SELECT (SELECT count(*) FROM "device-management".control_writer_admission WHERE 
    WHERE expected.rel IS NULL OR actual.valid IS NOT TRUE)
  AND (SELECT count(*)=3 AND bool_and(
    p.proowner=a.nspowner AND p.prosrc=r.body AND p.prokind='f' AND p.pronargs=0
-   AND p.prorettype='trigger'::regtype AND p.prosecdef=(p.proname='dc_admit_control_writer') AND NOT p.proisstrict
+   AND p.prorettype='trigger'::regtype AND NOT p.prosecdef AND NOT p.proisstrict
    AND p.provolatile='v' AND l.lanname='plpgsql'
    AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog']
    AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x WHERE x.grantee<>p.proowner))

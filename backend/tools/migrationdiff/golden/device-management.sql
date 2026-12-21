@@ -671,7 +671,7 @@ BEGIN
 END;
 $$;
 CREATE FUNCTION "device-management".dc_admit_control_writer() RETURNS trigger
- LANGUAGE plpgsql SECURITY DEFINER
+ LANGUAGE plpgsql
  AS $$
 DECLARE
  minimum bigint;

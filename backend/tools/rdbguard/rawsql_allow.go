@@ -58,10 +58,11 @@ var rawSQLAllowList = []siteEntry{
 			"in a disposable database; the other statements swap the guard routine for a planted control " +
 			"and remove the instance floor row inside a rolled-back transaction",
 	},
+
 	{
-		Path: "backend/core/test/writeradmission/postgres.go", Func: "nonOwner", Count: 7,
-		Why: "a throwaway role is granted DML on one fixture table and inserts the literal fixture tenant " +
-			"nonowner inside a rolled-back transaction in a disposable database; the role is dropped afterwards",
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "onlyOwnerWrites", Count: 1,
+		Why: "the control plants a PUBLIC insert grant on a fixture table inside a rolled-back " +
+			"transaction; it reads and writes no row",
 	},
 
 	// --- qualification ---
