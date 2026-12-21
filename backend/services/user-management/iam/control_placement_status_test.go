@@ -24,7 +24,7 @@ func TestStatusOffPathReadsNoPlacement(t *testing.T) {
 	c.store.db.Microservice = &core.Microservice{InstanceId: "unreadable", FunctionalArea: "user-management"}
 
 	_, err = c.Status(ctx, in.Tenant)
-	require.Error(t, err, "the armed status reads placement for an open request")
+	require.ErrorContains(t, err, "no such table: iam_partition_config", "the armed status reads placement for an open request")
 
 	closed := c.store.Coordinator(nil, nil, nil, "")
 	status, err := closed.Status(ctx, in.Tenant)

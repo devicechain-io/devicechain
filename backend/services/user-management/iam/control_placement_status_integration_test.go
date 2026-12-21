@@ -122,10 +122,30 @@ func TestClaimsV20StatusNamesAnOpenRequestsLostRoute(t *testing.T) {
 				require.True(t, done.Active)
 				return
 			}
-			_ = c.Resume(t.Context())
+			// The per-tenant pass reports the refusal by message only; resume the row itself.
+			var open journalRequest
+			require.NoError(t, db.Where("tenant_id = ? AND finished_at IS NULL", row.TenantId).Take(&open).Error)
+			require.ErrorIs(t, c.resume(t.Context(), open), errActivationFenced, "resume refuses at the placement fence")
 			again, err := c.Status(t.Context(), row.TenantId)
 			require.NoError(t, err)
 			require.Equal(t, prepareActivation, again.Phase, "resume refuses a request whose route is lost")
+
+			// A return queued behind the stuck request waits on the same cause, in the tenant view
+			// and in the view of its own request ID.
+			back := requested(row.TenantId)
+			back.Target, back.RequestID = control.ModeShadow, "back"
+			queued, err := c.Request(t.Context(), back)
+			require.NoError(t, err)
+			require.Equal(t, "QUEUED", queued.Phase)
+			require.True(t, hasBlocker(queued, "PLACEMENT_CHANGED"), "the queued-ID view")
+			tenantView, err := c.Status(t.Context(), row.TenantId)
+			require.NoError(t, err)
+			require.Equal(t, "QUEUED", tenantView.Phase)
+			require.Equal(t, back.RequestID, tenantView.RequestID)
+			require.True(t, hasBlocker(tenantView, "PLACEMENT_CHANGED"), "the tenant view")
+			byID, err := c.status(t.Context(), journalKey{row.TenantId, row.Incarnation, back.RequestID})
+			require.NoError(t, err)
+			require.Equal(t, queued, byID)
 		})
 	}
 }
@@ -186,4 +206,61 @@ func TestClaimsV20PromotedReturnInheritsTheInterval(t *testing.T) {
 	require.Len(t, intervals, 1)
 	require.False(t, intervals[0].Protected, "a completed SHADOW return lifts the fence")
 	require.NoError(t, s.AssignVPartition(context.Background(), vp, 1), "the tenant may move again")
+}
+
+// A verified restoration after a release must sit on the release's interval too. No current
+// writer produces a restoration pinned below its interval (pins only grow, and every owner step
+// rechecks continuity), so the history is planted: the restoration's pin is lowered before any
+// owner signs it, with the interval widened to match while it runs, and the interval is put back
+// as admission recorded it once the restoration has aborted with both signed readbacks. The
+// release alone is still continuous; only the restoration is not. The planted defect for this
+// judge drops the restoration from the status check and keeps the release's check.
+func TestClaimsV20StatusChecksEveryRestorationsInterval(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	ctx := t.Context()
+	table, err := s.EnsurePlacement(ctx, partition.DefaultP)
+	require.NoError(t, err)
+	vp := table.VPartition(s.db.Microservice.InstanceId, key.tenant)
+	// A peer's move first, so the pin is above zero and a lower one exists.
+	require.NoError(t, legacyMove(db, "UPDATE iam_vpartition_assignments SET shard_group = 1 WHERE vpartition = ?", (vp+1)%partition.DefaultP))
+	c := testCoordinator(s)
+	installAbortOwners(c, db)
+	in := requested(key.tenant)
+	_, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	released := resumeUntil(t, c, key.tenant, completeActivation)
+	require.True(t, released.Active)
+	var release journalRequest
+	require.NoError(t, db.Where("tenant_id = ? AND request_id = ?", key.tenant, in.RequestID).Take(&release).Error)
+	require.Positive(t, release.PlacementEpoch)
+
+	back := requested(key.tenant)
+	back.Target, back.RequestID = control.ModeShadow, "return"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	_, err = c.Request(ctx, back)
+	require.NoError(t, err)
+	lower := release.PlacementEpoch - 1
+	require.NoError(t, db.Exec("UPDATE iam_control_activation_requests SET placement_epoch = ? WHERE tenant_id = ? AND request_id = ?", lower, key.tenant, back.RequestID).Error)
+	require.NoError(t, db.Exec("UPDATE iam_control_placement_intervals SET from_generation = ? WHERE tenant_id = ?", lower, key.tenant).Error)
+	require.NoError(t, c.Resume(ctx))
+	var restoration journalRequest
+	require.NoError(t, db.Where("tenant_id = ? AND request_id = ?", key.tenant, back.RequestID).Take(&restoration).Error)
+	_, err = c.Abort(ctx, ControlAbort{Tenant: key.tenant, RequestID: back.RequestID, ExpectedEpoch: restoration.Epoch,
+		ExpectedIncarnation: restoration.Incarnation, Actor: "second operator", Reason: "cancel change"})
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx))
+	restored, err := c.Status(ctx, key.tenant)
+	require.NoError(t, err)
+	require.Equal(t, abortedActivation, restored.Phase)
+	require.True(t, restored.Active, "control: a restoration on the interval leaves the release in force")
+
+	require.NoError(t, db.Exec("UPDATE iam_control_placement_intervals SET from_generation = ? WHERE tenant_id = ?", release.PlacementEpoch, key.tenant).Error)
+	require.True(t, continuousNow(t, s, release), "the release alone is still continuous")
+	require.False(t, continuousNow(t, s, restoration), "the restoration is not")
+	after, err := c.Status(ctx, key.tenant)
+	require.NoError(t, err)
+	require.False(t, after.Active, "a restoration off the interval does not leave the release in force")
+	require.True(t, after.Fenced)
+	require.Equal(t, control.ModeShadow, after.Effective)
+	require.True(t, hasBlocker(after, "PLACEMENT_CHANGED"))
 }
