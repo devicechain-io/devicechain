@@ -87,6 +87,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionBounded, "No entity-deletion consumer; LPWAN report settlement or the deadline sweep claims and deletes pending acknowledgements at DeadlineAt. Responses carry command token and dispatch nonce."},
 	"backend/services/update-management/model/api_installed_components.go:DeviceInstalledComponent": {
 		deletionPurge, "DeviceDeleted (entity-deleted consumer) calls forgetInstalled, hard-deleting the device's rows for every incarnation up to the deleted one; a row recorded late for a deleted incarnation is never read (queries use the current incarnation) and the tenant purge erases it."},
+	"backend/services/update-management/model/api_ota_assignment_receipts.go:OTAAssignmentRequest": {
+		deletionHistory, "The receipt keeps the frozen device incarnation and original decision so a late retry after device deletion cannot create another assignment. New decisions recheck the live incarnation. The tenant purge erases receipts by tenant_id."},
 	"backend/services/update-management/model/model_rollouts.go:UpdateRolloutTarget": {
 		deletionTerminate, "DeviceDeleted (entity-deleted consumer) marks the dispatched targets of the deleted device's ended assignments CANCELLED."},
 	"backend/services/update-management/model/model_updates.go:UpdateAssignment": {

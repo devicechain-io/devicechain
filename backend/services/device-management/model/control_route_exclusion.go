@@ -238,6 +238,15 @@ func routeTxOptions(db *gorm.DB) []*sql.TxOptions {
 	return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
 }
 
+// fencedTxOptions is what a write that may take the route fence, and reads activation when
+// readsActivation, asks for: READ COMMITTED if either needs it, else the defaults.
+func fencedTxOptions(db *gorm.DB, readsActivation bool) []*sql.TxOptions {
+	if opts := routeTxOptions(db); opts != nil {
+		return opts
+	}
+	return attributeActivationTx(db, readsActivation)
+}
+
 // fenceDeviceRoute is the write's side, inside its transaction and before the write. It issues
 // nothing in a build that does not close routes. The lock and the read wait at most
 // routeFenceTimeout; the write itself then waits as it always did.

@@ -206,7 +206,13 @@ abort as a capability probe. Never take the answer from the operator.
   transaction that commits before the first owner call, so a request that was
   never continuous does not reach an owner. The transition after that call
   takes the request row FOR UPDATE and checks continuity again, so a move or
-  purge between the two is refused there. The previous release's shard rig
+  purge between the two is refused there. Status reports a released ENFORCE
+  active only when the release and every verified restoration after it sit on
+  one unbroken interval of the tenant's current route; otherwise it stays
+  fenced in SHADOW. For that request, and for any open request whose route is
+  lost, status adds the user-management blocker `PLACEMENT_CHANGED`. A return
+  promoted behind an ENFORCE keeps that request's pin and interval and opens
+  none. The previous release's shard rig
   changed routes before it locked the config row: run against this schema, it
   is refused with 55006 while an admission holds that row.
 * Resolve on **each attempt**, outside the transaction, against a fresh,

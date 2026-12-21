@@ -119,7 +119,7 @@ func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev 
 		}
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
 		return nil
-	}, routeTxOptions(db)...)
+	}, fencedTxOptions(db, attributeClaimsEnabled)...)
 }
 
 // A fenced delivery's publish gets at most desiredHandoffWindow (the broker writer's own

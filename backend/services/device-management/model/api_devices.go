@@ -143,7 +143,7 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 				}
 			}
 			return tx.Create(created).Error
-		}, routeTxOptions(db)...)
+		}, fencedTxOptions(db, attributeClaimsEnabled)...)
 	} else {
 		err = api.RDB.DB(ctx).Create(created).Error
 	}
@@ -265,9 +265,14 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 	}
 
 	repointed := !uintPtrEqual(oldProfileId, profileId)
+	onChannel := request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull
 	db := api.RDB.DB(ctx)
+	var txOptions []*sql.TxOptions
+	if onChannel {
+		txOptions = fencedTxOptions(db, attributeClaimsEnabled)
+	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull {
+		if onChannel {
 			if err := fenceDeviceRoute(tx, RouteHTTPPull); err != nil {
 				return err
 			}
@@ -308,7 +313,7 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		// device, so its updated_at stays.
 		return tx.Model(&Device{}).Where("device_type_id = ?", found.ID).
 			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
-	}, routeTxOptions(db)...)
+	}, txOptions...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
