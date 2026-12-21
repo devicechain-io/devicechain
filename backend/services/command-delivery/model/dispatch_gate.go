@@ -149,7 +149,7 @@ func (s *DispatchStore) lockGate(tx *gorm.DB, b h.Binding) (dispatchGate, error)
 	if b != want {
 		return g, errControlDeferred
 	}
-	active, err := s.API.commandActivation(tx)
+	active, err := s.API.readCommandActivation(tx, false)
 	if err != nil || !active.Verified || active.PolicyStamp != b.Activation {
 		return g, errors.Join(errControlDeferred, err)
 	}

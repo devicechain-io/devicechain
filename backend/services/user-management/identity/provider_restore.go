@@ -66,22 +66,29 @@ func (p ProviderOperator) Restore(ctx context.Context, request string, restoreFl
 		if err = tx.Unscoped().Where("active = ?", false).Delete(&model.SigningKey{}).Error; err != nil {
 			return err
 		}
-		var ids []iam.Identity
-		if err = tx.Order("id").Find(&ids).Error; err != nil {
-			return err
-		}
-		for _, id := range ids {
-			live, err := rdb.LockPinned[iam.Identity](tx, id.ID, "UPDATE")
-			if err != nil {
-				return err
-			}
-			if err = store.RotateSessionEpoch(ctx, live); err != nil {
-				return err
-			}
-		}
-		if err = tx.Where("identity_id > 0").Delete(&providerEnrollment{}).Error; err != nil {
+		if err := endProviderSessions(ctx, tx, store); err != nil {
 			return err
 		}
 		return tx.Model(&r).Update("cluster", p.Cluster).Error
 	})
+}
+
+func endProviderSessions(ctx context.Context, tx *gorm.DB, store *iam.Store) error {
+	var ids []iam.Identity
+	if err := tx.Order("id").Find(&ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		live, err := rdb.LockPinned[iam.Identity](tx, id.ID, "UPDATE")
+		if err != nil {
+			return err
+		}
+		if err = store.RotateSessionEpoch(ctx, live); err != nil {
+			return err
+		}
+	}
+	if err := tx.Where("identity_id > 0").Delete(&providerEnrollment{}).Error; err != nil {
+		return err
+	}
+	return nil
 }

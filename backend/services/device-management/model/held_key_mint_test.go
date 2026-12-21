@@ -47,7 +47,8 @@ func TestWriteDoesNotSendAnotherHeldKey(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			api, ctx := configTestApi(t)
 			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{},
-				&FleetOperationContract{}, &controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+				&FleetOperationContract{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
+				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 			exerciseHeldKeyMint(t, api, ctx, "acme", path)
 		})
@@ -71,7 +72,8 @@ func TestHeldManualKeySideEffect(t *testing.T) {
 				}
 				db := api.RDB.DB(core.WithSystemContext(ctx))
 				require.NoError(t, db.AutoMigrate(&FacetKey{}, &FleetOperation{}, &FleetOperationRuntime{}, &FleetOperationContract{},
-					&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+					&controlProjection{}, &controlOwner{}, &controlRelease{},
+					&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 					&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 				base := []ConfigurationKey{{Key: "k", ValueType: "STRING"}}
 				if path == "import" {
@@ -409,6 +411,7 @@ func TestCapturedBulkLineDoesNotSendAnotherHeldKey(t *testing.T) {
 func TestWriteThatJoinsAHeldGroup(t *testing.T) {
 	api, ctx := configTestApi(t)
 	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
 		&controljournal.ActivationStage{}, &ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "climate", ValueType: "STRING"}})
 	setConfigAttr(t, api, originService(ctx), AttributeScopeShared, "climate", AttributeValueString, "humid")
@@ -445,7 +448,8 @@ func TestHeldKeyCheckAllowsAnEmptyFirstDocument(t *testing.T) {
 			armed(t)
 			api, ctx := configTestApi(t)
 			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FleetOperation{}, &FleetOperationRuntime{},
-				&FleetOperationContract{}, &controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+				&FleetOperationContract{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
+				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{})
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "k", AttributeValueString, "v")

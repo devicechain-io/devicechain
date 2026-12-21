@@ -98,6 +98,7 @@ func providerEscrowChecked(path, passFile, binding string, create bool, confirm 
 }
 
 type providerSecrets struct {
+	refs                              providerGenerations
 	api                               typed.SecretInterface
 	binding, target, cluster, request string
 	install                           *providerInstallFence
@@ -146,6 +147,10 @@ func (s providerSecrets) labels() map[string]string {
 // All outputs are create-only. A lost reply resumes only within this
 // cluster, installation plan and request. No apply/overwrite on mismatch.
 func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[string][]byte, random ...string) (*v1.Secret, error) {
+	if id := s.refs[name]; id != "" {
+		s.request = id
+		name = s.refs.name(name)
+	}
 	l := fenceFromSecrets(s)
 	created := false
 	obj, err := s.api.Get(ctx, name, metav1.GetOptions{})
@@ -298,7 +303,7 @@ func (s providerSecrets) publish(ctx context.Context, key string, um, fleet *pro
 					plan.fixed[k] = nil
 					continue
 				}
-				raw, err := hkdf.Key(sha256.New, s.seed, nil, "dcctl/provider/"+s.target+"/"+s.request+"/"+plan.name+"/"+k, 32)
+				raw, err := hkdf.Key(sha256.New, s.seed, nil, "dcctl/provider/"+s.target+"/"+s.refs.request(plan.name, s.request)+"/"+plan.name+"/"+k, 32)
 				if err != nil {
 					return errCustody
 				}

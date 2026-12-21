@@ -2512,6 +2512,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+* [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - 预览。暂停登录并轮换提供方凭据
 * [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - 预览版。升级由 dcctl 管理的提供方控制台
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
@@ -3063,6 +3064,54 @@ dcctl fleet-manager provider revoke-session [flags]
       --request string           Preview. Unique operation ID, reused only for a retry
       --session-file string      Preview. File containing the session ID
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider rotate {#dcctl-fleet-manager-provider-rotate}
+
+预览。暂停登录并轮换提供方凭据
+
+### Synopsis
+
+使用与已安装版本一致的 dcctl、原计划和原托管文件。
+通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
+提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
+用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
+signing 在离线状态下生成新的密封密钥。
+两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
+结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
+重试时使用同一请求和相同输入。
+
+```
+dcctl fleet-manager provider rotate [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
+      --candidate-file string      预览。包含新密码或接管密钥 JSON 的私有文件
+      --candidate-secret string    预览。包含 plan、request 和 candidate 的不可变 Secret
+      --compromised[=true|false]   预览。替换签名信任并使所有会话和内置账号授权失效
+      --console-ca string          Preview. Path to the independent console CA bundle
+      --credential string          预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）
+      --escrow string              Preview. Fleet root-key escrow file
+      --external-ca string         Preview. Path to the external issuer CA bundle
+      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]          help for rotate
+      --passphrase-file string     Preview. Escrow passphrase file
+      --plan string                Preview. Path to the public provider JSON plan
+      --request string             Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

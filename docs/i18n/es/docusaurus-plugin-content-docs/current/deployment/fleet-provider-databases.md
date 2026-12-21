@@ -138,6 +138,97 @@ El instalador puede mostrar `provider database preflight failed: check TLS, role
 | Autorización, Secret o archivo de custodia rechazado | Comprueba el UID del clúster, el namespace, el acceso de lectura al Secret y el valor de `plan`. Revisa los datos de CA y TLS y la única clave de adopción del proyecto del plan. Si hubo una interrupción, recupera el archivo de custodia asociado a la solicitud original. Conserva el registro de intención de la instalación. |
 | Migración o aislamiento de adopción fallidos, o comprobación de adopción pendiente | Revisa los marcadores, los derechos del propietario, los requisitos del esquema, los permisos de la versión, las políticas por fila y la clave de adopción original. Mantén inactivas las cargas de trabajo. Cuando soluciones la causa, repite la instalación con la misma solicitud y archivo de custodia. |
 
+## Rotar una credencial {#rotate}
+
+Programa una pausa del acceso para una consola publicada con dcctl. Usa la misma
+versión de dcctl, el plan y el depósito originales y una solicitud nueva por
+credencial. Excluye a otros escritores. El observador sigue activo y las instancias
+administradas no reciben escrituras. Las instalaciones de v1.18 con el chart
+conservan el procedimiento documentado de `helm upgrade`.
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --credential identity-db \
+  --candidate-file /private/next-password
+```
+
+Indica las CA actuales y, para el acceso externo, `--external-ca` y
+`--external-pins`. Mantén `PGSSLROOTCERT` apuntando a la CA de la base de datos.
+
+- `identity-db` y `fleet-db` cambian la contraseña del usuario de ejecución
+  correspondiente. Genera al menos 24 caracteres ASCII aleatorios imprimibles sin
+  espacios. Desactiva el registro de parámetros SQL también para errores. dcctl
+  termina todas las demás sesiones del usuario de ejecución al cambiar la contraseña.
+  Tras confirmar el cambio las sigue terminando durante el `authentication_timeout`
+  del servidor (un minuto por defecto) más un margen, para que no pueda completarse
+  un inicio de sesión empezado con la contraseña anterior, y comprueba que no queda
+  ninguna. El administrador conserva las claves de propietario.
+- Un cambio de contraseña fallido aún puede escribir el verificador SCRAM de la
+  contraseña en el registro de PostgreSQL, en una línea `CONTEXT` de la sentencia,
+  o en una extensión de auditoría como pgaudit. Excluye al usuario de ejecución de
+  la auditoría de sentencias durante la rotación y trata esas entradas como una credencial.
+- `adoption` usa el formato de `adoption-keys.json`, con un único proyecto y una
+  clave nueva de 32 bytes aleatorios en hexadecimal. Conserva el archivo exacto.
+- Para estas tres opciones usa un archivo privado Unix (0400 o 0600) o sustituye
+  `--candidate-file` por `--candidate-secret NOMBRE`. El Secret inmutable del espacio
+  de administración debe contener solo `plan` (resumen Target), `request` y
+  `candidate`. Nunca pases contraseñas ni claves por la línea de comandos.
+- Para `trust` sustituye la CA del emisor o los puntos de conexión externos en
+  sus archivos. Omite las opciones de candidato. Verifica la confianza por un
+  canal independiente. Mantén el emisor, cliente y retorno. Sustituye todo el
+  paquete afectado sin conservar raíces anteriores. Bloquea primero el tráfico
+  y coordina los cambios de PKI y Gateway. La nueva CA debe validar el Secret
+  del servidor y coincidir con la política del backend. dcctl comprueba el
+  descubrimiento externo y JWKS desde el equipo del operador.
+- `signing` genera una clave sellada sin conexión, elimina la anterior y cierra
+  las sesiones del navegador. Omite el candidato y vuelve a iniciar sesión.
+
+Ante una posible filtración, bloquea ambos hosts públicos de inmediato en el
+perímetro. Añade `--compromised` a la rotación afectada. También sustituye las
+claves de firma y navegador, termina las sesiones, invalida las altas pendientes
+y cambia las encarnaciones de cuentas integradas. Exige un nuevo inicio de sesión.
+Revisa los permisos y usa `resolve` y `grant` para las cuentas aprobadas.
+Mantén el bloqueo hasta verificar el cambio y permite las pruebas de Gateway de dcctl.
+
+Quien tenga una credencial filtrada no puede sobrevivir en silencio a una rotación comprometida. Si
+ya eliminaste las rutas de la consola, dcctl acepta su ausencia, pero cualquier
+ruta con el mismo nombre que no haya creado la detiene. Si un administrador de
+base de datos ya puso el candidato como contraseña del usuario de ejecución, dcctl
+lo acepta y lo usa. Si la base rechaza tanto la contraseña actual como la
+candidata, por ejemplo porque quien la filtró la cambió antes, dcctl se detiene
+sin cambiar nada. Pide a un administrador de base de datos que ponga el candidato
+como contraseña del usuario de ejecución y termine sus sesiones, y repite la misma
+solicitud. Un usuario de ejecución puede terminar sus propias sesiones, así que
+quien ya tenga una sesión puede seguir terminando las de dcctl. En ese caso dcctl
+se detiene y lo indica, sin dar el cambio por completado. Pide a un administrador
+de base de datos que termine las sesiones del usuario de ejecución como
+superusuario y repite la misma solicitud. El Gateway debe seguir programado: dcctl comprueba a través de él que
+la consola está cerrada antes del cambio.
+
+La rotación y la actualización comparten un mismo registro de la instalación, así
+que cualquiera puede seguir a la otra. Cada ID de solicitud que haya usado
+cualquiera de las dos queda usado.
+
+Conserva sin cambios el archivo o Secret candidato hasta que dcctl informe que
+terminó. Cada reintento depende de él y, hasta el cambio, la consola sigue sin
+servicio salvo que vuelvas a aportar el mismo candidato. No hay forma de abortar.
+Si pierdes una contraseña de base de datos candidata tras la preparación, el
+Secret de reemplazo preparado que nombra el recibo de ciclo de vida guarda la
+misma contraseña. Vuelve a crear el
+candidato a partir de él en el equipo del operador, nunca en el historial del
+shell ni en un registro. Tras el éxito, elimina el Secret o archivo candidato. El
+Secret preparado ya guarda la credencial.
+
+dcctl retira ambas rutas, prepara Secrets inmutables, detiene ambos servicios
+y verifica el cambio antes de retirar la generación anterior y reabrir el acceso.
+Permite actualizar los dos Deployments y eliminar los Secrets retirados. Si falla,
+mantén el acceso cerrado y repite la solicitud sin cambiar las entradas. Después del
+éxito actualiza las entradas independientes del operador y del finalizador y las
+copias de seguridad. Conserva los nombres actuales del recibo de ciclo de vida.
+Nunca vuelvas a una revisión anterior de Helm.
+
 ## Respaldar y restaurar el par {#backup-and-restore}
 
 Respalda las dos bases como un solo conjunto de recuperación. Detén las escrituras en ambas bases o usa un respaldo coordinado que conserve un punto de recuperación común. Guarda los comentarios de las bases, las definiciones de roles y sus permisos, los secretos sellados, los registros de auditoría, las autorizaciones de adopción y los recibos. Protege por separado el archivo de custodia, la frase de paso, las credenciales del proveedor, la clave de adopción, el plan público, la PKI y el manifiesto de la versión.

@@ -107,6 +107,10 @@ If no tier has a tile source — an operator set the instance default to `{}` an
 
 Reading positions also requires the `location:read` authority. It is **not** granted by the read-only baseline every member receives; see [device location](../guides/connecting-a-device.md). A viewer without it is told so, rather than shown an empty map.
 
+Enable **Cluster nearby fixes** in the Map widget settings to group device markers at the current zoom. Open a numbered cluster with Enter or Space to browse its devices, including devices at the same coordinates. Press Escape to return to the map. Select a marker or cluster member to see when its last fix was reported. Fixes older than five minutes are marked stale by default. Set **Mark fixes stale after (seconds)** to match the fleet's reporting cadence. A new fix updates the marker in place and preserves the current view.
+
+Enter comma-separated **Geofence tokens** to overlay selected boundaries from the current geofence configuration. Find the tokens under **Geofences** in the console. The overlay uses the viewer's `device:read` authority and reports unavailable boundaries for missing fences or viewers whose scope excludes the geofence read. Device positions still follow the viewer's location access.
+
 ### Actions and permissions
 
 Widgets can carry **actions**: acknowledge or clear an alarm, or send a command. The server authorizes each action against the caller's own tenant-scoped rights. For example, an action requiring `alarm:write` is inert for a read-only viewer.

@@ -19,7 +19,8 @@ func TestProposalControlAdmission(t *testing.T) {
 	rig := newCommandRig(t)
 	db := rig.api.RDB.DB(rig.ctx)
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
-		&commandControlFloor{}, &commandIdentity{}, &commandRelease{}))
+		&commandControlFloor{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
+		&commandIdentity{}, &commandRelease{}))
 	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
 	exerciseProposalControlAdmission(t, rig)
 }

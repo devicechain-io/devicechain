@@ -2510,6 +2510,7 @@ Preview. The observer workload is observation-only. These commands write provide
 * [dcctl fleet-manager provider revoke](#dcctl-fleet-manager-provider-revoke)	 - Preview. Revoke one project permission from an exact identity
 * [dcctl fleet-manager provider revoke-all](#dcctl-fleet-manager-provider-revoke-all)	 - Preview. Invalidate all sessions and grants for a provider account
 * [dcctl fleet-manager provider revoke-session](#dcctl-fleet-manager-provider-revoke-session)	 - Preview. Revoke one session after rollout completes. Use revoke-all during upgrades
+* [dcctl fleet-manager provider rotate](#dcctl-fleet-manager-provider-rotate)	 - Preview. Rotate a provider credential during a sign-in outage
 * [dcctl fleet-manager provider upgrade](#dcctl-fleet-manager-provider-upgrade)	 - Preview. Upgrade a dcctl-managed provider console
 
 ## dcctl fleet-manager provider bootstrap {#dcctl-fleet-manager-provider-bootstrap}
@@ -3065,6 +3066,54 @@ dcctl fleet-manager provider revoke-session [flags]
       --request string           Preview. Unique operation ID, reused only for a retry
       --session-file string      Preview. File containing the session ID
       --subject string           Preview. Exact principal or external subject
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider rotate {#dcctl-fleet-manager-provider-rotate}
+
+Preview. Rotate a provider credential during a sign-in outage
+
+### Synopsis
+
+Use the installed release of dcctl and the original plan and escrow.
+Choose trust, identity-db, fleet-db, adoption or signing with --credential.
+Supply all current CA and pin files, replacing only the material being rotated.
+For a runtime password or project adoption JSON use --candidate-file or
+--candidate-secret. Signing generates a new sealed key offline.
+Both routes close and both workloads stop. Use --compromised to replace
+signing trust, end sessions and invalidate built-in grants. Review grants
+before restoring them. Retry with the same request and inputs.
+
+```
+dcctl fleet-manager provider rotate [flags]
+```
+
+### Options
+
+```
+      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
+      --candidate-file string      Preview. Private file with the new password or adoption JSON
+      --candidate-secret string    Preview. Immutable Secret with plan, request and candidate
+      --compromised[=true|false]   Preview. Replace signing trust and invalidate all sessions and built-in grants
+      --console-ca string          Preview. Path to the independent console CA bundle
+      --credential string          Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)
+      --escrow string              Preview. Fleet root-key escrow file
+      --external-ca string         Preview. Path to the external issuer CA bundle
+      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]          help for rotate
+      --passphrase-file string     Preview. Escrow passphrase file
+      --plan string                Preview. Path to the public provider JSON plan
+      --request string             Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

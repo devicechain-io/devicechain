@@ -138,6 +138,90 @@ The installer can report `provider database preflight failed: check TLS, role is
 | Authorization, Secret or escrow refused | Check the cluster UID, namespace, Secret read access and `plan` value. Check the CA and TLS inputs and the one adoption key for the plan's project. Restore the escrow bound to the original request if interrupted. Preserve the install intent. |
 | Migration or adoption isolation failed, or adoption proof pending | Check markers, owner rights, schema prerequisites, release grants, row-level policies and the original adoption key. Keep workloads offline. After resolving the cause, repeat install with the same request and escrow. |
 
+## Rotate a credential {#rotate}
+
+Schedule a sign-in outage for a published dcctl installation. Use matching dcctl,
+the original plan and escrow, and a new request ID per credential. Keep other
+writers out. The observer stays up. Managed instances receive no writes.
+Existing v1.18 chart installations keep their documented `helm upgrade` procedure.
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --credential identity-db \
+  --candidate-file /private/next-password
+```
+
+Supply the current CA files and, for external login, `--external-ca` and
+`--external-pins`. Keep `PGSSLROOTCERT` set to the operator database CA.
+
+- `identity-db` and `fleet-db` change the respective runtime login's own password.
+  Use 24 or more independent random printable ASCII characters without spaces.
+  Disable SQL parameter logging on success and failure. dcctl ends every other
+  session of the runtime login when it changes the password. After the change
+  commits it keeps ending them for the server's `authentication_timeout` (one
+  minute by default) plus a margin, so a login begun with the old password
+  cannot complete, then proves none remains. Owner passwords remain under DBA control.
+- A failed password change can still write the password's SCRAM verifier to the
+  PostgreSQL log in a statement `CONTEXT` line, or to an audit extension such as
+  pgaudit. Exclude the runtime login from statement auditing for the rotation and
+  treat any such log entry as a credential.
+- `adoption` takes the same single-project JSON as `adoption-keys.json`, with a
+  fresh 32-byte random key encoded as hex. Preserve the exact file for recovery.
+- For these three choices use a private Unix file (0400 or 0600), or replace
+  `--candidate-file` with `--candidate-secret NAME`. Provide an immutable Secret in
+  the management namespace containing only `plan` (Target digest), `request`
+  and `candidate`. Never put a password or key on the command line.
+- `trust` uses the replacement issuer CA or external pins in the corresponding
+  files. Omit candidate flags. Verify the new trust independently. The issuer,
+  client and callback stay fixed. Replace the entire affected CA bundle without
+  retaining old roots. Arrange customer PKI and Gateway changes under an external
+  traffic block first. The new CA must already verify the serving Secret and match
+  the backend policy. dcctl checks external discovery and JWKS from the operator host.
+- `signing` needs no candidate. It creates a sealed key offline and removes the
+  old verification key. Browser sessions end and users sign in again.
+
+For suspected compromise block both public hosts immediately at the customer
+boundary. Add `--compromised` to the affected rotation. This also replaces the
+signer and browser key, ends sessions, invalidates pending enrollment and changes
+built-in account incarnations. Require fresh sign-in. Review permissions and
+use `resolve` and `grant` for approved accounts. Keep the external block until
+replacement is verified. Permit dcctl's Gateway probes from the operator host.
+
+A holder of a leaked credential cannot quietly survive a compromised rotation.
+If you already deleted the console's routes, dcctl accepts their absence, but
+any route of the same name it did not create still stops it. If a database
+administrator already set the runtime login's password to the candidate, dcctl
+accepts that and uses it. If the database refuses both the current and the
+candidate password, for example because the holder changed it first, dcctl stops
+before any change. Have a database administrator set the runtime login's
+password to the candidate and end that login's sessions, then retry the same
+request. A runtime login may end its own sessions, so a holder that already has
+a session can keep ending dcctl's. dcctl then stops and says so, without proving
+the change complete. Have a database administrator end the runtime login's
+sessions as a superuser, then retry the same request. The Gateway must stay
+programmed: dcctl proves the console is closed through it before switching.
+
+Rotation and upgrade share one record of the installation, so either may
+follow the other. Every request ID either one has used stays used.
+
+Keep the candidate file or Secret unchanged until dcctl reports completion. A
+retry is bound to it, and until the switch the console stays offline unless the
+same candidate is supplied again. There is no abort. If a database password
+candidate is lost after staging, the staged replacement Secret named in the
+lifecycle receipt holds the same password. Recreate the candidate from it on
+the operator host, never in shell history or a log. After success, delete the
+candidate Secret or file. The staged Secret now holds the credential.
+
+dcctl withdraws both routes, stages immutable Secrets, stops both workloads
+and verifies the replacement before retiring the old generation and reopening.
+Allow updates to the two Deployments and deletion of retired Secrets. On failure
+keep traffic closed and retry the same request with unchanged inputs. After
+success update the separately managed operator and finalizer inputs and backups
+before further operations. Preserve the current Secret names from the lifecycle
+receipt. Never roll back to a previous Helm revision.
+
 ## Back up and restore the pair {#backup-and-restore}
 
 Back up both databases as one recovery set. Quiesce writers across both databases or use a coordinated backup that preserves a common recovery point. Keep the database comments, role definitions and grants, sealed secrets, audit records, adoption authorizations and receipts. Protect the escrow, passphrase, provider credentials, adoption key, public plan, PKI and release manifest separately.

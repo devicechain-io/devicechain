@@ -130,6 +130,35 @@ describe('installed entity locations', () => {
   });
 });
 
+describe('selected map geofences', () => {
+  it('uses the existing viewer-scoped lookup for only the selected tokens', async () => {
+    const schema = buildSchema(readFileSync(
+      new URL('../../../../backend/services/device-management/graphql/schema.graphql', import.meta.url),
+      'utf8',
+    ));
+    const visible = { token: 'yard', name: 'Main yard', geometry: '{}' };
+    h.gql.mockResolvedValueOnce({ geoFencesByToken: [visible, { ...visible, token: 'unsolicited' }] });
+    const hub = new DashboardHub({ resolver: newResolver(), authorities: ['device:read'] });
+    await expect(hub.readMapGeofences(['yard', 'missing'])).resolves.toEqual([visible]);
+    const [[area, document, variables]] = h.gql.mock.calls;
+    expect(area).toBe('device-management');
+    expect(validate(schema, parse(document))).toEqual([]);
+    expect(variables).toEqual({ tokens: ['yard', 'missing'] });
+
+    const refusal = new GraphQLRequestError('GraphQL error', 200, [
+      { message: 'scope unsupported', extensions: { code: 'FORBIDDEN' } },
+    ]);
+    h.gql.mockRejectedValueOnce(refusal);
+    await expect(hub.readMapGeofences(['yard'])).rejects.toBe(refusal);
+  });
+
+  it('makes no fence request without device read authority', async () => {
+    const hub = new DashboardHub({ resolver: newResolver(), authorities: ['location:read'] });
+    await expect(hub.readMapGeofences(['yard'])).resolves.toEqual([]);
+    expect(h.gql).not.toHaveBeenCalled();
+  });
+});
+
 describe('DashboardHub location channel', () => {
   it('reads the bound device position from device-state and reports it', async () => {
     h.gql.mockResolvedValue(page([sample()]));

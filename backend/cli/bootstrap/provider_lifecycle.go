@@ -43,6 +43,12 @@ type providerReceipt struct {
 	RevisionUID, PreviousRevisionUID                      types.UID
 	Objects                                               map[string]types.UID // Kind/name, all in Namespace
 	Operation                                             providerOperation
+	InstallRequest                                        string              `json:",omitempty"`
+	Generations                                           providerGenerations `json:",omitempty"`
+	Rotation                                              *providerRotation   `json:",omitempty"`
+	UsedRequests                                          []string            `json:",omitempty"`
+	// The last completed upgrade, carried through later rotations.
+	Lineage *providerUpgradeLineage `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -144,7 +150,12 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 			}
 			request, kind, version = s.Operation.Request, s.Operation.Kind, s.Version
 		}
-		if op := s.Operation; op.Request != request || op.Kind != kind || op.Target != expected.Operation.Target {
+		op := s.Operation
+		// Rotation starts only from a completed install, upgrade or rotation.
+		// The receipt carries the install request and the upgrade lineage
+		// that stamp the release across both.
+		starting := kind == "rotate" && op.Phase == completedPhase && (op.Kind == "install" || op.Kind == "upgrade" || op.Kind == "rotate") && op.Request != request
+		if op.Target != expected.Operation.Target || !starting && (op.Request != request || op.Kind != kind) {
 			if op.Phase != completedPhase {
 				return op.conflict()
 			}
@@ -183,7 +194,7 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	}
 	s := &l.state
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "upgrade") || !validProviderPhase(s.Operation.Phase) {
+	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
 	if !s.validUpgrade() {
@@ -347,7 +358,7 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	if live.Operation.Kind == "upgrade" {
 		live.Version = live.Operation.Upgrade.To
 	}
-	if live.Operation.Kind == "install" || live.Operation.Kind == "upgrade" {
+	if live.Operation.Kind == "install" || live.Operation.Kind == "upgrade" || live.Operation.Kind == "rotate" {
 		for _, key := range []string{"HTTPRoute/" + issuerRoute, "TLSRoute/" + consoleRoute} {
 			if live.Objects[key] == "" {
 				return ownershipError(key)
