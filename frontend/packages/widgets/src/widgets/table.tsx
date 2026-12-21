@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { openBoardLabel, useOpenBoard } from '../board-navigation';
+import { useDeviceNavigation } from '../board-navigation';
 
 // table — the latest value of every measurement the datasource carries, one row
 // per measurement name.
@@ -41,10 +41,11 @@ const headCell: CSSProperties = {
 export function Table({ widget, data }: WidgetProps) {
   const timeZone = useWidgetTimeZone();
   const words = tableStrings();
-  const openBoard = useOpenBoard(widget);
+  const navigation = useDeviceNavigation(widget);
+  const openBoard = navigation?.run;
   const rows = Object.values(data.latest).sort((a, b) => a.name.localeCompare(b.name));
   const title = optString(widget.options, 'title');
-  const openLabel = openBoard ? openBoardLabel() : undefined;
+  const openLabel = navigation?.label;
   // Round to a fixed number of decimals when configured; unset keeps the raw value
   // (formatValue's default). A live sensor value is otherwise a wall of digits.
   const precision = optNumber(widget.options, 'precision');

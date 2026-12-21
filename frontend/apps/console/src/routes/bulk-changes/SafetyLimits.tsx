@@ -8,7 +8,7 @@ import { FormField } from '@/components/ui/form-field';
 import { NumberField } from '@/components/ui/number-field';
 import { formatDuration } from '@/lib/format';
 import type { BulkChange } from '@/lib/api/bulk-changes';
-import type { BulkChangeCreateSafety } from '@/gql/device-management/graphql';
+import type { BulkChangeCreateSafety } from '@/gql/bulk-changes/graphql';
 
 export const limits = ['maxPostsPerSecond', 'failureThreshold', 'ambiguityThreshold', 'settleDeadlineSeconds'] as const;
 

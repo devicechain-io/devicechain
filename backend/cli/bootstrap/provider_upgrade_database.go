@@ -78,11 +78,7 @@ func (r *providerRollout) upgradeContract(ctx context.Context, d *providerConnec
 	err := rdb.ReadSnapshotDB(ctx, d.app, rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
 		snap := tx.Statement.Context
 		matches := func(m *rdb.RdbManager) bool {
-			if rdb.VerifyMigrationChain(snap, tx, d.area, m.Migrations, true) != nil {
-				return false
-			}
-			report, err := rdb.VerifyRuntimePrivileges(snap, tx, d.area, m.RuntimeGrants)
-			return err == nil && report.StampMatched && len(report.Extras) == 0
+			return provider.ExactRelease(snap, tx, d.area, m.Migrations, m.RuntimeGrants)
 		}
 		var err error
 		ready, err = r.upgradeLedger(m, index, matches)

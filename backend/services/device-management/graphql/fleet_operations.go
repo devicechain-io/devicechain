@@ -784,6 +784,12 @@ func (r *FleetOperationLineResolver) Attempts() int32       { return r.M.Attempt
 func (r *FleetOperationLineResolver) LastErrorCode() *string {
 	return fleetStr(r.M.LastErrorCode)
 }
+func (r *FleetOperationLineResolver) LastErrorAt() *string {
+	if !r.M.LastErrorAttempt.Valid || r.M.LastErrorAttempt.Int32 != r.M.Attempts {
+		return nil
+	}
+	return fleetTime(r.M.LastErrorAt.Valid, r.M.LastErrorAt.Time)
+}
 func (r *FleetOperationLineResolver) OverrideChanged() bool { return r.M.OverrideChanged }
 func (r *FleetOperationLineResolver) ResolvedBy() *string   { return util.NullStr(r.M.ResolvedBy) }
 func (r *FleetOperationLineResolver) ResolvedAt() *string {

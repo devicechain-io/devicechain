@@ -6,8 +6,10 @@
 package provider
 
 import (
+	"encoding/json"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-fleet/schema"
@@ -55,6 +57,7 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	// Exactly the target release.
 	require.NoError(t, exact(target))
 	require.True(t, grantsMatch(RuntimeGrants()))
+	require.True(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 
 	// A shorter chain is not this database: a target-only ID is recorded. The
 	// serving pods' rolling check tolerates later additive IDs; the ledger
@@ -62,6 +65,7 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	older := target[:len(target)-1]
 	require.ErrorIs(t, exact(older), rdb.ErrChainNotApplied)
 	require.NoError(t, rdb.VerifyMigrationChain(ctx, runtime, "fleet", older, false))
+	require.False(t, ExactRelease(ctx, runtime, "fleet", older, RuntimeGrants()), "the source must not match a database at the target")
 
 	// A chain naming an ID the database never applied is refused both ways.
 	future := append(slices.Clone(target), &gormigrate.Migration{ID: "zz-not-applied"})
@@ -72,11 +76,94 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	fewer := slices.Clone(RuntimeGrants())
 	require.Greater(t, len(fewer), 1)
 	require.False(t, grantsMatch(fewer[:len(fewer)-1]))
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, fewer[:len(fewer)-1]))
+	// The same privileges stamped by another manifest's job are not this
+	// release. Only the stamp tells them apart.
+	var stamp string
+	require.NoError(t, f.fleet.Gorm.Raw("SELECT obj_description('fleet'::regnamespace, 'pg_namespace')").Row().Scan(&stamp))
+	digest := rdb.ManifestDigest(RuntimeGrants())
+	require.Contains(t, stamp, digest)
+	restamp := func(comment string) {
+		require.NotContains(t, comment, "'")
+		require.NoError(t, f.fleet.Gorm.Exec("COMMENT ON SCHEMA fleet IS '"+comment+"'").Error)
+	}
+	restamp(strings.Replace(stamp, digest, rdb.ManifestDigest(fewer[:len(fewer)-1]), 1))
+	report, err := rdb.VerifyRuntimePrivileges(ctx, runtime, "fleet", RuntimeGrants())
+	require.NoError(t, err)
+	require.Empty(t, report.Extras)
+	require.False(t, report.StampMatched)
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+	restamp(stamp)
+	require.True(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+
+	// A ledger recording an ID this release does not know is a later or a
+	// foreign release. The additive check passes it; the exact one must not.
+	table := rdb.QuoteIdentifier("fleet") + "." + rdb.QuoteIdentifier(rdb.MigrationTableName("fleet"))
+	require.NoError(t, f.fleet.Gorm.Exec("INSERT INTO "+table+" (id) VALUES ('zz-unknown')").Error)
+	require.NoError(t, rdb.VerifyMigrationChain(ctx, runtime, "fleet", target, false))
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+	require.NoError(t, f.fleet.Gorm.Exec("DELETE FROM "+table+" WHERE id = 'zz-unknown'").Error)
+	require.True(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 
 	// A hole in the recorded ledger is never exactly a release.
-	table := rdb.QuoteIdentifier("fleet") + "." + rdb.QuoteIdentifier(rdb.MigrationTableName("fleet"))
 	middle := target[len(target)/2].ID
 	require.NoError(t, f.fleet.Gorm.Exec("DELETE FROM "+table+" WHERE id = ?", middle).Error)
 	require.ErrorIs(t, exact(target), rdb.ErrChainNotApplied)
 	require.ErrorIs(t, exact(older), rdb.ErrChainNotApplied, "a ledger with a hole must not pass for the source either")
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+}
+
+// An upgrade proves adoption isolation against the qualified source's grant
+// manifest, the one dcctl supplies, not this build's. A database granted
+// this build's manifest passes against that manifest and fails against
+// another one.
+func TestFleetPGUpgradeAdoptionUsesTheSuppliedManifest(t *testing.T) {
+	f := newInstallFixture(t)
+	f.prepare(t)
+	ctx := t.Context()
+	// An upgrade starts from an install whose adoption was activated.
+	require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+	const differ = "fleet runtime privileges differ from this release"
+	require.Empty(t, f.VerifyUpgradeAdoption(ctx, "a", installKey, RuntimeGrants()).Problems)
+	source := slices.Clone(RuntimeGrants())
+	require.Greater(t, len(source), 1)
+	r := f.VerifyUpgradeAdoption(ctx, "a", installKey, source[:len(source)-1])
+	require.Contains(t, r.Problems, differ)
+	require.NotEqual(t, "adoption verified", r.State)
+	// The source check leaves no session behind to block the next proof.
+	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+}
+
+// A database report carries dcctl's own words only. A server error raised
+// inside the activation, and a login refused with the password in hand,
+// reach the report as a fixed problem; neither the server's text nor a
+// password does.
+func TestFleetPGReportsCarryNoServerText(t *testing.T) {
+	f := newInstallFixture(t)
+	f.prepare(t)
+	ctx := t.Context()
+	const canary = "canary-7f3e9c41"
+	db := f.fleet.Gorm
+	require.NoError(t, db.Exec(`CREATE FUNCTION public.zz_canary() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION '`+canary+`'; END$$`).Error)
+	require.NoError(t, db.Exec(`CREATE TRIGGER zz_canary BEFORE INSERT ON fleet.provider_adoption_plans FOR EACH ROW EXECUTE FUNCTION public.zz_canary()`).Error)
+	require.ErrorContains(t, db.Exec(`INSERT INTO fleet.provider_adoption_plans (digest, project_id, cluster_id, instance_id, actor_incarnation, expires_at) VALUES ('x','a','','','','-infinity')`).Error, canary)
+	clean := func(r DatabaseReport) {
+		t.Helper()
+		raw, err := json.Marshal(r)
+		require.NoError(t, err)
+		for _, secret := range []string{canary, f.Fleet.OwnerPassword, f.Fleet.RuntimePassword, f.Identity.OwnerPassword, f.Identity.RuntimePassword} {
+			require.NotContains(t, string(raw), secret)
+		}
+	}
+	r := f.ActivateAdoption(ctx, "a", installKey, alwaysOffline)
+	require.Equal(t, []string{"adoption probe preparation failed"}, r.Problems)
+	clean(r)
+	require.NoError(t, db.Exec(`DROP TRIGGER zz_canary ON fleet.provider_adoption_plans`).Error)
+	require.NoError(t, db.Exec(`DROP FUNCTION public.zz_canary()`).Error)
+
+	d := f.InstallDatabases
+	d.Fleet.RuntimePassword = canary + "-0123456789abcdef0123456789abcdef"
+	r = d.VerifyDatabases(ctx, Prepared)
+	require.Contains(t, r.Problems, "fleet runtime verified TLS connection or authentication failed")
+	clean(r)
 }

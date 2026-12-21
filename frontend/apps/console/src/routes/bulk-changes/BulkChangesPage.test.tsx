@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BulkChangesQuery } from '@/gql/device-management/graphql';
+import type { BulkChangesQuery } from '@/gql/bulk-changes/graphql';
 
 const gql = vi.hoisted(() => vi.fn());
 vi.mock('@/auth/AuthProvider', () => ({

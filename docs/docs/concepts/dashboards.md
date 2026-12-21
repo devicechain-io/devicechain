@@ -12,8 +12,17 @@ Available: the canvas editor (with undo and redo, duplicate, and copy and paste 
 Planned: richer data source selectors for relationship-graph traversal, per-breakpoint layout editing, and additional widgets.
 :::
 
-To add drill-down, set **Published board token** and **Device slot on destination board** on a supported widget.
-A table row, map marker or card can then open that published board with the selected device in the slot.
+## Drill down within a dashboard {#dashboard-states}
+
+Open **States** in the console editor and add a state for the detail view. Each state has its own widgets, and the dashboard uses the same grid settings and look across its states. To make the detail view follow the device you clicked, configure a detail widget with a device slot, then choose that slot under **Clicked device slot**. Other detail widgets can reuse it with **Use the clicked device**.
+
+Switch back to **Overview**, select a table, fleet table, alarm table, map, or latest-value card, and set **On device click, open state**. Choose **Preview drill-down** to try the action with synthetic data. In the console and `/dash`, **Back** or a breadcrumb returns to an earlier state. The URL remembers the path and chosen devices, and reopening it checks device access again. To open a different published dashboard instead, use **Published board token** and **Device slot on destination board**.
+
+For a public share link, a latest-value card can open a detail state that uses the public viewer’s supported widgets. The link freezes the reachable states and may show only the device and measurement pairs already shown in the overview. **Copy detail link** copies the URL for the current state with the share credential in its fragment.
+
+## Full-page layout {#full-page-layout}
+
+Choose **Full page** under **Page layout** to fill the viewport and hide the app chrome. The dashboard keeps its Depth look and displays the state breadcrumbs when you drill down. **Exit full page** returns to the standard view in the console or signed-in `/dash`. Broadcast shows continue to use their scene layouts in kiosk mode.
 
 ## The canvas
 
@@ -239,6 +248,12 @@ The address can carry parameters, so a bookmark or a wall display opens the righ
 | `every` | seconds, 10 to 3600 | How long each board of a `rotate` playlist shows. 60 when absent. |
 
 A parameter with an unrecognized value is ignored and a warning is written to the browser console; the board still loads with that setting at its default.
+
+#### Wallboard evidence {#wallboard-evidence}
+
+Enable **Include view context in board downloads** in the console dashboard editor and publish the board. In the signed-in dashboard viewer, **Download board data** packages the visible widgets' available CSV and PNG files into a ZIP. It also includes `board-context.json` with the capture time, the active selection made in the viewer, the board's time window, and the last successful update. Paused and fixed windows record their start and end in UTC. Live boards record the rolling span. Some widgets have their own time windows, so use the files alongside the board context.
+
+**Refresh data** requests new data for the current selection and range, including when the board is paused. A failed feed shows a stale-data message. Kiosk mode with controls shows the evidence buttons alongside fullscreen, and an opted-in board in a playlist retries a failed connection-related preload at the next switch. Use the standard dashboard view to download evidence from a board that also has a broadcast show.
 
 #### Playlists {#playlists}
 

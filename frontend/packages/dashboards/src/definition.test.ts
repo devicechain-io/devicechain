@@ -35,6 +35,19 @@ describe('parseDashboardDefinition', () => {
     expect(def.widgets).toEqual([]);
   });
 
+  it('keeps wallboard evidence opt-in and retains other stored fields on save', () => {
+    const original = { widgets: [], futureDisplay: { mode: 'auto' } };
+    expect(JSON.parse(serializeDefinition(parseDashboardDefinition(original)))).not.toHaveProperty('wallboardEvidence');
+    const enabled = parseDashboardDefinition({ ...original, wallboardEvidence: true });
+    expect(enabled.wallboardEvidence).toBe(true);
+    expect(JSON.parse(serializeDefinition({ ...enabled, title: 'Updated' }))).toMatchObject({
+      ...original, title: 'Updated', wallboardEvidence: true,
+    });
+    expect(JSON.parse(serializeDefinition({ ...enabled, wallboardEvidence: false }))).toMatchObject({
+      ...original, wallboardEvidence: false,
+    });
+  });
+
   it('coerces the grid (clamps columns and minCellSize, per-axis gutter, per-side padding) and sizing', () => {
     const def = parseDashboardDefinition({
       widgets: [],

@@ -377,6 +377,7 @@ stage_fleetpg() {
   # 🔴 The COUNT of passed TestFleetPG* tests is asserted, not just the exit status: without the
   # tag the tests are not compiled, so a mistyped tag reports success over an empty suite. The floor
   # is per PACKAGE (schema, provider, writerslot, opjournal, commitpoint): one package's tests running does not vouch for the other's,
+  # and `provider` includes its fleet-provider command, whose startup check needs a real server too,
   # and a package that stopped compiling its tagged files would otherwise hide behind the rest.
   # Raise a floor when tests are added; never lower it.
   # `pipefail` keeps go test's own status.
@@ -386,7 +387,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider | record_fleetpg_count provider TestFleetPG 93 30 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 97 34 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -430,7 +431,7 @@ stage_snapshot_planner() {
     env DC_FLEET_PG_DSN="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
       python3 "$ROOT/hack/f6m-pg-controls.py" --pg-major "$f6m_major" \
         --image-id "$(docker inspect --format '{{.Image}}' "$CONTAINER")" --output "$f6m_report" &&
-      "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGSnapshotPlan 28 28 < "$f6m_report/clean.jsonl"
+      "$ROOT/hack/check-fleetpg-count.sh" TestFleetPGSnapshotPlan 29 29 < "$f6m_report/clean.jsonl"
   ) || {
     echo "device-management's snapshot-planner real-Postgres suite FAILED" >&2
     exit 1

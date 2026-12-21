@@ -12,8 +12,17 @@ Disponible: el editor de lienzo (canvas), con deshacer y rehacer, duplicar, y co
 Planeado: selectores de fuente de datos con recorrido del grafo de relaciones, edición del diseño por punto de quiebre y más widgets.
 :::
 
-Para abrir un panel de detalle, configura **Token del panel publicado** y **Ranura de dispositivo en el panel de destino** en un widget compatible.
-Una fila de tabla, un marcador del mapa o una tarjeta puede abrir ese panel publicado con el dispositivo elegido en la ranura.
+## Navegar a un detalle dentro del panel {#dashboard-states}
+
+Abre **Estados** en el editor de la consola y añade un estado para la vista de detalle. Cada estado tiene sus propios widgets, y todos comparten la configuración de cuadrícula y la apariencia del panel. Para mostrar el dispositivo seleccionado, configura un widget de detalle con una ranura de dispositivo y elígela en **Ranura para el dispositivo seleccionado**. Los demás widgets de detalle pueden reutilizarla con **Usar el dispositivo seleccionado**.
+
+Vuelve a **Resumen**, selecciona una tabla, una tabla de flota, una tabla de alarmas, un mapa o una tarjeta de último valor, y configura **Abrir estado al seleccionar un dispositivo**. Usa **Probar la navegación de detalle** para ensayar con datos sintéticos. En la consola y en `/dash`, **Atrás** o la ruta de navegación devuelve a un estado anterior. La URL guarda la ruta y los dispositivos seleccionados. Al abrirla se vuelve a comprobar el acceso a los dispositivos. Para abrir otro panel publicado, usa **Token del panel publicado** y **Ranura de dispositivo en el panel de destino**.
+
+En un enlace público, una tarjeta de último valor puede abrir un estado de detalle con los widgets que admite el visor público. El enlace fija los estados accesibles y solo muestra pares de dispositivo y medida que ya aparecen en el resumen. **Copiar enlace de detalle** copia la URL del estado actual con la credencial en el fragmento.
+
+## Diseño de página completa {#full-page-layout}
+
+En **Diseño de página**, elige **Página completa** para ocupar toda el área visible y ocultar los controles de la aplicación. El panel conserva el aspecto Depth y muestra la ruta de navegación al abrir un detalle. **Salir de la página completa** devuelve a la vista estándar en la consola o en `/dash` con sesión iniciada. Las emisiones conservan el diseño de sus escenas en modo quiosco.
 
 ## El lienzo
 
@@ -240,6 +249,12 @@ La dirección puede llevar parámetros, de modo que un marcador o una pantalla d
 | `every` | segundos, de 10 a 3600 | Cuánto tiempo se muestra cada panel de una lista `rotate`. 60 si falta. |
 
 Un parámetro con un valor no reconocido se ignora y se escribe un aviso en la consola del navegador; el panel se carga igualmente con ese ajuste en su valor por defecto.
+
+#### Evidencias del tablero de operaciones {#wallboard-evidence}
+
+Activa **Incluir el contexto de la vista en las descargas del tablero** en el editor de tableros de la consola y publica el tablero. En el visor con sesión iniciada, **Descargar datos del panel** agrupa en un ZIP los archivos CSV y PNG disponibles de los widgets visibles. También incluye `board-context.json` con la hora de captura, la selección activa hecha en el visor, el intervalo del tablero y la última actualización correcta. Los intervalos pausados y fijos registran el inicio y el fin en UTC. Los tableros en directo registran la duración del intervalo móvil. Algunos widgets tienen su propio intervalo, por lo que conviene consultar los archivos junto con el contexto del tablero.
+
+**Actualizar datos** solicita datos para la selección y el intervalo actuales, incluso cuando el tablero está en pausa. Si falla una fuente, aparece un mensaje de datos desactualizados. En el modo quiosco con controles, los botones de evidencias aparecen junto al de pantalla completa. Si falla la precarga por un problema de conexión, la lista de reproducción vuelve a intentarlo al cambiar desde un tablero con la opción activada. Usa la vista estándar del tablero para descargar evidencias de un tablero que también tenga una presentación.
 
 #### Listas de reproducción {#playlists}
 

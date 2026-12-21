@@ -134,6 +134,25 @@ describe('the rotation', () => {
     expect(shownToken()).toBe('b');
   });
 
+  it('retries an opted-in wallboard’s failed preload at the cut after the connection returns', async () => {
+    const a = boardOf('Board A');
+    a.definition.wallboardEvidence = true;
+    const results: Record<string, Result | Error> = {
+      a: { loaded: a }, b: new Error('network'), c: { loaded: boardOf('Board C') },
+    };
+    const { load } = setup({ results });
+    await flush();
+    await advance(21_000);
+    expect(load.mock.calls).toEqual([['a'], ['b']]);
+    expect(shownToken()).toBe('a');
+
+    results.b = { loaded: boardOf('Board B') };
+    await advance(9_000);
+    expect(load.mock.calls).toEqual([['a'], ['b'], ['b']]);
+    expect(shownToken()).toBe('b');
+    expect(document.querySelector('[data-rotate-note]')).toBeNull();
+  });
+
   it('reads a short interval at once, since the whole of it is inside the lead', async () => {
     const { load } = setup({ everySeconds: 10 });
     await flush();

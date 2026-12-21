@@ -5,20 +5,25 @@ import { Button } from './controls/base';
 import { Select } from './controls/select';
 import { isValidToken } from '@devicechain/client';
 import type { BoardTarget, SlotDefinition, WidgetInstance } from '@devicechain/dashboards';
+import { widgetStateTarget } from '@devicechain/dashboards';
 import { css, fontVar, optString, spaceVar, useCandidates, useWidgetSelect, viewerLocale } from '@devicechain/widget-sdk';
 import { createContext, useContext, useId } from 'react';
 
 
 export const OpenBoardContext = createContext<((target: BoardTarget) => void) | undefined>(undefined);
+export const PushStateContext = createContext<{ label: string; open: (id: string, token: string) => void } | undefined>(undefined);
 
-export function useOpenBoard(widget: WidgetInstance): ((deviceToken: string) => void) | undefined {
+export function useDeviceNavigation(widget: WidgetInstance): { run: (deviceToken: string) => void; label: string } | undefined {
   const open = useContext(OpenBoardContext);
+  const push = useContext(PushStateContext);
+  const state = widgetStateTarget(widget);
+  if (push && state) return { run: (token) => push.open(state, token), label: push.label };
   const boardToken = optString(widget.options, 'openBoard');
   const slot = optString(widget.options, 'openBoardSlot')?.trim();
   if (!open || !boardToken || !isValidToken(boardToken) || !slot) return undefined;
-  return (deviceToken) => {
+  return { label: openBoardLabel(), run: (deviceToken) => {
     if (isValidToken(deviceToken)) open({ boardToken, slot, deviceToken });
-  };
+  } };
 }
 
 export function openBoardLabel() {
@@ -41,8 +46,8 @@ function pickerWords() {
   }
 }
 
-export function OpenBoardButton({ open }: { open: () => void }) {
-  return <Button type="button" onClick={open}>{openBoardLabel()}</Button>;
+export function OpenBoardButton({ open, label }: { open: () => void; label: string }) {
+  return <Button type="button" onClick={open}>{label}</Button>;
 }
 
 export function BoardDevicePicker({ name, slot }: { name: string; slot: SlotDefinition }) {
