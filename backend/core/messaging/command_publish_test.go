@@ -51,10 +51,11 @@ func TestGuardedCommandPublishRefusesAPassedStartDeadline(t *testing.T) {
 			ctx := core.WithTenant(t.Context(), "acme")
 			_, publish, err := writer.PrepareDeviceSend(ctx, "pump", Message{Value: []byte("command")})
 			require.NoError(t, err)
-			startBy := time.Now().Add(pause / 2)
-			time.Sleep(pause) // the sender is paused between its grant and the wire
+			// Granted one pause ago with half a pause to start: the sender was
+			// paused between its grant and the wire for longer than its budget.
+			startBy := time.Now().Add(-pause).Add(pause / 2)
 			if tc.fresh {
-				startBy = time.Now().Add(pause / 2)
+				startBy = time.Now().Add(pause / 2) // re-based after the pause
 			}
 			outcome, receipt, err := publish(startBy)
 			info, ierr := nmgr.js.StreamInfo(StreamName(nmgr.Microservice.InstanceId, streams.DeviceCommands))
