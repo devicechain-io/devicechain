@@ -1,0 +1,247 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// ReplacementBoundary is deliberately unwired until closure, transport
+// drainage and rollout qualification ship. Exchange contacts the named owner
+// outside DM transactions. Qualify must pin current compatibility and drain
+// evidence locally through commit. No flag or elapsed time can provide it.
+type ReplacementBoundary interface {
+	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
+	Drain(context.Context, unitswap.Binding) error
+	Qualify(*gorm.DB, unitswap.Binding) error
+}
+
+// UnitReplacement doubles as the outbox. NULL generation requests closure,
+// a committed generation requests release. Each missing receipt is retryable.
+// Never persist the incoming credential material in this record.
+type UnitReplacement struct {
+	TenantId                          string `gorm:"primaryKey;uniqueIndex:uix_unit_expected"`
+	Operation                         string `gorm:"primaryKey"`
+	DeviceID                          uint   `gorm:"uniqueIndex:uix_unit_expected"`
+	Expected                          uint   `gorm:"uniqueIndex:uix_unit_expected"`
+	Actor                             string
+	PreparedAt                        time.Time
+	CommandsClosed, UpdatesClosed     *time.Time
+	QualifiedXid                      *string
+	Generation                        *uint
+	CommandsReleased, UpdatesReleased *time.Time
+}
+
+func (op UnitReplacement) binding() unitswap.Binding {
+	return unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Operation: op.Operation}
+}
+
+// Lock order for all DM unit writers: device, operation (including INSERT),
+// then the writer's own rows. Read the journal after the device lock wait.
+func lockUnit(tx *gorm.DB, id uint) (uint, error) {
+	if _, err := rdb.LockPinned[Device](tx, id, "UPDATE"); err != nil {
+		return 0, err
+	}
+	var generation uint
+	err := tx.Unscoped().Model(&DeviceReplacement{}).Where("device_id = ?", id).Select("COALESCE(MAX(id), 0)").Scan(&generation).Error
+	return generation, err
+}
+
+// AdmitUnit is the transaction-local admission point for enrollment and
+// other device-owned work. The device lock also protects a missing operation.
+func AdmitUnit(tx *gorm.DB, id, expected uint) error {
+	gen, err := lockUnit(tx, id)
+	if err != nil {
+		return err
+	}
+	if gen != expected {
+		return unitswap.ErrBlocked
+	}
+	return requireReleased(tx, id)
+}
+
+func requireReleased(tx *gorm.DB, id uint) error {
+	var n int64
+	if err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND (commands_released IS NULL OR updates_released IS NULL)", id).Count(&n).Error; err != nil {
+		return err
+	}
+	if n != 0 {
+		return unitswap.ErrBlocked
+	}
+	return nil
+}
+
+func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume *unitswap.Binding) (UnitReplacement, error) {
+	var op UnitReplacement
+	if api.Replacement == nil {
+		return op, unitswap.ErrUnavailable
+	}
+	db := api.RDB.DB(ctx)
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return op, gorm.ErrInvalidTransaction
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		gen, err := lockUnit(tx, d.ID)
+		if err != nil {
+			return err
+		}
+		if resume != nil {
+			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen {
+				return unitswap.ErrBlocked
+			}
+			if err := operationRow(tx, *resume).Take(&op).Error; err != nil {
+				return err
+			}
+			if op.Actor != actor || op.Generation != nil {
+				return unitswap.ErrBlocked
+			}
+			return nil
+		}
+		if err := requireReleased(tx, d.ID); err != nil {
+			return err
+		}
+		at, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		op = UnitReplacement{TenantId: d.TenantId, Operation: uuid.NewString(), DeviceID: d.ID, Expected: gen, Actor: actor, PreparedAt: at}
+		if err := op.binding().Validate(ctx); err != nil {
+			return err
+		}
+		return tx.Create(&op).Error
+	})
+	return op, err
+}
+
+func operationRow(tx *gorm.DB, b unitswap.Binding) *gorm.DB {
+	return tx.Model(&UnitReplacement{}).Where("tenant_id = ? AND operation = ? AND device_id = ? AND expected = ?", b.Tenant, b.Operation, b.DeviceID, b.Expected)
+}
+
+// Record each reply separately. A lost response replays the same owner
+// operation. Concurrent outbox drivers may only fill the same empty slot.
+func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
+	b := op.binding()
+	if err := b.Validate(ctx); err != nil {
+		return err
+	}
+	if api.Replacement == nil {
+		return unitswap.ErrUnavailable
+	}
+	var generation uint
+	if op.Generation != nil {
+		generation = *op.Generation
+		if generation <= op.Expected {
+			return unitswap.ErrBlocked
+		}
+	}
+	var failures error
+	for _, owner := range []string{unitswap.Commands, unitswap.Updates} {
+		column, stamp := "commands_closed", op.CommandsClosed
+		if owner == unitswap.Updates {
+			column, stamp = "updates_closed", op.UpdatesClosed
+		}
+		if generation != 0 {
+			column, stamp = "commands_released", op.CommandsReleased
+			if owner == unitswap.Updates {
+				column, stamp = "updates_released", op.UpdatesReleased
+			}
+		}
+		if stamp != nil {
+			continue
+		}
+		ack, err := api.Replacement.Exchange(ctx, owner, b, generation)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if ack != (unitswap.Receipt{Binding: b, Owner: owner, Generation: generation}) {
+			return unitswap.ErrBlocked
+		}
+		db := operationRow(api.RDB.DB(ctx), b)
+		if generation == 0 {
+			db = db.Where("generation IS NULL")
+		} else {
+			db = db.Where("generation = ?", generation)
+		}
+		result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return unitswap.ErrBlocked
+		}
+	}
+	return failures
+}
+
+// RecoverReplacements redelivers unacknowledged owner requests for one
+// tenant. A prepared swap still needs an explicit retry with credential
+// input. A committed one only reopens owners, never remints the credential.
+func (api *Api) RecoverReplacements(ctx context.Context) error {
+	if _, ok := core.TenantFromContext(ctx); !ok {
+		return core.ErrNoTenant
+	}
+	if api.Replacement == nil {
+		return unitswap.ErrUnavailable
+	}
+	var pending []UnitReplacement
+	if err := api.RDB.DB(ctx).Where("commands_closed IS NULL OR updates_closed IS NULL OR (generation IS NOT NULL AND (commands_released IS NULL OR updates_released IS NULL))").Find(&pending).Error; err != nil {
+		return err
+	}
+	var failures error
+	for _, op := range pending {
+		failures = errors.Join(failures, api.exchangeUnit(ctx, op))
+	}
+	return failures
+}
+
+func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
+	gen, err := lockUnit(tx, b.DeviceID)
+	if err != nil {
+		return err
+	}
+	if gen != b.Expected {
+		return unitswap.ErrBlocked
+	}
+	var op UnitReplacement
+	if err := operationRow(tx, b).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&op).Error; err != nil {
+		return err
+	}
+	if op.Generation != nil || op.CommandsClosed == nil || op.UpdatesClosed == nil {
+		return unitswap.ErrBlocked
+	}
+	if err := api.Replacement.Qualify(tx, b); err != nil {
+		return err
+	}
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT set_config('devicechain.replacement_operation', ?, true)", b.Operation).Error; err != nil {
+			return err
+		}
+		return operationRow(tx, b).Update("qualified_xid", gorm.Expr("pg_current_xact_id()::text")).Error
+	}
+	return nil
+}
+
+func commitUnit(tx *gorm.DB, b unitswap.Binding, generation uint) error {
+	if generation <= b.Expected {
+		return unitswap.ErrBlocked
+	}
+	result := operationRow(tx, b).Where("generation IS NULL").Update("generation", generation)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return unitswap.ErrBlocked
+	}
+	return nil
+}

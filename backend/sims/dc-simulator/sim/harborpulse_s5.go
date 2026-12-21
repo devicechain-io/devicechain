@@ -16,6 +16,17 @@ type ScenarioS5 struct {
 	OTA           ScenarioOTA            `json:"ota"`
 	RestoreDrains []ScenarioRestoreDrain `json:"restoreDrains,omitempty"`
 	Replacement   *ScenarioReplacement   `json:"replacement,omitempty"`
+	// ReplacementWithheld records the build's refusal of the scheduled replacement while
+	// replaceDevice is withheld (HarborpulseReplacementWithheld). Never set beside Replacement.
+	ReplacementWithheld *ScenarioReplacementWithheld `json:"replacementWithheld,omitempty"`
+}
+
+// ScenarioReplacementWithheld is the refusal the scheduled replacement met: the gauge keeps
+// reporting on its original credential, which the refusal must have left untouched.
+type ScenarioReplacementWithheld struct {
+	Device  string `json:"device"`
+	At      string `json:"at"`
+	Refusal string `json:"refusal"`
 }
 
 type ScenarioOTA struct {
@@ -91,6 +102,10 @@ func (s *harborpulse) s5Ledger() *ScenarioS5 {
 		r := *out.Replacement
 		r.RetiredCredentialTokens = append([]string(nil), r.RetiredCredentialTokens...)
 		out.Replacement = &r
+	}
+	if out.ReplacementWithheld != nil {
+		w := *out.ReplacementWithheld
+		out.ReplacementWithheld = &w
 	}
 	return &out
 }

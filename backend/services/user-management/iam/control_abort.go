@@ -266,7 +266,10 @@ func (c *Coordinator) resumeAbort(ctx context.Context, row journalRequest, gener
 			if err := row.key().request(tx).UpdateColumns(map[string]any{"phase": abortedActivation, "finished_at": now, "updated_at": now, "lease_owner": nil, "lease_until": nil}).Error; err != nil {
 				return err
 			}
-			return row.startReturn(tx, now, p)
+			if err := row.startReturn(tx, now, p); err != nil {
+				return err
+			}
+			return settleInterval(tx, row.TenantId, row.Incarnation)
 		})
 	}
 	if !set.complete(abortingActivation, v) {

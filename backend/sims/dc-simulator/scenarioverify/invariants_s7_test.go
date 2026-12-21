@@ -167,7 +167,7 @@ func TestS7ReadDocumentsMatchServedSchemas(t *testing.T) {
 }
 
 func TestS7AllowsOnlyKnownS5ExtraDevice(t *testing.T) {
-	o := cleanDay().observe()
+	o := availableDay().observe()
 	o.S5.Replacement.Records = nil
 	o.S7.A.Devices = append(o.S7.A.Devices, S7Device{ID: "s5-extra", Token: sim.HarborpulseReplacementSeparateDevice, ExternalID: "PAW-GAUGE-NORTH-3-NEW", Description: sim.HarborpulseTenantDescription(o.S7.TenantA)})
 	o.S7.ObservedA = o.S7.A

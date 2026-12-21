@@ -184,8 +184,8 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		if err != nil {
 			return err
 		}
-		if !row.atPlacement(place) {
-			return nil
+		if ok, err := row.continuous(db, place); err != nil || !ok {
+			return err
 		}
 		status.Active, status.Fenced, status.Effective = true, false, control.ModeEnforce
 		return nil

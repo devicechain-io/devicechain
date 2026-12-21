@@ -91,6 +91,8 @@ ALTER TABLE ONLY "command-delivery".tenant_usage_command_stripes
  ADD CONSTRAINT tenant_usage_command_stripes_pkey PRIMARY KEY (tenant_id, day, writer);
 ALTER TABLE ONLY "command-delivery".tenant_usage_commands
  ADD CONSTRAINT tenant_usage_commands_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "command-delivery".unit_admission_gates
+ ADD CONSTRAINT unit_admission_gates_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "command-delivery".usage_command_coverage
  ADD CONSTRAINT usage_command_coverage_pkey PRIMARY KEY (singleton);
 CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
@@ -1065,6 +1067,15 @@ CREATE TABLE "command-delivery".tenant_usage_commands (
  day date NOT NULL,
  count bigint NOT NULL,
  CONSTRAINT tenant_usage_commands_count_check CHECK ((count >= 0))
+);
+CREATE TABLE "command-delivery".unit_admission_gates (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ generation bigint DEFAULT 0 NOT NULL,
+ operation character varying(36) DEFAULT ''::character varying NOT NULL,
+ closed_at timestamp with time zone,
+ released_at timestamp with time zone,
+ expected bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "command-delivery".usage_command_coverage (
  singleton boolean NOT NULL,
