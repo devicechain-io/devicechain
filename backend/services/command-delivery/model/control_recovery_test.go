@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"crypto/ed25519"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +145,11 @@ func TestClaimsV20CDAbortFailsClosed(t *testing.T) {
 			}
 			_, err := api.ApplyControlOperation(ctx, abortRequest(t, op, "cancel"))
 			require.Error(t, err)
+			if strings.HasPrefix(damage, "UPDATE control_admission_policies") {
+				require.ErrorIs(t, err, errAbortProjectionMismatch, "refused for the projection, not for another reason")
+			} else {
+				require.NotErrorIs(t, err, errAbortProjectionMismatch)
+			}
 			var n int64
 			require.NoError(t, db.Model(&j.ActivationAbort{}).Count(&n).Error)
 			require.Zero(t, n)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -18,6 +19,10 @@ import (
 )
 
 var errControlDeferred = errors.New("control admission could not be verified, retry the command")
+
+// errAbortProjectionMismatch refuses an ABORT whose projection no longer
+// matches the release it would restore. It is a deferral like any other.
+var errAbortProjectionMismatch = fmt.Errorf("%w: the projection does not match the release an abort would restore", errControlDeferred)
 
 // Only isolated fixtures supply a boundary. Dormant writers must never wait
 // for a policy lock, even if the evidence pool or journal is unavailable.

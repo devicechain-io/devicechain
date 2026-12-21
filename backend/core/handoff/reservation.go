@@ -143,9 +143,13 @@ func (a Authorization) Grants(begin Digest, holder Producer) bool {
 // command-delivery's in-process implementation also checks the activation
 // and any hold again before the write. A remote implementation, one whose
 // right crosses a process boundary, would not: it must make the same check
-// at the store before it may stand in for this one, and it would fix the start
-// deadline on its own clock as the signed reply arrives, from the reply's
-// Remaining, so no clock but its own is ever compared with that instant.
+// at the store before it may stand in for this one. It would fix the start
+// deadline on its own clock, so no clock but its own is ever compared with
+// that instant, and it would fix it conservatively, under the rule Reservation
+// states for Remaining: from the moment it SENT the begin, not the moment the
+// reply arrived, minus the clock uncertainty it can bound, and refusing a
+// reply it cannot bound. A deadline taken from the reply's arrival would add
+// the reply's transit time to the budget.
 type SendOnce interface {
 	// Authorization returns CD's signed answer and grants nothing. The holder
 	// verifies the envelope and Grants before Consume. If either fails it does

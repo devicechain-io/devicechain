@@ -142,3 +142,24 @@ func remapCommandAlias(t *testing.T, c *Client) {
 		{Name: proto.String("Setpoint"), Alias: proto.Uint64(77), Datatype: proto.Uint32(datatypeInt8), Value: &sppb.Payload_Metric_IntValue{IntValue: 1}},
 	}})})
 }
+
+// A guarded rebirth passes its last check, then waits on the session tracker's
+// lock to mark the rebirth. If its start deadline passes during that wait it
+// publishes nothing: the deadline is checked again after the lock, at the last
+// point before the publish this process controls.
+func TestGuardedCommandStartDeadlineHoldsAfterTheSessionLock(t *testing.T) {
+	c, mqttClient, _ := bornClient(t, enabledCommands())
+	ref, err := c.LookupMetric(wireNodeT, "Setpoint")
+	require.NoError(t, err)
+	node := CommandTarget{Group: ref.Target.Group, Node: ref.Target.Node}
+	const budget = 100 * time.Millisecond
+	_, err = c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (handoff.SendOnce, error) {
+		return testCommandPermit(func(send func(time.Time) error) error {
+			c.sessions.mu.Lock() // a rebirth answer holds the tracker past the deadline
+			time.AfterFunc(4*budget, c.sessions.mu.Unlock)
+			return send(time.Now().Add(budget))
+		}), nil
+	})
+	require.ErrorIs(t, err, ErrCommandAuthorization)
+	require.Empty(t, mqttClient.sentTo(node.Topic()), "published after the start deadline")
+}

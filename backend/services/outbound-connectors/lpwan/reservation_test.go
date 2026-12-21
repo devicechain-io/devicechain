@@ -265,12 +265,16 @@ func TestReservedEnqueueSettlesBeforeWaitingForDeviceAck(t *testing.T) {
 	}
 }
 
+// The start deadline bounds the start only: an enqueue that had its connection
+// in time is answered even when the network server replies after the deadline.
 func TestReservationStartBudgetDoesNotCancelStartedEnqueue(t *testing.T) {
 	r := newRig(t, nil)
+	const budget = 200 * time.Millisecond
 	f, _ := guardedRig(t, r, func(w http.ResponseWriter, _ *http.Request) {
+		<-time.After(2 * budget) // the answer arrives after the start deadline
 		_, _ = io.WriteString(w, `{"id":"queue-id"}`)
 	})
-	f.startBudget = time.Nanosecond
+	f.startBudget = budget
 	require.True(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
 	require.Equal(t, int32(1), f.transportCalls.Load())
 	require.Equal(t, handoff.HandedOff, f.state)
@@ -521,7 +525,7 @@ func TestOneShotRequestStaysOnHTTP1AgainstAnHTTP2Server(t *testing.T) {
 	require.NoError(t, err)
 	_, err = request.prepareOneShot()
 	require.NoError(t, err)
-	id, err := request.send(context.Background(), true)
+	id, err := request.send(context.Background(), true, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, "queue-id", id)
 	require.Equal(t, 1, <-protos)
@@ -578,4 +582,26 @@ func TestReservedEnqueuePartialHeaderWriteIsUnknown(t *testing.T) {
 	require.True(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
 	require.Equal(t, handoff.Unknown, f.state)
 	require.Equal(t, cmddownlink.ReachUnanswered, r.resp.envs[0].Reach)
+}
+
+// The start deadline holds through the dial: a request still waiting for its
+// connection when the deadline passes is cancelled before any byte can leave,
+// and the attempt is settled NOT_SENT. Without the deadline on the request
+// the slow dial completes and the enqueue goes out late.
+func TestReservedEnqueueStartDeadlineHoldsThroughTheDial(t *testing.T) {
+	r := newRig(t, nil)
+	f, _ := guardedRig(t, r, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"id":"queue-id"}`) })
+	f.startBudget = 100 * time.Millisecond
+	r.a.sender = Router{ChirpStack: NewChirpStackWithTransport(&http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			select { // a dial that outlasts the start budget
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(10 * f.startBudget):
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}})}
+	r.handle(t, subject, envelope(t, goodParams), routed())
+	require.Zero(t, f.transportCalls.Load(), "the enqueue started after its start deadline")
+	require.Equal(t, handoff.NotSent, f.state)
 }

@@ -86,7 +86,7 @@ func (c *ChirpStack) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlin
 	if err != nil {
 		return "", err
 	}
-	return request.send(ctx, false)
+	return request.send(ctx, false, time.Time{})
 }
 
 func (c *ChirpStack) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, devEUI string, p Params, expires time.Time) (preparedEnqueue, error) {

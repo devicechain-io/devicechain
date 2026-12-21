@@ -291,7 +291,11 @@ the sends that check after it. A send checked before it may still START until
 its start deadline: the absolute instant fixed when command-delivery granted the
 right. Every layer down to the transport carries that instant, or an earlier one
 of its own, and never re-bases a duration on its own clock, so a sender paused
-after the check gains nothing. The promise bounds the start of the write only.
+after the check gains nothing. Today the right never leaves command-delivery's
+process. A remote client, if one is ever added, fixes the instant on its own
+clock from the moment it sent the begin, deducts the clock uncertainty it can
+bound from Remaining, and refuses a reply it cannot bound, so the reply's
+transit time never extends the budget. The promise bounds the start of the write only.
 Once the broker request has started, its PubAck has a separate wait of up to five
 seconds. An HTTP pull answer is stricter: its write must also finish by the
 instant, which is the connection's write deadline.
