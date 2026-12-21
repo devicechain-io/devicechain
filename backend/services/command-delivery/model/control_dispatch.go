@@ -345,9 +345,10 @@ func (v commandControlVerdict) matchesActivation(active control.Activation) bool
 func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
 	q = q.Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(q.Statement.Context))
 	// A claim through markCommandSent or confirmCommandDispatch meets the route's record
-	// first, in its own read committed transaction (control_route_exclusion.go).
+	// first, in its own read committed transaction (control_route_exclusion.go). Only a
+	// build that can close a route takes the fence: otherwise the claim is today's.
 	route := legacyRouteOf(q.Statement.Context)
-	fenced := route != "" && q.Dialector.Name() == "postgres"
+	fenced := routeExclusionEnabled && route != "" && q.Dialector.Name() == "postgres"
 	if !api.checksControl() && !fenced {
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error

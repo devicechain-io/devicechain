@@ -40,8 +40,9 @@ func (routeExclusionSnapshot) ddl() string {
  reason varchar(1024) NOT NULL CHECK (length(btrim(reason)) > 0),
  CONSTRAINT control_route_exclusion_closed CHECK (
    (state = 'CLOSING' AND closed_at IS NULL AND evidence_digest IS NULL AND reopened_at IS NULL) OR
-   (state = 'CLOSED' AND closed_at >= closing_at AND octet_length(evidence_digest) = 32 AND reopened_at IS NULL) OR
-   (state = 'OPEN' AND reopened_at >= closing_at)),
+   (state = 'CLOSED' AND closed_at IS NOT NULL AND evidence_digest IS NOT NULL AND reopened_at IS NULL
+     AND closed_at >= closing_at AND octet_length(evidence_digest) = 32) OR
+   (state = 'OPEN' AND reopened_at IS NOT NULL AND reopened_at >= closing_at)),
  PRIMARY KEY (tenant_id, route)
 )`
 }
@@ -68,4 +69,4 @@ func CheckControlRouteExclusions(tx *gorm.DB) error {
 	return checkControlTable(tx, "control_route_exclusions", routeExclusionCatalog)
 }
 
-const routeExclusionCatalog = "9625b742acc263527a79d177acf776d3640b8e93472a24945c72f76b943e7ca2"
+const routeExclusionCatalog = "ef1d09373582db1c5d53a13d9c4d3268b1c9d3f2ef77683d6a8340ffd60b1467"

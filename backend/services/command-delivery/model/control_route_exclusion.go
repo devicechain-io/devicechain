@@ -38,6 +38,24 @@ func commandRoute(route string) bool {
 	return route == RouteMarkCommandSent || route == RouteConfirmCommandDispatch
 }
 
+// routeExclusionEnabled is whether this build closes command routes. It is the enforcement
+// constant: a build that cannot enforce never writes a closure and never takes the fence, so
+// a legacy claim issues exactly the statements it did before route records existed. Tests
+// set it.
+var routeExclusionEnabled = control.Enforced
+
+// ErrCommandRouteClosureUnavailable refuses a closure in a build that does not fence the
+// route: a closure must never exist without its fence.
+var ErrCommandRouteClosureUnavailable = errors.New("this build does not close command routes")
+
+// ErrCommandRouteBusy is a legacy claim that could not read the route's record within
+// routeFenceTimeout. The claim took nothing; the caller must not send.
+var ErrCommandRouteBusy = errors.New("the command route's record could not be read in time")
+
+// routeFenceTimeout bounds the claim's wait for the route lock and the record. A claim is a
+// transport's request: it fails closed rather than holding a connection behind maintenance.
+const routeFenceTimeout = "500ms"
+
 // ErrCommandRouteExcluded refuses a legacy claim on a route closed for its tenant. The
 // caller must not send: it holds nothing.
 var ErrCommandRouteExcluded = errors.New("this command route is closed for the tenant")
@@ -140,24 +158,50 @@ func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
 	return nil
 }
 
-// fenceLegacyRoute is the claim's side, inside its transaction and before its UPDATE.
+// fenceLegacyRoute is the claim's side, inside its transaction and before its UPDATE. The lock
+// and the read wait at most routeFenceTimeout; the claim's own UPDATE then waits as it always
+// did.
 func fenceLegacyRoute(tx *gorm.DB, route string) error {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok || tenant == "" || core.IsSystemContext(tx.Statement.Context) || !commandRoute(route) {
 		return errControlDeferred
 	}
-	if err := lockRoute(tx, tenant, route, false); err != nil {
+	var previous string
+	if err := tx.Raw(routeFenceTimeoutRead).Row().Scan(&previous); err != nil {
 		return err
+	}
+	if err := tx.Exec(routeFenceTimeoutSet, routeFenceTimeout).Error; err != nil {
+		return err
+	}
+	if err := lockRoute(tx, tenant, route, false); err != nil {
+		return routeFenceError(err)
 	}
 	var closed int64
 	if err := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND state <> ?", tenant, route, RouteOpen).
 		Count(&closed).Error; err != nil {
+		return routeFenceError(err)
+	}
+	if err := tx.Exec(routeFenceTimeoutRestore, previous).Error; err != nil {
 		return err
 	}
 	if closed != 0 {
 		return ErrCommandRouteExcluded
 	}
 	return nil
+}
+
+// The fence bounds its own waits, then puts the transaction's setting back before the UPDATE.
+const (
+	routeFenceTimeoutRead    = `SELECT current_setting('lock_timeout')`
+	routeFenceTimeoutSet     = `SELECT set_config('lock_timeout', ?, true)`
+	routeFenceTimeoutRestore = routeFenceTimeoutSet
+)
+
+func routeFenceError(err error) error {
+	if rdb.IsLockNotAvailable(err) {
+		return errors.Join(ErrCommandRouteBusy, err)
+	}
+	return err
 }
 
 // routeChange runs fn under the route's exclusive lock, and the owner lock too when
@@ -224,6 +268,9 @@ func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 // closing or closed under the current binding is returned as it is. One left by an earlier
 // placement or incarnation is restarted at a new generation: the refusal never lapses.
 func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason string) (CommandRouteExclusion, error) {
+	if !routeExclusionEnabled {
+		return CommandRouteExclusion{}, ErrCommandRouteClosureUnavailable
+	}
 	if !validRouteNote(actor, 256) || !validRouteNote(reason, 1024) {
 		return CommandRouteExclusion{}, errControlDeferred
 	}
@@ -251,8 +298,12 @@ func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason stri
 
 // SettleCommandRoute finishes a closure once no command of the tenant is SENT. A caller
 // that took a command through the route holds it while it is SENT, and the refusal keeps
-// any new one from being taken, so the count can only fall. A SENT command delivered
-// through the broker counts too: nothing here can tell the two apart, so this waits for it.
+// any new one from being taken through it. The count is tenant-wide, though: the broker and
+// HTTP pull keep sending, and nothing here can tell their SENT commands from the route's,
+// so it need not fall. A tenant whose commands keep flowing can stay CLOSING; that refuses
+// the route and proves nothing, so it fails closed. Settlement needs a moment with nothing
+// SENT: every command answered, cancelled or reconciled by the stranded-command pass, and
+// none sent meanwhile (no new commands enqueued for the tenant, or its devices quiet).
 //
 // A caller may still hold a command that has since been answered, expired or cancelled.
 // Neither this record nor anything else in this service can recall that; activation
@@ -351,7 +402,8 @@ func validRouteNote(s string, limit int) bool {
 // in readiness; CLOSING and stale records leave its blocker in place.
 func excludedCommandRoutes(tx *gorm.DB, key dispatchTenantEpoch) (map[string]bool, error) {
 	out := map[string]bool{}
-	if tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&CommandRouteExclusion{}) {
+	// A build that cannot close a route has no record to read.
+	if !routeExclusionEnabled || (tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&CommandRouteExclusion{})) {
 		return out, nil
 	}
 	var rows []CommandRouteExclusion

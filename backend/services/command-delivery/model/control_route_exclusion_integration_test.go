@@ -21,11 +21,40 @@ import (
 func routeExclusionApi(t *testing.T, database string) (*Api, context.Context, *gorm.DB) {
 	t.Helper()
 	api := newPostgresApiOn(t, database)
+	enableRouteExclusion(t, true)
 	ctx := core.WithTenant(t.Context(), "acme")
 	sys := api.RDB.DB(core.WithSystemContext(ctx))
 	require.NoError(t, sys.Exec(`TRUNCATE control_route_exclusions, control_activation_identities, control_activation_releases,
  control_activation_stages, control_delivery_holds, control_admission_policies, purged_tenants`).Error)
 	return api, ctx, sys
+}
+
+func enableRouteExclusion(t *testing.T, on bool) {
+	t.Helper()
+	old := routeExclusionEnabled
+	routeExclusionEnabled = on
+	t.Cleanup(func() { routeExclusionEnabled = old })
+}
+
+// waitForWaiterUnlessReturned waits until a session waits on a lock, and fails at once if the
+// operation that should be waiting has returned instead.
+func waitForWaiterUnlessReturned(t *testing.T, db *gorm.DB, returned <-chan error, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case err := <-returned:
+			t.Fatalf("%s returned early instead of waiting: %v", what, err)
+		default:
+		}
+		var waiting int64
+		require.NoError(t, db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting).Error)
+		if waiting >= 1 {
+			return
+		}
+		require.True(t, time.Now().Before(deadline), "%s never waited", what)
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // routeEvidence reads the two command routes as the readiness snapshot does.
@@ -70,6 +99,20 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_route_exclusions DROP CONSTRAINT control_route_exclusion_closed`).Error)
 	require.Error(t, CheckControlRouteExclusions(tx), "a changed catalog is not this migration's table")
 	require.NoError(t, tx.Rollback().Error)
+	// A row missing what its state attests is refused by the table, not only by readiness.
+	for _, malformed := range []string{
+		`INSERT INTO "command-delivery".control_route_exclusions (tenant_id, route, state, generation, placement_group, placement_epoch, erasure_epoch, closing_at, evidence_digest, actor, reason)
+ VALUES ('bad', 'MARK_COMMAND_SENT', 'CLOSED', 1, 0, 0, 0, now(), sha256('x'), 'ops', 'bad')`,
+		`INSERT INTO "command-delivery".control_route_exclusions (tenant_id, route, state, generation, placement_group, placement_epoch, erasure_epoch, closing_at, closed_at, actor, reason)
+ VALUES ('bad', 'MARK_COMMAND_SENT', 'CLOSED', 1, 0, 0, 0, now(), now(), 'ops', 'bad')`,
+		`INSERT INTO "command-delivery".control_route_exclusions (tenant_id, route, state, generation, placement_group, placement_epoch, erasure_epoch, closing_at, actor, reason)
+ VALUES ('bad', 'MARK_COMMAND_SENT', 'OPEN', 1, 0, 0, 0, now(), 'ops', 'bad')`,
+	} {
+		require.Error(t, sys.Exec(malformed).Error, malformed)
+	}
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".control_route_exclusions (tenant_id, route, state, generation, placement_group, placement_epoch, erasure_epoch, closing_at, closed_at, evidence_digest, actor, reason)
+ VALUES ('bad', 'MARK_COMMAND_SENT', 'CLOSED', 1, 0, 0, 0, now(), now(), sha256('x'), 'ops', 'well formed')`).Error, "the control: a complete row is accepted")
+	require.NoError(t, sys.Exec(`DELETE FROM "command-delivery".control_route_exclusions WHERE tenant_id = 'bad'`).Error)
 
 	peer := core.WithTenant(t.Context(), "peer")
 	routeCommand(t, api, ctx, "a1")
@@ -220,12 +263,7 @@ func TestClaimsV20CDRouteClosureWaitsForClaimPostgres(t *testing.T) {
 		_, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "retire")
 		closed <- err
 	}()
-	waitForLockWaiters(t, sys, 1)
-	select {
-	case err := <-closed:
-		t.Fatalf("the closure returned while a claim held the route: %v", err)
-	default:
-	}
+	waitForWaiterUnlessReturned(t, sys, closed, "the closure, while a claim held the route,")
 	close(release)
 	require.NoError(t, <-claimed)
 	require.NoError(t, <-closed)
@@ -272,4 +310,33 @@ func TestClaimsV20CDRouteClaimReadsAfterTheLockPostgres(t *testing.T) {
 	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "o1"))
 	_, err := api.SettleCommandRoute(ctx, RouteMarkCommandSent)
 	require.NoError(t, err, "nothing was taken, so the closure settles at once")
+}
+
+// With enforcement off, a legacy claim does not touch the route's table at all: it succeeds
+// while maintenance holds ACCESS EXCLUSIVE on it, and no closure can be written. The same
+// lock with the fence engaged refuses the claim within its bound, with a clear error.
+func TestClaimsV20CDRouteFenceDormantPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsroutedormant")
+	routeCommand(t, api, ctx, "d1")
+	routeCommand(t, api, ctx, "d2")
+	maintenance := sys.Begin()
+	defer maintenance.Rollback()
+	require.NoError(t, maintenance.Exec(`LOCK TABLE "command-delivery".control_route_exclusions IN ACCESS EXCLUSIVE MODE`).Error)
+
+	enableRouteExclusion(t, false)
+	_, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "retire")
+	require.ErrorIs(t, err, ErrCommandRouteClosureUnavailable, "a closure never exists without its fence")
+	claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, won, err := api.MarkSentByToken(claimCtx, "d1")
+	require.NoError(t, err, "a dormant claim does not wait on the route's table")
+	require.True(t, won)
+
+	enableRouteExclusion(t, true)
+	started := time.Now()
+	_, won, err = api.MarkSentByToken(claimCtx, "d2")
+	require.ErrorIs(t, err, ErrCommandRouteBusy, "the control: the engaged fence reads the table")
+	require.False(t, won)
+	require.Less(t, time.Since(started), 3*time.Second, "the fence's wait is bounded")
+	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "d2"))
 }

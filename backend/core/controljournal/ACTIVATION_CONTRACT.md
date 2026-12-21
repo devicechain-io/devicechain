@@ -367,24 +367,44 @@ all exclusions established.
 **Command-delivery's two routes have a durable record.**
 `control_route_exclusions` holds one row per tenant and route, keyed by
 generation and bound to placement group, placement epoch and erasure epoch.
+Only a build that can enforce writes or reads it: with enforcement compiled
+off, `CloseCommandRoute` refuses with `ErrCommandRouteClosureUnavailable`
+and a legacy claim issues exactly the statements it did before the record
+existed, so a dormant build gains no dependency on the table.
 `CloseCommandRoute` writes CLOSING under the route's exclusive advisory lock.
 Each legacy claim takes the same lock shared, then reads the row in a later
-statement under READ COMMITTED, before its UPDATE. So when the closure
-returns, every claim that took the route has committed, and every later one
-is refused with `ErrCommandRouteExcluded`. `SettleCommandRoute` moves CLOSING
-to CLOSED only when no command of the tenant is SENT, and stores a digest of
-what it attests. A broker delivery that is SENT holds the settlement too:
-the store cannot tell the two apart. Readiness reports the route excluded
-only for a CLOSED row whose digest matches and whose binding is the tenant's
-current one. A purge sweeps the row. A stale row still refuses claims until
-it is closed again at a new generation. `ReopenCommandRoute` also takes the
-owner lock, after the route lock, and refuses while the tenant has a stage,
-a delivery hold, a policy other than plain SHADOW, or an identity not
-released to SHADOW. So a closure read before the stage holds through
-release. A previous-release pod does not know the record. The census
-refuses activation while one runs, and GRANTS_CLEAR at the stage still
-requires every SENT row to settle. A caller may still hold a command it
-took before the closure that has since left SENT. Nothing recalls it.
+statement under READ COMMITTED, before its UPDATE. Both waits are bounded
+(500ms); a claim that cannot read the record in time fails closed with
+`ErrCommandRouteBusy` and takes nothing. So when the closure returns, every
+claim that took the route has committed, and every later one is refused with
+`ErrCommandRouteExcluded`. `SettleCommandRoute` moves CLOSING to CLOSED only
+when no command of the tenant is SENT, and stores a digest of what it
+attests. The count is tenant-wide: a broker or HTTP pull delivery that is
+SENT holds the settlement too, because the store cannot tell them apart. A
+tenant whose commands keep flowing can therefore stay CLOSING, which refuses
+the route and proves nothing. Settling needs a moment with nothing SENT:
+every command answered, cancelled or reconciled by the stranded-command
+pass, and none sent meanwhile. Readiness reports the route excluded only for
+a CLOSED row whose digest matches and whose binding is the tenant's current
+one. A purge sweeps the row. A stale row still refuses claims until it is
+closed again at a new generation. `ReopenCommandRoute` also takes the owner
+lock, after the route lock, and refuses while the tenant has a stage, a
+delivery hold, a policy other than plain SHADOW, or an identity not released
+to SHADOW. So once the stage exists the closure holds through release.
+PREPARE does not reread the record: a reopen that commits after readiness
+read CLOSED and before the stage is installed is caught only by the next
+census, which then refuses to advance, and the tenant stays staged until the
+route is closed and settled again or the activation is aborted. A
+previous-release pod does not know the record. The census refuses
+activation while one runs, and GRANTS_CLEAR at the stage still requires
+every SENT row to settle. A caller may still hold a command it took before
+the closure that has since left SENT. Nothing recalls it.
+
+The record fences only `markCommandSent` and `confirmCommandDispatch`. It
+does not touch the broker's own claims (sweep, nudge, publish retry, batch
+members), HTTP pull and reclaim, MQTT 5 writes from a queue, or reserved
+handoff. HTTP_PULL and MQTT5 keep their own exclusion requirements below,
+and nothing in this record satisfies them.
 
 | Route | Delivery boundary |
 | --- | --- |
