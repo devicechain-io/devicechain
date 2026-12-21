@@ -560,18 +560,29 @@ escrow, the current CA and pin files and no candidate undoes the rotation.
 Under one held lease dcctl first proves, reading only, that nothing switched
 (both runtime logins accept their current passwords, the current adoption key
 verifies, the signer has no record of the request). It then records `aborting`
-while the database excludes every switch of the credential: it holds, without
-waiting, the advisory lock a password change or the project row lock an
-adoption change holds until it commits, so a change still committing refuses
-the abort. A signer change serializes on the realm lock the signer read waits
-for. Every later writer checks the receipt and the lease under its own lock.
+while the database excludes every switch by a cooperating dcctl writer: it
+holds, without waiting, the advisory lock a dcctl password change or the
+project row lock a dcctl adoption change holds until it commits, so a dcctl
+change still committing refuses the abort (as lock contention, named apart
+from a changed credential). A signer change serializes on the realm lock the
+signer read waits for. Every later dcctl writer checks the receipt and the
+lease under its own lock. The hold does not bind a change made without the
+lock (the runtime role can ALTER its own password), and PostgreSQL releases it
+if the hold's session dies, which the hold reports. So after `aborting` the
+abort proves the credentials again before the first deletion; a switch found
+then leaves `aborting` for the forward run.
 The abort deletes the staged Secrets with the receipt's UIDs and
 resourceVersions as delete preconditions. A staged Secret whose create reply
 was lost is marked unacknowledged in the receipt and never deleted: the abort
-names it for the operator. A recorded staged Secret confirmed absent is
-forgotten under the same exclusion. The abort then records `restoring` with the
-original generation, drains a Deployment whose template no longer matches the
-restored one (an input Secret recreated with a new UID), reconciles the
+names it for the operator. Only this build marks lost replies, and it sets
+`Rotation.Marked` on the rotations it starts; for a receipt without it, every
+staged Secret is treated as unacknowledged. One open rotation is run with one
+dcctl build. A recorded staged Secret confirmed absent is forgotten under the
+same exclusion; after a landed password or adoption switch the forward run
+stages it again from the same candidate instead. The abort then records
+`restoring` with the original generation, drains a Deployment whose template no
+longer matches the restored one (an input Secret recreated with a new UID) and
+waits out any drain under way until the old pods have exited, reconciles the
 workloads and republishes with the original signer, completing as `aborted`.
 A signing rotation interrupted between ending browser sessions and replacing
 the signer leaves those sessions ended. The request stays used.

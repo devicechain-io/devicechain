@@ -115,12 +115,54 @@ func TestFleetPGAbortHoldsRuntimePassword(t *testing.T) {
 		require.True(t, oldWorks(t, f, roots, user), "the uncommitted change is already visible")
 		decided := false
 		err = f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(context.Context) error { decided = true; return nil })
-		require.ErrorIs(t, err, ErrSwitchUnexcluded)
+		require.ErrorIs(t, err, ErrSwitchLocked, "lock contention must not read as a changed credential")
 		require.False(t, decided)
 		require.NoError(t, tx.Commit(t.Context()))
 		err = f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(context.Context) error { decided = true; return nil })
 		require.ErrorIs(t, err, ErrSwitchUnexcluded)
 		require.False(t, decided)
+	})
+}
+
+// What the hold does not exclude, and how its caller learns of it.
+func TestFleetPGAbortHoldLimits(t *testing.T) {
+	const candidate = "candidate-password-0123456789"
+	setup := func(t *testing.T) (installFixture, *x509.CertPool, string) {
+		f := newInstallFixture(t)
+		f.prepare(t)
+		roots := x509.NewCertPool()
+		require.True(t, roots.AppendCertsFromPEM(f.CA))
+		return f, roots, rdb.AreaRoleName(f.Fleet.Database, "fleet")
+	}
+	// The runtime role changes its own password without the advisory lock,
+	// after the hold's second login. The hold cannot see it. The proof its
+	// caller takes before anything destructive does.
+	t.Run("a self-ALTER inside the hold is caught by the next proof", func(t *testing.T) {
+		t.Parallel()
+		f, roots, user := setup(t)
+		require.NoError(t, f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(ctx context.Context) error {
+			c, err := f.Fleet.connect(ctx, roots, user, f.Fleet.RuntimePassword)
+			require.NoError(t, err)
+			defer c.Close(context.Background())
+			_, err = c.Exec(ctx, "ALTER ROLE CURRENT_USER PASSWORD '"+candidate+"'")
+			require.NoError(t, err, "the runtime role could not change its own password")
+			return nil
+		}))
+		err := f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(context.Context) error { t.Fatal("decided over a changed password"); return nil })
+		require.ErrorIs(t, err, ErrSwitchUnexcluded)
+	})
+	// The hold's session dies while fn runs: PostgreSQL releases the lock.
+	// The hold reports it instead of returning fn's success.
+	t.Run("a lost session is reported", func(t *testing.T) {
+		t.Parallel()
+		f, _, user := setup(t)
+		err := f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(context.Context) error {
+			var n int
+			require.NoError(t, f.fleet.Gorm.Raw("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = ?", user).Scan(&n).Error)
+			require.Equal(t, 1, n)
+			return nil
+		})
+		require.ErrorIs(t, err, ErrHoldLost)
 	})
 }
 
@@ -156,13 +198,28 @@ func TestFleetPGAbortHoldsAdoption(t *testing.T) {
 		writer := g
 		var once sync.Once
 		// RotateAdoption fences before its update and again before COMMIT.
-		// Stop at the first: the update is made, the transaction open.
-		writer.BeforeCommit = func(context.Context) error { once.Do(func() { close(reached); <-release }); return nil }
+		// Stop at the second: the verifier is updated, the COMMIT not sent.
+		var calls atomic.Int32
+		writer.BeforeCommit = func(context.Context) error {
+			if calls.Add(1) == 2 {
+				once.Do(func() { close(reached); <-release })
+			}
+			return nil
+		}
 		done := make(chan error, 1)
 		go func() { _, err := writer.RotateAdoption(context.Background(), old, next, true); done <- err }()
 		<-reached
 		decided := false
-		require.ErrorIs(t, g.HoldAdoption(t.Context(), old, func(context.Context) error { decided = true; return nil }), ErrSwitchUnexcluded)
+		held := make(chan error, 1)
+		go func() {
+			held <- g.HoldAdoption(t.Context(), old, func(context.Context) error { decided = true; return nil })
+		}()
+		select {
+		case err := <-held:
+			require.ErrorIs(t, err, ErrSwitchLocked, "lock contention must not read as a changed key")
+		case <-time.After(10 * time.Second):
+			t.Fatal("the hold waited for the open switch instead of refusing at once")
+		}
 		require.False(t, decided)
 		close(release)
 		require.NoError(t, <-done)
@@ -195,5 +252,15 @@ func TestFleetPGAbortHoldsAdoption(t *testing.T) {
 		called := false
 		require.NoError(t, g.HoldAdoption(t.Context(), old, func(context.Context) error { called = true; return nil }))
 		require.True(t, called, "the writer changed the key after the abort decision")
+	})
+	t.Run("a lost session is reported", func(t *testing.T) {
+		g, old, _ := setup(t)
+		err := g.HoldAdoption(t.Context(), old, func(context.Context) error {
+			var n int
+			require.NoError(t, g.DB.Raw("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'").Scan(&n).Error)
+			require.Equal(t, 1, n)
+			return nil
+		})
+		require.ErrorIs(t, err, ErrHoldLost)
 	})
 }

@@ -32,6 +32,12 @@ type providerRotation struct {
 	// never deletes one: a foreign Secret can carry the same name and
 	// annotations.
 	Unacknowledged []string `json:",omitempty"`
+	// Marked is written only by a dcctl that records Unacknowledged. A
+	// rotation started by an earlier build may have taken a staged Secret's
+	// UID from a lost create reply without marking it, so without this flag
+	// an abort treats every staged Secret as unacknowledged. An earlier build
+	// refuses a receipt that carries it.
+	Marked bool `json:",omitempty"`
 }
 
 // stagedKey reports a Secret this open rotation stages: one of its
@@ -228,7 +234,7 @@ func (s providerReceipt) nextRotation(o ProviderRotateOptions, tag, kid string, 
 		}
 	}
 	s.UsedRequests = used
-	s.Rotation = &providerRotation{BaseRevision: s.Revision, Credential: o.Credential, Tag: tag, OldSigner: kid, Compromised: o.Compromised, From: s.Generations, OldPods: pods, Step: "staging"}
+	s.Rotation = &providerRotation{BaseRevision: s.Revision, Credential: o.Credential, Tag: tag, OldSigner: kid, Compromised: o.Compromised, From: s.Generations, OldPods: pods, Step: "staging", Marked: true}
 	s.Operation = providerOperation{Kind: "rotate", Request: o.Request, Target: s.Operation.Target, Phase: "withdrawing"}
 	s.Generations = providerGenerations{}
 	maps.Copy(s.Generations, s.Rotation.From)

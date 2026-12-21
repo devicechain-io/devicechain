@@ -246,29 +246,46 @@ archivos de CA y de puntos de conexión actuales, no los de reemplazo. Omite las
 opciones de candidato. `--credential` es opcional. Mantén definido
 `PGSSLROOTCERT`: antes de registrar nada, dcctl comprueba que ambos usuarios de
 ejecución siguen aceptando sus contraseñas actuales, que la clave de adopción
-actual sigue verificándose y que la clave de firma no se ha sustituido, y registra
-el aborto mientras ningún cambio de contraseña ni de clave de adopción puede
-confirmarse. Después elimina solo los Secrets preparados que registra el recibo de ciclo de vida,
-reinicia ambos servicios con las credenciales actuales y reabre ambas rutas. Si
-se interrumpe, repite el mismo comando.
+actual sigue verificándose y que la clave de firma no se ha sustituido. Registra
+el aborto mientras mantiene el bloqueo de base de datos que un cambio de
+contraseña o de clave de adopción hecho por dcctl mantiene hasta confirmarse,
+así que ninguna otra ejecución de dcctl puede cambiar esa credencial mientras
+tanto. El bloqueo no detiene un cambio hecho fuera de dcctl, por ejemplo un
+usuario de ejecución que cambia su propia contraseña, así que dcctl vuelve a
+comprobar las credenciales antes de eliminar nada. Después elimina solo los
+Secrets preparados que registra el recibo de ciclo de vida, reinicia ambos
+servicios con las credenciales actuales y reabre ambas rutas. Si se interrumpe,
+repite el mismo comando.
 
 dcctl se niega a abortar en cuanto una credencial ha cambiado, y siempre que no
-puede demostrar que ninguna lo ha hecho. Un cambio que aún se está confirmando, o
-una base de datos que ya no acepta las credenciales actuales, produce el mismo
-rechazo, y el rechazo no indica cuál de los dos. En ese caso termina la rotación
-con la misma solicitud y el mismo candidato. dcctl nunca elimina un Secret
-preparado cuya respuesta de creación se perdió, porque no puede demostrar que lo
-creó él: el aborto indica el Secret. Revisa el registro de auditoría de
-Kubernetes, elimina el Secret solo si lo creó dcctl y repite el comando. Un
-Secret preparado que otra persona ya eliminó se olvida. Otro objeto en su lugar
-detiene el aborto. Una rotación de la clave de firma interrumpida después de
-cerrar las sesiones del navegador, pero antes de sustituir la clave, aún se
-puede abortar, pero esas sesiones siguen cerradas y sus usuarios vuelven a
-iniciar sesión. Una rotación comprometida no se puede abortar. Tras un aborto la
-solicitud queda usada, así que inicia la siguiente rotación con un ID de
-solicitud nuevo. Mientras un aborto no ha terminado, una ejecución de la misma
-solicitud sin `--abort` solo continúa si dcctl descubre que un cambio sí llegó a
-aplicarse. Entonces vuelve a preparar los Secrets y termina la rotación.
+puede demostrar que ninguna lo ha hecho. Una base de datos que ya no acepta las
+credenciales actuales produce ese rechazo, y el rechazo no indica el motivo. En
+ese caso termina la rotación con la misma solicitud y el mismo candidato. Si otra
+sesión de base de datos mantiene el bloqueo del cambio, el aborto lo indica. Un
+cambio de dcctl puede estar confirmándose, así que vuelve a intentarlo. Si el
+rechazo persiste, busca en `pg_locks` la sesión que mantiene el bloqueo (el
+bloqueo consultivo para una contraseña de ejecución, la fila de
+`provider_projects` para la clave de adopción), termínala y vuelve a intentarlo.
+
+dcctl nunca elimina un Secret preparado cuya respuesta de creación se perdió,
+porque no puede demostrar que lo creó él: el aborto indica el Secret. Revisa el
+registro de auditoría de Kubernetes, elimina el Secret solo si lo creó dcctl y
+repite el comando. Ejecuta una rotación abierta de principio a fin con una sola
+versión de dcctl. No se admite mezclar versiones. Si la rotación la inició una
+versión anterior, el aborto indica del mismo modo todos los Secrets preparados y
+no elimina ninguno. Un Secret preparado que otra persona ya eliminó se olvida.
+Otro objeto en su lugar detiene el aborto. Si ya se aplicó un cambio de
+contraseña de base de datos o de clave de adopción, el aborto se niega, y al
+ejecutar la misma solicitud sin `--abort` se vuelve a preparar el Secret que
+falta a partir del mismo candidato. Una rotación de la clave de firma
+interrumpida después de cerrar las sesiones del navegador, pero antes de
+sustituir la clave, aún se puede abortar, pero esas sesiones siguen cerradas y
+sus usuarios vuelven a iniciar sesión. Una rotación comprometida no se puede
+abortar. Tras un aborto la solicitud queda usada, así que inicia la siguiente
+rotación con un ID de solicitud nuevo. Mientras un aborto no ha terminado, una
+ejecución de la misma solicitud sin `--abort` solo continúa si dcctl descubre
+que un cambio sí llegó a aplicarse. Entonces vuelve a preparar los Secrets y
+termina la rotación.
 
 ## Respaldar y restaurar el par {#backup-and-restore}
 

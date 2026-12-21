@@ -5,11 +5,13 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dcctl/operator"
 	"github.com/stretchr/testify/require"
 	coord "k8s.io/api/coordination/v1"
@@ -244,5 +246,182 @@ func TestProviderRotateAbortRequiresLeaseThroughRelease(t *testing.T) {
 				require.NotContains(t, out.String(), "aborted")
 			})
 		})
+	}
+}
+
+// The hold excludes cooperating dcctl writers, and only while its session
+// lives. A switch it cannot exclude can land after the aborting CAS: the
+// runtime role altering its own password, or any change once the hold's
+// session died. The abort proves the credentials again before it deletes
+// anything, and a switch found then leaves aborting to the forward run.
+func TestProviderRotateAbortRecheck(t *testing.T) {
+	staged := func(g *abortRig) {
+		for _, name := range g.staged() {
+			g.requireSecret(name, types.UID(name))
+		}
+	}
+	t.Run("self-alter", func(t *testing.T) {
+		g := newAbortRig(t, "identity-db")
+		g.drive("draining")
+		g.afterDecide = func() { g.switched = true }
+		require.ErrorIs(t, g.abort(), errAbortRefused)
+		require.Equal(t, 4, g.proofs, "no recheck after the CAS")
+		require.Equal(t, "aborting", g.state().Rotation.Step)
+		staged(g)
+		require.ErrorIs(t, g.abort(), errAbortRefused)
+		staged(g)
+		require.NoError(t, g.forward())
+		require.NoError(t, g.judgeRetired())
+	})
+	t.Run("hold-lost", func(t *testing.T) {
+		for _, lands := range []bool{false, true} {
+			g := newAbortRig(t, "identity-db")
+			g.drive("draining")
+			g.loseHold = true
+			require.ErrorIs(t, g.abort(), errAbortHoldLost)
+			require.Equal(t, "aborting", g.state().Rotation.Step)
+			staged(g)
+			if !lands {
+				require.NoError(t, g.abort())
+				require.NoError(t, g.judgeAborted())
+				continue
+			}
+			// With the lock released, a switch landed before the retry.
+			g.switched = true
+			require.ErrorIs(t, g.abort(), errAbortRefused)
+			staged(g)
+			require.NoError(t, g.forward())
+			require.NoError(t, g.judgeRetired())
+		}
+	})
+	t.Run("open-at-recheck", func(t *testing.T) {
+		g := newAbortRig(t, "identity-db")
+		g.drive("draining")
+		g.lateCommit = 4
+		require.ErrorIs(t, g.abort(), errAbortLocked)
+		require.True(t, g.switched)
+		require.Equal(t, "aborting", g.state().Rotation.Step)
+		staged(g)
+		require.NoError(t, g.forward())
+		require.NoError(t, g.judgeRetired())
+	})
+}
+
+// A receipt written by an earlier build carries no mark: it may hold a
+// staged Secret's UID taken after a lost create reply. The abort deletes no
+// staged Secret of such a receipt. It names each one, and the same abort
+// finishes once the operator has removed them.
+func TestProviderRotateAbortLegacyReceipt(t *testing.T) {
+	g := newAbortRig(t, "identity-db")
+	g.drive("draining")
+	require.True(t, g.state().Rotation.Marked, "this build does not mark its receipts")
+	cm, err := g.f.k.CoreV1().ConfigMaps("fleet").Get(t.Context(), lifecycleName, metav1.GetOptions{})
+	require.NoError(t, err)
+	s := g.state()
+	rot := *s.Rotation
+	rot.Marked = false
+	s.Rotation = &rot
+	raw, err := json.Marshal(s)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "Marked", "the legacy shape still names the mark")
+	cm = cm.DeepCopy()
+	cm.Data[lifecycleKey] = string(raw)
+	require.NoError(t, g.f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("configmaps"), cm, "fleet"))
+	name := g.staged()[0]
+	for range 2 {
+		err = g.abort()
+		require.ErrorContains(t, err, name)
+		require.ErrorContains(t, err, "earlier dcctl build")
+		g.requireSecret(name, types.UID(name))
+	}
+	require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", name))
+	require.NoError(t, g.abort())
+	require.NoError(t, g.judgeAborted())
+}
+
+// A staged Secret removed after the switch committed, with the receipt still
+// at draining. The abort refuses (the switch landed), and the forward run,
+// whose database pass finds the switch, stages it again from the same
+// candidate and finishes. Without the switch it still refuses (AbsentStaged).
+func TestProviderRotateMissingStagedAfterSwitch(t *testing.T) {
+	g := newAbortRig(t, "identity-db")
+	g.drive("after-commit")
+	require.Equal(t, "draining", g.state().Rotation.Step)
+	name := g.staged()[0]
+	require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", name))
+	require.ErrorIs(t, g.abort(), errAbortRefused)
+	require.NoError(t, g.forward())
+	require.NoError(t, g.judgeRetired())
+	_, err := g.f.k.CoreV1().Secrets("fleet").Get(t.Context(), name, metav1.GetOptions{})
+	require.NoError(t, err, "the staged Secret was not staged again")
+}
+
+// A drain the forward run started is still under way: both Deployments are
+// at zero but an old pod is terminating. The abort never scales anything back
+// up while it does. It stops, and the same abort finishes once the pod is
+// gone.
+func TestProviderRotateAbortWaitsForDrain(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.drive("before-commit")
+	now := metav1.Now()
+	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "provider-old", Namespace: "fleet", UID: "old-pod", DeletionTimestamp: &now, Finalizers: []string{"example.org/slow"},
+		Labels: map[string]string{"app.kubernetes.io/name": providerService}}}
+	require.NoError(t, g.f.k.Tracker().Add(pod))
+	scaled := 0
+	g.f.d.PrependReactor("update", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+		if n, _, _ := unstructured.NestedInt64(a.(kt.UpdateAction).GetObject().(*unstructured.Unstructured).Object, "spec", "replicas"); n > 0 {
+			scaled++
+		}
+		return false, nil, nil
+	})
+	require.Error(t, g.abort())
+	require.Zero(t, scaled, "scaled up while an old consumer was still terminating")
+	require.NoError(t, g.f.k.Tracker().Delete(v1.SchemeGroupVersion.WithResource("pods"), "fleet", "provider-old"))
+	require.NoError(t, g.abort())
+	require.NoError(t, g.judgeAborted())
+	require.Positive(t, scaled)
+}
+
+// The production dispatch: each credential's decision runs inside its own
+// hold, and each hold failure reads as what it is.
+func TestProviderRotateAbortHoldDispatch(t *testing.T) {
+	var got []string
+	inside := false
+	holds := abortHolds{
+		password: func(ctx context.Context, area string, fn func(context.Context) error) error {
+			got = append(got, "password "+area)
+			inside = true
+			defer func() { inside = false }()
+			return fn(ctx)
+		},
+		adoption: func(ctx context.Context, fn func(context.Context) error) error {
+			got = append(got, "adoption")
+			inside = true
+			defer func() { inside = false }()
+			return fn(ctx)
+		},
+	}
+	for credential, want := range map[string]string{"identity-db": "password user-management", "fleet-db": "password fleet", "adoption": "adoption", "signing": "", "trust": ""} {
+		got = nil
+		x := &rotationRun{o: ProviderRotateOptions{Credential: credential}}
+		decided := false
+		require.NoError(t, x.exclude(t.Context(), holds, func(context.Context) error {
+			decided = true
+			require.Equal(t, want != "", inside, "%s decided outside its hold", credential)
+			return nil
+		}))
+		require.True(t, decided)
+		if want == "" {
+			require.Empty(t, got, credential)
+		} else {
+			require.Equal(t, []string{want}, got, credential)
+		}
+	}
+	x := &rotationRun{o: ProviderRotateOptions{Credential: "everything"}}
+	require.ErrorIs(t, x.exclude(t.Context(), holds, nil), errAbortRefused)
+	for failure, want := range map[error]error{provider.ErrSwitchLocked: errAbortLocked, provider.ErrSwitchUnexcluded: errAbortRefused, provider.ErrHoldLost: errAbortHoldLost} {
+		x := &rotationRun{o: ProviderRotateOptions{Credential: "fleet-db"}}
+		failing := abortHolds{password: func(context.Context, string, func(context.Context) error) error { return failure }}
+		require.ErrorIs(t, x.exclude(t.Context(), failing, nil), want)
 	}
 }

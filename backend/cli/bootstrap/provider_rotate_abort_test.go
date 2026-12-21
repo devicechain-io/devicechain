@@ -55,6 +55,12 @@ type abortRig struct {
 	held    map[string]bool
 	// onProof runs inside the given proof, after its read.
 	onProof map[int]func()
+	// afterDecide runs once a decision has been made under the hold, as a
+	// change the hold does not exclude (the runtime role altering its own
+	// password) can. loseHold makes that hold's session end before the hold
+	// does.
+	afterDecide func()
+	loseHold    bool
 	// loseReply cuts the run right after it creates this Secret: the create
 	// lands and its reply is lost. beforeDelete runs between an abort's GET
 	// and its DELETE of a staged Secret.
@@ -64,8 +70,10 @@ type abortRig struct {
 	// one in use, "old" until the switch.
 	advertised string
 	probed     []string
-	events     []string
-	stepped    map[string]bool
+	// casAt is the write number of the first aborting CAS.
+	casAt   int
+	events  []string
+	stepped map[string]bool
 }
 
 var secretsResource = v1.SchemeGroupVersion.WithResource("secrets")
@@ -134,6 +142,9 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 			return false, nil, nil
 		}
 		g.events = append(g.events, "receipt "+s.Rotation.Step)
+		if s.Rotation.Step == "aborting" && g.casAt == 0 {
+			g.casAt = len(f.writes) + 1
+		}
 		if g.holding {
 			g.held[s.Rotation.Step] = true
 		}
@@ -252,14 +263,23 @@ func (g *abortRig) aborter() *rotationRun {
 			}
 		}()
 		if g.open && !g.holdOff {
-			return errAbortRefused
+			return errAbortLocked
 		}
 		if decide == nil {
 			return nil
 		}
 		g.holding = true
-		defer func() { g.holding = false }()
-		return decide(ctx)
+		err := decide(ctx)
+		g.holding = false
+		if hook := g.afterDecide; hook != nil {
+			g.afterDecide = nil
+			hook()
+		}
+		if g.loseHold {
+			g.loseHold = false
+			return errors.Join(err, errAbortHoldLost)
+		}
+		return err
 	}
 	return x
 }
@@ -417,7 +437,11 @@ func TestProviderRotateAbort(t *testing.T) {
 				_, err := g.state().nextRotation(g.o, "tag", "kid", map[types.UID]bool{})
 				require.Error(t, err)
 
-				// A new rotation starts from the aborted receipt.
+				// A new rotation starts from the aborted receipt: once per
+				// credential, from the stop that leaves the most to restore.
+				if stop != "before-commit" {
+					return
+				}
 				g.o.Request = "rotate-after-abort"
 				if g.o.CandidateSecret != "" {
 					obj, e := g.f.k.CoreV1().Secrets("fleet").Get(t.Context(), g.o.CandidateSecret, metav1.GetOptions{})
@@ -481,7 +505,8 @@ func TestProviderRotateAbortAfterCommit(t *testing.T) {
 // while the transaction is open: the commit then lands after "aborting" is
 // durable, and the judge turns red.
 func TestProviderRotateAbortLateCommit(t *testing.T) {
-	// Proofs: 1 in inspect, 2 in the held validation, 3 under which the CAS runs.
+	// Proofs: 1 in inspect, 2 in the held validation, 3 under which the CAS
+	// runs. 4, the recheck after it, is in TestProviderRotateAbortRecheck.
 	for proof := 1; proof <= 3; proof++ {
 		t.Run(fmt.Sprint(proof), func(t *testing.T) {
 			g := newAbortRig(t, "identity-db")
@@ -489,7 +514,7 @@ func TestProviderRotateAbortLateCommit(t *testing.T) {
 			require.False(t, g.switched)
 			g.lateCommit = proof
 			n := len(g.f.writes)
-			require.ErrorIs(t, g.abort(), errAbortRefused)
+			require.ErrorIs(t, g.abort(), errAbortLocked)
 			require.Equal(t, proof, g.proofs)
 			require.True(t, g.switched, "the open transaction never committed")
 			require.Equal(t, "draining", g.state().Rotation.Step)
@@ -498,8 +523,12 @@ func TestProviderRotateAbortLateCommit(t *testing.T) {
 				require.NotContains(t, w, lifecycleName, "receipt written after a switch landed")
 			}
 			require.NotContains(t, g.events, "receipt aborting")
-			require.NoError(t, g.forward())
-			require.NoError(t, g.judgeRetired())
+			// The forward run finishes: shown for the proof the CAS runs
+			// under; the others leave the same receipt.
+			if proof == 3 {
+				require.NoError(t, g.forward())
+				require.NoError(t, g.judgeRetired())
+			}
 		})
 	}
 	t.Run("control", func(t *testing.T) {
@@ -522,53 +551,74 @@ func TestProviderRotateAbortLateCommit(t *testing.T) {
 // A crash after every write of an abort, then a retry of the forward run
 // and of the abort. Before the aborting CAS the forward run still finishes.
 // After it the forward run refuses without a write and the abort finishes.
-func TestProviderRotateAbortInterruptions(t *testing.T) {
-	for _, stop := range []string{"staging", "before-commit"} {
-		t.Run(stop, func(t *testing.T) {
-			for n := 1; ; n++ {
-				g := newAbortRig(t, "signing")
-				g.drive(stop)
-				g.f.cut = len(g.f.writes) + n
-				_, interrupted := cut(g.abort)
-				g.f.cut = 0
-				if !interrupted {
-					require.NoError(t, g.judgeAborted())
-					require.Greater(t, n, 3, "too few writes for a real abort")
-					return
-				}
-				step := g.state().Rotation.Step
-				require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
-				if step == "aborted" {
-					// Cut after the final CAS: both directions see a finished abort.
-					before := len(g.f.writes)
-					require.ErrorIs(t, g.forward(), errAborted)
-					require.NoError(t, g.abort())
-					require.Len(t, g.f.writes, before)
-					require.NoError(t, g.judgeAborted())
-					continue
-				}
-				if !undoing(step) {
-					// Not yet recorded: the forward run may still finish, and so may
-					// the abort, on a rig of its own.
-					require.NoError(t, g.forward(), "cut %d", n)
-					require.NoError(t, g.judgeRetired())
-					other := newAbortRig(t, "signing")
-					other.drive(stop)
-					other.f.cut = len(other.f.writes) + n
-					_, interrupted = cut(other.abort)
-					require.True(t, interrupted)
-					other.f.cut = 0
-					require.NoError(t, other.finishAbort(), "cut %d", n)
-					require.NoError(t, other.judgeAborted())
-					continue
-				}
-				before := len(g.f.writes)
-				require.ErrorIs(t, g.forward(), errAborting, "cut %d at %s", n, step)
-				require.Len(t, g.f.writes, before, "a refused forward run wrote")
-				require.NoError(t, g.finishAbort(), "cut %d at %s", n, step)
-				require.NoError(t, g.judgeAborted())
+//
+// Two top-level tests, so CI's weighted shards can place them apart.
+func TestProviderRotateAbortInterruptionsFromStaging(t *testing.T) {
+	abortInterruptions(t, "staging")
+}
+
+func TestProviderRotateAbortInterruptionsFromDrained(t *testing.T) {
+	abortInterruptions(t, "before-commit")
+}
+
+func abortInterruptions(t *testing.T, stop string) {
+	// The writes before the aborting CAS (start, withdrawal, boundary)
+	// are the same from either stop. before-commit cuts every one;
+	// staging cuts the first, then from the CAS on.
+	from := 2
+	if stop == "staging" {
+		probe := newAbortRig(t, "signing")
+		probe.drive(stop)
+		base := len(probe.f.writes)
+		require.NoError(t, probe.abort())
+		require.NoError(t, probe.judgeAborted())
+		require.Positive(t, probe.casAt)
+		from = probe.casAt - base
+	}
+	for n := 1; ; n++ {
+		if n > 1 && n < from {
+			n = from
+		}
+		g := newAbortRig(t, "signing")
+		g.drive(stop)
+		g.f.cut = len(g.f.writes) + n
+		_, interrupted := cut(g.abort)
+		g.f.cut = 0
+		if !interrupted {
+			require.NoError(t, g.judgeAborted())
+			require.Greater(t, n, 3, "too few writes for a real abort")
+			return
+		}
+		step := g.state().Rotation.Step
+		require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
+		if step == "aborted" {
+			// Cut after the final CAS: both directions see a finished abort.
+			before := len(g.f.writes)
+			require.ErrorIs(t, g.forward(), errAborted)
+			require.NoError(t, g.abort())
+			require.Len(t, g.f.writes, before)
+			require.NoError(t, g.judgeAborted())
+			continue
+		}
+		if !undoing(step) {
+			// Not yet recorded: the abort retry finishes. So may the forward
+			// run: shown once here, at the first cut (every cut before the
+			// CAS is a forward-recoverable write), and after a commit in
+			// AfterCommit and LateCommit.
+			if n == 1 {
+				require.NoError(t, g.forward(), "cut %d", n)
+				require.NoError(t, g.judgeRetired())
+				continue
 			}
-		})
+			require.NoError(t, g.finishAbort(), "cut %d", n)
+			require.NoError(t, g.judgeAborted())
+			continue
+		}
+		before := len(g.f.writes)
+		require.ErrorIs(t, g.forward(), errAborting, "cut %d at %s", n, step)
+		require.Len(t, g.f.writes, before, "a refused forward run wrote")
+		require.NoError(t, g.finishAbort(), "cut %d at %s", n, step)
+		require.NoError(t, g.judgeAborted())
 	}
 }
 

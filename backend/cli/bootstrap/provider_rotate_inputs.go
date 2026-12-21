@@ -252,5 +252,27 @@ func (x *rotationRun) outputs(ctx context.Context, g providerGenerations, next, 
 
 func (x *rotationRun) mayLackNext() bool {
 	step := x.r.fence.lifecycle.state.Rotation.Step
-	return step == "staging" || step == "aborting"
+	return step == "staging" || step == "aborting" || len(x.stale) != 0
+}
+
+// mayRestage reports a forward run that can recreate a staged Secret found
+// missing: before the switch is recorded, for a credential whose staged
+// Secret holds only the candidate, so the same candidate stages it exactly.
+func (x *rotationRun) mayRestage() bool {
+	step := x.r.fence.lifecycle.state.Rotation.Step
+	switch x.o.Credential {
+	case "identity-db", "fleet-db", "adoption":
+		return !x.o.Abort && !x.o.Compromised && (step == "draining" || step == "aborting")
+	}
+	return false
+}
+
+// restageable refuses a forward run that found a staged Secret missing
+// unless its database pass found the switch landed. Before that, the abort
+// owns the repair.
+func (x *rotationRun) restageable() error {
+	if !x.o.Abort && len(x.stale) != 0 && !x.landed {
+		return ownershipError(x.stale[0])
+	}
+	return nil
 }

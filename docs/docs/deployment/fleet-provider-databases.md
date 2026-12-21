@@ -238,27 +238,41 @@ Use the same request, plan and escrow, and the current CA and pin files, not
 replacement ones. Omit the candidate flags. `--credential` is optional. Keep
 `PGSSLROOTCERT` set: before it records anything, dcctl proves that both runtime
 logins still accept their current passwords, that the current adoption key still
-verifies and that the signing key was not replaced, and it records the abort
-while no password or adoption key change can commit. It then deletes only the
-staged Secrets that the lifecycle receipt records, restarts both workloads with
-the current credentials and reopens both routes. If interrupted, repeat the
-same command.
+verifies and that the signing key was not replaced. It records the abort while
+holding the database lock that a dcctl password or adoption key change holds
+until it commits, so no other dcctl run can switch that credential meanwhile.
+The lock does not stop a change made outside dcctl, such as a runtime login
+changing its own password, so dcctl proves the credentials once more before it
+deletes anything. It then deletes only the staged Secrets that the lifecycle
+receipt records, restarts both workloads with the current credentials and
+reopens both routes. If interrupted, repeat the same command.
 
 dcctl refuses to abort once a credential has switched, and whenever it cannot
-prove that none has. A change that is still committing, or a database that no
-longer accepts the current credentials, gives the same refusal, and the refusal
-does not say which. Finish the rotation with the same request and candidate
-instead. dcctl never deletes a staged Secret whose creation reply was lost,
-because it cannot prove that it created that object: the abort names the
-Secret. Check the Kubernetes audit log, delete the Secret only if dcctl created
-it, and repeat the command. A staged Secret that someone else already deleted is
-forgotten. Another object in its place stops the abort. A signing key rotation
-interrupted after it ended browser sessions, but before it replaced the key,
-can still be aborted, but those sessions stay ended and their users sign in
-again. A compromised rotation cannot be aborted. After an abort the request stays used, so start the next
-rotation with a new request ID. While an abort is unfinished, a run of the same
-request without `--abort` continues only if dcctl finds that a switch landed after
-all. It then stages the Secrets again and finishes the rotation.
+prove that none has. A database that no longer accepts the current credentials
+gives that refusal, and it does not say why. Finish the rotation with the same
+request and candidate instead. If another database session holds the switch
+lock, the abort says so instead. A dcctl switch may be committing, so retry. If
+the refusal persists, find the session holding the lock in `pg_locks` (the
+advisory lock for a runtime password, the `provider_projects` row for the
+adoption key), end it, and retry.
+
+dcctl never deletes a staged Secret whose creation reply was lost, because it
+cannot prove that it created that object: the abort names the Secret. Check the
+Kubernetes audit log, delete the Secret only if dcctl created it, and repeat the
+command. Run one open rotation with one dcctl build from start to finish. Mixing
+builds is not supported. If the rotation was started by an earlier build, the
+abort names every staged Secret the same way and deletes none of them. A staged
+Secret that someone else already deleted is forgotten. Another object in its
+place stops the abort. If a database password or adoption key switch already
+landed, the abort refuses, and running the same request without `--abort` stages
+the missing Secret again from the same candidate. A signing key rotation
+interrupted after it ended browser sessions, but before it replaced the key, can
+still be aborted, but those sessions stay ended and their users sign in again.
+A compromised rotation cannot be aborted. After an abort the request stays used,
+so start the next rotation with a new request ID. While an abort is unfinished,
+a run of the same request without `--abort` continues only if dcctl finds that a
+switch landed after all. It then stages the Secrets again and finishes the
+rotation.
 
 ## Back up and restore the pair {#backup-and-restore}
 

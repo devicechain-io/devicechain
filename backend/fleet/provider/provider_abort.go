@@ -14,21 +14,38 @@ import (
 )
 
 // ErrSwitchUnexcluded refuses an abort decision: the current credential no
-// longer works, or a switch transaction may still be open and could commit
-// after any read. Both leave the rotation to finish forward.
+// longer works, or cannot be verified. The rotation finishes forward.
 var ErrSwitchUnexcluded = errors.New("provider credential switch not excluded")
+
+// ErrSwitchLocked refuses an abort decision: another session holds the lock
+// a dcctl credential switch holds until it commits. It may be a switch whose
+// COMMIT is in flight, or any session holding that lock. Retry. If it
+// persists, find the session holding the lock and end it.
+var ErrSwitchLocked = errors.New("provider credential switch lock held by another session")
+
+// ErrHoldLost reports that the hold's database session or transaction ended
+// with an error before the hold did. The lock may have been released while
+// fn ran, so fn's decision was not excluded to the end.
+var ErrHoldLost = errors.New("provider credential hold lost before it ended")
 
 // holdLocking runs between a hold's first login and its lock. Tests only.
 var holdLocking func(context.Context)
 
-// HoldRuntimePassword runs fn while no runtime password change of this area
-// can commit. It logs in with the current password, then takes, in an open
-// transaction, the same advisory lock RotateRuntimePassword takes before its
-// ALTER ROLE and keeps it until fn returns. A change already committed fails
-// the login, or the second login taken under the lock. A change whose
-// transaction is still open, its COMMIT in flight, holds the lock. A later
-// change cannot take it until fn has returned, and then checks its own
-// authorization under it.
+// HoldRuntimePassword runs fn while no cooperating dcctl writer can change
+// this area's runtime password. It logs in with the current password, then
+// takes, in an open transaction, the advisory lock RotateRuntimePassword
+// holds through its ALTER ROLE and COMMIT, and keeps it until fn returns. A
+// change already committed fails the login, or the second login taken under
+// the lock. A dcctl change whose COMMIT is in flight holds the lock, and the
+// hold refuses with ErrSwitchLocked. A later dcctl change waits for the lock
+// and then checks its own authorization.
+//
+// The lock does not bind a session that changes the password without it:
+// the runtime role can ALTER its own password, and an administrator can.
+// Nor does it outlive this session: if the session dies, PostgreSQL
+// releases it. A caller that acts on fn's decision proves the credential
+// again before anything it cannot take back. A session or transaction that
+// ends in error returns ErrHoldLost.
 func (d InstallDatabase) HoldRuntimePassword(ctx context.Context, ca []byte, area string, fn func(context.Context) error) error {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca) || fn == nil || (area != "fleet" && area != "user-management") {
@@ -48,8 +65,11 @@ func (d InstallDatabase) HoldRuntimePassword(ctx context.Context, ca []byte, are
 		holdLocking(ctx)
 	}
 	var held bool
-	if tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock($1)", rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&held) != nil || !held {
+	if err = tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock($1)", rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&held); err != nil {
 		return ErrSwitchUnexcluded
+	}
+	if !held {
+		return ErrSwitchLocked
 	}
 	// A change may have committed between the first login and the lock. A
 	// fresh login under the lock sees it.
@@ -58,25 +78,48 @@ func (d InstallDatabase) HoldRuntimePassword(ctx context.Context, ca []byte, are
 		return ErrSwitchUnexcluded
 	}
 	again.Close(context.WithoutCancel(ctx))
-	return fn(ctx)
+	err = fn(ctx)
+	// The lock held only if the session did, to the end.
+	var one int
+	if tx.QueryRow(ctx, "SELECT 1").Scan(&one) != nil || tx.Rollback(context.WithoutCancel(ctx)) != nil {
+		return errors.Join(err, ErrHoldLost)
+	}
+	return err
 }
 
-// HoldAdoption runs fn while no adoption key change of the project can
-// commit. It takes the project row lock RotateAdoption takes, without
-// waiting, and requires the current verifier under it. The transaction
-// writes nothing.
+// HoldAdoption runs fn while no cooperating dcctl writer can change the
+// project's adoption key. It takes the project row lock RotateAdoption holds
+// through COMMIT, without waiting (ErrSwitchLocked when another session
+// holds it), and requires the current verifier under it. The transaction
+// writes nothing. As with HoldRuntimePassword, a lost session returns
+// ErrHoldLost, and a caller proves the key again before anything it cannot
+// take back.
 func (g GrantOperator) HoldAdoption(ctx context.Context, current []byte, fn func(context.Context) error) error {
 	if g.Project == "" || g.Binding == "" || len(current) != 32 || fn == nil {
 		return ErrSwitchUnexcluded
 	}
-	return g.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	decided := false
+	var fnErr error
+	err := g.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row providerProject
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id = ?", g.Project).Take(&row).Error; err != nil || row.ID != g.Project {
+			if rdb.IsLockNotAvailable(err) {
+				return ErrSwitchLocked
+			}
 			return ErrSwitchUnexcluded
 		}
 		if ok, err := g.receipt(tx); err != nil || !ok || !g.matchesVerifier(tx, current) {
 			return ErrSwitchUnexcluded
 		}
-		return fn(ctx)
+		decided = true
+		if fnErr = fn(ctx); fnErr != nil {
+			return fnErr
+		}
+		// The lock held only if the session did, to the end.
+		return tx.Exec("SELECT 1").Error
 	})
+	if decided && err != nil && !errors.Is(err, fnErr) {
+		return errors.Join(fnErr, ErrHoldLost)
+	}
+	return err
 }

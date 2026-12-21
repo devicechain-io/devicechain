@@ -198,10 +198,12 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	if err := r.checkRelease(ctx); err != nil {
 		return err
 	}
-	if o.Abort && open {
+	if open && (o.Abort || x.mayRestage()) {
 		// A staged Secret the receipt records but that is confirmed absent is
-		// forgotten in memory here. The held run persists that repair under
-		// the lease and the database exclusion, before anything else.
+		// forgotten in memory here. An abort persists that repair under the
+		// lease and the database exclusion, before anything else. A forward
+		// run goes on only if its database pass finds the switch landed, and
+		// then stages the Secret again from the same candidate.
 		if err := x.forgetAbsent(ctx); err != nil {
 			return err
 		}
@@ -237,6 +239,9 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	}
 	if open && !o.Abort && s.Rotation.Step == "aborting" && !x.landed {
 		return errAborting
+	}
+	if err = x.restageable(); err != nil {
+		return err
 	}
 	if x.fresh {
 		pods, e := x.oldConsumers(ctx)
@@ -344,6 +349,9 @@ func (x *rotationRun) held(ctx context.Context) error {
 		if l.state.Rotation.Step == "aborting" && !x.landed {
 			return errAborting
 		}
+		if err := x.restageable(); err != nil {
+			return err
+		}
 	}
 	if err := r.start(ctx); err != nil {
 		return err
@@ -381,6 +389,17 @@ func (x *rotationRun) held(ctx context.Context) error {
 		if err := x.advance(ctx, "draining"); err != nil {
 			return err
 		}
+	}
+	if l.state.Rotation.Step == "draining" && len(x.stale) != 0 {
+		// A switch landed and a staged Secret is gone: stage it again from
+		// the same candidate before the workloads may need it.
+		if err := r.finish(ctx); err != nil {
+			return err
+		}
+		if err := x.outputs(ctx, l.state.Generations, true, true); err != nil {
+			return err
+		}
+		x.stale = nil
 	}
 	if l.state.Rotation.Step == "draining" {
 		if err := x.drain(ctx); err != nil {

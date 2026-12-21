@@ -39,6 +39,8 @@ var (
 	errAbortSwitched    = errors.New("provider rotation has already switched a credential and cannot be aborted. Finish it with the same request and inputs, without --abort")
 	errAbortCompleted   = errors.New("provider rotation already completed. Nothing to abort")
 	errAbortRefused     = errors.New("provider rotation abort refused: dcctl could not prove that no credential of this rotation has switched or is still switching. Retry the same request with --abort. If a switch has landed, finish the rotation with the same request and inputs, without --abort")
+	errAbortLocked      = errors.New("provider rotation abort refused: another database session holds the lock a dcctl credential switch holds until it commits. A switch may be committing: retry the same request with --abort. If this persists, find the session holding the lock (pg_locks: the advisory lock for a runtime password, the provider_projects row for the adoption key), end it, and retry")
+	errAbortHoldLost    = errors.New("provider rotation abort stopped: the database session that excluded credential switches ended before the abort decision did. Retry the same request with --abort: it proves the credentials again before deleting anything")
 	errAborting         = errors.New("provider rotation is being aborted. Finish the abort with the same request and --abort")
 	errAborted          = errors.New("provider rotation request was aborted and changed no credential. Start a new rotation with a new request")
 )
@@ -46,8 +48,12 @@ var (
 // ambiguousStaged refuses to delete a staged Secret whose create reply was
 // lost. Its name and annotations cannot tell dcctl's Secret from a foreign
 // one created in the same window.
-func ambiguousStaged(key string) error {
-	return fmt.Errorf("provider rotation abort stopped: %s was created by a request whose reply was lost, so dcctl cannot prove that it created this object and will not delete it. Find its creator in the API server audit log and remove it only if it is dcctl's, then retry the same request with --abort", key)
+func ambiguousStaged(key string, legacy bool) error {
+	why := "was created by a request whose reply was lost"
+	if legacy {
+		why = "was recorded by an earlier dcctl build that does not mark lost create replies (one open rotation must be run with one dcctl build)"
+	}
+	return fmt.Errorf("provider rotation abort stopped: %s %s, so dcctl cannot prove that it created this object and will not delete it. Find its creator in the API server audit log and remove it only if it is dcctl's, then retry the same request with --abort", key, why)
 }
 
 // undoing reports the steps an abort owns once it has been recorded.
@@ -94,12 +100,18 @@ func (x *rotationRun) finished() (string, error) {
 // Reads alone cannot decide an abort: a switch whose transaction is open,
 // its COMMIT in flight, is invisible to them and lands after. So decide, the
 // durable abort decision, runs while the database excludes every switch of
-// this credential. A password or adoption switch holds its advisory or row
-// lock until it commits, and the hold takes that lock without waiting: a
-// switch still open refuses the abort. The signer serializes on an exclusive
-// realm table lock that the read above takes and waits for, so an open
-// signer switch has committed and is seen. Every later writer checks its
+// this credential by a cooperating dcctl writer. A dcctl password or
+// adoption switch holds its advisory or row lock until it commits, and the
+// hold takes that lock without waiting: a switch still open refuses the
+// abort as lock contention. The signer serializes on an exclusive realm
+// table lock that the read above takes and waits for, so an open signer
+// switch has committed and is seen. Every later dcctl writer checks its
 // receipt and this lease under its own lock, and finds both changed.
+//
+// The hold binds only writers that take the lock, and only while its session
+// lives: the runtime role can change its own password without it, and a
+// lost session (reported as such) releases it. abort therefore proves again
+// after the decision, before anything it cannot take back.
 func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.Context) error) error {
 	p := x.r.p
 	rot := x.r.fence.lifecycle.state.Rotation
@@ -140,20 +152,53 @@ func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.C
 	if err != nil || done || kid != rot.OldSigner {
 		return errAbortRefused
 	}
+	return x.exclude(ctx, abortHolds{
+		password: func(ctx context.Context, area string, fn func(context.Context) error) error {
+			d := dbs.Fleet
+			if area == "user-management" {
+				d = dbs.Identity
+			}
+			return d.HoldRuntimePassword(ctx, ca, area, fn)
+		},
+		adoption: func(ctx context.Context, fn func(context.Context) error) error {
+			return grants.HoldAdoption(ctx, adoption, fn)
+		},
+	}, decide)
+}
+
+// abortHolds are the database holds an abort decision can run under.
+type abortHolds struct {
+	password func(ctx context.Context, area string, fn func(context.Context) error) error
+	adoption func(ctx context.Context, fn func(context.Context) error) error
+}
+
+// exclude runs decide under the hold of this rotation's credential and
+// names what a refusal means.
+func (x *rotationRun) exclude(ctx context.Context, holds abortHolds, decide func(context.Context) error) error {
 	if decide == nil {
 		decide = func(context.Context) error { return nil }
 	}
+	var err error
 	switch x.o.Credential {
 	case "identity-db":
-		err = dbs.Identity.HoldRuntimePassword(ctx, ca, "user-management", decide)
+		err = holds.password(ctx, "user-management", decide)
 	case "fleet-db":
-		err = dbs.Fleet.HoldRuntimePassword(ctx, ca, "fleet", decide)
+		err = holds.password(ctx, "fleet", decide)
 	case "adoption":
-		err = grants.HoldAdoption(ctx, adoption, decide)
-	default:
+		err = holds.adoption(ctx, decide)
+	case "signing", "trust":
+		// The signer read above waited on the realm lock; trust has no
+		// database switch.
 		err = decide(ctx)
+	default:
+		return errAbortRefused
 	}
-	if errors.Is(err, provider.ErrSwitchUnexcluded) {
+	switch {
+	case errors.Is(err, provider.ErrHoldLost):
+		return errors.Join(err, errAbortHoldLost)
+	case errors.Is(err, provider.ErrSwitchLocked):
+		return errAbortLocked
+	case errors.Is(err, provider.ErrSwitchUnexcluded):
 		return errAbortRefused
 	}
 	return err
@@ -209,6 +254,13 @@ func (x *rotationRun) abort(ctx context.Context) error {
 	// advertise it.
 	r.signer = l.state.Rotation.OldSigner
 	if l.state.Rotation.Step == "aborting" {
+		// The hold excluded cooperating dcctl writers, and only while its
+		// session lived. The runtime role can change its own password without
+		// the lock. Prove again before the first step that cannot be taken
+		// back: a switch found now leaves "aborting" for the forward run.
+		if err := x.unswitched(ctx, nil); err != nil {
+			return err
+		}
 		if err := x.discard(ctx); err != nil {
 			return err
 		}
@@ -250,9 +302,11 @@ func (x *rotationRun) discard(ctx context.Context) error {
 		key := "Secret/" + name
 		uid := l.state.Objects[key]
 		obj, err := api.Get(ctx, name, metav1.GetOptions{})
-		if slices.Contains(l.state.Rotation.Unacknowledged, key) {
+		// A receipt without the mark cannot tell an acknowledged UID from one
+		// an earlier build took after a lost reply.
+		if !l.state.Rotation.Marked || slices.Contains(l.state.Rotation.Unacknowledged, key) {
 			if !apierrors.IsNotFound(err) {
-				return ambiguousStaged(key)
+				return ambiguousStaged(key, !l.state.Rotation.Marked)
 			}
 			if err = x.forget(ctx, key); err != nil {
 				return err
@@ -293,7 +347,8 @@ func (x *rotationRun) discard(ctx context.Context) error {
 }
 
 // settle drains a running provider Deployment whose template no longer
-// matches the one the restored release computes. Its inputs changed while
+// matches the one the restored release computes, and waits out any drain
+// already under way until every old consumer has exited. Its inputs changed while
 // the rotation was open: an immutable Secret recreated with the original
 // content carries a new UID, and so a new template annotation. Reconcile
 // then restores a drained Deployment, as the forward rotation does.
@@ -316,7 +371,9 @@ func (x *rotationRun) settle(ctx context.Context) error {
 		desired := want.DeepCopy()
 		r.pinTemplate(desired)
 		r.stamp(desired, 0)
-		if n != 0 && !containsDesired(live.Object, desired.Object) {
+		// A drain already under way (replicas 0, old pods still terminating)
+		// must also finish before reconcile may scale anything back up.
+		if n == 0 || !containsDesired(live.Object, desired.Object) {
 			return x.drain(ctx)
 		}
 	}
