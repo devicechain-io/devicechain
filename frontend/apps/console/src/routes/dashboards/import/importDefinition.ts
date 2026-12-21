@@ -20,6 +20,7 @@
 // A token that does exist is kept untouched.
 
 import {
+  dashboardWidgets,
   migrateToSlots,
   parseDashboardDefinition,
   type DashboardDefinitionError,
@@ -166,7 +167,7 @@ export function externalOrigins(definition: DashboardDefinition): string[] {
     }
   };
   visit(definition.canvas?.background, 0);
-  for (const widget of definition.widgets) visit(widget, 0);
+  for (const widget of dashboardWidgets(definition)) visit(widget, 0);
   return [...found].sort();
 }
 
@@ -215,7 +216,7 @@ export function prepareImport(text: string, catalog: WidgetCatalog | undefined):
     definition,
     unresolved: unresolvedWidgets(definition),
     optionIssues: validateDefinitionOptions(definition, { catalog }),
-    concreteSelectors: definition.widgets.filter(
+    concreteSelectors: dashboardWidgets(definition).filter(
       (w) => 'datasource' in w && w.datasource !== undefined && w.datasource.kind !== 'slot',
     ).length,
     externalOrigins: externalOrigins(definition),
