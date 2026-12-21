@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // createX509Credential creates an X509_CERTIFICATE credential on an already resolved device.
@@ -115,7 +116,8 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, reques
 			return identity.InvalidAnchor("device %q already holds %d certificate credentials, the most it may hold; remove one first",
 				device.Token, n)
 		}
-		if err := tx.Create(created).Error; err != nil {
+		// Never the association: the device (and its type) were read before this transaction.
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 			return err
 		}
 		// The unique pin insert can wait for a concurrent retirement to remove the

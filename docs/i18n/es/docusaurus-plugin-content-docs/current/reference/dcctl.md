@@ -3108,6 +3108,10 @@ Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
 sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
 de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
 usa la misma solicitud y los mismos archivos.
+Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
+y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
+La solicitud queda usada. Una rotación comprometida no se puede abortar.
 
 ```
 dcctl fleet-manager provider rotate [flags]
@@ -3116,6 +3120,7 @@ dcctl fleet-manager provider rotate [flags]
 ### Options
 
 ```
+      --abort[=true|false]         Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial
       --builtin-ca string          Preview. Path to the built-in issuer CA bundle
       --candidate-file string      Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
       --candidate-secret string    Vista previa. Secret inmutable con plan, request y candidate

@@ -216,6 +216,11 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 		created.TrustAnchorId = &anchor.ID
 	}
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// The type was read before this transaction and the column naming it has no foreign key:
+		// held until commit, so a delete either sees this profile or this create finds it gone.
+		if err := lockDeviceTypeForReference(tx, deviceTypes[0].ID, request.DeviceTypeToken); err != nil {
+			return err
+		}
 		if x509Profile {
 			// The anchor is held FOR SHARE and re-checked, as for a credential: it was read
 			// before this transaction.
@@ -241,9 +246,9 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 			}
 		}
 		// Never the association: a copy read before this transaction would insert a type deleted
-		// meanwhile again. The foreign key refuses the profile instead.
+		// meanwhile again.
 		return tx.Omit(clause.Associations).Create(created).Error
-	})
+	}, readCommittedTx(api.RDB.DB(ctx))...)
 	if err != nil {
 		return nil, identity.ReferenceToNotFound(err, anchorToken)
 	}
@@ -306,7 +311,7 @@ func (api *Api) RotateProvisioningProfileSecret(ctx context.Context, token strin
 		locked.ProvisionSecretIssued = true
 		// Save writes the retired plaintext column NULL (LegacyProvisionSecret): a rotation
 		// must not leave an old-version pod's plaintext behind to be digested over it.
-		if err := tx.Save(locked).Error; err != nil {
+		if err := tx.Omit(clause.Associations).Save(locked).Error; err != nil {
 			return err
 		}
 		rotated = locked
@@ -464,6 +469,12 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 		if err := apply(locked); err != nil {
 			return err
 		}
+		if deviceType != nil {
+			// As for a create: the new type is held until commit (lockDeviceTypeForReference).
+			if err := lockDeviceTypeForReference(tx, deviceType.ID, retypeTo); err != nil {
+				return err
+			}
+		}
 		locked.ProvisionSecretDigest = digest
 		if adopted {
 			// An old-version pod set this secret, from an operator's own choice: it is no longer the
@@ -472,7 +483,7 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 		}
 		updated = locked
 		return tx.Omit(clause.Associations).Save(locked).Error
-	})
+	}, readCommittedTx(api.RDB.DB(ctx))...)
 	if err != nil {
 		return nil, err
 	}

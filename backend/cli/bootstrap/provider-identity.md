@@ -555,6 +555,48 @@ success update the separately managed operator and finalizer inputs and backups
 before further operations. Preserve the current Secret names from the lifecycle
 receipt. Never roll back to a previous Helm revision.
 
+Until a credential has switched, `--abort` with the same request, plan and
+escrow, the current CA and pin files and no candidate undoes the rotation.
+Under one held lease dcctl first proves, reading only, that nothing switched
+(both runtime logins accept their current passwords, the current adoption key
+verifies, the signer has no record of the request). It then records `aborting`
+while the database excludes every switch by a cooperating dcctl writer: it
+holds, without waiting, the advisory lock a dcctl password change or the
+project row lock a dcctl adoption change holds until it commits, so a dcctl
+change still committing refuses the abort (as lock contention, named apart
+from a changed credential). A signer change serializes on the realm lock the
+signer read waits for. Every later dcctl writer checks the receipt and the
+lease under its own lock. The hold does not bind a change made without the
+lock (the runtime role can ALTER its own password), and PostgreSQL releases it
+if the hold's session dies, which the hold reports. So after `aborting` the
+abort proves the credentials again before the first deletion; a switch found
+then leaves `aborting` for the forward run. A change made outside dcctl after
+that last proof is not seen: the operator keeps such changes quiet until the
+abort reports success, and recovers from one by setting the credential back to
+its current value and repeating the abort.
+The abort deletes the staged Secrets with the receipt's UIDs and
+resourceVersions as delete preconditions. A staged Secret whose create reply
+was lost is marked unacknowledged in the receipt and never deleted: the abort
+names it for the operator. Only this build marks lost replies, and it sets
+`Rotation.Marked` on the rotations it starts; for a receipt without it, every
+staged Secret is treated as unacknowledged. One open rotation is run with one
+dcctl build. A recorded staged Secret confirmed absent is forgotten under the
+same exclusion; after a landed password or adoption switch the forward run
+stages it again from the same candidate instead. What that forward run owes
+follows from the receipt alone (every staged name its generation implies,
+recorded or not, and a pending create with no object), so an interrupted
+re-staging is found again by the next run. The abort then records
+`restoring` with the original generation, drains a Deployment whose template no
+longer matches the restored one (an input Secret recreated with a new UID) and
+waits out any drain under way until the old pods have exited, reconciles the
+workloads and republishes with the original signer, completing as `aborted`.
+Completion drops `Rotation.Marked` with `Unacknowledged`.
+A signing rotation interrupted between ending browser sessions and replacing
+the signer leaves those sessions ended. The request stays used.
+Compromised rotations and rotations whose switch is recorded are refused. A
+forward run of an aborting rotation continues only if its own database pass
+finds a switch in place: it restages and returns to `draining`.
+
 ## Disaster recovery
 
 Back up both databases together, including database comments, role grants,

@@ -48,6 +48,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		}
 	}
 	rot := x.r.fence.lifecycle.state.Rotation
+	x.landed = false
 	active := maps.Clone(x.run.inputs)
 	dbs := p.installDatabases(active)
 	switched := false
@@ -65,6 +66,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		}
 		if switched {
 			active[key] = x.next[key]
+			x.landed = true
 		}
 	}
 	run := *x.run
@@ -95,6 +97,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		}
 		if switched {
 			active["adoption-keys.json"] = x.next["adoption-keys.json"]
+			x.landed = true
 		}
 	}
 	var keys map[string]string
@@ -119,6 +122,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 	if done && grants.EndBrowserSessions(ctx, false) != nil {
 		return errRotateDB
 	}
+	x.landed = x.landed || done
 	x.r.signer = kid
 	run.close()
 	if apply {
@@ -153,6 +157,10 @@ func (x *rotationRun) acceptsState(changed, apply bool) bool {
 		return !changed
 	case "draining":
 		return true // the database commit may have won the race
+	case "aborting":
+		// Either: no switch leaves this run refused, a switch takes the
+		// abort back to draining.
+		return true
 	case "switching", "proving", "retiring", "retired":
 		return changed
 	}

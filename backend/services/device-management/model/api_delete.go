@@ -6,6 +6,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -118,6 +119,13 @@ func deleteProfileChildrenByKey[T any](tx *gorm.DB, profileID uint) error {
 		}
 	}
 	return nil
+}
+
+// countReferencingOnTx is countReferencing on a transaction.
+func countReferencingOnTx(tx *gorm.DB, refModel interface{}, column string, id uint) (int64, error) {
+	var n int64
+	err := tx.Unscoped().Model(refModel).Where(column+" = ?", id).Count(&n).Error
+	return n, err
 }
 
 // countReferencing counts rows of refModel whose column equals id. The count is
@@ -369,45 +377,89 @@ func deleteParentType[T any](ctx context.Context, api *Api,
 // The metric/command/alarm definitions belong to the type's DeviceProfile now
 // (ADR-045 slice b), which is independent (possibly shared), so deleting a type no
 // longer touches them — the profile and its definitions survive.
+//
+// 🔴 THE COUNTS ARE TAKEN UNDER THE TYPE'S ROW LOCK, in the transaction that deletes it. A
+// provisioning profile names its type in a column with no foreign key, so a count is the only
+// thing that keeps a profile from outliving its type. A profile write holds the type FOR KEY
+// SHARE (lockDeviceTypeForReference) from its check to its commit, which this FOR UPDATE waits
+// out; each count is then a new READ COMMITTED statement and sees that profile. A profile write
+// that comes second finds the type gone. Counted before the lock, a profile committed between
+// the count and the delete would be left naming a type that no longer exists, and its
+// registrations would fail PROVISIONING_MISCONFIGURED.
 func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error) {
-	matches, err := api.DeviceTypesByToken(ctx, []string{token})
+	db := api.RDB.DB(ctx)
+	deleted := false
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var locked []DeviceType
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			return nil
+		}
+		dt := locked[0]
+		n, err := countReferencingOnTx(tx, &Device{}, "device_type_id", dt.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d device(s) reference device type %q", ErrEntityInUse, n, token)
+		}
+		// A provisioning profile stamps this type onto the devices it registers, so deleting the
+		// type would leave it unable to register anything (PROVISIONING_MISCONFIGURED). The column
+		// carries no foreign key, so this count, under the lock above, is the only guard.
+		n, err = countReferencingOnTx(tx, &ProvisioningProfile{}, "device_type_id", dt.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d provisioning profile(s) reference device type %q", ErrEntityInUse, n, token)
+		}
+		// An inbound integration is scoped to device types: it resolves only devices of those
+		// types, so deleting one would silently narrow what the integration can reach. The scope
+		// row's foreign key to the type carries no cascade, so it is also the backstop for a
+		// scoping that lands after this count.
+		n, err = countReferencingOnTx(tx, &IntegrationDeviceType{}, "device_type_id", dt.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d integration(s) are scoped to device type %q", ErrEntityInUse, n, token)
+		}
+		result := tx.Unscoped().Where("id = ?", dt.ID).Delete(&DeviceType{})
+		if result.Error != nil {
+			return inUseOn(result.Error, fmt.Sprintf("device type %q is still referenced", token))
+		}
+		deleted = result.RowsAffected > 0
+		return nil
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return false, err
 	}
-	if len(matches) == 0 {
-		return false, nil
+	return deleted, nil
+}
+
+// lockDeviceTypeForReference holds a device type FOR KEY SHARE until the transaction ends, for a
+// write that makes a row name the type in a column with no foreign key (a provisioning
+// profile's). It conflicts with DeleteDeviceType's FOR UPDATE and with nothing else a type write
+// takes, so it orders the write against a delete without serializing it against renames. A type
+// deleted, or deleted and created again under its token, since it was read is not found.
+func lockDeviceTypeForReference(tx *gorm.DB, id uint, token string) error {
+	var held []DeviceType
+	if err := tx.Clauses(clause.Locking{Strength: "KEY SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
+		return err
 	}
-	dt := matches[0]
-	n, err := api.countReferencing(ctx, &Device{}, "device_type_id", dt.ID)
-	if err != nil {
-		return false, err
+	if len(held) == 0 {
+		return fmt.Errorf("device type %q: %w", token, gorm.ErrRecordNotFound)
 	}
-	if n > 0 {
-		return false, fmt.Errorf("%w: %d device(s) reference device type %q", ErrEntityInUse, n, token)
-	}
-	// A provisioning profile stamps this type onto the devices it registers, so deleting the type
-	// would leave it unable to register anything (PROVISIONING_MISCONFIGURED). The column carries
-	// no foreign key, so this count is the only guard.
-	n, err = api.countReferencing(ctx, &ProvisioningProfile{}, "device_type_id", dt.ID)
-	if err != nil {
-		return false, err
-	}
-	if n > 0 {
-		return false, fmt.Errorf("%w: %d provisioning profile(s) reference device type %q", ErrEntityInUse, n, token)
-	}
-	// An inbound integration is scoped to device types: it resolves only devices of those
-	// types, so deleting one would silently narrow what the integration can reach. The scope
-	// row's foreign key to the type carries no cascade, so it is also the backstop for a
-	// scoping that lands after this count.
-	n, err = api.countReferencing(ctx, &IntegrationDeviceType{}, "device_type_id", dt.ID)
-	if err != nil {
-		return false, err
-	}
-	if n > 0 {
-		return false, fmt.Errorf("%w: %d integration(s) are scoped to device type %q", ErrEntityInUse, n, token)
-	}
-	deleted, err := api.hardDeleteByToken(ctx, &DeviceType{}, token)
-	return deleted, inUseOn(err, fmt.Sprintf("device type %q is still referenced", token))
+	return nil
+}
+
+// readCommittedTx opens a PostgreSQL transaction at READ COMMITTED whatever the database
+// default, so a statement after a row lock sees what the lock waited for. Nested and
+// other-dialect transactions keep theirs.
+func readCommittedTx(db *gorm.DB) []*sql.TxOptions {
+	return attributeActivationTx(db, true)
 }
 
 // DeleteDeviceProfile deletes an unprotected device profile (ADR-045). Consumed

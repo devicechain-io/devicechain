@@ -446,13 +446,18 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 		if row.State == RouteClosed {
 			// A record that no longer matches its digest is no evidence; say so rather than
 			// report a settled closure readiness will refuse.
-			return row.verifyClosed()
+			if err := row.verifyClosed(); err != nil {
+				return err
+			}
 		}
 		if route == RouteMQTT5 {
 			if until := row.ClosingAt.Add(mqtt5RouteDrainWait); now.Before(until) {
 				return &RouteLeaseDrainingError{Route: route, Until: until}
 			}
 		}
+		// Counted again on a settled closure too: a pod of the previous release may have put a
+		// row back on the route since, and readiness then refuses it, so a repeated settle must
+		// not report it settled.
 		if q := routeOpeners(tx, route, b.tenant); q != nil {
 			var open int64
 			if err := q.Count(&open).Error; err != nil {
@@ -461,6 +466,9 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 			if open != 0 {
 				return &RouteDrainingError{Route: route, Open: open}
 			}
+		}
+		if row.State == RouteClosed {
+			return nil
 		}
 		next := *row
 		next.State, next.ClosedAt = RouteClosed, &now
