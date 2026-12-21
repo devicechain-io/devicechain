@@ -1,0 +1,236 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func routeExclusionApi(t *testing.T, database string) (*Api, context.Context, *gorm.DB) {
+	t.Helper()
+	api := newPostgresApiOn(t, database)
+	ctx := core.WithTenant(t.Context(), "acme")
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, sys.Exec(`TRUNCATE control_route_exclusions, control_activation_identities, control_activation_releases,
+ control_activation_stages, control_delivery_holds, control_admission_policies, purged_tenants`).Error)
+	return api, ctx, sys
+}
+
+// routeEvidence reads the two command routes as the readiness snapshot does.
+func routeEvidence(t *testing.T, api *Api, ctx context.Context) map[string]controljournal.RouteEvidence {
+	t.Helper()
+	tenant, _ := core.TenantFromContext(ctx)
+	out := controljournal.ReadinessEvidence{Tenant: tenant}
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		inc, err := controljournal.EvidenceIncarnation(tx, tenant, time.Now())
+		if err != nil {
+			return err
+		}
+		return commandRouteEvidence(tx, &out, dispatchEpoch(tenant, api.RDB.EvidencePlacementOf(ctx), inc))
+	}))
+	got := map[string]controljournal.RouteEvidence{}
+	for _, r := range out.Routes {
+		got[r.Route] = r
+	}
+	return got
+}
+
+func routeCommand(t *testing.T, api *Api, ctx context.Context, token string) *Command {
+	t.Helper()
+	return pgCommand(t, api, ctx, token, "pump-"+token, CommandQueued, time.Time{}, time.Time{}, "")
+}
+
+func commandStatus(t *testing.T, sys *gorm.DB, token string) string {
+	t.Helper()
+	var cmd Command
+	require.NoError(t, sys.Where("token = ?", token).Take(&cmd).Error)
+	return cmd.Status
+}
+
+// A closed route refuses its legacy claim for that tenant only, and readiness counts it
+// excluded only once it is CLOSED with a matching digest under the tenant's current binding.
+func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsroute")
+	for range 2 {
+		require.NoError(t, NewControlRouteExclusionSchema().Migrate(sys))
+	}
+	tx := sys.Begin()
+	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_route_exclusions DROP CONSTRAINT control_route_exclusion_closed`).Error)
+	require.Error(t, CheckControlRouteExclusions(tx), "a changed catalog is not this migration's table")
+	require.NoError(t, tx.Rollback().Error)
+
+	peer := core.WithTenant(t.Context(), "peer")
+	routeCommand(t, api, ctx, "a1")
+	routeCommand(t, api, ctx, "a2")
+	routeCommand(t, api, peer, "p1")
+	nonce, won, err := api.MarkSentByToken(ctx, "a1")
+	require.NoError(t, err)
+	require.True(t, won, "control: the route is open")
+
+	for _, bad := range []struct{ route, actor, reason string }{
+		{"HTTP_PULL", "ops", "retire"}, {RouteMarkCommandSent, " ", "retire"}, {RouteMarkCommandSent, "ops", ""},
+	} {
+		_, err := api.CloseCommandRoute(ctx, bad.route, bad.actor, bad.reason)
+		require.ErrorIs(t, err, errControlDeferred, "%+v", bad)
+	}
+	_, err = api.CloseCommandRoute(core.WithSystemContext(ctx), RouteMarkCommandSent, "ops", "retire")
+	require.ErrorIs(t, err, errControlDeferred, "a closure names its tenant")
+
+	closing, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "retire the LwM2M consumer")
+	require.NoError(t, err)
+	require.Equal(t, RouteClosing, closing.State)
+	require.EqualValues(t, 1, closing.Generation)
+	again, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "someone", "else")
+	require.NoError(t, err)
+	require.True(t, closing.ClosingAt.Equal(again.ClosingAt), "a repeated close keeps the first record")
+
+	_, won, err = api.MarkSentByToken(ctx, "a2")
+	require.ErrorIs(t, err, ErrCommandRouteExcluded)
+	require.False(t, won)
+	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "a2"), "a refused claim takes nothing")
+	_, won, err = api.MarkSentByToken(peer, "p1")
+	require.NoError(t, err)
+	require.True(t, won, "another tenant's route stays open")
+
+	// The other route is still open, and closes on its own record.
+	next, won, err := api.ConfirmDispatch(ctx, "a1", nonce)
+	require.NoError(t, err)
+	require.True(t, won)
+	_, err = api.CloseCommandRoute(ctx, RouteConfirmCommandDispatch, "ops", "retire")
+	require.NoError(t, err)
+	_, won, err = api.ConfirmDispatch(ctx, "a1", next)
+	require.ErrorIs(t, err, ErrCommandRouteExcluded)
+	require.False(t, won)
+	require.Equal(t, CommandSent.String(), commandStatus(t, sys, "a1"), "a refused confirm leaves the row for the stranded pass")
+
+	// CLOSING is no evidence, and a SENT command keeps the closure open.
+	require.False(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded)
+	_, err = api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	var draining *RouteDrainingError
+	require.ErrorAs(t, err, &draining)
+	require.EqualValues(t, 1, draining.Sent)
+	require.NoError(t, sys.Model(&Command{}).Where("token = ?", "a1").Updates(map[string]any{"status": CommandSuccessful.String(), "outcome": OutcomeSucceeded.String()}).Error)
+	closed, err := api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	require.NoError(t, err)
+	require.Equal(t, RouteClosed, closed.State)
+	require.Len(t, closed.EvidenceDigest, 32)
+	got := routeEvidence(t, api, ctx)
+	require.Equal(t, controljournal.RouteEvidence{Route: RouteMarkCommandSent, Excluded: true}, got[RouteMarkCommandSent])
+	require.False(t, got[RouteConfirmCommandDispatch].Excluded, "CONFIRM is still CLOSING")
+
+	// A record whose digest does not match what it says is not evidence.
+	require.NoError(t, sys.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ?", "acme", RouteMarkCommandSent).
+		Update("generation", 7).Error)
+	require.False(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded)
+	require.NoError(t, sys.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ?", "acme", RouteMarkCommandSent).
+		Update("generation", 1).Error)
+	require.True(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded)
+
+	// Nothing reopens the route while an activation could rely on it.
+	for _, fence := range []string{
+		`INSERT INTO control_activation_stages (tenant_id, prepared_epoch, prepared_revision) VALUES ('acme', 2, 2)`,
+		`INSERT INTO control_delivery_holds VALUES ('acme', 1, 1, sha256('binding'), NULL)`,
+		`INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, activation_epoch) VALUES ('acme', 'ENFORCE', 'ENFORCE', 2, 2)`,
+	} {
+		require.NoError(t, sys.Exec(fence).Error)
+		_, err := api.ReopenCommandRoute(ctx, RouteMarkCommandSent, "ops", "restore")
+		require.ErrorIs(t, err, ErrCommandRouteFenced, fence)
+		require.NoError(t, sys.Exec(`TRUNCATE control_activation_stages, control_delivery_holds, control_admission_policies`).Error)
+	}
+	reopened, err := api.ReopenCommandRoute(ctx, RouteMarkCommandSent, "ops", "restore")
+	require.NoError(t, err)
+	require.Equal(t, RouteOpen, reopened.State)
+	require.False(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded)
+	_, won, err = api.MarkSentByToken(ctx, "a2")
+	require.NoError(t, err)
+	require.True(t, won, "a reopened route claims again")
+	closing, err = api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "retire again")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, closing.Generation, "a new closure is a new generation")
+
+	// A purge erases the record with the tenant. A record surviving from before the
+	// purge would no longer match the binding, and would not count.
+	require.NoError(t, sys.Model(&Command{}).Where("tenant_id = ?", "acme").Updates(map[string]any{"status": CommandSuccessful.String(), "outcome": OutcomeSucceeded.String()}).Error)
+	_, err = api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	require.NoError(t, err)
+	var survivor CommandRouteExclusion
+	require.NoError(t, sys.Where("tenant_id = ? AND route = ?", "acme", RouteMarkCommandSent).Take(&survivor).Error)
+	plan, err := tenantpurge.Classify(core.WithSystemContext(ctx), sys)
+	require.NoError(t, err)
+	now := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	_, err = tenantpurge.PlantFence(core.WithSystemContext(ctx), sys, plan, "acme", now, now, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(core.WithSystemContext(ctx), sys, plan, "acme", now, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(core.WithSystemContext(ctx), sys, plan, "acme", now, nil))
+	var left int64
+	require.NoError(t, sys.Model(&CommandRouteExclusion{}).Where("tenant_id = ?", "acme").Count(&left).Error)
+	require.Zero(t, left, "the purge sweeps the record")
+	require.NoError(t, sys.Create(&survivor).Error)
+	require.False(t, routeEvidence(t, api, ctx)[RouteMarkCommandSent].Excluded, "a record from an earlier incarnation is no evidence")
+	_, err = api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	require.ErrorIs(t, err, errControlDeferred)
+	restarted, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "new incarnation")
+	require.NoError(t, err)
+	require.Equal(t, RouteClosing, restarted.State, "the refusal restarts, it does not lapse")
+	require.EqualValues(t, 3, restarted.Generation)
+	require.Equal(t, now.UnixMicro(), restarted.ErasureEpoch)
+}
+
+// A claim that took the route's lock before the closure committed finishes first, and the
+// closure counts it. A claim after the closure is refused. Without the exclusive lock the
+// closure would return while the claim was still about to commit SENT.
+func TestClaimsV20CDRouteClosureWaitsForClaimPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsrouterace")
+	routeCommand(t, api, ctx, "r1")
+	routeCommand(t, api, ctx, "r2")
+	type pauseKey struct{}
+	entered, release := make(chan struct{}), make(chan struct{})
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:route_pause", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(pauseKey{}) != nil && tx.Statement.Table == "commands" {
+			close(entered)
+			<-release
+		}
+	}))
+	claimed := make(chan error, 1)
+	go func() {
+		_, won, err := api.MarkSentByToken(context.WithValue(ctx, pauseKey{}, true), "r1")
+		if err == nil && !won {
+			err = errors.New("the paused claim lost")
+		}
+		claimed <- err
+	}()
+	<-entered
+	closed := make(chan error, 1)
+	go func() {
+		_, err := api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "retire")
+		closed <- err
+	}()
+	waitForLockWaiters(t, sys, 1)
+	select {
+	case err := <-closed:
+		t.Fatalf("the closure returned while a claim held the route: %v", err)
+	default:
+	}
+	close(release)
+	require.NoError(t, <-claimed)
+	require.NoError(t, <-closed)
+	require.Equal(t, CommandSent.String(), commandStatus(t, sys, "r1"))
+	_, err := api.SettleCommandRoute(ctx, RouteMarkCommandSent)
+	var draining *RouteDrainingError
+	require.ErrorAs(t, err, &draining, "the claim that finished first must be counted")
+	_, _, err = api.MarkSentByToken(ctx, "r2")
+	require.ErrorIs(t, err, ErrCommandRouteExcluded)
+}

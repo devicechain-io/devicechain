@@ -1,0 +1,363 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// The two command routes command-delivery owns. A caller holding command:claim takes a
+// command (markCommandSent) or confirms a published one (confirmCommandDispatch) and sends
+// it itself, so no count in this service can show it has arrived. Excluding such a route
+// for a tenant means refusing the operation for that tenant, and showing that every
+// command it handed out before the refusal has settled.
+const (
+	RouteMarkCommandSent        = "MARK_COMMAND_SENT"
+	RouteConfirmCommandDispatch = "CONFIRM_COMMAND_DISPATCH"
+
+	RouteOpen    = "OPEN"
+	RouteClosing = "CLOSING"
+	RouteClosed  = "CLOSED"
+)
+
+func commandRoute(route string) bool {
+	return route == RouteMarkCommandSent || route == RouteConfirmCommandDispatch
+}
+
+// ErrCommandRouteExcluded refuses a legacy claim on a route closed for its tenant. The
+// caller must not send: it holds nothing.
+var ErrCommandRouteExcluded = errors.New("this command route is closed for the tenant")
+
+// ErrCommandRouteFenced refuses to reopen a route while an activation could rely on it
+// being closed: a stage, an enforcing policy, a delivery hold or an unreleased identity.
+var ErrCommandRouteFenced = errors.New("the command route stays closed until the tenant has returned to SHADOW")
+
+// RouteDrainingError says how many commands are still SENT. Each may be in the hands of a
+// caller that took it through the route, so the closure cannot be settled yet.
+type RouteDrainingError struct{ Sent int64 }
+
+func (e *RouteDrainingError) Error() string {
+	return fmt.Sprintf("the command route is closing: %d commands are still SENT", e.Sent)
+}
+
+// CommandRouteExclusion is the owner's durable record of one route for one tenant. A row
+// that is not OPEN fences the route. Only a CLOSED row bound to the tenant's current
+// placement and erasure epoch is evidence that it was drained; a purge or a move needs a
+// new closure.
+type CommandRouteExclusion struct {
+	TenantId       string `gorm:"primaryKey;size:128"`
+	Route          string `gorm:"primaryKey;size:64"`
+	State          string `gorm:"size:16;not null"`
+	Generation     int64  `gorm:"not null"`
+	PlacementGroup int64  `gorm:"not null"`
+	PlacementEpoch int64  `gorm:"not null"`
+	ErasureEpoch   int64  `gorm:"not null"`
+	ClosingAt      time.Time
+	ClosedAt       *time.Time
+	ReopenedAt     *time.Time
+	EvidenceDigest []byte
+	Actor          string `gorm:"size:256;not null"`
+	Reason         string `gorm:"size:1024;not null"`
+}
+
+func (CommandRouteExclusion) TableName() string { return "control_route_exclusions" }
+func (CommandRouteExclusion) AuditExempt() bool { return true }
+
+func (e CommandRouteExclusion) boundTo(key dispatchTenantEpoch) bool {
+	return key.known && key.placement.Known && e.TenantId == key.tenant &&
+		e.PlacementGroup == int64(key.placement.Group) && e.PlacementEpoch == int64(key.placement.Generation) &&
+		e.ErasureEpoch == key.epoch
+}
+
+// closureDigest is what a CLOSED row attests: the route, its generation and binding, when
+// the refusal began, and when no command was left SENT.
+func (e CommandRouteExclusion) closureDigest() ([]byte, error) {
+	if e.ClosedAt == nil {
+		return nil, errControlDeferred
+	}
+	body, err := json.Marshal(struct {
+		Tenant, Route                                     string
+		Generation, PlacementGroup, PlacementEpoch, Erase int64
+		ClosingAt, ClosedAt                               string
+		Sent                                              int64
+	}{e.TenantId, e.Route, e.Generation, e.PlacementGroup, e.PlacementEpoch, e.ErasureEpoch,
+		e.ClosingAt.UTC().Format(time.RFC3339Nano), e.ClosedAt.UTC().Format(time.RFC3339Nano), 0})
+	sum := sha256.Sum256(body)
+	return sum[:], err
+}
+
+type legacyRouteKey struct{}
+
+// withLegacyRoute marks a claim as taken through one of the routes above, so applyDispatch
+// fences it. A reserved handoff never carries it.
+func withLegacyRoute(ctx context.Context, route string) context.Context {
+	return context.WithValue(ctx, legacyRouteKey{}, route)
+}
+
+func legacyRouteOf(ctx context.Context) string {
+	route, _ := ctx.Value(legacyRouteKey{}).(string)
+	return route
+}
+
+// routeLock is taken shared by each legacy claim and exclusively by every change to the
+// route's record. It comes before the owner lock in both orders.
+//
+// 🔴 THE CLAIM MUST READ THE RECORD IN A LATER STATEMENT THAN THE LOCK, UNDER READ
+// COMMITTED. That statement's snapshot then postdates the lock grant, which postdates any
+// CLOSING commit it waited for. Under a transaction snapshot taken before the wait, the claim
+// would read the route as open and commit after the closure counted its SENT rows.
+const routeLock = `SELECT current_setting('transaction_isolation') FROM (SELECT %s(hashtextextended(? || chr(31) || ?, 20270410000051))) l`
+
+func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
+	fn := "pg_advisory_xact_lock_shared"
+	if exclusive {
+		fn = "pg_advisory_xact_lock"
+	}
+	var isolation string
+	if err := tx.Raw(fmt.Sprintf(routeLock, fn), tenant, route).Row().Scan(&isolation); err != nil {
+		return err
+	}
+	if isolation != "read committed" {
+		return fmt.Errorf("command route fence needs read committed, not %q: %w", isolation, errControlDeferred)
+	}
+	return nil
+}
+
+// fenceLegacyRoute is the claim's side, inside its transaction and before its UPDATE.
+func fenceLegacyRoute(tx *gorm.DB, route string) error {
+	tenant, ok := core.TenantFromContext(tx.Statement.Context)
+	if !ok || tenant == "" || core.IsSystemContext(tx.Statement.Context) || !commandRoute(route) {
+		return errControlDeferred
+	}
+	if err := lockRoute(tx, tenant, route, false); err != nil {
+		return err
+	}
+	var closed int64
+	if err := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND state <> ?", tenant, route, RouteOpen).
+		Count(&closed).Error; err != nil {
+		return err
+	}
+	if closed != 0 {
+		return ErrCommandRouteExcluded
+	}
+	return nil
+}
+
+// routeChange runs fn under the route's exclusive lock, and the owner lock too when
+// asked, on the database clock and against the tenant's current binding.
+func (api *Api) routeChange(ctx context.Context, route string, owner bool,
+	fn func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error) (CommandRouteExclusion, error) {
+	var row CommandRouteExclusion
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || !commandRoute(route) {
+		return row, errControlDeferred
+	}
+	db := api.RDB.DB(ctx)
+	// The record is only evidence once committed, and the route protocol needs its own
+	// read committed transaction.
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested || db.Dialector.Name() != "postgres" {
+		return row, errControlDeferred
+	}
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {
+			return err
+		}
+		if err := lockRoute(tx, tenant, route, true); err != nil {
+			return err
+		}
+		if owner {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))", tenant).Error; err != nil {
+				return err
+			}
+		}
+		// Protect the absence of a purge row: plant and lift both write this table.
+		if err := tx.Exec(`LOCK TABLE "command-delivery".purged_tenants IN SHARE MODE`).Error; err != nil {
+			return err
+		}
+		if err := CheckControlRouteExclusions(tx); err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		inc, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+		if err != nil {
+			return err
+		}
+		key := dispatchEpoch(tenant, placement, inc)
+		if !key.known || !placement.Known {
+			return errControlDeferred
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND route = ?", tenant, route).
+			Limit(1).Find(&row).Error; err != nil {
+			return err
+		}
+		return fn(tx, &row, now.UTC().Truncate(time.Microsecond), key)
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err == nil && api.RDB.EvidencePlacementOf(ctx) != placement {
+		err = controljournal.ErrStoreUnavailable
+	}
+	return row, err
+}
+
+// CloseCommandRoute starts refusing the route for the context's tenant. When it returns,
+// every claim that took the route has committed, and no later one can. A record already
+// closing or closed under the current binding is returned as it is. One left by an earlier
+// placement or incarnation is restarted at a new generation: the refusal never lapses.
+func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason string) (CommandRouteExclusion, error) {
+	if !validRouteNote(actor, 256) || !validRouteNote(reason, 1024) {
+		return CommandRouteExclusion{}, errControlDeferred
+	}
+	return api.routeChange(ctx, route, false, func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error {
+		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(key) {
+			return nil
+		}
+		next := CommandRouteExclusion{TenantId: key.tenant, Route: route, State: RouteClosing,
+			Generation: row.Generation + 1, PlacementGroup: int64(key.placement.Group),
+			PlacementEpoch: int64(key.placement.Generation), ErasureEpoch: key.epoch,
+			ClosingAt: now, Actor: actor, Reason: reason}
+		if row.TenantId == "" {
+			*row = next
+			return tx.Create(row).Error
+		}
+		result := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND generation = ?",
+			key.tenant, route, row.Generation).Select("*").Updates(&next)
+		if result.Error != nil || result.RowsAffected != 1 {
+			return errors.Join(errControlDeferred, result.Error)
+		}
+		*row = next
+		return nil
+	})
+}
+
+// SettleCommandRoute finishes a closure once no command of the tenant is SENT. A caller
+// that took a command through the route holds it while it is SENT, and the refusal keeps
+// any new one from being taken, so the count can only fall. A SENT command delivered
+// through the broker counts too: nothing here can tell the two apart, so this waits for it.
+//
+// A caller may still hold a command that has since been answered, expired or cancelled.
+// Neither this record nor anything else in this service can recall that; activation
+// reports it as earlier deliveries that may still arrive.
+func (api *Api) SettleCommandRoute(ctx context.Context, route string) (CommandRouteExclusion, error) {
+	return api.routeChange(ctx, route, false, func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error {
+		if row.TenantId == "" || row.State == RouteOpen || !row.boundTo(key) {
+			return errControlDeferred
+		}
+		if row.State == RouteClosed {
+			return nil
+		}
+		var sent int64
+		if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", key.tenant, CommandSent.String()).
+			Count(&sent).Error; err != nil {
+			return err
+		}
+		if sent != 0 {
+			return &RouteDrainingError{Sent: sent}
+		}
+		next := *row
+		next.State, next.ClosedAt = RouteClosed, &now
+		digest, err := next.closureDigest()
+		if err != nil {
+			return err
+		}
+		next.EvidenceDigest = digest
+		result := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND generation = ? AND state = ?",
+			key.tenant, route, row.Generation, RouteClosing).
+			Updates(map[string]any{"state": RouteClosed, "closed_at": now, "evidence_digest": digest})
+		if result.Error != nil || result.RowsAffected != 1 {
+			return errors.Join(errControlDeferred, result.Error)
+		}
+		*row = next
+		return nil
+	})
+}
+
+// routeReopenFenced reports whether an activation could still rely on the closure:
+// readiness was read before the stage, and nothing rereads the route before release.
+// Only a tenant back in SHADOW, with no stage, no hold and every identity released to
+// SHADOW, may reopen.
+const routeReopenFenced = `SELECT
+ EXISTS (SELECT 1 FROM "command-delivery".control_activation_stages WHERE tenant_id = @tenant) OR
+ EXISTS (SELECT 1 FROM "command-delivery".control_delivery_holds WHERE tenant_id = @tenant) OR
+ EXISTS (SELECT 1 FROM "command-delivery".control_admission_policies WHERE tenant_id = @tenant
+         AND (effective <> 'SHADOW' OR activation_epoch IS NOT NULL)) OR
+ EXISTS (SELECT 1 FROM "command-delivery".control_activation_identities WHERE tenant_id = @tenant
+         AND (state <> 'RELEASED' OR target <> 'SHADOW'))`
+
+// ReopenCommandRoute lifts the refusal. It keeps the record, so the next closure starts at
+// a new generation and a reader can tell the two apart.
+func (api *Api) ReopenCommandRoute(ctx context.Context, route, actor, reason string) (CommandRouteExclusion, error) {
+	if !validRouteNote(actor, 256) || !validRouteNote(reason, 1024) {
+		return CommandRouteExclusion{}, errControlDeferred
+	}
+	return api.routeChange(ctx, route, true, func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error {
+		if row.TenantId == "" || row.State == RouteOpen {
+			return nil
+		}
+		var fenced bool
+		if err := tx.Raw(routeReopenFenced, sql.Named("tenant", key.tenant)).Row().Scan(&fenced); err != nil {
+			return err
+		}
+		if fenced {
+			return ErrCommandRouteFenced
+		}
+		result := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND generation = ? AND state = ?",
+			key.tenant, route, row.Generation, row.State).
+			Updates(map[string]any{"state": RouteOpen, "reopened_at": now, "actor": actor, "reason": reason})
+		if result.Error != nil || result.RowsAffected != 1 {
+			return errors.Join(errControlDeferred, result.Error)
+		}
+		row.State, row.ReopenedAt, row.Actor, row.Reason = RouteOpen, &now, actor, reason
+		return nil
+	})
+}
+
+func validRouteNote(s string, limit int) bool {
+	for _, r := range s {
+		if r != ' ' && r != '\t' && r != '\n' && r != '\r' {
+			return len(s) <= limit
+		}
+	}
+	return false
+}
+
+// excludedCommandRoutes reads the CLOSED records bound to key. Only these clear a route
+// in readiness; CLOSING and stale records leave its blocker in place.
+func excludedCommandRoutes(tx *gorm.DB, key dispatchTenantEpoch) (map[string]bool, error) {
+	out := map[string]bool{}
+	if tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&CommandRouteExclusion{}) {
+		return out, nil
+	}
+	var rows []CommandRouteExclusion
+	if err := tx.Where("tenant_id = ? AND state = ?", key.tenant, RouteClosed).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		digest, err := r.closureDigest()
+		if err != nil || !r.boundTo(key) || string(digest) != string(r.EvidenceDigest) {
+			continue
+		}
+		out[r.Route] = true
+	}
+	if len(out) != 0 && tx.Dialector.Name() == "postgres" {
+		if err := CheckControlRouteExclusions(tx); err != nil {
+			return nil, errors.Join(errControlDeferred, err)
+		}
+	}
+	return out, nil
+}

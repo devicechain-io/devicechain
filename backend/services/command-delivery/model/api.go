@@ -1978,6 +1978,7 @@ func (api *Api) DrainableCommands(ctx context.Context, deviceToken string, limit
 // dispatch nonce, and here is the only place that value exists. A claim that did not hand
 // it back would leave that transport unable to settle anything it delivered.
 func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool, error) {
+	ctx = withLegacyRoute(ctx, RouteMarkCommandSent)
 	nonce := newDispatchNonce()
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
@@ -2065,6 +2066,7 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	if nonce == "" {
 		return "", false, nil
 	}
+	ctx = withLegacyRoute(ctx, RouteConfirmCommandDispatch)
 	where, args := "token = ? AND dispatch_nonce = ?", []any{token, nonce}
 	captured := time.Now()
 	ctx, capture := api.beginDispatchCapture(ctx, captured)
