@@ -39,11 +39,18 @@ const config: CodegenConfig = {
         'src/lib/api/provisioning.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
-        'src/lib/api/bulk-changes.ts',
       ],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
+    },
+    // Keep bulk-change queries behind the lazy Console routes.
+    './src/gql/bulk-changes/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/bulk-changes.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
     },
     // Optional API documents have a separate artifact module: sharing the legacy
     // device-management module would pull their strings into the initial download.

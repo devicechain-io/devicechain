@@ -148,3 +148,69 @@ func TestBulkChangeRetryDiagnosticsOverTheWire(t *testing.T) {
 	require.NoError(t, db.Model(op).Update("dispatch", model.FleetDispatchDispatched).Error)
 	assertDiagnostics("FUTURE_RETRY_CODE", latest.Format(time.RFC3339Nano), "DISPATCHED", 0)
 }
+
+func TestBulkChangeLineRetryHistoryOverTheWire(t *testing.T) {
+	withEngine(t)
+	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite, auth.FleetOperate, auth.DeviceRead))
+	_, errs := execFleet(t, ctx, fleetWireCreate, fleetWireRequest("op1", "d1", "d2"))
+	require.Empty(t, errs)
+	lines, err := api.FleetOperationLines(ctx, "op1", model.FleetLineSearchCriteria{
+		Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10},
+	})
+	require.NoError(t, err)
+	require.Len(t, lines.Results, 2)
+	assertLine := func(ordinal int, posting, code, at string) {
+		t.Helper()
+		data, errs := execFleet(t, ctx, `{ bulkChangeLines(token: "op1", criteria: {pageNumber: 1, pageSize: 10}) {
+			results { ordinal posting lastErrorCode lastErrorAt }
+		} }`, nil)
+		require.Empty(t, errs)
+		var out struct {
+			Lines struct {
+				Results []struct {
+					Ordinal                    int
+					Posting                    string
+					LastErrorCode, LastErrorAt *string
+				}
+			} `json:"bulkChangeLines"`
+		}
+		require.NoError(t, json.Unmarshal(data, &out))
+		require.Len(t, out.Lines.Results, 2)
+		line := out.Lines.Results[ordinal-1]
+		require.Equal(t, ordinal, line.Ordinal)
+		require.Equal(t, posting, line.Posting)
+		if code == "" {
+			require.Nil(t, line.LastErrorCode)
+		} else {
+			require.Equal(t, &code, line.LastErrorCode)
+		}
+		if at == "" {
+			require.Nil(t, line.LastErrorAt)
+		} else {
+			require.Equal(t, &at, line.LastErrorAt)
+		}
+	}
+	assertLine(1, "PLANNED", "", "")
+
+	first := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	second := first.Add(time.Second)
+	require.NoError(t, api.RecordFleetLineRetry(ctx, lines.Results[0].ID, "DEVICE_BUSY", first))
+	require.NoError(t, api.RecordFleetLineRetry(ctx, lines.Results[1].ID, "LOCK_TIMEOUT", second))
+	assertLine(1, "PLANNED", "DEVICE_BUSY", first.Format(time.RFC3339Nano))
+	assertLine(2, "PLANNED", "LOCK_TIMEOUT", second.Format(time.RFC3339Nano))
+
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&lines.Results[0]).Update("posting", model.FleetPostingPosted).Error)
+	assertLine(1, "POSTED", "DEVICE_BUSY", first.Format(time.RFC3339Nano))
+
+	// An older writer can retry the same line with the same code without writing a new stamp.
+	require.NoError(t, db.Model(&lines.Results[1]).Updates(map[string]any{
+		"attempts": 2, "last_error_code": "LOCK_TIMEOUT", "next_attempt_at": second.Add(time.Minute),
+	}).Error)
+	assertLine(2, "PLANNED", "LOCK_TIMEOUT", "")
+
+	third := second.Add(2 * time.Minute)
+	require.NoError(t, api.RecordFleetLineRetry(ctx, lines.Results[1].ID, "LOCK_TIMEOUT", third))
+	require.NoError(t, db.Model(&lines.Results[1]).Update("posting", model.FleetPostingCancelled).Error)
+	assertLine(2, "CANCELLED", "LOCK_TIMEOUT", third.Format(time.RFC3339Nano))
+}

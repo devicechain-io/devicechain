@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { gql } from '@devicechain/client';
-import { graphql } from '@/gql/device-management';
+import { graphql } from '@/gql/bulk-changes';
 import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
 import type {
   BulkChangeCreateRequest,
@@ -10,7 +10,7 @@ import type {
   BulkChangeSafetyInput,
   BulkChangeLineSearchCriteria,
   BulkChangeSearchCriteria,
-} from '@/gql/device-management/graphql';
+} from '@/gql/bulk-changes/graphql';
 
 export type BulkChange = NonNullable<Awaited<ReturnType<typeof getBulkChange>>>;
 
@@ -107,18 +107,25 @@ const BULK_CHANGE_CONTRACT = graphql(`
   }
 `);
 
+graphql(`
+  fragment BulkChangeLineFields on BulkChangeLine {
+    ordinal
+    targetToken
+    redacted
+    posting
+    settlement
+    code
+    detail
+    lastErrorCode
+  }
+`);
+
 const BULK_CHANGE_LINES = graphql(`
   query BulkChangeLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
     bulkChangeLines(token: $token, criteria: $criteria) {
       results {
-        ordinal
-        targetToken
-        redacted
-        posting
-        settlement
-        code
-        detail
-        lastErrorCode
+        ...BulkChangeLineFields
+        lastErrorAt
       }
       pagination {
         pageEnd
@@ -127,6 +134,22 @@ const BULK_CHANGE_LINES = graphql(`
     }
   }
 `);
+
+const BULK_CHANGE_LINES_WITHOUT_ERROR_TIME = graphql(`
+  query BulkChangeLinesWithoutErrorTime($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
+    bulkChangeLines(token: $token, criteria: $criteria) {
+      results {
+        ...BulkChangeLineFields
+      }
+      pagination {
+        pageEnd
+        totalRecords
+      }
+    }
+  }
+`);
+
+const LINE_ERROR_TIME_REFUSALS = [unservedField('BulkChangeLine', 'lastErrorAt')];
 
 export async function listBulkChanges(criteria: BulkChangeSearchCriteria) {
   const data = await gql('device-management', BULK_CHANGES, { criteria });
@@ -151,8 +174,14 @@ export async function getBulkChangeContract(token: string, digest: string) {
 }
 
 export async function listBulkChangeLines(token: string, criteria: BulkChangeLineSearchCriteria) {
-  const data = await gql('device-management', BULK_CHANGE_LINES, { token, criteria });
-  return data.bulkChangeLines;
+  try {
+    const data = await gql('device-management', BULK_CHANGE_LINES, { token, criteria });
+    return data.bulkChangeLines;
+  } catch (err) {
+    if (!refusedAsUnserved(err, LINE_ERROR_TIME_REFUSALS)) throw err;
+  }
+  const { bulkChangeLines } = await gql('device-management', BULK_CHANGE_LINES_WITHOUT_ERROR_TIME, { token, criteria });
+  return { ...bulkChangeLines, results: bulkChangeLines.results.map((line) => ({ ...line, lastErrorAt: null })) };
 }
 
 const PLAN = graphql(`
