@@ -41,40 +41,11 @@ OPERAND_DIR="$REPO_ROOT/deploy/images/timescaledb"
 
 say() { printf '\n==> %s\n' "$*"; }
 
-# classify_probe <exit-code> <combined output>
-# Prints published | unpublished | unknown. Pure, so --self-test can drive it.
-classify_probe() {
-  local rc="$1" out="$2"
-  if [[ $rc -eq 0 ]]; then
-    echo published
-    return
-  fi
-  # What registries say for a tag that does not exist. Anything else (denied,
-  # timeout, 429, EOF) is unknown on purpose.
-  case "$out" in
-    *"manifest unknown"* | *"no such manifest"* | *"MANIFEST_UNKNOWN"*) echo unpublished ;;
-    *) echo unknown ;;
-  esac
-}
+# shellcheck source=hack/lib/operand-probe.sh
+. "$REPO_ROOT/hack/lib/operand-probe.sh"
 
 self_test() {
-  local bad=0
-  expect() { # want rc out
-    local got
-    got="$(classify_probe "$2" "$3")"
-    if [[ $got != "$1" ]]; then
-      echo "FAIL: classify_probe $2 '$3' = $got, want $1" >&2
-      bad=1
-    fi
-  }
-  expect published 0 '{"schemaVersion":2}'
-  expect unpublished 1 'manifest unknown'
-  expect unpublished 1 'no such manifest: ghcr.io/x:y'
-  expect unknown 1 'denied: requested access to the resource is denied'
-  expect unknown 1 'Get "https://ghcr.io/v2/": dial tcp: i/o timeout'
-  expect unknown 1 'toomanyrequests: rate limit'
-  expect unknown 1 ''
-  [[ $bad -eq 0 ]] || exit 1
+  classify_probe_self_test || exit 1
   echo "ensure-operand-image self-test: ok"
 }
 
@@ -89,15 +60,7 @@ cluster="${1:-}"
 ref="$("$OPERAND_DIR/operand-ref.sh")"
 say "operand image the tree points at: $ref"
 
-state=unknown
-for attempt in 1 2 3; do
-  rc=0
-  out="$(docker manifest inspect "$ref" 2>&1)" || rc=$?
-  state="$(classify_probe "$rc" "$out")"
-  [[ $state != unknown ]] && break
-  echo "probe $attempt/3 was inconclusive: ${out:0:300}" >&2
-  sleep $((attempt * 5))
-done
+state="$(probe_operand_ref "$ref")"
 
 case "$state" in
   published)
