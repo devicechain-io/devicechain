@@ -275,6 +275,9 @@ func (s *Store) AssignVPartition(ctx context.Context, vpartition, shardGroup int
 				}
 			}
 		}
+		if fenced, err := protectedRoute(tx, &vpartition, ""); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		res := tx.Model(&VPartitionAssignment{}).Where("vpartition = ?", vpartition).
 			Update("shard_group", shardGroup)
 		if res.Error != nil {
@@ -316,6 +319,9 @@ func (s *Store) SetTenantOverride(ctx context.Context, tenantToken string, vpart
 		if err := policyUnfenced(tx, tenantToken); err != nil {
 			return err
 		}
+		if fenced, err := protectedRoute(tx, nil, tenantToken); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		var existing int64
 		if err := tx.Model(&TenantVPartitionOverride{}).Where("tenant_token <> ?", tenantToken).
 			Count(&existing).Error; err != nil {
@@ -336,6 +342,9 @@ func (s *Store) ClearTenantOverride(ctx context.Context, tenantToken string) err
 	return s.changePlacement(ctx, func(tx *gorm.DB, _ PartitionConfig) error {
 		if err := policyUnfenced(tx, tenantToken); err != nil {
 			return err
+		}
+		if fenced, err := protectedRoute(tx, nil, tenantToken); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
 		}
 		return tx.Where("tenant_token = ?", tenantToken).Delete(&TenantVPartitionOverride{}).Error
 	})

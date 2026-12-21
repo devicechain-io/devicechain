@@ -133,7 +133,7 @@ func (r journalRequest) event(tx *gorm.DB, step string, now time.Time) error {
 // after it see that insert. Never inherit a savepoint.
 //
 // Lock order: tenant row, policy table, placement config, request row.
-func (s *Store) advanceActivation(ctx context.Context, key journalKey, fn func(*gorm.DB, ControlAdmissionPolicyRevision, rdb.EvidencePlacement) error) error {
+func (s *Store) advanceActivation(ctx context.Context, key journalKey, fn func(*gorm.DB, ControlAdmissionPolicyRevision, activationPlace) error) error {
 	if InSnapshot(ctx) {
 		return ErrOutsideSnapshot
 	}
@@ -170,19 +170,20 @@ func (s *Store) advanceActivation(ctx context.Context, key journalKey, fn func(*
 
 // UM itself is unsharded. Use the authoritative placement table, with the
 // same config row lock as the mirror, rather than UM's own database group.
-func (s *Store) activationPlacement(ctx context.Context, tx *gorm.DB, tenant string) (rdb.EvidencePlacement, error) {
+func (s *Store) activationPlacement(ctx context.Context, tx *gorm.DB, tenant string) (activationPlace, error) {
 	if s.db.Microservice == nil {
-		return s.db.EvidencePlacementOf(ctx), nil
+		return activationPlace{EvidencePlacement: s.db.EvidencePlacementOf(ctx)}, nil
 	}
 	table, err := s.placement(context.WithValue(ctx, snapshotKey{}, tx), !InSnapshot(ctx))
 	if err != nil {
-		return rdb.EvidencePlacement{}, err
+		return activationPlace{}, err
 	}
-	group := table.ShardGroup(table.VPartition(s.db.Microservice.InstanceId, tenant))
+	vp := table.VPartition(s.db.Microservice.InstanceId, tenant)
+	group := table.ShardGroup(vp)
 	if group < 0 || group > math.MaxInt32 || table.Generation > math.MaxInt64 {
-		return rdb.EvidencePlacement{}, ErrPlacementInvalid
+		return activationPlace{}, ErrPlacementInvalid
 	}
-	return rdb.EvidencePlacement{Known: true, Group: group, Generation: table.Generation}, nil
+	return activationPlace{EvidencePlacement: rdb.EvidencePlacement{Known: true, Group: group, Generation: table.Generation}, VPartition: vp, Routed: true}, nil
 }
 
 func (c *Coordinator) census(ctx context.Context, tenant string, revision int64) claimreadiness.Census {
@@ -266,7 +267,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	var writers *claimreadiness.Census
 	var unrecorded bool
 	var recovery []cj.ReadinessBlocker
-	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
+	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		// Another writer may have won this ID during preflight.
 		_, err := key.replay(tx, hash[:])
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -368,6 +369,10 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		if local {
 			return nil
+		}
+		// After the request row: the interval writes follow it in the activation lock order.
+		if err := protectInterval(tx, row, place); err != nil {
+			return err
 		}
 		return row.event(tx, prepareActivation, now)
 	}
