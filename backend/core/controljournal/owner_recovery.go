@@ -52,6 +52,13 @@ type ActivationAbort struct {
 func (ActivationAbort) TableName() string { return "control_activation_aborts" }
 func (ActivationAbort) AuditExempt() bool { return true }
 
+// deliveryRelease reads only the common binding columns in either owner's
+// immutable history. The store has already verified the current release.
+type deliveryRelease struct{ RecoveryKey }
+
+func (deliveryRelease) TableName() string { return "control_activation_releases" }
+func (deliveryRelease) AuditExempt() bool { return true }
+
 type DeliveryHold struct {
 	RecoveryKey
 	ReturnedEpoch *int64
@@ -158,6 +165,16 @@ func exactlyOne(r *gorm.DB) error {
 // projection. verify checks the previous identity against immutable history
 // before any change, also on an owner that never staged.
 func AbortPrepared[T any](tx *gorm.DB, b ActivationBinding, authorization []byte, current *T, prepared bool, verify func(*T) error) error {
+	return inspectUndo(tx, b, authorization, current, prepared, verify, false)
+}
+
+// CheckUndo runs exactly the read side of AbortPrepared. Discovery must
+// never install a tombstone or mutate a stage, even transiently.
+func CheckUndo[T any](tx *gorm.DB, b ActivationBinding, current *T, prepared bool, verify func(*T) error) error {
+	return inspectUndo(tx, b, nil, current, prepared, verify, true)
+}
+
+func inspectUndo[T any](tx *gorm.DB, b ActivationBinding, authorization []byte, current *T, prepared bool, verify func(*T) error, probe bool) error {
 	k, err := recoveryKey(b)
 	if err != nil {
 		return err
@@ -176,7 +193,7 @@ func AbortPrepared[T any](tx *gorm.DB, b ActivationBinding, authorization []byte
 	} else if u.TenantId != "" {
 		return ErrOwnerProof
 	}
-	if err := verify(previous); err != nil {
+	if err := verify(previous); err != nil || probe {
 		return err
 	}
 	if err := tx.Create(&ActivationAbort{TenantId: b.TenantId, Incarnation: b.Incarnation, Epoch: b.Epoch, RequestID: b.RequestID, BindingHash: k.BindingHash, Authorization: authorization}).Error; err != nil {
@@ -211,6 +228,19 @@ func ApplyDelivery(tx *gorm.DB, o DeliveryOperation) error {
 		return err
 	}
 	if o.Return != nil {
+		// UM asks both owners even when only one (or neither) received
+		// a hold. An absent hold is already clear, but only confirm the
+		// exact previous release. Never clear a different open hold.
+		if h.TenantId == "" || h.ReturnedEpoch != nil && h.Incarnation == k.Incarnation && *h.ReturnedEpoch < k.Epoch {
+			var prior deliveryRelease
+			if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch < ?", k.TenantId, k.Incarnation, o.Return.Epoch).Order("epoch DESC").Take(&prior).Error; err != nil {
+				return err
+			}
+			if !k.matches(prior.RecoveryKey) {
+				return ErrOwnerProof
+			}
+			return nil
+		}
 		if !k.matches(h.RecoveryKey) {
 			return ErrOwnerProof
 		}

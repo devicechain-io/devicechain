@@ -186,7 +186,10 @@ func (p *reservationClaim) lock(tx *gorm.DB) error {
 		return errors.Join(errControlDeferred, err)
 	}
 	f := p.observation.Floor
-	if !f.Valid() || f.Tenant != g.TenantId || f.Group != int(g.PlacementGroup) || f.Placement != uint64(g.PlacementEpoch) ||
+	key := dispatchTenantEpoch{tenant: g.TenantId, epoch: g.CDErasureEpoch, placement: p.store.API.RDB.EvidencePlacementOf(tx.Statement.Context)}
+	route, err := p.store.API.floorRoute(tx.Statement.Context, tx, key)
+	if err != nil || !acceptsFloor(route, f) || route.Pin != uint64(g.PlacementEpoch) ||
+		!f.Valid() || f.Tenant != g.TenantId || f.Group != int(g.PlacementGroup) ||
 		f.Incarnation != g.DMErasureEpoch || f.Generation < g.Generation || f.CoverageEpoch < g.CoverageEpoch {
 		return errControlDeferred
 	}
@@ -227,6 +230,7 @@ func (p *reservationClaim) observe(tx *gorm.DB, c Command) error {
 		return err
 	}
 	floor := observedFloor(p.observation.Floor, b.CDErasureEpoch, true)
+	floor.PlacementEpoch = uint64(b.PlacementEpoch)
 	d := p.observation.Decision
 	now, err := rdb.WallNow(tx, time.Now)
 	if err != nil || !readinessFloorCurrent(floor, now) || d.ObservedAt == nil || !currentControlDecision(d, *d.ObservedAt, floor, now) ||

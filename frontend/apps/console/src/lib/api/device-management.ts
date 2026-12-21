@@ -187,6 +187,38 @@ export async function listDevices(opts: {
   }
 }
 
+const DEVICES_BY_TOKEN_ROWS = graphql(`
+  query DevicesByTokenRows($tokens: [String!]!) {
+    devicesByToken(tokens: $tokens) {
+      id
+      token
+      name
+      description
+      externalId
+      metadata
+      createdAt
+      enabled
+      disabledAt
+      deviceType {
+        id
+        token
+        name
+        icon
+        backgroundColor
+        foregroundColor
+        borderColor
+      }
+    }
+  }
+`);
+
+/** Device rows shaped like a list page's, for the tokens given (those that no longer exist are omitted). */
+export async function getDeviceRows(tokens: string[]): Promise<DeviceSearchResults['results']> {
+  if (tokens.length === 0) return [];
+  const data = await gql('device-management', DEVICES_BY_TOKEN_ROWS, { tokens });
+  return data.devicesByToken;
+}
+
 const DEVICE_NAMES = graphql(`
   query DeviceNames($tokens: [String!]!) {
     devicesByToken(tokens: $tokens) {

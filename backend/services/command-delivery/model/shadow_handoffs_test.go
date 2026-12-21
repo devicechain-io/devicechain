@@ -12,11 +12,18 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func registerTestBoot(t *testing.T, api *Api, pod, release string) controljournal.ShadowBoot {
+	t.Helper()
+	b, _ := registerQualifiedBoot(t, api, pod, release)
+	return b
+}
+
+func registerQualifiedBoot(t *testing.T, api *Api, pod, release string) (controljournal.ShadowBoot, *ownerqual.Owner) {
 	t.Helper()
 	t.Setenv("DC_POD_UID", pod+"-uid")
 	t.Setenv("DC_POD_NAME", pod)
@@ -24,11 +31,14 @@ func registerTestBoot(t *testing.T, api *Api, pod, release string) controljourna
 	t.Setenv("DC_COMMAND_RELEASE", release)
 	t.Setenv("DC_OWNER_POD_NAME", "")
 	ms := &core.Microservice{StartTime: time.Now()}
-	process := controljournal.NewOwner(ms, controljournal.CommandDelivery)
+	boot := commandOwnerFixture(control.ModeShadow, time.Now().UTC()).Boot
+	boot.PodName, boot.PodUID, boot.Release = pod, pod+"-uid", release
+	o := ownerqual.New(t, boot)
+	process := o.OwnerProcess
 	require.NoError(t, api.RegisterShadowBoot(t.Context(), ms, process))
 	require.Error(t, api.RegisterShadowBoot(t.Context(), ms, process), "a second registration must not undo the first")
 	require.Equal(t, process.KeyID(), api.shadow.boot.BootID)
-	return api.shadow.boot
+	return api.shadow.boot, o
 }
 
 func TestShadowAdmissionRequiresCommittedBoot(t *testing.T) {
@@ -94,8 +104,8 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 	first, ctx := commandActivationFixture(t)
 	second := NewApi(first.RDB)
 	second.commandBoundary = first.commandBoundary
-	a := registerTestBoot(t, first, "a", "v2-build-1")
-	b := registerTestBoot(t, second, "b", "v2-build-2")
+	a, oa := registerQualifiedBoot(t, first, "a", "v2-build-1")
+	b, ob := registerQualifiedBoot(t, second, "b", "v2-build-2")
 	var rows []shadowBoot
 	require.NoError(t, first.RDB.DB(ctx).Order("pod_name").Find(&rows).Error)
 	require.Len(t, rows, 2)
@@ -107,14 +117,16 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 	}
 	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 	op.Action = controljournal.ReceiptWritersIdle
+	registered := map[string]*ownerqual.Owner{a.BootID: oa, b.BootID: ob}
 	handoff := func(api *Api, boot controljournal.ShadowBoot) error {
 		r := op
 		r.Action, r.Subject = controljournal.ReceiptHandoffsClear, boot.BootID
-		r.Boot.PodName, r.Boot.PodUID, r.Boot.KeyID = boot.PodName, boot.PodUID, boot.BootID
-		_, err := api.ApplyControlOperation(ctx, r)
+		bound := registered[boot.BootID].Bind(t, ctx, &r)
+		_, err := api.ApplyControlOperation(bound, r)
 		return err
 	}
-	_, err := first.RegisteredShadowBoots(ctx, op)
+	bound := oa.Bind(t, ctx, &op)
+	_, err := first.RegisteredShadowBoots(bound, op)
 	require.Error(t, err)
 	require.Error(t, handoff(second, b))
 	_, leave, err := second.EnterShadowSend(ctx)
@@ -124,9 +136,15 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 	defer other()
 	stage := op
 	stage.Action = controljournal.ReceiptStaged
-	_, err = first.ApplyControlOperation(ctx, stage)
+	_, err = first.ApplyControlOperation(bound, stage)
 	require.NoError(t, err)
-	boots, err := first.RegisteredShadowBoots(ctx, op)
+	_, err = first.RegisteredShadowBoots(ctx, op)
+	require.Error(t, err, "staged tenant without an authenticated placement")
+	unsigned := op
+	unsigned.Continuity = nil
+	_, err = first.RegisteredShadowBoots(bound, unsigned)
+	require.Error(t, err, "missing statement")
+	boots, err := first.RegisteredShadowBoots(bound, op)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []controljournal.ShadowBoot{a, b}, boots)
 	require.NoError(t, handoff(first, a))
@@ -136,38 +154,40 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 	grants := op
 	grants.Action = controljournal.ReceiptGrantsClear
 	grants.ClearedBoots = []string{a.BootID}
-	_, err = first.ApplyControlOperation(ctx, grants)
+	_, err = first.ApplyControlOperation(bound, grants)
 	require.ErrorContains(t, err, b.BootID)
 	grants.ClearedBoots = append(grants.ClearedBoots, b.BootID)
-	_, err = first.ApplyControlOperation(ctx, grants)
+	_, err = first.ApplyControlOperation(bound, grants)
 	require.NoError(t, err)
 	restart := NewApi(first.RDB)
 	restart.commandBoundary = first.commandBoundary
-	newBoot := registerTestBoot(t, restart, "b", "v2-build-2")
+	newBoot, on := registerQualifiedBoot(t, restart, "b", "v2-build-2")
+	registered[newBoot.BootID] = on
 	require.NotEqual(t, b.BootID, newBoot.BootID)
-	_, err = first.ApplyControlOperation(ctx, grants)
+	_, err = first.ApplyControlOperation(bound, grants)
 	require.ErrorContains(t, err, newBoot.BootID, "the store must recheck the enumerated set")
 	require.ErrorContains(t, handoff(restart, b), b.BootID)
 	require.NoError(t, handoff(restart, newBoot))
 	grants.ClearedBoots[1] = newBoot.BootID
-	_, err = first.ApplyControlOperation(ctx, grants)
+	_, err = first.ApplyControlOperation(bound, grants)
 	require.ErrorContains(t, err, b.BootID, "a crashed predecessor still blocks")
 	require.NoError(t, second.StopShadowSends(ctx))
 	boots, err = first.shadowBoots(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []controljournal.ShadowBoot{a, newBoot}, boots, "a boot removes only its own row")
-	_, err = first.ApplyControlOperation(ctx, grants)
+	_, err = first.ApplyControlOperation(bound, grants)
 	require.NoError(t, err)
 }
 
 func TestShadowUnprovableSendRetainsBoot(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
-	b := registerTestBoot(t, api, "publisher", "v2")
+	b, process := registerQualifiedBoot(t, api, "publisher", "v2")
 	claim, leave, err := api.EnterShadowSend(ctx)
 	require.NoError(t, err)
 	ShadowPublishFailed(claim, messaging.PublishBarrier{})
 	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 	op.Action = controljournal.ReceiptStaged
+	ctx = process.Bind(t, ctx, &op)
 	_, err = api.ApplyControlOperation(ctx, op)
 	require.NoError(t, err)
 	op.Boot.PodName, op.Boot.PodUID, op.Boot.KeyID = b.PodName, b.PodUID, b.BootID

@@ -66,6 +66,10 @@ func (s *fakeAbortStore) apply(op cj.OwnerOperation) error {
 }
 
 type fakeAbortOwners struct {
+	lifts             []cj.DeliveryOperation
+	coordinator       *Coordinator
+	floors            map[string]int64
+	responses         map[string][]byte
 	db                *gorm.DB
 	keys              cr.Keys
 	stores            map[string]*fakeAbortStore
@@ -98,29 +102,61 @@ func (f *fakeAbortOwners) Resolve(ctx context.Context, v cr.Census, p cj.Activat
 	if area == f.unsupported || len(v.Writers[area]) == 0 {
 		return cr.AbortTarget{}, errOwnersNeeded
 	}
+	w := v.Writers[area][0]
+	if prev, ok := f.targets[area]; ok && prev.Boot.ContainerID == w.ContainerID && prev.Boot.PodUID == w.UID {
+		return prev, nil
+	}
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return cr.AbortTarget{}, err
 	}
 	f.process[area] = private
-	w := v.Writers[area][0]
+
 	now := time.Now().UTC()
-	b := cj.OwnerBoot{Instance: "instance", Namespace: "ns", ServiceAccount: area, AccountUID: "account", Area: area, PodUID: w.UID, PodName: w.Name, ContainerID: w.ContainerID,
+	b := cj.OwnerBoot{Instance: f.coordinator.store.db.Microservice.InstanceId, Namespace: "ns", ServiceAccount: area, AccountUID: "account", Area: area, PodUID: w.UID, PodName: w.Name, ContainerID: w.ContainerID,
 		StartedAt: now.Add(-time.Hour), Release: "qualified", ImageDigest: "digest", KeyID: cj.ActivationKeyID(public)}
 	statement, err := cj.EndorseOwner(b, public, now, now.Add(time.Minute))
 	if err != nil {
 		return cr.AbortTarget{}, err
 	}
-	endorsement, err := f.keys.Sign(ctx, cj.PurposeKeyEndorsement, statement)
+	endorsement, err := f.coordinator.keys.Sign(ctx, cj.PurposeKeyEndorsement, statement)
 	if err != nil {
 		return cr.AbortTarget{}, err
 	}
 	target := cr.AbortTarget{Boot: b, Endorsement: endorsement}
-	if f.fail == "purged "+area {
-		target.Floor++
-	}
+
 	f.targets[area] = target
 	return target, nil
+}
+
+func (f *fakeAbortOwners) Probe(ctx context.Context, b cj.OwnerBoot, auth []byte) ([]byte, error) {
+	area := b.Area
+	if f.fail == "replay "+area {
+		return f.responses[area], nil
+	}
+	now, err := rdb.WallNow(f.db, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	floor := f.floors[area]
+	if f.fail == "purged "+area {
+		floor++
+	}
+	r := cj.FloorResponse{Challenge: sha256.Sum256(auth), Floor: floor, ObservedAt: now.UTC().Truncate(time.Microsecond), NoPurge: floor == 0, CatalogVerified: true, Undoable: true}
+	if f.fail == "zero "+area {
+		r.Floor = 0
+	}
+	if f.fail == "restart "+area {
+		// Same inventory and container, new process key at re-resolution.
+		delete(f.targets, area)
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := cj.SignActivationEvidence(cj.PurposeFloorResponse, f.process[area], raw)
+	f.responses[area] = answer
+	return answer, err
 }
 
 func (f *fakeAbortOwners) Send(ctx context.Context, b cj.OwnerBoot, auth []byte) ([]byte, error) {
@@ -164,11 +200,14 @@ func (f *fakeAbortOwners) Send(ctx context.Context, b cj.OwnerBoot, auth []byte)
 	return cj.SignActivationEvidence(cj.PurposeOwnerOperation, key, answer)
 }
 
-func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
-	f := &fakeAbortOwners{db: db, keys: c.keys, stores: map[string]*fakeAbortStore{
+func newDiscoveryFixture(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
+	return &fakeAbortOwners{coordinator: c, floors: map[string]int64{}, responses: map[string][]byte{}, db: db, keys: c.keys, stores: map[string]*fakeAbortStore{
 		cj.DeviceManagement: {identity: "released"}, cj.CommandDelivery: {identity: "pristine", gate: "prior"}},
 		process: map[string]ed25519.PrivateKey{}, targets: map[string]cr.AbortTarget{}, requests: map[string][][]byte{}}
-	c.scan, c.abort = f.census, f
+}
+func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
+	f := newDiscoveryFixture(c, db)
+	c.scan, c.abort, c.discovery = f.census, f, f
 	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
 		s := f.stores[w.Owner]
 		if s.abortedEpoch >= p.Epoch {
@@ -178,6 +217,7 @@ func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
 		if err != nil {
 			return r, err
 		}
+		*r.ErasureEpoch = f.floors[w.Owner]
 		if w.Kind == cj.ReceiptStaged && s.stage == nil {
 			s.stage, s.before, s.identity = &r.ActivationBinding, s.identity, "prepared"
 		}
@@ -196,7 +236,7 @@ func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
 
 func abortFixture(t *testing.T, steps int) (*Coordinator, *fakeAbortOwners, ControlAbort) {
 	t.Helper()
-	c, in := coordinatorFixture(t)
+	c, in := placedCoordinatorFixture(t)
 	f := installAbortOwners(c, c.store.sys(t.Context()))
 	status, err := c.Request(t.Context(), in)
 	require.NoError(t, err)
@@ -377,7 +417,7 @@ func TestAbortCrashAtEveryWrite(t *testing.T) {
 				}
 				ExpireLeaseForTest(t, c.store)
 				next := testCoordinator(NewStore(c.store.db))
-				next.worker, next.abort, next.scan = "replacement", f, f.census
+				next.worker, next.abort, next.scan, next.discovery = "replacement", f, f.census, f
 				status, err = next.Abort(ctx, in)
 				require.NoError(t, err)
 				require.Equal(t, abortingActivation, status.Phase)
@@ -716,4 +756,212 @@ func TestAbortQueuedRevision(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, queued.Revision, got.Revision)
 	require.False(t, got.RevisionProvisional, "the promoted request has its revision")
+}
+
+func TestDiscoveryRejectsSubstitutedFloor(t *testing.T) {
+	for _, fault := range []string{"replay ", "zero ", "restart "} {
+		t.Run(fault, func(t *testing.T) {
+			c, f, in := abortFixture(t, 0)
+			ctx := t.Context()
+			area := cj.CommandDelivery
+			f.floors[area] = time.Now().Add(-time.Hour).UnixMicro()
+			if fault == "replay " {
+				// Keep the boot fixed. Only the outstanding challenge changes.
+				f.unsupported = cj.CommandDelivery
+				area = cj.DeviceManagement
+				_, err := c.Abort(ctx, in)
+				require.Error(t, err)
+				require.NotEmpty(t, f.responses[area])
+				ExpireLeaseForTest(t, c.store)
+				f.unsupported = ""
+			}
+			f.fail = fault + area
+			_, err := c.Abort(ctx, in)
+			var decisions int64
+			require.NoError(t, f.db.Model(&journalReceipt{}).Where("kind = ?", cj.ReceiptAbort).Count(&decisions).Error)
+			require.Zero(t, decisions, "a substituted primary observation authorized ABORT")
+			require.Error(t, err)
+			require.Empty(t, f.requests)
+		})
+	}
+}
+
+func TestDiscoveryPinsBothBeforeStage(t *testing.T) {
+	c, f, in := abortFixture(t, 0)
+	ctx := t.Context()
+	f.floors[cj.DeviceManagement], f.floors[cj.CommandDelivery] = 111, 222
+	calls := 0
+	collect := c.owners
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		calls++
+		pin := StoredReceiptForTest(t, c.store, cj.UserManagement, cj.ReceiptCensus)
+		pair, err := cr.PinnedFloors(f.db, c.keys, pin)
+		require.NoError(t, err)
+		require.Equal(t, cj.ErasureFloors{Device: 111, Command: 222}, pair)
+		require.Equal(t, pair, v.Floors)
+		require.NotEmpty(t, v.Continuity)
+		if calls == 1 {
+			return cj.ActivationReceipt{}, errAbortCrash
+		}
+		return collect(ctx, v, p, w, d)
+	}
+	require.ErrorContains(t, c.Resume(ctx), errAbortCrash.Error())
+	require.Equal(t, 1, calls)
+	ExpireLeaseForTest(t, c.store)
+	f.floors[cj.DeviceManagement]++
+	_, err := c.Abort(ctx, in)
+	require.ErrorIs(t, err, errActivationFenced)
+	ExpireLeaseForTest(t, c.store)
+	f.floors[cj.DeviceManagement]--
+	require.NoError(t, c.Resume(ctx))
+	_, err = c.Abort(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, c.Resume(ctx))
+}
+
+type countSigning struct {
+	cr.Keys
+	calls int
+}
+
+func (k *countSigning) Sign(ctx context.Context, p cj.ActivationPurpose, b []byte) ([]byte, error) {
+	k.calls++
+	return k.Keys.Sign(ctx, p, b)
+}
+
+func TestDiscoveryDormant(t *testing.T) {
+	c, f, in := abortFixture(t, 0)
+	c.canEnforce = control.Enforced
+	signer := &countSigning{Keys: c.keys}
+	c.keys = signer
+	_, err := c.Abort(t.Context(), in)
+	require.Error(t, err)
+	require.Error(t, c.Resume(t.Context()))
+	require.Empty(t, f.targets)
+	_, err = c.ReleasedContinuity(t.Context(), in.Tenant)
+	require.Error(t, err)
+	require.Empty(t, f.responses)
+	require.Empty(t, f.requests)
+	require.Zero(t, signer.calls)
+}
+
+func TestReleasedContinuityUsesProtectedInterval(t *testing.T) {
+	ctx := t.Context()
+	c, f, in := abortFixture(t, 6)
+	require.NoError(t, f.db.Create(&Tenant{Token: "peer", Enabled: true}).Error)
+	require.NoError(t, c.store.SetTenantOverride(ctx, "peer", 1))
+	raw, err := c.ReleasedContinuity(ctx, in.Tenant)
+	require.NoError(t, err)
+	data, err := c.keys.Verify(f.db, cj.PurposeContinuity, raw)
+	require.NoError(t, err)
+	var got cj.Continuity
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Equal(t, in.RequestID, got.RequestID)
+	require.Equal(t, in.ExpectedEpoch, got.FirstEpoch)
+	require.Greater(t, got.Generation, uint64(got.PlacementEpoch))
+	require.Equal(t, &cj.ErasureFloors{}, got.Floors)
+	require.NoError(t, f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", in.Tenant).UpdateColumn("broken_generation", got.Generation).Error)
+	_, err = c.ReleasedContinuity(ctx, in.Tenant)
+	require.Error(t, err)
+}
+
+func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []byte) ([]byte, error) {
+	data, err := f.coordinator.keys.Verify(f.db, cj.PurposeActivationBinding, request)
+	var op cj.DeliveryOperation
+	if err != nil || json.Unmarshal(data, &op) != nil || op.Boot != b || op.Return == nil || b != f.targets[b.Area].Boot {
+		return nil, cj.ErrOwnerProof
+	}
+	f.lifts = append(f.lifts, op)
+	if f.fail == "lost "+b.Area {
+		return nil, errAbortCrash
+	}
+	at, err := rdb.WallNow(f.db, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(request)
+	answer, err := json.Marshal(struct {
+		Delivery, Endorsement []byte
+		ObservedAt            time.Time
+	}{digest[:], f.targets[b.Area].Endorsement, at.UTC().Truncate(time.Microsecond)})
+	if err != nil {
+		return nil, err
+	}
+	if f.fail == "forged "+b.Area {
+		return answer, nil
+	}
+	return cj.SignActivationEvidence(cj.PurposeOwnerOperation, f.process[b.Area], answer)
+}
+
+// Simulate expiry during the round trip without a thirty-second sleep.
+type expiredReturnKeys struct{ cr.Keys }
+
+func (k expiredReturnKeys) Sign(ctx context.Context, purpose cj.ActivationPurpose, raw []byte) ([]byte, error) {
+	if purpose == cj.PurposeContinuity {
+		var s cj.Continuity
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, err
+		}
+		s.Deadline = time.Now().UTC().Add(-time.Second)
+		s.IssuedAt = s.Deadline.Add(-cj.ContinuityLifetime)
+		var err error
+		raw, err = s.Encode()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return k.Keys.Sign(ctx, purpose, raw)
+}
+
+func TestDeliveryReturnResumesAcrossGenerationExpiryAndRestart(t *testing.T) {
+	ctx := t.Context()
+	c, f, in := abortFixture(t, 6)
+	require.NoError(t, f.db.Create(&Tenant{Token: "peer", Enabled: true}).Error)
+	require.NoError(t, c.store.SetTenantOverride(ctx, "peer", 1))
+	back := requested(in.Tenant)
+	back.Target, back.RequestID = control.ModeShadow, "back"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	_, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	for range 5 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	keys := c.keys
+	for _, fault := range []string{"lost " + cj.CommandDelivery, "forged " + cj.DeviceManagement, "expired"} {
+		f.fail = fault
+		if fault == "expired" {
+			c.keys = expiredReturnKeys{keys}
+		}
+		require.Error(t, c.Resume(ctx), fault)
+		c.keys = keys
+		status, err := c.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		require.Equal(t, releaseActivation, status.Phase)
+		require.True(t, status.Fenced)
+		var interval controlPlacementInterval
+		require.NoError(t, f.db.Take(&interval).Error)
+		require.True(t, interval.Protected)
+		ExpireLeaseForTest(t, c.store)
+	}
+	require.Len(t, f.lifts, 6)
+	first := f.lifts[0]
+	require.Greater(t, first.Return.PlacementEpoch, first.Held.PlacementEpoch)
+	require.NoError(t, c.store.ClearTenantOverride(ctx, "peer"))
+	next := testCoordinator(c.store)
+	next.worker = "new worker"
+	replacement := installAbortOwners(next, f.db)
+	replacement.boot++
+	require.NoError(t, next.Resume(ctx))
+	require.Len(t, replacement.lifts, 2)
+	for i, lift := range replacement.lifts {
+		require.NotEqual(t, f.lifts[i].Boot, lift.Boot)
+		require.NotEqual(t, f.lifts[i].Continuity, lift.Continuity)
+		require.Equal(t, f.lifts[i].Held, lift.Held)
+		require.Equal(t, f.lifts[i].Return, lift.Return)
+		require.Equal(t, f.lifts[i].Release, lift.Release)
+	}
+	status, err := next.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, completeActivation, status.Phase)
+	require.False(t, status.Fenced)
 }

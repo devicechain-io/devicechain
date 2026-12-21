@@ -111,25 +111,46 @@ func controlEpoch(tx *gorm.DB, tenant string, now time.Time) (int64, error) {
 	return inc.Epoch.UnixMicro(), nil
 }
 
-func ownerPlacement(b controljournal.ActivationBinding, p rdb.EvidencePlacement) bool {
-	return p.Known && b.PlacementGroup >= 0 && int(b.PlacementGroup) == p.Group && b.PlacementEpoch >= 0 && uint64(b.PlacementEpoch) == p.Generation
+// AnswerControlFloor shares the owner lock order and exact restoration
+// checks with ABORT. The probe never applies an operation.
+func (api *Api) AnswerControlFloor(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	if !attributeClaimsEnabled {
+		return nil, errControlDeferred
+	}
+	return process.AnswerFloor(ctx, controljournal.DeviceManagement, request, api.PlacementMirror, api.probeControlFloor)
+}
+
+func (api *Api) probeControlFloor(ctx context.Context, s controljournal.Continuity, abort []byte) (rdb.TenantIncarnation, time.Time, error) {
+	var inc rdb.TenantIncarnation
+	at, err := api.applyDeviceStep(ctx, controljournal.ReceiptAborted, controljournal.OwnerOperation{ActivationProof: s.ActivationProof, Abort: abort, Deadline: s.Deadline}, nil, &inc)
+	return inc, at, err
 }
 
 // AnswerControlOperation binds the decision to this boot before touching the
 // database. Answer signs only after the independent owner transaction commits.
 func (api *Api) AnswerControlOperation(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
-	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) { return api.ApplyControlOperation(ctx, op) })
+	if !attributeClaimsEnabled {
+		return nil, errControlDeferred
+	}
+	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) {
+		return api.ApplyControlOperation(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+	})
 }
 
 func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
-	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) { return api.applyDelivery(ctx, op) })
+	if !attributeClaimsEnabled {
+		return nil, errControlDeferred
+	}
+	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) {
+		return api.applyDelivery(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+	})
 }
 
 func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOperation) (time.Time, error) {
-	if _, err := o.Encode(); err != nil || !attributeClaimsEnabled || o.Boot.Area != controljournal.DeviceManagement {
+	if _, err := o.Encode(); err != nil || !attributeClaimsEnabled || o.Boot.Area != controljournal.DeviceManagement || !o.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
-	return api.applyDeviceStep(ctx, "", controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: o.Binding()}, Deadline: o.Deadline}, &o)
+	return api.applyDeviceStep(ctx, "", controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: o.Binding()}, Deadline: o.Deadline}, &o, nil)
 }
 
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
@@ -137,7 +158,7 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 // lifecycle and incarnation, the census round and the authority for the step, with both ACKs
 // for RELEASED. No endpoint calls this yet, and it refuses while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !attributeClaimsEnabled {
+	if !attributeClaimsEnabled || !op.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	if op.Action == controljournal.ReceiptAck {
@@ -156,10 +177,10 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		(step != op.Action && (step != ownerCommit || op.Action != controljournal.ReceiptAck)) {
 		return time.Time{}, errControlDeferred
 	}
-	return api.applyDeviceStep(ctx, step, op, nil)
+	return api.applyDeviceStep(ctx, step, op, nil, nil)
 }
 
-func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.ReceiptKind, op controljournal.OwnerOperation, delivery *controljournal.DeliveryOperation) (time.Time, error) {
+func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.ReceiptKind, op controljournal.OwnerOperation, delivery *controljournal.DeliveryOperation, probe *rdb.TenantIncarnation) (time.Time, error) {
 	var zero, observed time.Time
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
@@ -171,7 +192,7 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 		return zero, err
 	}
 	placement := api.RDB.EvidencePlacementOf(ctx)
-	if b.TenantId != tenant || !ownerPlacement(b, placement) {
+	if b.TenantId != tenant || !placement.Known || placement.Group != 0 {
 		return zero, errControlDeferred
 	}
 	hash := sha256.Sum256(binding)
@@ -229,6 +250,24 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 		if !now.Before(op.Deadline) {
 			return errControlDeferred
 		}
+		if probe != nil {
+			*probe, err = controljournal.EvidenceIncarnation(tx, tenant, now)
+			if err != nil || !probe.Known {
+				return errControlDeferred
+			}
+			b.ErasureEpoch = new(int64)
+			if !probe.Epoch.IsZero() {
+				*b.ErasureEpoch = probe.Epoch.UnixMicro()
+			}
+			binding, err = b.Canonical()
+			if err != nil {
+				return err
+			}
+			hash = sha256.Sum256(binding)
+		}
+		if _, err := controljournal.CheckPlacement(ctx, controljournal.DeviceManagement, b, placement, now, false); err != nil {
+			return errControlDeferred
+		}
 		epoch, err := controlEpoch(tx, tenant, now)
 		if err != nil {
 			return err
@@ -238,7 +277,7 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 		}
 		same := reflect.DeepEqual(i.binding(), b) && bytes.Equal(i.BindingHash, hash[:])
 		staged := s.TenantId == tenant && s.PreparedEpoch == b.Epoch && s.PreparedRevision == b.Revision
-		replayed, err := controljournal.CheckOwnerRecovery(tx, b, op.Abort, step == controljournal.ReceiptStaged && !same)
+		replayed, err := controljournal.CheckOwnerRecovery(tx, b, op.Abort, probe != nil || step == controljournal.ReceiptStaged && !same)
 		if err != nil || replayed {
 			return err
 		}
@@ -269,7 +308,7 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 			if i.TenantId != "" {
 				current = &i
 			}
-			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, func(previous *controlOwner) error {
+			verify := func(previous *controlOwner) error {
 				if previous == nil {
 					if r.TenantId != "" {
 						return errControlDeferred
@@ -278,7 +317,9 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 						return errAbortProjectionMismatch
 					}
 				} else if previous.TenantId != tenant || previous.Incarnation != b.Incarnation || previous.ErasureEpoch != epoch || previous.Epoch >= b.Epoch ||
-					!ownerPlacement(previous.binding(), placement) || !previous.matchesRelease(r) {
+					!previous.matchesRelease(r) {
+					return errControlDeferred
+				} else if _, err := controljournal.CheckPlacement(ctx, controljournal.DeviceManagement, previous.binding(), placement, now, true); err != nil {
 					return errControlDeferred
 				} else if !p.matches(*previous) {
 					return errAbortProjectionMismatch
@@ -291,7 +332,11 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 					return errControlDeferred
 				}
 				return nil
-			})
+			}
+			if probe != nil {
+				return controljournal.CheckUndo(tx, b, current, prepared, verify)
+			}
+			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, verify)
 		}
 		if step == controljournal.ReceiptStaged && !same {
 			if attributeClaimsEnabled {

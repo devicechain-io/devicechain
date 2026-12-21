@@ -88,40 +88,6 @@ func (c *Coordinator) openAbort(db *gorm.DB, r cj.ActivationReceipt) (cj.AbortAu
 	return cj.DecodeAbort(payload)
 }
 
-// Resolve is read-only. Require positive capability for each store, including
-// the one that might never have seen PREPARE. Never infer it from readiness.
-func (c *Coordinator) abortTarget(ctx context.Context, v cr.Census, p cj.ActivationProof, area string) (cr.AbortTarget, error) {
-	var none cr.AbortTarget
-	if !c.armed() || c.abort == nil || !v.HasOwnerInventory(area) {
-		return none, errOwnersNeeded
-	}
-	target, err := c.abort.Resolve(ctx, v, p, area)
-	if err != nil {
-		return none, err
-	}
-	b := target.Boot
-	if b.Area != area || target.Floor < 0 {
-		return none, errActivationFenced
-	}
-	found := false
-	for _, w := range v.Writers[area] {
-		if !w.Trusted {
-			return none, errOwnersNeeded
-		}
-		if w.Name == b.PodName && w.UID == b.PodUID && w.ContainerID == b.ContainerID {
-			found = true
-		}
-	}
-	if !found {
-		return none, errActivationFenced
-	}
-	keys := c.keys.CollectorKeys(c.store.sys(ctx))
-	if _, err := cj.VerifyOwnerEndorsement(b, target.Endorsement, keys.Live, time.Now()); err != nil {
-		return none, err
-	}
-	return target, nil
-}
-
 // COMMIT writes the phase and epoch event atomically. A v1.18 policy
 // append can have exactly the same revision and target without committing.
 func (r journalRequest) checkAbort(tx *gorm.DB, p ControlAdmissionPolicyRevision) error {
@@ -159,11 +125,7 @@ func (c *Coordinator) decideAbort(ctx context.Context, row journalRequest, gener
 		return err
 	}
 	proof := row.proof(hash)
-	dm, err := c.abortTarget(ctx, v, proof, cj.DeviceManagement)
-	if err != nil {
-		return err
-	}
-	cd, err := c.abortTarget(ctx, v, proof, cj.CommandDelivery)
+	pair, err := c.discoverPair(ctx, row, generation, v, proof)
 	if err != nil {
 		return err
 	}
@@ -173,7 +135,7 @@ func (c *Coordinator) decideAbort(ctx context.Context, row journalRequest, gener
 	}
 	r := cj.ActivationReceipt{ActivationProof: proof, Owner: cj.UserManagement, Kind: cj.ReceiptAbort,
 		Subject: cj.StoreSubject, ObservedAt: observed.UTC().Truncate(time.Microsecond)}
-	a := cj.AbortAuthorization{ActivationReceipt: r, Actor: actor, Reason: reason, DeviceFloor: dm.Floor, CommandFloor: cd.Floor}
+	a := cj.AbortAuthorization{ActivationReceipt: r, Actor: actor, Reason: reason, DeviceFloor: pair.dm.floor, CommandFloor: pair.cd.floor}
 	payload, err := a.Encode()
 	if err != nil {
 		return err
@@ -197,19 +159,8 @@ func (c *Coordinator) decideAbort(ctx context.Context, row journalRequest, gener
 			r.ObservedAt.After(now) || !matchesAbortFloors(a, current) {
 			return errActivationFenced
 		}
-		// A restarted proof round can have no receipts yet, while the owner
-		// still holds a stage from an earlier one. Never rebind across a purge.
-		if row.ProofRound > 1 {
-			var changed int64
-			if err := tx.Model(&journalReceipt{}).
-				Where("tenant_id = ? AND incarnation = ? AND epoch = ?", row.TenantId, row.Incarnation, row.Epoch).
-				Where("(owner = ? AND erasure_epoch <> ?) OR (owner = ? AND erasure_epoch <> ?)", cj.DeviceManagement, dm.Floor, cj.CommandDelivery, cd.Floor).
-				Count(&changed).Error; err != nil {
-				return err
-			}
-			if changed != 0 {
-				return errActivationFenced
-			}
+		if err := c.checkPair(tx, proof, pair, now); err != nil {
+			return err
 		}
 		if err := cr.Authenticate(tx, c.keys, r); err != nil {
 			return err
@@ -285,7 +236,7 @@ func (c *Coordinator) resumeAbort(ctx context.Context, row journalRequest, gener
 		// A missing store cannot veto cleanup at the other one. Bound
 		// each attempt within the pass so a timeout leaves time for its peer.
 		attempt, cancel := context.WithTimeout(ctx, 8*time.Second)
-		r, err := c.collectAbort(attempt, v, decision, need)
+		r, err := c.collectAbort(attempt, row, generation, v, decision, need, a)
 		cancel()
 		if err != nil {
 			pending = errors.Join(pending, fmt.Errorf("%s abort readback: %w", need.Owner, err))
@@ -302,15 +253,31 @@ func (c *Coordinator) resumeAbort(ctx context.Context, row journalRequest, gener
 	return locked(true)
 }
 
-func (c *Coordinator) collectAbort(ctx context.Context, v cr.Census, decision cj.ActivationReceipt, need cr.Requirement) (cj.ActivationReceipt, error) {
+func (c *Coordinator) collectAbort(ctx context.Context, row journalRequest, lease int64, v cr.Census, decision cj.ActivationReceipt, need cr.Requirement, a cj.AbortAuthorization) (cj.ActivationReceipt, error) {
 	db := c.store.sys(ctx)
-	target, err := c.abortTarget(ctx, v, decision.ActivationProof, need.Owner)
+	statement, err := c.continuity(ctx, row, lease, decision.ActivationProof, nil)
+	if err != nil {
+		return cj.ActivationReceipt{}, err
+	}
+	target, err := c.discover(ctx, v, decision.ActivationProof, need.Owner, statement, decision.Evidence)
+	if err != nil {
+		return cj.ActivationReceipt{}, err
+	}
+	if err := c.recheck(ctx, v, decision.ActivationProof, target); err != nil {
+		return cj.ActivationReceipt{}, err
+	}
+	floors := cj.ErasureFloors{Device: a.DeviceFloor, Command: a.CommandFloor}
+	if !floors.Matches(need.Owner, target.floor) {
+		return cj.ActivationReceipt{}, errActivationFenced
+	}
+	statement, err = c.continuity(ctx, row, lease, decision.ActivationProof, &floors)
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
 	op := cj.OwnerOperation{ActivationProof: decision.ActivationProof, Owner: need.Owner, Action: need.Kind,
 		Subject: need.Subject, Boot: target.Boot, Deadline: time.Now().UTC().Truncate(time.Microsecond).Add(time.Minute)}
-	op.ErasureEpoch = &target.Floor
+	op.ErasureEpoch = &target.floor
+	op.Continuity = statement
 	keys := c.keys.CollectorKeys(db)
 	if err := op.BindAbort(decision.Evidence, keys.Stored); err != nil {
 		return cj.ActivationReceipt{}, err

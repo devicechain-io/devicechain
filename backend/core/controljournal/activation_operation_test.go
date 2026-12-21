@@ -42,7 +42,18 @@ func newOperationFixture(t *testing.T) *operationFixture {
 	f.op = OwnerOperation{ActivationProof: ActivationProof{ActivationBinding: ActivationBinding{TenantId: "acme", Incarnation: 3, PlacementGroup: 1, PlacementEpoch: 2,
 		ErasureEpoch: new(int64), Epoch: 4, Revision: 5, RequestID: "req", Target: control.ModeEnforce}, ProofRound: 6, CensusHash: make([]byte, 32)},
 		Owner: DeviceManagement, Action: ReceiptStaged, Subject: StoreSubject, Boot: boot, Deadline: f.now.Add(time.Minute)}
+	f.op.Continuity = f.statement(t)
 	return f
+}
+
+func (f *operationFixture) statement(t *testing.T) []byte {
+	p := f.op.ActivationProof
+	p.ErasureEpoch = nil
+	s := Continuity{ActivationProof: p, Instance: f.op.Boot.Instance, FirstEpoch: 1, Generation: uint64(p.PlacementEpoch),
+		IssuedAt: f.now, Deadline: f.now.Add(ContinuityLifetime), Floors: &ErasureFloors{}}
+	data, err := s.Encode()
+	require.NoError(t, err)
+	return signed(t, PurposeContinuity, f.issuer, data)
 }
 
 // enrol does what a renewal leaves behind.
@@ -144,6 +155,10 @@ func TestOwnerAnswersOneRequest(t *testing.T) {
 // Nothing is applied for a request that is not exactly this process's, current and genuine.
 func TestOwnerRefusesARequestBeforeItApplies(t *testing.T) {
 	for name, c := range map[string]func(*testing.T, *operationFixture) []byte{
+		"missing statement": func(t *testing.T, f *operationFixture) []byte {
+			f.op.Continuity = nil
+			return f.authorize(t, f.op)
+		},
 		"another boot": func(t *testing.T, f *operationFixture) []byte {
 			f.op.Boot.ContainerID = "restart"
 			return f.authorize(t, f.op)

@@ -70,8 +70,27 @@ jobs:
         with:
           # Same as the Linux frontend job in ci.yml.
           node-version: 26
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          package-manager-cache: false
+
+      # Match setup-node's npm cache path and key so existing main entries still hit.
+      - name: Locate the npm cache
+        id: npm-cache-path
+        working-directory: .
+        run: |
+          $cachePath = npm config get cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $arch = node -p process.arch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "path=$cachePath" >> $env:GITHUB_OUTPUT
+          "arch=$arch" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the npm cache
+        id: npm-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-path.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.npm-cache-path.outputs.arch }}-npm-${{ hashFiles('frontend/package-lock.json') }}
 
       - name: Install dependencies
         run: npm ci
@@ -94,3 +113,12 @@ jobs:
       # Through npm, so the scripts run under cmd.exe exactly as a contributor's do.
       - name: Lint (app JSX strings, library correctness, brand verification)
         run: npm run lint
+
+      - name: Save the npm cache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.npm-cache.outcome == 'success' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-path.outputs.path }}
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}

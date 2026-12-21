@@ -528,6 +528,18 @@ them alongside the service's own latency.
 | `db_pool_closed_max_idle_total{pool}` | Counter. Connections closed because the pool already held as many idle connections as it may. A steady rate means the idle limit is below the open limit and the pool reconnects after each burst. |
 | `db_pool_closed_max_lifetime_total{pool}` | Counter. Connections closed after reaching their maximum lifetime of one hour. A slow, steady rate is expected. |
 
+### Session advisory locks {#advisory-session-locks}
+
+Background passes that must run on one replica at a time hold a session lock in the database. When a
+pass ends, the service releases that lock and confirms the release before it returns the connection to
+the pool. If it cannot confirm the release, it closes the connection instead, and the database frees
+the lock when that session ends. The pass still reports its own result, so a completed pass whose
+cleanup failed still counts as completed in its task metrics. This counter is what records the failure.
+
+| Metric | Means |
+| --- | --- |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Counter. Lock releases at the end of a pass that could not be confirmed. `reason` is `error` when the release statement failed or ran out of time, and `not_held` when the session no longer held the lock. Expected to be zero. Until the closed session ends, other replicas find the lock busy and skip their pass. A steady rate means the database is too slow to answer the release in time, or connections are being cut; the service log names the error. |
+
 ### Cross-service client {#cross-service-client}
 
 Every service that calls another service through the shared client exports one more series. It is

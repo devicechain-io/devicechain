@@ -605,10 +605,16 @@ func (api *Api) AssertedStatesForDemotion(ctx context.Context, source string, to
 
 // Search for device states that meet criteria.
 func (api *Api) DeviceStates(ctx context.Context, criteria DeviceStateSearchCriteria) (*DeviceStateSearchResults, error) {
+	if criteria.PresenceSource != nil && *criteria.PresenceSource != PresenceSourceAsserted && *criteria.PresenceSource != PresenceSourceInferred {
+		return nil, fmt.Errorf("presenceSource must be %s or %s, got %q", PresenceSourceAsserted, PresenceSourceInferred, *criteria.PresenceSource)
+	}
 	results := make([]DeviceState, 0)
 	db, pag := api.RDB.ListOfDB(deviceStateQuery(api.RDB.DB(ctx)), &DeviceState{}, func(result *gorm.DB) *gorm.DB {
 		if criteria.Active != nil {
 			result = result.Where("active = ?", *criteria.Active)
+		}
+		if criteria.PresenceSource != nil {
+			result = result.Where("presence_source = ?", *criteria.PresenceSource)
 		}
 		return result
 	}, criteria.Pagination)

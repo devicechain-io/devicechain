@@ -286,6 +286,10 @@ type LatestLocationInput struct {
 type DeviceStateSearchCriteria struct {
 	rdb.Pagination
 	Active *bool
+	// PresenceSource, when set, keeps only rows whose presence source is exactly this value
+	// (ASSERTED or INFERRED). Together with Active=false it separates a reported disconnect
+	// from mere silence. Any other value is refused rather than matched to nothing.
+	PresenceSource *string
 }
 
 // Results for device state search.

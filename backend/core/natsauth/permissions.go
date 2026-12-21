@@ -652,7 +652,8 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
 		messaging.IngestReadingAdmissionSubject(instanceId),
 		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId),
+		messaging.IngestReadingAdmissionSubject(instanceId)}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }

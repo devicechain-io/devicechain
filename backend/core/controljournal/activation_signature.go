@@ -24,6 +24,9 @@ import (
 type ActivationPurpose string
 
 const (
+	PurposeContinuity           ActivationPurpose = "placement-continuity"
+	PurposeFloorChallenge       ActivationPurpose = "floor-challenge"
+	PurposeFloorResponse        ActivationPurpose = "floor-response"
 	PurposeKeyEndorsement       ActivationPurpose = "key-endorsement"
 	PurposeActivationBinding    ActivationPurpose = "activation-binding"
 	PurposeOwnerOperation       ActivationPurpose = "owner-operation"
@@ -42,7 +45,7 @@ var ErrActivationEvidence = errors.New("invalid signed activation evidence")
 
 func (p ActivationPurpose) valid() bool {
 	switch p {
-	case PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
+	case PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
 		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization:
 		return true
 	}

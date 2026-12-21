@@ -3,7 +3,7 @@
 
 import { DEFAULT_TIME_RANGE_SECONDS, type MeasurementSample, type WidgetDataSource } from '@devicechain/dashboards';
 import { css, fontVar, formatDateTime, useMeasurementStream, useWidgetTimeZone } from '@devicechain/widget-sdk';
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 
 import { commandReviewStrings } from './command-review-strings';
 import { newestActual, useExactSeed } from './reading-feeds';
@@ -24,9 +24,21 @@ export function CommandActualStateFeed({ hub, deviceToken, measurement, children
     },
   );
   const seed = useExactSeed(hub, deviceToken, names, DEFAULT_TIME_RANGE_SECONDS, undefined, reconnects);
-  const readings = [...(seed?.status === 'ready' ? seed.samples : []), ...Object.values(live.latest)]
-    .filter((reading) => reading.deviceToken === deviceToken && reading.name === measurement);
-  const sample = live.error || !deviceToken ? undefined : Object.values(newestActual(undefined, readings))[0];
+  // The stream's `latest` is the last reading to ARRIVE, not the last one OBSERVED: a delayed
+  // reading that lands after a newer one replaces it there. So the newest reading this feed has
+  // seen is kept here, per device and measurement, and every new candidate is compared against
+  // it by observation time. Taking the newest is idempotent, so a repeated render changes nothing.
+  const scope = JSON.stringify([deviceToken ?? null, measurement]);
+  const seen = useRef<{ scope: string; sample?: MeasurementSample }>({ scope });
+  if (seen.current.scope !== scope) seen.current = { scope };
+  const readings = [
+    ...(seed?.status === 'ready' ? seed.samples : []),
+    ...Object.values(live.latest),
+    ...(seen.current.sample ? [seen.current.sample] : []),
+  ].filter((reading) => reading.deviceToken === deviceToken && reading.name === measurement);
+  const newest = Object.values(newestActual(undefined, readings))[0];
+  if (newest) seen.current.sample = newest;
+  const sample = live.error || !deviceToken ? undefined : newest;
   return <ActualState.Provider value={{ measurement, sample }}>{children}</ActualState.Provider>;
 }
 

@@ -83,7 +83,7 @@ func (api *Api) readControlFloor(ctx context.Context) (floor control.ClaimFloor,
 }
 
 func floorAt(db *gorm.DB, key dispatchTenantEpoch) *gorm.DB {
-	return db.Where("placement_epoch = ? AND incarnation = ?", key.placement.Generation, key.epoch)
+	return db.Where("placement_epoch = ? AND incarnation = ?", key.pin, key.epoch)
 }
 
 // ObserveControlFloor applies a broker fact. Only corrective reads certify the
@@ -95,7 +95,7 @@ func (api *Api) ObserveControlFloor(ctx context.Context, fact control.ClaimFloor
 func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor, corrective bool) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	placement := api.RDB.EvidencePlacementOf(ctx)
-	if !ok || tenant != fact.Tenant || !fact.Valid() || fact.Group != placement.Group || fact.Placement != placement.Generation {
+	if !ok || tenant != fact.Tenant || !fact.Valid() || fact.Group != placement.Group {
 		return errors.New("claim floor observation does not match tenant placement")
 	}
 	db := api.ControlJournal.EvidenceDB(ctx, placement)
@@ -107,7 +107,7 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		return err
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
-	row := observedFloor(fact, key.epoch, corrective)
+	var row commandControlFloor
 	// Upsert and its ordering predicate execute in the database. A delayed
 	// writer cannot undo a higher version another replica has already seen.
 	var res commandControlFloor
@@ -115,7 +115,13 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		if !survives(fact.ObservedAt, incarnation) {
 			return rdb.ErrTenantPurged
 		}
-		var err error
+		route, err := api.floorRoute(ctx, tx, key)
+		if err != nil || !acceptsFloor(route, fact) {
+			return errControlDeferred
+		}
+		key.pin = route.Pin
+		row = observedFloor(fact, key.epoch, corrective)
+		row.PlacementEpoch = key.pin
 		res, err = persistControlFloor(tx, row, corrective)
 		return err
 	})
@@ -130,6 +136,23 @@ func (api *Api) ingestControlFloor(ctx context.Context, fact control.ClaimFloor,
 		api.dispatchFloor.publishHead(key, res)
 	}
 	return nil
+}
+
+// Keep the physical capture for the journal and cache invalidation.
+// Only the SQL key uses the original signed generation.
+func (api *Api) floorRoute(ctx context.Context, tx *gorm.DB, key dispatchTenantEpoch) (controljournal.EvidenceRoute, error) {
+	if !api.checksControl() {
+		return controljournal.EvidenceRoute{Live: key.placement.Generation, Pin: key.placement.Generation}, nil
+	}
+	now, err := rdb.WallNow(tx, time.Now)
+	if err != nil {
+		return controljournal.EvidenceRoute{}, err
+	}
+	return controljournal.FloorRoute(ctx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
+}
+
+func acceptsFloor(route controljournal.EvidenceRoute, f control.ClaimFloor) bool {
+	return route.Live == f.Placement && (route.Floors == nil || f.Incarnation == route.Floors.Device)
 }
 
 func observedFloor(fact control.ClaimFloor, epoch int64, corrective bool) commandControlFloor {

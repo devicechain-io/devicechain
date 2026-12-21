@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"time"
@@ -18,11 +19,12 @@ import (
 // Return attests that UM verified BOTH owners' RELEASED answers for that SHADOW
 // proof. Only then can a store compare Release with its own immutable bytes.
 type DeliveryOperation struct {
-	Held     ActivationBinding
-	Boot     OwnerBoot
-	Deadline time.Time
-	Return   *ActivationProof
-	Release  []byte
+	Continuity []byte `json:",omitempty"`
+	Held       ActivationBinding
+	Boot       OwnerBoot
+	Deadline   time.Time
+	Return     *ActivationProof
+	Release    []byte
 }
 
 func (o DeliveryOperation) Binding() ActivationBinding {
@@ -37,14 +39,14 @@ func (o DeliveryOperation) Encode() ([]byte, error) {
 	// Use the usual owner slot validation for binding fields. No new receipt
 	// kind is inserted in either activation journal.
 	slot := ActivationReceipt{ActivationProof: ActivationProof{ActivationBinding: h, ProofRound: 1, CensusHash: make([]byte, sha256.Size)}, Owner: o.Boot.Area, Kind: ReceiptAck, Subject: StoreSubject}
-	if !o.Boot.valid() || !slot.validSlot() || o.Deadline.IsZero() || o.Deadline.Location() != time.UTC || o.Deadline.Nanosecond()%1000 != 0 {
+	if h.Target != control.ModeEnforce || !o.Boot.valid() || !slot.validSlot() || o.Deadline.IsZero() || o.Deadline.Location() != time.UTC || o.Deadline.Nanosecond()%1000 != 0 {
 		return nil, ErrOwnerProof
 	}
 	if r := o.Return; r != nil {
 		slot.ActivationProof = *r
 		if !slot.validSlot() || r.Target != control.ModeShadow || r.Epoch <= h.Epoch || r.Revision <= h.Revision ||
 			r.TenantId != h.TenantId || r.Incarnation != h.Incarnation || r.PlacementGroup != h.PlacementGroup ||
-			r.PlacementEpoch != h.PlacementEpoch || *r.ErasureEpoch != *h.ErasureEpoch || r.RequestID == h.RequestID ||
+			r.PlacementEpoch < h.PlacementEpoch || *r.ErasureEpoch != *h.ErasureEpoch || r.RequestID == h.RequestID ||
 			!(OwnerOperation{ActivationProof: *r, Release: o.Release}).releases() {
 			return nil, ErrOwnerProof
 		}
@@ -60,8 +62,30 @@ func openDelivery(request []byte, boot OwnerBoot, keys KeyLookup, now time.Time)
 	if err != nil || decodeOwner(data, &o) != nil || o.Boot != boot || !now.Before(o.Deadline) || o.Deadline.After(now.Add(OperationLifetime)) {
 		return DeliveryOperation{}, ErrOwnerProof
 	}
-	_, err = o.Encode()
-	return o, err
+	if _, err = o.Encode(); err != nil || !o.matchesContinuity(keys, now) {
+		return DeliveryOperation{}, ErrOwnerProof
+	}
+	return o, nil
+}
+
+// A later pin is safe only when the same protected interval covers the
+// original ENFORCE binding as well as the exact SHADOW proof.
+func (o DeliveryOperation) matchesContinuity(keys KeyLookup, now time.Time) bool {
+	s, err := openContinuity(o.Continuity, keys, now)
+	b := o.Binding()
+	if err != nil || s.Instance != o.Boot.Instance || s.Floors == nil || b.ErasureEpoch == nil ||
+		!s.Floors.Matches(o.Boot.Area, *b.ErasureEpoch) || o.Held.Epoch < s.FirstEpoch || o.Held.PlacementEpoch < s.FromGeneration {
+		return false
+	}
+	b.ErasureEpoch = nil
+	return b == s.ActivationBinding && (o.Return == nil || o.Return.ProofRound == s.ProofRound && bytes.Equal(o.Return.CensusHash, s.CensusHash))
+}
+
+// CheckContinuity binds the delivery request to the enrolled owner. The
+// transaction still rechecks the live route and expiry under its fence.
+func (o DeliveryOperation) CheckContinuity(ctx context.Context) bool {
+	keys, ok := ownerKeys(ctx, o.Boot, o.Continuity)
+	return ok && o.matchesContinuity(keys, time.Now())
 }
 
 // AnswerDelivery signs only after the owner's independent transaction commits.

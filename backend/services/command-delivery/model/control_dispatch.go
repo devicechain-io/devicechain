@@ -32,6 +32,7 @@ const (
 )
 
 type dispatchTenantEpoch struct {
+	pin       uint64 // evidence storage generation, independent of the live routing capture
 	tenant    string
 	epoch     int64
 	known     bool
@@ -207,7 +208,7 @@ func dispatchClaimableStatus(status string) bool {
 }
 
 func dispatchEpoch(tenant string, placement rdb.EvidencePlacement, incarnation rdb.TenantIncarnation) dispatchTenantEpoch {
-	key := dispatchTenantEpoch{tenant: tenant, placement: placement, known: incarnation.Known}
+	key := dispatchTenantEpoch{tenant: tenant, placement: placement, pin: placement.Generation, known: incarnation.Known}
 	if !incarnation.Epoch.IsZero() {
 		key.epoch = incarnation.Epoch.UnixMicro()
 	}

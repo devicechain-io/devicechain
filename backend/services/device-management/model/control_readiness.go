@@ -77,7 +77,15 @@ func (api *Api) finishControlReadiness(ctx context.Context, out controljournal.R
 	if err != nil {
 		return out, readinessFailure("floor", err)
 	}
-	if !matchesReadinessFloor(floor, out.Tenant, placement, incarnation) {
+	logical := placement
+	if attributeClaimsEnabled {
+		route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, out.Tenant, floor.Incarnation, placement, time.Now())
+		if err != nil {
+			return out, readinessFailure("placement_changed", err)
+		}
+		logical.Generation = route.Live
+	}
+	if !matchesReadinessFloor(floor, out.Tenant, logical, incarnation) {
 		return out, readinessFailure("floor_mismatch", controljournal.ErrStoreUnavailable)
 	}
 	if api.RDB.EvidencePlacementOf(ctx) != placement {

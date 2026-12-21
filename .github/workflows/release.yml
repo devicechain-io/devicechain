@@ -1856,11 +1856,12 @@ jobs:
     runs-on: ${{ vars.DC_STAMPED_RIG_RUNNER || 'ubuntu-latest' }}
     # The v1.18 drill logged 12 four-run HarborPulse batches, about 22 minutes
     # each. Allow six hours for setup and evidence-gap retries on that plan.
-    timeout-minutes: ${{ (matrix.phase == 'harborpulse' || matrix.phase == 'snapshot-roll') && 360 || 150 }}
+    # The manual claims intake can cover v1.18.0 and a second approved patch.
+    timeout-minutes: ${{ (matrix.phase == 'harborpulse' || matrix.phase == 'snapshot-roll' || matrix.phase == 'claims-qualification') && 360 || 150 }}
     strategy:
       fail-fast: false
       matrix:
-        phase: [intent, dr, dr-automation, harborpulse, ota, x509, decoder, ha, sharelink, tokceil, provider-console, snapshot-roll, interrupted-upgrade, held-replay, instance-storage-rewrite]
+        phase: [intent, dr, dr-automation, harborpulse, ota, x509, decoder, ha, sharelink, tokceil, provider-console, claims-qualification, snapshot-roll, interrupted-upgrade, held-replay, instance-storage-rewrite]
     permissions:
       contents: read
     env:
@@ -1912,6 +1913,7 @@ jobs:
           PROVIDER_REFS: ${{ needs.verify-signatures.outputs.provider_refs }}
           PROVIDER_ARCHIVE_SHA: ${{ needs.cli-check.outputs.candidate_sha }}
           PROVIDER_MANIFEST: ${{ needs.cli-check.outputs.candidate_manifest }}
+          DC_CLAIMS_QUALIFICATION_DIR: ${{ vars.DC_CLAIMS_QUALIFICATION_DIR }}
           BRIDGE_COMMIT: ${{ needs.cli-check.outputs.bridge_commit }}
           BRIDGE_WRITER_REF: ${{ needs.candidate-intake.outputs.bridge_writer_ref }}
           BRIDGE_CHART_REF: ${{ needs.candidate-intake.outputs.bridge_chart_ref }}
@@ -1947,7 +1949,11 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rc-receipts-${{ env.PHASE }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/rc-receipts/*.receipt
+          # Keep the manual claims companion with its receipt so both the
+          # verdict and every publication recheck receive the same bytes.
+          path: |
+            ${{ runner.temp }}/rc-receipts/*.receipt
+            ${{ runner.temp }}/rc-receipts/claims-qualification.json
           if-no-files-found: error
 
   candidate-refusal:

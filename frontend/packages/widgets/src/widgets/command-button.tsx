@@ -35,6 +35,7 @@ import { commandStatusInk, commandStatusLabel } from './command-status';
 import { commandStrings } from '../command-strings';
 import { useCommandReview } from '../command-review';
 import { CommandActualState } from '../command-actual-state';
+import { CommandAttempt } from '../command-attempt';
 import {
   buildPayload,
   defaultValues,
@@ -70,8 +71,12 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
   const sendGen = useRef(0);
 
   // Reset the form to the schema's defaults whenever the configured command changes.
+  // The unanswered submission's token, reused when the operator retries it (see CommandAttempt).
+  const [attempt] = useState(() => new CommandAttempt());
+
   useEffect(() => {
     sendGen.current += 1;
+    attempt.reset();
     setValues(defaultValues(params));
     setErrors({});
     setSendError(null);
@@ -108,9 +113,10 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
     setSendError(null);
     // Call synchronously so a dispatch is observable, but guard a synchronous throw so a
     // misbehaving seam can't leave the button stuck-disabled.
+    const token = attempt.token(deviceToken, commandName, payload);
     let promise: Promise<CommandDispatch>;
     try {
-      promise = actions.sendCommand(deviceToken, commandName, payload);
+      promise = actions.sendCommand(deviceToken, commandName, payload, { token });
     } catch {
       setSendError(strings.sendFailed);
       setPending(false);
@@ -118,6 +124,9 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
     }
     promise
       .then((dispatch) => {
+        // A definite answer ends this submission; a thrown error (below) does not, because the
+        // command may exist and a retry must carry the same token for the server to dedupe it.
+        attempt.answered(token);
         if (gen !== sendGen.current) return;
         // 🔴 A REFUSAL IS SHOWN, A FAILURE IS NOT. The server decided this command was
         // wrong and said why in client-safe terms (an unknown command for this device, a
