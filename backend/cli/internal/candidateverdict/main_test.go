@@ -18,14 +18,14 @@ const session = "1234.2 v2.0.0-rc.1 0123456789012345678901234567890123456789"
 
 func writeReceipt(t *testing.T, dir, phase, contents string) {
 	t.Helper()
-	if phase == "provider-console" && contents == session+" provider-console passed\n" {
-		// A passed provider-console receipt names its companion by digest.
+	if (phase == "provider-console" || phase == "claims-qualification") && contents == session+" "+phase+" passed\n" {
+		// Each receipt names its own companion by digest.
 		companion := `{"session":"` + session + `"}`
 		sum := sha256.Sum256([]byte(companion))
-		if err := os.WriteFile(filepath.Join(dir, "provider-console.json"), []byte(companion), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, phase+".json"), []byte(companion), 0600); err != nil {
 			t.Fatal(err)
 		}
-		contents = session + " provider-console passed sha256:" + hex.EncodeToString(sum[:]) + "\n"
+		contents = session + " " + phase + " passed sha256:" + hex.EncodeToString(sum[:]) + "\n"
 	}
 	if err := os.WriteFile(filepath.Join(dir, phase+".receipt"), []byte(contents), 0600); err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func writeRaw(t *testing.T, dir, contents string) {
 }
 
 func TestV20CompatibilityReceipts(t *testing.T) {
-	for _, phase := range strings.Fields("snapshot-roll interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite") {
+	for _, phase := range strings.Fields("snapshot-roll interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite claims-qualification") {
 		for _, fault := range []string{"missing", "stale commit", "duplicate", "failed"} {
 			t.Run(phase+"/"+fault, func(t *testing.T) {
 				dir := t.TempDir()

@@ -397,6 +397,14 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 }
 
 func (c *Coordinator) advance(ctx context.Context, row journalRequest, generation int64, census cr.Census, restart bool) error {
+	var lifts []liftAnswer
+	if row.Phase == releaseActivation && row.Target == control.ModeShadow {
+		var err error
+		lifts, err = c.liftDelivery(ctx, row, generation, census)
+		if err != nil {
+			return err
+		}
+	}
 	key := row.key()
 	return c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time) error {
 		pre := row.beforeCommit()
@@ -465,6 +473,16 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 				}
 				changes["phase"] = releaseActivation
 				if row.Phase == releaseActivation {
+					// COMPLETE records the pair atomically with dropping the
+					// move fence. Lost answers retry both idempotent lifts.
+					for _, a := range lifts {
+						if !bytes.Equal(a.op.Release, set[storeProof(cj.UserManagement, cj.ReceiptRelease)].Evidence) {
+							return errActivationFenced
+						}
+						if _, err := a.op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(tx), now); err != nil {
+							return err
+						}
+					}
 					changes["phase"], changes["finished_at"] = completeActivation, now
 				}
 			default:

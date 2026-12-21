@@ -16,6 +16,7 @@ import (
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,7 +45,7 @@ func recoveryStep(t *testing.T, api *Api, ctx context.Context, op j.OwnerOperati
 		op.Release = commandReleaseFor(t, op.ActivationProof)
 	}
 	require.True(t, op.Valid())
-	_, err := api.ApplyControlOperation(ctx, op)
+	_, err := ownerqual.Apply(t, api, ctx, op)
 	return err
 }
 
@@ -72,7 +73,7 @@ func TestClaimsV20CDAbortRecovery(t *testing.T) {
 				require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
 			}
 			abort := abortRequest(t, op, "cancel")
-			_, err := api.ApplyControlOperation(ctx, abort)
+			_, err := ownerqual.Apply(t, api, ctx, abort)
 			require.NoError(t, err)
 			require.NoError(t, db.Limit(1).Find(&after).Error)
 			require.Equal(t, before, after, "earlier release changed")
@@ -89,7 +90,7 @@ func TestClaimsV20CDAbortRecovery(t *testing.T) {
 				require.NoError(t, db.Model(row).Count(&n).Error)
 				require.Zero(t, n)
 			}
-			_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "different"))
+			_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, op, "different"))
 			require.Error(t, err)
 			for _, kind := range []j.ReceiptKind{j.ReceiptStaged, j.ReceiptWritersIdle, j.ReceiptAck, j.ReceiptReleased} {
 				require.Error(t, recoveryStep(t, api, ctx, op, kind), kind)
@@ -101,14 +102,14 @@ func TestClaimsV20CDAbortRecovery(t *testing.T) {
 			// Lost answer on the original boot. A fresh envelope reads only the tombstone.
 			abort.Deadline = abort.Deadline.Add(time.Minute)
 			abort.Boot.ContainerID = "replacement"
-			_, err = api.ApplyControlOperation(ctx, abort)
+			_, err = ownerqual.Apply(t, api, ctx, abort)
 			require.NoError(t, err)
 			require.Error(t, recoveryStep(t, api, ctx, op, j.ReceiptAck), "late COMMIT")
 			require.NoError(t, recoveryStep(t, api, ctx, next, j.ReceiptAck))
-			_, err = api.ApplyControlOperation(ctx, abortRequest(t, next, "committed"))
+			_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, next, "committed"))
 			require.Error(t, err)
 			require.NoError(t, recoveryStep(t, api, ctx, next, j.ReceiptReleased))
-			_, err = api.ApplyControlOperation(ctx, abortRequest(t, next, "released"))
+			_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, next, "released"))
 			require.Error(t, err)
 		})
 	}
@@ -145,7 +146,7 @@ func TestClaimsV20CDAbortFailsClosed(t *testing.T) {
 			default:
 				require.NoError(t, db.Exec(damage).Error)
 			}
-			_, err := api.ApplyControlOperation(ctx, abortRequest(t, op, "cancel"))
+			_, err := ownerqual.Apply(t, api, ctx, abortRequest(t, op, "cancel"))
 			require.Error(t, err)
 			if strings.HasPrefix(damage, "UPDATE control_admission_policies") {
 				require.ErrorIs(t, err, errAbortProjectionMismatch, "refused for the projection, not for another reason")
@@ -168,11 +169,17 @@ func exerciseDeliveryHold(t *testing.T, api *Api, ctx context.Context, op j.Owne
 	op.Target = control.ModeEnforce
 	require.NoError(t, recoveryStep(t, api, ctx, op, j.ReceiptStaged))
 	hold := j.DeliveryOperation{Held: op.ActivationBinding, Boot: op.Boot, Deadline: op.Deadline}
-	apply := func(msg j.DeliveryOperation) error { _, err := api.applyDelivery(ctx, msg); return err }
+	apply := func(msg j.DeliveryOperation) error {
+		proof := op.ActivationProof
+		if msg.Return != nil {
+			proof = *msg.Return
+		}
+		return ownerqual.Deliver(t, api, ctx, &api.PlacementMirror, msg, proof, time.Now().UTC().Add(20*time.Second))
+	}
 	// The coordinator has committed, but this owner has yet to ACK.
 	require.NoError(t, apply(hold))
 	require.Error(t, j.RequireDeliveryOpen(db, op.TenantId))
-	_, err := api.ApplyControlOperation(ctx, abortRequest(t, op, "too late"))
+	_, err := ownerqual.Apply(t, api, ctx, abortRequest(t, op, "too late"))
 	require.Error(t, err)
 	for _, kind := range []j.ReceiptKind{j.ReceiptAck, j.ReceiptReleased, j.ReceiptReleased} {
 		require.NoError(t, recoveryStep(t, api, ctx, op, kind))
@@ -184,6 +191,7 @@ func exerciseDeliveryHold(t *testing.T, api *Api, ctx context.Context, op j.Owne
 	next.Revision++
 	require.Error(t, recoveryStep(t, api, ctx, next, j.ReceiptStaged), "hold permits only SHADOW")
 	next.Target = control.ModeShadow
+	next.PlacementEpoch++ // separately admitted after an unrelated move
 	lift := hold
 	lift.Return = &next.ActivationProof
 	lift.Release = commandReleaseFor(t, next.ActivationProof)
@@ -196,6 +204,8 @@ func exerciseDeliveryHold(t *testing.T, api *Api, ctx context.Context, op j.Owne
 	wrong.Release = append([]byte(nil), lift.Release...)
 	wrong.Release[20] ^= 1
 	require.Error(t, apply(wrong))
+	require.Error(t, j.RequireDeliveryOpen(db, op.TenantId))
+	require.Error(t, ownerqual.Deliver(t, api, ctx, &api.PlacementMirror, lift, next.ActivationProof, time.Now().UTC().Add(-time.Second)))
 	require.Error(t, j.RequireDeliveryOpen(db, op.TenantId))
 	require.NoError(t, apply(lift))
 	require.NoError(t, apply(lift))
@@ -223,7 +233,7 @@ func TestClaimsV20CDHoldAllowsSettlement(t *testing.T) {
 		}
 		o := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
 		o.Epoch, o.Revision, o.RequestID = 17, 3, "17"
-		_, err := f.API.applyDelivery(f.ctx, j.DeliveryOperation{Held: o.ActivationBinding, Boot: o.Boot, Deadline: o.Deadline})
+		err := ownerqual.Deliver(t, f.API, f.ctx, &f.API.PlacementMirror, j.DeliveryOperation{Held: o.ActivationBinding, Boot: o.Boot, Deadline: o.Deadline}, o.ActivationProof, time.Now().UTC().Add(20*time.Second))
 		require.NoError(t, err)
 		_, err = f.ReserveDispatch(f.ctx, f.request)
 		require.Error(t, err)
@@ -304,37 +314,34 @@ func TestClaimsV20CDContinuity(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 	db := api.RDB.DB(ctx)
-	proof := op.ActivationProof
-	proof.ErasureEpoch = nil
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	table := partition.NewTable(2)
-	table.Generation = 11
-	s := j.Continuity{ActivationProof: proof, Instance: "instance", FirstEpoch: 17, FromGeneration: 0, VPartition: table.VPartition("instance", op.TenantId), Generation: 11, IssuedAt: now, Deadline: now.Add(20 * time.Second)}
-	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	signed := func(s j.Continuity) context.Context {
-		raw, err := s.Encode()
-		require.NoError(t, err)
-		evidence, err := j.SignActivationEvidence(j.PurposeContinuity, key, raw)
-		require.NoError(t, err)
-		return j.WithContinuity(ctx, "instance", func() partition.Table { return table }, func(string) (ed25519.PublicKey, error) { return key.Public().(ed25519.PublicKey), nil }, evidence)
+	op.Action = j.ReceiptStaged
+	ownerqual.CheckDiscovery(t, api, ctx, &api.PlacementMirror, op, func() {
+		var undo j.ActivationUndo
+		require.NoError(t, db.Take(&undo).Error)
+		require.NoError(t, db.Where("tenant_id = ?", op.TenantId).Delete(&j.ActivationUndo{}).Error)
+	})
+}
+
+// A normal SHADOW return must be able to confirm absence of a hold, but
+// never confirm an unrelated previous release.
+func TestDeliveryReturnWithoutLocalHold(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+	op.Epoch, op.Revision, op.RequestID = 17, 3, "17"
+	next := op
+	next.RequestID = "return"
+	next.Epoch++
+	next.PlacementEpoch++
+	next.Revision++
+	next.Target = control.ModeShadow
+	for _, kind := range []j.ReceiptKind{j.ReceiptStaged, j.ReceiptAck, j.ReceiptReleased} {
+		require.NoError(t, recoveryStep(t, api, ctx, next, kind))
 	}
-	s.Floors = &j.ErasureFloors{}
-	apply := signed(s)
-	floor, _, err := api.probeControlFloor(apply, s, nil)
-	require.NoError(t, err)
-	require.True(t, floor.Known && floor.Epoch.IsZero())
-	table.Generation++
-	require.Error(t, recoveryStep(t, api, apply, op, j.ReceiptStaged))
-	table.Generation--
-	require.NoError(t, recoveryStep(t, api, apply, op, j.ReceiptStaged))
-	_, _, err = api.probeControlFloor(apply, s, nil)
-	require.NoError(t, err)
-	var undo j.ActivationUndo
-	require.NoError(t, db.Take(&undo).Error)
-	require.NoError(t, db.Where("tenant_id = ?", op.TenantId).Delete(&j.ActivationUndo{}).Error)
-	_, _, err = api.probeControlFloor(apply, s, nil)
-	require.Error(t, err)
-	require.NoError(t, db.Create(&undo).Error)
-	_, err = api.ApplyControlOperation(apply, abortRequest(t, op, "cancel"))
-	require.NoError(t, err)
+	lift := j.DeliveryOperation{Held: op.ActivationBinding, Return: &next.ActivationProof, Boot: op.Boot, Deadline: op.Deadline, Release: commandReleaseFor(t, next.ActivationProof)}
+	apply := func() error {
+		return ownerqual.Deliver(t, api, ctx, &api.PlacementMirror, lift, next.ActivationProof, time.Now().UTC().Add(20*time.Second))
+	}
+	require.NoError(t, apply())
+	lift.Held.RequestID = "different"
+	require.Error(t, apply())
 }

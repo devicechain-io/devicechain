@@ -262,22 +262,20 @@ command owner checks the live generation of primary observations and stores
 floors and verdicts at the original placement epoch, with its own purge
 epoch as incarnation and the device owner's as source epoch.
 
-The owner-operation envelope gains exactly one field, and the delivery
-envelope the same one:
+Both `OwnerOperation.Continuity` and `DeliveryOperation.Continuity` are
+mandatory. An owner opens the statement with its current endorsement's
+issuer. Apply and inventory readback require that process, the same boot
+and the exact statement in the request. They check the original proof,
+local floor and any device floor on the command gate. A discovery context
+or an exact physical generation alone cannot authorize an owner step.
+After lock waits the owner rechecks expiry against database time and
+compares the live route with its mirror.
 
-* `OwnerOperation.Continuity` and `DeliveryOperation.Continuity` carry the
-  signed statement bytes (`omitempty`, so an envelope without one encodes as
-  before). `openOperation` checks a present statement against the
-  operation's own proof (with a nil erasure epoch), the owner's instance and
-  the floor for the owner's area, and the device floor when the operation
-  carries `DeviceErasureEpoch`.
-* An owner answering through `AnswerControlOperation` or `AnswerDelivery`
-  installs the placement check for every operation, so one that arrives
-  without a statement, with an expired one or with no placement mirror is
-  refused after the lock waits. A transport or writer-admission change that
-  builds on the envelope must forward the collector's fresh statement
-  (`Census.Continuity`) on every owner call and must not add a second route
-  or floor field: the statement is the only source of both.
+A SHADOW return from ENFORCE remains in RELEASE after both RELEASED
+receipts are durable. A worker reconstructs the original bindings and
+renews continuity under the open request lease. Only verified lift answers
+from both live owners allow COMPLETE and release of the placement fence.
+See [delivery holds](DELIVERY_HOLD.md) for retry and interval rules.
 
 There is no production transport, mirror hookup or writer admission gate
 in this build. The compiled-off path issues no challenge or statement.
@@ -365,8 +363,10 @@ may install the staged revision. Test a delayed SHADOW refresh between UM COMMIT
 and owner ACK after a queued return is promoted behind ABORT. ACK must still
 advance the projection, and ordinary refresh must work again after stage removal.
 
-A command send takes the shared side of the same lock only to check the activation
-and any delivery hold. It commits that check and writes afterwards, so an owner
+The final command send check takes the shared owner lock, then the gate row
+FOR UPDATE, then reads the activation and any delivery hold. The absolute
+start deadline bounds connection checkout and all waits in this transaction.
+It commits that check and writes afterwards, so an owner
 step never waits on a device. Its attempt stays IN_FLIGHT until the holder settles
 it after the write, and PREPARE and COMMIT require no open attempt. A hold stops
 the sends that check after it. A send checked before it may still START until
