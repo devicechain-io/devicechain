@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo } from 'react';
+import { Suspense, useMemo } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { useQuery } from '@/lib/hooks/use-query';
+import { lazyRetry } from '@/lib/lazyRetry';
 import { mayWrite } from '@/lib/scope';
 import { useAuth } from '@/auth/AuthProvider';
 import {
@@ -26,12 +27,13 @@ import {
   type Dashboard,
 } from '@/lib/api/dashboards';
 import { preloadWidgets } from '@devicechain/widgets';
-import { DashboardWorkspace } from './editor/DashboardWorkspace';
 import { defaultWidgetRegistry } from './editor/widgetRegistry';
 import '@/i18n/lazy/dashboards';
 
 // The marker loadPublished answers for a dashboard that exists but was never published.
 const NOT_PUBLISHED = Symbol('not-published');
+const loadWorkspace = () => import('./editor/DashboardWorkspace');
+const DashboardWorkspace = lazyRetry(() => loadWorkspace().then(({ DashboardWorkspace }) => ({ default: DashboardWorkspace })));
 
 // Adapts the published snapshot to the shape the page renders from the draft. The
 // snapshot has no updatedAt: a viewer never saves, so there is no baseline to carry.
@@ -98,7 +100,10 @@ export default function DashboardDetailPage() {
       // The page stays on its loading state until the code of the board's lazily loaded widgets
       // has arrived too, so the board's first frame is the whole board rather than empty boxes
       // still filling in. Never rejects: a chunk that fails still fails in its widget's boundary.
-      if (loaded && loaded !== NOT_PUBLISHED) await preloadWidgets(registry, widgetTypesOf(loaded.definition));
+      if (loaded && loaded !== NOT_PUBLISHED) {
+        void loadWorkspace().catch(() => undefined);
+        await preloadWidgets(registry, widgetTypesOf(loaded.definition));
+      }
       return loaded;
     },
     [token, canEdit],
@@ -182,18 +187,22 @@ export default function DashboardDetailPage() {
   if (!parsed) return null;
 
   return (
-    <DashboardWorkspace
-      // Remount on token change so the workspace re-seeds working/saved from the
-      // newly loaded definition (its state is initialized once from `loaded`).
-      key={`${token}:${publishedOnly}:${drill ?? ''}`}
-      publishedOnly={publishedOnly}
-      drilled={!!drill}
-      token={token}
-      name={data.name ?? null}
-      updatedAt={data.updatedAt ?? null}
-      loaded={parsed.definition}
-      resolver={resolver}
-      registry={registry}
-    />
+    <Suspense fallback={<PageShell title={data.name || token} banner="dashboard" description={back}>
+      <LoadingState description={t('detailLoading')} />
+    </PageShell>}>
+      <DashboardWorkspace
+        // Remount on token change so the workspace re-seeds working/saved from the
+        // newly loaded definition (its state is initialized once from `loaded`).
+        key={`${token}:${publishedOnly}:${drill ?? ''}`}
+        publishedOnly={publishedOnly}
+        drilled={!!drill}
+        token={token}
+        name={data.name ?? null}
+        updatedAt={data.updatedAt ?? null}
+        loaded={parsed.definition}
+        resolver={resolver}
+        registry={registry}
+      />
+    </Suspense>
   );
 }

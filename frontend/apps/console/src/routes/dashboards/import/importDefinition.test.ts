@@ -6,7 +6,7 @@
 // and a widget this console cannot resolve survives as a placeholder that blocks publishing.
 
 import {
-  PALETTE_SCHEMA_VERSION,
+  STATES_SCHEMA_VERSION,
   duplicateWidget,
   effectiveLayout,
   gridFootprintsOverlap,
@@ -227,7 +227,7 @@ describe('foreign bindings', () => {
 
 describe('refusals', () => {
   it('refuses a definition saved by a newer version, with its own code', () => {
-    const text = JSON.stringify({ schemaVersion: PALETTE_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
+    const text = JSON.stringify({ schemaVersion: STATES_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
     expect(() => prepareImport(text, catalog)).toThrow(expect.objectContaining({ code: 'tooNew' }));
   });
 

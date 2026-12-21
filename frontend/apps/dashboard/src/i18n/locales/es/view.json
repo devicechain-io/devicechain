@@ -1,4 +1,8 @@
 {
+  "shareCopyStateLink": "Copiar enlace de detalle",
+  "shareStateLinkCopied": "Enlace de detalle copiado.",
+  "shareStateLinkCopyFailed": "No se pudo copiar el enlace de detalle.",
+  "exitFullPage": "Salir de la página completa",
   "boardBack": "Volver al panel anterior",
   "boardRefresh": "Actualizar datos",
   "boardLastUpdated": "Última actualización {{time}}",

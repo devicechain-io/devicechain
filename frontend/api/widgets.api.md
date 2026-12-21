@@ -279,6 +279,7 @@ export interface DashboardRendererProps {
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
     broadcastMotion?: boolean;
+    stateNavigation?: StateNavigation;
 }
 ```
 
@@ -15618,10 +15619,20 @@ export declare const builtinWidgetDescriptors: {
 };
 ```
 
+## `~dashboard-state-view:StateNavigation`
+
+```ts
+export interface StateNavigation {
+    search: string;
+    navigate: (params: URLSearchParams) => void;
+    resolver?: Pick<DeviceResolver, 'deviceExists' | 'deviceType'>;
+}
+```
+
 ## `~definition-options:WidgetCarrier`
 
 ```ts
-type WidgetCarrier = Pick<DashboardDefinition, 'widgets'>;
+type WidgetCarrier = Pick<DashboardDefinition, 'widgets' | 'states'>;
 ```
 
 ## `~event-markers-types:EventMarkersView`
