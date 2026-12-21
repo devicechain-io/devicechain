@@ -94,6 +94,7 @@ export default function StateEditor({ board, stateId, choose, commit, selected, 
         !(ds.kind === 'slot' && ds.slot === deviceSlot) &&
         <Button size="sm" variant="outline" onClick={() => changeWidget({
           ...selected,
+          // eslint-disable-next-line i18next/no-literal-string
           datasource: { kind: 'slot', slot: deviceSlot, measurements: ds.measurements, location: ds.location },
         })}>{t('stateUseDeviceSlot')}</Button>}
       {states.length > 0 && <Button size="sm" variant="outline" onClick={preview}>{t('statePreview')}</Button>}

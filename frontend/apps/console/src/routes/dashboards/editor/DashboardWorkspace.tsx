@@ -1365,6 +1365,7 @@ export function DashboardWorkspace({
           ) : (
           <DashboardRenderer
             definition={working}
+            // eslint-disable-next-line i18next/no-literal-string
             sizing={fullPage ? 'fill' : undefined}
             stateNavigation={mode === 'view' ? {
               search: location.search,

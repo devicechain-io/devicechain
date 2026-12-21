@@ -115,8 +115,10 @@ export function SharedDashboard({ credential }: { credential: string | null }) {
             link.hash = credential;
             try {
               await navigator.clipboard.writeText(link.href);
+              // eslint-disable-next-line i18next/no-literal-string
               setCopy('copied');
             } catch {
+              // eslint-disable-next-line i18next/no-literal-string
               setCopy('failed');
             }
           }}>{t('shareCopyStateLink')}</Button>}

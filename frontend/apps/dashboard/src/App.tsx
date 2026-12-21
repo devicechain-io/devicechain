@@ -1353,6 +1353,7 @@ export function View({
               <evidence.Provider>
                 <DashboardRenderer
                   definition={definition}
+                  // eslint-disable-next-line i18next/no-literal-string
                   sizing={fullPage ? 'fill' : undefined}
                   hub={hub}
                   registry={registry}
