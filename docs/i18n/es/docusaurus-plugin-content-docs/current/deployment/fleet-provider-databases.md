@@ -246,15 +246,25 @@ archivos de CA y de puntos de conexión actuales, no los de reemplazo. Omite las
 opciones de candidato. `--credential` es opcional. Mantén definido
 `PGSSLROOTCERT`: antes de registrar nada, dcctl comprueba que ambos usuarios de
 ejecución siguen aceptando sus contraseñas actuales, que la clave de adopción
-actual sigue verificándose y que la clave de firma no se ha sustituido. Después
-elimina solo los Secrets preparados que registra el recibo de ciclo de vida,
+actual sigue verificándose y que la clave de firma no se ha sustituido, y registra
+el aborto mientras ningún cambio de contraseña ni de clave de adopción puede
+confirmarse. Después elimina solo los Secrets preparados que registra el recibo de ciclo de vida,
 reinicia ambos servicios con las credenciales actuales y reabre ambas rutas. Si
 se interrumpe, repite el mismo comando.
 
-dcctl se niega a abortar en cuanto una credencial ha cambiado. Si el cambio de una
-contraseña se confirmó pero se perdió la respuesta, el aborto lo indica y no
-cambia nada. En ese caso termina la rotación con la misma solicitud y el mismo
-candidato. Una rotación comprometida no se puede abortar. Tras un aborto la
+dcctl se niega a abortar en cuanto una credencial ha cambiado, y siempre que no
+puede demostrar que ninguna lo ha hecho. Un cambio que aún se está confirmando, o
+una base de datos que ya no acepta las credenciales actuales, produce el mismo
+rechazo, y el rechazo no indica cuál de los dos. En ese caso termina la rotación
+con la misma solicitud y el mismo candidato. dcctl nunca elimina un Secret
+preparado cuya respuesta de creación se perdió, porque no puede demostrar que lo
+creó él: el aborto indica el Secret. Revisa el registro de auditoría de
+Kubernetes, elimina el Secret solo si lo creó dcctl y repite el comando. Un
+Secret preparado que otra persona ya eliminó se olvida. Otro objeto en su lugar
+detiene el aborto. Una rotación de la clave de firma interrumpida después de
+cerrar las sesiones del navegador, pero antes de sustituir la clave, aún se
+puede abortar, pero esas sesiones siguen cerradas y sus usuarios vuelven a
+iniciar sesión. Una rotación comprometida no se puede abortar. Tras un aborto la
 solicitud queda usada, así que inicia la siguiente rotación con un ID de
 solicitud nuevo. Mientras un aborto no ha terminado, una ejecución de la misma
 solicitud sin `--abort` solo continúa si dcctl descubre que un cambio sí llegó a

@@ -26,6 +26,27 @@ type providerRotation struct {
 	Compromised                      bool
 	From                             providerGenerations
 	OldPods                          map[types.UID]bool
+	// Unacknowledged names staged Secrets whose UID the receipt took from
+	// the cluster after a create whose reply was lost, never from a create
+	// reply. A forward run uses them, after its content check. An abort
+	// never deletes one: a foreign Secret can carry the same name and
+	// annotations.
+	Unacknowledged []string `json:",omitempty"`
+}
+
+// stagedKey reports a Secret this open rotation stages: one of its
+// replacements under the rotation's own request.
+func (s providerReceipt) stagedKey(key string) bool {
+	rot := s.Rotation
+	if rot == nil || s.Operation.Phase == completedPhase {
+		return false
+	}
+	for _, base := range (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements() {
+		if rot.From[base] != s.Operation.Request && key == "Secret/"+(providerGenerations{base: s.Operation.Request}).name(base) {
+			return true
+		}
+	}
+	return false
 }
 
 // installID is the request that stamped the release's Secrets and routes:
@@ -153,6 +174,11 @@ func (s providerReceipt) validRotation() bool {
 	restored := rot.Step == "restoring" || rot.Step == "aborted"
 	if rot.Compromised && (restored || rot.Step == "aborting") {
 		return false
+	}
+	for i, key := range rot.Unacknowledged {
+		if restored || !s.stagedKey(key) || slices.Contains(rot.Unacknowledged[:i], key) {
+			return false
+		}
 	}
 	names := (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements()
 	want := providerGenerations{}

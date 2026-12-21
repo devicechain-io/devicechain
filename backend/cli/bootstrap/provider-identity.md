@@ -559,10 +559,22 @@ Until a credential has switched, `--abort` with the same request, plan and
 escrow, the current CA and pin files and no candidate undoes the rotation.
 Under one held lease dcctl first proves, reading only, that nothing switched
 (both runtime logins accept their current passwords, the current adoption key
-verifies, the signer has no record of the request), and only then records
-`aborting`. It deletes the staged Secrets with the receipt's UIDs as delete
-preconditions, records `restoring` with the original generation, reconciles the
-workloads and republishes, completing as `aborted`. The request stays used.
+verifies, the signer has no record of the request). It then records `aborting`
+while the database excludes every switch of the credential: it holds, without
+waiting, the advisory lock a password change or the project row lock an
+adoption change holds until it commits, so a change still committing refuses
+the abort. A signer change serializes on the realm lock the signer read waits
+for. Every later writer checks the receipt and the lease under its own lock.
+The abort deletes the staged Secrets with the receipt's UIDs and
+resourceVersions as delete preconditions. A staged Secret whose create reply
+was lost is marked unacknowledged in the receipt and never deleted: the abort
+names it for the operator. A recorded staged Secret confirmed absent is
+forgotten under the same exclusion. The abort then records `restoring` with the
+original generation, drains a Deployment whose template no longer matches the
+restored one (an input Secret recreated with a new UID), reconciles the
+workloads and republishes with the original signer, completing as `aborted`.
+A signing rotation interrupted between ending browser sessions and replacing
+the signer leaves those sessions ended. The request stays used.
 Compromised rotations and rotations whose switch is recorded are refused. A
 forward run of an aborting rotation continues only if its own database pass
 finds a switch in place: it restages and returns to `draining`.

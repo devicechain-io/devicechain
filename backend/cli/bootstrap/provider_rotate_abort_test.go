@@ -38,15 +38,34 @@ type abortRig struct {
 	commit *bool
 	// stopAt cuts a run right after the first receipt write of this step.
 	stopAt string
-	// proofs counts the abort proofs. lateCommit makes the switch land just
-	// after the given proof answers, as a commit whose reply was lost can.
+	// proofs counts the abort proofs. lateCommit opens a switch transaction
+	// just after the given proof has read: its COMMIT is in flight, invisible
+	// to reads, and lands as soon as that proof returns.
 	proofs, lateCommit int
+	// open is that transaction. It holds the switch's lock until it commits.
+	open bool
 	// skipProof is the planted control: the proof always says "unswitched".
 	skipProof bool
-	// onProof runs inside the given proof, after it answered.
+	// holdOff is the other planted control: the exclusion does not exclude,
+	// so the decision runs while a switch is still open.
+	holdOff bool
+	// holding is true while the exclusion holds; held records the receipt
+	// steps written under it.
+	holding bool
+	held    map[string]bool
+	// onProof runs inside the given proof, after its read.
 	onProof map[int]func()
-	events  []string
-	stepped map[string]bool
+	// loseReply cuts the run right after it creates this Secret: the create
+	// lands and its reply is lost. beforeDelete runs between an abort's GET
+	// and its DELETE of a staged Secret.
+	loseReply    string
+	beforeDelete func(name string)
+	// advertised is the signer the serving endpoints advertise. Empty: the
+	// one in use, "old" until the switch.
+	advertised string
+	probed     []string
+	events     []string
+	stepped    map[string]bool
 }
 
 var secretsResource = v1.SchemeGroupVersion.WithResource("secrets")
@@ -57,7 +76,7 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 	f := newRolloutFixture(t, h)
 	f.judge("")
 	rotationController(t, f)
-	g := &abortRig{t: t, f: f, h: h, stepped: map[string]bool{}, onProof: map[int]func(){}}
+	g := &abortRig{t: t, f: f, h: h, stepped: map[string]bool{}, held: map[string]bool{}, onProof: map[int]func(){}}
 	g.o = ProviderRotateOptions{ProviderInstallOptions: h.o, Credential: credential}
 	g.o.Request, g.o.Operation = "rotate-abort", "rotate"
 	if credential == "identity-db" {
@@ -78,6 +97,10 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		if err := f.k.Tracker().Create(secretsResource, s, "fleet"); err != nil {
 			return true, nil, err
 		}
+		if g.loseReply == s.Name {
+			g.loseReply = ""
+			panic("interrupted after the create landed")
+		}
 		g.wrote("create " + s.Name)
 		return true, s, nil
 	})
@@ -87,6 +110,10 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		require.NotNil(t, pre, "Secret/%s deleted without preconditions", name)
 		require.NotNil(t, pre.UID)
 		require.NotNil(t, pre.ResourceVersion)
+		if hook := g.beforeDelete; hook != nil {
+			g.beforeDelete = nil
+			hook(name)
+		}
 		obj, err := f.k.Tracker().Get(secretsResource, "fleet", name)
 		if err != nil {
 			return true, nil, err
@@ -107,6 +134,9 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 			return false, nil, nil
 		}
 		g.events = append(g.events, "receipt "+s.Rotation.Step)
+		if g.holding {
+			g.held[s.Rotation.Step] = true
+		}
 		if s.Rotation.Step == g.stopAt && !g.stepped[g.stopAt] {
 			g.stepped[g.stopAt] = true
 			f.record(a)
@@ -114,6 +144,26 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		}
 		return false, nil, nil
 	})
+	// Every endpoint advertises one signer. The probe checks it as the real
+	// one does: only when the run knows which signer to expect.
+	probe := f.r.probe
+	f.r.probe = func(ctx context.Context, ep providerEndpoint) error {
+		if err := probe(ctx, ep); err != nil {
+			return err
+		}
+		advertised := g.advertised
+		if advertised == "" {
+			advertised = "old"
+			if g.switched {
+				advertised = "new"
+			}
+		}
+		g.probed = append(g.probed, f.r.signer)
+		if f.r.signer != "" && advertised != f.r.signer {
+			return fmt.Errorf("endpoint %s advertises signer %s", ep.name, advertised)
+		}
+		return nil
+	}
 	g.base = f.r.fence.lifecycle.state
 	return g
 }
@@ -128,7 +178,9 @@ func (g *abortRig) wrote(w string) {
 
 func (g *abortRig) reset(o ProviderRotateOptions) *rotationRun {
 	r := g.f.r
-	r.previous, r.versions, r.retiredPods = nil, nil, nil
+	// A new process: nothing carried over, not even the signer.
+	r.previous, r.versions, r.retiredPods, r.signer = nil, nil, nil, ""
+	r.certs = [2]servingCertificate{}
 	r.o = o.ProviderInstallOptions
 	return &rotationRun{o: o, r: r}
 }
@@ -161,7 +213,7 @@ func (g *abortRig) forward() error {
 		}
 		return nil
 	}
-	x.unswitched = func(context.Context) error { panic("a forward run used the abort proof") }
+	x.unswitched = func(context.Context, func(context.Context) error) error { panic("a forward run used the abort proof") }
 	if err := x.inspect(ctx); err != nil {
 		return err
 	}
@@ -172,28 +224,49 @@ func (g *abortRig) forward() error {
 	return x.held(ctx)
 }
 
-// abort runs the same request with --abort: no candidate, no credential.
-func (g *abortRig) abort() error {
-	r, ctx := g.f.r, g.t.Context()
+// aborter is an abort run of the same request: no candidate, no credential.
+// Its proof is the database as the real one sees it: a committed switch
+// fails the reads, an open one fails the exclusion, and decide runs only
+// under the exclusion.
+func (g *abortRig) aborter() *rotationRun {
 	o := g.o
 	o.Abort, o.Credential, o.CandidateFile, o.CandidateSecret = true, "", "", ""
 	x := g.reset(o)
 	x.checkDB = func(context.Context, bool) error { panic("an abort used the forward database pass") }
-	x.unswitched = func(context.Context) error {
+	x.unswitched = func(ctx context.Context, decide func(context.Context) error) error {
 		g.proofs++
 		g.events = append(g.events, "proof")
-		answer := error(nil)
 		if g.switched && !g.skipProof {
-			answer = errAbortRefused
+			return errAbortRefused
 		}
 		if g.proofs == g.lateCommit {
-			g.switched = true
+			g.open = true
 		}
 		if hook := g.onProof[g.proofs]; hook != nil {
 			hook()
 		}
-		return answer
+		// The open transaction commits once this proof is done with it.
+		defer func() {
+			if g.open {
+				g.open, g.switched = false, true
+			}
+		}()
+		if g.open && !g.holdOff {
+			return errAbortRefused
+		}
+		if decide == nil {
+			return nil
+		}
+		g.holding = true
+		defer func() { g.holding = false }()
+		return decide(ctx)
 	}
+	return x
+}
+
+func (g *abortRig) abort() error {
+	r, ctx := g.f.r, g.t.Context()
+	x := g.aborter()
 	if err := x.inspect(ctx); err != nil {
 		return err
 	}
@@ -329,6 +402,11 @@ func TestProviderRotateAbort(t *testing.T) {
 				i := strings.Index(strings.Join(g.events, ","), "receipt aborting")
 				require.Positive(t, i)
 				require.True(t, strings.HasSuffix(strings.Join(g.events, ",")[:i], "proof,"), g.events)
+				require.True(t, g.held["aborting"], "aborting recorded outside the database exclusion")
+				// Publication proved the original signer, which a new process
+				// learns from the proof, never from memory.
+				require.NotEmpty(t, g.probed)
+				require.Equal(t, "old", g.probed[len(g.probed)-1])
 
 				// A finished abort repeats as a no-op, and the request stays used.
 				n := len(g.f.writes)
@@ -395,25 +473,50 @@ func TestProviderRotateAbortAfterCommit(t *testing.T) {
 	}
 }
 
-// The commit's reply was lost and it lands while the abort holds the lease,
-// after the abort's preflight proof. Only the proof taken right before the
-// aborting CAS can see it.
+// A switch transaction is open, its COMMIT in flight, when an abort proof
+// reads: the reads still see the current credentials. The commit lands when
+// that proof is done. Whichever proof it is, the abort must refuse before
+// it records anything, and the forward run must finish. Proof 3 is the last
+// read before the aborting CAS. The planted control lets the decision run
+// while the transaction is open: the commit then lands after "aborting" is
+// durable, and the judge turns red.
 func TestProviderRotateAbortLateCommit(t *testing.T) {
-	g := newAbortRig(t, "signing")
-	g.drive("before-commit")
-	require.False(t, g.switched)
-	// Proofs: 1 in inspect, 2 in the held validation, 3 right before the CAS.
-	g.lateCommit = 2
-	n := len(g.f.writes)
-	require.ErrorIs(t, g.abort(), errAbortRefused)
-	require.Equal(t, 3, g.proofs)
-	require.Equal(t, "draining", g.state().Rotation.Step)
-	require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
-	for _, w := range g.f.writes[n:] {
-		require.NotContains(t, w, lifecycleName, "receipt written after a switch landed")
+	// Proofs: 1 in inspect, 2 in the held validation, 3 under which the CAS runs.
+	for proof := 1; proof <= 3; proof++ {
+		t.Run(fmt.Sprint(proof), func(t *testing.T) {
+			g := newAbortRig(t, "identity-db")
+			g.drive("before-commit")
+			require.False(t, g.switched)
+			g.lateCommit = proof
+			n := len(g.f.writes)
+			require.ErrorIs(t, g.abort(), errAbortRefused)
+			require.Equal(t, proof, g.proofs)
+			require.True(t, g.switched, "the open transaction never committed")
+			require.Equal(t, "draining", g.state().Rotation.Step)
+			require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
+			for _, w := range g.f.writes[n:] {
+				require.NotContains(t, w, lifecycleName, "receipt written after a switch landed")
+			}
+			require.NotContains(t, g.events, "receipt aborting")
+			require.NoError(t, g.forward())
+			require.NoError(t, g.judgeRetired())
+		})
 	}
-	require.NoError(t, g.forward())
-	require.NoError(t, g.judgeRetired())
+	t.Run("control", func(t *testing.T) {
+		g := newAbortRig(t, "identity-db")
+		g.drive("before-commit")
+		g.lateCommit, g.holdOff, g.stopAt = 3, true, "aborting"
+		_, interrupted := cut(g.abort)
+		require.True(t, interrupted)
+		require.Equal(t, "aborting", g.state().Rotation.Step)
+		require.True(t, g.switched)
+		require.Error(t, judgeNoAbortOverSwitch(g.state(), g.switched), "the planted control did not turn the judge red")
+		// Even then aborting is no dead end: the forward run takes it back.
+		g.holdOff = false
+		require.ErrorIs(t, g.abort(), errAbortRefused)
+		require.NoError(t, g.forward())
+		require.NoError(t, g.judgeRetired())
+	})
 }
 
 // A crash after every write of an abort, then a retry of the forward run
@@ -504,8 +607,8 @@ func TestProviderRotateAbortForeignSecret(t *testing.T) {
 		require.ErrorContains(t, g.abort(), name)
 		survives(g, name)
 		require.Equal(t, "aborting", g.state().Rotation.Step)
-		// The receipt still records the staged Secret, which is gone. Every
-		// retry refuses, and still leaves the foreign one alone.
+		// A foreign object stands where the recorded one was. Every retry
+		// refuses, and still leaves it alone.
 		require.ErrorContains(t, g.abort(), name)
 		survives(g, name)
 	})
@@ -632,5 +735,5 @@ func TestProviderRotateAbortTrust(t *testing.T) {
 func TestProviderRotateAbortProofCustody(t *testing.T) {
 	t.Setenv("PGSSLROOTCERT", t.TempDir()+"/missing")
 	x := &rotationRun{r: &providerRollout{fence: &providerInstallFence{lifecycle: &providerLifecycle{state: providerReceipt{Rotation: &providerRotation{OldSigner: "old"}}}}}, run: &providerRun{inputs: map[string][]byte{"db-ca.crt": []byte("ca")}}}
-	require.ErrorIs(t, x.nothingSwitched(t.Context()), errCustody)
+	require.ErrorIs(t, x.nothingSwitched(t.Context(), func(context.Context) error { panic("decided without a proof") }), errCustody)
 }

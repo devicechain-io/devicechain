@@ -36,8 +36,13 @@ type rotationRun struct {
 	proposed providerReceipt
 	checkDB  func(context.Context, bool) error
 	// unswitched is the read-only proof an abort needs. It uses the current
-	// inputs alone and never a candidate.
-	unswitched func(context.Context) error
+	// inputs alone and never a candidate. decide, when set, runs while the
+	// database excludes every switch of this rotation, so a durable abort
+	// decision cannot cross a commit.
+	unswitched func(ctx context.Context, decide func(context.Context) error) error
+	// stale holds staged Secrets the receipt records that are confirmed
+	// absent. Only an abort repairs them, under the lease and the exclusion.
+	stale []string
 	// landed reports that the last database pass found a switch of this
 	// rotation in place. Only a forward run of an aborting rotation uses it.
 	landed bool
@@ -84,17 +89,26 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 		_, err = fmt.Fprintln(out, line)
 		return err
 	}
-	if err = r.fence.acquireSettled(ctx, o.Context); err != nil {
+	return x.leased(ctx, o.Context, out, x.held)
+}
+
+// leased runs work under the cluster lease and reports success only if this
+// run still held the lease when it gave it back.
+func (x *rotationRun) leased(ctx context.Context, kubeContext string, out io.Writer, work func(context.Context) error) error {
+	r := x.r
+	if err := r.fence.acquireSettled(ctx, kubeContext); err != nil {
 		return err
 	}
-	work, cancel := context.WithCancel(ctx)
+	held, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r.fence.claim.cancelWorkOnLoss(cancel)
-	err = x.held(work)
-	if releaseErr := r.fence.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || r.fence.claim.Lost() {
+	err := work(held)
+	// Lost alone cannot tell: the renewal loop may not have looked since the
+	// lease was taken over. Only a lease this run still held counts.
+	if releaseErr := r.fence.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
-	if err == nil && o.Abort {
+	if err == nil && x.o.Abort {
 		if _, e := fmt.Fprintln(out, "Provider rotation aborted. The current credentials remain in use."); e != nil {
 			return e
 		}
@@ -183,6 +197,14 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	r.fence.observer = r.checkRelease
 	if err := r.checkRelease(ctx); err != nil {
 		return err
+	}
+	if o.Abort && open {
+		// A staged Secret the receipt records but that is confirmed absent is
+		// forgotten in memory here. The held run persists that repair under
+		// the lease and the database exclusion, before anything else.
+		if err := x.forgetAbsent(ctx); err != nil {
+			return err
+		}
 	}
 	live, err := r.ownership(ctx)
 	if err != nil {
@@ -277,7 +299,7 @@ func (x *rotationRun) validate(ctx context.Context) error {
 		return err
 	}
 	if x.o.Abort {
-		return x.unswitched(ctx)
+		return x.unswitched(ctx, nil)
 	}
 	if err = x.checkDB(ctx, false); err != nil {
 		return err

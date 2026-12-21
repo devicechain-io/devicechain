@@ -8,13 +8,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"slices"
+	"strings"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // An abort moves an open rotation through three steps of its own:
@@ -33,10 +38,17 @@ var (
 	errAbortCompromised = errors.New("a compromised provider rotation cannot be aborted. Finish it with the same request and inputs")
 	errAbortSwitched    = errors.New("provider rotation has already switched a credential and cannot be aborted. Finish it with the same request and inputs, without --abort")
 	errAbortCompleted   = errors.New("provider rotation already completed. Nothing to abort")
-	errAbortRefused     = errors.New("provider rotation abort refused: dcctl could not prove that no credential of this rotation has switched. Retry the same request with --abort once both databases accept the current credentials. If a switch has landed, finish the rotation with the same request and inputs, without --abort")
+	errAbortRefused     = errors.New("provider rotation abort refused: dcctl could not prove that no credential of this rotation has switched or is still switching. Retry the same request with --abort. If a switch has landed, finish the rotation with the same request and inputs, without --abort")
 	errAborting         = errors.New("provider rotation is being aborted. Finish the abort with the same request and --abort")
 	errAborted          = errors.New("provider rotation request was aborted and changed no credential. Start a new rotation with a new request")
 )
+
+// ambiguousStaged refuses to delete a staged Secret whose create reply was
+// lost. Its name and annotations cannot tell dcctl's Secret from a foreign
+// one created in the same window.
+func ambiguousStaged(key string) error {
+	return fmt.Errorf("provider rotation abort stopped: %s was created by a request whose reply was lost, so dcctl cannot prove that it created this object and will not delete it. Find its creator in the API server audit log and remove it only if it is dcctl's, then retry the same request with --abort", key)
+}
 
 // undoing reports the steps an abort owns once it has been recorded.
 func undoing(step string) bool {
@@ -74,11 +86,21 @@ func (x *rotationRun) finished() (string, error) {
 	return "Provider rotation already completed. No changes made.", nil
 }
 
-// nothingSwitched proves, reading only, with the current inputs and never a
-// candidate, that this rotation has changed nothing outside Kubernetes: both
-// runtime logins still accept their current passwords, the current adoption
-// key still verifies and the signer has no record of this request.
-func (x *rotationRun) nothingSwitched(ctx context.Context) error {
+// nothingSwitched proves, with the current inputs and never a candidate,
+// that this rotation has changed nothing outside Kubernetes: both runtime
+// logins still accept their current passwords, the current adoption key
+// still verifies and the signer has no record of this request.
+//
+// Reads alone cannot decide an abort: a switch whose transaction is open,
+// its COMMIT in flight, is invisible to them and lands after. So decide, the
+// durable abort decision, runs while the database excludes every switch of
+// this credential. A password or adoption switch holds its advisory or row
+// lock until it commits, and the hold takes that lock without waiting: a
+// switch still open refuses the abort. The signer serializes on an exclusive
+// realm table lock that the read above takes and waits for, so an open
+// signer switch has committed and is seen. Every later writer checks its
+// receipt and this lease under its own lock, and finds both changed.
+func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.Context) error) error {
 	p := x.r.p
 	rot := x.r.fence.lifecycle.state.Rotation
 	ca, err := os.ReadFile(os.Getenv("PGSSLROOTCERT"))
@@ -102,18 +124,39 @@ func (x *rotationRun) nothingSwitched(ctx context.Context) error {
 	if ok, e := grants.Completed(ctx); e != nil || !ok {
 		return errAbortRefused
 	}
+	adoption, err := providerAdoption(x.run.inputs["adoption-keys.json"], p.Project)
+	if err != nil {
+		return errCustody
+	}
 	var keys map[string]string
 	if json.Unmarshal(x.run.inputs["adoption-keys.json"], &keys) != nil || len(keys) != 1 {
 		return errCustody
 	}
-	if report := p.installDatabases(x.run.inputs).VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
+	dbs := p.installDatabases(x.run.inputs)
+	if report := dbs.VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
 		return errAbortRefused
 	}
 	kid, done, err := accounts.ProviderSigner(ctx, x.o.Request, rot.OldSigner, false, false)
 	if err != nil || done || kid != rot.OldSigner {
 		return errAbortRefused
 	}
-	return nil
+	if decide == nil {
+		decide = func(context.Context) error { return nil }
+	}
+	switch x.o.Credential {
+	case "identity-db":
+		err = dbs.Identity.HoldRuntimePassword(ctx, ca, "user-management", decide)
+	case "fleet-db":
+		err = dbs.Fleet.HoldRuntimePassword(ctx, ca, "fleet", decide)
+	case "adoption":
+		err = grants.HoldAdoption(ctx, adoption, decide)
+	default:
+		err = decide(ctx)
+	}
+	if errors.Is(err, provider.ErrSwitchUnexcluded) {
+		return errAbortRefused
+	}
+	return err
 }
 
 // abort runs under the cluster lease. The proof that nothing switched and
@@ -134,6 +177,13 @@ func (x *rotationRun) abort(ctx context.Context) error {
 	if err := x.validate(ctx); err != nil {
 		return err
 	}
+	if len(x.stale) != 0 {
+		// Forget the staged Secrets confirmed absent, still under the
+		// exclusion, before anything else is written.
+		if err := x.unswitched(ctx, x.repair); err != nil {
+			return err
+		}
+	}
 	if err := r.start(ctx); err != nil {
 		return err
 	}
@@ -149,13 +199,15 @@ func (x *rotationRun) abort(ctx context.Context) error {
 		return err
 	}
 	if step := l.state.Rotation.Step; step == "staging" || step == "draining" {
-		if err := x.unswitched(ctx); err != nil {
-			return err
-		}
-		if err := x.advance(ctx, "aborting"); err != nil {
+		// The durable decision is taken while the database excludes every
+		// switch: a commit cannot land between the last proof and this CAS.
+		if err := x.unswitched(ctx, func(ctx context.Context) error { return x.advance(ctx, "aborting") }); err != nil {
 			return err
 		}
 	}
+	// The original signer stays. Publication proves the endpoints still
+	// advertise it.
+	r.signer = l.state.Rotation.OldSigner
 	if l.state.Rotation.Step == "aborting" {
 		if err := x.discard(ctx); err != nil {
 			return err
@@ -166,6 +218,9 @@ func (x *rotationRun) abort(ctx context.Context) error {
 	}
 	var err error
 	if r.versions, err = r.secretVersions(ctx); err != nil {
+		return err
+	}
+	if err = x.settle(ctx); err != nil {
 		return err
 	}
 	if live, e := r.ownership(ctx); e != nil {
@@ -180,9 +235,10 @@ func (x *rotationRun) abort(ctx context.Context) error {
 }
 
 // discard deletes the Secrets this rotation staged, each only with the UID
-// the receipt recorded for it as a precondition, then names the original
-// generation again. A Secret of the expected name that the receipt does not
-// record is foreign and stops the abort.
+// the receipt recorded for it from a create reply, and its resourceVersion,
+// as preconditions, then names the original generation again. A Secret of
+// the expected name that the receipt does not record is foreign and stops
+// the abort. One whose create reply was lost is ambiguous and stops it too.
 func (x *rotationRun) discard(ctx context.Context) error {
 	l := x.r.fence.lifecycle
 	api := x.run.s.api
@@ -194,6 +250,15 @@ func (x *rotationRun) discard(ctx context.Context) error {
 		key := "Secret/" + name
 		uid := l.state.Objects[key]
 		obj, err := api.Get(ctx, name, metav1.GetOptions{})
+		if slices.Contains(l.state.Rotation.Unacknowledged, key) {
+			if !apierrors.IsNotFound(err) {
+				return ambiguousStaged(key)
+			}
+			if err = x.forget(ctx, key); err != nil {
+				return err
+			}
+			continue
+		}
 		if apierrors.IsNotFound(err) && uid == "" {
 			continue
 		}
@@ -218,10 +283,104 @@ func (x *rotationRun) discard(ctx context.Context) error {
 	}
 	s := l.state
 	rot := *s.Rotation
+	if len(rot.Unacknowledged) != 0 {
+		return errReceipt
+	}
 	rot.Step = "restoring"
 	s.Rotation = &rot
 	s.Generations = maps.Clone(rot.From)
 	return l.save(ctx, s)
+}
+
+// settle drains a running provider Deployment whose template no longer
+// matches the one the restored release computes. Its inputs changed while
+// the rotation was open: an immutable Secret recreated with the original
+// content carries a new UID, and so a new template annotation. Reconcile
+// then restores a drained Deployment, as the forward rotation does.
+func (x *rotationRun) settle(ctx context.Context) error {
+	r := x.r
+	for _, name := range []string{providerService, identityService} {
+		key := "Deployment/" + name
+		want := r.phases[providerPrivatePhase].objects[key]
+		if want == nil {
+			return errRevision
+		}
+		live, err := r.c.dyn.Resource(providerResource(want)).Namespace(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil || !r.owned(live) || live.GetUID() != r.fence.lifecycle.state.Objects[key] {
+			return ownershipError(key)
+		}
+		n, ok, err := unstructured.NestedInt64(live.Object, "spec", "replicas")
+		if err != nil || !ok || n < 0 {
+			return ownershipError(key)
+		}
+		desired := want.DeepCopy()
+		r.pinTemplate(desired)
+		r.stamp(desired, 0)
+		if n != 0 && !containsDesired(live.Object, desired.Object) {
+			return x.drain(ctx)
+		}
+	}
+	return nil
+}
+
+// forgetAbsent finds the staged Secrets the receipt records that are
+// confirmed absent, with no write of this rotation pending on them, and
+// forgets them in memory so the inventory accepts their absence. Only an
+// abort does this. repair persists it under the lease and the exclusion.
+func (x *rotationRun) forgetAbsent(ctx context.Context) error {
+	l := x.r.fence.lifecycle
+	s := l.state
+	keys := slices.Sorted(maps.Keys(s.Objects))
+	keys = append(keys, s.Rotation.Unacknowledged...)
+	for _, key := range keys {
+		if !s.stagedKey(key) || slices.Contains(x.stale, key) || strings.HasSuffix(s.Operation.Pending, " "+key) {
+			continue
+		}
+		_, err := x.r.c.typed.CoreV1().Secrets(x.r.p.Namespace).Get(ctx, strings.TrimPrefix(key, "Secret/"), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			x.stale = append(x.stale, key)
+		} else if err != nil {
+			return ownershipError(key)
+		}
+	}
+	for _, key := range x.stale {
+		l.state = withoutStaged(l.state, key)
+	}
+	return nil
+}
+
+// repair persists what forgetAbsent found, after confirming each Secret is
+// still absent.
+func (x *rotationRun) repair(ctx context.Context) error {
+	for _, key := range x.stale {
+		if _, err := x.r.c.typed.CoreV1().Secrets(x.r.p.Namespace).Get(ctx, strings.TrimPrefix(key, "Secret/"), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			return ownershipError(key)
+		}
+	}
+	l := x.r.fence.lifecycle
+	if err := l.save(ctx, l.state); err != nil {
+		return err
+	}
+	x.stale = nil
+	return nil
+}
+
+// forget drops one confirmed-absent staged Secret from the receipt.
+func (x *rotationRun) forget(ctx context.Context, key string) error {
+	l := x.r.fence.lifecycle
+	return l.save(ctx, withoutStaged(l.state, key))
+}
+
+func withoutStaged(s providerReceipt, key string) providerReceipt {
+	s.Objects = maps.Clone(s.Objects)
+	delete(s.Objects, key)
+	rot := *s.Rotation
+	rot.Unacknowledged = slices.DeleteFunc(slices.Clone(rot.Unacknowledged), func(k string) bool { return k == key })
+	if len(rot.Unacknowledged) == 0 {
+		rot.Unacknowledged = nil
+	}
+	s.Rotation = &rot
+	return s
 }
 
 // resume takes an aborting rotation back to "draining" after the forward
