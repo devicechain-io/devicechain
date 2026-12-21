@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kt "k8s.io/client-go/testing"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -483,4 +484,49 @@ func TestProviderUpgradeRouteCheckTrustsOnlyTheRecordedWithdrawal(t *testing.T) 
 	}
 	require.NoError(t, u.routes(ctx))
 	require.Len(t, f.writes, before, "the route check wrote")
+}
+
+// The receipt is read strictly, a completed upgrade carries no withdrawal,
+// and an open request is never taken over by another one.
+func TestProviderUpgradeReceiptShape(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	require.NoError(t, f.upgrade("next", f.r.img, nil, f.upgradeDB))
+	gvr := v1.SchemeGroupVersion.WithResource("configmaps")
+	obj, err := f.k.Tracker().Get(gvr, "fleet", lifecycleName)
+	require.NoError(t, err)
+	cm := obj.(*v1.ConfigMap)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &raw))
+	l := providerLifecycle{}
+	require.NoError(t, l.decode(cm.DeepCopy()), "the completed receipt")
+	s := l.state
+	require.Equal(t, completedPhase, s.Operation.Phase)
+	require.Equal(t, "upgrade", s.Operation.Kind)
+
+	t.Run("strict", func(t *testing.T) {
+		extra := maps.Clone(raw)
+		extra["Unrecorded"] = true
+		b, err := json.Marshal(extra)
+		require.NoError(t, err)
+		bad := cm.DeepCopy()
+		bad.Data[lifecycleKey] = string(b)
+		require.ErrorIs(t, (&providerLifecycle{}).decode(bad), errReceipt)
+	})
+	t.Run("withdrawal residue", func(t *testing.T) {
+		require.True(t, s.validUpgrade())
+		residue := s
+		residue.Operation.Withdrawal = &providerWithdrawal{Operation: "x", Issuer: "i", Console: "c"}
+		require.False(t, residue.validUpgrade())
+	})
+	t.Run("open request", func(t *testing.T) {
+		open := s
+		open.Operation.Phase = "withdrawing"
+		want := providerOperation{Kind: "upgrade", Request: "another", Target: s.Operation.Target}
+		require.EqualError(t, open.acceptUpgrade(want, s.Version), open.Operation.conflict().Error())
+		// The same request is the one that may finish it.
+		want.Request = open.Operation.Request
+		require.NoError(t, open.acceptUpgrade(want, open.Operation.Upgrade.To))
+	})
 }
