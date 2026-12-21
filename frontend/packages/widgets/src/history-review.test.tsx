@@ -66,7 +66,7 @@ it('reads the selected device and shared bounds, and draws only the current alar
   try {
     render(view());
     await screen.findByText('overheat');
-    const bounds = { startTime: iso(0), endTime: iso(10), pageNumber: 1, pageSize: 100 };
+    const bounds = { startTime: iso(0), endTime: iso(10), pageNumber: 1, pageSize: 200 };
     expect(g.mock.calls).toEqual(expect.arrayContaining([
       ['device-management', expect.stringContaining('alarms(criteria:'), { criteria: { ...bounds, originatorType: 'device', originatorToken: 'pump' } }],
       ['event-management', expect.stringContaining('stateChangeEvents(criteria:'), { criteria: { ...bounds, includeTotal: false, deviceToken: 'pump' } }],
@@ -99,8 +99,8 @@ it('shows both page limits even if the returned transition page contains no visi
   g.mockImplementation(async (area) => area === 'device-management' ? alarms([alarm()], 101) : transitions([edge('DEMOTED', 5)], true));
   render(view());
   await screen.findByText('low pressure');
-  expect(alarmRegion().getByRole('status').textContent).toContain('Only the newest page is shown');
-  expect(presenceRegion().getByRole('status').textContent).toContain('Only the newest page is shown');
+  expect(alarmRegion().getByRole('status').textContent).toContain('Only the newest are shown');
+  expect(presenceRegion().getByRole('status').textContent).toContain('Only the newest are shown');
   expect(presenceRegion().queryByText(/No connect or disconnect events/)).toBeNull();
 });
 
@@ -114,7 +114,7 @@ it.each(['device-management', 'event-management'] as const)('surfaces a failed %
   expect((await screen.findByRole('alert')).textContent).toContain('Could not load incident history');
   expect((alarmFailed ? alarmRegion() : presenceRegion()).getByRole('alert')).toBeTruthy();
   await screen.findByText(alarmFailed ? 'Connected' : 'low pressure');
-  expect(screen.queryByText(/No alarm cycles|No connect or disconnect events/)).toBeNull();
+  expect(screen.queryByText(/No alarm's latest cycle|No connect or disconnect events/)).toBeNull();
 });
 
 it('ignores a late result after the bound device has changed', async () => {
@@ -126,10 +126,66 @@ it('ignores a late result after the bound device has changed', async () => {
     return criteria.deviceToken === 'pump' ? old : transitions([edge('CONNECTED', 7, 'next')]);
   });
   const { rerender } = render(view());
-  await screen.findByText('No alarm cycles overlap this range.');
+  await screen.findByText(/No alarm's latest cycle overlaps this range/);
   rerender(view('next'));
   await screen.findByText('Connected');
   await act(async () => { finish(transitions([edge('DISCONNECTED', 9)])); });
   expect(screen.getByText('Connected')).toBeTruthy();
   expect(screen.queryByText('Disconnected')).toBeNull();
+});
+
+it('says the alarm timeline holds only each alarm\'s latest cycle, so an empty range is not proof of no alarm', async () => {
+  g.mockImplementation(async (area) => area === 'device-management' ? alarms() : transitions());
+  render(view());
+  const empty = await alarmRegion().findByText(/No alarm's latest cycle overlaps this range/);
+  expect(empty.textContent).toMatch(/raised again keeps only its newest cycle/);
+});
+
+it('lists an oldest-first host page in time order too', async () => {
+  g.mockImplementation(async (area) => area === 'device-management' ? alarms() : transitions([
+    edge('CONNECTED', 2), edge('DISCONNECTED', 9),
+  ]));
+  render(view());
+  await screen.findByText('Connected');
+  expect(presenceRegion().getAllByRole('listitem').map((item) => item.firstChild?.textContent)).toEqual(['Connected', 'Disconnected']);
+});
+
+it('reads past the first page, so rows beyond it are shown rather than hidden behind a narrowing hint', async () => {
+  // 250 alarms active through the whole range: every narrower window overlaps all of them, so
+  // only paging can reach the oldest.
+  const all = Array.from({ length: 250 }, (_, i) => alarm({ token: `alarm-${i}`, alarmKey: `alarm ${i}`, clearedTime: null, state: 'ACTIVE' }));
+  const edges = Array.from({ length: 250 }, (_, i) => ({
+    ...edge(i % 2 ? 'DISCONNECTED' : 'CONNECTED', 0), occurredTime: new Date(Date.parse(iso(10)) - (i + 1) * 2000).toISOString(),
+  }));
+  g.mockImplementation(async (area, _doc, variables) => {
+    const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
+    const from = (pageNumber - 1) * pageSize;
+    return area === 'device-management'
+      ? alarms(all.slice(from, from + pageSize), all.length)
+      : transitions(edges.slice(from, from + pageSize), from + pageSize < edges.length);
+  });
+  render(view());
+  await alarmRegion().findByText('alarm 249');
+  expect(alarmRegion().queryByRole('status')).toBeNull();
+  await screen.findAllByText('Connected');
+  expect(presenceRegion().getAllByRole('listitem')).toHaveLength(250);
+  expect(presenceRegion().queryByRole('status')).toBeNull();
+});
+
+it('reads a fixed window again on the board refresh after a failed read', async () => {
+  const refresh = hub.enableBoardRefresh();
+  let down = true;
+  g.mockImplementation(async (area) => {
+    if (down) throw new Error('unavailable');
+    return area === 'device-management' ? alarms([alarm()]) : transitions([edge('CONNECTED', 2)]);
+  });
+  render(view());
+  await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+  expect(refresh.snapshot().stale).toBe(true);
+  down = false;
+  await act(async () => { refresh.refresh(); });
+  await alarmRegion().findByText('low pressure');
+  await presenceRegion().findByText('Connected');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(refresh.snapshot().stale).toBe(false);
 });

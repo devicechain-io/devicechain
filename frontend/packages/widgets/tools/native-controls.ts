@@ -9,7 +9,7 @@ import { traverse } from '@babel/types';
 const nativeElements = new Set(['button', 'textarea', 'select', 'details', 'summary', 'progress', 'meter', 'datalist', 'dialog', 'title']);
 const nativeTypes = new Set(['date', 'datetime-local', 'time', 'month', 'week', 'number', 'range', 'color', 'checkbox', 'radio']);
 const nativeCalls = new Set(['confirm', 'alert', 'prompt']);
-const primitives = new Set(['base.tsx', 'modal.tsx']);
+const primitives = new Set(['base.tsx']);
 
 export function nativeControls(source: string): string[] {
   const findings: string[] = [];
