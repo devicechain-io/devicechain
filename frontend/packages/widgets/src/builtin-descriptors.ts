@@ -1035,6 +1035,23 @@ export const builtinWidgetDescriptors = {
         labelId: 'widgetMapInstalledLocations',
         helpId: 'widgetMapInstalledLocationsHint',
       },
+      clusterLocations: {
+        kind: 'boolean',
+        label: 'Cluster nearby fixes',
+        labelId: 'widgetMapClusterLocations',
+        helpId: 'widgetMapClusterLocationsHint',
+      },
+      fixStaleAfterSeconds: {
+        ...STALE_AFTER_SECONDS,
+        labelId: 'widgetMapFixStale',
+        helpId: 'widgetMapFixStaleHint',
+      },
+      geofenceTokens: {
+        kind: 'string',
+        label: 'Geofence tokens',
+        labelId: 'widgetMapGeofenceTokens',
+        helpId: 'widgetMapGeofenceTokensHint',
+      },
     },
     defaults: { title: 'Map' },
     interactions: { selection: true },

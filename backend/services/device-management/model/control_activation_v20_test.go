@@ -408,3 +408,37 @@ func TestOwnerReturnToShadowDoesNotRefuseAHeldDevice(t *testing.T) {
 	_, found := attrOf(t, e)
 	require.True(t, found)
 }
+
+// A writer from the previous release does not take the stage interlock: during a rolling upgrade
+// it can copy user-management's committed SHADOW return into the projection before this owner
+// commits. The stage still fences every write, so the owner finishes the return instead of
+// refusing COMMIT on every retry. Anything else ahead of the stage still refuses.
+func TestOwnerCommitsAReturnAnOldWriterAlreadyCopied(t *testing.T) {
+	for _, plant := range []string{"copied", "enforce", "ahead"} {
+		t.Run(plant, func(t *testing.T) {
+			e := claimsPost(t)
+			op := ownerFixture(e.ctx, 18, 4, control.ModeShadow)
+			require.NoError(t, ownerStep(e.api, e.ctx, controljournal.ReceiptStaged, op))
+			copied := map[string]any{"effective": control.ModeShadow, "requested": control.ModeShadow, "revision": 4, "activation_epoch": nil}
+			switch plant {
+			case "enforce":
+				copied = map[string]any{"revision": 4}
+			case "ahead":
+				copied["revision"] = 5
+			}
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&controlProjection{}).Where("tenant_id = ?", "acme").Updates(copied).Error)
+			err := ownerStep(e.api, e.ctx, ownerCommit, op)
+			if plant != "copied" {
+				require.ErrorIs(t, err, errControlDeferred)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, ownerStep(e.api, e.ctx, ownerCommit, op), "a retry")
+			require.NoError(t, ownerStep(e.api, e.ctx, controljournal.ReceiptAck, op))
+			require.NoError(t, ownerStep(e.api, e.ctx, controljournal.ReceiptReleased, op))
+			active, err := activationForTest(e)
+			require.NoError(t, err)
+			require.False(t, active.Verified)
+		})
+	}
+}

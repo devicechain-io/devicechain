@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -18,9 +19,9 @@ import (
 )
 
 type sendRight struct {
-	used  atomic.Bool
-	until time.Time
-	reply h.Envelope[h.Authorization]
+	deliver func(func(time.Duration) error) error
+	used    atomic.Bool
+	reply   h.Envelope[h.Authorization]
 }
 
 // Authorization returns the signed answer for the holder to verify.
@@ -30,11 +31,7 @@ func (r *sendRight) Consume(send func(time.Duration) error) error {
 	if !r.used.CompareAndSwap(false, true) || send == nil {
 		return errControlDeferred
 	}
-	left := time.Until(r.until)
-	if left <= 0 {
-		return errControlDeferred
-	}
-	return send(left)
+	return r.deliver(send)
 }
 
 func transitionAttempt(tx *gorm.DB, r dispatchReservation, next h.AttemptState, values map[string]any) error {
@@ -60,6 +57,9 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	}
 	var reply h.Envelope[h.Authorization]
 	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+		if err := controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(ctx)), g.TenantId); err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
 		if g.State != h.BeginRequires || g.Sequence != b.GateSequence {
 			return errControlDeferred
 		}
@@ -130,7 +130,18 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	if !time.Now().Before(until) {
 		return nil, errControlDeferred
 	}
-	return &sendRight{until: until, reply: reply}, nil
+	// A right can sit unspent across a hold. Serialize its one use with
+	// the owner lock too, leaving the IN_FLIGHT record available to settle.
+	return &sendRight{reply: reply, deliver: func(send func(time.Duration) error) error {
+		return s.API.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			active, err := s.API.commandActivation(tx)
+			left := time.Until(until)
+			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || left <= 0 {
+				return errors.Join(errControlDeferred, err)
+			}
+			return send(left)
+		})
+	}}, nil
 }
 
 func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {

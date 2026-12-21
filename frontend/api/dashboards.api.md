@@ -1023,6 +1023,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private resolveCommandScope;
     private queryCommands;
     readMapEntityLocations(): Promise<MapEntityLocations>;
+    readMapGeofences(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     private resolveLocationScope;
     private queryLocations;
@@ -1895,6 +1896,16 @@ export interface MapEntityLocation {
 export interface MapEntityLocations {
     locations: readonly MapEntityLocation[];
     status: 'ready' | 'partial' | 'forbidden' | 'unavailable';
+}
+```
+
+## `.:MapGeofence`
+
+```ts
+export interface MapGeofence {
+    token: string;
+    name: string | null;
+    geometry: string;
 }
 ```
 
@@ -3187,6 +3198,7 @@ export interface WidgetDataSource {
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     readMapEntityLocations?(): Promise<MapEntityLocations>;
+    readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
     loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;

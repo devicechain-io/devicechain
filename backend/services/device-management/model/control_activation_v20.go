@@ -75,6 +75,16 @@ func (p controlProjection) matches(i controlOwner) bool {
 	return i.Target == control.ModeEnforce && p.Requested == control.ModeEnforce && p.ActivationEpoch != nil && *p.ActivationEpoch == i.Epoch && p.Revision == i.Revision
 }
 
+// copiedReturn reports a projection that already holds exactly the staged SHADOW return. A
+// writer from the previous release refreshes without the stage interlock, so during a rolling
+// upgrade it can copy user-management's committed return before this owner commits it. The
+// stage fences every write meanwhile, so COMMIT installs the same row rather than refusing on
+// every retry. Nothing else ahead of the stage is accepted.
+func (p controlProjection) copiedReturn(b controljournal.ActivationBinding) bool {
+	return b.Target == control.ModeShadow && p.TenantId == b.TenantId && p.Effective == control.ModeShadow &&
+		p.ActivationEpoch == nil && (p.Requested == control.ModeShadow || p.Requested == control.ModeInherit) && p.Revision == b.Revision
+}
+
 // Only a pristine tenant inherits SHADOW from a missing projection. Compare
 // the newest release too, so losing the identity cannot roll back the floor.
 func readControlOwner(tx *gorm.DB, tenant string) (controlOwner, controlRelease, error) {
@@ -105,6 +115,23 @@ func ownerPlacement(b controljournal.ActivationBinding, p rdb.EvidencePlacement)
 	return p.Known && b.PlacementGroup >= 0 && int(b.PlacementGroup) == p.Group && b.PlacementEpoch >= 0 && uint64(b.PlacementEpoch) == p.Generation
 }
 
+// AnswerControlOperation binds the decision to this boot before touching the
+// database. Answer signs only after the independent owner transaction commits.
+func (api *Api) AnswerControlOperation(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) { return api.ApplyControlOperation(ctx, op) })
+}
+
+func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) { return api.applyDelivery(ctx, op) })
+}
+
+func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOperation) (time.Time, error) {
+	if _, err := o.Encode(); err != nil || !attributeClaimsEnabled || o.Boot.Area != controljournal.DeviceManagement {
+		return time.Time{}, errControlDeferred
+	}
+	return api.applyDeviceStep(ctx, "", controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: o.Binding()}, Deadline: o.Deadline}, &o)
+}
+
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
 // the database time of the state it left or read. UM's signature covers the tenant's
 // lifecycle and incarnation, the census round and the authority for the step, with both ACKs
@@ -125,10 +152,17 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 // The exclusive lock drains even legacy SQL writers before STAGED/WRITERS_IDLE.
 // Neither ACK nor COMMIT opens the stage.
 func (api *Api) applyControlOwner(ctx context.Context, step controljournal.ReceiptKind, op controljournal.OwnerOperation) (time.Time, error) {
+	if !op.Valid() || op.Owner != controljournal.DeviceManagement ||
+		(step != op.Action && (step != ownerCommit || op.Action != controljournal.ReceiptAck)) {
+		return time.Time{}, errControlDeferred
+	}
+	return api.applyDeviceStep(ctx, step, op, nil)
+}
+
+func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.ReceiptKind, op controljournal.OwnerOperation, delivery *controljournal.DeliveryOperation) (time.Time, error) {
 	var zero, observed time.Time
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || core.IsSystemContext(ctx) || !op.Valid() || op.Owner != controljournal.DeviceManagement ||
-		(step != op.Action && (step != ownerCommit || op.Action != controljournal.ReceiptAck)) {
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return zero, errControlDeferred
 	}
 	b := op.ActivationBinding
@@ -161,7 +195,25 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", tenant).Error; err != nil {
 				return err
 			}
+			// Protect the absence of a purge row too. Plant and lift both write this table.
+			if err := tx.Exec(`LOCK TABLE "device-management".purged_tenants IN SHARE MODE`).Error; err != nil {
+				return err
+			}
+			if err := schema.CheckControlRecovery(tx); err != nil {
+				return err
+			}
 			if err := schema.CheckControlGuardV20(tx); err != nil {
+				return err
+			}
+		}
+		i, r, err := readControlOwner(tx, tenant)
+		if err != nil {
+			return err
+		}
+		var p controlProjection
+		var s controljournal.ActivationStage
+		for _, row := range []any{&p, &s} {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Limit(1).Find(row).Error; err != nil {
 				return err
 			}
 		}
@@ -184,19 +236,59 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 		if epoch != *b.ErasureEpoch || api.RDB.EvidencePlacementOf(ctx) != placement {
 			return errControlDeferred
 		}
-		i, r, err := readControlOwner(tx, tenant)
-		if err != nil {
-			return err
-		}
-		var p controlProjection
-		var s controljournal.ActivationStage
-		for _, row := range []any{&p, &s} {
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Limit(1).Find(row).Error; err != nil {
-				return err
-			}
-		}
 		same := reflect.DeepEqual(i.binding(), b) && bytes.Equal(i.BindingHash, hash[:])
 		staged := s.TenantId == tenant && s.PreparedEpoch == b.Epoch && s.PreparedRevision == b.Revision
+		replayed, err := controljournal.CheckOwnerRecovery(tx, b, op.Abort, step == controljournal.ReceiptStaged && !same)
+		if err != nil || replayed {
+			return err
+		}
+		if delivery != nil {
+			if !same {
+				return errControlDeferred
+			}
+			switch i.State {
+			case controljournal.OwnerPrepared, controljournal.OwnerCommitted:
+				if delivery.Return != nil || !staged || (i.State == controljournal.OwnerCommitted && !p.matches(i)) {
+					return errControlDeferred
+				}
+			case controljournal.OwnerReleased:
+				if s.TenantId != "" || !i.matchesRelease(r) || !p.matches(i) || (delivery.Return != nil && !bytes.Equal(r.Authorization, delivery.Release)) {
+					return errControlDeferred
+				}
+			default:
+				return errControlDeferred
+			}
+			return controljournal.ApplyDelivery(tx, *delivery)
+		}
+		if step == controljournal.ReceiptAborted {
+			prepared := i.State == controljournal.OwnerPrepared
+			if prepared && (!same || !staged || i.CommittedAt != nil || i.ReleasedAt != nil) || !prepared && s.TenantId != "" {
+				return errControlDeferred
+			}
+			var current *controlOwner
+			if i.TenantId != "" {
+				current = &i
+			}
+			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, func(previous *controlOwner) error {
+				if previous == nil {
+					if r.TenantId != "" || (p.TenantId != "" && (p.Effective != control.ModeShadow || p.ActivationEpoch != nil)) {
+						return errControlDeferred
+					}
+				} else if previous.TenantId != tenant || previous.Incarnation != b.Incarnation || previous.ErasureEpoch != epoch || previous.Epoch >= b.Epoch ||
+					!ownerPlacement(previous.binding(), placement) ||
+					!previous.matchesRelease(r) || !p.matches(*previous) {
+					return errControlDeferred
+				}
+				var used int64
+				if err := tx.Model(&controlRelease{}).Where("tenant_id = ? AND request_id = ?", tenant, b.RequestID).Count(&used).Error; err != nil {
+					return err
+				}
+				if used != 0 {
+					return errControlDeferred
+				}
+				return nil
+			})
+		}
 		if step == controljournal.ReceiptStaged && !same {
 			if attributeClaimsEnabled {
 				outstanding, err := outstandingHold(tx)
@@ -224,6 +316,13 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 			if used != 0 {
 				return errControlDeferred
 			}
+			var previous *controlOwner
+			if i.TenantId != "" {
+				previous = &i
+			}
+			if err := controljournal.CaptureUndo(tx, b, previous); err != nil {
+				return err
+			}
 			i = controlOwner{TenantId: tenant, Incarnation: b.Incarnation, PlacementGroup: b.PlacementGroup, PlacementEpoch: b.PlacementEpoch, ErasureEpoch: epoch,
 				Epoch: b.Epoch, Revision: b.Revision, RequestID: b.RequestID, Target: b.Target, BindingHash: hash[:], State: controljournal.OwnerPrepared, PreparedAt: now}
 			if err := tx.Create(&controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: b.Epoch, PreparedRevision: b.Revision}).Error; err != nil {
@@ -249,8 +348,11 @@ func (api *Api) applyControlOwner(ctx context.Context, step controljournal.Recei
 			if i.State == controljournal.OwnerCommitted && p.matches(i) && p.Revision == b.Revision {
 				return nil
 			}
-			if i.State != controljournal.OwnerPrepared || p.Revision >= b.Revision {
+			if i.State != controljournal.OwnerPrepared || (p.Revision >= b.Revision && !p.copiedReturn(b)) {
 				return errControlDeferred
+			}
+			if err := controljournal.DiscardUndo(tx, b); err != nil {
+				return err
 			}
 			// A fresh epoch invalidates all earlier decisions. DM has no persisted
 			// decision cache: config admission re-reads the claim head under lock.
