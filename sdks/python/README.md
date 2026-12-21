@@ -5,6 +5,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # DeviceChain Python device SDK
 
+> **Preview.** The API may change in a minor release and is not covered by the versioning
+> policy. A live-broker interoperability check against a running DeviceChain instance is pending.
+
 Connect one device to the DeviceChain MQTT 3.1.1 listener over TLS. Requires Python 3.10+
 and `paho-mqtt` 2.1 or later in the 2.x series. Importing `devicechain` opens no connections.
 

@@ -5,6 +5,10 @@ title: Python device SDK
 
 # Python device SDK {#python-device-sdk}
 
+:::note This feature is in preview
+The Python SDK's API may change in a minor release, and it is not covered by the versioning policy. A live-broker interoperability check against a running DeviceChain instance is pending.
+:::
+
 Use Python 3.10 or later to send events and answer commands from one device over MQTT 3.1.1 with TLS.
 Install the SDK from the root of the [DeviceChain repository](https://github.com/devicechain-io/devicechain).
 The package includes type information and installs `paho-mqtt`.

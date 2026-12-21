@@ -5,6 +5,10 @@ title: Python 设备 SDK
 
 # Python 设备 SDK {#python-device-sdk}
 
+:::note 此功能处于预览阶段
+Python SDK 的 API 可能在次要版本中变更，且不受版本策略约束。针对运行中的 DeviceChain 实例的代理服务器互操作性检查尚待完成。
+:::
+
 使用 Python 3.10 或更高版本，即可让单台设备通过启用 TLS 的 MQTT 3.1.1 连接发送事件并响应命令。
 请在 [DeviceChain 仓库](https://github.com/devicechain-io/devicechain)的根目录下安装 SDK。
 该软件包包含类型信息，安装时会一并安装 `paho-mqtt`。
