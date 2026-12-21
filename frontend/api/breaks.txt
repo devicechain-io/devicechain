@@ -96,3 +96,6 @@ v1.18.0 @devicechain/dashboards .:DashboardHub export-changed A private field wa
 v1.18.0 @devicechain/dashboards .:unresolvedWidgets export-changed The parameter also accepts the optional states list; existing callers pass the same value.
 v1.18.0 @devicechain/dashboards ~definition:StoredDashboardDefinition export-changed Gains an optional states list; boards without states have the same shape.
 v1.18.0 @devicechain/widgets ~definition-options:WidgetCarrier export-changed The carrier also reads the optional states list; existing callers pass the same value.
+
+# A command retry carries the first attempt's token: sendCommand gains an optional fourth argument.
+v1.18.0 @devicechain/dashboards .:WidgetActions export-changed sendCommand gains an optional options argument (the retry token); existing callers and implementations compile unchanged.

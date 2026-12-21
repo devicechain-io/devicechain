@@ -220,6 +220,23 @@ describe('DashboardHub control channel', () => {
       expect(req.token).toBe(token); // the returned token is the one issued
     });
 
+    // A retry of one submission whose answer was lost carries the token of the first attempt,
+    // so the server answers it with the command it already created instead of a second one.
+    it('issues a caller-supplied token as the idempotency key, and mints one only when none is given', async () => {
+      h.gql.mockResolvedValue(enqueued());
+      const hub = new DashboardHub({ resolver: newResolver(), authorities: ['*'] });
+
+      const first = await hub.sendCommand('therm-1', 'reboot', undefined, { token: 'attempt-1' });
+      const second = await hub.sendCommand('therm-1', 'reboot', undefined, { token: 'attempt-1' });
+      const fresh = await hub.sendCommand('therm-1', 'reboot');
+
+      const tokens = h.gql.mock.calls.map((call) => (call[2] as { request: { token: string } }).request.token);
+      expect(tokens.slice(0, 2)).toEqual(['attempt-1', 'attempt-1']);
+      expect(tokens[2]).not.toBe('attempt-1');
+      expect([first, second]).toEqual([{ status: 'sent', token: 'attempt-1' }, { status: 'sent', token: 'attempt-1' }]);
+      expect(fresh).toEqual({ status: 'sent', token: tokens[2] });
+    });
+
     // 🔴 THE ARM THAT USED NOT TO EXIST. A refused enqueue arrives as a RESULT — the
     // server decided the request and named the reason — so it must resolve, carrying the
     // machine-readable code and the operator-readable reason, and must NOT be thrown:

@@ -81,7 +81,7 @@ export function narrowActions(
   // Left absent when undeclared or unsupported: a command widget feature-detects it and
   // renders its Send control disabled.
   if (command && typeof actions.sendCommand === 'function') {
-    narrowed.sendCommand = guardAsync((d, n, p) => actions.sendCommand!(d, n, p), report);
+    narrowed.sendCommand = guardAsync((d, n, p, o) => actions.sendCommand!(d, n, p, o), report);
   }
   return narrowed;
 }
