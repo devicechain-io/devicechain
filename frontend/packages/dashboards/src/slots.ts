@@ -10,6 +10,7 @@
 // binds each real entity once, and CompositeWidget-style sharing falls out for free.
 
 import { canScopeSlot } from './definition';
+import { dashboardWidgets } from './dashboard-states';
 import {
   UNKNOWN_WIDGET_TYPE,
   type AnchorTarget,
@@ -101,7 +102,7 @@ function findOrAddSlot(slots: Record<string, SlotDefinition>, binding: SlotBindi
 export function migrateToSlots(def: DashboardDefinition): DashboardDefinition {
   const slots: Record<string, SlotDefinition> = { ...(def.slots ?? {}) };
   let changed = false;
-  const widgets = def.widgets.map((w) => {
+  const migrate = (w: WidgetInstance): WidgetInstance => {
     const ds = w.datasource;
     // Leave an anchor that carries a Phase-2 `aggregation` as a concrete selector: the
     // slot model has no aggregation field, so slotting it would drop that (reserved)
@@ -116,11 +117,13 @@ export function migrateToSlots(def: DashboardDefinition): DashboardDefinition {
     // the widget reads, and slotting changes only WHICH ENTITY it reads them from.
     // Dropping it here would silently blank every map on the board at load time.
     return { ...w, datasource: slotSelector(slot, ds.measurements, ds.location) };
-  });
+  };
+  const widgets = def.widgets.map(migrate);
+  const states = def.states?.map((state) => ({ ...state, widgets: state.widgets.map(migrate) }));
   // Return the SAME reference (no spurious `slots:{}`) when nothing migrated, so the
   // early-out is a true no-op and the result round-trips byte-identically.
   if (!changed) return def;
-  return { ...def, widgets, slots };
+  return { ...def, widgets, slots, ...(states ? { states } : {}) };
 }
 
 // bindWidgetSlot points a widget at the slot for `binding` (creating/reusing it,
@@ -195,7 +198,8 @@ export function pruneSlots(def: DashboardDefinition): DashboardDefinition {
   if (!def.slots) return def;
   const defSlots = def.slots;
   const used = new Set<string>();
-  for (const w of def.widgets) {
+  for (const state of def.states ?? []) if (state.deviceSlot) used.add(state.deviceSlot);
+  for (const w of dashboardWidgets(def)) {
     if (w.datasource?.kind === 'slot') used.add(w.datasource.slot);
     // A widget can also REFERENCE a slot without binding it: a context/entity-selector's
     // (and an alarm-table drill's) `options.selectionTarget` names the slot it re-points.
@@ -250,6 +254,7 @@ export function setSlotScope(
   slotName: string,
   scope: SlotScope | undefined,
 ): DashboardDefinition {
+  if (scope && def.states?.some((state) => state.deviceSlot === slotName)) return def;
   if (!def.slots || !Object.prototype.hasOwnProperty.call(def.slots, slotName)) return def;
   const slots: Record<string, SlotDefinition> = { ...def.slots };
   const current = slots[slotName];

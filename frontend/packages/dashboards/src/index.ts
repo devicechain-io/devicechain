@@ -10,9 +10,11 @@
 
 export * from './broadcast';
 export * from './broadcast-director';
+export * from './dashboard-states';
 
 export type {
   DashboardDefinition,
+  DashboardState,
   BoardTimeRange,
   Canvas,
   CanvasBackground,

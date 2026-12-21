@@ -431,6 +431,8 @@ export interface KnownWidgetInstance {
   // Widget-specific options (series colors, unit, thresholds, …). Owned by the
   // widget package; opaque here.
   options?: Record<string, unknown>;
+  /** State to open when the viewer clicks a device on this widget. */
+  pushState?: string;
   // This widget's frame overrides, field by field over canvas.frame. Absent = the canvas's.
   frame?: WidgetFrameSpec;
   raw?: undefined;
@@ -585,6 +587,8 @@ export interface Canvas {
   palette?: CanvasPalette;
   /** Optional presentation hint. Older viewers can draw the board without it. */
   depth?: CanvasDepth;
+  /** Viewer presentation. Absent uses the host's standard page layout. */
+  fullPage?: true;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -715,11 +719,21 @@ export interface BoardTimeRange {
   defaultSeconds: number;
 }
 
+export interface DashboardState {
+  /** Stable URL identifier. Renaming the state only changes its display name. */
+  id: string;
+  name: string;
+  widgets: WidgetInstance[];
+  /** Unscoped device slot overridden by the device clicked to enter this state. */
+  deviceSlot?: string;
+}
+
 export interface DashboardDefinition {
   schemaVersion: number;
   title: string;
   canvas: Canvas;
   widgets: WidgetInstance[];
+  states?: DashboardState[];
   // Named entity roles bound at mount (ADR-039 runtime binding). Optional — absent
   // on a dashboard that uses no slots.
   slots?: Record<string, SlotDefinition>;

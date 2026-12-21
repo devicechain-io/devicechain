@@ -71,6 +71,8 @@ import { convertLegacyDefinition, GRID_SCHEMA_VERSION, storedSchemaVersion } fro
 import { convertSampleWindows } from './legacy-window';
 import { isValidSpanSeconds } from './time-range';
 import { parseWidgetRef, unresolvedReason } from './widget-compat';
+import { canPushState, isDashboardStateId, isStateDeviceSlot } from './dashboard-states';
+import type { DashboardState } from './types';
 import type { WidgetCatalog } from './widget-catalog';
 import { isRecord } from './is-record';
 import { parseBroadcastShow, type BroadcastShow } from './broadcast';
@@ -165,6 +167,28 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   // dashboard serializes unchanged (no spurious `"slots":{}` diff).
   const slots = parseSlots(raw.slots);
   if (slots) def.slots = slots;
+  if (raw.states !== undefined) {
+    if (!Array.isArray(raw.states)) throw new DashboardDefinitionError('states must be an array');
+    const ids = new Set<string>();
+    def.states = raw.states.map((state): DashboardState => {
+      if (!isRecord(state) || !isDashboardStateId(state.id) || ids.has(state.id) ||
+          typeof state.name !== 'string' || !Array.isArray(state.widgets)) {
+        throw new DashboardDefinitionError('a dashboard state has an invalid or repeated id, name, or widget list');
+      }
+      ids.add(state.id);
+      const widgets = state.widgets.map((w, i) => parseWidget(w, i, options.catalog));
+      validatePlacements({ ...def, widgets });
+      const parsed: DashboardState = { id: state.id, name: state.name, widgets };
+      if (state.deviceSlot !== undefined) {
+        if (typeof state.deviceSlot !== 'string' || !slots || !Object.prototype.hasOwnProperty.call(slots, state.deviceSlot) ||
+            !isStateDeviceSlot(slots[state.deviceSlot])) {
+          throw new DashboardDefinitionError(`state '${state.id}' must name an unscoped device slot`);
+        }
+        parsed.deviceSlot = state.deviceSlot;
+      }
+      return withStoredFields(state, parsed, OWNED_STATE_KEYS);
+    });
+  }
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
   const broadcast = parseBroadcastShow(raw.broadcast);
@@ -528,6 +552,7 @@ function parseCanvas(raw: unknown): Canvas {
   if (isCanvasDensity(rec.density)) canvas.density = rec.density;
   if (isCanvasPalette(rec.palette)) canvas.palette = rec.palette;
   if (rec.depth === 'solid' || rec.depth === 'glass') canvas.depth = rec.depth;
+  if (rec.fullPage === true) canvas.fullPage = true;
   if (isRecord(rec.background)) {
     const { color, imageUrl } = rec.background;
     canvas.background = {
@@ -579,25 +604,29 @@ function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undef
   if (!builtin) {
     const extension = widget as ExtensionWidgetInstance;
     extension.widget = { ...(raw.widget as Record<string, unknown>), ...extension.widget };
-    return withStoredFields(raw, extension, OWNED_WIDGET_KEYS, 'inline');
+    return withStoredFields(raw, extension, BASE_WIDGET_KEYS, 'inline');
   }
-  return withStoredFields(raw, widget, OWNED_WIDGET_KEYS);
+  if (canPushState(widget)) {
+    if (isDashboardStateId(raw.pushState)) widget.pushState = raw.pushState;
+    return withStoredFields(raw, widget, OWNED_WIDGET_KEYS);
+  }
+  return withStoredFields(raw, widget, BASE_WIDGET_KEYS);
 }
 
 // List even optional keys that parsing may omit. Their parsed values (including an
 // intentional absence) always win over stored data.
 const OWNED_BOARD_KEYS = {
   schemaVersion: true, title: true, canvas: true, widgets: true, slots: true, timeRange: true,
-  broadcast: true, convertedFrom: true, convertedWindows: true,
+  broadcast: true, states: true, convertedFrom: true, convertedWindows: true,
 } satisfies Record<keyof DashboardDefinition, true>;
 const OWNED_CANVAS_KEYS = {
   grid: true, sizing: true, breakpoints: true, frame: true, density: true, palette: true,
-  depth: true, background: true,
+  depth: true, background: true, fullPage: true,
 } satisfies Record<keyof Canvas, true>;
+const OWNED_STATE_KEYS = { id: true, name: true, deviceSlot: true, widgets: true } satisfies Record<keyof DashboardState, true>;
 const OWNED_BROADCAST_KEYS = { site: true, scenes: true, alarm: true } satisfies Record<keyof BroadcastShow, true>;
-const OWNED_WIDGET_KEYS = {
-  id: true, type: true, widget: true, layout: true, datasource: true, options: true, frame: true,
-} satisfies Record<Exclude<keyof KnownWidgetInstance, 'raw' | 'reason'>, true>;
+const BASE_WIDGET_KEYS = { id: true, type: true, widget: true, layout: true, datasource: true, options: true, frame: true };
+const OWNED_WIDGET_KEYS = { ...BASE_WIDGET_KEYS, pushState: true } satisfies Record<Exclude<keyof KnownWidgetInstance, 'raw' | 'reason'>, boolean>;
 const OWNED_REF_KEYS = { version: true, optionsVersion: true, sdkApiVersion: true } satisfies Record<keyof WidgetImplementationRef, true>;
 
 // Keep the unowned JSON beside the parsed fields. An enumerable symbol survives
@@ -905,9 +934,18 @@ function isFiniteNumber(v: unknown): v is number {
 
 // The stored shape of a definition: what serializeDefinition writes. A placeholder for
 // an unknown widget type is written as the stored object it was parsed from.
-export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets'> & {
-  widgets: Array<KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>>;
+type StoredWidget = KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>;
+export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets' | 'states'> & {
+  widgets: StoredWidget[];
+  states?: (Omit<DashboardState, 'widgets'> & { widgets: StoredWidget[] })[];
 };
+
+function storedWidget(w: WidgetInstance): StoredWidget {
+  if (w.type === UNKNOWN_WIDGET_TYPE) return storedUnknownWidget(w);
+  const widget = writeRawFields(w);
+  const ref = widget.widget && writeRawFields(widget.widget);
+  return ref === widget.widget ? widget : { ...widget, widget: ref };
+}
 
 // storedDefinition is the definition as it is stored: every unknown-type placeholder
 // replaced by its raw object (carrying any move or id change the editor made to it).
@@ -929,22 +967,20 @@ export function storedDefinition(def: DashboardDefinition): StoredDashboardDefin
   if (unmarked.schemaVersion !== version && (version === PALETTE_SCHEMA_VERSION || unmarked.schemaVersion === PALETTE_SCHEMA_VERSION)) {
     unmarked = { ...unmarked, schemaVersion: version };
   }
-  const board = writeRawFields(unmarked);
+  const original = writeRawFields(unmarked);
+  const { states: originalStates, ...board } = original;
   const canvas = writeRawFields(board.canvas);
   const broadcast = board.broadcast && writeRawFields(board.broadcast);
-  const widgets = board.widgets.map((w) => {
-    if (w.type === UNKNOWN_WIDGET_TYPE) return storedUnknownWidget(w);
-    const widget = writeRawFields(w);
-    const ref = widget.widget && writeRawFields(widget.widget);
-    return ref === widget.widget ? widget : { ...widget, widget: ref };
-  });
-  if (canvas === board.canvas && broadcast === board.broadcast && widgets.every((w, i) => w === board.widgets[i])) {
-    return board as StoredDashboardDefinition;
+  const widgets = board.widgets.map(storedWidget);
+  const states = originalStates?.map((state) => ({ ...writeRawFields(state), widgets: state.widgets.map(storedWidget) }));
+  if (!states && canvas === board.canvas && broadcast === board.broadcast && widgets.every((w, i) => w === board.widgets[i])) {
+    return original as StoredDashboardDefinition;
   }
   return {
     ...board,
     canvas,
     ...(broadcast ? { broadcast } : {}),
+    ...(states ? { states } : {}),
     widgets,
   };
 }
@@ -961,14 +997,21 @@ export function stripUnknownDefinitionFields(def: DashboardDefinition): Dashboar
   const board = withoutUnownedFields(def, OWNED_BOARD_KEYS);
   const canvas = withoutUnownedFields(board.canvas, OWNED_CANVAS_KEYS);
   const broadcast = board.broadcast && withoutUnownedFields(board.broadcast, OWNED_BROADCAST_KEYS);
-  const widgets = board.widgets.map((w) => {
+  const stripWidget = (w: WidgetInstance) => {
     if (w.type === UNKNOWN_WIDGET_TYPE) return w;
-    const widget = withoutUnownedFields(w, OWNED_WIDGET_KEYS);
+    const widget = withoutUnownedFields(w, canPushState(w) ? OWNED_WIDGET_KEYS : BASE_WIDGET_KEYS);
     const ref = widget.widget && withoutUnownedFields(widget.widget, OWNED_REF_KEYS);
     return ref === widget.widget ? widget : { ...widget, widget: ref } as typeof widget;
+  };
+  const widgets = board.widgets.map(stripWidget);
+  const states = board.states?.map((state) => {
+    const clean = withoutUnownedFields(state, OWNED_STATE_KEYS);
+    const stateWidgets = state.widgets.map(stripWidget);
+    return clean === state && stateWidgets.every((w, i) => w === state.widgets[i]) ? state : { ...clean, widgets: stateWidgets };
   });
-  if (canvas === board.canvas && broadcast === board.broadcast && widgets.every((w, i) => w === board.widgets[i])) return board;
-  return { ...board, canvas, ...(broadcast ? { broadcast } : {}), widgets };
+  if (canvas === board.canvas && broadcast === board.broadcast && widgets.every((w, i) => w === board.widgets[i]) &&
+      !states?.some((state, i) => state !== board.states?.[i])) return board;
+  return { ...board, canvas, ...(broadcast ? { broadcast } : {}), ...(states ? { states } : {}), widgets };
 }
 
 // storedUnknownWidget writes a placeholder back as its raw object. The raw object is

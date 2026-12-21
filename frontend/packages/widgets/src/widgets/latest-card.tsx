@@ -4,7 +4,7 @@
 import { Tooltip } from '../controls/tooltip';
 import { DeviceDrill } from '../device-drill';
 
-import { OpenBoardButton, useOpenBoard } from '../board-navigation';
+import { OpenBoardButton, useDeviceNavigation } from '../board-navigation';
 
 // latest-card — the current value of one measurement, big and legible.
 
@@ -59,9 +59,9 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
   const name = primaryMeasurementName(widget);
   const sample = pickSample(data.latest, name);
   const comparison = data.comparison;
-  const openBoard = useOpenBoard(widget);
+  const navigation = useDeviceNavigation(widget);
   const deviceToken = widget.datasource?.kind === 'device' ? widget.datasource.deviceToken : undefined;
-  const boardAction = openBoard && deviceToken ? <OpenBoardButton open={() => openBoard(deviceToken)} /> : null;
+  const boardAction = navigation && deviceToken ? <OpenBoardButton label={navigation.label} open={() => navigation.run(deviceToken)} /> : null;
 
   const title = optString(widget.options, 'title') ?? name;
   const unit = optString(widget.options, 'unit');

@@ -16,7 +16,7 @@
 // survives is the part an author acts on — WHICH option, and WHAT KIND of wrong — and
 // that beats precise English nobody in the room reads.
 
-import type { DashboardDefinition, UnresolvedWidgetCode } from '@devicechain/dashboards';
+import { dashboardWidgets, type DashboardDefinition, type UnresolvedWidgetCode } from '@devicechain/dashboards';
 import type { OptionIssueCode } from '@devicechain/widgets';
 
 // A translation key per issue code.
@@ -60,9 +60,9 @@ export const UNRESOLVED_REASON_KEYS: Record<UnresolvedWidgetCode, string> = {
 // Falls back to the id: a title that is absent, blank or not a string is not a label,
 // and rendering it would give the author a nameless row to go and find.
 export function widgetLabel(
-  definition: Pick<DashboardDefinition, 'widgets'>,
+  definition: Pick<DashboardDefinition, 'widgets' | 'states'>,
   widgetId: string,
 ): string {
-  const title = definition.widgets.find((w) => w.id === widgetId)?.options?.title;
+  const title = dashboardWidgets(definition).find((w) => w.id === widgetId)?.options?.title;
   return typeof title === 'string' && title.trim() ? title : widgetId;
 }

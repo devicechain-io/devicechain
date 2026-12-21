@@ -238,6 +238,12 @@ export function setCanvasGrid(def: DashboardDefinition, patch: Partial<CanvasGri
   if (patch.minCellSize !== undefined) grid.minCellSize = Math.max(1, patch.minCellSize);
   let next: DashboardDefinition = { ...def, canvas: { ...def.canvas, grid } };
   if (grid.columns >= def.canvas.grid.columns) return next;
+  if (def.states?.length) {
+    next.states = def.states.map((state) => ({
+      ...state,
+      widgets: setCanvasGrid({ ...def, states: undefined, widgets: state.widgets }, patch).widgets,
+    }));
+  }
   // Breakpoints that declare their own column count are unaffected.
   const affected = layoutBreakpoints(def.canvas.breakpoints, def.widgets).filter(
     (bp) => breakpointColumns(next.canvas, bp) === grid.columns,
