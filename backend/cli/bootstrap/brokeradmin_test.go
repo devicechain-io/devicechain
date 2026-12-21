@@ -72,6 +72,9 @@ func TestTheChartRendersTheBrokerAdminHook(t *testing.T) {
 		if strings.Contains(h.Manifest, "devicechain.io/component: area-migrate") {
 			continue // the area migration Jobs and their documents: areamigratejob_chart_test.go
 		}
+		if strings.Contains(h.Manifest, "devicechain.io/component: replacement-preflight") {
+			continue // device-management's pre-upgrade migration: replacementpreflight_test.go
+		}
 		switch h.Kind {
 		case "Job":
 			job = &batchv1.Job{}
@@ -189,13 +192,18 @@ func TestOnlyTheBrokerAdminJobMountsTheAdministratorsLogin(t *testing.T) {
 	}
 }
 
-// With brokerAdmin.enabled=false the chart renders no hook at all.
+// With brokerAdmin.enabled=false the chart renders none of the broker administrator's hooks: the
+// replacement preflight, which needs nothing of the broker, is the only one left.
 func TestTheBrokerAdminHookCanBeSwitchedOff(t *testing.T) {
 	vals := acmeValues(t, "default")
 	vals["brokerAdmin"] = map[string]interface{}{"enabled": false}
 	rel := renderRelease(t, vals)
-	if len(rel.Hooks) != 0 {
-		t.Fatalf("brokerAdmin.enabled=false still rendered %d hooks", len(rel.Hooks))
+	if len(rel.Hooks) != 1 || rel.Hooks[0].Name != replacementPreflightHookJob("acme").name {
+		names := make([]string, 0, len(rel.Hooks))
+		for _, h := range rel.Hooks {
+			names = append(names, h.Kind+"/"+h.Name)
+		}
+		t.Fatalf("brokerAdmin.enabled=false still rendered %v; only the replacement preflight may remain", names)
 	}
 }
 

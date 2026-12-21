@@ -1,5 +1,22 @@
-{{- /* DM uses the instance database login. On upgrade the mounted Secret
-already exists. On fresh install DM migrates before serving as usual. */ -}}
+{{/*
+THE REPLACEMENT PREFLIGHT: a pre-upgrade hook that applies device-management's migration chain
+before any serving pod rolls. The chain carries the replacement journal's veto, a BEFORE INSERT
+trigger that refuses a journal row no prepared, owner-acknowledged replacement operation names.
+Installed by the serving pods alone, it would arrive only when the first new device-management pod
+started, and until then a previous-release pod could still record a replacement while other
+areas already ran the new build. Helm runs this Job, waits for it, and rolls nothing until it has
+succeeded; a failed Job fails the upgrade and keeps its pod for its log (dcctl adds that log).
+
+Device-management signs in as the instance's login, which owns its schema, so the Job mounts the
+same instance-runtime document the serving pods mount and runs `device-management
+replacement-preflight`, which builds no server, peer or broker connection and stops once the
+chain is applied and the veto is checked. It uses the advisory-locked chain the pods use, so a pod
+that starts later finds nothing left to apply. Its connections come out of the rollout headroom
+the instance login is sized with: no pod has surged yet while a pre-upgrade hook runs.
+
+Not pre-install: a fresh install has no previous-release writer, and its pods migrate before they
+serve as usual.
+*/}}
 {{- $job := .Values.areaMigration -}}
 apiVersion: batch/v1
 kind: Job

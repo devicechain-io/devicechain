@@ -99,8 +99,9 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 			if err != nil || logins != nil || len(c.Actions()) != 0 {
 				t.Fatalf("an instance with no area login touched the cluster: logins %v, err %v, actions %v", logins, err, c.Actions())
 			}
-			if jobs := releaseHookJobs(st); len(jobs) != 1 || jobs[0].name != brokerAdminJobName(st.Instance) {
-				t.Fatalf("an instance with no area login reports hook Jobs %v; only the broker administrator's exists", jobs)
+			if jobs := releaseHookJobs(st); len(jobs) != 2 || jobs[0].name != brokerAdminJobName(st.Instance) ||
+				jobs[1].name != replacementPreflightHookJob(st.Instance).name {
+				t.Fatalf("an instance with no area login reports hook Jobs %v; only the broker administrator's and the replacement preflight exist", jobs)
 			}
 		})
 	}
@@ -145,8 +146,8 @@ func TestAutomationIsSizedOnItsOwnLogin(t *testing.T) {
 			need, need.total(), allPools-pool+migrateJobConnections, allPools+migrateJobConnections)
 	}
 	jobs := releaseHookJobs(st)
-	if len(jobs) != 2 || jobs[1].name != areaMigrateJobName(st.Instance, "automation") {
-		t.Errorf("the full profile reports hook Jobs %v; want the broker administrator's and automation's migration Job", jobs)
+	if len(jobs) != 3 || jobs[2].name != areaMigrateJobName(st.Instance, "automation") {
+		t.Errorf("the full profile reports hook Jobs %v; want the broker administrator's, the replacement preflight and automation's migration Job", jobs)
 	}
 }
 
@@ -529,7 +530,7 @@ func TestAFailedAreaMigrationJobIsReportedWithItsLog(t *testing.T) {
 	st.Profile = string(functionalarea.ProfileDefault)
 	jobs := releaseHookJobs(st)
 	migrate := areaMigrateJobName(st.Instance, standInArea)
-	if len(jobs) != 2 || jobs[1].name != migrate {
+	if len(jobs) != 3 || jobs[2].name != migrate {
 		t.Fatalf("the release's hook Jobs are %v; the stand-in area's migration Job %q is missing", jobs, migrate)
 	}
 
@@ -538,7 +539,7 @@ func TestAFailedAreaMigrationJobIsReportedWithItsLog(t *testing.T) {
 		Name: migrate + "-x", Namespace: ns, Labels: map[string]string{"job-name": migrate},
 	}})
 	helmSaid := errors.New("pre-upgrade hooks failed: job " + migrate + " failed: BackoffLimitExceeded")
-	got := hookJobFailure(context.Background(), cs, st.Instance, helmSaid, jobs[1])
+	got := hookJobFailure(context.Background(), cs, st.Instance, helmSaid, jobs[2])
 	if !errors.Is(got, helmSaid) || !strings.Contains(got.Error(), "migration Job") || !strings.Contains(got.Error(), "fake logs") {
 		t.Fatalf("the failure does not carry Helm's sentence, the Job and its log: %v", got)
 	}

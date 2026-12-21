@@ -386,6 +386,14 @@ func (b *baseline) typeDeclaresField(area, typeName, field string) bool {
 // writes the whole table, which is what `verify` on a fresh install expects.
 func plan(e entity, base *baseline) (write bool, why string, err error) {
 	if base == nil {
+		if e.Withheld != "" {
+			if e.Record != nil {
+				return false, e.Withheld, failWith(exitSetup,
+					"%s is withheld by the build under test (%s), and later entities reference it; "+
+						"a withheld row cannot be skipped", e.Name, e.Withheld)
+			}
+			return false, "withheld by the build under test: " + e.Withheld, nil
+		}
 		return true, "", nil
 	}
 	ok, reason := base.supports(e)
