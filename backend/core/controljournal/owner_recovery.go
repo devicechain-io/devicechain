@@ -158,6 +158,16 @@ func exactlyOne(r *gorm.DB) error {
 // projection. verify checks the previous identity against immutable history
 // before any change, also on an owner that never staged.
 func AbortPrepared[T any](tx *gorm.DB, b ActivationBinding, authorization []byte, current *T, prepared bool, verify func(*T) error) error {
+	return inspectUndo(tx, b, authorization, current, prepared, verify, false)
+}
+
+// CheckUndo runs exactly the read side of AbortPrepared. Discovery must
+// never install a tombstone or mutate a stage, even transiently.
+func CheckUndo[T any](tx *gorm.DB, b ActivationBinding, current *T, prepared bool, verify func(*T) error) error {
+	return inspectUndo(tx, b, nil, current, prepared, verify, true)
+}
+
+func inspectUndo[T any](tx *gorm.DB, b ActivationBinding, authorization []byte, current *T, prepared bool, verify func(*T) error, probe bool) error {
 	k, err := recoveryKey(b)
 	if err != nil {
 		return err
@@ -176,7 +186,7 @@ func AbortPrepared[T any](tx *gorm.DB, b ActivationBinding, authorization []byte
 	} else if u.TenantId != "" {
 		return ErrOwnerProof
 	}
-	if err := verify(previous); err != nil {
+	if err := verify(previous); err != nil || probe {
 		return err
 	}
 	if err := tx.Create(&ActivationAbort{TenantId: b.TenantId, Incarnation: b.Incarnation, Epoch: b.Epoch, RequestID: b.RequestID, BindingHash: k.BindingHash, Authorization: authorization}).Error; err != nil {

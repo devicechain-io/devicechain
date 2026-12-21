@@ -479,6 +479,11 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 		return true, nil
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
+	route, err := api.floorRoute(ctx, db, key)
+	if err != nil {
+		return true, nil
+	}
+	key.pin = route.Pin
 	var pending []Command
 	var ids []uint
 	for _, cmd := range commands {
@@ -498,7 +503,7 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 		return true, nil
 	}
 	var floor commandControlFloor
-	if err := floorAt(db, key).Take(&floor).Error; err != nil || floor.SyncedAt == nil {
+	if err := floorAt(db, key).Take(&floor).Error; err != nil || floor.SyncedAt == nil || route.Floors != nil && floor.SourceEpoch != route.Floors.Device {
 		return true, nil
 	}
 	// Recheck the projection after discovery. Only the priority pass may
@@ -558,7 +563,7 @@ func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, eff
 		if decision.ValidUntil != nil && decision.ValidUntil.Before(refreshAfter) {
 			refreshAfter = *decision.ValidUntil
 		}
-		v := commandControlVerdict{TenantId: tenant, PlacementEpoch: placement.Generation, Incarnation: key.epoch,
+		v := commandControlVerdict{TenantId: tenant, PlacementEpoch: key.pin, Incarnation: key.epoch,
 			CommandId: cmd.ID, Token: cmd.Token, CreatedAt: cmd.CreatedAt, Status: cmd.Status, DispatchNonce: cmd.DispatchNonce,
 			Device: cmd.DeviceToken, Point: cmd.Name, Class: effect.Class, Kind: effect.Kind, Writer: effect.Writer,
 			Generation: floor.Generation, CoverageEpoch: floor.CoverageEpoch, SourceEpoch: floor.SourceEpoch,
@@ -629,7 +634,7 @@ func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch
 			verdict.ActivationEpoch, verdict.PolicyRevision,
 			key.tenant, cmd.ID, cmd.Token, cmd.CreatedAt, cmd.Status, cmd.DispatchNonce, cmd.DeviceToken, cmd.Name,
 			cmd.OriginClass, cmd.ControlKind, cmd.ControlWriter, cmd.BatchId,
-			key.tenant, key.placement.Generation, key.epoch, floor.Presence, floor.Generation, floor.CoverageEpoch, floor.SourceEpoch)
+			key.tenant, key.pin, key.epoch, floor.Presence, floor.Generation, floor.CoverageEpoch, floor.SourceEpoch)
 		saved = res.RowsAffected == 1
 		return res.Error
 	})

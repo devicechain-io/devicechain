@@ -395,6 +395,12 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 	// even when the recreated tenant reuses the old request and epoch.
 	erased := epoch.UnixMicro()
 	op.Incarnation++
+	discovered, _, err := api.probeControlFloor(ctx, controljournal.Continuity{ActivationProof: op.ActivationProof, Deadline: op.Deadline}, nil)
+	require.NoError(t, err)
+	require.Equal(t, erased, discovered.Epoch.UnixMicro())
+	var stages int64
+	require.NoError(t, db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&stages).Error)
+	require.Zero(t, stages)
 	op.ErasureEpoch = &erased
 	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.NoError(t, err)

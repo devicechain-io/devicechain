@@ -104,8 +104,13 @@ def self_test():
     assert "steps.go-cache.outputs.cache-hit != 'true'" in steps["Save the Go build cache"]["if"]
     for name in ("Resolve this leg's packages", "go build", "go test", "race detector"):
         assert "steps.warm.outputs.skip != 'true'" in steps[name]["if"], name
-    for name in ("govulncheck (reachable vulnerabilities)", "Cache the envtest assets", "envtest binaries"):
+    for name in ("govulncheck (reachable vulnerabilities)", "Restore the envtest assets", "Save the envtest assets", "envtest binaries"):
         assert "steps.warm" not in steps[name]["if"], name
+    # The envtest assets are restored on every leg that needs them, and only saved by main.
+    assert steps["Restore the envtest assets"]["uses"].startswith("actions/cache/restore@")
+    save = steps["Save the envtest assets"]
+    assert save["uses"].startswith("actions/cache/save@")
+    assert "github.ref == 'refs/heads/main'" in save["if"] and "cache-hit != 'true'" in save["if"]
     print("ok: immutable key, population, live advisory and envtest wiring")
 
 

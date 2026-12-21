@@ -26,6 +26,40 @@ type providerRotation struct {
 	Compromised                      bool
 	From                             providerGenerations
 	OldPods                          map[types.UID]bool
+	// Unacknowledged names staged Secrets whose UID the receipt took from
+	// the cluster after a create whose reply was lost, never from a create
+	// reply. A forward run uses them, after its content check. An abort
+	// never deletes one: a foreign Secret can carry the same name and
+	// annotations.
+	Unacknowledged []string `json:",omitempty"`
+	// Marked is written only by a dcctl that records Unacknowledged. A
+	// rotation started by an earlier build may have taken a staged Secret's
+	// UID from a lost create reply without marking it, so without this flag
+	// an abort treats every staged Secret as unacknowledged. An earlier build
+	// refuses a receipt that carries it.
+	Marked bool `json:",omitempty"`
+}
+
+// stagedKeys names the Secrets this open rotation stages: its replacements
+// under the rotation's own request. They follow from the receipt alone,
+// whether or not it still records their UIDs.
+func (s providerReceipt) stagedKeys() []string {
+	rot := s.Rotation
+	if rot == nil || s.Operation.Phase == completedPhase {
+		return nil
+	}
+	var keys []string
+	for _, base := range (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements() {
+		if rot.From[base] != s.Operation.Request {
+			keys = append(keys, "Secret/"+(providerGenerations{base: s.Operation.Request}).name(base))
+		}
+	}
+	return keys
+}
+
+// stagedKey reports a Secret this open rotation stages.
+func (s providerReceipt) stagedKey(key string) bool {
+	return slices.Contains(s.stagedKeys(), key)
 }
 
 // installID is the request that stamped the release's Secrets and routes:
@@ -138,12 +172,26 @@ func (s providerReceipt) validRotation() bool {
 		return false
 	}
 	switch rot.Step {
-	case "staging", "draining", "switching", "proving", "retiring", "retired":
+	case "staging", "draining", "switching", "proving", "retiring", "retired", "aborting", "restoring":
+	case "aborted":
+		if s.Operation.Phase != completedPhase {
+			return false
+		}
 	default:
 		return false
 	}
-	if s.Operation.Phase == completedPhase && rot.Step != "retired" {
+	if s.Operation.Phase == completedPhase && rot.Step != "retired" && rot.Step != "aborted" {
 		return false
+	}
+	// A compromised rotation is never aborted.
+	restored := rot.Step == "restoring" || rot.Step == "aborted"
+	if rot.Compromised && (restored || rot.Step == "aborting") {
+		return false
+	}
+	for i, key := range rot.Unacknowledged {
+		if restored || !s.stagedKey(key) || slices.Contains(rot.Unacknowledged[:i], key) {
+			return false
+		}
 	}
 	names := (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements()
 	want := providerGenerations{}
@@ -153,8 +201,12 @@ func (s providerReceipt) validRotation() bool {
 		}
 		want[base] = id
 	}
-	for _, base := range names {
-		want[base] = s.Operation.Request
+	// Once the staged Secrets are gone the receipt names exactly the
+	// generation the rotation started from.
+	if !restored {
+		for _, base := range names {
+			want[base] = s.Operation.Request
+		}
 	}
 	return len(names) != 0 && maps.Equal(want, s.Generations)
 }
@@ -189,7 +241,7 @@ func (s providerReceipt) nextRotation(o ProviderRotateOptions, tag, kid string, 
 		}
 	}
 	s.UsedRequests = used
-	s.Rotation = &providerRotation{BaseRevision: s.Revision, Credential: o.Credential, Tag: tag, OldSigner: kid, Compromised: o.Compromised, From: s.Generations, OldPods: pods, Step: "staging"}
+	s.Rotation = &providerRotation{BaseRevision: s.Revision, Credential: o.Credential, Tag: tag, OldSigner: kid, Compromised: o.Compromised, From: s.Generations, OldPods: pods, Step: "staging", Marked: true}
 	s.Operation = providerOperation{Kind: "rotate", Request: o.Request, Target: s.Operation.Target, Phase: "withdrawing"}
 	s.Generations = providerGenerations{}
 	maps.Copy(s.Generations, s.Rotation.From)
@@ -210,7 +262,11 @@ func (r *providerRollout) drainedDeployment(live *unstructured.Unstructured, key
 		return false
 	}
 	rot := r.fence.lifecycle.state.Rotation
-	if rot == nil || rot.Step != "draining" && rot.Step != "switching" {
+	switch {
+	case rot == nil:
+		return false
+	case rot.Step == "draining", rot.Step == "switching", undoing(rot.Step):
+	default:
 		return false
 	}
 	old := r

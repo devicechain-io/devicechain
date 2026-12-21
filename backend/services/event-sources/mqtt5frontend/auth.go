@@ -130,6 +130,10 @@ func (a *CalloutAuthorizer) ask(ctx context.Context, req messaging.MQTT5DoorRequ
 	}
 	subject := messaging.MQTT5AuthorizeSubject(a.Instance)
 	switch {
+	// A policy question has a route of its own, whichever CONNECT door this listener uses: no
+	// responder that predates the question subscribes to it, and CONNECTs cannot crowd it out.
+	case req.PolicyTenant != "":
+		subject = messaging.MQTT5PolicySubject(a.Instance)
 	case a.Stamped && req.Probe:
 		subject = natsauth.MQTT5StampedHealthSubject(a.Instance)
 	case a.Stamped:

@@ -169,13 +169,18 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 		return dispatchTenantEpoch{}, floor, errControlDeferred
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
+	route, err := api.floorRoute(tx.Statement.Context, tx, key)
+	if err != nil {
+		return key, floor, errControlDeferred
+	}
+	key.pin = route.Pin
 	err = floorAt(tx.Where("tenant_id = ?", tenant), key).Clauses(clause.Locking{Strength: "SHARE"}).Take(&floor).Error
 	version := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Generation: floor.Generation,
 		Presence: floor.Presence, CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return key, floor, err
 	}
-	if err != nil || !version.Valid() || !readinessFloorCurrent(floor, time.Now()) {
+	if err != nil || route.Floors != nil && floor.SourceEpoch != route.Floors.Device || !version.Valid() || !readinessFloorCurrent(floor, time.Now()) {
 		return key, floor, errControlDeferred
 	}
 	return key, floor, nil

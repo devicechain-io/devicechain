@@ -18,11 +18,12 @@ import (
 // Return attests that UM verified BOTH owners' RELEASED answers for that SHADOW
 // proof. Only then can a store compare Release with its own immutable bytes.
 type DeliveryOperation struct {
-	Held     ActivationBinding
-	Boot     OwnerBoot
-	Deadline time.Time
-	Return   *ActivationProof
-	Release  []byte
+	Continuity []byte `json:",omitempty"`
+	Held       ActivationBinding
+	Boot       OwnerBoot
+	Deadline   time.Time
+	Return     *ActivationProof
+	Release    []byte
 }
 
 func (o DeliveryOperation) Binding() ActivationBinding {
