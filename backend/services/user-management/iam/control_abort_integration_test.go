@@ -180,9 +180,13 @@ func TestClaimsV20PlacementMoveSeesTheAdmissionItWaitedFor(t *testing.T) {
 	c := testCoordinator(s)
 	_, err = c.Request(ctx, requested(key.tenant))
 	require.NoError(t, err)
-	// Park the request as finished, so only the uncommitted change below reopens it.
+	// Park the request as finished and lift its interval's protection, so that only the uncommitted
+	// admission below reopens the request and protects the route. Nothing committed before the wait
+	// can refuse the move.
 	park := db.Model(&journalRequest{}).Where("tenant_id = ?", key.tenant)
 	require.NoError(t, park.Updates(map[string]any{"phase": abortedActivation, "finished_at": time.Now(), "lease_owner": nil}).Error)
+	interval := db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", key.tenant)
+	require.NoError(t, interval.UpdateColumn("protected", false).Error)
 
 	admission := db.Begin()
 	require.NoError(t, admission.Error)
@@ -191,6 +195,7 @@ func TestClaimsV20PlacementMoveSeesTheAdmissionItWaitedFor(t *testing.T) {
 	require.NoError(t, admission.Clauses(clause.Locking{Strength: "SHARE"}).First(&cfg, partitionConfigID).Error)
 	require.NoError(t, admission.Model(&journalRequest{}).Where("tenant_id = ?", key.tenant).
 		Updates(map[string]any{"phase": prepareActivation, "finished_at": nil}).Error)
+	require.NoError(t, admission.Model(&controlPlacementInterval{}).Where("tenant_id = ?", key.tenant).UpdateColumn("protected", true).Error)
 
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
 		require.NoError(t, conn.Exec("SET default_transaction_isolation = 'repeatable read'").Error)

@@ -203,7 +203,12 @@ BEGIN
  upper(current_setting('transaction_isolation'))
  USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
  END IF;
- SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1;
+ BEGIN
+ SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+ RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+ USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+ END;
  FOREACH vp IN ARRAY ARRAY[OLD.vpartition, CASE WHEN TG_OP = 'UPDATE' THEN NEW.vpartition END] LOOP
  CONTINUE WHEN vp IS NULL;
  IF EXISTS (SELECT FROM "user-management".iam_control_placement_intervals
@@ -234,7 +239,12 @@ BEGIN
  upper(current_setting('transaction_isolation'))
  USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
  END IF;
- SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1;
+ BEGIN
+ SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+ RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+ USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+ END;
  FOREACH who IN ARRAY ARRAY[CASE WHEN TG_OP <> 'INSERT' THEN OLD.tenant_token END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.tenant_token END] LOOP
  CONTINUE WHEN who IS NULL;
  IF EXISTS (SELECT FROM "user-management".iam_control_placement_intervals

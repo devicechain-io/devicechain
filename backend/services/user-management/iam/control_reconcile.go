@@ -198,9 +198,13 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// Before COMMIT a build that can abort lets the drift through: its only
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
-	if err := c.store.advanceActivation(ctx, row.key(), func(_ *gorm.DB, p ControlAdmissionPolicyRevision, _ activationPlace) error {
+	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
+		}
+		// Prove the route before any owner call: the first one can durably stage at an owner.
+		if ok, err := row.continuous(tx, place); err != nil || !ok {
+			return errors.Join(errActivationFenced, err)
 		}
 		return nil
 	}); err != nil {

@@ -191,10 +191,18 @@ abort as a capability probe. Never take the answer from the operator.
   completed request left the tenant in SHADOW, so a released ENFORCE cannot
   move. A purge that removes the pin after the tenant row closes the interval.
   Route changes need READ COMMITTED: a stricter snapshot could predate the
-  interval it must refuse. UM's continuity predicate is the plain group and
-  generation comparison plus an unbroken interval on the same route that began
-  no later than the pin and the request's epoch; missing history is not
-  continuity.
+  interval it must refuse. Every placement writer, a SQL script included, locks
+  the config row FOR UPDATE before it changes a route and bumps the generation
+  after, all in one transaction. Admission holds that row FOR SHARE until its
+  interval commits, so a writer that waited there sees the interval. The guard
+  takes the row itself with NOWAIT, which never waits and so cannot invert that
+  order: a writer that changed the route first is refused while anyone holds
+  the row. The tenant purge runs its locked steps at READ COMMITTED whatever the
+  database default, because completion removes the pin. UM's continuity
+  predicate is the plain group and generation comparison plus an unbroken
+  interval on the same route that began no later than the pin and the request's
+  epoch; missing history is not continuity. Resume checks it under the request
+  lock before any owner call, as every later step does.
 * Resolve on **each attempt**, outside the transaction, against a fresh,
   complete deployment inventory including leaving writers. Require the exact
   container, process key and unexpired registry endorsement. Attest every

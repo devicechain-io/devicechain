@@ -54,13 +54,24 @@ CREATE INDEX IF NOT EXISTS ix_control_interval_vpartition
 // intervals it touches at the generation its own transaction commits (the writer bumps the config
 // row after this, as every release does). A strict-isolation snapshot could predate the interval
 // it should refuse, so only READ COMMITTED may move a route.
+//
+// Every writer locks the config row FOR UPDATE before it changes a route, and admission holds it
+// FOR SHARE until its interval commits, so a writer that waited there sees that interval. The guard
+// checks the order instead of trusting it: NOWAIT re-takes a lock this transaction already holds at
+// once and never waits, so it cannot invert a lock order. A writer that changed the route first is
+// refused while anyone holds the row, instead of slipping past an uncommitted interval.
 const placementGuardPrelude = `
 	IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
 		RAISE EXCEPTION 'placement changes need READ COMMITTED transactions, this one is %',
 			upper(current_setting('transaction_isolation'))
 			USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
 	END IF;
-	SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1;
+	BEGIN
+		SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+	EXCEPTION WHEN lock_not_available THEN
+		RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+			USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+	END;
 `
 
 const assignmentGuardBody = `

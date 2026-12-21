@@ -7,11 +7,14 @@ package iam
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -118,13 +121,14 @@ func TestClaimsV20IntervalFencesEveryPlacementWriter(t *testing.T) {
 
 // A released ENFORCE keeps its route protected. Once a SHADOW return completes the route may
 // move, and any move closes the interval for good: moving back to the same group is not
-// continuity. The negative control runs the same away-and-back with the pin capture disabled and
-// shows the judge would then be fooled.
+// continuity. The break is judged where it happens, on the move away. The negative control drops
+// only the INSERT event from the pin guard, so the away move goes unrecorded, and shows that
+// judgement turn red while the move back still closes the interval.
 func TestClaimsV20IntervalAwayAndBackIsNotContinuity(t *testing.T) {
 	for _, capture := range []bool{true, false} {
 		name := "captured"
 		if !capture {
-			name = "negative control: pin capture disabled"
+			name = "negative control: a pin INSERT goes unrecorded"
 		}
 		t.Run(name, func(t *testing.T) {
 			s, db, row, vp := intervalFixture(t)
@@ -136,20 +140,26 @@ func TestClaimsV20IntervalAwayAndBackIsNotContinuity(t *testing.T) {
 			// stale reader would check.
 			require.NoError(t, db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", row.TenantId).UpdateColumn("protected", false).Error)
 			if !capture {
-				require.NoError(t, db.Exec("ALTER TABLE iam_tenant_vpartition_overrides DISABLE TRIGGER guard_control_placement_override").Error)
+				require.NoError(t, db.Exec(`DROP TRIGGER guard_control_placement_override ON iam_tenant_vpartition_overrides;
+CREATE TRIGGER guard_control_placement_override AFTER UPDATE OR DELETE ON iam_tenant_vpartition_overrides
+	FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_override();
+ALTER TABLE iam_tenant_vpartition_overrides ENABLE ALWAYS TRIGGER guard_control_placement_override`).Error)
 			}
 			away := legacyMove(db, "INSERT INTO iam_tenant_vpartition_overrides (tenant_token, vpartition, created_at, updated_at) VALUES (?, ?, now(), now())", row.TenantId, (vp+1)%partition.DefaultP)
 			require.NoError(t, away)
-			require.NoError(t, legacyMove(db, "DELETE FROM iam_tenant_vpartition_overrides WHERE tenant_token = ?", row.TenantId))
-			if !capture {
-				require.True(t, continuousNow(t, s, row), "without the capture the away-and-back goes unseen")
-				return
-			}
-			require.False(t, continuousNow(t, s, row), "the route came back, the interval did not")
 			var interval controlPlacementInterval
 			require.NoError(t, db.Where("tenant_id = ?", row.TenantId).Take(&interval).Error)
-			require.NotNil(t, interval.BrokenGeneration)
-			require.Greater(t, *interval.BrokenGeneration, int64(row.PlacementEpoch))
+			if !capture {
+				require.Nil(t, interval.BrokenGeneration, "without the INSERT event the move away is not recorded")
+				return
+			}
+			require.NotNil(t, interval.BrokenGeneration, "the move away breaks the interval")
+			require.EqualValues(t, row.PlacementEpoch+1, *interval.BrokenGeneration, "at the generation the move commits")
+			require.False(t, continuousNow(t, s, row))
+			require.NoError(t, legacyMove(db, "DELETE FROM iam_tenant_vpartition_overrides WHERE tenant_token = ?", row.TenantId))
+			require.False(t, continuousNow(t, s, row), "the route came back, the interval did not")
+			require.NoError(t, db.Where("tenant_id = ?", row.TenantId).Take(&interval).Error)
+			require.EqualValues(t, row.PlacementEpoch+1, *interval.BrokenGeneration, "the move back leaves the break where it was")
 			// A new admission opens a new interval; the broken one never reopens.
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
@@ -177,4 +187,112 @@ func TestClaimsV20IntervalClosesWhenThePurgeRemovesThePin(t *testing.T) {
 	require.NoError(t, db.Where("tenant_id = ?", row.TenantId).Take(&interval).Error)
 	require.NotNil(t, interval.BrokenGeneration)
 	require.False(t, interval.Protected)
+}
+
+// A route change waits behind an admission that holds the placement config FOR SHARE, and then
+// sees the interval that admission committed. A writer that changes the route before it takes the
+// config row is refused while the admission holds that row, instead of passing the guard before
+// the interval exists. The negative control removes the guard's own config lock and shows such a
+// writer moving a route the admission protected.
+func TestClaimsV20IntervalWritersTakeTheConfigFirst(t *testing.T) {
+	for _, mode := range []string{"config first", "route first", "negative control: guard takes no config lock"} {
+		t.Run(mode, func(t *testing.T) {
+			_, db, row, vp := intervalFixture(t)
+			intervals := func() *gorm.DB {
+				return db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", row.TenantId)
+			}
+			// The admission below records the interval afresh, as a first admission does: a row no
+			// other transaction can see, or wait on, until it commits.
+			var interval controlPlacementInterval
+			require.NoError(t, intervals().Take(&interval).Error)
+			require.NoError(t, intervals().Delete(&controlPlacementInterval{}).Error)
+			if mode != "config first" && mode != "route first" {
+				var def string
+				require.NoError(t, db.Raw(`SELECT pg_get_functiondef('"user-management".guard_control_placement_assignment'::regproc)`).Scan(&def).Error)
+				planted := strings.Replace(def, "FOR UPDATE NOWAIT", "", 1)
+				require.NotEqual(t, def, planted)
+				require.NoError(t, db.Exec(planted).Error)
+			}
+			admission := db.Begin()
+			require.NoError(t, admission.Error)
+			defer admission.Rollback()
+			require.NoError(t, admission.Exec("SELECT 1 FROM iam_partition_config WHERE id = 1 FOR SHARE").Error)
+			require.NoError(t, admission.Create(&interval).Error)
+			done := make(chan error, 1)
+			go func() {
+				done <- db.Transaction(func(tx *gorm.DB) error {
+					if mode == "config first" {
+						if err := tx.Exec("SELECT 1 FROM iam_partition_config WHERE id = 1 FOR UPDATE").Error; err != nil {
+							return err
+						}
+					}
+					if err := tx.Exec("UPDATE iam_vpartition_assignments SET shard_group = 1 WHERE vpartition = ?", vp).Error; err != nil {
+						return err
+					}
+					return tx.Exec("UPDATE iam_partition_config SET generation = generation + 1 WHERE id = 1").Error
+				})
+			}()
+			if mode == "route first" {
+				err := <-done
+				require.Equal(t, "55006", rdb.SQLState(err))
+				require.ErrorContains(t, err, "must lock iam_partition_config")
+				require.NoError(t, admission.Commit().Error)
+				return
+			}
+			require.Eventually(t, func() bool {
+				var waiting int64
+				err := admission.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting).Error
+				return err == nil && waiting >= 1
+			}, 10*time.Second, 10*time.Millisecond, "the writer waits on the config row")
+			require.NoError(t, admission.Commit().Error)
+			err := <-done
+			var moved int64
+			require.NoError(t, db.Model(&VPartitionAssignment{}).Where("vpartition = ? AND shard_group = 1", vp).Count(&moved).Error)
+			if mode == "config first" {
+				require.Equal(t, "55006", rdb.SQLState(err))
+				require.ErrorContains(t, err, "held by a control activation")
+				require.Zero(t, moved)
+				return
+			}
+			require.NoError(t, err, "the unlocked guard let the writer through")
+			require.EqualValues(t, 1, moved, "a protected route moved")
+			var protected int64
+			require.NoError(t, intervals().Where("protected AND broken_generation IS NULL").Count(&protected).Error)
+			require.EqualValues(t, 1, protected, "and the interval still claims it")
+		})
+	}
+}
+
+// Resume proves the route before it calls any owner: the first owner call can durably stage, so a
+// request whose interval is gone (admitted before intervals existed, or broken since) must not get
+// that far. With the interval in place the same resume does reach the owners.
+func TestClaimsV20ResumeProvesTheRouteBeforeAnyOwnerCall(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		name := "interval lost"
+		if !lost {
+			name = "control: interval in place"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, db, row, _ := intervalFixture(t)
+			if lost {
+				require.NoError(t, db.Where("tenant_id = ?", row.TenantId).Delete(&controlPlacementInterval{}).Error)
+			}
+			c := policyEpochCoordinator(s, db)
+			calls := 0
+			owners := c.owners
+			c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+				calls++
+				return owners(ctx, v, p, w, d)
+			}
+			_ = c.Resume(t.Context())
+			if !lost {
+				require.Positive(t, calls, "a continuous request reaches its owners")
+				return
+			}
+			require.Zero(t, calls, "no owner was asked to stage")
+			status, err := c.Status(t.Context(), row.TenantId)
+			require.NoError(t, err)
+			require.Equal(t, prepareActivation, status.Phase)
+		})
+	}
 }
