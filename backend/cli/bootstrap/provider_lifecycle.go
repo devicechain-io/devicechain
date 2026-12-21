@@ -11,6 +11,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -324,6 +325,14 @@ func (l *providerLifecycle) start(ctx context.Context, live providerReceipt) err
 	if err := l.compareInventory(live, true); err != nil {
 		return err
 	}
+	// A staged Secret created by a write whose reply was lost is present
+	// under its expected name. Its UID came from the cluster, not from the
+	// reply, so the receipt marks it: an abort must never delete it.
+	if key := strings.TrimPrefix(live.Operation.Pending, "create "); key != live.Operation.Pending && live.Objects[key] != "" && live.stagedKey(key) && !slices.Contains(live.Rotation.Unacknowledged, key) {
+		rot := *live.Rotation
+		rot.Unacknowledged = append(slices.Clone(rot.Unacknowledged), key)
+		live.Rotation = &rot
+	}
 	live.Operation.Pending, live.Operation.NextPhase = "", ""
 	if l.current != nil && l.state.Operation.Phase == completedPhase {
 		live.Operation.Phase = completedPhase
@@ -397,5 +406,17 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	}
 	live.Operation.Phase = completedPhase
 	live.Operation.Withdrawal = nil
+	// A restored rotation completes as aborted in the same CAS. A completed
+	// rotation stages nothing, so no staged Secret is unacknowledged, and
+	// the provenance marker has nothing left to qualify: dropping it keeps a
+	// retired receipt readable by the earlier build that refuses the field.
+	if rot := live.Rotation; rot != nil {
+		done := *rot
+		if done.Step == "restoring" {
+			done.Step = "aborted"
+		}
+		done.Unacknowledged, done.Marked = nil, false
+		live.Rotation = &done
+	}
 	return l.save(ctx, live)
 }

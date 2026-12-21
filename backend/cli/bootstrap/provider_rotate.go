@@ -13,12 +13,17 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type ProviderRotateOptions struct {
 	ProviderInstallOptions
 	Credential, CandidateFile, CandidateSecret string
 	Compromised                                bool
+	// Abort undoes an open rotation that has not switched anything: the
+	// same request, plan and escrow, the current CA and pin files and no
+	// candidate.
+	Abort bool
 }
 
 type rotationRun struct {
@@ -30,6 +35,19 @@ type rotationRun struct {
 	next     map[string][]byte
 	proposed providerReceipt
 	checkDB  func(context.Context, bool) error
+	// unswitched is the read-only proof an abort needs. It uses the current
+	// inputs alone and never a candidate. decide, when set, runs while the
+	// database excludes every switch of this rotation, so a durable abort
+	// decision cannot cross a commit.
+	unswitched func(ctx context.Context, decide func(context.Context) error) error
+	// stale holds staged Secrets confirmed absent (see forgetAbsent). An
+	// abort forgets them in the receipt under the lease and the exclusion; a
+	// forward run stages them again, only after its database pass found the
+	// switch landed.
+	stale []string
+	// landed reports that the last database pass found a switch of this
+	// rotation in place. Only a forward run of an aborting rotation uses it.
+	landed bool
 }
 
 // RotateProvider only acts on a completed dcctl installation or its own
@@ -38,8 +56,11 @@ type rotationRun struct {
 func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer) error {
 	o.Operation = "rotate"
 	p, err := o.load()
-	if err != nil || !validProviderNamespace(o.Namespace) || len(o.replacements()) == 0 {
+	if err != nil || !validProviderNamespace(o.Namespace) || !o.Abort && len(o.replacements()) == 0 {
 		return errTarget
+	}
+	if o.Abort && (o.Compromised || o.CandidateFile != "" || o.CandidateSecret != "" || o.Credential != "" && len(o.replacements()) == 0) {
+		return errAbortInputs
 	}
 	console, problems := p.installProblems(o.Namespace)
 	if len(problems) != 0 || len(o.inputProblems(p, true, console)) != 0 {
@@ -58,23 +79,41 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 		return err
 	}
 	x := &rotationRun{r: r, o: o}
-	x.checkDB = x.database
+	x.checkDB, x.unswitched = x.database, x.nothingSwitched
 	if err = x.inspect(ctx); err != nil {
 		return err
 	}
 	if !x.fresh && r.fence.lifecycle.state.Operation.Phase == completedPhase {
-		_, err = fmt.Fprintln(out, "Provider rotation already completed. No changes made.")
+		line, e := x.finished()
+		if e != nil {
+			return e
+		}
+		_, err = fmt.Fprintln(out, line)
 		return err
 	}
-	if err = r.fence.acquireSettled(ctx, o.Context); err != nil {
+	return x.leased(ctx, o.Context, out, x.held)
+}
+
+// leased runs work under the cluster lease and reports success only if this
+// run still held the lease when it gave it back.
+func (x *rotationRun) leased(ctx context.Context, kubeContext string, out io.Writer, work func(context.Context) error) error {
+	r := x.r
+	if err := r.fence.acquireSettled(ctx, kubeContext); err != nil {
 		return err
 	}
-	work, cancel := context.WithCancel(ctx)
+	held, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r.fence.claim.cancelWorkOnLoss(cancel)
-	err = x.held(work)
-	if releaseErr := r.fence.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || r.fence.claim.Lost() {
+	err := work(held)
+	// Lost alone cannot tell: the renewal loop may not have looked since the
+	// lease was taken over. Only a lease this run still held counts.
+	if releaseErr := r.fence.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
+	}
+	if err == nil && x.o.Abort {
+		if _, e := fmt.Fprintln(out, "Provider rotation aborted. The current credentials remain in use."); e != nil {
+			return e
+		}
 	}
 	return r.report(out, err)
 }
@@ -105,18 +144,45 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 		}
 	}
 	x.fresh = s.Operation.Request != o.Request
+	if o.Abort {
+		if x.fresh {
+			return errAbortNothing
+		}
+		if s.Rotation != nil && s.Operation.Phase == completedPhase {
+			x.o.Compromised = s.Rotation.Compromised
+		} else if s.Rotation != nil && s.Rotation.Compromised {
+			return errAbortCompromised
+		}
+		if s.Rotation != nil && x.o.Credential == "" {
+			x.o.Credential = s.Rotation.Credential
+		}
+		o = x.o
+	}
 	if !x.fresh && (s.Rotation == nil || s.Rotation.Credential != o.Credential || s.Rotation.Compromised != o.Compromised) {
 		return errReceipt
 	}
+	open := !x.fresh && s.Operation.Phase != completedPhase
+	if open {
+		if err := x.direction(s.Rotation.Step); err != nil {
+			return err
+		}
+	}
 	r.refs = s.Generations
-	if !x.fresh && s.Operation.Phase != completedPhase {
+	if open {
 		r.refs = s.Rotation.From
 		r.retiredPods = s.Rotation.OldPods
+		if o.Abort {
+			// Nothing was drained for good. The pods of the original
+			// generation, or their successors, are the ones to restore.
+			r.retiredPods = map[types.UID]bool{}
+		}
 	}
 	if err := r.render(r.chart); err != nil {
 		return err
 	}
-	if !x.fresh && s.Operation.Phase != completedPhase {
+	// Only the switch writes a revision that changes Secret references. An
+	// abort never reaches it.
+	if open && !undoing(s.Rotation.Step) {
 		last, e := r.history(ctx, nil).Last(s.Release)
 		if e != nil {
 			return errRevision
@@ -133,6 +199,16 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	r.fence.observer = r.checkRelease
 	if err := r.checkRelease(ctx); err != nil {
 		return err
+	}
+	if open && (o.Abort || x.mayRestage()) {
+		// A staged Secret the receipt records but that is confirmed absent is
+		// forgotten in memory here. An abort persists that repair under the
+		// lease and the database exclusion, before anything else. A forward
+		// run goes on only if its database pass finds the switch landed, and
+		// then stages the Secret again from the same candidate.
+		if err := x.forgetAbsent(ctx); err != nil {
+			return err
+		}
 	}
 	live, err := r.ownership(ctx)
 	if err != nil {
@@ -157,10 +233,16 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	if err = x.inputs(ctx); err != nil {
 		return err
 	}
-	if !x.fresh && x.tag() != s.Rotation.Tag {
+	if !x.fresh && !o.Abort && x.tag() != s.Rotation.Tag {
 		return errCandidate
 	}
 	if err = x.validate(ctx); err != nil {
+		return err
+	}
+	if open && !o.Abort && s.Rotation.Step == "aborting" && !x.landed {
+		return errAborting
+	}
+	if err = x.restageable(); err != nil {
 		return err
 	}
 	if x.fresh {
@@ -202,8 +284,12 @@ func (x *rotationRun) validate(ctx context.Context) error {
 		}
 	} else {
 		from = s.Rotation.From
-		if err := x.outputs(ctx, s.Generations, true, false); err != nil {
-			return err
+		// An abort holds no candidate to compare the staged Secrets with. It
+		// deletes them by the UIDs the receipt recorded, whatever they hold.
+		if !x.o.Abort {
+			if err := x.outputs(ctx, s.Generations, true, false); err != nil {
+				return err
+			}
 		}
 	}
 	if err := x.outputs(ctx, from, false, false); err != nil {
@@ -218,6 +304,9 @@ func (x *rotationRun) validate(ctx context.Context) error {
 	}
 	if err = r.backendTLS(ctx, r.proof); err != nil {
 		return err
+	}
+	if x.o.Abort {
+		return x.unswitched(ctx, nil)
 	}
 	if err = x.checkDB(ctx, false); err != nil {
 		return err
@@ -235,6 +324,9 @@ func (r *providerRollout) renderRotation() error {
 }
 
 func (x *rotationRun) held(ctx context.Context) error {
+	if x.o.Abort {
+		return x.abort(ctx)
+	}
 	r := x.r
 	l := r.fence.lifecycle
 	tag, kid, user := x.tag(), r.signer, x.run.operator
@@ -249,6 +341,19 @@ func (x *rotationRun) held(ctx context.Context) error {
 	}
 	if kid != r.signer {
 		return errRotateDB
+	}
+	if !x.fresh {
+		if err := x.direction(l.state.Rotation.Step); err != nil {
+			return err
+		}
+		// The database pass above ran under this lease. Only a switch it
+		// found in place lets a forward run take an abort back.
+		if l.state.Rotation.Step == "aborting" && !x.landed {
+			return errAborting
+		}
+		if err := x.restageable(); err != nil {
+			return err
+		}
 	}
 	if err := r.start(ctx); err != nil {
 		return err
@@ -271,6 +376,11 @@ func (x *rotationRun) held(ctx context.Context) error {
 	if err := r.until(ctx, func(ctx context.Context) error { return r.boundary(ctx, 0) }); err != nil {
 		return err
 	}
+	if l.state.Rotation.Step == "aborting" {
+		if err := x.resume(ctx); err != nil {
+			return err
+		}
+	}
 	if l.state.Rotation.Step == "staging" {
 		if err := r.finish(ctx); err != nil {
 			return err
@@ -281,6 +391,17 @@ func (x *rotationRun) held(ctx context.Context) error {
 		if err := x.advance(ctx, "draining"); err != nil {
 			return err
 		}
+	}
+	if l.state.Rotation.Step == "draining" && len(x.stale) != 0 {
+		// A switch landed and a staged Secret is gone: stage it again from
+		// the same candidate before the workloads may need it.
+		if err := r.finish(ctx); err != nil {
+			return err
+		}
+		if err := x.outputs(ctx, l.state.Generations, true, true); err != nil {
+			return err
+		}
+		x.stale = nil
 	}
 	if l.state.Rotation.Step == "draining" {
 		if err := x.drain(ctx); err != nil {
