@@ -17,7 +17,7 @@ func TestMQTT5FrontendPermissionsAreScopedToTransport(t *testing.T) {
 	locks := messaging.KvStreamName(messaging.LockBucketName(instance))
 	expectedPublish := append(messaging.MQTT5PublishSubjects(instance, false),
 		messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
-		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance),
+		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance), messaging.MQTT5PolicySubject(instance),
 		messaging.MQTT5MemberSubject(instance, "*"), messaging.MQTT5OwnerSubject(instance),
 		messaging.MQTT5ControlReply(instance, "*"), messaging.MQTT5PresenceSubject(instance),
 		"$JS.API.STREAM.INFO."+locks, "$JS.API.DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(instance))
@@ -39,7 +39,7 @@ func TestMQTT5ResponderPermissionsAreOptIn(t *testing.T) {
 	staged, err := MQTT5ResponderPermissions(instance)
 	require.NoError(t, err)
 	for _, subject := range []string{messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
-		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance)} {
+		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance), messaging.MQTT5PolicySubject(instance)} {
 		require.False(t, regular.subscribes(subject))
 		require.True(t, staged.subscribes(subject))
 		require.False(t, staged.publishes(subject))
@@ -62,4 +62,27 @@ func TestMQTT5ResponderPermissionsAreOptIn(t *testing.T) {
 	require.False(t, staged.publishes(messaging.MQTT5ControlSubject("other", "member")))
 	require.False(t, staged.publishes(messaging.MQTT5NonceSubject("other", "nonce")))
 	require.True(t, staged.AllowResponses)
+}
+
+// 🔴 THE POLICY QUESTION HAS A ROUTE NO CONNECT DOOR SHARES. A responder that predates the question
+// subscribes only to the CONNECT doors, so a question sent on one of them can land on it and be
+// dropped; one on its own versioned subject reaches only a responder that answers it.
+func TestMQTT5PolicySubjectIsItsOwnVersionedRoute(t *testing.T) {
+	const instance = "inst-1"
+	policy := messaging.MQTT5PolicySubject(instance)
+	for _, door := range []string{messaging.MQTT5AuthorizeSubject(instance), messaging.MQTT5HealthSubject(instance),
+		MQTT5StampedAuthorizeSubject(instance), MQTT5StampedHealthSubject(instance)} {
+		require.NotEqual(t, door, policy)
+		require.False(t, subjectMatches(door, policy), "%s would also receive policy questions", door)
+	}
+	require.Equal(t, "$DC.inst-1.mqtt5-policy.v1", policy, "a renamed route strands every listener of the other version")
+	listener, err := MQTT5FrontendPermissions(instance, false)
+	require.NoError(t, err)
+	require.True(t, listener.publishes(policy))
+	require.False(t, listener.subscribes(policy), "the listener must not answer its own questions")
+	require.False(t, listener.publishes(messaging.MQTT5PolicySubject("other")))
+	responder, err := MQTT5ResponderPermissions(instance)
+	require.NoError(t, err)
+	require.True(t, responder.subscribes(policy))
+	require.False(t, responder.publishes(policy))
 }

@@ -456,7 +456,7 @@ to wait that long after STAGED.
 
 Two known limits:
 
-* The mode question travels on the CONNECT authorization subject. A v1.18 device-management pod drops it, so a listener that can enforce closes the session at its next downlink. The question needs a versioned subject with its own capacity before any listener depends on it.
+* The mode question has a versioned subject of its own (`messaging.MQTT5PolicySubject`) and its own responder slots, and a CONNECT door drops a request that carries it. A v1.18 device-management pod subscribes only to the CONNECT doors, so during a rolling upgrade a question reaches only a current pod, and a CONNECT burst cannot take its slots. While no current pod runs, a listener that can enforce gets no answer and closes the session at its next downlink, so device-management rolls before such a listener is enabled.
 * Route evidence is one scan. It carries no stage, epoch or expiry, and a route can change between the scan and COMMIT, ACK or release. Clearing evidence has to be a fenced receipt from the owner, bound to the stage and held through release.
 
 Review new call sites in `TestEveryActuationPathConsultsControlClaims` and

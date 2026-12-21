@@ -31,8 +31,12 @@ import (
 )
 
 const (
-	frontendAuthQueue           = "dc-device-mqtt5-frontend"
-	frontendAuthMaxInFlight     = 16
+	frontendAuthQueue       = "dc-device-mqtt5-frontend"
+	frontendAuthMaxInFlight = 16
+	// The policy questions' own slots (messaging.MQTT5PolicySubject). A listener shares one
+	// answer per tenant for messaging.MQTT5DownlinkPolicyLease, so it asks at most about once per
+	// lease for each tenant it serves; a CONNECT burst never spends these.
+	frontendPolicyMaxInFlight   = 8
 	maxFrontendAuthRequestBytes = 1 << 20
 	maxFrontendAuthReplyBytes   = 64 << 10
 )
@@ -121,10 +125,10 @@ func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup fro
 		return err
 	}
 
-	subscribe := func(subject string, probe bool, stamp frontendIncarnationLookup, slots, pending, pendingBytes int) (*nats.Subscription, error) {
+	subscribe := func(subject string, kind frontendDoor, stamp frontendIncarnationLookup, slots, pending, pendingBytes int) (*nats.Subscription, error) {
 		budget := make(chan struct{}, slots)
 		sub, err := messaging.QueueSubscribeSynced(c.conn, subject, frontendAuthQueue, func(msg *nats.Msg) {
-			c.dispatchFrontend(msg, probe, budget, codec, frontendPublic, js, nonces, tokenStatus, stamp)
+			c.dispatchFrontend(msg, kind, budget, codec, frontendPublic, js, nonces, tokenStatus, stamp)
 		})
 		if err != nil {
 			return nil, err
@@ -143,24 +147,35 @@ func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup fro
 		doors = append(doors, routes{natsauth.MQTT5StampedAuthorizeSubject(c.instanceId), natsauth.MQTT5StampedHealthSubject(c.instanceId), lookup})
 	}
 	var subs []*nats.Subscription
+	unwind := func(err error) error {
+		for _, sub := range subs {
+			err = errors.Join(err, sub.Unsubscribe())
+		}
+		return err
+	}
 	for _, door := range doors {
-		auth, err := subscribe(door.auth, false, door.stamp, frontendAuthMaxInFlight, 64, 2<<20)
+		auth, err := subscribe(door.auth, frontendConnectDoor, door.stamp, frontendAuthMaxInFlight, 64, 2<<20)
 		if err == nil {
 			subs = append(subs, auth)
 			// Health has reserved capacity and waits for CONNECT interest.
 			var health *nats.Subscription
-			health, err = subscribe(door.health, true, door.stamp, 1, 4, 16<<10)
+			health, err = subscribe(door.health, frontendHealthDoor, door.stamp, 1, 4, 16<<10)
 			if err == nil {
 				subs = append(subs, health)
 			}
 		}
 		if err != nil {
-			for _, sub := range subs {
-				err = errors.Join(err, sub.Unsubscribe())
-			}
-			return err
+			return unwind(err)
 		}
 	}
+	// One policy route for both CONNECT doors: a question names a tenant, not a grant generation.
+	// A question carries no credential, so its pending bytes stay small.
+	policy, err := subscribe(messaging.MQTT5PolicySubject(c.instanceId), frontendPolicyDoor, nil,
+		frontendPolicyMaxInFlight, 256, 256<<10)
+	if err != nil {
+		return unwind(err)
+	}
+	subs = append(subs, policy)
 	c.frontendSubs = subs
 	return nil
 }
@@ -178,7 +193,17 @@ func checkFrontendReplayStore(cfg nats.StreamConfig, instance string) error {
 	return nil
 }
 
-func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget chan struct{}, codec *natsauth.XKeyCodec,
+// frontendDoor is which of the Preview's routes a request arrived on. Each accepts one kind of
+// request and drops every other as malformed.
+type frontendDoor int
+
+const (
+	frontendConnectDoor frontendDoor = iota
+	frontendHealthDoor
+	frontendPolicyDoor
+)
+
+func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, door frontendDoor, budget chan struct{}, codec *natsauth.XKeyCodec,
 	frontendPublic string, js nats.JetStreamContext, nonces string, tokenStatus frontendTokenStatus, lookup frontendIncarnationLookup) {
 	if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
 		c.dropFrontend(frontendDropMalformed)
@@ -226,11 +251,14 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 			return
 		}
 		now := c.frontendClock()
-		if !req.Valid(c.instanceId, msg.Reply, now) || req.Probe != probe {
+		probe, policy := door == frontendHealthDoor, door == frontendPolicyDoor
+		// A policy question is answered only on its own route, and that route answers nothing
+		// else: a CONNECT door that took one would spend a CONNECT slot on it.
+		if !req.Valid(c.instanceId, msg.Reply, now) || req.Probe != probe || (req.PolicyTenant != "") != policy {
 			c.dropFrontend(frontendDropMalformed)
 			return
 		}
-		if (probe || req.PolicyTenant != "") && (req.Username != "" || req.ClientID != "" || len(req.Password) != 0) {
+		if (probe || policy) && (req.Username != "" || req.ClientID != "" || len(req.Password) != 0) {
 			c.dropFrontend(frontendDropMalformed)
 			return
 		}
@@ -267,11 +295,7 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, probe bool, budget ch
 		// A policy question carries no credential and its answer grants nothing. The reply is
 		// sealed to the listener and tied to the question's key, so a replayed question only
 		// tells the listener again what is true now. It spends no entry of the replay store.
-		if req.PolicyTenant != "" {
-			if probe {
-				c.dropFrontend(frontendDropMalformed)
-				return
-			}
+		if policy {
 			respond(c.frontendMode(ctx, req))
 			return
 		}
