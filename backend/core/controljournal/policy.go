@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"time"
@@ -169,6 +170,30 @@ func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
 		return ErrStoreUnavailable
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// Serialize with the owner's PREPARE through RELEASE/ABORT. A
+		// delayed SHADOW observation of UM's COMMIT must never advance the
+		// projection ahead of the owner's ACK. Read after the lock wait.
+		if tx.Dialector.Name() == "postgres" {
+			if j.live == nil || j.live.Microservice == nil {
+				return ErrStoreUnavailable
+			}
+			var lock *gorm.DB
+			switch j.live.Microservice.FunctionalArea {
+			case DeviceManagement:
+				lock = tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtextextended('dm:control:' || ?, 0))", tenant)
+			case CommandDelivery:
+				lock = tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 20270405000106))", tenant)
+			default:
+				return ErrStoreUnavailable
+			}
+			if lock.Error != nil {
+				return lock.Error
+			}
+		}
+		var staged int64
+		if err := tx.Model(&ActivationStage{}).Where("tenant_id = ?", tenant).Count(&staged).Error; err != nil || staged != 0 {
+			return err
+		}
 		if !row.CapturedAt.IsZero() {
 			if time.Since(row.CapturedAt) >= receiptLifetime {
 				return nil
@@ -183,5 +208,5 @@ func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
 			DoUpdates: clause.AssignmentColumns([]string{"requested", "effective", "revision", "synced_at"}),
 			Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "control_admission_policies.revision <= excluded.revision"}}},
 		}).Create(&next).Error
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }

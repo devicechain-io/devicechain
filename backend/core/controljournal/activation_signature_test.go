@@ -23,7 +23,7 @@ func TestActivationEvidenceVerifiesOnlyForItsPurpose(t *testing.T) {
 	payload := []byte("{ \"exact\": true }\n")
 	purposes := []ActivationPurpose{
 		PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
-		PurposeStoredReceipt, PurposeReleaseAuthorization,
+		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization,
 	}
 	for _, purpose := range purposes {
 		evidence, err := SignActivationEvidence(purpose, private, payload)

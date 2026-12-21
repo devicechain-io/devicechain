@@ -65,7 +65,7 @@ func TestOwnerEndorsement(t *testing.T) {
 		})
 	}
 	refused("expired", boot, evidence, keys, c.ValidUntil)
-	refused("issued in the future", boot, evidence, keys, now.Add(-ownerClockSkew-time.Second))
+	refused("issued in the future", boot, evidence, keys, now.Add(-OwnerClockSkew-time.Second))
 	refused("unknown key", boot, evidence, registryOf(pub), now)
 	refused("wrong purpose", boot, signed(t, PurposeStoredReceipt, issuerKey, statement), keys, now)
 	refused("signed by the owner itself", boot, signed(t, PurposeKeyEndorsement, private, statement), keys, now)

@@ -26,15 +26,15 @@ func TestActivationProofContract(t *testing.T) {
 		Evidence: []byte("signed"), ObservedAt: time.Unix(1, 0),
 	}
 	kinds := []ReceiptKind{ReceiptCensus, ReceiptStaged, ReceiptWritersIdle, ReceiptGrantsClear, ReceiptHandoffsClear,
-		ReceiptIssuerIdle, ReceiptAck, ReceiptRelease, ReceiptAbort, ReceiptReleased, "UNKNOWN"}
+		ReceiptIssuerIdle, ReceiptAck, ReceiptRelease, ReceiptAbort, ReceiptReleased, ReceiptAborted, "UNKNOWN"}
 	states := []OwnerState{OwnerPrepared, OwnerFenced, OwnerQuiesced, OwnerCommitted, OwnerReleased, "UNKNOWN"}
 	require.Equal(t, []ReceiptKind{"CENSUS", "STAGED", "WRITERS_IDLE", "GRANTS_CLEAR", "HANDOFFS_CLEAR",
-		"ISSUER_IDLE", "ACK", "RELEASE", "ABORT", "RELEASED", "UNKNOWN"}, kinds)
+		"ISSUER_IDLE", "ACK", "RELEASE", "ABORT", "RELEASED", "ABORTED", "UNKNOWN"}, kinds)
 	require.Equal(t, []OwnerState{"PREPARED", "FENCED", "QUIESCED", "COMMITTED", "RELEASED", "UNKNOWN"}, states)
 	for _, tc := range []struct{ owner, kinds, states string }{
 		{"user-management", "CENSUS RELEASE ABORT", ""},
-		{"device-management", "STAGED WRITERS_IDLE ACK RELEASED", "PREPARED COMMITTED RELEASED"},
-		{"command-delivery", "STAGED WRITERS_IDLE GRANTS_CLEAR HANDOFFS_CLEAR ACK RELEASED", "PREPARED COMMITTED RELEASED"},
+		{"device-management", "STAGED WRITERS_IDLE ACK RELEASED ABORTED", "PREPARED COMMITTED RELEASED"},
+		{"command-delivery", "STAGED WRITERS_IDLE GRANTS_CLEAR HANDOFFS_CLEAR ACK RELEASED ABORTED", "PREPARED COMMITTED RELEASED"},
 		{"update-management", "STAGED ISSUER_IDLE GRANTS_CLEAR RELEASED", "FENCED QUIESCED COMMITTED RELEASED"},
 		{"other", "", ""},
 	} {
