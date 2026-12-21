@@ -380,18 +380,28 @@ func deleteParentType[T any](ctx context.Context, api *Api,
 //
 // 🔴 THE COUNTS ARE TAKEN UNDER THE TYPE'S ROW LOCK, in the transaction that deletes it. A
 // provisioning profile names its type in a column with no foreign key, so a count is the only
-// thing that keeps a profile from outliving its type. A profile write holds the type FOR KEY
-// SHARE (lockDeviceTypeForReference) from its check to its commit, which this FOR UPDATE waits
+// thing that keeps a profile from outliving its type. A profile write holds the type FOR SHARE
+// (lockDeviceTypeForReference) from its check to its commit, which this FOR NO KEY UPDATE waits
 // out; each count is then a new READ COMMITTED statement and sees that profile. A profile write
 // that comes second finds the type gone. Counted before the lock, a profile committed between
 // the count and the delete would be left naming a type that no longer exists, and its
 // registrations would fail PROVISIONING_MISCONFIGURED.
+//
+// The lock is NO KEY UPDATE, not UPDATE: it does not conflict with the KEY SHARE a foreign-key
+// check takes, so a device or integration-scope insert (of this release or the previous one)
+// never waits on it, and no such transaction can hold that lock and wait on this one. Those rows
+// are kept by their foreign keys: the DELETE itself waits for them and is refused if one
+// committed.
+//
+// Only once no pod of the previous release is left: a v1.18 profile write takes no lock, and a
+// v1.18 delete counts before it locks, so either can still leave a profile naming a deleted
+// type while both releases run (ACTIVATION_CONTRACT.md gives the query that finds one).
 func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error) {
 	db := api.RDB.DB(ctx)
 	deleted := false
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var locked []DeviceType
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
 			return err
 		}
 		if len(locked) == 0 {
@@ -439,18 +449,31 @@ func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error
 	return deleted, nil
 }
 
-// lockDeviceTypeForReference holds a device type FOR KEY SHARE until the transaction ends, for a
+// lockDeviceTypeForReference holds a device type FOR SHARE until the transaction ends, for a
 // write that makes a row name the type in a column with no foreign key (a provisioning
-// profile's). It conflicts with DeleteDeviceType's FOR UPDATE and with nothing else a type write
-// takes, so it orders the write against a delete without serializing it against renames. A type
-// deleted, or deleted and created again under its token, since it was read is not found.
+// profile's). It conflicts with DeleteDeviceType's FOR NO KEY UPDATE, so it orders the write
+// against a delete; it also holds off a type update for as long as the write runs, and it never
+// conflicts with a foreign-key check. A type deleted, or deleted and created again under its
+// token, since it was read is not found.
 func lockDeviceTypeForReference(tx *gorm.DB, id uint, token string) error {
-	var held []DeviceType
-	if err := tx.Clauses(clause.Locking{Strength: "KEY SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
+	return lockParentForReference[DeviceType](tx, id, "device type", token)
+}
+
+// lockDeviceProfileForReference is lockDeviceTypeForReference for a device profile, which a
+// command, metric or detection-rule definition names with no foreign key. It conflicts with
+// lockProfile's FOR NO KEY UPDATE, which DeleteDeviceProfile takes before it deletes the
+// profile's definitions.
+func lockDeviceProfileForReference(tx *gorm.DB, id uint, token string) error {
+	return lockParentForReference[DeviceProfile](tx, id, "device profile", token)
+}
+
+func lockParentForReference[T any](tx *gorm.DB, id uint, kind, token string) error {
+	var held []T
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
 		return err
 	}
 	if len(held) == 0 {
-		return fmt.Errorf("device type %q: %w", token, gorm.ErrRecordNotFound)
+		return fmt.Errorf("%s %q: %w", kind, token, gorm.ErrRecordNotFound)
 	}
 	return nil
 }
@@ -547,7 +570,10 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 			return err
 		}
 		return tx.Unscoped().Delete(dp).Error
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+		// READ COMMITTED whatever the default: the definitions are deleted in statements after
+		// lockProfile, and must see one a writer holding the profile FOR SHARE committed while
+		// this waited (lockDeviceProfileForReference).
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return false, mapAutomationReviewGuard(err)
 	}

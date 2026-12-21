@@ -170,11 +170,18 @@ func (api *Api) CreateDetectionRule(ctx context.Context,
 	// A draft rule save stores the scope but does NOT enroll the read-model: enrollment
 	// follows PUBLISHED state (the active-version scope-ref sync at publish/rollback), so a
 	// draft edit can never tear the read-model out from under a still-live published rule.
-	// Never the association: the parent was read before this write, and saving it back would
-	// insert it again if it was deleted meanwhile.
-	result := api.RDB.DB(ctx).Omit(clause.Associations).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
+	// The profile was read before this write and the column naming it has no foreign key: it is
+	// held until commit, so a profile delete either deletes this definition with it or this
+	// create finds the profile gone (lockDeviceProfileForReference). Never the association: a
+	// copy read earlier would insert a deleted profile again.
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockDeviceProfileForReference(tx, matches[0].ID, matches[0].Token); err != nil {
+			return err
+		}
+		return tx.Omit(clause.Associations).Create(created).Error
+	}, readCommittedTx(db)...); err != nil {
+		return nil, err
 	}
 	return created, nil
 }
@@ -295,7 +302,15 @@ func (api *Api) UpdateDetectionRule(ctx context.Context, token string,
 	if len(assignments) == 0 && !request.AuthoredVia.Set {
 		return updated, nil
 	}
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if reparent != nil {
+			// As for a create: the profile it moves to is held until commit, taken before the
+			// rule's own row as a profile delete takes the profile before its rules.
+			if err := lockDeviceProfileForReference(tx, reparent.ID, reparent.Token); err != nil {
+				return err
+			}
+		}
 		// Merge under the row lock: concurrent doors must not erase each other.
 		var current DetectionRule
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "authored_via").First(&current, updated.ID).Error; err != nil {
@@ -315,7 +330,7 @@ func (api *Api) UpdateDetectionRule(ctx context.Context, token string,
 			return gorm.ErrRecordNotFound
 		}
 		return nil
-	}); err != nil {
+	}, readCommittedTx(db)...); err != nil {
 		return nil, err
 	}
 	matches, err = api.DetectionRulesById(ctx, []uint{updated.ID})
