@@ -12,7 +12,7 @@ import (
 
 func TestSignedDeliveryHoldAndReturn(t *testing.T) {
 	f := newOperationFixture(t)
-	op := DeliveryOperation{Held: f.op.ActivationBinding, Boot: f.op.Boot, Deadline: f.op.Deadline}
+	op := DeliveryOperation{Continuity: f.op.Continuity, Held: f.op.ActivationBinding, Boot: f.op.Boot, Deadline: f.op.Deadline}
 	roundtrip := func(o DeliveryOperation) []byte {
 		raw, err := o.Encode()
 		require.NoError(t, err)
@@ -33,6 +33,7 @@ func TestSignedDeliveryHoldAndReturn(t *testing.T) {
 		return answer
 	}
 	held := roundtrip(op)
+	f.op.PlacementEpoch++
 	f.op.Epoch++
 	f.op.Revision++
 	f.op.RequestID = "return"
@@ -41,11 +42,42 @@ func TestSignedDeliveryHoldAndReturn(t *testing.T) {
 	_, err := op.Encode()
 	require.Error(t, err)
 	op.Release = f.release(t, nil)
+	op.Continuity = f.statement(t)
 	raw, err := op.Encode()
 	require.NoError(t, err)
 	_, err = op.VerifyAnswer(signed(t, PurposeActivationBinding, f.issuer, raw), held, f.keys(), f.now)
 	require.Error(t, err)
 	roundtrip(op)
+	for _, fault := range []string{"missing", "new interval", "new route", "wrong proof", "wrong floor"} {
+		t.Run(fault, func(t *testing.T) {
+			bad := op
+			s, err := openContinuity(op.Continuity, f.keys().Live, f.now)
+			require.NoError(t, err)
+			switch fault {
+			case "new interval":
+				s.FirstEpoch = op.Return.Epoch
+			case "new route":
+				s.FromGeneration = op.Return.PlacementEpoch
+			case "wrong proof":
+				s.ProofRound++
+			case "wrong floor":
+				s.Floors.Device++
+			}
+			raw, err := s.Encode()
+			require.NoError(t, err)
+			bad.Continuity = signed(t, PurposeContinuity, f.issuer, raw)
+			if fault == "missing" {
+				bad.Continuity = nil
+			}
+			raw, err = bad.Encode()
+			require.NoError(t, err)
+			_, err = f.p.AnswerDelivery(signed(t, PurposeActivationBinding, f.issuer, raw), func(DeliveryOperation) (time.Time, error) {
+				t.Fatal("invalid statement reached delivery")
+				return f.now, nil
+			})
+			require.ErrorIs(t, err, ErrOwnerProof)
+		})
+	}
 	op.Return.Epoch--
 	_, err = op.Encode()
 	require.Error(t, err)

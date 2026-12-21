@@ -66,6 +66,7 @@ func (s *fakeAbortStore) apply(op cj.OwnerOperation) error {
 }
 
 type fakeAbortOwners struct {
+	lifts             []cj.DeliveryOperation
 	coordinator       *Coordinator
 	floors            map[string]int64
 	responses         map[string][]byte
@@ -146,7 +147,8 @@ func (f *fakeAbortOwners) Probe(ctx context.Context, b cj.OwnerBoot, auth []byte
 		r.Floor = 0
 	}
 	if f.fail == "restart "+area {
-		f.boot++
+		// Same inventory and container, new process key at re-resolution.
+		delete(f.targets, area)
 	}
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -764,15 +766,13 @@ func TestDiscoveryRejectsSubstitutedFloor(t *testing.T) {
 			area := cj.CommandDelivery
 			f.floors[area] = time.Now().Add(-time.Hour).UnixMicro()
 			if fault == "replay " {
-				// Capture a genuine answer from the old boot, stopping before
-				// any decision. Replace its container, keeping the same pod UID.
+				// Keep the boot fixed. Only the outstanding challenge changes.
 				f.unsupported = cj.CommandDelivery
 				area = cj.DeviceManagement
 				_, err := c.Abort(ctx, in)
 				require.Error(t, err)
 				require.NotEmpty(t, f.responses[area])
 				ExpireLeaseForTest(t, c.store)
-				f.boot++
 				f.unsupported = ""
 			}
 			f.fail = fault + area
@@ -863,4 +863,105 @@ func TestReleasedContinuityUsesProtectedInterval(t *testing.T) {
 	require.NoError(t, f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", in.Tenant).UpdateColumn("broken_generation", got.Generation).Error)
 	_, err = c.ReleasedContinuity(ctx, in.Tenant)
 	require.Error(t, err)
+}
+
+func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []byte) ([]byte, error) {
+	data, err := f.coordinator.keys.Verify(f.db, cj.PurposeActivationBinding, request)
+	var op cj.DeliveryOperation
+	if err != nil || json.Unmarshal(data, &op) != nil || op.Boot != b || op.Return == nil || b != f.targets[b.Area].Boot {
+		return nil, cj.ErrOwnerProof
+	}
+	f.lifts = append(f.lifts, op)
+	if f.fail == "lost "+b.Area {
+		return nil, errAbortCrash
+	}
+	at, err := rdb.WallNow(f.db, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(request)
+	answer, err := json.Marshal(struct {
+		Delivery, Endorsement []byte
+		ObservedAt            time.Time
+	}{digest[:], f.targets[b.Area].Endorsement, at.UTC().Truncate(time.Microsecond)})
+	if err != nil {
+		return nil, err
+	}
+	if f.fail == "forged "+b.Area {
+		return answer, nil
+	}
+	return cj.SignActivationEvidence(cj.PurposeOwnerOperation, f.process[b.Area], answer)
+}
+
+// Simulate expiry during the round trip without a thirty-second sleep.
+type expiredReturnKeys struct{ cr.Keys }
+
+func (k expiredReturnKeys) Sign(ctx context.Context, purpose cj.ActivationPurpose, raw []byte) ([]byte, error) {
+	if purpose == cj.PurposeContinuity {
+		var s cj.Continuity
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, err
+		}
+		s.Deadline = time.Now().UTC().Add(-time.Second)
+		s.IssuedAt = s.Deadline.Add(-cj.ContinuityLifetime)
+		var err error
+		raw, err = s.Encode()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return k.Keys.Sign(ctx, purpose, raw)
+}
+
+func TestDeliveryReturnResumesAcrossGenerationExpiryAndRestart(t *testing.T) {
+	ctx := t.Context()
+	c, f, in := abortFixture(t, 6)
+	require.NoError(t, f.db.Create(&Tenant{Token: "peer", Enabled: true}).Error)
+	require.NoError(t, c.store.SetTenantOverride(ctx, "peer", 1))
+	back := requested(in.Tenant)
+	back.Target, back.RequestID = control.ModeShadow, "back"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	_, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	for range 5 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	keys := c.keys
+	for _, fault := range []string{"lost " + cj.CommandDelivery, "forged " + cj.DeviceManagement, "expired"} {
+		f.fail = fault
+		if fault == "expired" {
+			c.keys = expiredReturnKeys{keys}
+		}
+		require.Error(t, c.Resume(ctx), fault)
+		c.keys = keys
+		status, err := c.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		require.Equal(t, releaseActivation, status.Phase)
+		require.True(t, status.Fenced)
+		var interval controlPlacementInterval
+		require.NoError(t, f.db.Take(&interval).Error)
+		require.True(t, interval.Protected)
+		ExpireLeaseForTest(t, c.store)
+	}
+	require.Len(t, f.lifts, 6)
+	first := f.lifts[0]
+	require.Greater(t, first.Return.PlacementEpoch, first.Held.PlacementEpoch)
+	require.NoError(t, c.store.ClearTenantOverride(ctx, "peer"))
+	next := testCoordinator(c.store)
+	next.worker = "new worker"
+	replacement := installAbortOwners(next, f.db)
+	replacement.boot++
+	require.NoError(t, next.Resume(ctx))
+	require.Len(t, replacement.lifts, 2)
+	for i, lift := range replacement.lifts {
+		require.NotEqual(t, f.lifts[i].Boot, lift.Boot)
+		require.NotEqual(t, f.lifts[i].Continuity, lift.Continuity)
+		require.Equal(t, f.lifts[i].Held, lift.Held)
+		require.Equal(t, f.lifts[i].Return, lift.Return)
+		require.Equal(t, f.lifts[i].Release, lift.Release)
+	}
+	status, err := next.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, completeActivation, status.Phase)
+	require.False(t, status.Fenced)
 }

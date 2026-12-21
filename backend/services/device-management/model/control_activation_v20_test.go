@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -175,7 +176,7 @@ func TestApplyControlOperation(t *testing.T) {
 		if change != nil {
 			change(&r)
 		}
-		return e.api.ApplyControlOperation(e.ctx, r)
+		return ownerqual.Apply(t, e.api, e.ctx, r)
 	}
 	_, err := apply(controljournal.ReceiptWritersIdle, nil)
 	require.ErrorIs(t, err, errControlDeferred, "nothing is staged")
@@ -242,13 +243,13 @@ func TestOwnerLostReleasedAnswer(t *testing.T) {
 		if change != nil {
 			change(&r)
 		}
-		_, err := e.api.ApplyControlOperation(e.ctx, r)
+		_, err := ownerqual.Apply(t, e.api, e.ctx, r)
 		return err
 	}
 	for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptAck} {
 		r := op
 		r.Action = kind
-		_, err := e.api.ApplyControlOperation(e.ctx, r)
+		_, err := ownerqual.Apply(t, e.api, e.ctx, r)
 		require.NoError(t, err)
 	}
 	require.NoError(t, released(nil))
@@ -284,7 +285,7 @@ func TestOwnerAckReadsTheCommitBack(t *testing.T) {
 		}
 	}))
 	op.Action = controljournal.ReceiptAck
-	_, err := e.api.ApplyControlOperation(e.ctx, op)
+	_, err := ownerqual.Apply(t, e.api, e.ctx, op)
 	require.ErrorIs(t, err, errControlDeferred)
 	require.Equal(t, 2, reads)
 }

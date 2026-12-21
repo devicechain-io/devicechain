@@ -217,3 +217,36 @@ func TestClaimsV20PlacementMoveSeesTheAdmissionItWaitedFor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, table.Generation, after.Generation, "the tenant's vpartition did not move")
 }
+
+func TestClaimsV20DeliveryReturnProtectsRouteUntilBothLifts(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	ctx := t.Context()
+	table, err := s.EnsurePlacement(ctx, partition.DefaultP)
+	require.NoError(t, err)
+	vp := table.VPartition(s.db.Microservice.InstanceId, key.tenant)
+	c := testCoordinator(s)
+	f := installAbortOwners(c, db)
+	in := requested(key.tenant)
+	_, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	for range 6 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	require.NoError(t, s.SetTenantOverride(ctx, "peer", (vp+1)%table.P))
+	in.Target, in.RequestID = control.ModeShadow, "back"
+	in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
+	_, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	for range 5 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	f.fail = "lost " + cj.CommandDelivery
+	require.ErrorContains(t, c.Resume(ctx), errAbortCrash.Error())
+	require.ErrorIs(t, s.AssignVPartition(ctx, vp, 1), errActivationFenced)
+	ExpireLeaseForTest(t, s)
+	next := testCoordinator(s)
+	next.worker = "new worker"
+	installAbortOwners(next, db)
+	require.NoError(t, next.Resume(ctx))
+	require.NoError(t, s.AssignVPartition(ctx, vp, 1))
+}

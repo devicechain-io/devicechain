@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -240,7 +241,7 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 				if change != nil {
 					change(&r)
 				}
-				at, err := api.ApplyControlOperation(ctx, r)
+				at, err := ownerqual.Apply(t, api, ctx, r)
 				if err == nil {
 					require.False(t, at.Before(now) || at.After(time.Now()), "%s was observed at %s", kind, at)
 				}
@@ -266,7 +267,7 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			require.ErrorIs(t, api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(inner context.Context, _ *gorm.DB) error {
 				r := op
 				r.Action = controljournal.ReceiptStaged
-				_, err := api.ApplyControlOperation(inner, r)
+				_, err := ownerqual.Apply(t, api, inner, r)
 				return err
 			}), errControlDeferred, "inside a caller's transaction")
 			var stages int64
@@ -351,7 +352,7 @@ func TestClaimsV20CDOwnerReadsBack(t *testing.T) {
 		api, ctx := commandActivationFixture(t)
 		op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 		op.Action = controljournal.ReceiptStaged
-		_, err := api.ApplyControlOperation(ctx, op)
+		_, err := ownerqual.Apply(t, api, ctx, op)
 		require.NoError(t, err)
 		return api, ctx, op, func(nth int, fn func(*gorm.DB)) {
 			require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:owner_read", func(tx *gorm.DB) {
@@ -371,7 +372,7 @@ func TestClaimsV20CDOwnerReadsBack(t *testing.T) {
 			}
 		})
 		op.Action = controljournal.ReceiptGrantsClear
-		_, err := api.ApplyControlOperation(ctx, op)
+		_, err := ownerqual.Apply(t, api, ctx, op)
 		require.ErrorIs(t, err, errControlDeferred, "the read-back staged the tenant again")
 	})
 	t.Run("the grants check dates its receipt", func(t *testing.T) {
@@ -384,7 +385,7 @@ func TestClaimsV20CDOwnerReadsBack(t *testing.T) {
 			}
 		})
 		op.Action = controljournal.ReceiptGrantsClear
-		at, err := api.ApplyControlOperation(ctx, op)
+		at, err := ownerqual.Apply(t, api, ctx, op)
 		require.NoError(t, err)
 		require.False(t, readBack.IsZero())
 		require.False(t, at.After(readBack))
@@ -395,7 +396,7 @@ func TestClaimsV20CDOwnerReadsBack(t *testing.T) {
 			require.NoError(t, tx.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").Update("revision", 3).Error)
 		})
 		op.Action, op.DeviceErasureEpoch = controljournal.ReceiptAck, new(int64)
-		_, err := api.ApplyControlOperation(ctx, op)
+		_, err := ownerqual.Apply(t, api, ctx, op)
 		require.ErrorIs(t, err, errControlDeferred)
 	})
 }
