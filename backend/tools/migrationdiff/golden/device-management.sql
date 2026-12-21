@@ -671,13 +671,20 @@ BEGIN
 END;
 $$;
 CREATE FUNCTION "device-management".dc_admit_control_writer() RETURNS trigger
- LANGUAGE plpgsql
+ LANGUAGE plpgsql SECURITY DEFINER
  AS $$
 DECLARE
  minimum bigint;
 BEGIN
- SELECT minimum_protocol INTO STRICT minimum
+ SELECT minimum_protocol INTO minimum
  FROM "device-management".control_writer_admission WHERE singleton FOR SHARE;
+ IF NOT FOUND THEN
+ IF EXISTS (SELECT FROM pg_catalog.pg_class
+ WHERE oid = '"device-management".control_writer_admission'::pg_catalog.regclass) THEN
+ RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ RETURN NULL;
+ END IF;
  IF minimum > 0 AND NOT EXISTS (
  SELECT FROM "device-management".control_writer_generations w
  JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
@@ -692,6 +699,9 @@ CREATE FUNCTION "device-management".dc_change_writer_registration() RETURNS trig
  LANGUAGE plpgsql
  AS $$
 BEGIN
+ IF TG_OP = 'TRUNCATE' THEN
+ RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
+ END IF;
  UPDATE "device-management".control_writer_admission SET generation = generation + 1 WHERE singleton;
  IF NOT FOUND THEN
  RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
@@ -3602,7 +3612,7 @@ CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fle
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
 CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "device-management".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
 CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "device-management".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
-CREATE TRIGGER dc_truncate_writer_registrations AFTER TRUNCATE ON "device-management".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_change_writer_registration();
+CREATE TRIGGER dc_truncate_writer_registrations BEFORE TRUNCATE ON "device-management".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();

@@ -140,13 +140,20 @@ CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
  END;
  $$;
 CREATE FUNCTION "command-delivery".dc_admit_control_writer() RETURNS trigger
- LANGUAGE plpgsql
+ LANGUAGE plpgsql SECURITY DEFINER
  AS $$
 DECLARE
  minimum bigint;
 BEGIN
- SELECT minimum_protocol INTO STRICT minimum
+ SELECT minimum_protocol INTO minimum
  FROM "command-delivery".control_writer_admission WHERE singleton FOR SHARE;
+ IF NOT FOUND THEN
+ IF EXISTS (SELECT FROM pg_catalog.pg_class
+ WHERE oid = '"command-delivery".control_writer_admission'::pg_catalog.regclass) THEN
+ RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ RETURN NULL;
+ END IF;
  IF minimum > 0 AND NOT EXISTS (
  SELECT FROM "command-delivery".control_writer_generations w
  JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
@@ -161,6 +168,9 @@ CREATE FUNCTION "command-delivery".dc_change_writer_registration() RETURNS trigg
  LANGUAGE plpgsql
  AS $$
 BEGIN
+ IF TG_OP = 'TRUNCATE' THEN
+ RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
+ END IF;
  UPDATE "command-delivery".control_writer_admission SET generation = generation + 1 WHERE singleton;
  IF NOT FOUND THEN
  RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
@@ -1234,7 +1244,7 @@ CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_di
 CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_require_control_batch_enqueue AFTER INSERT ON "command-delivery".command_batches REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER dc_require_control_enqueue AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
-CREATE TRIGGER dc_truncate_writer_registrations AFTER TRUNCATE ON "command-delivery".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
+CREATE TRIGGER dc_truncate_writer_registrations BEFORE TRUNCATE ON "command-delivery".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER seal_usage_commands BEFORE UPDATE OF sealed_through ON "command-delivery".usage_command_coverage FOR EACH ROW EXECUTE FUNCTION "command-delivery".seal_usage_commands();
 CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_dispatch_reservations USING btree (tenant_id, command_id) WHERE (state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text]));
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
