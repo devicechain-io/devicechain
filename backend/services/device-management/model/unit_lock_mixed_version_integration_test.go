@@ -56,7 +56,7 @@ func requireNotBlockedBy(t *testing.T, db *gorm.DB, blocker int, query string, w
 		if waiter := deleteRaceWaiter(db, blocker, query); waiter != 0 {
 			var event string
 			_ = db.Raw(`SELECT wait_event FROM pg_stat_activity WHERE pid = ?`, waiter).Scan(&event).Error
-			t.Fatalf("%s: backend %d waits (%s) on the unit writer %d", what, waiter, event, blocker)
+			t.Fatalf("%s: backend %d waits (%s) on backend %d", what, waiter, event, blocker)
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: neither completed nor blocked by %d in 30s", what, blocker)

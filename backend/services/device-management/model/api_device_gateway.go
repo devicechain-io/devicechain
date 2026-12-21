@@ -50,9 +50,16 @@ func gatewayHasChildren(n int64) error {
 // concurrent gateway writes (an assignment and a delete, or two assignments touching the same
 // pair) cannot interleave. The lock is a no-op on the SQLite test harness (see ReplaceDevice).
 // Tokens that name nothing in the tenant are simply absent from the result.
+//
+// The lock is unitLockStrength (NO KEY UPDATE), not FOR UPDATE: gateway_id is not a key column,
+// NO KEY UPDATE still excludes every other gateway writer and the device delete, and it lets a
+// credential insert's foreign-key check (KEY SHARE) on either device through. Under FOR UPDATE
+// an assignment holding one device and waiting on the other blocked a v1.18 credential insert
+// on the first, which with a unit writer on the second waiting on that insert's token closed a
+// three-transaction cycle.
 func readLockedDevices(tx *gorm.DB, tokens ...string) (map[string]*Device, error) {
 	var found []*Device
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := tx.Clauses(clause.Locking{Strength: unitLockStrength}).
 		Where("token IN ?", tokens).Order("id ASC").Find(&found).Error; err != nil {
 		return nil, err
 	}

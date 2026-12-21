@@ -292,6 +292,14 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		if !repointed {
 			return nil
 		}
+		// The devices are locked first, in ascending id order, at the unit strength: the bulk
+		// update below takes them in scan order, and a unit writer (which locks in ascending
+		// order) holding one while waiting for another would otherwise close a cycle with it.
+		var locked []uint
+		if err := tx.Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength}).
+			Where("device_type_id = ?", found.ID).Order("id").Pluck("id", &locked).Error; err != nil {
+			return err
+		}
 		// A re-point moves every device of the type onto another profile, so each one's
 		// membership begins NOW — stored in the same transaction as the re-point, because the
 		// roster facts below and the detection engine's reconcile both read it back

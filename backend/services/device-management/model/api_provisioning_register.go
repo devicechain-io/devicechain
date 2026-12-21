@@ -669,7 +669,9 @@ func checkProfileCapacity(tx *gorm.DB, profile *ProvisioningProfile) error {
 func createProvisionedDevice(tx *gorm.DB, profile *ProvisioningProfile, request *ProvisionRequest) (*Device, error) {
 	token := ProvisionedDeviceToken(request.ExternalId)
 	var holder Device
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).First(&holder).Error
+	// unitLockStrength: a hit returns at once, and the probe must not block a credential insert's
+	// foreign-key check on the holder meanwhile.
+	err := tx.Clauses(clause.Locking{Strength: unitLockStrength}).Where("token = ?", token).First(&holder).Error
 	switch {
 	case err == nil:
 		return nil, ErrProvisioningTokenCollision

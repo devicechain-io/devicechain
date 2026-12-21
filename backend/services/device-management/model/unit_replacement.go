@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -179,24 +180,69 @@ func lockWithdrawalByID(tx *gorm.DB, credentialIDs []uint) ([]DeviceCredential, 
 	return requirePinnedOwners(locked, pinned)
 }
 
-// lockOwners locks the owning devices in ascending id order. ForEachKeyBatch sorts and
-// de-duplicates the whole set before batching, and each batch locks by id: one ascending
-// order across batches, as every device-first writer takes it.
+// lockOwners locks the owning devices in ascending id order. Only the FIRST device is waited
+// for; every later one is taken NOWAIT (lockLaterDevices), so this writer never holds one
+// device while waiting for another. A v1.18 pod has writers that take several devices in no
+// particular order (a provisioning profile's ON DELETE SET NULL cascade, a device type's bulk
+// expected_since update); an ascending writer that waited on its second device could close a
+// cycle with them. With ownerLock NOWAIT (an anchor-first withdrawal) every device is NOWAIT
+// and a 55P03 is returned as it is.
 func lockOwners(tx *gorm.DB, owners []uint, ownerLock clause.Locking) (map[uint]bool, error) {
+	owners = slices.Clone(owners)
+	slices.Sort(owners)
+	owners = slices.Compact(owners)
 	pinned := make(map[uint]bool, len(owners))
-	if err := rdb.ForEachKeyBatch(owners, func(batch []uint) error {
+	collect := func(lock clause.Locking, batch []uint) error {
 		var ids []uint
-		if err := tx.Model(&Device{}).Clauses(ownerLock).Where("id IN ?", batch).Order("id").Pluck("id", &ids).Error; err != nil {
+		if err := tx.Model(&Device{}).Clauses(lock).Where("id IN ?", batch).Order("id").Pluck("id", &ids).Error; err != nil {
 			return err
 		}
 		for _, id := range ids {
 			pinned[id] = true
 		}
 		return nil
+	}
+	if ownerLock.Options == "NOWAIT" {
+		if err := rdb.ForEachKeyBatch(owners, func(batch []uint) error { return collect(ownerLock, batch) }); err != nil {
+			return nil, err
+		}
+		return pinned, nil
+	}
+	if len(owners) == 0 {
+		return pinned, nil
+	}
+	if err := collect(ownerLock, owners[:1]); err != nil {
+		return nil, err
+	}
+	later := clause.Locking{Strength: ownerLock.Strength, Options: "NOWAIT"}
+	if err := rdb.ForEachKeyBatch(owners[1:], func(batch []uint) error {
+		return devicesBusy(collect(later, batch))
 	}); err != nil {
 		return nil, err
 	}
 	return pinned, nil
+}
+
+// lockLaterDevice takes a writer's second or later device lock, at the unit strength, NOWAIT
+// (see lockOwners): a device another transaction holds is errDevicesBusy, never a wait.
+func lockLaterDevice(tx *gorm.DB, id uint) error {
+	var d Device
+	return devicesBusy(tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).Select("id").First(&d, id).Error)
+}
+
+// admitLaterUnit is AdmitUnit for a writer's second or later device.
+func admitLaterUnit(tx *gorm.DB, id, expected uint) error {
+	if err := lockLaterDevice(tx, id); err != nil {
+		return err
+	}
+	return admitLockedUnit(tx, id, expected)
+}
+
+func devicesBusy(err error) error {
+	if rdb.IsLockNotAvailable(err) {
+		return errDevicesBusy
+	}
+	return err
 }
 
 // requirePinnedOwners refuses (retryably) when a locked credential's owner moved outside
@@ -222,6 +268,34 @@ func (e ownersMovedError) Unwrap() []error { return []error{e.StaleWriteError, u
 
 var errOwnersMoved error = ownersMovedError{rdb.NewStaleWriteError("device credential")}
 
+// devicesBusyError is the refusal when a multi-device writer found a later device held by
+// another transaction (lockOwners). Nothing was written. The writer retries its whole
+// transaction a bounded number of times (retryWithdrawal, retryDevicesBusy); what reaches the
+// caller after that is the retryable stale-write refusal (STALE_WRITE, "device was modified by
+// another writer; reload and try again").
+type devicesBusyError struct{ *rdb.StaleWriteError }
+
+var errDevicesBusy error = devicesBusyError{rdb.NewStaleWriteError("device")}
+
+// devicesBusyBackoff is the pause before a retry after errDevicesBusy: long enough for a
+// short writer holding the device to commit.
+const devicesBusyBackoff = 25 * time.Millisecond
+
+// retryDevicesBusy runs a multi-device write again, a bounded number of times, while it reports
+// errDevicesBusy. The transaction must be safe to run again from the top.
+func retryDevicesBusy(run func() error) error {
+	var err error
+	for attempt := 0; attempt < withdrawalAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * devicesBusyBackoff)
+		}
+		if err = run(); !errors.Is(err, errDevicesBusy) {
+			return err
+		}
+	}
+	return err
+}
+
 // withdrawalAttempts bounds retryWithdrawal. onWithdrawalAttempt, nil outside tests, is
 // called before each attempt with its index.
 const withdrawalAttempts = 3
@@ -229,7 +303,7 @@ const withdrawalAttempts = 3
 var onWithdrawalAttempt func(attempt int)
 
 // retryWithdrawal runs a withdrawal transaction again, a bounded number of times, while it
-// reports errOwnersMoved. The transaction must reset whatever it accumulates on each run,
+// reports errOwnersMoved or errDevicesBusy. The transaction must reset whatever it accumulates on each run,
 // and must act on the identity (credential IDs, profile ID) its first attempt resolved,
 // never on a fresh match by token: a token can be reused by a credential or profile
 // created after the first attempt.
@@ -239,7 +313,10 @@ func retryWithdrawal(run func() error) error {
 		if hook := onWithdrawalAttempt; hook != nil {
 			hook(attempt)
 		}
-		if err = run(); !errors.Is(err, errOwnersMoved) {
+		if errors.Is(err, errDevicesBusy) {
+			time.Sleep(time.Duration(attempt) * devicesBusyBackoff)
+		}
+		if err = run(); !errors.Is(err, errOwnersMoved) && !errors.Is(err, errDevicesBusy) {
 			return err
 		}
 	}

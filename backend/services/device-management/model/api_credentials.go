@@ -471,7 +471,9 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 	// A withdrawal may proceed during closure. It never grants authority.
 	grants := repoint || (request.Enabled.Set && enabled) || request.CredentialType.Set ||
 		request.CredentialId.Set || request.CredentialValue.Set || request.ExpiresAt.Set
-	err = db.Transaction(func(tx *gorm.DB) error {
+	// Owners are taken in ascending order and only the first is waited for (see lockOwners): a
+	// later owner another transaction holds rolls the attempt back, and it runs again from the top.
+	move := func(tx *gorm.DB) error {
 		generations := map[uint]uint{priorDeviceId: source.UnitGeneration}
 		if repoint {
 			generations[device.ID] = targetGeneration
@@ -492,12 +494,21 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 		}
 		slices.Sort(owners)
 		owners = slices.Compact(owners)
-		for _, id := range owners {
-			if gen, ok := generations[id]; grants && ok {
-				if err := AdmitUnit(tx, id, gen); err != nil {
-					return err
-				}
-			} else if _, err := rdb.LockPinned[Device](tx, id, unitLockStrength); err != nil {
+		for i, id := range owners {
+			var err error
+			gen, admit := generations[id]
+			admit = admit && grants
+			switch {
+			case i == 0 && admit:
+				err = AdmitUnit(tx, id, gen)
+			case i == 0:
+				_, err = rdb.LockPinned[Device](tx, id, unitLockStrength)
+			case admit:
+				err = admitLaterUnit(tx, id, gen)
+			default:
+				err = lockLaterDevice(tx, id)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -598,7 +609,8 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 			return api.queueOwedRevocationKicksOnTx(tx, updated.TenantId, movedAnchor, []string{movedFrom})
 		}
 		return nil
-	})
+	}
+	err = retryDevicesBusy(func() error { return db.Transaction(move) })
 	if err != nil {
 		return nil, err
 	}
