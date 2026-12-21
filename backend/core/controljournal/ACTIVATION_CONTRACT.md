@@ -261,6 +261,23 @@ command owner checks the live generation of primary observations and stores
 floors and verdicts at the original placement epoch, with its own purge
 epoch as incarnation and the device owner's as source epoch.
 
+The owner-operation envelope gains exactly one field, and the delivery
+envelope the same one:
+
+* `OwnerOperation.Continuity` and `DeliveryOperation.Continuity` carry the
+  signed statement bytes (`omitempty`, so an envelope without one encodes as
+  before). `openOperation` checks a present statement against the
+  operation's own proof (with a nil erasure epoch), the owner's instance and
+  the floor for the owner's area, and the device floor when the operation
+  carries `DeviceErasureEpoch`.
+* An owner answering through `AnswerControlOperation` or `AnswerDelivery`
+  installs the placement check for every operation, so one that arrives
+  without a statement, with an expired one or with no placement mirror is
+  refused after the lock waits. A transport or writer-admission change that
+  builds on the envelope must forward the collector's fresh statement
+  (`Census.Continuity`) on every owner call and must not add a second route
+  or floor field: the statement is the only source of both.
+
 There is no production transport, mirror hookup or writer admission gate
 in this build. The compiled-off path issues no challenge or statement.
 Placement generation is separate from the route exclusion evidence below.
