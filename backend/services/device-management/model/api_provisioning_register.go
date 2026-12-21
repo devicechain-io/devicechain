@@ -748,11 +748,13 @@ func mapProvisionError(err error) error {
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):
 		return ErrProvisioningFailed
-	case rdb.IsLockNotAvailable(err), errors.Is(err, unitswap.ErrBlocked):
-		// Both are transient: a device-first writer held the row, or the device this request
-		// resolved changed (moved, recreated or swapped) before its lock. A fresh request
-		// resolves again; both transports already answer this sentinel as busy.
+	case rdb.IsLockNotAvailable(err):
 		return ErrX509RenewalBusy
+	case errors.Is(err, unitswap.ErrBlocked):
+		// The device this request resolved changed (moved, recreated or swapped) before its
+		// lock. Nothing was written and a fresh request resolves again, so both transports
+		// answer it as busy; the refusal stays in the chain, so it still reads as blocked.
+		return fmt.Errorf("%w: %w", ErrX509RenewalBusy, err)
 	default:
 		return err
 	}

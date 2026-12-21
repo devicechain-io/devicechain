@@ -501,7 +501,7 @@ func TestReplacementEnableOrderPostgres(t *testing.T) {
 				pid := deleteRacePID(t, ctx, reached)
 				enabled := make(chan error, 1)
 				go func() { enabled <- enable() }()
-				require.Eventually(t, func() bool { return deleteRaceWaiter(db, pid, "%devices%FOR UPDATE%") != 0 }, 5*time.Second, 10*time.Millisecond, "enable must wait on the device")
+				require.Eventually(t, func() bool { return deleteRaceWaiter(db, pid, "%devices%FOR NO KEY UPDATE%") != 0 }, 5*time.Second, 10*time.Millisecond, "enable must wait on the device")
 				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 					return tx.Exec(`SELECT id FROM "device-management".device_credentials WHERE id = ? FOR UPDATE NOWAIT`, late.ID).Error
 				}), "enable took a credential lock before admission")
