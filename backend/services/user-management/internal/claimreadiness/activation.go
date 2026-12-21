@@ -60,11 +60,44 @@ func Attest(ctx context.Context, keys Keys, r cj.ActivationReceipt) ([]byte, err
 	return keys.Sign(ctx, receiptPurpose(r), Statement(r))
 }
 
+// One stored CENSUS signature fixes both primary floors even if the
+// coordinator crashes before the first STAGED answer. Never infer zero
+// from a legacy receipt that lacks either field.
+type censusStatement struct {
+	Receipt json.RawMessage
+	Floors  cj.ErasureFloors
+}
+
+func CensusPayload(r cj.ActivationReceipt, f cj.ErasureFloors) []byte {
+	data, _ := json.Marshal(censusStatement{Statement(r), f})
+	return data
+}
+
+func decodeCensus(payload []byte, r cj.ActivationReceipt) (cj.ErasureFloors, error) {
+	var s censusStatement
+	if json.Unmarshal(payload, &s) != nil || s.Floors.Device < 0 || s.Floors.Command < 0 || !bytes.Equal(payload, CensusPayload(r, s.Floors)) {
+		return cj.ErasureFloors{}, cj.ErrOwnerProof
+	}
+	return s.Floors, nil
+}
+
+func PinnedFloors(db *gorm.DB, keys Keys, r cj.ActivationReceipt) (cj.ErasureFloors, error) {
+	payload, err := keys.Verify(db, cj.PurposeStoredReceipt, r.Evidence)
+	if err != nil {
+		return cj.ErasureFloors{}, err
+	}
+	return decodeCensus(payload, r)
+}
+
 // Authenticate verifies the stored evidence bytes and that they state exactly the stored
 // columns. A signed field this build does not know is refused, not ignored.
 func Authenticate(db *gorm.DB, keys Keys, r cj.ActivationReceipt) error {
 	payload, err := keys.Verify(db, receiptPurpose(r), r.Evidence)
 	if err != nil {
+		return err
+	}
+	if r.Kind == cj.ReceiptCensus {
+		_, err := decodeCensus(payload, r)
 		return err
 	}
 	if r.Kind == cj.ReceiptAbort {
@@ -102,15 +135,17 @@ type Requirement struct {
 type AbortTarget struct {
 	Boot        cj.OwnerBoot
 	Endorsement []byte
-	Floor       int64
 }
 
-// AbortTransport is deliberately absent until both owners implement durable undo.
-// Resolve must independently qualify every writer of the area for abort and
-// return a currently enrolled target and its authoritative local purge floor.
-// Send returns the raw signed answer, never an asserted success flag.
-type AbortTransport interface {
+// Resolve independently qualifies every writer (including leaving replicas)
+// and selects a live process. Only Probe returns signed primary evidence.
+type Discovery interface {
 	Resolve(context.Context, Census, cj.ActivationProof, string) (AbortTarget, error)
+	Probe(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
+}
+
+type AbortTransport interface {
+	Discovery
 	Send(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
 }
 
@@ -225,6 +260,10 @@ func (c Census) Hash() []byte {
 // Never use a partial inventory to establish a new proof round.
 func (c Census) HasOwnerInventory(area string) bool {
 	return (area == cj.DeviceManagement || area == cj.CommandDelivery) && c.writerHash(area) != nil
+}
+
+func (c Census) SameInventory(other Census, area string) bool {
+	return c.HasOwnerInventory(area) && bytes.Equal(c.writerHash(area), other.writerHash(area))
 }
 
 func (c Census) writerHash(areas ...string) []byte {

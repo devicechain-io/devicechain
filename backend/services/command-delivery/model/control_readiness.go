@@ -51,17 +51,22 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 				return err
 			}
 			key := dispatchEpoch(tenant, placement, incarnation)
+			route, err := api.floorRoute(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			key.pin = route.Pin
 			var floor commandControlFloor
 			err = floorAt(tx.Where("tenant_id = ?", tenant), key).Take(&floor).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 			out.Floor = controljournal.FloorVersion(control.ClaimFloor{
-				Tenant: floor.TenantId, Group: placement.Group, Placement: floor.PlacementEpoch,
+				Tenant: floor.TenantId, Group: placement.Group, Placement: route.Live,
 				Incarnation: floor.SourceEpoch, Presence: floor.Presence, Generation: floor.Generation,
 				CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt,
 			})
-			out.FloorCurrent = readinessFloorCurrent(floor, now)
+			out.FloorCurrent = readinessFloorCurrent(floor, now) && (route.Floors == nil || floor.SourceEpoch == route.Floors.Device)
 			if err := commandRouteEvidence(tx, out); err != nil {
 				return err
 			}

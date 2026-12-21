@@ -188,7 +188,8 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
-	shadow *shadowSender
+	PlacementMirror controljournal.PlacementMirror
+	shadow          *shadowSender
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
 	dispatchScanRotation *scanRotation
 	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's

@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	j "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -234,4 +235,46 @@ func TestClaimsV20DMHoldStopsExistingRevision(t *testing.T) {
 	_, err = pod.PlaceControlHold(e.ctx, req)
 	require.NoError(t, err, "a pending claim must still settle")
 	require.Error(t, send(), "reopening the claim seal must leave the delivery hold intact")
+}
+
+func TestClaimsV20DMContinuity(t *testing.T) {
+	_, err := new(Api).AnswerControlFloor(t.Context(), nil, nil)
+	require.ErrorIs(t, err, errControlDeferred)
+	e := claimsPost(t)
+	api, ctx := e.api, e.ctx
+	op := ownerFixture(ctx, 18, 4, control.ModeShadow)
+	db := api.RDB.DB(ctx)
+	proof := op.ActivationProof
+	proof.ErasureEpoch = nil
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	table := partition.NewTable(2)
+	table.Generation = 11
+	s := j.Continuity{ActivationProof: proof, Instance: "instance", FirstEpoch: 17, FromGeneration: 0, VPartition: table.VPartition("instance", op.TenantId), Generation: 11, IssuedAt: now, Deadline: now.Add(20 * time.Second)}
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	signed := func(s j.Continuity) context.Context {
+		raw, err := s.Encode()
+		require.NoError(t, err)
+		evidence, err := j.SignActivationEvidence(j.PurposeContinuity, key, raw)
+		require.NoError(t, err)
+		return j.WithContinuity(ctx, "instance", func() partition.Table { return table }, func(string) (ed25519.PublicKey, error) { return key.Public().(ed25519.PublicKey), nil }, evidence)
+	}
+	s.Floors = &j.ErasureFloors{}
+	apply := signed(s)
+	floor, _, err := api.probeControlFloor(apply, s, nil)
+	require.NoError(t, err)
+	require.True(t, floor.Known && floor.Epoch.IsZero())
+	table.Generation++
+	require.Error(t, recoveryStep(t, api, apply, op, j.ReceiptStaged))
+	table.Generation--
+	require.NoError(t, recoveryStep(t, api, apply, op, j.ReceiptStaged))
+	_, _, err = api.probeControlFloor(apply, s, nil)
+	require.NoError(t, err)
+	var undo j.ActivationUndo
+	require.NoError(t, db.Take(&undo).Error)
+	require.NoError(t, db.Where("tenant_id = ?", op.TenantId).Delete(&j.ActivationUndo{}).Error)
+	_, _, err = api.probeControlFloor(apply, s, nil)
+	require.Error(t, err)
+	require.NoError(t, db.Create(&undo).Error)
+	_, err = api.ApplyControlOperation(apply, abortRequest(t, op, "cancel"))
+	require.NoError(t, err)
 }
