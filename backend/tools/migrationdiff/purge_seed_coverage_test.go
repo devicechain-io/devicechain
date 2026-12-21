@@ -63,6 +63,7 @@ func tenantRowCounts() []seededLocation {
 		{"device-management.control_hold_intents", `"device-management".control_hold_intents`, "tenant_id = ?", 1},
 		{"user-management.iam_control_shadow_receipts", `"user-management".iam_control_shadow_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_returns", `"user-management".iam_control_activation_returns`, "tenant_id = ?", 1},
+		{"user-management.iam_control_placement_intervals", `"user-management".iam_control_placement_intervals`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_requests", `"user-management".iam_control_activation_requests`, "tenant_id = ?", 1},
 		{"user-management.iam_control_activation_receipts", `"user-management".iam_control_activation_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policy_versions", `"user-management".iam_agent_policy_versions`, "tenant_id = ?", 1},
