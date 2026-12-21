@@ -22,17 +22,25 @@ Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
 sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
 de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
+usa la misma solicitud y los mismos archivos.
+Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
+y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
+La solicitud queda usada. Una rotación comprometida no se puede abortar.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
 通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
 提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
 用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
 signing 在离线状态下生成新的密封密钥。
 两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
 结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
-重试时使用同一请求和相同输入。`},
+重试时使用同一请求和相同输入。
+在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
+CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
+该请求仍视为已使用。泄露后的轮换无法中止。`},
 	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
 	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
 	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},
+	{"Preview. Undo an unfinished rotation that has not switched a credential", "Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial", "预览。撤销尚未切换任何凭据的未完成轮换"},
 	{"Preview. Replace signing trust and invalidate all sessions and built-in grants", "Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas", "预览。替换签名信任并使所有会话和内置账号授权失效"},
 	{english: providerUpgradeShort,
 		spanish: "Vista previa. Actualizar una consola de proveedor administrada con dcctl",

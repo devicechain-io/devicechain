@@ -31,6 +31,7 @@ every ID already on `main`.
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
 | 20270410000011 | user-management | admission policy guard for open epochs |
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
+| 20270413000051 | command-delivery | durable route exclusion records |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -470,8 +471,55 @@ names a setting and how many objects hold it, dormant definitions and
 disabled devices included. It never names one of them: an operator without
 the tenant's read authorities sees it. A count of zero cannot establish that
 already issued responses, packets or download capabilities have drained. This
-build supplies no positive production drain proof for these routes.
-Only protocol tests simulate a tenant with all exclusions established.
+build supplies no positive production drain proof for these routes, and no
+endpoint carries a closure yet. Only protocol tests simulate a tenant with
+all exclusions established.
+
+**Command-delivery's two routes have a durable record.**
+`control_route_exclusions` holds one row per tenant and route, keyed by
+generation and bound to placement group, placement epoch and erasure epoch.
+Only a build that can enforce writes or reads it: with enforcement compiled
+off, `CloseCommandRoute`, `SettleCommandRoute` and `ReopenCommandRoute` all
+refuse with `ErrCommandRouteClosureUnavailable` before touching the table (an
+off build must not settle or lift a closure its claims ignore), and a legacy claim issues exactly the statements it did before the record
+existed, so a dormant build gains no dependency on the table.
+`CloseCommandRoute` writes CLOSING under the route's exclusive advisory lock.
+Each legacy claim takes the same lock shared, then reads the row in a later
+statement under READ COMMITTED, before its UPDATE. Both waits are bounded
+(500ms); a claim that cannot read the record in time fails closed with
+`ErrCommandRouteBusy` and takes nothing. So when the closure returns, every
+claim that took the route has committed, and every later one is refused with
+`ErrCommandRouteExcluded`. `SettleCommandRoute` moves CLOSING to CLOSED only
+when no command of the tenant is SENT, and stores a digest of what it
+attests. The count is tenant-wide: a broker or HTTP pull delivery that is
+SENT holds the settlement too, because the store cannot tell them apart. A
+tenant whose commands keep flowing can therefore stay CLOSING, which refuses
+the route and proves nothing. Settling needs a moment with nothing SENT:
+every command answered, cancelled or reconciled by the stranded-command
+pass, and none sent meanwhile. Readiness reports the route excluded only for
+a CLOSED row whose digest matches and whose binding is the tenant's current
+one. Settling a CLOSED row whose digest no longer matches returns
+`ErrCommandRouteEvidenceInvalid`; closing it again restarts it CLOSING at a
+new generation, so the refusal holds while it settles again. A purge sweeps the row. A stale row still refuses claims until it is
+closed again at a new generation. `ReopenCommandRoute` also takes the owner
+lock, after the route lock, and refuses while the tenant has a stage, an
+outstanding delivery hold (a returned one is history), a policy other than plain SHADOW, or an identity not released
+to SHADOW. So once the stage exists the closure holds through release.
+PREPARE does not reread the record: a reopen that commits after readiness
+read CLOSED and before the stage is installed is caught only by the next
+census, which then refuses to advance, and the tenant stays staged until the
+route is closed and settled again or the activation is aborted. Closing that
+gap is listed below, before enforcement. A
+previous-release pod does not know the record. The census refuses
+activation while one runs, and GRANTS_CLEAR at the stage still requires
+every SENT row to settle. A caller may still hold a command it took before
+the closure that has since left SENT. Nothing recalls it.
+
+The record fences only `markCommandSent` and `confirmCommandDispatch`. It
+does not touch the broker's own claims (sweep, nudge, publish retry, batch
+members), HTTP pull and reclaim, MQTT 5 writes from a queue, or reserved
+handoff. HTTP_PULL and MQTT5 keep their own exclusion requirements below,
+and nothing in this record satisfies them.
 
 | Route | Delivery boundary |
 | --- | --- |
@@ -518,6 +566,7 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
+* Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Wire authenticated discovery, independent placement mirrors and renewal on every delivery and refresh path. Qualify the complete inventory through replacement and retirement before enabling. A non-home database still needs per-shard purge and migration guarantees.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.

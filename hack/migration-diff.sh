@@ -387,7 +387,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 97 34 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 112 37 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -528,12 +528,13 @@ stage_claims_journal() {
   echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
   if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|CrashReplayAndPurge)$' ./model 2>&1)"; then
+      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres)$' ./model 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge; do
+  for witness in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge RouteExclusionPostgres \
+      RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres; do
     if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
       exit 1
@@ -588,7 +589,7 @@ stage_instance_logins() {
   echo "==> Running dcctl's per-instance database suite"
   if ! dcctl_db_out="$(cd "$ROOT/backend/cli" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
-      go test -count=1 -timeout 10m -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession' ./bootstrap 2>&1)"; then
+      go test -count=1 -timeout 10m -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession|ProviderAbortProofPostgres' ./bootstrap 2>&1)"; then
     printf '%s\n' "$dcctl_db_out"
     echo "dcctl's per-instance database suite FAILED" >&2
     exit 1
@@ -625,6 +626,18 @@ stage_instance_logins() {
            TestInstanceDatabaseBridgeWriterIsolation \
            TestInstanceDatabaseFenceTakeoverLeavesNoSchemaOrConnect; do
     if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
+      echo "dcctl's per-instance database suite did not run $t" >&2
+      exit 1
+    fi
+  done
+  # The provider rotation abort's proof, run as production composes it against both
+  # provider databases behind verified TLS. Subtests are named: one per credential.
+  for t in TestProviderAbortProofPostgres \
+           TestProviderAbortProofPostgres/identity-db \
+           TestProviderAbortProofPostgres/fleet-db \
+           TestProviderAbortProofPostgres/adoption \
+           TestProviderAbortProofPostgres/signing; do
+    if ! grep -q -- "--- PASS: $t " <<<"$dcctl_db_out"; then
       echo "dcctl's per-instance database suite did not run $t" >&2
       exit 1
     fi

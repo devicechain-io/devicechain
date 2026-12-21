@@ -289,9 +289,10 @@ jobs:
           echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg) runner=${RUNNER_NAME}"
           docker ps --format '{{.Names}} {{.Image}}'
 
-      - name: Build the PostgreSQL 17 operand
+      - name: Prepare the PostgreSQL 17 operand
         if: matrix.pg == 17
-        run: deploy/images/timescaledb/build.sh operand:ci
+        # Pull the published operand by digest; build only if the tag is unpublished (hack/operand-image-ci.sh).
+        run: bash hack/operand-image-ci.sh operand:ci
 
       - name: Seed and measure reported counts
         working-directory: backend/services/device-management

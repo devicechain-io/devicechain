@@ -67,7 +67,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 				CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt,
 			})
 			out.FloorCurrent = readinessFloorCurrent(floor, now) && (route.Floors == nil || floor.SourceEpoch == route.Floors.Device)
-			if err := commandRouteEvidence(tx, out); err != nil {
+			if err := commandRouteEvidence(tx, out, key); err != nil {
 				return err
 			}
 			out.VerdictsCurrent, err = readinessVerdicts(tx, key, floor, now)
@@ -172,7 +172,11 @@ func currentControlDecision(d control.Decision, readAt time.Time, floor commandC
 // Use the command rows in the owner's full readiness snapshot. A retained
 // SENT nonce is actionable even if a previous adapter disconnected. The
 // absence of a row cannot disprove a claim already returned in a response.
-func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) error {
+func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, key dispatchTenantEpoch) error {
+	excluded, err := excludedCommandRoutes(tx, key)
+	if err != nil {
+		return err
+	}
 	for _, check := range []struct {
 		route, operation string
 		statuses         []string
@@ -180,6 +184,12 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) er
 		{"MARK_COMMAND_SENT", "markCommandSent", claimableStatusStrings()},
 		{"CONFIRM_COMMAND_DISPATCH", "confirmCommandDispatch", []string{CommandSent.String()}},
 	} {
+		// A closed route is refused for this tenant. What it handed out earlier
+		// has settled, and nothing can take another command through it.
+		if excluded[check.route] {
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Excluded: true})
+			continue
+		}
 		subject, err := controljournal.RouteSubject("command:claim ("+check.operation+"), commands it can take",
 			tx.Model(&Command{}).Where("tenant_id = ? AND status IN ?", out.Tenant, check.statuses))
 		if err != nil {

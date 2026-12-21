@@ -1177,15 +1177,19 @@ describe('opt-in map markers', () => {
     await screen.findByText(/Geofences · Main yard/);
     expect(source.readMapGeofences).toHaveBeenCalledWith(['invalid', 'missing', 'yard']);
     expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
-    expect(m.fenceData).toHaveBeenLastCalledWith({
+    // The layer is written by a passive effect that can flush after the text it accompanies is visible.
+    await waitFor(() => expect(m.fenceData).toHaveBeenLastCalledWith({
       type: 'FeatureCollection',
       features: [{ type: 'Feature', geometry: JSON.parse(geometry).geometry, properties: { name: 'Main yard' } }],
-    });
+    }));
 
     view.rerender(board('other'));
-    await screen.findByText('Some selected geofences are unavailable');
-    expect(screen.queryByText(/Main yard/)).toBeNull();
-    expect(m.fenceData).toHaveBeenLastCalledWith({ type: 'FeatureCollection', features: [] });
+    // The notice is already on screen before the rerender, so wait for the withdrawal itself.
+    await waitFor(() => {
+      expect(screen.queryByText(/Main yard/)).toBeNull();
+      expect(m.fenceData).toHaveBeenLastCalledWith({ type: 'FeatureCollection', features: [] });
+    });
+    expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
     expect(screen.getAllByTestId('map-marker').length).toBeGreaterThan(0);
     expect(m.maps).toHaveLength(1);
   });
