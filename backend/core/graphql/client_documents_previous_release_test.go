@@ -60,6 +60,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "listDevices",
 		Why:    "Unfiltered lists omit the new criteria. An older pod's refusal of an applied eSIM filter leaves the selected filters in place and tells the caller to clear them or retry. The export cannot silently broaden the criteria.",
 	},
+	"frontend/apps/console/src/gql/device-state/graphql.ts#DeviceStateCount": {
+		Probe:  "frontend/apps/console/src/lib/api/device-state.ts",
+		Symbol: "countDeviceStates",
+		Why:    "The count names only pageNumber, pageSize and active, which every pod serves; it never sends presenceSource. The document shares the criteria type the new argument was added to, which is all the gate sees.",
+	},
+	"frontend/apps/console/src/gql/device-state/graphql.ts#DeviceStatesPage": {
+		Probe:  "frontend/apps/console/src/lib/api/device-state.ts",
+		Symbol: "PRESENCE_SOURCE_REFUSAL",
+		Why:    "Only the Disconnected filter names presenceSource; Online and Offline send the older criteria and work against any pod. An older pod's refusal of that one input field becomes PresenceFilterUnavailable, and the list tells the user to retry once the upgrade completes rather than showing an unfiltered list.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceESIM": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "DEVICE_ESIM_REFUSALS",
