@@ -216,7 +216,8 @@ func withheldReplacementIdentity(o Observations) error {
 }
 
 // withheldReplacementCredential holds that the refusal left the original credential enabled on the
-// gauge and still accepted by ingress, with readings stored after the refusal.
+// gauge and still accepted by ingress, wrote no credential under the token the request named for
+// the incoming unit, and readings were stored after the refusal.
 func withheldReplacementCredential(o Observations) error {
 	w, err := withheldDeclaration(o)
 	if err != nil {
@@ -227,6 +228,11 @@ func withheldReplacementCredential(o Observations) error {
 	c, ok := s.Credentials[original]
 	if !ok || !c.Enabled || c.Device.Token != sim.HarborpulseReplacementDevice {
 		return fmt.Errorf("original credential %s is missing, disabled or on another device although the replacement was refused", original)
+	}
+	// The refused request named the incoming unit's credential; a refusal that still wrote it is a
+	// half-done swap even with the original left enabled.
+	if requested := sim.HarborpulseReplacementRequestedCredential(sim.HarborpulseReplacementDevice); s.Credentials[requested].Token != "" {
+		return fmt.Errorf("the refused replacement left the requested incoming credential %s in place", requested)
 	}
 	if s.ProbeStatus != http.StatusAccepted {
 		return fmt.Errorf("original credential ingress probe=%d, want 202", s.ProbeStatus)
@@ -348,7 +354,7 @@ func readReplacement(ctx context.Context, r *Reader, o *Observations) error {
 	case w != nil:
 		// Refused: the original credential is the one to read back and probe.
 		original, _ := sim.DeriveDeviceCredential(r.seed, sim.HarborpulseReplacementDevice)
-		tokens = append(tokens, original)
+		tokens = append(tokens, original, sim.HarborpulseReplacementRequestedCredential(sim.HarborpulseReplacementDevice))
 	default:
 		return nil
 	}

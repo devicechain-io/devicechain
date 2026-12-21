@@ -95,20 +95,29 @@ func CheckUnitVeto(db *gorm.DB) error {
  SELECT 1 FROM pg_catalog.pg_trigger t
  JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
  JOIN pg_catalog.pg_language l ON l.oid=p.prolang
- WHERE t.tgrelid='"device-management".device_replacements'::regclass
+ WHERE t.tgrelid=to_regclass('"device-management".device_replacements')
  AND t.tgname='block_unprepared_replacement' AND t.tgenabled='A'
  AND t.tgtype=7 AND t.tgqual IS NULL AND t.tgnargs=0
- AND p.oid='"device-management".block_unprepared_replacement()'::regprocedure
+ AND p.oid=to_regprocedure('"device-management".block_unprepared_replacement()')
  AND l.lanname='plpgsql' AND NOT p.prosecdef AND p.provolatile='v'
  AND p.proconfig IS NULL AND p.prosrc=?)`, unitOperationBody).Scan(&installed).Error
 	if err != nil {
 		return err
 	}
 	if !installed {
-		return errors.New("replacement journal veto is missing, not ENABLE ALWAYS, or incompatible: re-arm it with " +
-			"ALTER TABLE \"device-management\".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement " +
-			"signed in as the instance's database owner, or, if the trigger is missing, delete the row with id 20270410000033 " +
-			"from device_management_migrations so the upgrade reinstalls it; then run dcctl upgrade again")
+		return errors.New(unitVetoRepair)
 	}
 	return nil
 }
+
+// unitVetoRepair is what CheckUnitVeto answers whenever the veto is not exactly the one migration
+// 20270410000033 installs: missing (trigger or function), not ENABLE ALWAYS, or drifted (another
+// event, a condition, or another function body). The catalog lookups use to_regclass and
+// to_regprocedure, so a missing function reaches this message instead of a cast error.
+const unitVetoRepair = "replacement journal veto is missing, not ENABLE ALWAYS, or altered. " +
+	"If the trigger and function are otherwise intact and only switched off, re-arm it, signed in as the instance's database owner: " +
+	`ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement. ` +
+	"If the trigger or its function is missing, or either was changed (another event, a condition or another function body), " +
+	"ENABLE ALWAYS does not help: have the upgrade reinstall both by deleting exactly one row, " +
+	`DELETE FROM "device-management".device_management_migrations WHERE id = '20270410000033' (it must report DELETE 1), ` +
+	"then run dcctl upgrade again; the preflight re-applies the migration and checks the veto before any pod rolls"

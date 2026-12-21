@@ -19,10 +19,11 @@ headroom the instance login is sized with: no pod has surged yet while a pre-upg
 
 THE TARGET'S DOCUMENT, UNDER ONE NAME. Under instance.existingSecret (dcctl's way) dcctl writes the
 reduction from the configuration it is installing, before the release, and states its sha256 as
-instance.areaMigrateConfigChecksums.device-management, which becomes the pod's annotation. The
-chart cannot read that Secret, and an upgrade driven by Helm alone is not supported, so it does not
-refuse a release without the value: the volume is optional, and a Job whose Secret is missing
-stops at once naming it, which fails the upgrade before any pod rolls. With inline config the chart renders
+instance.areaMigrateConfigChecksums.device-management. The chart cannot read that Secret, so a
+release without the value is refused here, naming the Secret. The digest is also handed to the Job,
+which hashes the document it mounts and refuses to connect when the two differ: a stale document
+that still parses, pointing at another database, fails before it touches one. The volume stays
+optional, so a Secret that is missing stops the Job with a message naming it. With inline config the chart renders
 the same reduction of the target's values under the same name, as a hook-scoped Secret. Either way
 the Job reads the database settings of the release being installed, not of the one it replaces.
 
@@ -35,7 +36,10 @@ serve as usual.
 {{- $migrateSum := "" -}}
 {{- if .Values.instance.existingSecret -}}
 {{- $migrateSum = get (.Values.instance.areaMigrateConfigChecksums | default dict) "device-management" | default "" -}}
-{{- if and $migrateSum (not (regexMatch "^[0-9a-f]{64}$" $migrateSum)) -}}
+{{- if not $migrateSum -}}
+{{- fail (printf "instance.existingSecret is set, so instance.areaMigrateConfigChecksums.device-management must be set too: the sha256 of the `instance` document in Secret %s, which the replacement preflight Job mounts and checks before it connects. That Secret holds the instance document reduced to its database configuration (persistence.rdb), and the chart cannot create it from an external Secret. Run the upgrade with `dcctl upgrade` (or install with `dcctl install`), which writes the Secret and sets this value." $configSecret) -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{64}$" $migrateSum) -}}
 {{- fail (printf "instance.areaMigrateConfigChecksums.device-management must be a sha256 digest, 64 lowercase hex characters, and is %q. It becomes a pod annotation." $migrateSum) -}}
 {{- end -}}
 {{- else -}}
@@ -80,7 +84,7 @@ spec:
         {{- include "devicechain.instanceLabels" . | nindent 8 }}
         devicechain.io/component: replacement-preflight
       annotations:
-        checksum/instance-secret: {{ $migrateSum | default "none" | quote }}
+        checksum/instance-secret: {{ $migrateSum | quote }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -98,6 +102,8 @@ spec:
           {{- end }}
           args: ["replacement-preflight"]
           env:
+            - name: DC_REPLACEMENT_PREFLIGHT_DOCUMENT_SHA256
+              value: {{ $migrateSum | quote }}
             - name: DC_INSTANCE_ID
               value: {{ .Values.instance.id | quote }}
             - name: DC_MICROSERVICE_ID

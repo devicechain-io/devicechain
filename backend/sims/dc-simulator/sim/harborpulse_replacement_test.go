@@ -306,6 +306,25 @@ func TestHarborpulseReplacementWithheldDefectRetiresTheOriginal(t *testing.T) {
 	}
 }
 
+// The requested-credential control writes the incoming credential the refused request named, and
+// nothing else; without the control a refused swap creates no credential at all.
+func TestHarborpulseReplacementWithheldDefectCreatesTheRequestedCredential(t *testing.T) {
+	s, rt, f := replacementWithheldSetup(t)
+	if err := s.replacementBeat(context.Background(), rt, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.creates != 0 {
+		t.Fatalf("a refused swap created %d credentials", f.creates)
+	}
+	s, rt, f = replacementWithheldSetup(t, HarborpulseDefectReplacementRequestedCredentialCreated)
+	if err := s.replacementBeat(context.Background(), rt, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.creates != 1 || s.s5Ledger().ReplacementWithheld == nil || !f.enabled[rt.Devices[0].CredentialToken] {
+		t.Fatalf("the control created %d credentials, ledger %+v", f.creates, s.s5Ledger())
+	}
+}
+
 // Any other failure, and the withheld refusal on a build that is expected to replace, stay loud:
 // no declaration, and the next beat tries again.
 func TestHarborpulseReplacementUnexpectedRefusalIsRetried(t *testing.T) {

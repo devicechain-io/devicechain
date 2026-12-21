@@ -126,6 +126,24 @@ func TestReplacementOldWriterVetoPostgres(t *testing.T) {
 			return tx.Exec(`ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement`).Error
 		}))
 	}
+	// Drift ENABLE ALWAYS cannot repair: another event, or the function gone. The check answers
+	// with the repair (never a regprocedure cast error), and the documented repair, deleting the
+	// one migration row and re-running the chain, restores the veto.
+	for _, drift := range []string{
+		`CREATE OR REPLACE TRIGGER block_unprepared_replacement BEFORE UPDATE ON "device-management".device_replacements
+ FOR EACH ROW EXECUTE FUNCTION "device-management".block_unprepared_replacement()`,
+		`DROP FUNCTION "device-management".block_unprepared_replacement() CASCADE`,
+	} {
+		require.NoError(t, sys.Exec(drift).Error)
+		err := schema.CheckUnitVeto(sys)
+		require.Error(t, err, drift)
+		require.Contains(t, err.Error(), `DELETE FROM "device-management".device_management_migrations WHERE id = '20270410000033'`)
+		deleted := sys.Exec(`DELETE FROM "device-management".device_management_migrations WHERE id = '20270410000033'`)
+		require.NoError(t, deleted.Error)
+		require.EqualValues(t, 1, deleted.RowsAffected)
+		require.NoError(t, mgr.ExecuteInitialize(context.Background()))
+		require.NoError(t, schema.CheckUnitVeto(sys), "the repair did not restore the veto after %s", drift)
+	}
 	attempt(true, true)
 	require.NoError(t, api.exchangeUnit(ctx, op))
 	attempt(false, false)

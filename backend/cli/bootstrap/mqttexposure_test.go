@@ -364,10 +364,11 @@ func renderUnderExistingSecret(t *testing.T, mode string, confirmed *bool) error
 	}
 	vals := map[string]interface{}{
 		"instance": map[string]interface{}{
-			"id":                     "dctest",
-			"existingSecret":         "dci-dctest-config",
-			"existingSecretChecksum": strings.Repeat("a", 64),
-			"existingRootKeySecret":  "dci-dctest-root-key",
+			"id":                         "dctest",
+			"existingSecret":             "dci-dctest-config",
+			"existingSecretChecksum":     strings.Repeat("a", 64),
+			"existingRootKeySecret":      "dci-dctest-root-key",
+			"areaMigrateConfigChecksums": map[string]interface{}{"device-management": strings.Repeat("d", 64)},
 		},
 		"ingress":      map[string]interface{}{"enabled": true, "controller": "gateway", "host": "dc.example.com"},
 		"mqttExposure": mqtt,

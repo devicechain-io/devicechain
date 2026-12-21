@@ -136,6 +136,7 @@ func HarborpulseDefects() []string {
 		HarborpulseDefectMQTTUnreachable, HarborpulseDefectNightDimAllLights,
 		HarborpulseDefectOTACapThree, HarborpulseDefectOTAFailureDisabled, HarborpulseDefectOTAGroupMissingCharger, HarborpulseDefectOTASignatureOmitted, HarborpulseDefectRefuseDerate,
 		HarborpulseDefectReplacementNewDevice, HarborpulseDefectReplacementOldCredentialLeftLive,
+		HarborpulseDefectReplacementRequestedCredentialCreated,
 		HarborpulseDefectSilenceNorthLamp, HarborpulseDefectSuppressionWrongDevice, HarborpulseDefectTruckStaysHome, HarborpulseDefectUnscopedWatch,
 		HarborpulseDefectUnsignedWebhook, HarborpulseDefectWrongWellDepth,
 	}
@@ -170,6 +171,7 @@ type harborDefects struct {
 	otaSignatureOmitted, otaGroupMissingCharger, otaCapThree, otaFailureDisabled bool
 	burstDropOn429                                                               bool
 	replacementNewDevice, replacementOldCredentialLeftLive                       bool
+	replacementRequestedCredentialCreated                                        bool
 	suppressionWrongDevice                                                       bool
 	names                                                                        []string
 }
@@ -203,6 +205,8 @@ func (s *harborpulse) ConfigureScenario(o ScenarioOptions) error {
 			d.replacementNewDevice = true
 		case HarborpulseDefectReplacementOldCredentialLeftLive:
 			d.replacementOldCredentialLeftLive = true
+		case HarborpulseDefectReplacementRequestedCredentialCreated:
+			d.replacementRequestedCredentialCreated = true
 		case HarborpulseDefectBurstDropOn429:
 			d.burstDropOn429 = true
 		case HarborpulseDefectOTASignatureOmitted:

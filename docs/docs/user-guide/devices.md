@@ -504,13 +504,18 @@ change: every credential the old unit could use is disabled and a new one is iss
 unit, and the old unit's [eSIM inventory](#esim-inventory) is cleared until the new unit reports
 its own or an operator records it.
 
-**Replacing a unit is not available in this release.** The tab shows a notice and the
+**A supported replacement is not available in this release.** The tab shows a notice and the
 **Replace unit** button is disabled, and the API refuses the request. Replacement comes back once
 every service that can still act on the old unit, such as command delivery and updates, can close
-its work for the swap first. Until then, to take a failed unit out of service, disable its
-credentials on the **Credentials** tab and issue new ones for the new unit.
+its work for the swap first.
 
-<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it is the replacement history, with the columns Replaced, By, Reason, New unit and Credentials retired." />
+Do not put new hardware behind an existing device by issuing it new credentials yourself. That
+skips the closure a replacement performs: commands and updates meant for the old unit can still
+reach the new one, and the old unit's eSIM inventory stays on the device. To contain a failed or
+lost unit, disable its credentials on the **Credentials** tab. That stops it from connecting and
+does nothing else.
+
+<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it, the history reads 'This device has never been replaced.'" />
 
 The table lists earlier replacements: when, by whom, why, the new unit and how many credentials
 were retired.

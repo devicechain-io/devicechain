@@ -87,6 +87,17 @@ func TestEachS5ReplacementControlModelsLiveEvidenceWhileWithheld(t *testing.T) {
 			d.s5.Replacement.ProbeStatus = 401
 		})
 	})
+	t.Run(sim.HarborpulseDefectReplacementRequestedCredentialCreated, func(t *testing.T) {
+		// The refusal is recorded and the original stays live, yet the incoming credential the
+		// request named was written: a half-done swap the original's checks alone would pass.
+		evaluateOneRed(t, InvReplacementCredential, "requested incoming credential", func(d *day) {
+			d.cleanReplacementWithheld()
+			requested := sim.HarborpulseReplacementRequestedCredential(sim.HarborpulseReplacementDevice)
+			c := ReplacementCredential{Token: requested, Enabled: true}
+			c.Device.Token = sim.HarborpulseReplacementDevice
+			d.s5.Replacement.Credentials[requested] = c
+		})
+	})
 	t.Run(sim.HarborpulseDefectReplacementNewDevice, func(t *testing.T) {
 		// The declared replacement also voids the refusal the credential invariant judges.
 		evaluateRed(t, InvReplacementIdentity, "withheld", []string{InvReplacementCredential}, func(d *day) {

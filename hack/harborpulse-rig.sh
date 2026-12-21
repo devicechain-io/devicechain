@@ -109,8 +109,10 @@
 #   burst-drop-on-429   --scenario-defect burst-drop-on-429   burst-caught-up
 #   replacement-new-device --scenario-defect replacement-new-device replacement-identity
 #   replacement-old-credential-left-live --scenario-defect replacement-old-credential-left-live replacement-credential
+#   replacement-requested-credential-created --scenario-defect replacement-requested-credential-created replacement-credential
 #     (withheld build: new-device declares a replacement the build refused; left-live retires the
-#     original credential after the refusal; each still turns its invariant red)
+#     original credential after the refusal; requested-credential-created writes the incoming
+#     credential the refused request named; each turns its invariant red)
 #   attribute-not-updated --scenario-defect attribute-not-updated attribute-threshold-moves
 #   downlink-nack       --scenario-defect downlink-nack       downlink-acknowledged
 #   backfill-wrong-window --scenario-defect backfill-wrong-window backfill-completes
@@ -339,6 +341,7 @@ runs=(
   "burst-drop-on-429|--scenario-defect burst-drop-on-429|burst-caught-up"
   "replacement-new-device|--scenario-defect replacement-new-device|replacement-identity"
   "replacement-old-credential-left-live|--scenario-defect replacement-old-credential-left-live|replacement-credential"
+  "replacement-requested-credential-created|--scenario-defect replacement-requested-credential-created|replacement-credential"
   "mqtt-wrong-topic|--scenario-defect mqtt-wrong-topic|charger-mqtt-stored"
   "x509-revocation-skipped|--scenario-defect x509-revocation-skipped|charger-x509-admitted"
   "mqtt-never-disconnect|--scenario-defect mqtt-never-disconnect|connectivity-alarm"
@@ -450,7 +453,7 @@ observer_grant() {
 offline_controls() {
   say "offline controls (no cluster)"
   (cd "$repo_root/backend/sims/dc-simulator" &&
-    go test -count=1 -timeout 15m -run 'TestCleanDayPassesEveryInvariant|TestEachControlTurnsExactlyItsInvariantRed|TestEachS3ControlTurnsExactlyItsInvariantRed|TestEachS3bControlTurnsExactlyItsInvariantRed|TestEachS4ControlTurnsExactlyItsInvariantRed|TestEachS5OTAControlModelsLiveEvidence|TestEachS5BurstControlModelsLiveEvidence|TestEachS5ReplacementControlModelsLiveEvidence|TestS5ReplacementWithheldStateIsJudged|TestHarborpulseReplacementWithheld|TestHarborpulseReplacementUnexpectedRefusalIsRetried|TestWithoutASinkTheSinkInvariantsAreNotJudged|TestCorrelationJudgesANonFiringRed|TestCoverageRefusesAGapATierCouldHideIn|TestFoldedDecodeFailures|TestFoldedGrowthOfOne|TestNotificationAttemptsAreJudgedOnTheWatchedDayOnly|TestDutyMailIsAttributed|TestMaintenance|TestHarborLamp|TestPreview' ./scenarioverify/ ./sim/ >/dev/null &&
+    go test -count=1 -timeout 15m -run 'TestCleanDayPassesEveryInvariant|TestEachControlTurnsExactlyItsInvariantRed|TestEachS3ControlTurnsExactlyItsInvariantRed|TestEachS3bControlTurnsExactlyItsInvariantRed|TestEachS4ControlTurnsExactlyItsInvariantRed|TestEachS5OTAControlModelsLiveEvidence|TestEachS5BurstControlModelsLiveEvidence|TestEachS5ReplacementControlModelsLiveEvidence|TestS5ReplacementWithheldStateIsJudged|TestHarborpulseReplacementWithheld|TestHarborpulseReplacementWithheldDefectCreatesTheRequestedCredential|TestHarborpulseReplacementUnexpectedRefusalIsRetried|TestWithoutASinkTheSinkInvariantsAreNotJudged|TestCorrelationJudgesANonFiringRed|TestCoverageRefusesAGapATierCouldHideIn|TestFoldedDecodeFailures|TestFoldedGrowthOfOne|TestNotificationAttemptsAreJudgedOnTheWatchedDayOnly|TestDutyMailIsAttributed|TestMaintenance|TestHarborLamp|TestPreview' ./scenarioverify/ ./sim/ >/dev/null &&
     go test -count=1 -timeout 15m ./scenariosink/ >/dev/null) ||
     fail "the verifier's or the sink's own controls failed (go test ./scenarioverify/ ./scenariosink/ in backend/sims/dc-simulator)"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -timeout 15m -run 'TestEachS6ControlTurnsExactlyItsInvariantRed|TestS6|TestHarborpulseS6' ./scenarioverify/ ./sim/ >/dev/null) || fail "S6 controls failed"

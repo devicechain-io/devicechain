@@ -541,14 +541,18 @@ grupos. Cambian dos cosas: se deshabilitan todas las credenciales que podía usa
 y se emite una nueva para la unidad nueva, y se borra el [inventario eSIM](#esim-inventory) de la
 unidad anterior hasta que la unidad nueva informe el suyo o un operador lo registre.
 
-**La sustitución de una unidad no está disponible en esta versión.** La pestaña muestra un aviso,
+**Una sustitución compatible no está disponible en esta versión.** La pestaña muestra un aviso,
 el botón **Sustituir unidad** está deshabilitado y la API rechaza la solicitud. La sustitución
 volverá cuando todos los servicios que todavía pueden actuar sobre la unidad anterior, como la
-entrega de comandos y las actualizaciones, puedan cerrar antes su trabajo para el cambio. Mientras
-tanto, para retirar una unidad averiada, deshabilita sus credenciales en la pestaña
-**Credenciales** y emite credenciales nuevas para la unidad nueva.
+entrega de comandos y las actualizaciones, puedan cerrar antes su trabajo para el cambio.
 
-<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un aviso indica que la sustitución de la unidad física no está disponible en esta versión, sobre un botón Sustituir unidad deshabilitado. Debajo está el historial de sustituciones." />
+No coloques hardware nuevo detrás de un dispositivo existente emitiéndole credenciales nuevas por
+tu cuenta. Eso omite el cierre que realiza una sustitución: los comandos y las actualizaciones
+destinados a la unidad anterior todavía pueden llegar a la nueva, y el inventario eSIM de la unidad
+anterior permanece en el dispositivo. Para aislar una unidad averiada o perdida, deshabilita sus
+credenciales en la pestaña **Credenciales**. Eso le impide conectarse y no hace nada más.
+
+<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un aviso indica que la sustitución de la unidad física no está disponible en esta versión, sobre un botón Sustituir unidad deshabilitado. Debajo, el historial indica que no hay sustituciones registradas." />
 
 La tabla enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y cuántas
 credenciales se retiraron.

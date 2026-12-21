@@ -848,11 +848,14 @@ replacement invariants then hold that the refusal changed nothing:
 - `replacement-identity`: the same logical gauge, no replacement record, refused within its beat,
   readings throughout.
 - `replacement-credential`: the original credential is still enabled on the gauge, its ingress
-  probe is accepted (202), and readings are stored after the refusal.
+  probe is accepted (202), no credential exists under the token the request named for the
+  incoming unit, and readings are stored after the refusal.
 
 Each control still turns its invariant red:
 - `replacement-new-device` declares a replacement while it is withheld.
 - `replacement-old-credential-left-live` retires the original credential after the refusal.
+- `replacement-requested-credential-created` creates the incoming credential the refused request
+  named, leaving the original enabled.
 
 Any other failure, or the same refusal once the constant is false, records nothing. The beat
 retries and the verifier reports the replacement missing.
@@ -875,7 +878,7 @@ The verifier reads platform truth for eight S5 invariants:
 | `burst-rate-limited` | `burst-unthrottled` (rig packages this control at `hp-showcase`) |
 | `burst-caught-up` | `burst-drop-on-429` |
 | `replacement-identity` | `replacement-new-device` |
-| `replacement-credential` | `replacement-old-credential-left-live` |
+| `replacement-credential` | `replacement-old-credential-left-live`, `replacement-requested-credential-created` |
 
 The watch continues through the following night's rollout, sampling in-flight counts each
 second. Historical completed rollouts use their complete platform dispatch/terminal timeline;

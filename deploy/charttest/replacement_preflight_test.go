@@ -67,8 +67,9 @@ func TestReplacementVetoPrecedesRollout(t *testing.T) {
 }
 
 // Under an external configuration Secret the chart cannot render the reduction: it mounts the
-// Secret dcctl writes, by the same name, and carries the digest dcctl states. The volume is
-// optional, so a Secret that is missing stops the Job with device-management naming it.
+// Secret dcctl writes, by the same name, and requires the digest dcctl states, which the Job
+// checks its document against before it connects. The volume is optional, so a Secret that is
+// missing stops the Job with device-management naming it.
 func TestReplacementPreflightMountsDcctlsDocumentUnderAnExternalSecret(t *testing.T) {
 	input := func(digest string) string {
 		return "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: " + strings.Repeat("b", 64) +
@@ -90,6 +91,19 @@ func TestReplacementPreflightMountsDcctlsDocumentUnderAnExternalSecret(t *testin
 		len(vols) != 1 || vols[0].Secret == nil || vols[0].Secret.SecretName != "dci-devicechain-config-device-management-migrate" ||
 		vols[0].Secret.Optional == nil || !*vols[0].Secret.Optional {
 		t.Errorf("under an external Secret the chart must render the Job alone, mounting dcctl's document with its digest: %s", raw)
+	}
+	env := map[string]string{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["DC_REPLACEMENT_PREFLIGHT_DOCUMENT_SHA256"] != digest {
+		t.Errorf("the Job is not handed the stated digest to check its document against: %v", env)
+	}
+	noDigest := strings.Replace(input(digest), "  areaMigrateConfigChecksums:\n    device-management: "+digest+"\n", "", 1)
+	if _, err := renderWithRootKeyLookup(t, noDigest, nil); err == nil ||
+		!strings.Contains(err.Error(), "areaMigrateConfigChecksums.device-management must be set") ||
+		!strings.Contains(err.Error(), "dci-devicechain-config-device-management-migrate") {
+		t.Errorf("an external Secret with no stated digest rendered: %v", err)
 	}
 	if _, err := renderWithRootKeyLookup(t, input("nothex"), nil); err == nil ||
 		!strings.Contains(err.Error(), "areaMigrateConfigChecksums/device-management") {

@@ -619,7 +619,7 @@ func TestAnExternalConfigReleaseStatesItsMigrateDocument(t *testing.T) {
 		want string
 	}{
 		"no migrate digest (a Helm-only upgrade from a release before it)": {func(vals map[string]interface{}) {
-			delete(vals["instance"].(map[string]interface{}), "areaMigrateConfigChecksums")
+			delete(vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"].(map[string]interface{}), "automation")
 		}, "instance.areaMigrateConfigChecksums.automation must be set too"},
 		"a malformed migrate digest": {func(vals map[string]interface{}) {
 			vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": "abc"}

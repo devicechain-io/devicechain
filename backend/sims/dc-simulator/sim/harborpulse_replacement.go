@@ -38,7 +38,14 @@ const (
 	HarborpulseReplacementHour                        = 12.5
 	HarborpulseDefectReplacementNewDevice             = "replacement-new-device"
 	HarborpulseDefectReplacementOldCredentialLeftLive = "replacement-old-credential-left-live"
+	// HarborpulseDefectReplacementRequestedCredentialCreated plants, under a withheld build, the
+	// side effect a refused swap must not have: the incoming credential it asked for exists.
+	HarborpulseDefectReplacementRequestedCredentialCreated = "replacement-requested-credential-created"
 )
+
+// HarborpulseReplacementRequestedCredential is the token the scheduled swap asks replaceDevice to
+// give the incoming unit's credential. A refused swap must leave no credential under it.
+func HarborpulseReplacementRequestedCredential(device string) string { return device + "-replacement" }
 
 // DeriveDeviceCredential recovers only the original deterministic simulator credential.
 // Replacement credentials are random, readable once, and never derived or persisted here.
@@ -114,6 +121,14 @@ func setHarborCredentialEnabled(ctx context.Context, rt *Runtime, token string, 
 		map[string]any{"token": token, "request": map[string]any{"enabled": enabled}}, &got)
 }
 
+// createHarborCredential creates an enabled access-token credential under token for device.
+func createHarborCredential(ctx context.Context, rt *Runtime, device, token string) error {
+	var got any
+	return rt.Session.Query(ctx, rt.Endpoints.DeviceMgmtGraphQL, mutationCreateDeviceCredential, map[string]any{"request": map[string]any{
+		"token": token, "deviceToken": device, "credentialType": credentialTypeAccessToken, "credentialId": token + "-planted", "enabled": true,
+	}}, &got)
+}
+
 func (s *harborpulse) replacementBeat(ctx context.Context, rt *Runtime, now time.Time) error {
 	if rt.Session == nil || rt.Endpoints.DeviceMgmtGraphQL == "" {
 		return nil // telemetry-only fixtures have no device-management plane
@@ -187,7 +202,7 @@ func (s *harborpulse) replacementBeat(ctx context.Context, rt *Runtime, now time
 				}
 			}
 			err = rt.Session.Query(ctx, rt.Endpoints.DeviceMgmtGraphQL, mutationHarborReplace, map[string]any{"request": map[string]any{
-				"deviceToken": old.Token, "credentialType": credentialTypeAccessToken, "credentialToken": old.Token + "-replacement", "reason": "water ingress", "unitIdentifier": HarborpulseReplacementUnit(s.seed),
+				"deviceToken": old.Token, "credentialType": credentialTypeAccessToken, "credentialToken": HarborpulseReplacementRequestedCredential(old.Token), "reason": "water ingress", "unitIdentifier": HarborpulseReplacementUnit(s.seed),
 			}}, &got)
 			if err != nil {
 				if !s.replacementWithheld || !isWithheldRefusal(err) {
@@ -200,6 +215,11 @@ func (s *harborpulse) replacementBeat(ctx context.Context, rt *Runtime, now time
 					// Under a withheld build this control plants the fault the refusal must not
 					// have: the outgoing unit's credential retired anyway.
 					if err := setHarborCredentialEnabled(ctx, rt, old.CredentialToken, false); err != nil {
+						return err
+					}
+				}
+				if s.defects.replacementRequestedCredentialCreated {
+					if err := createHarborCredential(ctx, rt, old.Token, HarborpulseReplacementRequestedCredential(old.Token)); err != nil {
 						return err
 					}
 				}

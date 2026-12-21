@@ -165,7 +165,7 @@
         },
         "areaMigrateConfigChecksums": {
           "type": "object",
-          "description": "Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation), and for device-management, whose replacement preflight Job mounts one: a map of area name to the sha256 of the `instance` document in dci-<id>-config-<area>-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself.",
+          "description": "Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation), and for device-management, whose replacement preflight Job mounts one and checks it against this digest before connecting: a map of area name to the sha256 of the `instance` document in dci-<id>-config-<area>-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself.",
           "additionalProperties": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
