@@ -499,64 +499,194 @@ func TestClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres(t *testing.T) {
 	require.Equal(t, RouteClosed, settled.State)
 }
 
-// A device or provisioning profile written with a type read before its transaction must not
-// write that type back: a type deleted meanwhile would be inserted again, past the route's
-// fence, after HTTP_PULL was closed and settled with no type on the channel.
+// A device written with a type read before its transaction must not write that type back: a
+// type deleted meanwhile would be inserted again, past the route's fence, after HTTP_PULL was
+// closed and settled with no type on the channel. (A provisioning profile cannot reach this:
+// TestClaimsV20DMProfileNeverOutlivesItsTypePostgres. The rows that hang off a device:
+// TestDMDeletedParentStaysDeletedPostgres.)
 func TestClaimsV20DMRouteDeletedTypeStaysDeletedPostgres(t *testing.T) {
 	api, ctx, tenant, sys, _ := routeExclusionPG(t)
-	_, err := api.CreateProvisioningProfile(ctx, &ProvisioningProfileCreateRequest{Token: "pp-route", ProvisionKey: "pp-route-key",
-		Strategy: string(ProvisionAllowNew), DeviceTypeToken: "sensor", Enabled: true})
-	require.NoError(t, err)
 	type pauseKey struct{}
-	var gone string
+	const gone = "gone-device-type"
+	var fired bool
 	var hookErr error
-	hook := func(tx *gorm.DB) {
-		if tx.Statement.Context.Value(pauseKey{}) == nil || (tx.Statement.Table != "devices" && tx.Statement.Table != "provisioning_profiles") {
+	creates := api.RDB.Database.Callback().Create()
+	require.NoError(t, creates.Before("gorm:save_before_associations").Register("test:dm_route_type_delete", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "devices" {
 			return
 		}
-		hookErr = errors.Join(
-			sys.Exec(`DELETE FROM "device-management".device_types WHERE tenant_id = ? AND token = ?`, tenant, gone).Error,
-			func() error { _, err := api.CloseDeviceRoute(ctx, RouteHTTPPull, "ops", "retire"); return err }(),
-			func() error { _, err := api.SettleDeviceRoute(ctx, RouteHTTPPull); return err }())
+		fired = true
+		_, closeErr := api.CloseDeviceRoute(ctx, RouteHTTPPull, "ops", "retire")
+		_, settleErr := func() (DeviceRouteExclusion, error) {
+			if err := sys.Exec(`DELETE FROM "device-management".device_types WHERE tenant_id = ? AND token = ?`, tenant, gone).Error; err != nil {
+				return DeviceRouteExclusion{}, err
+			}
+			return api.SettleDeviceRoute(ctx, RouteHTTPPull)
+		}()
+		hookErr = errors.Join(closeErr, settleErr)
+	}))
+	t.Cleanup(func() { _ = creates.Remove("test:dm_route_type_delete") })
+	channel := CommandChannelHTTPPull
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: gone, CommandChannel: &channel})
+	require.NoError(t, err)
+	_, err = api.CreateDevice(context.WithValue(ctx, pauseKey{}, true), &DeviceCreateRequest{Token: "on-" + gone, DeviceTypeToken: gone})
+	require.True(t, fired, "the create reached the hook")
+	require.NoError(t, hookErr, "the type was deleted and the route closed and settled meanwhile")
+	require.Error(t, err, "a device of a deleted type is refused by its foreign key")
+	var types int64
+	require.NoError(t, sys.Model(&DeviceType{}).Where("tenant_id = ? AND token = ?", tenant, gone).Count(&types).Error)
+	require.Zero(t, types, "the deleted type was not written back")
+	require.True(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded)
+}
+
+// waitForRowWaiter waits until a session of this database waits for a row lock, unless the
+// call it is waiting for returns first.
+func waitForRowWaiter(t *testing.T, db *gorm.DB, returned <-chan error, what string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		select {
+		case err := <-returned:
+			t.Fatalf("%s returned early instead of waiting: %v", what, err)
+		default:
+		}
+		var waiting int64
+		require.NoError(t, db.Raw(`SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+ WHERE NOT l.granted AND l.locktype IN ('transactionid', 'tuple') AND a.datname = current_database()`).Scan(&waiting).Error)
+		if waiting >= 1 {
+			return
+		}
+		require.True(t, time.Now().Before(deadline), "%s never waited", what)
+		time.Sleep(10 * time.Millisecond)
 	}
-	require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:save_before_associations").Register("test:dm_route_type_delete", hook))
-	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:save_before_associations").Register("test:dm_route_type_delete", hook))
-	t.Cleanup(func() {
-		_ = api.RDB.Database.Callback().Create().Remove("test:dm_route_type_delete")
-		_ = api.RDB.Database.Callback().Update().Remove("test:dm_route_type_delete")
-	})
-	// A device's type is a foreign key, so its create fails; a profile's is not, and what this
-	// test holds it to is only that the type stays deleted.
-	for _, writer := range []struct {
+}
+
+// A provisioning profile names its type in a column with no foreign key, so a profile write and
+// a type delete are ordered by the type's row lock. A delete that wins after the profile write
+// read the type leaves it nothing to write; a profile write that wins makes the delete refuse.
+// Either way no profile is left naming a type that is gone, which registration would answer
+// with PROVISIONING_MISCONFIGURED.
+func TestClaimsV20DMProfileNeverOutlivesItsTypePostgres(t *testing.T) {
+	api, ctx, tenant, sys := func() (*Api, context.Context, string, *gorm.DB) {
+		api, ctx, tenant, sys, _ := routeExclusionPG(t)
+		return api, ctx, tenant, sys
+	}()
+	_, err := api.CreateProvisioningProfile(ctx, &ProvisioningProfileCreateRequest{Token: "pp-held", ProvisionKey: "pp-held-key",
+		Strategy: string(ProvisionAllowNew), DeviceTypeToken: "sensor", Enabled: true})
+	require.NoError(t, err)
+	writers := []struct {
 		name  string
 		write func(ctx context.Context, typeToken string) error
 	}{
-		{"device create", func(ctx context.Context, typeToken string) error {
-			_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "on-" + typeToken, DeviceTypeToken: typeToken})
-			return err
-		}},
-		{"provisioning profile create", func(ctx context.Context, typeToken string) error {
+		{"create", func(ctx context.Context, typeToken string) error {
 			_, err := api.CreateProvisioningProfile(ctx, &ProvisioningProfileCreateRequest{Token: "pp-" + typeToken, ProvisionKey: "key-" + typeToken,
 				Strategy: string(ProvisionAllowNew), DeviceTypeToken: typeToken, Enabled: true})
 			return err
 		}},
-		{"provisioning profile retype", func(ctx context.Context, typeToken string) error {
-			_, err := api.UpdateProvisioningProfile(ctx, "pp-route", &ProvisioningProfileUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(typeToken)})
+		{"retype", func(ctx context.Context, typeToken string) error {
+			_, err := api.UpdateProvisioningProfile(ctx, "pp-held", &ProvisioningProfileUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(typeToken)})
 			return err
 		}},
-	} {
-		gone, hookErr = "gone-"+strings.ReplaceAll(writer.name, " ", "-"), nil
-		// Written straight to the table: the route may already be closed by an earlier writer.
-		require.NoError(t, sys.Exec(`INSERT INTO "device-management".device_types (tenant_id, token, command_channel, created_at, updated_at)
- VALUES (?, ?, ?, now(), now())`, tenant, gone, CommandChannelHTTPPull).Error)
-		err := writer.write(context.WithValue(ctx, pauseKey{}, true), gone)
-		require.NoError(t, hookErr, "%s: the type was deleted and the route closed and settled meanwhile", writer.name)
-		if writer.name == "device create" {
-			require.Error(t, err, "a device of a deleted type is refused by its foreign key")
-		}
-		var types int64
-		require.NoError(t, sys.Model(&DeviceType{}).Where("tenant_id = ? AND token = ?", tenant, gone).Count(&types).Error)
-		require.Zero(t, types, "%s: the deleted type was not written back", writer.name)
-		require.True(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded, writer.name)
 	}
+	type pauseKey struct{}
+	newType := func(token string) uint {
+		dt, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: token})
+		require.NoError(t, err)
+		return dt.ID
+	}
+	naming := func(id uint) int64 {
+		var n int64
+		require.NoError(t, sys.Model(&ProvisioningProfile{}).Where("tenant_id = ? AND device_type_id = ?", tenant, id).Count(&n).Error)
+		return n
+	}
+
+	t.Run("the delete wins after the read", func(t *testing.T) {
+		var gone string
+		var fired bool
+		var hookErr error
+		queries := api.RDB.Database.Callback().Query()
+		require.NoError(t, queries.After("gorm:query").Register("test:dm_profile_type_delete", func(tx *gorm.DB) {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "device_types" ||
+				!strings.Contains(fmt.Sprint(tx.Statement.Vars), gone) {
+				return
+			}
+			fired = true
+			_, hookErr = api.DeleteDeviceType(ctx, gone)
+		}))
+		t.Cleanup(func() { _ = queries.Remove("test:dm_profile_type_delete") })
+		for _, writer := range writers {
+			gone, fired, hookErr = "gone-read-"+writer.name, false, nil
+			id := newType(gone)
+			err := writer.write(context.WithValue(ctx, pauseKey{}, true), gone)
+			require.True(t, fired, writer.name)
+			require.NoError(t, hookErr, "%s: the type was deleted after the profile write read it", writer.name)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound, "%s: the type is gone by the time the profile is written", writer.name)
+			require.Zero(t, naming(id), "%s: no profile names the deleted type", writer.name)
+		}
+	})
+
+	t.Run("the profile write wins", func(t *testing.T) {
+		var gone string
+		var fired bool
+		var deleted chan error
+		hook := func(tx *gorm.DB) {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "provisioning_profiles" {
+				return
+			}
+			fired = true
+			deleted = make(chan error, 1)
+			returned := make(chan error, 1)
+			go func() {
+				_, err := api.DeleteDeviceType(ctx, gone)
+				returned <- err
+				deleted <- err
+			}()
+			// The delete must wait for this write to end, not count around it.
+			waitForRowWaiter(t, sys, returned, "the type delete, while a profile naming the type was being written,")
+		}
+		creates, updates := api.RDB.Database.Callback().Create(), api.RDB.Database.Callback().Update()
+		require.NoError(t, creates.Before("gorm:create").Register("test:dm_profile_type_race", hook))
+		require.NoError(t, updates.Before("gorm:update").Register("test:dm_profile_type_race", hook))
+		t.Cleanup(func() {
+			_ = creates.Remove("test:dm_profile_type_race")
+			_ = updates.Remove("test:dm_profile_type_race")
+		})
+		for _, writer := range writers {
+			gone, fired = "gone-race-"+writer.name, false
+			id := newType(gone)
+			require.NoError(t, writer.write(context.WithValue(ctx, pauseKey{}, true), gone), writer.name)
+			require.True(t, fired, writer.name)
+			require.ErrorIs(t, <-deleted, ErrEntityInUse, "%s: the delete counted the profile after waiting for it", writer.name)
+			require.Equal(t, int64(1), naming(id), writer.name)
+			var types int64
+			require.NoError(t, sys.Model(&DeviceType{}).Where("tenant_id = ? AND id = ?", tenant, id).Count(&types).Error)
+			require.Equal(t, int64(1), types, "%s: the type a profile names stays", writer.name)
+		}
+	})
+}
+
+// Settling a closure that is already settled counts again: a pod of the previous release may
+// have put a type back on HTTP_PULL, and readiness then refuses the route, so settle must not
+// answer that the closure is settled.
+func TestClaimsV20DMRouteSettleAgreesWithReadinessPostgres(t *testing.T) {
+	api, ctx, tenant, sys, _ := routeExclusionPG(t)
+	_, err := api.CloseDeviceRoute(ctx, RouteHTTPPull, "ops", "retire")
+	require.NoError(t, err)
+	settled, err := api.SettleDeviceRoute(ctx, RouteHTTPPull)
+	require.NoError(t, err)
+	require.Equal(t, RouteClosed, settled.State)
+	require.True(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded)
+	// As a pod of the previous release writes it: it does not read the record.
+	require.NoError(t, sys.Exec(`INSERT INTO "device-management".device_types (tenant_id, token, command_channel, created_at, updated_at)
+ VALUES (?, 'returned', ?, now(), now())`, tenant, CommandChannelHTTPPull).Error)
+	require.False(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded, "readiness refuses a route a type is back on")
+	_, err = api.SettleDeviceRoute(ctx, RouteHTTPPull)
+	var draining *RouteDrainingError
+	require.ErrorAs(t, err, &draining, "a repeated settle agrees with readiness")
+	require.Equal(t, int64(1), draining.Open)
+	require.NoError(t, sys.Exec(`DELETE FROM "device-management".device_types WHERE tenant_id = ? AND token = 'returned'`, tenant).Error)
+	settled, err = api.SettleDeviceRoute(ctx, RouteHTTPPull)
+	require.NoError(t, err)
+	require.Equal(t, RouteClosed, settled.State)
+	require.True(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded)
 }

@@ -76,20 +76,23 @@ func (api *Api) CreateMetricDefinition(ctx context.Context,
 		MetadataEntity: rdb.MetadataEntity{
 			Metadata: metadataJSON,
 		},
-		DeviceProfile: matches[0],
-		MetricKey:     request.MetricKey,
-		DataType:      request.DataType,
-		Unit:          rdb.NullStrOf(request.Unit),
-		MinValue:      rdb.NullFloat64Of(request.MinValue),
-		MaxValue:      rdb.NullFloat64Of(request.MaxValue),
-		Enum:          enumJSON,
-		Descriptor:    rdb.NullStrOf(request.Descriptor),
-		Expression:    rdb.NullStrOf(request.Expression),
+		DeviceProfileId: matches[0].ID,
+		DeviceProfile:   matches[0],
+		MetricKey:       request.MetricKey,
+		DataType:        request.DataType,
+		Unit:            rdb.NullStrOf(request.Unit),
+		MinValue:        rdb.NullFloat64Of(request.MinValue),
+		MaxValue:        rdb.NullFloat64Of(request.MaxValue),
+		Enum:            enumJSON,
+		Descriptor:      rdb.NullStrOf(request.Descriptor),
+		Expression:      rdb.NullStrOf(request.Expression),
 
 		SemanticProperty:   semanticProperty,
 		SemanticPointClass: semanticPointClass,
 	}
-	result := api.RDB.DB(ctx).Create(created)
+	// Never the association: the parent was read before this write, and saving it back would
+	// insert it again if it was deleted meanwhile.
+	result := api.RDB.DB(ctx).Omit(clause.Associations).Create(created)
 	if result.Error != nil {
 		return nil, result.Error
 	}

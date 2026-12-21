@@ -456,10 +456,18 @@ row in a later statement under READ COMMITTED; both waits are bounded to
 transaction runs on a context its caller cannot cancel, with a deadline a
 margin past the publish's own, because the broker writer ignores the
 caller's cancellation and would otherwise publish after the fence was
-released. A device or provisioning profile never writes its type back as an
-association, so a type deleted meanwhile cannot return past the fence.
+released. No device-management write saves a parent it read before the
+write as an association: a device, claim or credential (whose device was
+read with its type), and an area, asset, customer, definition or
+provisioning profile, all write the parent's id alone, so a type deleted
+meanwhile cannot return past the fence. A provisioning profile's type has no
+foreign key, so a profile write holds the type FOR KEY SHARE from its check
+to its commit, and `DeleteDeviceType` takes the type FOR UPDATE and counts
+what names it under that lock: whichever comes second either refuses or
+finds the type gone, and no profile is left naming a deleted type.
 `SettleDeviceRoute` requires that no device type of the tenant is on
-HTTP_PULL, and stores a digest on CLOSED; DESIRED_CONFIGURATION has nothing
+HTTP_PULL, and stores a digest on CLOSED; settling a CLOSED row counts
+again, so it agrees with readiness when a type came back. DESIRED_CONFIGURATION has nothing
 to count, because the closure waited for every delivery in flight and a
 stored revision is only sent through the fence. A document already handed
 to the broker may still arrive. Readiness reports a route excluded only for
@@ -492,9 +500,21 @@ send boundary before it can be closed.
 
 HTTP_PULL's record covers the device types, not a poll already under way: a
 poll that passed its channel check can still claim from command-delivery
-after the type left the channel and the route settled. That claim path is
-command-delivery's, and its own exclusion must cover it before HTTP_PULL is
-relied on.
+after the type left the channel and the route settled. Nor does it cover the
+served `pullCommands` mutation, which checks `command:claim` and goes straight
+to command-delivery's claim path without asking the device's channel. Both
+are command-delivery's, so before enforcement HTTP_PULL is reported excluded
+only with evidence from that claim boundary as well, and until then the
+device types alone are not relied on.
+
+DESIRED_CONFIGURATION's settlement proves the fence covered every delivery,
+not that each delivery left this process. A publish that times out returns
+while the broker connection may still hold the document in its reconnect
+buffer, to be sent when the connection comes back, after the route settled.
+Before enforcement, a delivery whose handoff is not acknowledged keeps the
+route from settling (or the publish moves to a path that confirms it, or
+drops the buffered message on timeout); until then a settled
+DESIRED_CONFIGURATION is not relied on.
 
 LORAWAN covers every type of inbound integration, because a webhook
 `lorawan_downlink` connector may name any of them. The edge agent's command
@@ -530,6 +550,8 @@ Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
+* Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
+* Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Make user-management and both owners agree on placement. User-management now proves continuity from its placement intervals; the device-management and command-delivery owners still require the pinned generation exactly, so after an unrelated generation advance user-management can report a released request active that both owners refuse. The owners may accept a newer generation only against a fresh signed continuity statement from user-management, verified after their own lock waits. Their erasure identity is unaffected: it is the local purge epoch, and placement only keys the comparison.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.

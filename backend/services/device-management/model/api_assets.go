@@ -226,12 +226,15 @@ func (api *Api) CreateAsset(ctx context.Context, request *AssetCreateRequest) (*
 		MetadataEntity: rdb.MetadataEntity{
 			Metadata: metadataJSON,
 		},
-		AssetType:  matches[0],
-		Properties: propertiesJSON,
+		AssetTypeId: matches[0].ID,
+		AssetType:   matches[0],
+		Properties:  propertiesJSON,
 	}
 	var change membershipChange
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(created).Error; err != nil {
+		// Never the association: the parent was read before this write, and saving it back would
+		// insert it again if it was deleted meanwhile.
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 			return err
 		}
 		change, err = api.enrollNewEntitiesOnTx(ctx, tx, "asset", []uint{created.ID})

@@ -275,7 +275,9 @@ func (api *Api) CreateDeviceCredential(ctx context.Context, request *DeviceCrede
 	if err != nil {
 		return nil, err
 	}
-	result := api.RDB.DB(ctx).Create(created)
+	// Never the association: the parent was read before this write, and saving it back would
+	// insert it again if it was deleted meanwhile.
+	result := api.RDB.DB(ctx).Omit(clause.Associations).Create(created)
 	if result.Error != nil {
 		return nil, result.Error
 	}

@@ -158,6 +158,7 @@ func (api *Api) CreateDetectionRule(ctx context.Context,
 			Description: rdb.NullStrOf(request.Description),
 		},
 		MetadataEntity:     rdb.MetadataEntity{Metadata: metadataJSON},
+		DeviceProfileId:    matches[0].ID,
 		DeviceProfile:      matches[0],
 		Definition:         datatypes.JSON(request.Definition),
 		AuthoringGraph:     authoringGraphJSON(request.AuthoringGraph),
@@ -169,7 +170,9 @@ func (api *Api) CreateDetectionRule(ctx context.Context,
 	// A draft rule save stores the scope but does NOT enroll the read-model: enrollment
 	// follows PUBLISHED state (the active-version scope-ref sync at publish/rollback), so a
 	// draft edit can never tear the read-model out from under a still-live published rule.
-	result := api.RDB.DB(ctx).Create(created)
+	// Never the association: the parent was read before this write, and saving it back would
+	// insert it again if it was deleted meanwhile.
+	result := api.RDB.DB(ctx).Omit(clause.Associations).Create(created)
 	if result.Error != nil {
 		return nil, result.Error
 	}
