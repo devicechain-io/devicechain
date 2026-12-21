@@ -90,7 +90,8 @@ func (api *Api) SetEntityGroupAccessScope(ctx context.Context, token string, ena
 	var evictions []membershipEviction
 	var changed bool
 	var members []uint
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := api.lockMembershipFamily(ctx, tx, group.MemberType); err != nil {
 			return err
 		}
@@ -140,7 +141,7 @@ func (api *Api) SetEntityGroupAccessScope(ctx context.Context, token string, ena
 		// owners, queued last in this transaction (ownership_outbox.go).
 		_, err = queueOwnershipOnTx(tx, members)
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && group.MemberType == string(entity.TypeDevice))...)
 	if err != nil {
 		return nil, err
 	}
