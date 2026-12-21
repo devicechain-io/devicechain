@@ -170,6 +170,8 @@ ALTER TABLE ONLY "device-management".control_delivery_holds
  ADD CONSTRAINT control_delivery_holds_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_hold_intents
  ADD CONSTRAINT control_hold_intents_pkey PRIMARY KEY (tenant_id, request_id);
+ALTER TABLE ONLY "device-management".control_route_exclusions
+ ADD CONSTRAINT control_route_exclusions_pkey PRIMARY KEY (tenant_id, route);
 ALTER TABLE ONLY "device-management".customer_types
  ADD CONSTRAINT customer_types_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customer_types ALTER COLUMN id SET DEFAULT nextval('"device-management".customer_types_id_seq'::regclass);
@@ -2333,6 +2335,31 @@ CREATE TABLE "device-management".control_hold_intents (
  CONSTRAINT control_hold_intents_seal_check CHECK (((octet_length(seal) >= 1) AND (octet_length(seal) <= 65536))),
  CONSTRAINT control_hold_intents_started_at_check CHECK (isfinite(started_at)),
  CONSTRAINT control_hold_intents_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
+CREATE TABLE "device-management".control_route_exclusions (
+ tenant_id character varying(128) NOT NULL,
+ route character varying(64) NOT NULL,
+ state character varying(16) NOT NULL,
+ generation bigint NOT NULL,
+ placement_group bigint NOT NULL,
+ placement_epoch bigint NOT NULL,
+ erasure_epoch bigint NOT NULL,
+ closing_at timestamp with time zone NOT NULL,
+ closed_at timestamp with time zone,
+ reopened_at timestamp with time zone,
+ evidence_digest bytea,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ CONSTRAINT control_route_exclusion_closed CHECK (((((state)::text = 'CLOSING'::text) AND (closed_at IS NULL) AND (evidence_digest IS NULL) AND (reopened_at IS NULL)) OR (((state)::text = 'CLOSED'::text) AND (closed_at IS NOT NULL) AND (evidence_digest IS NOT NULL) AND (reopened_at IS NULL) AND (closed_at >= closing_at) AND (octet_length(evidence_digest) = 32)) OR (((state)::text = 'OPEN'::text) AND (reopened_at IS NOT NULL) AND (reopened_at >= closing_at)))),
+ CONSTRAINT control_route_exclusions_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
+ CONSTRAINT control_route_exclusions_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT control_route_exclusions_generation_check CHECK ((generation > 0)),
+ CONSTRAINT control_route_exclusions_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT control_route_exclusions_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT control_route_exclusions_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT control_route_exclusions_route_check CHECK (((route)::text = ANY ((ARRAY['HTTP_PULL'::character varying, 'LORAWAN'::character varying, 'LWM2M'::character varying, 'SPARKPLUG'::character varying, 'OTA'::character varying, 'MQTT5'::character varying, 'DESIRED_CONFIGURATION'::character varying])::text[]))),
+ CONSTRAINT control_route_exclusions_state_check CHECK (((state)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSING'::character varying, 'CLOSED'::character varying])::text[]))),
+ CONSTRAINT control_route_exclusions_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
 CREATE TABLE "device-management".customer_types (
  id bigint NOT NULL,
