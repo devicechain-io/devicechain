@@ -119,8 +119,9 @@ This list is here so that you find these things out before you adopt DeviceChain
   proposing alarm actions and commands. Those proposals require human approval before execution.
 - **Fleet provider console.** The console is in Preview. Users with the required project grants can
   view inventory and accept plans for observation only. Instance creation and operations use
-  separate tools. Providers installed with `dcctl fleet-manager provider install` have no upgrade
-  path in this Preview. See [Fleet manager](./deployment/fleet-manager.md#rerun).
+  separate tools. For a console installed with dcctl, run `dcctl fleet-manager provider upgrade`
+  from the target release with the original plan, escrow and trust files. See
+  [upgrading the provider console](./deployment/fleet-manager.md#rerun) for supported releases and steps.
 - **Platforms other than Kubernetes.** The platform runs on Kubernetes. A local instance runs in a
   [kind](./quickstart/first-device.md) cluster, and a real one in your own cluster.
 - **An external key manager.** Secrets are sealed under an instance root key. The store is built so a
