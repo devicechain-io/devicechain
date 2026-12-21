@@ -219,7 +219,7 @@ func (h *CreateEnrollMarkerHealer) heal(ctx context.Context, key enrollMarkerKey
 		// The devices whose anchors the rebuild changed: in one member set and not the other.
 		_, err = queueOwnershipOnTx(tx, symmetricDifference(before, after))
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && frozen.MemberType == string(entity.TypeDevice))...)
 	if err != nil {
 		return false, err
 	}

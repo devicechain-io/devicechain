@@ -132,12 +132,13 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		CommandChannel:      commandChannel,
 	}
 	if attributeClaimsEnabled && commandChannel.String == CommandChannelHTTPPull {
-		err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		db := api.RDB.DB(ctx)
+		err = db.Transaction(func(tx *gorm.DB) error {
 			if err := api.requireShadowRoute(tx); err != nil {
 				return err
 			}
 			return tx.Create(created).Error
-		})
+		}, attributeActivationTx(db, true)...)
 	} else {
 		err = api.RDB.DB(ctx).Create(created).Error
 	}
@@ -259,8 +260,10 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 	}
 
 	repointed := !uintPtrEqual(oldProfileId, profileId)
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull {
+	checkRoute := attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if checkRoute {
 			if err := api.requireShadowRoute(tx); err != nil {
 				return err
 			}
@@ -296,7 +299,7 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		// device, so its updated_at stays.
 		return tx.Model(&Device{}).Where("device_type_id = ?", found.ID).
 			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
-	})
+	}, attributeActivationTx(db, checkRoute)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
