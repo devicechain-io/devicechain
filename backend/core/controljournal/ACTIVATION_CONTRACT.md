@@ -206,7 +206,13 @@ abort as a capability probe. Never take the answer from the operator.
   transaction that commits before the first owner call, so a request that was
   never continuous does not reach an owner. The transition after that call
   takes the request row FOR UPDATE and checks continuity again, so a move or
-  purge between the two is refused there. The previous release's shard rig
+  purge between the two is refused there. Status reports a released ENFORCE
+  active only when the release and every verified restoration after it sit on
+  one unbroken interval of the tenant's current route; otherwise it stays
+  fenced in SHADOW. For that request, and for any open request whose route is
+  lost, status adds the user-management blocker `PLACEMENT_CHANGED`. A return
+  promoted behind an ENFORCE keeps that request's pin and interval and opens
+  none. The previous release's shard rig
   changed routes before it locked the config row: run against this schema, it
   is refused with 55006 while an admission holds that row.
 * Resolve on **each attempt**, outside the transaction, against a fresh,
@@ -513,16 +519,19 @@ to wait that long after STAGED.
 
 The MQTT5 route record closes the same gap before the stage. `DownlinkMode`
 takes the route's fence before it reads the policy, so a tenant whose route
-is closing or closed gets no answer at all. An answer it did give was read
-under the shared lock, before the closure's exclusive lock and so before
-`ClosingAt`, and the listener counts its lease from the moment it asked. A
-downlink queued behind a PUBACK asks again before it is written. The
-Preview's JetStream queues carry uplinks only. `SettleDeviceRoute` therefore
-refuses MQTT5 with `RouteLeaseDrainingError` until `ClosingAt` plus
-`MQTT5DownlinkPolicyLease` plus `MQTT5DoorClockSkew` on the database clock,
-and readiness counts no devices for a CLOSED MQTT5 route. Two things this
-record cannot see, both owed before enforcement:
+is closing or closed gets no answer at all, and its listeners close the
+session at the next downlink that needs a fresh answer. An answer it did give
+was read under the shared lock, before the closure's exclusive lock and so
+before `ClosingAt`. The listener starts the lease on its own monotonic clock
+before it sends the question, keeps that expiry for every downlink it
+authorizes from the cached answer (a packet dequeued behind a PUBACK
+included), and caps each socket write at it. The Preview's JetStream queues
+carry uplinks only. `SettleDeviceRoute` therefore refuses MQTT5 with
+`RouteLeaseDrainingError` until `ClosingAt` plus `MQTT5DownlinkPolicyLease`
+plus `MQTT5DoorClockSkew`, and readiness counts no devices for a CLOSED MQTT5
+route. Three things this record cannot see, all owed before enforcement:
 
+* **The bound is conditional on the database clock.** Settling compares two readings of the PostgreSQL wall clock, while the lease runs on the listener's monotonic clock. A constant offset between them cancels out, but a forward step of the database clock during the wait, or a rate difference beyond the allowance, satisfies `ClosingAt` plus the wait while a listener can still write. `MQTT5DoorClockSkew` bounds request deadlines between listener and responder; it says nothing about elapsed time. Before CLOSED counts as proof, either demonstrate the bound for the deployment (a database clock that is slewed, never stepped, and checked) or replace it with listener drain acknowledgements bound to the closure's generation.
 * A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.
 * A device-management pod that does not fence answers the question without reading the record. A v1.18 pod does not answer it (it drops the question); a v2.0 pod from a build that cannot enforce answers SHADOW. Writer admission must cover the answering pods too.
 

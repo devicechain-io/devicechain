@@ -39,7 +39,8 @@ func seedSnapshotPlanner(t *testing.T, api *Api, ctx context.Context, n int, com
 	t.Helper()
 	api.FleetCeiling = snapshotTier(t, "{}")
 	db := api.RDB.DB(ctx)
-	if db.Dialector.Name() == "sqlite" {
+	sqlite := db.Dialector.Name() == "sqlite"
+	if sqlite {
 		// Mirror the counter write of the PostgreSQL statement trigger for
 		// this fixture. The generation trigger itself comes from the migration.
 		setup := api.RDB.DB(core.WithSystemContext(ctx))
@@ -76,14 +77,22 @@ END`, action, action)).Error)
 	snap := FleetTargetSnapshot{Token: "snapshot", GroupId: 1, GroupToken: "group",
 		DeviceCount: int32(n), CompletedAt: sql.NullTime{Time: now, Valid: complete}, ExpiresAt: now.Add(time.Hour)}
 	require.NoError(t, db.Create(&snap).Error)
-	members := make([]FleetTargetSnapshotMember, n)
-	for i := range members {
-		// These rows deliberately have no corresponding devices. The planner must
-		// preserve the stored IDs and incarnations even when a token is reused.
-		members[i] = FleetTargetSnapshotMember{SnapshotId: int64(snap.ID), Ordinal: int32(i + 1),
-			DeviceId: int64(1000 + i), DeviceIncarnation: int64(2000 + i), DeviceToken: fmt.Sprintf("d%d", 1+i)}
-	}
-	if n > 0 {
+	// These rows deliberately have no corresponding devices. The planner must
+	// preserve the stored IDs and incarnations even when a token is reused.
+	if n > 0 && sqlite {
+		seed := db.Exec(`WITH RECURSIVE ordinals(n) AS (
+			SELECT 1 UNION ALL SELECT n + 1 FROM ordinals WHERE n < ?
+		)
+		INSERT INTO fleet_target_snapshot_members (tenant_id, snapshot_id, ordinal, device_id, device_incarnation, device_token)
+		SELECT ?, ?, n, 999 + n, 1999 + n, printf('d%d', n) FROM ordinals`, n, snap.TenantId, snap.ID)
+		require.NoError(t, seed.Error)
+		require.EqualValues(t, n, seed.RowsAffected)
+	} else if n > 0 {
+		members := make([]FleetTargetSnapshotMember, n)
+		for i := range members {
+			members[i] = FleetTargetSnapshotMember{SnapshotId: int64(snap.ID), Ordinal: int32(i + 1),
+				DeviceId: int64(1000 + i), DeviceIncarnation: int64(2000 + i), DeviceToken: fmt.Sprintf("d%d", 1+i)}
+		}
 		require.NoError(t, db.CreateInBatches(&members, 1000).Error)
 	}
 	return snapshotPlannerFixture{t, api, ctx, db, setReq("plan"), snap}

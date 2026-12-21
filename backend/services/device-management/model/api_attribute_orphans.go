@@ -268,14 +268,15 @@ func (api *Api) SweepDeviceAttributeOrphans(ctx context.Context) error {
 	for _, table := range []string{"entity_attributes", "entity_attribute_generations"} {
 		for {
 			var removed int64
-			err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			db := api.RDB.DB(ctx)
+			err := db.Transaction(func(tx *gorm.DB) error {
 				if err := markAttributeOrphanSweep(tx); err != nil {
 					return err
 				}
 				var err error
 				removed, err = deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), table)
 				return err
-			})
+			}, attributeActivationTx(db, attributeClaimsEnabled && table == "entity_attributes")...)
 			if err != nil {
 				return err
 			}

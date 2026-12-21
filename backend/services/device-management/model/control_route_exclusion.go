@@ -95,6 +95,11 @@ var ErrDeviceRouteNotClosable = errors.New("this release cannot close the device
 // the moment it asked, and ends a socket write by then too; a downlink queued behind a PUBACK
 // asks again and is refused. The clock skew allowance covers the database clock against the
 // listener's. Nothing else holds an MQTT 5 downlink: the Preview's queues carry uplinks only.
+//
+// 🔴 THE BOUND IS CONDITIONAL. Settling compares two readings of the database's wall clock; the
+// listener's lease runs on its own monotonic clock. A forward step of the database clock during
+// the wait ends it early. MQTT5DoorClockSkew is a request-deadline allowance, not a bound on
+// that. ACTIVATION_CONTRACT.md lists the condition before a CLOSED MQTT5 record counts as proof.
 const mqtt5RouteDrainWait = messaging.MQTT5DownlinkPolicyLease + messaging.MQTT5DoorClockSkew
 
 // RouteLeaseDrainingError says the closure cannot settle before Until: an answer given before
@@ -258,6 +263,15 @@ func routeTxOptions(db *gorm.DB) []*sql.TxOptions {
 		return nil
 	}
 	return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
+}
+
+// fencedTxOptions is what a write that may take the route fence, and reads activation when
+// readsActivation, asks for: READ COMMITTED if either needs it, else the defaults.
+func fencedTxOptions(db *gorm.DB, readsActivation bool) []*sql.TxOptions {
+	if opts := routeTxOptions(db); opts != nil {
+		return opts
+	}
+	return attributeActivationTx(db, readsActivation)
 }
 
 // fenceDeviceRoute is the write's side, inside its transaction and before the write. It issues

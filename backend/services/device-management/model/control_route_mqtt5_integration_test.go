@@ -6,13 +6,16 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The MQTT5 route's only opener is the answer a listener gets before it writes a downlink. A
@@ -29,10 +32,45 @@ func TestClaimsV20DMRouteMQTT5Postgres(t *testing.T) {
 	require.False(t, deviceRoutes(t, api, ctx)[RouteMQTT5].Excluded)
 	require.NotEmpty(t, deviceRoutes(t, api, ctx)[RouteMQTT5].Subject, "premise: the tenant has devices")
 
-	// An answer read before the closure holds the route's shared lock until it is given; the
-	// closure waits for it, so ClosingAt is never earlier than an answer it does not fence.
-	reader := sys.WithContext(controlFactContext(ctx)).Begin()
-	require.NoError(t, lockRoute(reader, tenant, RouteMQTT5, false))
+	// A real DownlinkMode, paused at its policy read: it has passed the fence and holds the
+	// route's shared lock. The closure must queue behind exactly that lock, and the answer it
+	// then gives is SHADOW. Every answer the closure does not fence is therefore read before
+	// ClosingAt.
+	type pauseKey struct{}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var paused sync.Once
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:mqtt5_answer_pause", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(pauseKey{}) != nil && tx.Statement.Table == "control_admission_policies" {
+			paused.Do(func() { close(entered); <-release })
+		}
+	}))
+	t.Cleanup(func() { _ = api.RDB.Database.Callback().Query().Remove("test:mqtt5_answer_pause") })
+	type answer struct {
+		mode control.Mode
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		mode, err := api.DownlinkMode(context.WithValue(ctx, pauseKey{}, true))
+		answered <- answer{mode, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-answered:
+		t.Fatalf("the answer never reached its policy read: %+v", got)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the answer never reached its policy read")
+	}
+	var key int64
+	require.NoError(t, sys.Raw(`SELECT hashtextextended(? || chr(31) || ?, 20270413000100)`, tenant, RouteMQTT5).Row().Scan(&key))
+	routeLocks := func(granted bool, mode string) int64 {
+		var n int64
+		require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
+ AND ((classid::bigint << 32) | objid::bigint) = ? AND granted = ? AND mode = ?
+ AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, key, granted, mode).Row().Scan(&n))
+		return n
+	}
+	require.EqualValues(t, 1, routeLocks(true, "ShareLock"), "the paused answer holds this tenant's MQTT5 route lock shared")
 	type closed struct {
 		row DeviceRouteExclusion
 		err error
@@ -42,20 +80,16 @@ func TestClaimsV20DMRouteMQTT5Postgres(t *testing.T) {
 		row, err := api.CloseDeviceRoute(ctx, RouteMQTT5, "ops", "retire MQTT 5 downlinks")
 		done <- closed{row, err}
 	}()
-	// The closure is queued behind the reader's shared lock before the reader answers.
-	require.Eventually(t, func() bool {
-		var waiting int64
-		return sys.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Row().Scan(&waiting) == nil && waiting > 0
-	}, 400*time.Millisecond, 5*time.Millisecond, "the closure did not wait for the reader")
-	var answered time.Time
-	require.NoError(t, reader.Raw("SELECT clock_timestamp()").Row().Scan(&answered))
-	require.NoError(t, reader.Commit().Error)
+	require.Eventually(t, func() bool { return routeLocks(false, "ExclusiveLock") == 1 }, 400*time.Millisecond, 5*time.Millisecond,
+		"the closure did not queue behind the answer's lock")
+	close(release)
+	got := <-answered
+	require.NoError(t, got.err)
+	require.Equal(t, control.ModeShadow, got.mode, "the answer read before the closure is SHADOW")
 	result := <-done
 	require.NoError(t, result.err)
 	closing := result.row
 	require.Equal(t, RouteClosing, closing.State)
-	require.False(t, closing.ClosingAt.Before(answered.Truncate(time.Microsecond)),
-		"the closure began before an answer it did not fence was given")
 
 	_, err = api.DownlinkMode(ctx)
 	require.ErrorIs(t, err, ErrDeviceRouteExcluded, "a closing route answers no mode")

@@ -268,7 +268,7 @@ func (r *providerRollout) checkRelease(ctx context.Context) error {
 			return errRevision
 		}
 	}
-	last, err := r.history(ctx, nil).Last(FleetManagerReleaseName)
+	last, err := r.view.last(ctx, &revisionSecrets{SecretInterface: r.c.typed.CoreV1().Secrets(r.p.Namespace), work: ctx})
 	if err != nil || last.Version != r.last.Version || last.Info == nil || last.Info.Status != r.last.Info.Status || last.Info.Description != r.last.Info.Description || last.Info.Notes != r.last.Info.Notes || last.Manifest != r.last.Manifest || !reflect.DeepEqual(last.Config, r.last.Config) {
 		return errRevision
 	}

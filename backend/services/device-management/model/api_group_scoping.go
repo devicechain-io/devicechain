@@ -216,10 +216,11 @@ func (api *Api) RegisterGroupVersionForScoping(ctx context.Context, groupToken s
 		return err
 	}
 	var evictIds []uint
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		evictIds, err = api.registerGroupVersionOnTx(ctx, tx, group, frozen, keys)
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && frozen.MemberType == "device")...)
 	if err != nil {
 		return err
 	}

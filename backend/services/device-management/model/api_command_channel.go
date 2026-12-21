@@ -28,7 +28,8 @@ func (api *Api) requireShadowRoute(tx *gorm.DB) error {
 // CheckMQTT5Session prevents a new Preview CONNECT from reopening the
 // route. It cannot retract an existing session or a queued downlink.
 func (api *Api) CheckMQTT5Session(ctx context.Context) error {
-	return api.RDB.DB(ctx).Transaction(api.requireShadowRoute)
+	db := api.RDB.DB(ctx)
+	return db.Transaction(api.requireShadowRoute, attributeActivationTx(db, attributeClaimsEnabled)...)
 }
 
 // DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
@@ -53,7 +54,7 @@ func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 			mode = active.Mode
 		}
 		return err
-	}, routeTxOptions(db)...)
+	}, fencedTxOptions(db, true)...)
 	if err != nil {
 		return "", err
 	}

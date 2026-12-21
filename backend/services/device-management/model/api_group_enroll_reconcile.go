@@ -217,7 +217,8 @@ func (api *Api) rebuildIncompleteEnrollment(ctx context.Context, ref EntityGroup
 	var memberType string
 	var added int
 	rebuilt := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		evictIds, memberType, added, rebuilt = nil, "", 0, false
 		if err := api.lockMembershipFamily(ctx, tx, ref.MemberType); err != nil {
 			return err
@@ -263,7 +264,7 @@ func (api *Api) rebuildIncompleteEnrollment(ctx context.Context, ref EntityGroup
 		}
 		// LAST: no more locks after taking ownership outbox row locks.
 		return api.queueAccessMembershipChangesOnTx(tx, access)
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && ref.MemberType == "device")...)
 	if err != nil {
 		return false, 0, err
 	}
@@ -338,7 +339,8 @@ func (api *Api) reconcileEnrollmentGroup(ctx context.Context, ref EntityGroupFac
 	for {
 		var ids []uint
 		var inserted int
-		err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		db := api.RDB.DB(ctx)
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := api.lockMembershipFamily(ctx, tx, frozen.MemberType); err != nil {
 				return err
 			}
@@ -377,7 +379,7 @@ func (api *Api) reconcileEnrollmentGroup(ctx context.Context, ref EntityGroupFac
 				return err
 			}
 			return nil
-		})
+		}, attributeActivationTx(db, attributeClaimsEnabled && frozen.MemberType == "device")...)
 		if err != nil {
 			return sentinel, added, err
 		}
