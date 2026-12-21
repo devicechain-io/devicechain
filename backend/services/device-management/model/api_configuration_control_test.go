@@ -18,7 +18,7 @@ import (
 func TestDesiredConfigurationExclusion(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
 	setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "value")
 	rev := readConfig(t, api, ctx).Desired
@@ -47,7 +47,8 @@ func TestConfigurationMintControlAdmission(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(ctx)
-			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 			exerciseConfigurationMintControl(t, api, ctx, path, "acme", func() {
 				activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
@@ -237,7 +238,8 @@ func exerciseRefusedRepair(t *testing.T, hold func(int32) *ControlHoldPlaceReque
 	advance := repairTime(t)
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 		&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "climate", ValueType: "STRING"}})
 	value := "humid"
@@ -284,7 +286,8 @@ func TestConfigurationMintWaitsForPendingHold(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			api, ctx := configTestApi(t)
 			db := api.RDB.DB(ctx)
-			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+			require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &PendingAttributeRepair{}, &holdIntent{}))
 			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "base", ValueType: "STRING"}})
 			setConfigAttr(t, api, ctx, AttributeScopeShared, "base", AttributeValueString, "base")
@@ -327,7 +330,8 @@ func TestRestoreAndCopyAdmission(t *testing.T) {
 	for _, tc := range restoreCopyCases {
 		t.Run(tc.name, func(t *testing.T) {
 			api, ctx := configTestApi(t)
-			require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{},
+			require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+				&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{},
 				&ControlClaimHead{}, &ControlClaimEvent{}, &rdb.PurgedTenant{}, &holdIntent{}))
 			exerciseRestoreCopy(t, api, ctx, "acme", tc)
 		})

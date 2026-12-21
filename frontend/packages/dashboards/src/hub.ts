@@ -38,7 +38,7 @@ import { readAlarmCycles, readPresenceTransitions, type IncidentPage, type Prese
 import { readLatestMeasurements, readRawMeasurementValues } from './internal/latest-measurements';
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
 import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
-import { fetchMapEntityLocations, type MapEntityLocations } from './map-entities';
+import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
 import { createLimiter, MEMBER_SEED_CONCURRENCY, SEED_CANCELLED } from './members';
@@ -405,6 +405,8 @@ export interface WidgetDataSource {
   subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
   /** Optional map layer. Return only entity locations the current viewer can read. */
   readMapEntityLocations?(): Promise<MapEntityLocations>;
+  /** Optional map layer. Read the selected current geofences under the viewer's own authorization. */
+  readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
   // Whether a widget's bound entity still exists. Optimistic + async: a widget renders
   // from its stream immediately, and this resolves separately — only a device selector
   // (or a slot bound to a device) whose token no longer resolves reports false, so the
@@ -1138,6 +1140,10 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
       return { locations: [], status: 'forbidden' };
     }
     return fetchMapEntityLocations();
+  }
+
+  async readMapGeofences(tokens: readonly string[]): Promise<readonly MapGeofence[]> {
+    return tokens.length > 0 && this.can('device:read') ? fetchMapGeofences(tokens) : [];
   }
 
   // subscribeLocations binds a map widget's selector to a sink and returns a disposer.

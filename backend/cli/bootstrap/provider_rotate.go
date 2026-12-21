@@ -1,0 +1,431 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"helm.sh/helm/v3/pkg/release"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+type ProviderRotateOptions struct {
+	ProviderInstallOptions
+	Credential, CandidateFile, CandidateSecret string
+	Compromised                                bool
+}
+
+type rotationRun struct {
+	r        *providerRollout
+	o        ProviderRotateOptions
+	fresh    bool
+	run      *providerRun
+	key, fp  string
+	next     map[string][]byte
+	proposed providerReceipt
+	checkDB  func(context.Context, bool) error
+}
+
+// RotateProvider only acts on a completed dcctl installation or its own
+// interrupted operation. Preserve the original installation scope across
+// new requests, including all Helm records and both routes.
+func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer) error {
+	o.Operation = "rotate"
+	p, err := o.load()
+	if err != nil || !validProviderNamespace(o.Namespace) || len(o.replacements()) == 0 {
+		return errTarget
+	}
+	console, problems := p.installProblems(o.Namespace)
+	if len(problems) != 0 || len(o.inputProblems(p, true, console)) != 0 {
+		return errCandidate
+	}
+	c, err := connectProviderInstall(o.Context)
+	if err != nil || !c.ownsObserver(ctx, p.Namespace) {
+		return errTarget
+	}
+	images, issues := providerInstallImages(StampedReleaseManifest())
+	if len(issues) != 0 {
+		return errRevision
+	}
+	r, err := newProviderRollout(o.ProviderInstallOptions, p, c, images)
+	if err != nil {
+		return err
+	}
+	x := &rotationRun{r: r, o: o}
+	x.checkDB = x.database
+	if err = x.inspect(ctx); err != nil {
+		return err
+	}
+	if !x.fresh && r.fence.lifecycle.state.Operation.Phase == completedPhase {
+		_, err = fmt.Fprintln(out, "Provider rotation already completed. No changes made.")
+		return err
+	}
+	if err = r.fence.acquireSettled(ctx, o.Context); err != nil {
+		return err
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.fence.claim.cancelWorkOnLoss(cancel)
+	err = x.held(work)
+	if releaseErr := r.fence.claim.ReleaseChecked(context.WithoutCancel(ctx)); releaseErr != nil || r.fence.claim.Lost() {
+		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
+	}
+	return r.report(out, err)
+}
+
+func (x *rotationRun) inspect(ctx context.Context) error {
+	r, o := x.r, x.o
+	if err := r.fence.inspect(ctx, r.p, o.Request, "rotate", r.img.operator.Tag); err != nil {
+		return err
+	}
+	l := r.fence.lifecycle
+	if l.current == nil {
+		if err := checkProviderHistory(ctx, r.c.typed.CoreV1().Secrets(r.p.Namespace)); err != nil {
+			return err
+		}
+		return errReceipt
+	}
+	s := l.state
+	if s.ReservationUID == "" || s.EscrowFingerprint == "" || !s.validRotation() {
+		return errReceipt
+	}
+	r.o.Request = s.installID()
+	// After an upgrade the release carries that upgrade's scope and keeps
+	// the observer image it pinned.
+	if last := s.lastUpgrade(); last != nil {
+		r.upgradeRequest = last.Request
+		if last.Observer != r.img.operator {
+			r.img.observer = last.Observer
+		}
+	}
+	x.fresh = s.Operation.Request != o.Request
+	if !x.fresh && (s.Rotation == nil || s.Rotation.Credential != o.Credential || s.Rotation.Compromised != o.Compromised) {
+		return errReceipt
+	}
+	r.refs = s.Generations
+	if !x.fresh && s.Operation.Phase != completedPhase {
+		r.refs = s.Rotation.From
+		r.retiredPods = s.Rotation.OldPods
+	}
+	if err := r.render(r.chart); err != nil {
+		return err
+	}
+	if !x.fresh && s.Operation.Phase != completedPhase {
+		last, e := r.history(ctx, nil).Last(s.Release)
+		if e != nil {
+			return errRevision
+		}
+		if last.Version >= s.Rotation.BaseRevision+2 {
+			if err := r.renderRotation(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.readRevision(ctx); err != nil {
+		return err
+	}
+	r.fence.observer = r.checkRelease
+	if err := r.checkRelease(ctx); err != nil {
+		return err
+	}
+	live, err := r.ownership(ctx)
+	if err != nil {
+		return err
+	}
+	// A route the operator already closed is absent, never foreign. A
+	// compromised rotation accepts that, as recovery does. Every object that
+	// is present must still carry its recorded UID.
+	if err = l.compareInventory(live, x.fresh && o.Compromised); err != nil {
+		return err
+	}
+	r.before = live
+	if !x.fresh && s.Operation.Phase == completedPhase {
+		// The operator may have replaced its input Secret since completion.
+		// Authenticate the original intent, never repeat the mutation.
+		_, _, fp, e := r.custody(ctx)
+		if e != nil || fp != s.EscrowFingerprint {
+			return errInstallEscrow
+		}
+		return nil
+	}
+	if err = x.inputs(ctx); err != nil {
+		return err
+	}
+	if !x.fresh && x.tag() != s.Rotation.Tag {
+		return errCandidate
+	}
+	if err = x.validate(ctx); err != nil {
+		return err
+	}
+	if x.fresh {
+		pods, e := x.oldConsumers(ctx)
+		if e != nil {
+			return e
+		}
+		x.proposed, err = s.nextRotation(o, x.tag(), r.signer, pods)
+		if err != nil {
+			return err
+		}
+		trial := *r
+		trial.refs = x.proposed.Generations
+		if err = trial.render(r.chart); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (x *rotationRun) validate(ctx context.Context) error {
+	r := x.r
+	s := r.fence.lifecycle.state
+	from := s.Generations
+	if x.fresh {
+		if r.phase != providerPublishPhase || r.last.Info.Status != release.StatusDeployed {
+			return errRevision
+		}
+		for _, name := range x.o.replacements() {
+			next := providerGenerations{name: x.o.Request}
+			if _, e := x.run.s.api.Get(ctx, next.name(name), metav1.GetOptions{}); !apierrors.IsNotFound(e) {
+				return ownershipError("Secret/" + next.name(name))
+			}
+		}
+		// A compromised rotation must not be blockable by traffic the
+		// operator already closed. Foreign and alternate exposure still stop it.
+		if err := r.exposureOf(ctx, 2, x.o.Compromised); err != nil {
+			return err
+		}
+	} else {
+		from = s.Rotation.From
+		if err := x.outputs(ctx, s.Generations, true, false); err != nil {
+			return err
+		}
+	}
+	if err := x.outputs(ctx, from, false, false); err != nil {
+		return err
+	}
+	if err := x.trustChange(ctx, from); err != nil {
+		return err
+	}
+	var err error
+	if r.proof, err = r.gateway(ctx); err != nil {
+		return err
+	}
+	if err = r.backendTLS(ctx, r.proof); err != nil {
+		return err
+	}
+	if err = x.checkDB(ctx, false); err != nil {
+		return err
+	}
+	return x.externalTrust(ctx)
+}
+
+func (r *providerRollout) renderRotation() error {
+	s := r.fence.lifecycle.state
+	old := *r
+	r.previous = &old
+	r.firstRevision = s.Rotation.BaseRevision + 2
+	r.refs = s.Generations
+	return r.render(r.chart)
+}
+
+func (x *rotationRun) held(ctx context.Context) error {
+	r := x.r
+	l := r.fence.lifecycle
+	tag, kid, user := x.tag(), r.signer, x.run.operator
+	if err := x.inputs(ctx); err != nil {
+		return err
+	}
+	if tag != x.tag() || user != x.run.operator {
+		return errCandidate
+	}
+	if err := x.validate(ctx); err != nil {
+		return err
+	}
+	if kid != r.signer {
+		return errRotateDB
+	}
+	if err := r.start(ctx); err != nil {
+		return err
+	}
+	if x.fresh {
+		// The withdrawal CAS records the new request and both route UIDs
+		// together. There must never be an open rotation without that intent.
+		l.state = x.proposed
+		x.fresh = false
+		r.retiredPods = l.state.Rotation.OldPods
+	}
+	if r.phase == providerPublishPhase {
+		if err := r.withdraw(ctx); err != nil {
+			return err
+		}
+	}
+	if r.phase != providerPrivatePhase {
+		return errRevision
+	}
+	if err := r.until(ctx, func(ctx context.Context) error { return r.boundary(ctx, 0) }); err != nil {
+		return err
+	}
+	if l.state.Rotation.Step == "staging" {
+		if err := r.finish(ctx); err != nil {
+			return err
+		}
+		if err := x.outputs(ctx, l.state.Generations, true, true); err != nil {
+			return err
+		}
+		if err := x.advance(ctx, "draining"); err != nil {
+			return err
+		}
+	}
+	if l.state.Rotation.Step == "draining" {
+		if err := x.drain(ctx); err != nil {
+			return err
+		}
+		live, e := r.ownership(ctx)
+		if e != nil {
+			return e
+		}
+		if e = l.compare(live); e != nil {
+			return e
+		}
+		if err := x.checkDB(ctx, true); err != nil {
+			return err
+		}
+		if err := x.advance(ctx, "switching"); err != nil {
+			return err
+		}
+	}
+	if l.state.Rotation.Step == "switching" && r.previous == nil {
+		if err := x.offline(ctx); err != nil {
+			return err
+		}
+		if err := r.renderRotation(); err != nil {
+			return err
+		}
+		if err := r.begin(ctx, providerPrivatePhase); err != nil {
+			return err
+		}
+	}
+	if err := x.checkDB(ctx, false); err != nil {
+		return err
+	}
+	if err := x.outputs(ctx, l.state.Generations, true, false); err != nil {
+		return err
+	}
+	var err error
+	if r.versions, err = r.secretVersions(ctx); err != nil {
+		return err
+	}
+	if live, e := r.ownership(ctx); e != nil {
+		return e
+	} else if e = l.compare(live); e != nil {
+		return e
+	}
+	if err = r.stage(ctx); err != nil {
+		return err
+	}
+	if l.state.Rotation.Step == "switching" {
+		if err = x.advance(ctx, "proving"); err != nil {
+			return err
+		}
+	}
+	return r.proveAndPublish(ctx, x.retire)
+}
+
+func (x *rotationRun) advance(ctx context.Context, step string) error {
+	l := x.r.fence.lifecycle
+	s := l.state
+	rot := *s.Rotation
+	rot.Step = step
+	s.Rotation = &rot
+	return l.save(ctx, s)
+}
+
+func (x *rotationRun) drain(ctx context.Context) error {
+	r := x.r
+	for _, name := range []string{providerService, identityService} {
+		key := "Deployment/" + name
+		want := r.phases[providerPrivatePhase].objects[key]
+		api := r.c.dyn.Resource(providerResource(want)).Namespace(r.p.Namespace)
+		live, e := api.Get(ctx, name, metav1.GetOptions{})
+		if e != nil || !r.owned(live) || live.GetUID() != r.fence.lifecycle.state.Objects[key] {
+			return ownershipError(key)
+		}
+		n, ok, e := unstructured.NestedInt64(live.Object, "spec", "replicas")
+		if e != nil || !ok || n < 0 {
+			return ownershipError(key)
+		}
+		if n == 0 {
+			continue
+		}
+		if e = unstructured.SetNestedField(live.Object, int64(0), "spec", "replicas"); e != nil {
+			return errReceipt
+		}
+		if e = r.boundary(ctx, 0); e != nil {
+			return e
+		}
+		if e = providerWrite(ctx, r.fence.claim, key, func(ctx context.Context) error {
+			_, err := api.Update(ctx, live, metav1.UpdateOptions{})
+			return err
+		}); e != nil {
+			return ownershipError(key)
+		}
+	}
+	return r.until(ctx, x.offline)
+}
+
+func (x *rotationRun) retire(ctx context.Context) error {
+	r := x.r
+	l := r.fence.lifecycle
+	if err := x.checkDB(ctx, false); err != nil {
+		return err
+	}
+	if err := x.externalTrust(ctx); err != nil {
+		return err
+	}
+	live, err := r.ownership(ctx)
+	if err != nil {
+		return err
+	}
+	if err = l.compare(live); err != nil {
+		return err
+	}
+	if l.state.Rotation.Step == "retired" {
+		return nil
+	}
+	if err := x.advance(ctx, "retiring"); err != nil {
+		return err
+	}
+	for _, base := range x.o.replacements() {
+		name := l.state.Rotation.From.name(base)
+		key := "Secret/" + name
+		api := x.run.s.api
+		obj, err := api.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) && l.state.Objects[key] == "" {
+			continue
+		}
+		if err != nil || obj.UID == "" || obj.UID != l.state.Objects[key] || obj.ResourceVersion == "" || obj.DeletionTimestamp != nil {
+			return ownershipError(key)
+		}
+		if err = l.plan(ctx, "delete "+key, ""); err != nil {
+			return err
+		}
+		if err = providerWrite(ctx, r.fence.claim, key, func(ctx context.Context) error {
+			return api.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &obj.UID, ResourceVersion: &obj.ResourceVersion}})
+		}); err != nil {
+			return ownershipError(key)
+		}
+		if _, err = api.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			return ownershipError(key)
+		}
+		if err = l.observed(ctx, key, "", ""); err != nil {
+			return err
+		}
+	}
+	return x.advance(ctx, "retired")
+}

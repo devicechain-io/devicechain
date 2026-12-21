@@ -89,7 +89,7 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	for _, tenant := range []string{"active", "peer"} {
 		ctx := core.WithTenant(t.Context(), tenant)
 		op := commandOperation{DMErasureEpoch: new(int64), Binding: controljournal.ActivationBinding{TenantId: tenant, Incarnation: 1, ErasureEpoch: new(int64),
-			Epoch: 17, Revision: 3, Target: control.ModeEnforce, RequestID: "activate"}, SignedBinding: []byte("binding"), Deadline: time.Now().Add(time.Minute)}
+			Epoch: 17, Revision: 3, Target: control.ModeEnforce, RequestID: "activate"}, Deadline: time.Now().Add(time.Minute)}
 		for _, phase := range []controljournal.OwnerState{controljournal.OwnerPrepared, controljournal.OwnerCommitted, controljournal.OwnerReleased} {
 			op.Phase = phase
 			if phase == controljournal.OwnerReleased {
@@ -1059,4 +1059,69 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, target == control.ModeEnforce, active.Verified)
 	}
+}
+
+func TestClaimsV20CDRecoveryPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsrecovery")
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	tenant := "acme"
+	ctx := core.WithTenant(t.Context(), tenant)
+	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+	sys := core.WithSystemContext(ctx)
+	db := api.RDB.DB(sys)
+	require.NoError(t, db.Exec(`TRUNCATE command_dispatch_gates,command_dispatch_reservations,control_handoff_receipts,
+ control_activation_identities,control_activation_releases,control_activation_stages,control_activation_undo,
+ control_activation_aborts,control_delivery_holds,control_admission_policies,purged_tenants`).Error)
+	for range 2 {
+		require.NoError(t, NewControlRecoverySchema().Migrate(db))
+	}
+	// A lost marker can be replayed, a changed catalog cannot.
+	tx := db.Begin()
+	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_activation_undo ALTER COLUMN previous DROP NOT NULL`).Error)
+	require.Error(t, CheckControlRecovery(tx))
+	require.NoError(t, tx.Rollback().Error)
+	for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+		require.NoError(t, recoveryStep(t, api, ctx, op, kind))
+	}
+	op.Epoch++
+	op.Revision++
+	op.RequestID = "cancel"
+	op.Target = control.ModeShadow
+	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	abort := abortRequest(t, op, "change")
+	for range 2 {
+		_, err := api.ApplyControlOperation(ctx, abort)
+		require.NoError(t, err)
+	}
+	require.Error(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	op.Epoch++
+	op.RequestID = "hold"
+	exerciseDeliveryHold(t, api, ctx, op)
+	op.Epoch += 2
+	op.Revision += 2
+	op.RequestID = "erased"
+	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	plan, err := tenantpurge.Classify(sys, db)
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	_, err = tenantpurge.PlantFence(sys, db, plan, tenant, now, now, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(sys, db, plan, tenant, now, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(sys, db, plan, tenant, now, nil))
+	for _, row := range []any{&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}} {
+		var n int64
+		require.NoError(t, db.Model(row).Where("tenant_id = ?", tenant).Count(&n).Error)
+		require.Zero(t, n)
+	}
+	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "late"))
+	require.Error(t, err)
+	op.Incarnation++
+	*op.ErasureEpoch = now.UnixMicro()
+	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
+	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "new"))
+	require.NoError(t, err)
 }

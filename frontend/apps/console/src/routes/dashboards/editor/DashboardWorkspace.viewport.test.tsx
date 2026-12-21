@@ -288,7 +288,7 @@ describe('dashboard settings from a newer editor', () => {
     expect(setting.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(setting);
     expect(setting.getAttribute('aria-checked')).toBe('true');
-    expect(JSON.parse((await save()).definition!)).toMatchObject({ ...raw, wallboardEvidence: true });
+    expect(JSON.parse((await save()).definition!)).toMatchObject({ ...raw, schemaVersion: 5, wallboardEvidence: true });
   });
 
   it('FutureFieldsSurviveEditSave through draft preview and undo', async () => {

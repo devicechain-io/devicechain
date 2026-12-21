@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { openBoardLabel, useOpenBoard } from '../board-navigation';
+import { useDeviceNavigation } from '../board-navigation';
 
 // alarm-table — the raised alarms in the widget's scope (ADR-041), newest first, with
 // a severity stripe per row. When the runtime supplies an action seam AND the viewer
@@ -325,7 +325,8 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   // (ADR-039 selection amendment). Absent either, the originator is plain text.
   const select = useWidgetSelect();
   const selectionTarget = optString(widget.options, 'selectionTarget');
-  const openBoard = useOpenBoard(widget);
+  const navigation = useDeviceNavigation(widget);
+  const openBoard = navigation?.run;
   const drillTo = openBoard ?? (select && selectionTarget
     ? (deviceToken: string) => select({ slot: selectionTarget, binding: { kind: 'device', deviceToken } })
     : undefined);
@@ -447,7 +448,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                       </td>
                       {statusColumn ? <td style={{ ...cell, color: css('muted-foreground') }}>{statusLabel(alarm, rowStrings)}</td> : null}
                       <td style={text}>
-                        <OriginatorCell alarm={alarm} drillTo={drillTo} openBoard={!!openBoard} strings={rowStrings} />
+                        <OriginatorCell alarm={alarm} drillTo={drillTo} navigationLabel={navigation?.label} strings={rowStrings} />
                       </td>
                       {typeColumn ? (
                         <td style={{ ...cell, color: css('muted-foreground') }}>
@@ -513,12 +514,12 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
 function OriginatorCell({
   alarm,
   drillTo,
-  openBoard,
+  navigationLabel,
   strings,
 }: {
   alarm: AlarmRow;
   drillTo: ((deviceToken: string) => void) | undefined;
-  openBoard: boolean;
+  navigationLabel?: string;
   strings: AlarmStrings['rows'];
 }) {
   const token = alarm.originatorToken ?? alarm.originatorType;
@@ -528,7 +529,7 @@ function OriginatorCell({
       <TooltipButton
         type="button"
         onClick={() => drillTo(token)}
-        tip={openBoard ? `${openBoardLabel()} · ${token}` : strings.drill(token)}
+        tip={navigationLabel ? `${navigationLabel} · ${token}` : strings.drill(token)}
         style={{
           padding: 0,
           border: 'none',

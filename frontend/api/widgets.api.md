@@ -279,6 +279,7 @@ export interface DashboardRendererProps {
     setAbsoluteTimeRange?: TimeRangeControls['setAbsolute'];
     readEventPage?: EventPageReader;
     broadcastMotion?: boolean;
+    stateNavigation?: StateNavigation;
 }
 ```
 
@@ -1714,6 +1715,25 @@ export declare const WIDGET_OPTIONS: {
             readonly label: "Show asset and area locations";
             readonly labelId: "widgetMapInstalledLocations";
             readonly helpId: "widgetMapInstalledLocationsHint";
+        };
+        readonly clusterLocations: {
+            readonly kind: "boolean";
+            readonly label: "Cluster nearby fixes";
+            readonly labelId: "widgetMapClusterLocations";
+            readonly helpId: "widgetMapClusterLocationsHint";
+        };
+        readonly fixStaleAfterSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 1;
+            readonly labelId: "widgetMapFixStale";
+            readonly helpId: "widgetMapFixStaleHint";
+        };
+        readonly geofenceTokens: {
+            readonly kind: "string";
+            readonly label: "Geofence tokens";
+            readonly labelId: "widgetMapGeofenceTokens";
+            readonly helpId: "widgetMapGeofenceTokensHint";
         };
     }>;
     readonly 'linear-gauge': import("./builtin-descriptors").DocumentedSpecs<{
@@ -4665,6 +4685,25 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: "widgetMapInstalledLocations";
             readonly helpId: "widgetMapInstalledLocationsHint";
         };
+        readonly clusterLocations: {
+            readonly kind: "boolean";
+            readonly label: "Cluster nearby fixes";
+            readonly labelId: "widgetMapClusterLocations";
+            readonly helpId: "widgetMapClusterLocationsHint";
+        };
+        readonly fixStaleAfterSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 1;
+            readonly labelId: "widgetMapFixStale";
+            readonly helpId: "widgetMapFixStaleHint";
+        };
+        readonly geofenceTokens: {
+            readonly kind: "string";
+            readonly label: "Geofence tokens";
+            readonly labelId: "widgetMapGeofenceTokens";
+            readonly helpId: "widgetMapGeofenceTokensHint";
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -7568,6 +7607,25 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: "widgetMapInstalledLocations";
             readonly helpId: "widgetMapInstalledLocationsHint";
         };
+        readonly clusterLocations: {
+            readonly kind: "boolean";
+            readonly label: "Cluster nearby fixes";
+            readonly labelId: "widgetMapClusterLocations";
+            readonly helpId: "widgetMapClusterLocationsHint";
+        };
+        readonly fixStaleAfterSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 1;
+            readonly labelId: "widgetMapFixStale";
+            readonly helpId: "widgetMapFixStaleHint";
+        };
+        readonly geofenceTokens: {
+            readonly kind: "string";
+            readonly label: "Geofence tokens";
+            readonly labelId: "widgetMapGeofenceTokens";
+            readonly helpId: "widgetMapGeofenceTokensHint";
+        };
     }>>,
     import("@devicechain/widget-sdk").WidgetDefinition<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
         readonly title: {
@@ -10469,6 +10527,25 @@ export declare const builtinWidgetDescriptors: {
             readonly label: "Show asset and area locations";
             readonly labelId: "widgetMapInstalledLocations";
             readonly helpId: "widgetMapInstalledLocationsHint";
+        };
+        readonly clusterLocations: {
+            readonly kind: "boolean";
+            readonly label: "Cluster nearby fixes";
+            readonly labelId: "widgetMapClusterLocations";
+            readonly helpId: "widgetMapClusterLocationsHint";
+        };
+        readonly fixStaleAfterSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 1;
+            readonly labelId: "widgetMapFixStale";
+            readonly helpId: "widgetMapFixStaleHint";
+        };
+        readonly geofenceTokens: {
+            readonly kind: "string";
+            readonly label: "Geofence tokens";
+            readonly labelId: "widgetMapGeofenceTokens";
+            readonly helpId: "widgetMapGeofenceTokensHint";
         };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", import("./builtin-descriptors").DocumentedSpecs<{
@@ -13769,6 +13846,25 @@ export declare const builtinWidgetDescriptors: {
             readonly labelId: "widgetMapInstalledLocations";
             readonly helpId: "widgetMapInstalledLocationsHint";
         };
+        readonly clusterLocations: {
+            readonly kind: "boolean";
+            readonly label: "Cluster nearby fixes";
+            readonly labelId: "widgetMapClusterLocations";
+            readonly helpId: "widgetMapClusterLocationsHint";
+        };
+        readonly fixStaleAfterSeconds: {
+            readonly kind: 'number';
+            readonly integer: true;
+            readonly min: 1;
+            readonly labelId: "widgetMapFixStale";
+            readonly helpId: "widgetMapFixStaleHint";
+        };
+        readonly geofenceTokens: {
+            readonly kind: "string";
+            readonly label: "Geofence tokens";
+            readonly labelId: "widgetMapGeofenceTokens";
+            readonly helpId: "widgetMapGeofenceTokensHint";
+        };
     }>>;
     readonly 'linear-gauge': WidgetDescriptor<"measurement", DocumentedSpecs<{
         readonly title: {
@@ -15523,10 +15619,20 @@ export declare const builtinWidgetDescriptors: {
 };
 ```
 
+## `~dashboard-state-view:StateNavigation`
+
+```ts
+export interface StateNavigation {
+    search: string;
+    navigate: (params: URLSearchParams) => void;
+    resolver?: Pick<DeviceResolver, 'deviceExists' | 'deviceType'>;
+}
+```
+
 ## `~definition-options:WidgetCarrier`
 
 ```ts
-type WidgetCarrier = Pick<DashboardDefinition, 'widgets'>;
+type WidgetCarrier = Pick<DashboardDefinition, 'widgets' | 'states'>;
 ```
 
 ## `~event-markers-types:EventMarkersView`

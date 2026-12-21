@@ -147,7 +147,9 @@ func manifestObjects(manifest string) (map[string]*unstructured.Unstructured, er
 func (r *providerRollout) render(ch *chart.Chart) error {
 	for i := range providerInstallPhases {
 		phase := providerInstallPhase(i)
-		files, err := renderProviderInstallPhase(ch, r.p, r.img, phase)
+		values := providerInstallValues(r.p, r.img, phase)
+		r.refs.apply(values)
+		files, err := renderProviderValues(ch, r.p, values)
 		if err != nil {
 			return errRevision
 		}
@@ -158,6 +160,14 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 			}
 		}
 		manifest := b.String()
+		if r.img.session > 0 && phase >= providerIdentityPhase {
+			// Keep the claim, but never reopen the old identity session KV.
+			const root = `store_dir: "/data"`
+			if strings.Count(manifest, root) != 1 {
+				return errRevision
+			}
+			manifest = strings.Replace(manifest, root, fmt.Sprintf(`store_dir: "/data/session-%d"`, r.img.session), 1)
+		}
 		// dcctl withdraws the console route by UID. An old Helm uninstall
 		// must never delete it by name, even after a replacement.
 		if phase == providerPublishPhase {
@@ -171,7 +181,7 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 		if err != nil {
 			return err
 		}
-		r.phases[i] = phaseRender{manifest, objects, providerInstallValues(r.p, r.img, phase)}
+		r.phases[i] = phaseRender{manifest, objects, values}
 	}
 	// No workload or Service may change under an already completed proof.
 	pub := maps.Clone(r.phases[providerPublishPhase].objects)
@@ -190,7 +200,7 @@ func (r *providerRollout) render(ch *chart.Chart) error {
 	return nil
 }
 
-func (r *providerRollout) scope() string { return "dcctl-provider/" + r.p.digest() + "/" + r.o.Request }
+func (r *providerRollout) scope() string { return "dcctl-provider/" + r.p.digest() + "/" + r.origin() }
 
 func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, error) {
 	if rel != nil && r.sourceRevision(rel.Version) {
@@ -198,6 +208,9 @@ func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, 
 	}
 	if rel == nil || rel.Name != FleetManagerReleaseName || rel.Namespace != r.p.Namespace || rel.Version < 1 || rel.Info == nil || rel.Chart == nil || rel.Chart.Metadata == nil || rel.Chart.Metadata.Name != FleetManagerReleaseName || rel.Chart.Metadata.AppVersion != r.img.operator.Tag || rel.Chart.Metadata.Version != r.chart.Metadata.Version || len(rel.Hooks) != 0 {
 		return 0, errRevision
+	}
+	if r.previous != nil && rel.Version < r.firstRevision {
+		return r.previous.identify(rel)
 	}
 	for i, render := range r.phases {
 		if !reflect.DeepEqual(rel.Config, render.values) {
@@ -207,7 +220,7 @@ func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, 
 		if phase != providerObserverPhase && rel.Info.Description != r.revisionScope() {
 			return 0, errRevision
 		}
-		if rel.Info.Status != release.StatusDeployed && !(phase != providerObserverPhase && rel.Info.Status == release.StatusPendingUpgrade) {
+		if rel.Info.Status != release.StatusDeployed && !((phase != providerObserverPhase || r.uninstalling() && rel.Info.Description == r.scope()) && rel.Info.Status == release.StatusPendingUpgrade) {
 			return 0, errRevision
 		}
 		actual, err := manifestObjects(rel.Manifest)
@@ -425,7 +438,7 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 					prev = prev.DeepCopy()
 					r.pinTemplate(prev)
 				}
-				if !r.canRoll(kind, name) || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object) {
+				if !r.drainedDeployment(live, key) && (!r.canRoll(kind, name) || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object)) {
 					return refusal
 				}
 				obj.SetResourceVersion(live.GetResourceVersion())
@@ -435,6 +448,12 @@ func (r *providerRollout) reconcile(ctx context.Context) error {
 				return err
 			}
 			if missing {
+				if kind == "StatefulSet" && r.img.session > 0 {
+					pvc, e := r.c.typed.CoreV1().PersistentVolumeClaims(r.p.Namespace).Get(ctx, brokerClaim, metav1.GetOptions{})
+					if e != nil || retainedClaim(pvc, l.state.Objects["PersistentVolumeClaim/"+brokerClaim]) != nil {
+						return errReceipt
+					}
+				}
 				if err = l.plan(ctx, "create "+key, ""); err != nil {
 					return err
 				}

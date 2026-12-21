@@ -1,4 +1,8 @@
 {
+  "shareCopyStateLink": "Link zur Detailansicht kopieren",
+  "shareStateLinkCopied": "Link zur Detailansicht kopiert.",
+  "shareStateLinkCopyFailed": "Der Link zur Detailansicht konnte nicht kopiert werden.",
+  "exitFullPage": "Ganzseitenansicht verlassen",
   "boardBack": "Zurück zum vorherigen Dashboard",
   "boardRefresh": "Daten aktualisieren",
   "boardLastUpdated": "Zuletzt aktualisiert {{time}}",

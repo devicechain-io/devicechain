@@ -5,14 +5,20 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	kt "k8s.io/client-go/testing"
 )
 
 func installedUpgrade(t *testing.T, h *installHarness) *rolloutFixture {
@@ -114,7 +120,7 @@ func TestProviderUpgradeRecovery(t *testing.T) {
 func TestProviderUpgradeStops(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
-	for _, failure := range []string{"identity", "fleet", "verification", "one", "stale", "mixed", "https", "foreign", "downgrade", "unknown", "skip", "unqualified"} {
+	for _, failure := range []string{"identity", "fleet", "verification", "one", "stale", "mixed", "notes", "https", "foreign", "downgrade", "unknown", "skip", "unqualified"} {
 		t.Run(failure, func(t *testing.T) {
 			f := installedUpgrade(t, h)
 			ctx, r := t.Context(), f.r
@@ -142,6 +148,17 @@ func TestProviderUpgradeStops(t *testing.T) {
 				p.Status.ContainerStatuses[0].ImageID = "sha256:" + strings.Repeat("a", 64)
 				_, e = pods.Update(ctx, p, metav1.UpdateOptions{})
 				require.NoError(t, e)
+			case "notes":
+				// The published record names another valid workload digest.
+				last, e := r.history(ctx, nil).Last(FleetManagerReleaseName)
+				require.NoError(t, e)
+				var record publicationRecord
+				require.NoError(t, json.Unmarshal([]byte(last.Info.Notes), &record))
+				record.Workload = providerHash("another workload")
+				last.Info.Notes = record.notes()
+				// Another writer: a plain Helm driver, not dcctl's guarded one.
+				require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(last))
+				f.writes = nil
 			case "foreign":
 				other := *r.last
 				other.Version++
@@ -174,6 +191,12 @@ func TestProviderUpgradeStops(t *testing.T) {
 			case "stale":
 				require.ErrorContains(t, err, "EndpointSlice")
 				// A stale source endpoint is refused before the first write.
+				require.Empty(t, f.writes)
+				require.NoError(t, r.exposure(ctx, 2))
+				return
+			case "notes":
+				require.ErrorContains(t, err, "published provider workload changed")
+				// Refused before the first write, with the console still published.
 				require.Empty(t, f.writes)
 				require.NoError(t, r.exposure(ctx, 2))
 				return
@@ -256,4 +279,40 @@ func TestProviderUpgradeCompletedReceiptNeedsPublishedRelease(t *testing.T) {
 	before := len(f.writes)
 	require.ErrorIs(t, u.held(ctx), errReceipt)
 	require.Len(t, f.writes, before)
+}
+
+// Helm's driver rebuilds the release Secret without server metadata. The
+// update must carry the expected UID and resourceVersion as preconditions,
+// or a replaced or concurrently updated revision would be overwritten.
+func TestProviderRevisionUpdatePreservesPreconditions(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	ctx, r := t.Context(), f.r
+	api := f.k.CoreV1().Secrets("fleet")
+	name := helmReleaseSecretName(FleetManagerReleaseName, r.last.Version)
+	expected, err := api.Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, expected.UID)
+	require.NotEmpty(t, expected.ResourceVersion)
+	var sent *v1.Secret
+	f.k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		sent = a.(kt.UpdateAction).GetObject().(*v1.Secret).DeepCopy()
+		return true, sent, nil
+	})
+	fresh := expected.DeepCopy()
+	fresh.UID, fresh.ResourceVersion = "", ""
+	s := &revisionSecrets{SecretInterface: api, work: ctx, claim: r.fence.claim, expected: expected}
+	_, err = s.Update(ctx, fresh, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, sent)
+	require.Equal(t, expected.UID, sent.UID)
+	require.Equal(t, expected.ResourceVersion, sent.ResourceVersion)
+
+	// Without an expected revision there is nothing to update.
+	sent = nil
+	s.expected = nil
+	_, err = s.Update(ctx, fresh, metav1.UpdateOptions{})
+	require.ErrorIs(t, err, errRevision)
+	require.Nil(t, sent)
 }

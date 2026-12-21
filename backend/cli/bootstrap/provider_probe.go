@@ -117,6 +117,9 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 			return failure
 		}
 	}
+	if r.signer != "" && status == 204 && resp.Header.Get("X-Fleet-Builtin-Signer") != r.signer {
+		return failure
+	}
 	if status == 200 {
 		var doc struct {
 			Issuer string
@@ -126,7 +129,7 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 		if json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&doc) != nil {
 			return failure
 		}
-		if path == oidcPaths[0] && (doc.Issuer != r.p.Issuer || doc.JWKS != r.p.Issuer+oidcPaths[1]) || path == oidcPaths[1] && len(doc.Keys) == 0 {
+		if path == oidcPaths[0] && (doc.Issuer != r.p.Issuer || doc.JWKS != r.p.Issuer+oidcPaths[1]) || path == oidcPaths[1] && !matchesProviderSigner(doc.Keys, r.signer) {
 			return failure
 		}
 	}

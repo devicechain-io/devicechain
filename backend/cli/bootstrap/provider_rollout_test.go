@@ -259,12 +259,16 @@ func (f *rolloutFixture) record(a kt.Action) (bool, runtime.Object, error) {
 				f.installTemplate(o)
 			}
 			if o.GetKind() == "StatefulSet" && a.GetVerb() == "create" {
-				require.NoError(t, f.k.Tracker().Add(&v1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: brokerClaim, Namespace: "fleet", UID: "pvc", Labels: map[string]string{"app.kubernetes.io/name": brokerService}}}))
+				if r.img.session == 0 {
+					require.NoError(t, f.k.Tracker().Add(&v1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: brokerClaim, Namespace: "fleet", UID: "pvc", Labels: map[string]string{"app.kubernetes.io/name": brokerService}}}))
+				}
 				yes := true
 				require.NoError(t, f.k.Tracker().Add(&v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: brokerService + "-0", Namespace: "fleet", UID: "broker", OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", APIVersion: "apps/v1", Name: brokerService, UID: o.GetUID(), Controller: &yes}}}, Spec: v1.PodSpec{Volumes: []v1.Volume{{Name: "store", VolumeSource: v1.VolumeSource{PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: brokerClaim}}}}}}))
 			}
 			if name == issuerRoute || name == consoleRoute {
 				if r.phase != providerPublishPhase {
+					// Only a server dry run may reach a route before publication.
+					require.Equal(t, []string{metav1.DryRunAll}, a.(interface{ GetCreateOptions() metav1.CreateOptions }).GetCreateOptions().DryRun, "route %s created before publication", name)
 					return true, o, nil
 				}
 				require.NotEmpty(t, o.GetAnnotations()[operationKey])

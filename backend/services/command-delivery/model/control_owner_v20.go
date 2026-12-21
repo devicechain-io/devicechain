@@ -79,6 +79,23 @@ func (p commandProjection) matches(b controljournal.ActivationBinding, refreshed
 		*p.ActivationEpoch == b.Epoch && p.Revision == b.Revision
 }
 
+// copiedReturn reports a projection that already holds exactly the staged SHADOW return. A
+// writer from the previous release refreshes without the stage interlock, so during a rolling
+// upgrade it can copy user-management's committed return before this owner commits it. The
+// stage fences dispatch meanwhile, so COMMIT installs the same row rather than refusing on every
+// retry. Nothing else ahead of the stage is accepted.
+func (p commandProjection) copiedReturn(b controljournal.ActivationBinding) bool {
+	return b.Target == control.ModeShadow && p.matches(b, false)
+}
+
+func (i commandIdentity) matchesRelease(r commandRelease, p commandProjection) bool {
+	sum := sha256.Sum256(r.Authorization)
+	return i.State == controljournal.OwnerReleased && p.matches(i.ActivationBinding, true) &&
+		sameBinding(i.ActivationBinding, r.ActivationBinding) && i.ReleasedAt != nil && i.ReleasedAt.Equal(r.ReleasedAt) &&
+		len(i.BindingHash) == sha256.Size && bytes.Equal(i.BindingHash, r.BindingHash) &&
+		len(r.Authorization) > 0 && bytes.Equal(sum[:], r.ReleaseHash)
+}
+
 // releasedProjection reads the database clock itself, and only for a tenant that has been
 // through an activation.
 func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjection) error {
@@ -93,11 +110,7 @@ func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjecti
 	if i.TenantId == "" && r.TenantId == "" && p.Effective != control.ModeEnforce {
 		return nil
 	}
-	sum := sha256.Sum256(r.Authorization)
-	if i.State != controljournal.OwnerReleased || !p.matches(i.ActivationBinding, true) ||
-		!sameBinding(i.ActivationBinding, r.ActivationBinding) || i.ReleasedAt == nil || !i.ReleasedAt.Equal(r.ReleasedAt) ||
-		len(i.BindingHash) != sha256.Size || !bytes.Equal(i.BindingHash, r.BindingHash) ||
-		len(r.Authorization) == 0 || !bytes.Equal(sum[:], r.ReleaseHash) {
+	if !i.matchesRelease(r, p) {
 		return errControlDeferred
 	}
 	now, err := rdb.WallNow(tx, time.Now)
@@ -120,6 +133,23 @@ func (api *Api) RegisteredShadowBoots(ctx context.Context, op controljournal.Own
 	return api.shadowBoots(ctx)
 }
 
+// AnswerControlOperation binds the decision to this boot before touching the
+// database. Answer signs only after the independent owner transaction commits.
+func (api *Api) AnswerControlOperation(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) { return api.ApplyControlOperation(ctx, op) })
+}
+
+func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) { return api.applyDelivery(ctx, op) })
+}
+
+func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOperation) (time.Time, error) {
+	if _, err := o.Encode(); err != nil || !api.checksControl() || o.Boot.Area != controljournal.CommandDelivery {
+		return time.Time{}, errControlDeferred
+	}
+	return api.applyCommandOperation(ctx, commandOperation{Binding: o.Binding(), Deadline: o.Deadline, Phase: controljournal.OwnerPrepared, Delivery: &o})
+}
+
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
 // the database time of the state it left or read. UM's signature covers the tenant's
 // lifecycle and incarnation and the authority for the phase, with both ACKs for RELEASED.
@@ -128,13 +158,11 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 	if !api.checksControl() || !op.Valid() || op.Owner != controljournal.CommandDelivery {
 		return time.Time{}, errControlDeferred
 	}
-	binding, err := op.ActivationBinding.Canonical()
-	if err != nil {
-		return time.Time{}, err
-	}
-	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared, SignedBinding: binding,
+	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared,
 		Authorization: op.Release, DMErasureEpoch: op.DeviceErasureEpoch, Deadline: op.Deadline}
 	switch op.Action {
+	case controljournal.ReceiptAborted:
+		command.Abort = op.Abort
 	case controljournal.ReceiptStaged:
 	case controljournal.ReceiptWritersIdle:
 		command.ReadBack = true
@@ -195,9 +223,11 @@ func provisionedGate(tx *gorm.DB, b controljournal.ActivationBinding, device *in
 }
 
 type commandOperation struct {
-	Binding                      controljournal.ActivationBinding
-	Phase                        controljournal.OwnerState
-	SignedBinding, Authorization []byte
+	Abort         []byte
+	Delivery      *controljournal.DeliveryOperation
+	Binding       controljournal.ActivationBinding
+	Phase         controljournal.OwnerState
+	Authorization []byte
 	// DMErasureEpoch is device-management's purge floor, which the dispatch gate stores.
 	DMErasureEpoch *int64
 	Deadline       time.Time
@@ -215,10 +245,14 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		!op.Phase.ValidFor(controljournal.CommandDelivery) || b.Incarnation == 0 || b.Epoch <= 0 || b.Revision <= 0 ||
 		b.PlacementGroup < 0 || b.PlacementEpoch < 0 || b.ErasureEpoch == nil || *b.ErasureEpoch < 0 ||
 		(b.Target != control.ModeEnforce && b.Target != control.ModeShadow) || b.RequestID == "" ||
-		len(op.SignedBinding) == 0 || (op.Phase == controljournal.OwnerReleased && (len(op.Authorization) == 0 || len(op.Authorization) > 65536)) {
+		(op.Phase == controljournal.OwnerReleased && (len(op.Authorization) == 0 || len(op.Authorization) > 65536)) {
 		return observed, errControlDeferred
 	}
-	hash := sha256.Sum256(op.SignedBinding)
+	binding, err := b.Canonical()
+	if err != nil {
+		return observed, err
+	}
+	hash := sha256.Sum256(binding)
 	db := api.RDB.DB(ctx)
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return observed, errControlDeferred
@@ -228,9 +262,16 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		// A snapshot from before the lock wait would miss the transition it waited for.
 		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {
+				return err
+			}
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))", tenant).Error; err != nil {
+				return err
+			}
+			// Protect the absence of a purge row too. Plant and lift both write this table.
+			if err := tx.Exec(`LOCK TABLE "command-delivery".purged_tenants IN SHARE MODE`).Error; err != nil {
 				return err
 			}
 		}
@@ -240,6 +281,14 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		for _, row := range []any{&i, &s, &p} {
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Limit(1).Find(row).Error; err != nil {
 				return err
+			}
+		}
+		if tx.Dialector.Name() == "postgres" {
+			if err := CheckControlRecovery(tx); err != nil {
+				return err
+			}
+			if err := inspectHandoffGuard(tx); err != nil {
+				return errors.Join(errControlDeferred, err)
 			}
 		}
 		now, err := rdb.WallNow(tx, time.Now)
@@ -255,16 +304,75 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		}
 		same := sameBinding(i.ActivationBinding, b) && bytes.Equal(hash[:], i.BindingHash)
 		staged := s.PreparedEpoch == b.Epoch && s.PreparedRevision == b.Revision
+		replayed, err := controljournal.CheckOwnerRecovery(tx, b, op.Abort, op.Phase == controljournal.OwnerPrepared && op.Delivery == nil && !same)
+		if err != nil || replayed {
+			return err
+		}
+		if delivery := op.Delivery; delivery != nil {
+			if !same {
+				return errControlDeferred
+			}
+			switch i.State {
+			case controljournal.OwnerPrepared, controljournal.OwnerCommitted:
+				if delivery.Return != nil || !staged || (i.State == controljournal.OwnerCommitted && !p.matches(b, false)) {
+					return errControlDeferred
+				}
+			case controljournal.OwnerReleased:
+				if s.TenantId != "" {
+					return errControlDeferred
+				}
+				if err := api.releasedProjection(tx, tenant, p); err != nil {
+					return err
+				}
+				if delivery.Return != nil {
+					var proof commandRelease
+					if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch = ?", tenant, b.Incarnation, b.Epoch).Take(&proof).Error; err != nil || !bytes.Equal(proof.Authorization, delivery.Release) {
+						return errors.Join(errControlDeferred, err)
+					}
+				}
+			default:
+				return errControlDeferred
+			}
+			return controljournal.ApplyDelivery(tx, *delivery)
+		}
+		if len(op.Abort) != 0 {
+			prepared := i.State == controljournal.OwnerPrepared
+			if prepared && (!same || !staged || i.CommittedAt != nil || i.ReleasedAt != nil) || !prepared && s.TenantId != "" {
+				return errControlDeferred
+			}
+			var current *commandIdentity
+			if i.TenantId != "" {
+				current = &i
+			}
+			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, func(previous *commandIdentity) error {
+				var r commandRelease
+				if err := tx.Where("tenant_id = ?", tenant).Order("incarnation DESC, epoch DESC").Limit(1).Find(&r).Error; err != nil {
+					return err
+				}
+				if previous == nil {
+					if r.TenantId != "" || (p.TenantId != "" && (p.Effective != control.ModeShadow || p.ActivationEpoch != nil)) {
+						return errControlDeferred
+					}
+				} else if previous.TenantId != tenant || previous.Incarnation != b.Incarnation || previous.Epoch >= b.Epoch || previous.CommittedAt == nil ||
+					!previous.matchesRelease(r, p) {
+					return errControlDeferred
+				} else if err := api.currentBinding(tx, previous.ActivationBinding, now); err != nil {
+					return err
+				}
+				var used int64
+				if err := tx.Model(&commandRelease{}).Where("tenant_id = ? AND request_id = ?", tenant, b.RequestID).Count(&used).Error; err != nil {
+					return err
+				}
+				if used != 0 {
+					return errControlDeferred
+				}
+				return nil
+			})
+		}
 		if op.Phase == controljournal.OwnerPrepared {
 			idle, err := dispatchIdle(tx, tenant)
 			if err != nil || !idle {
 				return errors.Join(errControlDeferred, err)
-			}
-			// The stage only holds writers back through the guard. A read-back relies on it too.
-			if tx.Dialector.Name() == "postgres" {
-				if err := inspectHandoffGuard(tx); err != nil {
-					return errors.Join(errControlDeferred, err)
-				}
 			}
 			if same && staged && i.State == op.Phase {
 				return nil
@@ -279,6 +387,13 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			var reused int64
 			if err := tx.Model(&commandRelease{}).Where("tenant_id = ? AND request_id = ?", tenant, b.RequestID).Count(&reused).Error; err != nil || reused != 0 {
 				return errors.Join(errControlDeferred, err)
+			}
+			var previous *commandIdentity
+			if i.TenantId != "" {
+				previous = &i
+			}
+			if err := controljournal.CaptureUndo(tx, b, previous); err != nil {
+				return err
 			}
 			s = controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: b.Epoch, PreparedRevision: b.Revision}
 			if err := tx.Create(&s).Error; err != nil {
@@ -302,11 +417,6 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			if _, err := provisionedGate(tx, b, op.DMErasureEpoch); err != nil {
 				return err
 			}
-			if tx.Dialector.Name() == "postgres" {
-				if err := inspectHandoffGuard(tx); err != nil {
-					return err
-				}
-			}
 			return api.releasedProjection(tx, tenant, p)
 		}
 		if !staged {
@@ -318,8 +428,11 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 				return errors.Join(errControlDeferred, err)
 			}
 			var sent int64
-			if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&sent).Error; err != nil || sent != 0 || p.Revision >= b.Revision {
+			if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", tenant, CommandSent.String()).Count(&sent).Error; err != nil || sent != 0 || (p.Revision >= b.Revision && !p.copiedReturn(b)) {
 				return errors.Join(errControlDeferred, err)
+			}
+			if err := controljournal.DiscardUndo(tx, b); err != nil {
+				return err
 			}
 			p = commandProjection{Policy: controljournal.Policy{TenantId: tenant, Revision: b.Revision, Effective: b.Target, Requested: b.Target, SyncedAt: now}}
 			if b.Target == control.ModeEnforce {
@@ -353,11 +466,6 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			return err
 		} else if b.Target == control.ModeEnforce && (g.State != h.GateOpen || g.Sequence != 1) {
 			return errControlDeferred
-		}
-		if tx.Dialector.Name() == "postgres" {
-			if err := inspectHandoffGuard(tx); err != nil {
-				return err
-			}
 		}
 		if op.Phase == controljournal.OwnerCommitted {
 			return nil

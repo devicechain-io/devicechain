@@ -91,3 +91,8 @@ v1.18.0 @devicechain/widgets .:useWidgetTimeZone export-removed Import useWidget
 v1.18.0 @devicechain/dashboards .:DatasourceSelector export-changed Add a fleet branch to exhaustive switches over datasource selectors.
 v1.18.0 @devicechain/dashboards .:DatasourceSelectorKind export-changed Handle the fleet kind when enumerating datasource selector kinds.
 v1.18.0 @devicechain/dashboards .:DashboardHub export-changed A private field was replaced by a retrying capability check; no consumer can read it.
+
+# v2.0 dashboard states: each of these only gains the optional states list; callers keep compiling.
+v1.18.0 @devicechain/dashboards .:unresolvedWidgets export-changed The parameter also accepts the optional states list; existing callers pass the same value.
+v1.18.0 @devicechain/dashboards ~definition:StoredDashboardDefinition export-changed Gains an optional states list; boards without states have the same shape.
+v1.18.0 @devicechain/widgets ~definition-options:WidgetCarrier export-changed The carrier also reads the optional states list; existing callers pass the same value.

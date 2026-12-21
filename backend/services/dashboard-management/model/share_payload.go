@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
@@ -29,6 +30,10 @@ const (
 	maxShareShortTxt = 256
 	maxShareGrid     = 100
 	maxShareRow      = 500
+	// maxShareStateDepth is how many detail views deep a public link can go. It equals the
+	// viewer's MAX_STATE_DEPTH (frontend/packages/dashboards/src/dashboard-states.ts); a view past
+	// it is unreachable there, so the link is refused instead of carrying it.
+	maxShareStateDepth = 12
 )
 
 // sharePayload is what an anonymous viewer is shown, version 1. It is built field by field from
@@ -38,9 +43,24 @@ type sharePayload struct {
 	SchemaVersion int                        `json:"schemaVersion"`
 	Title         string                     `json:"title"`
 	Depth         string                     `json:"depth,omitempty"`
+	FullPage      bool                       `json:"fullPage,omitempty"`
+	States        []shareState               `json:"states,omitempty"`
 	Columns       int                        `json:"columns"`
 	Breakpoints   map[string]shareBreakpoint `json:"breakpoints"`
 	Widgets       []shareWidget              `json:"widgets"`
+}
+
+type shareState struct {
+	ID      string        `json:"id"`
+	Name    string        `json:"name"`
+	Widgets []shareWidget `json:"widgets"`
+}
+
+type shareStateIn struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	DeviceSlot string          `json:"deviceSlot"`
+	Widgets    []shareWidgetIn `json:"widgets"`
 }
 
 type shareBreakpoint struct {
@@ -56,11 +76,12 @@ type shareBox struct {
 }
 
 type shareWidget struct {
-	ID      string              `json:"id"`
-	Type    string              `json:"type"`
-	Layout  map[string]shareBox `json:"layout"`
-	Options map[string]any      `json:"options"`
-	Series  []string            `json:"series"`
+	ID        string              `json:"id"`
+	PushState string              `json:"pushState,omitempty"`
+	Type      string              `json:"type"`
+	Layout    map[string]shareBox `json:"layout"`
+	Options   map[string]any      `json:"options"`
+	Series    []string            `json:"series"`
 }
 
 // The stored definition as the compiler reads it. Fields it does not name are not read, and so
@@ -73,7 +94,9 @@ type shareDefinitionIn struct {
 		} `json:"grid"`
 		Breakpoints map[string]json.RawMessage `json:"breakpoints"`
 		Depth       json.RawMessage            `json:"depth"`
+		FullPage    json.RawMessage            `json:"fullPage"`
 	} `json:"canvas"`
+	States  []shareStateIn         `json:"states"`
 	Slots   map[string]shareSlotIn `json:"slots"`
 	Widgets []shareWidgetIn        `json:"widgets"`
 }
@@ -89,6 +112,7 @@ type shareSlotIn struct {
 
 type shareWidgetIn struct {
 	ID         string                     `json:"id"`
+	PushState  string                     `json:"pushState"`
 	Type       string                     `json:"type"`
 	Layout     map[string]json.RawMessage `json:"layout"`
 	Options    map[string]json.RawMessage `json:"options"`
@@ -124,12 +148,13 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		return nil, nil, shareRefusal("more than %d widgets", maxShareWidgets)
 	}
 	payload := sharePayload{SchemaVersion: 1, Title: def.Title, Columns: columns,
-		Breakpoints: map[string]shareBreakpoint{}, Widgets: make([]shareWidget, 0, len(def.Widgets))}
+		Breakpoints: map[string]shareBreakpoint{}}
 	// Match the signed-in parser: only the two known looks opt in to Depth.
 	var depth string
 	if json.Unmarshal(def.Canvas.Depth, &depth) == nil && (depth == "solid" || depth == "glass") {
 		payload.Depth = depth
 	}
+	payload.FullPage = string(def.Canvas.FullPage) == "true"
 	for label, rawBP := range def.Canvas.Breakpoints {
 		bp, err := compileBreakpoint(label, rawBP, columns)
 		if err != nil {
@@ -143,58 +168,81 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 
 	manifest := make([]shareSeries, 0)
 	byPair := map[[2]string]string{}
-	seenIDs := map[string]bool{}
-	for _, w := range def.Widgets {
-		if w.ID == "" || len(w.ID) > 128 || seenIDs[w.ID] {
-			return nil, nil, shareRefusal("a widget has no id, or a repeated one")
+	rootSeries := func(device, measurement string) (string, error) {
+		pair := [2]string{device, measurement}
+		if id, ok := byPair[pair]; ok {
+			return id, nil
 		}
-		seenIDs[w.ID] = true
-		if !shareWidgetTypes[w.Type] {
-			if w.Type == "fleet-total" {
-				// Said in its own words: a fleet total is the total over the devices the VIEWER may see,
-				// and a public link has no viewer. It stays out of the allow-list by name, so it is
-				// refused for this reason and never by the general one.
-				return nil, nil, shareRefusal("widget %q is a fleet total, which totals what a signed-in viewer may see and so cannot be shown on a public link", w.ID)
-			}
-			return nil, nil, shareRefusal("widget %q is a %q, which a public link cannot show", w.ID, w.Type)
+		if len(manifest) == sharelink.MaxManifestSeries {
+			return "", shareRefusal("more than %d series", sharelink.MaxManifestSeries)
 		}
-		out := shareWidget{ID: w.ID, Type: w.Type, Layout: map[string]shareBox{}, Series: []string{}}
-		for label, rawBox := range w.Layout {
-			if _, known := payload.Breakpoints[label]; !known {
-				return nil, nil, shareRefusal("widget %q is placed at an unknown breakpoint", w.ID)
-			}
-			box, err := compileBox(rawBox)
-			if err != nil {
-				return nil, nil, shareRefusal("widget %q: %v", w.ID, err)
-			}
-			out.Layout[label] = box
+		id := uuid.NewString()
+		byPair[pair] = id
+		manifest = append(manifest, shareSeries{ID: id, DeviceToken: device, Measurement: measurement})
+		return id, nil
+	}
+	// Compile only reachable states, and only in the device contexts an exposed
+	// widget can open. Both their layouts and edges are frozen into the link.
+	type visit struct{ state, token string }
+	states := make(map[string]shareStateIn, len(def.States))
+	for _, state := range def.States {
+		if _, exists := states[state.ID]; state.ID == "" || exists {
+			return nil, nil, shareRefusal("a detail view has no id, or a repeated one")
 		}
-		if _, ok := out.Layout["base"]; !ok {
-			return nil, nil, shareRefusal("widget %q has no base placement", w.ID)
+		states[state.ID] = state
+	}
+	pending := make([]visit, 0)
+	depths := make([]int, 0) // depths[i] is how many views deep pending[i] is
+	currentDepth := 0        // the depth of the layout being compiled: 0 is the overview
+	seen := map[visit]string{}
+	widgetCount := len(def.Widgets)
+	enqueue := func(id, device string) (string, error) {
+		state, exists := states[id]
+		if !exists || state.Name == "" || len(state.Name) > maxShareShortTxt || state.Widgets == nil {
+			return "", shareRefusal("a widget opens an invalid detail view")
 		}
-		device, measurements, err := shareSelector(w, def.Slots)
+		if state.DeviceSlot == "" {
+			device = ""
+		} else if slot := def.Slots[state.DeviceSlot]; slot.Type != "device" || isPresent(slot.Scope) || device == "" {
+			return "", shareRefusal("a detail view does not have a fixed device for this link")
+		}
+		entry := visit{id, device}
+		if route, ok := seen[entry]; ok {
+			return route, nil
+		}
+		widgetCount += len(state.Widgets)
+		if widgetCount > maxShareWidgets || len(pending) == maxShareWidgets {
+			return "", shareRefusal("more than %d widgets or detail views", maxShareWidgets)
+		}
+		if currentDepth+1 > maxShareStateDepth {
+			return "", shareRefusal("detail views are nested more than %d deep", maxShareStateDepth)
+		}
+		route := "s" + strconv.Itoa(len(pending)+1)
+		seen[entry] = route
+		pending = append(pending, entry)
+		depths = append(depths, currentDepth+1)
+		return route, nil
+	}
+	var err error
+	payload.Widgets, err = compileShareWidgets(def.Widgets, def.Slots, "", "", payload.Breakpoints, rootSeries, enqueue)
+	if err != nil {
+		return nil, nil, err
+	}
+	detailSeries := func(device, measurement string) (string, error) {
+		if id, ok := byPair[[2]string{device, measurement}]; ok {
+			return id, nil
+		}
+		return "", shareRefusal("a detail view reads a device or measurement outside the overview")
+	}
+	for i := 0; i < len(pending); i++ {
+		entry := pending[i]
+		currentDepth = depths[i]
+		state := states[entry.state]
+		widgets, err := compileShareWidgets(state.Widgets, def.Slots, state.DeviceSlot, entry.token, payload.Breakpoints, detailSeries, enqueue)
 		if err != nil {
 			return nil, nil, err
 		}
-		options, err := compileOptions(w, measurements)
-		if err != nil {
-			return nil, nil, err
-		}
-		out.Options = options
-		for _, m := range measurements {
-			pair := [2]string{device, m}
-			id, ok := byPair[pair]
-			if !ok {
-				if len(manifest) == sharelink.MaxManifestSeries {
-					return nil, nil, shareRefusal("more than %d series", sharelink.MaxManifestSeries)
-				}
-				id = uuid.NewString()
-				byPair[pair] = id
-				manifest = append(manifest, shareSeries{ID: id, DeviceToken: device, Measurement: m})
-			}
-			out.Series = append(out.Series, id)
-		}
-		payload.Widgets = append(payload.Widgets, out)
+		payload.States = append(payload.States, shareState{ID: seen[entry], Name: state.Name, Widgets: widgets})
 	}
 	if len(manifest) == 0 {
 		return nil, nil, shareRefusal("it shows no device readings")
@@ -207,6 +255,70 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		return nil, nil, shareRefusal("it is too large")
 	}
 	return body, manifest, nil
+}
+
+func compileShareWidgets(
+	widgets []shareWidgetIn, slots map[string]shareSlotIn, deviceSlot, deviceToken string,
+	breakpoints map[string]shareBreakpoint, seriesOf, enqueue func(string, string) (string, error),
+) ([]shareWidget, error) {
+	compiled := make([]shareWidget, 0, len(widgets))
+	seenIDs := map[string]bool{}
+	for _, w := range widgets {
+		if w.ID == "" || len(w.ID) > 128 || seenIDs[w.ID] {
+			return nil, shareRefusal("a widget has no id, or a repeated one")
+		}
+		seenIDs[w.ID] = true
+		if !shareWidgetTypes[w.Type] {
+			if w.Type == "fleet-total" {
+				// Said in its own words: a fleet total is the total over the devices the VIEWER may see,
+				// and a public link has no viewer. It stays out of the allow-list by name, so it is
+				// refused for this reason and never by the general one.
+				return nil, shareRefusal("widget %q is a fleet total, which totals what a signed-in viewer may see and so cannot be shown on a public link", w.ID)
+			}
+			return nil, shareRefusal("widget %q is a %q, which a public link cannot show", w.ID, w.Type)
+		}
+		out := shareWidget{ID: w.ID, Type: w.Type, Layout: map[string]shareBox{}, Series: []string{}}
+		for label, rawBox := range w.Layout {
+			if _, known := breakpoints[label]; !known {
+				return nil, shareRefusal("widget %q is placed at an unknown breakpoint", w.ID)
+			}
+			box, err := compileBox(rawBox)
+			if err != nil {
+				return nil, shareRefusal("widget %q: %v", w.ID, err)
+			}
+			out.Layout[label] = box
+		}
+		if _, ok := out.Layout["base"]; !ok {
+			return nil, shareRefusal("widget %q has no base placement", w.ID)
+		}
+		device, measurements, err := shareSelector(w, slots, deviceSlot, deviceToken)
+		if err != nil {
+			return nil, err
+		}
+		options, err := compileOptions(w, measurements)
+		if err != nil {
+			return nil, err
+		}
+		out.Options = options
+		for _, measurement := range measurements {
+			id, err := seriesOf(device, measurement)
+			if err != nil {
+				return nil, err
+			}
+			out.Series = append(out.Series, id)
+		}
+		if w.PushState != "" {
+			if w.Type != "latest-card" {
+				return nil, shareRefusal("widget %q cannot open a public detail view", w.ID)
+			}
+			out.PushState, err = enqueue(w.PushState, device)
+			if err != nil {
+				return nil, err
+			}
+		}
+		compiled = append(compiled, out)
+	}
+	return compiled, nil
 }
 
 func compileBreakpoint(label string, raw json.RawMessage, columns int) (shareBreakpoint, error) {
@@ -253,7 +365,7 @@ func compileBox(raw json.RawMessage) (shareBox, error) {
 // device selector, or a device slot whose default binding is a device, resolves that way: an
 // anchor, a group, a relationship walk, a scoped slot or a location series has no fixed answer,
 // and is refused.
-func shareSelector(w shareWidgetIn, slots map[string]shareSlotIn) (string, []string, error) {
+func shareSelector(w shareWidgetIn, slots map[string]shareSlotIn, deviceSlot, deviceToken string) (string, []string, error) {
 	ds := w.Datasource
 	if w.Type == "label" {
 		if ds != nil && (len(ds.Measurements) > 0 || isPresent(ds.Location)) {
@@ -272,6 +384,10 @@ func shareSelector(w shareWidgetIn, slots map[string]shareSlotIn) (string, []str
 	case "device":
 		device = ds.DeviceToken
 	case "slot":
+		if deviceSlot != "" && ds.Slot == deviceSlot {
+			device = deviceToken
+			break
+		}
 		slot, ok := slots[ds.Slot]
 		if !ok || slot.Type != "device" || isPresent(slot.Scope) || slot.DefaultBinding == nil ||
 			slot.DefaultBinding.Kind != "device" {

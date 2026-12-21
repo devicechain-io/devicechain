@@ -115,6 +115,12 @@ func count(t *testing.T, db *gorm.DB, table, where string, args ...any) int64 {
 func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 
+	mustExec(t, db, `INSERT INTO "device-management".control_activation_undo
+ VALUES (?,1,3,sha256('binding'),'null',sha256('null'))`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".control_activation_aborts
+ VALUES (?,1,2,sha256('binding'),'cancel','decision')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".control_delivery_holds
+ VALUES (?,1,1,sha256('binding'),NULL)`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_identities
  (tenant_id,incarnation,placement_group,placement_epoch,erasure_epoch,epoch,revision,request_id,target,binding_hash,state,prepared_at,committed_at,released_at)
  VALUES (?,1,0,0,0,1,1,'drill','SHADOW',sha256('binding'),'RELEASED',now(),now(),now())`, tenant)
@@ -150,6 +156,12 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "command-delivery".control_handoff_receipts
         VALUES (?, ?, '00000000-0000-4000-8000-000000000001', 'RESERVED', 1, '{}', '{}', sha256('drill'))`, tenant, base)
 
+	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_undo
+ VALUES (?,1,3,sha256('binding'),'null',sha256('null'))`, tenant)
+	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_aborts
+ VALUES (?,1,2,sha256('binding'),'cancel','decision')`, tenant)
+	mustExec(t, db, `INSERT INTO "command-delivery".control_delivery_holds
+ VALUES (?,1,1,sha256('binding'),NULL)`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_identities
 		(tenant_id, incarnation, placement_group, placement_epoch, erasure_epoch, epoch, revision, request_id, target,
 		 binding_hash, state, prepared_at, committed_at, released_at)

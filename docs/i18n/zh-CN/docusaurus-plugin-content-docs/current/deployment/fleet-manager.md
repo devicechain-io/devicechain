@@ -138,6 +138,37 @@ v2.0.0 没有符合条件的更早版本。dcctl 会在写入前拒绝未知构�
 注册为回调地址。启动时无法验证远端注册信息。请先实际测试外部登录，再投入使用。
 如果外部身份提供商拒绝客户端，请根据登录页显示的错误代码检查客户端 ID 和重定向 URI。
 
+## 卸载和重新连接提供商 {#provider-uninstall}
+
+对于由 dcctl 发布的安装，使用对应的 v2.0 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。
+
+```sh
+dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
+  --plan provider.json --request remove-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+dcctl 撤下两条路由，验证网关已关闭访问，移除提供商工作负载，并确认控制器、Pod、Service、网络策略、ServiceAccount 和消息代理配置均已移除。观察者继续运行。命令列出保留的命名空间、Helm 历史、身份和 Fleet 数据库、消息代理 PVC、密钥托管文件、生成的 Secret 和两份归属记录。存在提供商状态时，普通观察者卸载命令会拒绝执行。中断后保持访问关闭，使用同一请求重试。dcctl 会在读取计划、文件或数据库之前，先关闭中断的运行已记录的路由，因此即使它们不可用，重试也能关闭访问。遇到 UID 不一致时先查明原因。如果保留的 Secret、消息代理 PVC 或任一归属 ConfigMap 带有所有者引用，卸载会在删除任何内容之前停止，因为删除其所有者会将其一并删除。请移除该引用后重试。
+
+重新连接同一身份域时，沿用原计划和文件，使用新请求并省略注册密码，使用 `--dry-run` 时同样省略。每个请求只能使用一次：dcctl 会拒绝任何已执行过的请求，包括之前的卸载或重新连接请求。dcctl 验证保留的状态，在私有环境部署并检查各端点后再发布。每次重新连接都使用新的浏览器密钥和原消息代理卷上的新会话目录。请先检查剩余空间。用户需要重新登录。
+
+在此版本中，只能卸载未升级过且未轮换过任何凭据的安装。对于其他安装，dcctl 会在做出任何更改之前拒绝。同样，重新连接或离线恢复之后也会拒绝升级和轮换。
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request attach-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+### 手动退役
+
+1. 完成提供商卸载。验证[配对备份](./fleet-provider-databases.md#backup-and-restore)，保存计划、Helm 修订号和 `fleet-provider-lifecycle` 中的对象 UID。归属证据缺失或冲突时停止操作。删除时使用 UID 和资源版本作为前置条件。
+2. 由数据库管理员仅清理归属已核实的提供商模式、授权和标记。此操作会清除账户、密钥、项目历史和权限。保留客户数据库和登录角色。
+3. 删除已核实的 PVC 会停用会话存储。请先与存储管理员确认后端卷、回收策略和快照。删除列出的生成 Secret 会清除工作负载凭据、信任配置、浏览器密钥和安装种子。
+4. 命名空间内最后移除预留和生命周期 ConfigMap，这将结束归属跟踪和断点续作。保留观察者，除非另行退役已核实的版本和历史。保留网关、证书、输入 Secret、共享 CRD 和无关对象。加密备份不再需要托管文件后，按保留策略单独处理该文件。
+
 ## 卸载 {#uninstall}
 
 ```bash

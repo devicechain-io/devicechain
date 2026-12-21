@@ -610,6 +610,7 @@ export interface Canvas {
     density?: CanvasDensity;
     palette?: CanvasPalette;
     depth?: CanvasDepth;
+    fullPage?: true;
     grid: CanvasGrid;
     sizing: CanvasSizing;
     breakpoints: Breakpoints;
@@ -947,6 +948,7 @@ export interface DashboardDefinition {
     title: string;
     canvas: Canvas;
     widgets: WidgetInstance[];
+    states?: DashboardState[];
     slots?: Record<string, SlotDefinition>;
     timeRange?: BoardTimeRange;
     broadcast?: import('./broadcast').BroadcastShow;
@@ -1024,6 +1026,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private resolveCommandScope;
     private queryCommands;
     readMapEntityLocations(): Promise<MapEntityLocations>;
+    readMapGeofences(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     private resolveLocationScope;
     private queryLocations;
@@ -1061,6 +1064,17 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
 export interface DashboardHubConfig {
     resolver: DeviceResolver;
     authorities?: string[];
+}
+```
+
+## `.:DashboardState`
+
+```ts
+export interface DashboardState {
+    id: string;
+    name: string;
+    widgets: WidgetInstance[];
+    deviceSlot?: string;
 }
 ```
 
@@ -1696,6 +1710,7 @@ export interface KnownWidgetInstance {
     layout: WidgetLayout;
     datasource?: DatasourceSelector;
     options?: Record<string, unknown>;
+    pushState?: string;
     frame?: WidgetFrameSpec;
     raw?: undefined;
     reason?: undefined;
@@ -1860,6 +1875,12 @@ export declare const MAX_ABSOLUTE_SPAN_SECONDS: number;
 export declare const MAX_SEED_BUCKETS = 240;
 ```
 
+## `.:MAX_STATE_DEPTH`
+
+```ts
+export declare const MAX_STATE_DEPTH = 12;
+```
+
 ## `.:MAX_TIME_RANGE_SECONDS`
 
 ```ts
@@ -1896,6 +1917,16 @@ export interface MapEntityLocation {
 export interface MapEntityLocations {
     locations: readonly MapEntityLocation[];
     status: 'ready' | 'partial' | 'forbidden' | 'unavailable';
+}
+```
+
+## `.:MapGeofence`
+
+```ts
+export interface MapGeofence {
+    token: string;
+    name: string | null;
+    geometry: string;
 }
 ```
 
@@ -2701,6 +2732,12 @@ export declare const SPACE_TOKEN_PX: {
 export declare const STACK_BELOW_WIDTH = 600;
 ```
 
+## `.:STATES_SCHEMA_VERSION`
+
+```ts
+export declare const STATES_SCHEMA_VERSION = 5;
+```
+
 ## `.:SYNTHETIC_GENERATORS`
 
 ```ts
@@ -2819,6 +2856,15 @@ export type SpecValue<S> = S extends {
 } ? boolean : S extends {
     kind: 'string';
 } ? string : never;
+```
+
+## `.:StateFrame`
+
+```ts
+export interface StateFrame {
+    id: string;
+    deviceToken?: string;
+}
 ```
 
 ## `.:Step`
@@ -3188,6 +3234,7 @@ export interface WidgetDataSource {
     subscribeCommands(subscription: CommandSubscription, sink: CommandStreamSink): () => void;
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     readMapEntityLocations?(): Promise<MapEntityLocations>;
+    readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
     loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;
@@ -3503,6 +3550,12 @@ export declare function bucketSecondsFor(spanSeconds: number): number;
 export declare function canHostRelative(def: DashboardDefinition, id: string, hostId: string): boolean;
 ```
 
+## `.:canPushState`
+
+```ts
+export declare function canPushState(widget: WidgetInstance): widget is KnownWidgetInstance;
+```
+
 ## `.:canRedo`
 
 ```ts
@@ -3634,6 +3687,12 @@ export declare function createRecordedResolver(rec: BoardRecording, options?: Re
 
 ```ts
 export declare function createWidgetCatalog(descriptors: readonly WidgetDescriptor[]): WidgetCatalog;
+```
+
+## `.:dashboardWidgets`
+
+```ts
+export declare function dashboardWidgets(definition: Pick<DashboardDefinition, 'widgets' | 'states'>): WidgetInstance[];
 ```
 
 ## `.:defaultHistoryWindow`
@@ -3856,6 +3915,12 @@ export declare function isCanvasDensity(value: unknown): value is CanvasDensity;
 export declare function isCanvasPalette(value: unknown): value is CanvasPalette;
 ```
 
+## `.:isDashboardStateId`
+
+```ts
+export declare function isDashboardStateId(value: unknown): value is string;
+```
+
 ## `.:isDirty`
 
 ```ts
@@ -3878,6 +3943,12 @@ export declare function isResolvedWidget(widget: WidgetInstance): widget is Reso
 
 ```ts
 export declare function isSpaceToken(v: unknown): v is SpaceTokenName;
+```
+
+## `.:isStateDeviceSlot`
+
+```ts
+export declare function isStateDeviceSlot(slot: SlotDefinition | undefined): boolean;
 ```
 
 ## `.:isTerminalCommandStatus`
@@ -4067,6 +4138,12 @@ export declare function placeRelative(def: DashboardDefinition, id: string, host
 export declare function placeRelative(def: DashboardDefinition, id: string, hostId: string, anchor: PlacementAnchor, breakpoint?: string): DashboardDefinition;
 ```
 
+## `.:popDashboardState`
+
+```ts
+export declare function popDashboardState(stack: readonly StateFrame[], depth?: number): StateFrame[];
+```
+
 ## `.:presetIdOf`
 
 ```ts
@@ -4083,6 +4160,12 @@ export declare function pruneSlots(def: DashboardDefinition): DashboardDefinitio
 
 ```ts
 export declare function pushAside(items: readonly PlacedGrid[], first?: readonly string[]): Map<string, GridPlacement>;
+```
+
+## `.:pushDashboardState`
+
+```ts
+export declare function pushDashboardState(definition: DashboardDefinition, stack: readonly StateFrame[], id: string, deviceToken: string): StateFrame[] | null;
 ```
 
 ## `.:pushDown`
@@ -4113,6 +4196,12 @@ export declare function rangeWindow(state: TimeRangeState, now: number): RangeWi
 
 ```ts
 export declare function readFleetLatest(raw: unknown): FleetLatest | null;
+```
+
+## `.:readStateStack`
+
+```ts
+export declare function readStateStack(search: string): StateFrame[] | null;
 ```
 
 ## `.:rebaseHistory`
@@ -4200,6 +4289,19 @@ export declare function resolvePlacement(layout: WidgetLayout, breakpoint: strin
 export declare function resolveSlotCandidates(definition: DashboardDefinition, slot: string, bindings: Record<string, SlotBinding>, resolver: MemberResolver, lister: EntityCandidateLister): Promise<SelectionCandidate[]>;
 ```
 
+## `.:resolveStateStack`
+
+```ts
+export declare function resolveStateStack(definition: DashboardDefinition, stack: readonly StateFrame[] | null): {
+    widgets: WidgetInstance[];
+    names: string[];
+    device: {
+        slot: string;
+        token: string;
+    } | undefined;
+} | null;
+```
+
 ## `.:resolveViewerBindings`
 
 ```ts
@@ -4234,6 +4336,12 @@ export declare function sameBinding(a: SlotBinding | undefined, b: SlotBinding |
 
 ```ts
 export declare function sameLabel(a: string | null | undefined, b: string | null | undefined): boolean;
+```
+
+## `.:schemaVersionOf`
+
+```ts
+export declare function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'wallboardEvidence'>): number;
 ```
 
 ## `.:sealHistory`
@@ -4428,13 +4536,19 @@ export declare function undoEdit<T, L>(h: EditHistory<T, L>): Step<T, L>;
 ## `.:unresolvedWidgets`
 
 ```ts
-export declare function unresolvedWidgets(definition: Pick<DashboardDefinition, 'widgets'>): UnresolvedWidgetReport[];
+export declare function unresolvedWidgets(definition: Pick<DashboardDefinition, 'widgets' | 'states'>): UnresolvedWidgetReport[];
 ```
 
 ## `.:updateWidget`
 
 ```ts
 export declare function updateWidget(def: DashboardDefinition, id: string, next: WidgetInstance): DashboardDefinition;
+```
+
+## `.:usesDashboardStates`
+
+```ts
+export declare function usesDashboardStates(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): boolean;
 ```
 
 ## `.:validateBinds`
@@ -4468,6 +4582,12 @@ export declare function widgetBinding(def: DashboardDefinition, widget: WidgetIn
 export declare function widgetSlotName(widget: WidgetInstance): string | undefined;
 ```
 
+## `.:widgetStateTarget`
+
+```ts
+export declare function widgetStateTarget(widget: WidgetInstance): string | undefined;
+```
+
 ## `.:widgetVersionNotice`
 
 ```ts
@@ -4490,6 +4610,12 @@ export declare function withBoardRange(search: string, range: TimeRangeState): U
 
 ```ts
 export declare function withSpan(state: TimeRangeState, spanSeconds: number): TimeRangeState;
+```
+
+## `.:withStateStack`
+
+```ts
+export declare function withStateStack(search: string, stack: readonly StateFrame[]): URLSearchParams;
 ```
 
 ## `.:withoutConversionMark`
@@ -4531,9 +4657,18 @@ type AlarmDatasource = Extract<DatasourceSelector, {
 ## `~definition:StoredDashboardDefinition`
 
 ```ts
-export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets'> & {
-    widgets: Array<KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>>;
+export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets' | 'states'> & {
+    widgets: StoredWidget[];
+    states?: (Omit<DashboardState, 'widgets'> & {
+        widgets: StoredWidget[];
+    })[];
 };
+```
+
+## `~definition:StoredWidget`
+
+```ts
+type StoredWidget = KnownWidgetInstance | ExtensionWidgetInstance | Record<string, unknown>;
 ```
 
 ## `~option-schema:OptionSpecBase`

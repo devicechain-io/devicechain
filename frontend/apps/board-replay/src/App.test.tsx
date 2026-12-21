@@ -211,7 +211,7 @@ describe('the word "live" is not on the page', () => {
       await act(async () => {
         fireEvent.click(screen.getAllByRole('button').find((b) => b.getAttribute('aria-expanded') === 'false')!);
       });
-      expect(screen.getByTestId('provenance-panel')).toBeTruthy();
+      expect(await screen.findByTestId('provenance-panel')).toBeTruthy();
       const strings = readableStrings(view.container);
       expect(strings.length).toBeGreaterThan(100);
       expect(strings.flatMap(liveMatches), `${locale} ready`).toEqual([]);
@@ -405,7 +405,7 @@ describe('provenance', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'About this recording' }));
     });
-    const panel = within(screen.getByTestId('provenance-panel'));
+    const panel = within(await screen.findByTestId('provenance-panel'));
     expect(panel.getByText('run-fixture')).toBeTruthy();
     expect(panel.getByText('abcdef123456 / fedcba654321')).toBeTruthy();
     expect(panel.getByText('b'.repeat(40))).toBeTruthy();
