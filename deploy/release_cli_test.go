@@ -114,7 +114,7 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
 	timeout := releaseJobs(t, "release")["candidate-rigs"].Timeout
 	const allControls = "DC_HPRIG_CONTROLS=all"
-	const fullBudget = "${{ (matrix.phase == 'harborpulse' || matrix.phase == 'snapshot-roll') && 360 || 150 }}"
+	const fullBudget = "${{ (matrix.phase == 'harborpulse' || matrix.phase == 'snapshot-roll' || matrix.phase == 'claims-qualification') && 360 || 150 }}"
 	for _, tc := range []struct {
 		name, timeout, rig string
 		want               bool
