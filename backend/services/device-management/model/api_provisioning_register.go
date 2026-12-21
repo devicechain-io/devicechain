@@ -482,7 +482,10 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 
 		// Then the device, by the name it gives itself.
 		var device Device
-		deviceLock := clause.Locking{Strength: "UPDATE"}
+		// unitLockStrength, never UPDATE: a v1.18 credential insert's foreign-key check must be
+		// able to take KEY SHARE on this device while the registration holds it (see
+		// unitLockStrength), or the two close a cycle through the credential token's unique index.
+		deviceLock := clause.Locking{Strength: unitLockStrength}
 		if request.Certificate != nil {
 			deviceLock.Options = "NOWAIT"
 		}

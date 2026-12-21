@@ -131,8 +131,58 @@ func lockWithdrawal(tx, query *gorm.DB, nowait bool) ([]DeviceCredential, error)
 	if len(owners) == 0 {
 		return nil, nil
 	}
-	// ForEachKeyBatch sorts and de-duplicates the whole set before batching, and each batch
-	// locks by id: one ascending order across batches, as every device-first writer takes it.
+	pinned, err := lockOwners(tx, owners, ownerLock)
+	if err != nil {
+		return nil, err
+	}
+	var locked []DeviceCredential
+	if err := query.Clauses(lock).Order("id").Find(&locked).Error; err != nil {
+		return nil, err
+	}
+	return requirePinnedOwners(locked, pinned)
+}
+
+// lockWithdrawalByID is lockWithdrawal over an exact set of credential IDs the caller read
+// once, before its first attempt: a retry refreshes the owners of THOSE rows only, and a
+// credential that became visible since (whatever its id) is never touched. A pinned row
+// deleted since is simply not returned. Both reads and the lock run in bounded batches.
+func lockWithdrawalByID(tx *gorm.DB, credentialIDs []uint) ([]DeviceCredential, error) {
+	var owners []uint
+	if err := rdb.ForEachKeyBatch(credentialIDs, func(batch []uint) error {
+		var part []uint
+		if err := tx.Unscoped().Model(&DeviceCredential{}).Where("id IN ?", batch).Distinct().Pluck("device_id", &part).Error; err != nil {
+			return err
+		}
+		owners = append(owners, part...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	pinned, err := lockOwners(tx, owners, clause.Locking{Strength: unitLockStrength})
+	if err != nil {
+		return nil, err
+	}
+	var locked []DeviceCredential
+	if err := rdb.ForEachKeyBatch(credentialIDs, func(batch []uint) error {
+		var part []DeviceCredential
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", batch).Order("id").Find(&part).Error; err != nil {
+			return err
+		}
+		locked = append(locked, part...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return requirePinnedOwners(locked, pinned)
+}
+
+// lockOwners locks the owning devices in ascending id order. ForEachKeyBatch sorts and
+// de-duplicates the whole set before batching, and each batch locks by id: one ascending
+// order across batches, as every device-first writer takes it.
+func lockOwners(tx *gorm.DB, owners []uint, ownerLock clause.Locking) (map[uint]bool, error) {
 	pinned := make(map[uint]bool, len(owners))
 	if err := rdb.ForEachKeyBatch(owners, func(batch []uint) error {
 		var ids []uint
@@ -146,10 +196,12 @@ func lockWithdrawal(tx, query *gorm.DB, nowait bool) ([]DeviceCredential, error)
 	}); err != nil {
 		return nil, err
 	}
-	var locked []DeviceCredential
-	if err := query.Clauses(lock).Order("id").Find(&locked).Error; err != nil {
-		return nil, err
-	}
+	return pinned, nil
+}
+
+// requirePinnedOwners refuses (retryably) when a locked credential's owner moved outside
+// the pinned set between the owner read and the credential lock.
+func requirePinnedOwners(locked []DeviceCredential, pinned map[uint]bool) ([]DeviceCredential, error) {
 	for _, c := range locked {
 		if !pinned[c.DeviceId] {
 			return nil, errOwnersMoved

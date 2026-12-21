@@ -661,20 +661,20 @@ func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool,
 	var credentials []DeviceCredential
 	// The credentials the token names are resolved ONCE: a retry (a move committed while this
 	// waited on the old owner) acts on the new owner of THOSE rows, never on a credential created
-	// under the token since. Ids come from one sequence, so a credential created after this read
-	// has a greater id than every one it found, and the bound below excludes it.
-	var newest uint
+	// under the token since. The exact IDs are pinned, not an id bound: sequence order is not
+	// commit order, so a lower id can become visible after this read.
+	var pinnedIDs []uint
 	if err := api.RDB.DB(ctx).Unscoped().Model(&DeviceCredential{}).Where("token = ?", token).
-		Select("COALESCE(MAX(id), 0)").Scan(&newest).Error; err != nil {
+		Order("id").Pluck("id", &pinnedIDs).Error; err != nil {
 		return false, err
 	}
 	if err := retryWithdrawal(func() error {
 		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			credentials = nil
-			if newest == 0 {
+			if len(pinnedIDs) == 0 {
 				return nil
 			}
-			locked, err := lockWithdrawal(tx, tx.Unscoped().Where("token = ? AND id <= ?", token, newest), false)
+			locked, err := lockWithdrawalByID(tx, pinnedIDs)
 			if err != nil {
 				return err
 			}
@@ -938,6 +938,16 @@ func (api *Api) DeleteProvisioningProfile(ctx context.Context, token string) (bo
 		if n > 0 {
 			return fmt.Errorf("%w: %d credential(s) were issued by provisioning profile %q; revoke the profile's devices first, then reset their provisioning or delete them",
 				ErrEntityInUse, n, token)
+		}
+		// The delete's ON DELETE SET NULL updates every device earmarked for the profile, in
+		// whatever order the cascade scans them. A unit writer locks devices in ascending id
+		// order, so lock the earmarked devices here first, in that order (ORDER BY id: rows are
+		// locked as the sorted scan returns them), at the unit lock strength, which the cascade's
+		// non-key update then already holds.
+		var earmarked []uint
+		if err := tx.Unscoped().Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength}).
+			Where("expected_provisioning_profile_id = ?", locked.ID).Order("id").Pluck("id", &earmarked).Error; err != nil {
+			return err
 		}
 		result := tx.Unscoped().Delete(locked)
 		if result.Error != nil {

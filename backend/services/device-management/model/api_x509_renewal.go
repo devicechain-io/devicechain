@@ -432,9 +432,12 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 			return ErrCredentialRevoked
 		}
 		var owner Device
-		// Device and credential edits can hold these rows while waiting for the anchor.
+		// Device and credential edits can hold these rows while waiting for the anchor. The device
+		// takes the unit lock strength (a foreign-key check's KEY SHARE must still pass), the
+		// credential a full row lock.
 		lock := clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}
-		if err := tx.Clauses(lock).Where("id = ?", device.ID).Take(&owner).Error; err != nil {
+		deviceLock := clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}
+		if err := tx.Clauses(deviceLock).Where("id = ?", device.ID).Take(&owner).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrCredentialRevoked
 			}
