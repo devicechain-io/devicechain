@@ -147,7 +147,7 @@ func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.Owne
 }
 
 func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOperation) (time.Time, error) {
-	if _, err := o.Encode(); err != nil || !attributeClaimsEnabled || o.Boot.Area != controljournal.DeviceManagement {
+	if _, err := o.Encode(); err != nil || !attributeClaimsEnabled || o.Boot.Area != controljournal.DeviceManagement || !o.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	return api.applyDeviceStep(ctx, "", controljournal.OwnerOperation{ActivationProof: controljournal.ActivationProof{ActivationBinding: o.Binding()}, Deadline: o.Deadline}, &o, nil)
@@ -158,7 +158,7 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 // lifecycle and incarnation, the census round and the authority for the step, with both ACKs
 // for RELEASED. No endpoint calls this yet, and it refuses while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !attributeClaimsEnabled {
+	if !attributeClaimsEnabled || !op.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	if op.Action == controljournal.ReceiptAck {

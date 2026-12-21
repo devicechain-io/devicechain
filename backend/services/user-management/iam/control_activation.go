@@ -75,7 +75,7 @@ type Coordinator struct {
 	scan       claimreadiness.Scanner
 	owners     claimreadiness.Collect
 	abort      claimreadiness.AbortTransport
-	discovery  claimreadiness.Discovery
+	discovery  claimreadiness.RecoveryTransport
 	registered func(context.Context, claimreadiness.Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 	keys       claimreadiness.Keys
 	worker     string

@@ -15,6 +15,13 @@ export type DeviceStateSearchCriteria = {
   pageNumber: number;
   /** Results per page. Values below 1 become 100; values above 1000 are capped at 1000. */
   pageSize: number;
+  /**
+   * Only devices whose presence source equals this value: ASSERTED (a transport reported the
+   * connect and disconnect) or INFERRED (decided from activity and the inactivity timeout). With
+   * active false, ASSERTED is a reported disconnect and INFERRED is silence. Any other value is
+   * refused. Omit to include both.
+   */
+  presenceSource?: string | null | undefined;
 };
 
 /**
@@ -74,6 +81,13 @@ export type DeviceStateCountQueryVariables = Exact<{
 
 
 export type DeviceStateCountQuery = { deviceStates: { pagination: { totalRecords: number | null } } };
+
+export type DeviceStatesPageQueryVariables = Exact<{
+  criteria: DeviceStateSearchCriteria;
+}>;
+
+
+export type DeviceStatesPageQuery = { deviceStates: { results: Array<{ deviceToken: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -166,3 +180,17 @@ export const DeviceStateCountDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceStateCountQuery, DeviceStateCountQueryVariables>;
+export const DeviceStatesPageDocument = new TypedDocumentString(`
+    query DeviceStatesPage($criteria: DeviceStateSearchCriteria!) {
+  deviceStates(criteria: $criteria) {
+    results {
+      deviceToken
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceStatesPageQuery, DeviceStatesPageQueryVariables>;

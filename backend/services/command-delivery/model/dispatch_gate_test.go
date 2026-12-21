@@ -874,3 +874,44 @@ func TestDispatchSendRightKeepsItsOriginalStartDeadline(t *testing.T) {
 		require.Zero(t, calls, "the wire was called after the start deadline CD granted")
 	})
 }
+
+func TestConsumeRechecksGateBeforeWire(t *testing.T) {
+	for _, change := range []map[string]any{{"state": h.GateSealed}, {"sequence": 2}} {
+		f := newDispatchFixture(t)
+		send := f.reserve(t)
+		right, err := f.BeginSend(f.ctx, send)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Model(&dispatchGate{}).Where("tenant_id = ?", "acme").Updates(change).Error)
+		require.ErrorIs(t, right.Consume(func(time.Time) error {
+			t.Fatal("spent a right after its gate changed")
+			return nil
+		}), errControlDeferred)
+	}
+}
+
+func TestConsumeBoundsConnectionWaitByStartBudget(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	send.ValidUntil = time.Now().Add(300 * time.Millisecond)
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	pool, err := f.db.DB()
+	require.NoError(t, err)
+	// The fixture holds one anchor connection. Occupy its only other slot.
+	conn, err := pool.Conn(f.ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- right.Consume(func(time.Time) error { t.Error("expired wire"); return nil })
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, errControlDeferred)
+	case <-time.After(time.Second):
+		t.Fatal("Consume did not bound connection checkout")
+	}
+	require.NoError(t, conn.Close())
+	f.settle(t, send, h.DefinitiveNoSend, testDigest(send))
+}

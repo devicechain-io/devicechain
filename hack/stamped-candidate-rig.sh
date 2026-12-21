@@ -8,6 +8,12 @@ set -euo pipefail
 phase="${1:?candidate phase required}"
 export DC_RIG_STAMPED_TAG="${GITHUB_REF_NAME:?}" DC_RIG_STAMPED_CLI="${DC_TARGET_CLI:?}"
 [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 && -x "$DC_RIG_STAMPED_CLI" && -x "${DC_BASELINE_CLI:?}" ]]
+case "$phase" in
+  claims-qualification)
+    # The manual VM owns its cluster. Only collect this attempt's judged pair.
+    exec bash hack/claims-release-qualification-rig.sh intake
+    ;;
+esac
 clusters="$(kind get clusters)"
 [[ -z "$clusters" ]] || { echo "Candidate rig requires a clean kind runner" >&2; exit 1; }
 

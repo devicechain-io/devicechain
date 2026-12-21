@@ -45,6 +45,8 @@ ARG TIMESCALEDB_COMPAT_VERSIONS=""
 # The base runs as uid 26. apt needs root; the final USER puts it back.
 USER root
 
+COPY verify-packagecloud-key.sh /tmp/verify-packagecloud-key.sh
+
 RUN set -eux; \
     test -n "${TIMESCALEDB_VERSION}" || { echo "TIMESCALEDB_VERSION is required" >&2; exit 1; }; \
     \
@@ -67,9 +69,12 @@ RUN set -eux; \
     \
     apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates curl gnupg; \
-    curl -fsSL --retry 3 --max-time 120 -o /tmp/timescaledb.asc https://packagecloud.io/timescale/timescaledb/gpgkey; \
-    gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg /tmp/timescaledb.asc; \
-    rm /tmp/timescaledb.asc; \
+    key_dir="$(mktemp -d)"; \
+    curl -fsSL --retry 3 --max-time 120 -o "${key_dir}/timescaledb.asc" https://packagecloud.io/timescale/timescaledb/gpgkey; \
+    gpg --no-options --batch --homedir "${key_dir}" --dearmor -o "${key_dir}/timescaledb.gpg" "${key_dir}/timescaledb.asc"; \
+    GNUPGHOME="${key_dir}" sh /tmp/verify-packagecloud-key.sh "${key_dir}/timescaledb.gpg"; \
+    install -m 0644 "${key_dir}/timescaledb.gpg" /usr/share/keyrings/timescaledb.gpg; \
+    rm -rf "${key_dir}" /tmp/verify-packagecloud-key.sh; \
     echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/debian/ ${suite} main" \
       > /etc/apt/sources.list.d/timescaledb.list; \
     apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \

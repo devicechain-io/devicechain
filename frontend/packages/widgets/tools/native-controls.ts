@@ -4,29 +4,17 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse } from '@babel/parser';
-import type { Node } from '@babel/types';
+import { traverse } from '@babel/types';
 
 const nativeElements = new Set(['button', 'textarea', 'select', 'details', 'summary', 'progress', 'meter', 'datalist', 'dialog', 'title']);
 const nativeTypes = new Set(['date', 'datetime-local', 'time', 'month', 'week', 'number', 'range', 'color', 'checkbox', 'radio']);
 const nativeCalls = new Set(['confirm', 'alert', 'prompt']);
 const primitives = new Set(['base.tsx', 'modal.tsx']);
 
-function* nodes(node: unknown): Generator<Node> {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    for (const item of node) yield* nodes(item);
-    return;
-  }
-  if (!('type' in node)) return;
-  yield node as Node;
-  for (const [key, child] of Object.entries(node)) {
-    if (key !== 'loc' && key !== 'extra') yield* nodes(child);
-  }
-}
-
 export function nativeControls(source: string): string[] {
   const findings: string[] = [];
-  for (const node of nodes(parse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] }))) {
+  const ast = parse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  traverse(ast, (node, ancestors) => {
     const line = node.loc?.start.line;
     if (node.type === 'JSXOpeningElement' && node.name.type === 'JSXIdentifier' && /^[a-z]/.test(node.name.name)) {
       const element = node.name.name;
@@ -46,9 +34,13 @@ export function nativeControls(source: string): string[] {
         (node.object.name === 'window' || node.object.name === 'globalThis')) {
       const property = node.property.type === 'Identifier' ? node.property.name
         : node.property.type === 'StringLiteral' ? node.property.value : '';
-      if (nativeCalls.has(property)) findings.push(`${line} ${node.object.name}.${property}`);
+      if (!nativeCalls.has(property)) return;
+      // Babel 8 represents qualified TypeScript heritage names as member expressions.
+      if (ancestors.some(({ node, key }) => key === 'expression' &&
+          (node.type === 'TSClassImplements' || node.type === 'TSInterfaceHeritage'))) return;
+      findings.push(`${line} ${node.object.name}.${property}`);
     }
-  }
+  });
   return findings;
 }
 

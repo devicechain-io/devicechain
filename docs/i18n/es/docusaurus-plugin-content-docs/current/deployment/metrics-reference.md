@@ -538,6 +538,14 @@ así que léalas junto a la latencia del propio servicio.
 | `db_pool_closed_max_idle_total{pool}` | Contador. Conexiones cerradas porque el grupo ya tenía tantas conexiones libres como se le permite. Una tasa constante significa que el límite de libres está por debajo del de abiertas y el grupo vuelve a conectar tras cada ráfaga. |
 | `db_pool_closed_max_lifetime_total{pool}` | Contador. Conexiones cerradas al alcanzar su vida máxima de una hora. Una tasa lenta y constante es normal. |
 
+### Bloqueos consultivos de sesión {#advisory-session-locks}
+
+Las pasadas en segundo plano que deben ejecutarse en una sola réplica a la vez mantienen un bloqueo de sesión en la base de datos. Al terminar una pasada, el servicio libera ese bloqueo y confirma la liberación antes de devolver la conexión al pool. Si no puede confirmarla, cierra la conexión en su lugar, y la base de datos libera el bloqueo cuando termina esa sesión. La pasada sigue informando su propio resultado, así que una pasada completada cuya limpieza falló sigue contando como completada en las métricas de su tarea. Este contador es el que registra el fallo.
+
+| Métrica | Significado |
+| --- | --- |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Contador. Liberaciones de bloqueo al final de una pasada que no se pudieron confirmar. `reason` es `error` cuando la sentencia de liberación falló o se quedó sin tiempo, y `not_held` cuando la sesión ya no tenía el bloqueo. Se espera que sea cero. Hasta que termine la sesión cerrada, las demás réplicas encuentran el bloqueo ocupado y omiten su pasada. Una tasa sostenida indica que la base de datos es demasiado lenta para responder a tiempo a la liberación, o que se están cortando conexiones; el log del servicio indica el error. |
+
 ### Cliente entre servicios {#cross-service-client}
 
 Todo servicio que llama a otro mediante el cliente compartido exporta una serie más. Es la única de aquí con
