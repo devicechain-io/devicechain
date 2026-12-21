@@ -1,6 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/adminSettings';
+
 // The editor for entity.token_masks (ADR-042 P3): one row per entity type, each
 // naming the mask its create forms mint tokens from, with a live sample of what
 // that mask actually produces.

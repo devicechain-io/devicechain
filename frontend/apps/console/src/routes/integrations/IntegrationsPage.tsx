@@ -6,7 +6,6 @@
 // creating one shows the server-generated bearer token exactly once.
 
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -19,7 +18,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useAuth } from '@/auth/AuthProvider';
-import { rowLinkProps, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
 import { FormDrawer } from '@/components/registry';
@@ -29,6 +28,8 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { IntegrationForm } from './IntegrationForm';
@@ -40,7 +41,6 @@ const pageSize = 20;
 
 export default function IntegrationsPage() {
   const { t } = useTranslation('integrations');
-  const navigate = useNavigate();
   const { toast } = useToast();
   const { claims } = useAuth();
   const canWrite = mayWrite(claims, 'device:write');
@@ -101,9 +101,13 @@ export default function IntegrationsPage() {
               {results.map((i) => (
                 <DataTableRow
                   key={i.id}
-                  {...rowLinkProps(() => navigate(`/integrations/${encodeURIComponent(i.token)}`))}
+                  {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">{i.name || i.token}</DataTableCell>
+                  <DataTableCell className="font-medium text-foreground">
+                    <DataTableLink to={`/integrations/${encodeURIComponent(i.token)}`}>
+                      {i.name || i.token}
+                    </DataTableLink>
+                  </DataTableCell>
                   <DataTableCell>
                     <span className="font-mono text-xs text-foreground">{i.token}</span>
                   </DataTableCell>

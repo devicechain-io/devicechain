@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +18,15 @@ const session = "1234.2 v2.0.0-rc.1 0123456789012345678901234567890123456789"
 
 func writeReceipt(t *testing.T, dir, phase, contents string) {
 	t.Helper()
+	if phase == "provider-console" && contents == session+" provider-console passed\n" {
+		// A passed provider-console receipt names its companion by digest.
+		companion := `{"session":"` + session + `"}`
+		sum := sha256.Sum256([]byte(companion))
+		if err := os.WriteFile(filepath.Join(dir, "provider-console.json"), []byte(companion), 0600); err != nil {
+			t.Fatal(err)
+		}
+		contents = session + " provider-console passed sha256:" + hex.EncodeToString(sum[:]) + "\n"
+	}
 	if err := os.WriteFile(filepath.Join(dir, phase+".receipt"), []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +141,72 @@ func TestCandidateReceiptControls(t *testing.T) {
 	writeReceipt(t, dir, "provider-console", session+" provider-console pending\n")
 	if err := verify(dir, session); err == nil || !strings.Contains(err.Error(), "stale or unsuccessful receipt for provider-console") {
 		t.Fatalf("want pending provider console refused, got %v", err)
+	}
+}
+
+func TestProviderConsoleReceiptNeedsItsCompanion(t *testing.T) {
+	good := func(t *testing.T) string {
+		dir := t.TempDir()
+		for _, phase := range requiredPhases {
+			writeReceipt(t, dir, phase, session+" "+phase+" passed\n")
+		}
+		if err := verify(dir, session); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	other := `{"session":"` + strings.Replace(session, "1234.2", "1233.2", 1) + `"}`
+	otherSum := sha256.Sum256([]byte(other))
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, dir string)
+		want   string
+	}{
+		"companion missing": {func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "provider-console.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, "missing or duplicated"},
+		"companion changed": {func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "provider-console.json"), []byte(`{"session":"`+session+`","x":1}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, "does not match its receipt"},
+		"companion of another session, digest kept in step": {func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "provider-console.json"), []byte(other), 0600); err != nil {
+				t.Fatal(err)
+			}
+			writeRaw(t, dir, session+" provider-console passed sha256:"+hex.EncodeToString(otherSum[:])+"\n")
+		}, "not the record of this session"},
+		"companion twice": {func(t *testing.T, dir string) {
+			sub := filepath.Join(dir, "second")
+			if err := os.Mkdir(sub, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sub, "provider-console.json"), []byte(`{}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, "missing or duplicated"},
+		"receipt without a digest": {func(t *testing.T, dir string) {
+			writeRaw(t, dir, session+" provider-console passed\n")
+		}, "stale or unsuccessful"},
+		"receipt with a malformed digest": {func(t *testing.T, dir string) {
+			writeRaw(t, dir, session+" provider-console passed sha256:abc\n")
+		}, "stale or unsuccessful"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := good(t)
+			tc.change(t, dir)
+			if err := verify(dir, session); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func writeRaw(t *testing.T, dir, contents string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "provider-console.receipt"), []byte(contents), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

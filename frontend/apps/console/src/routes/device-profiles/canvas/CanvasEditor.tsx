@@ -14,6 +14,7 @@
 // show in full opens with a notice and Save turned off — never a silent rewrite.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NodeConnections } from './connections';
 import { Trans, useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import {
@@ -527,6 +528,19 @@ function CanvasEditorInner({
                 type={(selected.data as CanvasNodeData).nodeType}
                 config={(selected.data as CanvasNodeData).config}
                 onChange={(config) => updateConfig(selected.id, config)}
+              />
+              <NodeConnections
+                node={selected}
+                nodes={nodes}
+                edges={edges}
+                isValid={isValidConnection}
+                onAdd={onConnect}
+                onRemove={(id) => setEdges((eds) => eds.filter((e) => e.id !== id))}
+                onMove={(id, conn) =>
+                  setEdges((eds) =>
+                    addEdge({ ...conn, id: `e-${conn.source}-${conn.target}-${conn.sourceHandle}` }, eds.filter((e) => e.id !== id)),
+                  )
+                }
               />
             </div>
           ) : (

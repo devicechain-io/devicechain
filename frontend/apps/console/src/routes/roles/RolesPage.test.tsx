@@ -66,7 +66,7 @@ describe('RolesPage (tenant)', () => {
     h.list.mockResolvedValue([tenantRole, instanceRole]);
     renderListPage(<RolesPage />);
     await screen.findByRole('table');
-    const rows = screen.getAllByRole('button', { name: /Viewer|Site lead/ });
+    const rows = screen.getAllByRole('link', { name: /Viewer|Site lead/ });
     expect(rows.map((r) => (r.textContent ?? '').includes('Viewer'))).toEqual([true, false]);
     fireEvent.click(rows[1]);
     expect(screen.getByTestId('where').textContent).toBe('/roles/site-lead');
@@ -84,7 +84,7 @@ describe('RolesPage (tenant)', () => {
     h.list.mockResolvedValue([tenantRole]);
     renderListPage(<RolesPage />);
     await screen.findByRole('table');
-    expect(screen.getByRole('button', { name: /Site lead/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Site lead/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: new RegExp(t('members:newRole')) })).toBeNull();
   });
 });

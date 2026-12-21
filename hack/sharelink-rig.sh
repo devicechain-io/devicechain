@@ -561,6 +561,29 @@ skips_minor() {
   if ((tM < fM || (tM == fM && tm <= fm + 1) || (tM == fM + 1 && tm == 0))); then return 1; fi
 }
 
+# v1.18.0 exposes the Gateway flag on upgrade only, so a baseline bootstrap gets it only when its own
+# help lists it. An upgrade passes no routing flag, as before.
+baseline_local_dcctl() {
+  local cli="$1" version="$2" command="$3" help
+  shift 3
+  local routing=()
+  if [[ "$version" == v1.18.* && "$command" == bootstrap ]]; then
+    help="$("$cli" bootstrap local --help)" || return
+    if grep -Eq '^[[:space:]]+--ingress-controller([[:space:]]|$)' <<<"$help"; then
+      routing=(--ingress-controller gateway)
+    fi
+  fi
+  "$cli" "$command" local "$@" --version "$version" "${routing[@]}"
+}
+
+# pods_enforce_oauth: judge the pod list on stdin. A completed rollout can still list the old
+# ReplicaSet's pods as Terminating, so this rig drops them first. The shared judge counts them on
+# purpose (the claims bridge refuses a rollout whose old pod is still on observe), so it is not changed.
+pods_enforce_oauth() {
+  jq 'del(.items[] | select(.metadata.deletionTimestamp != null))' |
+    jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null
+}
+
 # image_tag <image>: its tag. From v1.16 dcctl pins each image as <name>:<tag>@sha256:<digest>, so the
 # reference does not end in the tag.
 image_tag() {
@@ -973,6 +996,55 @@ selftest_baseline() {
   done
 }
 
+selftest_baseline_routing() (
+  # Excerpt of v1.18.0 bootstrap local --help, plus its recorded refusal of the old argv.
+  local bootstrap_flag=""
+  # shellcheck disable=SC2329 # called by name through baseline_local_dcctl
+  recorded_dcctl() {
+    case "$*" in
+      'bootstrap local --help')
+        printf '%s\n' 'Flags:' '      --host string                                 ingress host to expose the instance on'
+        if [[ -n "$bootstrap_flag" ]]; then printf '%s\n' "$bootstrap_flag"; fi
+        ;;
+      'bootstrap local rig --version v1.18.0') [[ -z "$bootstrap_flag" ]] ;;
+      'bootstrap local rig --version v1.18.0 --ingress-controller gateway')
+        if [[ -z "$bootstrap_flag" ]]; then
+          echo 'Error: unknown flag: --ingress-controller' >&2
+          return 1
+        fi
+        ;;
+      'upgrade local rig --version v1.18.0') ;;
+      *) echo "unexpected dcctl arguments: $*" >&2; return 1 ;;
+    esac
+  }
+  baseline_local_dcctl recorded_dcctl v1.18.0 bootstrap rig || fail "selftest: v1.18.0 bootstrap rejected the routing arguments"
+  baseline_local_dcctl recorded_dcctl v1.18.0 upgrade rig || fail "selftest: v1.18.0 upgrade was given routing arguments"
+  bootstrap_flag='      --ingress-controller string                 which front end serves the instance'
+  baseline_local_dcctl recorded_dcctl v1.18.0 bootstrap rig || fail "selftest: bootstrap help advertises the flag but bootstrap did not get it"
+  pass "baseline routing: v1.18.0 bootstrap succeeds, upgrade gets no routing flag, and bootstrap gets the Gateway flag when supported"
+)
+
+selftest_oauth_rollout() {
+  local pods active_observe
+  # Reduced pod-list evidence for the rollout race: the old observe pod still appears after rollout status.
+  pods='{"items":[
+    {"metadata":{"deletionTimestamp":"2026-12-20T20:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}]},
+     "spec":{"containers":[{"name":"user-management","env":[{"name":"DC_UNSCOPED_CLIENT_CREDENTIALS","value":"observe"}]}]}},
+    {"metadata":{},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},
+     "spec":{"containers":[{"name":"user-management","env":[{"name":"DC_UNSCOPED_CLIENT_CREDENTIALS","value":"enforce"}]}]}}
+  ]}'
+  pods_enforce_oauth <<<"$pods" || fail "selftest: OAuth rollout counted the terminating observe pod"
+  # The shared judge itself still refuses that terminating pod: the claims bridge relies on it.
+  if jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null <<<"$pods"; then
+    fail "selftest: the shared OAuth judge stopped counting a terminating observe pod"
+  fi
+  active_observe="$(jq 'del(.items[0].metadata.deletionTimestamp)' <<<"$pods")"
+  if pods_enforce_oauth <<<"$active_observe"; then
+    fail "selftest: OAuth rollout accepted a non-terminating observe pod"
+  fi
+  pass "OAuth rollout: terminating observe pod ignored, non-terminating observe pod refused, shared judge unchanged"
+}
+
 # selftest_premises: N5, N6 and N7 count only on their own evidence. Each premise accepts the planted state
 # and refuses every unrelated way the same judge goes red.
 selftest_premises() {
@@ -1012,6 +1084,8 @@ cmd_selftest() {
   selftest_file
   selftest_premises
   selftest_baseline
+  selftest_baseline_routing
+  selftest_oauth_rollout
   local j total_p=0 total_f=0
   for j in "${JUDGES[@]}"; do
     total_p=$((total_p + ${SELFTEST_PASS[$j]:-0}))
@@ -1065,8 +1139,10 @@ skew_seconds="${DC_SHARELINK_RIG_SKEW_SECONDS:-300}"
 only_stages="${DC_SHARELINK_RIG_STAGES:-}"
 traefik_ns="${DC_SHARELINK_RIG_TRAEFIK_NAMESPACE:-traefik}"
 traefik_deploy="${DC_SHARELINK_RIG_TRAEFIK_DEPLOYMENT:-traefik}"
-browser_image="${DC_SHARELINK_RIG_BROWSER_IMAGE:-mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5}"
-playwright_version="${DC_SHARELINK_RIG_PLAYWRIGHT_VERSION:-1.65.2}"
+# shellcheck source=hack/lib/rig-browser.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/rig-browser.sh"
+browser_image="${DC_SHARELINK_RIG_BROWSER_IMAGE:-$browser_image}"
+playwright_version="${DC_SHARELINK_RIG_PLAYWRIGHT_VERSION:-$playwright_version}"
 mqtt_image="${DC_SHARELINK_RIG_MQTT_IMAGE:-eclipse-mosquitto:2@sha256:860aeb5d63ce509508f6dcfb2bc8a1c1dd2bc60555b562b45ce90e52d8dabb0f}"
 registry="localhost:5000"
 registry_container="kind-registry"
@@ -1279,9 +1355,7 @@ cmd_up() {
     say "installing the cluster at the PUBLISHED $baseline with its own dcctl"
     "$base_dcctl" install local --yes --cluster "$cluster" --no-monitoring --version "$baseline" 2>&1 | redact
     say "bootstrapping $instance at $baseline (default profile)"
-    local routing=()
-    if [[ "$baseline" == v1.18.* ]]; then routing=(--ingress-controller gateway); fi
-    "$base_dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" --version "$baseline" "${routing[@]}" 2>&1 | redact
+    baseline_local_dcctl "$base_dcctl" "$baseline" bootstrap "$instance" --yes --no-escrow --cluster "$cluster" --host "$host" 2>&1 | redact
   fi
   seed
   say "UP COMPLETE: run '${release:+DC_SHARELINK_RIG_RELEASE=$release }hack/sharelink-rig.sh run'"
@@ -1977,11 +2051,11 @@ s_roll() {
   if [[ "$baseline" == v1.18.* ]]; then
     printf '  user-management:\n    unscopedClientCredentials: enforce\n' >>"$state_dir/sharing.yaml"
   fi
-  "$base_dcctl" upgrade local "$instance" --yes --version "$baseline" --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
+  baseline_local_dcctl "$base_dcctl" "$baseline" upgrade "$instance" --yes --values "$(winpath "$state_dir/sharing.yaml")" 2>&1 | redact
   if [[ "$baseline" == v1.18.* ]]; then
     k -n "$namespace" rollout status deployment/user-management --timeout=240s
     k -n "$namespace" get pods -l devicechain.io/functional-area=user-management -o json |
-      jq -ef "$repo_root/hack/lib/bridge-oauth-enforced.jq" >/dev/null ||
+      pods_enforce_oauth ||
       fail "v1.18 user-management replicas have not all rolled to OAuth scope enforcement"
   fi
   wait_single_template dashboard-management

@@ -35,7 +35,7 @@ func importWireCtx(t *testing.T) context.Context {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceAlias{}, &model.DeviceType{}, &model.DeviceProfile{},
-		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.ProvisioningProfile{}); err != nil {
+		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.ProvisioningProfile{}); err != nil {
 		t.Fatal(err)
 	}
 	api := keyedApi(db)

@@ -137,8 +137,9 @@ describe('ArtifactsPage rows', () => {
   it('opens the artifact on row click', async () => {
     respondWith([artifact()]);
     renderPage();
-    fireEvent.click((await screen.findByText('sensor-fw')).closest('tr')!);
-    expect(navigateMock).toHaveBeenCalledWith('/updates/artifacts/fw-1-2-0');
+    const row = (await screen.findByText('sensor-fw')).closest('tr')!;
+    // The row's own link is what a keyboard reaches; a click on a plain cell follows it.
+    expect(within(row).getByRole('link', { name: /sensor-fw/ }).getAttribute('href')).toBe('/updates/artifacts/fw-1-2-0');
   });
 
   it('copying the digest does not also open the artifact', async () => {

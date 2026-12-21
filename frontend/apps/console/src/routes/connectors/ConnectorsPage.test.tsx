@@ -66,7 +66,7 @@ describe('ConnectorsPage', () => {
   it('lists a row that opens its detail route', async () => {
     h.list.mockResolvedValue(pageOf([row()]));
     renderListPage(<ConnectorsPage />);
-    const rowEl = await screen.findByRole('button', { name: /Ops hook/ });
+    const rowEl = await screen.findByRole('link', { name: /Ops hook/ });
     fireEvent.click(rowEl);
     expect(screen.getByTestId('where').textContent).toBe('/connectors/ops-hook');
   });
@@ -84,7 +84,7 @@ describe('ConnectorsPage', () => {
     h.list.mockResolvedValue(pageOf([row()]));
     renderListPage(<ConnectorsPage />);
     await screen.findByRole('table');
-    expect(screen.getByRole('button', { name: /Ops hook/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Ops hook/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: new RegExp(t('connectors:newConnector')) })).toBeNull();
     expect(screen.queryByRole('button', { name: t('connectors:delete') })).toBeNull();
   });

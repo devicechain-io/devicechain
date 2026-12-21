@@ -4,10 +4,14 @@
 package assets
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -129,41 +133,150 @@ func TestHarborPulseCandidateBudget(t *testing.T) {
 	}
 }
 
-func TestProviderConsoleBlocksReceiptWhileCLIInstallIsUnavailable(t *testing.T) {
-	const blocker = "dcctl fleet-manager install cannot configure or deploy the provider console"
-	const run = `kind() { [[ "$*" == 'get clusters' ]]; }
-git() { [[ "$*" == 'rev-parse HEAD' ]] && printf '%s\n' "$GITHUB_SHA"; }
-export -f kind git
-export DC_UPGRADE_CANDIDATE=1 DC_TARGET_CLI="$BASH" DC_BASELINE_CLI="$BASH"
+// The provider-console receipt is written only when the rig's companion proves a full run of
+// this candidate: this session, this archive and manifest, every check and judge passed, every
+// planted control rejected, every image the release pins. The real receipt filter judges each
+// companion below; the mutants show the cases can tell a gate that stopped judging.
+func TestProviderConsoleReceiptNeedsAFullRun(t *testing.T) {
+	const sha = "0123456789012345678901234567890123456789"
+	const session = "1.1 v2.0.0-rc.1 " + sha
+	var index, child, archive = "sha256:" + strings.Repeat("b0", 32), "sha256:" + strings.Repeat("c1", 32), strings.Repeat("d2", 32)
+	repos := []string{"dc-nats-server", "fleet-provider", "frontend", "operator", "user-management"}
+	refs := map[string]string{}
+	for _, r := range repos {
+		refs[r] = "ghcr.io/devicechain-io/" + r + "@" + index
+	}
+	all := func(status string, names ...string) map[string]string {
+		m := map[string]string{}
+		for _, n := range names {
+			m[n] = status
+		}
+		return m
+	}
+	companion := func() map[string]any {
+		images := map[string]any{}
+		for _, r := range repos {
+			images[r] = map[string]string{"index": index, "platform": child, "runtime": child}
+		}
+		return map[string]any{"session": session, "archive": "sha256:" + archive, "manifest": index, "retries": 0,
+			"checks": all("passed", "networkPolicy", "backendTLS", "ordinary", "interrupt", "retry", "publication"),
+			"judges": all("passed", "exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases"),
+			"controls": all("rejected", "early-console", "early-issuer", "wrong-leaf", "bad-callback", "extra-grant",
+				"surviving-grant", "changed-spec", "skip-empty"),
+			"images": images}
+	}
+	with := func(edit func(m map[string]any)) map[string]any {
+		m := companion()
+		edit(m)
+		return m
+	}
+	skipped := func(group, name string) map[string]any {
+		return with(func(m map[string]any) { m[group].(map[string]string)[name] = "skipped" })
+	}
+	const run = `git() { [[ "$*" == 'rev-parse HEAD' ]] && printf '%s\n' "$GITHUB_SHA"; }
+export -f git
+export DC_UPGRADE_CANDIDATE=1 DC_TARGET_CLI="$BASH" DC_RIG_STAMPED_CLI="$BASH" PROVIDER_SESSION="$SESSION"
 export GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 GITHUB_REF_NAME=v2.0.0-rc.1
-export GITHUB_SHA=0123456789012345678901234567890123456789
-bash "$1" provider-console
+bash hack/stamped-candidate.sh provider-console
 `
-	rig := releaseSource(t, "hack/stamped-candidate-rig.sh")
+	real := releaseSource(t, "hack/stamped-candidate.sh")
+	noFilter := regexp.MustCompile(`(?s)    jq -es -L hack/lib.*?>/dev/null\n`).ReplaceAllString(real, "")
+	if noFilter == real {
+		t.Fatal("the receipt filter call was not found in stamped-candidate.sh")
+	}
 	for _, tc := range []struct {
-		name, source string
-		blocked      bool
+		name      string
+		script    string
+		companion map[string]any // nil: the rig writes none
+		rigExit   string
+		preset    bool
+		receipt   bool
 	}{
-		{"customer install unavailable", rig, true},
-		{"false green", strings.Replace(rig, "qualified\" >&2\n    exit 1", "qualified\" >&2\n    :", 1), false},
+		{"full run", real, companion(), "0", false, true},
+		{"no companion", real, nil, "0", false, false},
+		{"rig failed", real, companion(), "1", false, false},
+		{"companion left by an earlier run", real, companion(), "0", true, false},
+		{"another session", real, with(func(m map[string]any) { m["session"] = "1.1 v2.0.0-rc.1 " + strings.Repeat("a", 40) }), "0", false, false},
+		{"another archive", real, with(func(m map[string]any) { m["archive"] = "sha256:" + strings.Repeat("e", 64) }), "0", false, false},
+		{"another manifest", real, with(func(m map[string]any) { m["manifest"] = "sha256:" + strings.Repeat("e", 64) }), "0", false, false},
+		{"a control missing", real, with(func(m map[string]any) { delete(m["controls"].(map[string]string), "skip-empty") }), "0", false, false},
+		{"a control skipped", real, skipped("controls", "wrong-leaf"), "0", false, false},
+		{"a judge skipped", real, skipped("judges", "databases"), "0", false, false},
+		{"a check skipped", real, skipped("checks", "publication"), "0", false, false},
+		{"an image missing", real, with(func(m map[string]any) { delete(m["images"].(map[string]any), "frontend") }), "0", false, false},
+		{"an extra key", real, with(func(m map[string]any) { m["cookie"] = "private" }), "0", false, false},
+		// The same bad companions through a gate that stopped judging: the receipt appears.
+		{"mutant: no filter, another session", noFilter, with(func(m map[string]any) { m["session"] = "x" }), "0", false, true},
+		{"mutant: no filter, a control skipped", noFilter, skipped("controls", "early-console"), "0", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			script := filepath.Join(dir, "rig.sh")
-			if err := os.WriteFile(script, []byte(tc.source), 0600); err != nil {
+			slash := filepath.ToSlash(dir)
+			for name, content := range map[string]string{
+				"hack/stamped-candidate.sh":             tc.script,
+				"hack/lib/provider-console-receipt.jq":  releaseSource(t, "hack/lib/provider-console-receipt.jq"),
+				"hack/lib/provider-console-evidence.jq": releaseSource(t, "hack/lib/provider-console-evidence.jq"),
+				"hack/provider-console-rig.sh":          "[[ -z \"$FAKE_COMPANION\" ]] || cp \"$FAKE_COMPANION\" \"$RUNNER_TEMP/provider-console.json\"\nexit \"$FAKE_EXIT\"\n",
+			} {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := filepath.Join(dir, "runner")
+			if err := os.Mkdir(runner, 0700); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", run, "provider-console-fixture", filepath.ToSlash(script))
-			cmd.Dir = ".."
-			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.ToSlash(dir))
-			out, err := cmd.CombinedOutput()
-			_, receipt := os.Stat(filepath.Join(dir, "rc-receipts", "provider-console.receipt"))
-			blocked := err != nil && strings.Contains(string(out), blocker) && os.IsNotExist(receipt)
-			if blocked != tc.blocked || (!tc.blocked && (err != nil || receipt != nil)) {
-				t.Fatalf("provider console result: %v, receipt: %v, output: %s", err, receipt, out)
+			fake := ""
+			if tc.companion != nil {
+				raw, err := json.Marshal(tc.companion)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fake = filepath.Join(dir, "fake-companion.json")
+				if err := os.WriteFile(fake, raw, 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
+			if tc.preset {
+				if err := os.WriteFile(filepath.Join(runner, "provider-console.json"), []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refsJSON, _ := json.Marshal(refs)
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", run)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.ToSlash(runner), "SESSION="+session, "GITHUB_SHA="+sha,
+				"FAKE_COMPANION="+filepath.ToSlash(fake), "FAKE_EXIT="+tc.rigExit, "PROVIDER_ARCHIVE_SHA="+archive,
+				"PROVIDER_MANIFEST="+index, "PROVIDER_REFS="+string(refsJSON))
+			out, err := cmd.CombinedOutput()
+			receipt, rerr := os.ReadFile(filepath.Join(runner, "rc-receipts", "provider-console.receipt"))
+			got := rerr == nil
+			if got != tc.receipt || (got && err != nil) || (!got && err == nil) {
+				t.Fatalf("receipt written=%t (want %t), exit err=%v\n%s%s", got, tc.receipt, err, receipt, out)
+			}
+			if got {
+				sum := sha256.Sum256(mustRead(t, filepath.Join(runner, "provider-console.json")))
+				want := session + " provider-console passed sha256:" + hex.EncodeToString(sum[:]) + "\n"
+				if string(receipt) != want {
+					t.Fatalf("receipt %q does not name its companion by digest, want %q", receipt, want)
+				}
+			}
+			_ = slash
 		})
 	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestCandidateWriter(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 // fakeApi records what the consumer asks of the update plane.
 type fakeApi struct {
 	applied    []ota.Report
+	devices    []string
 	verdict    ota.Verdict
 	applyErr   error
 	views      []model.UpdateAssignmentView
@@ -43,6 +44,7 @@ func (f *fakeApi) ApplyReport(_ context.Context, device string, rep ota.Report) 
 		return "", f.applyErr
 	}
 	f.applied = append(f.applied, rep)
+	f.devices = append(f.devices, device)
 	if f.verdict == "" {
 		return ota.VerdictApplied, nil
 	}
@@ -146,6 +148,16 @@ func TestProgressReportsAreAppliedForTheDeviceTheSubjectNames(t *testing.T) {
 	api.verdict = ota.VerdictRegression
 	c.handle(context.Background(), msg(reportsSubject, progressBody("RECEIVED")))
 	require.EqualValues(t, 1, counter(c, "reports", "REGRESSION"))
+}
+
+// The topic a hardware replacement adds names the device too: a report there is applied for the
+// device, never refused as an unknown one.
+func TestAReportOnTheReplacementTopicIsTheDevices(t *testing.T) {
+	api := &fakeApi{}
+	c := newConsumer(t, api)
+	c.handle(context.Background(), msg(reportsSubject+"~42", progressBody("RECEIVED")))
+	require.Equal(t, []string{"dev-1"}, api.devices)
+	require.EqualValues(t, 1, counter(c, "reports", "APPLIED"))
 }
 
 func TestInventoryWithoutAnIncarnationIsRetriedThenDeadLettered(t *testing.T) {

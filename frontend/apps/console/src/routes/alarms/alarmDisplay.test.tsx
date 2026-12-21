@@ -68,3 +68,15 @@ describe('formatAlarmValue', () => {
     expect(formatAlarmValue(16.24614270883714, 'bar')).toBe('16.246 bar');
   });
 });
+
+describe('display names', () => {
+  it('prefers the name, trimmed, and falls back to the token or key when there is none', async () => {
+    const { alarmDisplayName, originatorDisplayName } = await import('./alarmDisplay');
+    expect(originatorDisplayName({ ...dev, originatorName: ' Cold room 1 ' })).toBe('Cold room 1');
+    expect(originatorDisplayName({ ...dev, originatorName: '  ' })).toBe('pump/1 a');
+    expect(originatorDisplayName({ ...dev, originatorName: null, originatorToken: null })).toBe('device #7');
+    expect(alarmDisplayName({ alarmKey: 'door-open', alarmName: 'Stuck door' })).toBe('Stuck door');
+    expect(alarmDisplayName({ alarmKey: 'door-open', alarmName: '' })).toBe('door-open');
+    expect(alarmDisplayName({ alarmKey: 'door-open' })).toBe('door-open');
+  });
+});

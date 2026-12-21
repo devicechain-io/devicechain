@@ -12,6 +12,7 @@
 import { FALLBACK_DEFAULT_SPAN, formatSpan, type WidgetDescriptor } from '@devicechain/dashboards';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { Ref } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -37,9 +38,11 @@ const footprintOf = (descriptor: WidgetDescriptor) => descriptor.layout?.default
 export function AddWidgetMenu({
   registry,
   onAdd,
+  triggerRef,
 }: {
   registry: EditorWidgetRegistry;
   onAdd: (descriptor: WidgetDescriptor) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   const { t } = useTranslation('dashboards');
   const lookup = useMessageLookup();
@@ -56,7 +59,7 @@ export function AddWidgetMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" data-shot="dashboard-add-widget">
+        <Button ref={triggerRef} variant="outline" size="sm" data-shot="dashboard-add-widget">
           <Plus size={14} /> {t('workspaceAddWidget')}
         </Button>
       </DropdownMenuTrigger>

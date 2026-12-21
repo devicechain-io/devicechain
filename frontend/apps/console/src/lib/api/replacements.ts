@@ -15,6 +15,7 @@
 //     operator cannot open answers nobody's question.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
+import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
 import type { DeviceReplacementsQuery } from '@/gql/device-management/graphql';
 
 export type DeviceReplacement =
@@ -68,9 +69,39 @@ const REPLACE_DEVICE = graphql(`
         credentialId
       }
       retiredCredentialTokens
+      sessionsEnded
     }
   }
 `);
+
+// The same mutation without sessionsEnded, for a device-management pod of the previous release
+// during a rolling upgrade. Such a pod failed the whole mutation when the sessions could not be
+// confirmed ended, so any result it returns means they were.
+const REPLACE_DEVICE_PREVIOUS = graphql(`
+  mutation ReplaceDevicePrevious($request: DeviceReplaceRequest!) {
+    replaceDevice(request: $request) {
+      device {
+        id
+        token
+      }
+      replacement {
+        id
+        occurredTime
+        actor
+        reason
+        unitIdentifier
+      }
+      newCredential {
+        id
+        token
+        credentialType
+        credentialId
+      }
+      retiredCredentialTokens
+    }
+  }
+`);
+const REPLACE_DEVICE_REFUSALS = [unservedField('DeviceReplaceResult', 'sessionsEnded')];
 
 // A page of a device's replacement history, newest first. Requires device:read.
 export async function listDeviceReplacements(
@@ -102,6 +133,13 @@ export interface ReplaceDeviceRequest {
 // readable, so the caller must show it once: the platform stores an access token only
 // as a digest, and the journal stores the credential's entity token, not its id.
 export async function replaceDevice(request: ReplaceDeviceRequest) {
-  const data = await gql('device-management', REPLACE_DEVICE, { request });
-  return data.replaceDevice;
+  try {
+    const data = await gql('device-management', REPLACE_DEVICE, { request });
+    return data.replaceDevice;
+  } catch (err) {
+    // A validation refusal runs nothing, so sending the older shape replaces the unit once.
+    if (!refusedAsUnserved(err, REPLACE_DEVICE_REFUSALS)) throw err;
+    const data = await gql('device-management', REPLACE_DEVICE_PREVIOUS, { request });
+    return { ...data.replaceDevice, sessionsEnded: true };
+  }
 }

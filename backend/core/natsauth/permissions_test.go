@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/durability"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -1002,6 +1003,22 @@ func TestDeviceGrantCoversItsOwnUplinkSubjectOnlyWhenOptedIn(t *testing.T) {
 	// A wildcard in the token never reaches the grant, with the option on as with it off.
 	_, err = DevicePermissions(permInstance, "acme", "x.*", WithDeviceUplink(true))
 	require.Error(t, err)
+}
+
+// The eSIM report subject of a replaced device's unit is one literal, and absent by default: a device
+// that was never replaced keeps exactly the grant it had.
+func TestReplacementGrantIsOneLiteralReportSubject(t *testing.T) {
+	off, err := DevicePermissions(permInstance, "acme", "pump-1")
+	require.NoError(t, err)
+	zero, err := DevicePermissions(permInstance, "acme", "pump-1", WithReplacement(0))
+	require.NoError(t, err)
+	require.Equal(t, off, zero)
+	on, err := DevicePermissions(permInstance, "acme", "pump-1", WithReplacement(42))
+	require.NoError(t, err)
+	own := messaging.DeviceScopedSubject(permInstance, "acme", messaging.SubjectDeviceReports, "pump-1~42")
+	require.Equal(t, append(append(jwt.StringList{}, off.Pub.Allow...), own), on.Pub.Allow)
+	require.Equal(t, off.Sub.Allow, on.Sub.Allow)
+	require.Error(t, core.ValidateToken("pump-1~42"), "no device can be named like the subject")
 }
 
 // A service login can publish to no raw-payload subject, in either form the gateway stores it under.

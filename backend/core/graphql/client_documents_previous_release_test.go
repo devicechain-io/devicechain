@@ -65,6 +65,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "DEVICE_ESIM_REFUSALS",
 		Why:    "The standalone inventory read recognises the old schema's missing Device.esim field. The base device read still works and the eSIM tab stays hidden.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
+		Symbol: "REPLACE_DEVICE_REFUSALS",
+		Why:    "An older pod refuses the new sessionsEnded field before running anything, so the console resends the previous shape. That pod failed the whole mutation when sessions could not be ended, so its result means they were.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#SeedDeviceEsim": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "SEED_ESIM_REFUSALS",
@@ -84,6 +89,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/packages/dashboards/src/internal/alarm-read.ts",
 		Symbol: "refusesDisplayFields",
 		Why:    "DashboardAlarms asks for alarmName, lastValueMetricKey, unit and originatorName. On an older pod's refusal of exactly those fields, readAlarmPage sends DashboardAlarmsBase (the same page without them) and remembers; the widgets then show the alarm key, the device token and a bare number.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmNames": {
+		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
+		Symbol: "ALARM_NAME_REFUSALS",
+		Why:    "readAlarmNames asks for alarmName and originatorName through the shared SchemaFallback and refusedAsUnserved; on an older pod's refusal of exactly those fields it answers with no names and remembers, so the Alarms page and the device tab show the alarm key and the device token",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
 		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",

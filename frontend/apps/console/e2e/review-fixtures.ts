@@ -4,7 +4,7 @@
 import type { Page } from '@playwright/test';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  buildSchema, execute, getNamedType, isEnumType, isListType, isNonNullType, isScalarType,
+  buildSchema, execute, getNamedType, isAbstractType, isEnumType, isListType, isNonNullType, isScalarType,
   parse, type GraphQLFieldResolver, type GraphQLSchema,
 } from 'graphql';
 
@@ -86,9 +86,9 @@ function fixtureValue(name: string, scalar: string, parent: string, row: Fixture
   if (name === 'token' || name === 'id') return row.token ?? label.toLowerCase().replace(/ /g, '-');
   if (name === 'name' || name === 'title' || name === 'displayName') return label;
   if (name === 'description') return populated ? 'Equipment and environmental monitoring at the waterfront.' : null;
-  if (name === 'email' || name === 'username') return ['mira', 'noah', 'lee'][index % 3] + '@example.test';
-  if (name === 'firstName') return ['Mira', 'Noah', 'Lee'][index % 3];
-  if (name === 'lastName') return ['Chen', 'Vogel', 'Rivera'][index % 3];
+  if (name === 'email' || name === 'username') return ['operator', 'observer', 'maintainer'][index % 3] + '@example.test';
+  if (name === 'firstName') return ['Console', 'Fleet', 'Site'][index % 3];
+  if (name === 'lastName') return ['Operator', 'Observer', 'Maintainer'][index % 3];
   if (name === 'tenant' || name === 'tenantToken') return 'harbor-operations';
   if (name === 'tier' || name === 'tierToken') return 'operations';
   if (name === 'purgeState' && parent === 'AdminTenant') return index === 2 ? 'purging' : 'active';
@@ -181,12 +181,17 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
   }
   if (root && !required && context.state === 'empty' && (args.token || args.email || args.id)) return null;
   if (!required && /Override$|^(draft|deletedBy|branding|basemap)$/.test(name)) return null;
-  return { index, token: args.token ?? (root && name === 'tenant' ? 'harbor-operations' : undefined) };
+  const concrete = isAbstractType(type) ? info.schema.getPossibleTypes(type) : [];
+  return {
+    index,
+    token: args.token ?? (root && name === 'tenant' ? 'harbor-operations' : undefined),
+    __typename: (concrete.find(({ name }) => name === 'Device') ?? concrete[0])?.name,
+  };
 };
 
 export function sessionToken(tenant = 'harbor-operations', authorities = ['*']) {
   // A local display fixture. Every network request is handled by Playwright.
-  const claims = { tenant, username: 'mira@example.test', roles: ['operator'], authorities, typ: 'access', exp: 2_100_000_000 };
+  const claims = { tenant, username: 'operator@example.test', roles: ['operator'], authorities, typ: 'access', exp: 2_100_000_000 };
   return `fixture.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
 }
 

@@ -33,6 +33,24 @@ const SIDEBAR_WIDTH = "16rem"
 const SIDEBAR_WIDTH_MOBILE = "min(22rem, calc(100vw - 2rem))"
 const SIDEBAR_WIDTH_ICON = "3rem"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"
+const SIDEBAR_PAGE_ID = 'console-content'
+
+function SidebarSkipLink() {
+  const { t } = useTranslation('common')
+  return (
+    <a href={`#${SIDEBAR_PAGE_ID}`} className="sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-background focus:p-3 focus:text-foreground focus:ring-2 focus:ring-ring">
+      {t('skipToContent')}
+    </a>
+  )
+}
+
+function SidebarPage({ children }: { children: React.ReactNode }) {
+  return (
+    <div id={SIDEBAR_PAGE_ID} tabIndex={-1} data-shot="page" className="app-gradient flex min-h-0 flex-1 flex-col outline-none">
+      {children}
+    </div>
+  )
+}
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed"
@@ -769,9 +787,11 @@ export {
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
+  SidebarPage,
   SidebarProvider,
   SidebarRail,
   SidebarSeparator,
+  SidebarSkipLink,
   SidebarTrigger,
   useSidebar,
 }
