@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -339,9 +340,17 @@ func (api *Api) ProvisionDevice(ctx context.Context, request *ProvisionRequest) 
 	actor := "provisioning-profile:" + request.Profile.Token
 	ctx = rdb.WithAuditActor(ctx, actor)
 
+	// Resolve before waiting on the profile. A conflict retry must not
+	// silently adopt a later incarnation or generation.
+	var unit unitDevice
+	db := api.RDB.DB(ctx)
+	if err := db.Model(&Device{}).Select("devices.id, (?) AS unit_generation", unitGenerationQuery(db, "devices.id")).
+		Where("external_id = ?", request.ExternalId).Limit(1).Find(&unit).Error; err != nil {
+		return nil, err
+	}
 	var done *provisionDone
 	for attempt := 0; ; attempt++ {
-		done, err = api.provisionOnce(ctx, tenant, request)
+		done, err = api.provisionOnce(ctx, tenant, request, &unit)
 		if err == nil || !conflict.Is(err) {
 			break
 		}
@@ -420,7 +429,7 @@ type provisionDone struct {
 }
 
 // provisionOnce is one transaction of ProvisionDevice: lock, decide, write.
-func (api *Api) provisionOnce(ctx context.Context, tenant string, request *ProvisionRequest) (*provisionDone, error) {
+func (api *Api) provisionOnce(ctx context.Context, tenant string, request *ProvisionRequest, unit *unitDevice) (*provisionDone, error) {
 	var done *provisionDone
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		done = nil
@@ -477,11 +486,34 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 		if request.Certificate != nil {
 			deviceLock.Options = "NOWAIT"
 		}
-		err := tx.Clauses(deviceLock).
-			Where("external_id = ?", request.ExternalId).First(&device).Error
+		var err error
+		if unit.ID != 0 {
+			if request.Certificate != nil {
+				err = tx.Clauses(deviceLock).First(&device, unit.ID).Error
+			} else {
+				var locked *Device
+				locked, err = rdb.LockPinned[Device](tx, unit.ID, "UPDATE")
+				if err == nil {
+					device = *locked
+				}
+			}
+			if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && device.ExternalId.String != request.ExternalId) {
+				return unitswap.ErrBlocked
+			}
+		} else {
+			// ALLOW_NEW may have lost the create race. Only the original
+			// generation can win that race. Pin its row for any subsequent retry.
+			err = tx.Clauses(deviceLock).Where("external_id = ?", request.ExternalId).First(&device).Error
+			if err == nil {
+				unit.ID = device.ID
+			}
+		}
 		switch {
 		case err == nil:
-			d, err := api.decideKnownDevice(ctx, tx, tenant, &profile, &device, request)
+			if err := admitLockedUnit(tx, device.ID, unit.UnitGeneration); err != nil {
+				return err
+			}
+			d, err := api.decideKnownDevice(ctx, tx, tenant, &profile, &device, request, unit.UnitGeneration)
 			if err != nil {
 				return err
 			}
@@ -509,7 +541,7 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 		if err != nil {
 			return err
 		}
-		if err := api.insertProvisionedCredential(tx, &profile, created, request); err != nil {
+		if err := api.insertProvisionedCredential(tx, &profile, created, request, 0); err != nil {
 			return err
 		}
 		change, err := api.enrollNewEntitiesOnTx(ctx, tx, "device", []uint{created.ID})
@@ -528,7 +560,7 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 // decideKnownDevice applies steps 1 to 8 to a device that exists, and writes the credential
 // only for ADOPT. device is locked.
 func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant string, profile *ProvisioningProfile,
-	device *Device, request *ProvisionRequest) (*provisionDone, error) {
+	device *Device, request *ProvisionRequest, generation uint) (*provisionDone, error) {
 	switch {
 	case device.IsDisabled():
 		return nil, ErrProvisioningDeviceDisabled
@@ -565,7 +597,7 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 		})
 	}
 	if renewal {
-		return api.decideX509Renewal(tx, profile, device, request, held, reset != 0)
+		return api.decideX509Renewal(tx, profile, device, request, held, reset != 0, generation)
 	}
 	now := time.Now()
 	var live []DeviceCredential
@@ -582,7 +614,7 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	}
 
 	if request.Certificate != nil {
-		return decideKnownDeviceByCertificate(tx, profile, device, request, live, foreign, reset != 0)
+		return decideKnownDeviceByCertificate(tx, profile, device, request, live, foreign, reset != 0, generation)
 	}
 
 	// An exact replay of this profile's own issuance. The compare is the Checker's, under the
@@ -606,7 +638,7 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	if err := checkProfileCapacity(tx, profile); err != nil {
 		return nil, err
 	}
-	if err := api.insertProvisionedCredential(tx, profile, device, request); err != nil {
+	if err := api.insertProvisionedCredential(tx, profile, device, request, generation); err != nil {
 		return nil, err
 	}
 	return &provisionDone{outcome: ProvisionAdopted, device: device}, nil
@@ -666,9 +698,9 @@ func createProvisionedDevice(tx *gorm.DB, profile *ProvisioningProfile, request 
 // it. The device row is already written, so the credential is inserted by its id and never
 // through the association (which would upsert the device again).
 func (api *Api) insertProvisionedCredential(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest) error {
+	request *ProvisionRequest, generation uint) error {
 	if request.Certificate != nil {
-		_, err := insertCertificateCredential(tx, profile, device, request, false)
+		_, err := insertCertificateCredential(tx, profile, device, request, false, &generation)
 		return err
 	}
 	cred, err := buildDeviceCredential(api.DeviceSecretKey, device, &DeviceCredentialCreateRequest{
@@ -683,6 +715,7 @@ func (api *Api) insertProvisionedCredential(tx *gorm.DB, profile *ProvisioningPr
 	}
 	id := profile.ID
 	cred.ProvisioningProfileId = &id
+	cred.ReplacementGeneration = &generation
 	return tx.Omit("Device").Create(cred).Error
 }
 

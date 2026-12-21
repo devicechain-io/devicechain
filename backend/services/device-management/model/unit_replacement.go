@@ -46,12 +46,105 @@ func (op UnitReplacement) binding() unitswap.Binding {
 	return unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Operation: op.Operation}
 }
 
-// Lock order for all DM unit writers: device, operation (including INSERT),
-// then the writer's own rows. Read the journal after the device lock wait.
+// Read the ID and generation in ONE statement, before any preload, proof
+// verification, or lock wait. Never resolve a token again on a retry.
+type unitDevice struct {
+	Device
+	UnitGeneration uint
+}
+
+type unitCredential struct {
+	DeviceCredential
+	UnitGeneration uint
+}
+
+// Historical replacements did not close admission. Keep their operator
+// semantics until reconciliation. After a qualified swap, only credentials
+// proven to belong to this generation may acquire authority.
+func requireCurrentCredential(tx *gorm.DB, c *DeviceCredential, generation uint) error {
+	if generation == 0 || (!c.PriorUnit && c.ReplacementGeneration != nil && *c.ReplacementGeneration == generation) {
+		return nil
+	}
+	var governed int64
+	if err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND generation = ?", c.DeviceId, generation).Count(&governed).Error; err != nil {
+		return err
+	}
+	if governed != 0 {
+		return unitswap.ErrBlocked
+	}
+	return nil
+}
+
+func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {
+	return db.Unscoped().Model(&DeviceReplacement{}).
+		Select("COALESCE(MAX(id), 0)").Where("device_id = " + owner)
+}
+
+func deviceUnit(db *gorm.DB, token string) (*unitDevice, error) {
+	var d unitDevice
+	err := db.Model(&Device{}).Select("devices.*, (?) AS unit_generation", unitGenerationQuery(db, "devices.id")).
+		Preload("DeviceType").Where("token = ?", token).Take(&d).Error
+	if err != nil {
+		return nil, err
+	}
+	if err := loadESIM(db, &d.Device); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// lockWithdrawal pins all owners before taking any credential lock.
+// Re-read under lock and refuse an owner outside that set. The caller
+// writes only returned IDs, never a fresh match by token or profile.
+// Anchor-first withdrawals yield to device-first moves.
+func lockWithdrawal(tx, query *gorm.DB, nowait bool) ([]DeviceCredential, error) {
+	lock := clause.Locking{Strength: "UPDATE"}
+	if nowait {
+		lock.Options = "NOWAIT"
+	}
+	var owners []uint
+	if err := query.Session(&gorm.Session{}).Model(&DeviceCredential{}).Distinct().Pluck("device_id", &owners).Error; err != nil {
+		return nil, err
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	pinned := make(map[uint]bool, len(owners))
+	if err := rdb.ForEachKeyBatch(owners, func(batch []uint) error {
+		var ids []uint
+		if err := tx.Model(&Device{}).Clauses(lock).Where("id IN ?", batch).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for _, id := range ids {
+			pinned[id] = true
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var locked []DeviceCredential
+	if err := query.Clauses(lock).Order("id").Find(&locked).Error; err != nil {
+		return nil, err
+	}
+	for _, c := range locked {
+		if !pinned[c.DeviceId] {
+			return nil, unitswap.ErrBlocked
+		}
+	}
+	return locked, nil
+}
+
+// Lock hierarchy (containment) or profiles (by ID) first, then devices
+// by ID, operation (including INSERT), then writer rows. Read generation
+// after the device wait. Anchor-first enrollment must yield on contention.
 func lockUnit(tx *gorm.DB, id uint) (uint, error) {
 	if _, err := rdb.LockPinned[Device](tx, id, "UPDATE"); err != nil {
 		return 0, err
 	}
+	return lockedGeneration(tx, id)
+}
+
+func lockedGeneration(tx *gorm.DB, id uint) (uint, error) {
 	var generation uint
 	err := tx.Unscoped().Model(&DeviceReplacement{}).Where("device_id = ?", id).Select("COALESCE(MAX(id), 0)").Scan(&generation).Error
 	return generation, err
@@ -60,7 +153,16 @@ func lockUnit(tx *gorm.DB, id uint) (uint, error) {
 // AdmitUnit is the transaction-local admission point for enrollment and
 // other device-owned work. The device lock also protects a missing operation.
 func AdmitUnit(tx *gorm.DB, id, expected uint) error {
-	gen, err := lockUnit(tx, id)
+	if _, err := rdb.LockPinned[Device](tx, id, "UPDATE"); err != nil {
+		return err
+	}
+	return admitLockedUnit(tx, id, expected)
+}
+
+// Anchor-first enrollment must use FOR UPDATE NOWAIT for the device.
+// Its callers already hold that lock.
+func admitLockedUnit(tx *gorm.DB, id, expected uint) error {
+	gen, err := lockedGeneration(tx, id)
 	if err != nil {
 		return err
 	}

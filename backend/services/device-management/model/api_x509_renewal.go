@@ -104,7 +104,7 @@ func refuseRetiredCertificate(tx *gorm.DB, tenant, fingerprint string) error {
 // decideX509Renewal runs with the profile, anchor, device and held credential rows locked.
 // The newest pin that has completed issuance is the only eligible predecessor.
 func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, held []DeviceCredential, reset bool) (*provisionDone, error) {
+	request *ProvisionRequest, held []DeviceCredential, reset bool, generation uint) (*provisionDone, error) {
 	now := time.Now().UTC()
 	reg := request.Certificate
 	pin := x509trust.Fingerprint(reg.Leaf)
@@ -144,7 +144,10 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 		}
 		// An operator's certificate reset authorizes a different certificate on this row
 		// whether or not the profile renews in place.
-		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0, reset)
+		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0, reset, generation)
+	}
+	if err := requireCurrentCredential(tx, old, generation); err != nil {
+		return nil, err
 	}
 	if !old.Enabled {
 		return nil, ErrProvisioningRevoked
@@ -198,7 +201,7 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 	if count >= MaxX509CredentialsPerDevice {
 		return nil, ErrProvisioningLimitExceeded
 	}
-	replacement, err := insertCertificateCredential(tx, profile, device, request, true)
+	replacement, err := insertCertificateCredential(tx, profile, device, request, true, old.ReplacementGeneration)
 	if err != nil {
 		return nil, err
 	}
@@ -440,6 +443,9 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 		if owner.IsDisabled() || owner.StateGeneration != device.StateGeneration || owner.Token != device.Token {
 			return ErrCredentialRevoked
 		}
+		if err := admitLockedUnit(tx, device.ID, found.unitGeneration); err != nil {
+			return err
+		}
 		var replacement DeviceCredential
 		if err := tx.Clauses(lock).
 			Where("id = ? AND device_id = ? AND trust_anchor_id = ?", found.CredentialId, device.ID, anchor.ID).
@@ -447,6 +453,9 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrCredentialRevoked
 			}
+			return err
+		}
+		if err := requireCurrentCredential(tx, &replacement, found.unitGeneration); err != nil {
 			return err
 		}
 		if (!replacement.Enabled && !replacement.CertificateRenewalPending) ||
@@ -478,12 +487,15 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 			return err
 		}
 		var predecessor DeviceCredential
-		err = tx.Clauses(lock).Where("id = ?", renewal.PredecessorCredentialId).Take(&predecessor).Error
+		err = tx.Clauses(lock).Where("id = ? AND device_id = ?", renewal.PredecessorCredentialId, device.ID).Take(&predecessor).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			refused = true
 			return invalidatePendingX509Renewals(tx, device.TenantId, []uint{replacement.ID}, now)
 		}
 		if err != nil {
+			return err
+		}
+		if err := requireCurrentCredential(tx, &predecessor, found.unitGeneration); err != nil {
 			return err
 		}
 		_, clear, err := api.predecessorRevocationClear(tx, &lockedAnchor, &predecessor, now)

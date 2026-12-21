@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -54,9 +55,13 @@ func (api *Api) ResetDeviceCertificates(ctx context.Context, deviceToken string)
 }
 
 func (api *Api) resetDeviceProvisioning(ctx context.Context, deviceToken string, certificatesOnly bool) (int, error) {
+	unit, err := deviceUnit(api.RDB.DB(ctx), deviceToken)
+	if err != nil {
+		return 0, err
+	}
 	const attempts = 3
 	for attempt := 0; attempt < attempts; attempt++ {
-		removed, tenant, deviceId, err := api.resetDeviceProvisioningOnce(ctx, deviceToken, certificatesOnly)
+		removed, tenant, deviceId, err := api.resetDeviceProvisioningOnce(ctx, unit, certificatesOnly)
 		if errors.Is(err, errResetRetry) {
 			continue
 		}
@@ -79,16 +84,8 @@ func (api *Api) resetDeviceProvisioning(ctx context.Context, deviceToken string,
 	return 0, errResetRetry
 }
 
-func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken string, certificatesOnly bool) (removed int, tenant string, deviceId uint, err error) {
-	devices, err := api.DevicesByToken(ctx, []string{deviceToken})
-	if err != nil {
-		return 0, "", 0, err
-	}
-	if len(devices) == 0 {
-		return 0, "", 0, gorm.ErrRecordNotFound
-	}
-	device := devices[0]
-
+func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, unit *unitDevice, certificatesOnly bool) (removed int, tenant string, deviceId uint, err error) {
+	device := &unit.Device
 	scope := func(db *gorm.DB) *gorm.DB {
 		db = db.Where("device_id = ?", device.ID)
 		if certificatesOnly {
@@ -104,16 +101,13 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		removed = 0
-		if len(profileIds) > 0 {
+		if err := rdb.ForEachKeyBatch(profileIds, func(batch []uint) error {
 			var locked []ProvisioningProfile
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id IN ?", profileIds).Order("id ASC").Find(&locked).Error; err != nil {
-				return err
-			}
+			return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", batch).Order("id ASC").Find(&locked).Error
+		}); err != nil {
+			return err
 		}
-		var lockedDevice Device
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", device.ID).First(&lockedDevice).Error; err != nil {
+		if err := AdmitUnit(tx, device.ID, unit.UnitGeneration); err != nil {
 			return err
 		}
 		var issued []DeviceCredential
@@ -123,7 +117,7 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 		}
 		if len(issued) == 0 {
 			if certificatesOnly {
-				return markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow())
+				return markDeviceCertificateReset(tx, device, api.deletionNow())
 			}
 			return nil
 		}
@@ -134,13 +128,18 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 			}
 			ids = append(ids, c.ID)
 		}
-		var gone []DeviceCredential
-		if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ? AND device_id = ?", ids, lockedDevice.ID), &gone); err != nil {
+		if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+			var gone []DeviceCredential
+			if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ? AND device_id = ?", batch, device.ID), &gone); err != nil {
+				return err
+			}
+			removed += len(gone)
+			return nil
+		}); err != nil {
 			return err
 		}
-		removed = len(gone)
 		if certificatesOnly {
-			if err := markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow()); err != nil {
+			if err := markDeviceCertificateReset(tx, device, api.deletionNow()); err != nil {
 				return err
 			}
 		}
@@ -180,10 +179,27 @@ func (api *Api) RevokeProvisionedDevices(ctx context.Context, profileToken strin
 			return err
 		}
 		profileId, tenant = profile.ID, profile.TenantId
-		if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
-			Model(&disabled).
-			Where("provisioning_profile_id = ? AND (enabled OR certificate_renewal_pending)", profile.ID).
-			Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil || len(disabled) == 0 {
+		// Include disabled rows: an enable could be queued on a device.
+		pins, err := lockWithdrawal(tx, tx.Where("provisioning_profile_id = ?", profile.ID), false)
+		if err != nil {
+			return err
+		}
+		var pinIDs []uint
+		for _, pin := range pins {
+			if pin.Enabled || pin.CertificateRenewalPending {
+				pinIDs = append(pinIDs, pin.ID)
+			}
+		}
+		if err := rdb.ForEachKeyBatch(pinIDs, func(batch []uint) error {
+			var rows []DeviceCredential
+			if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
+				Model(&rows).Where("id IN ?", batch).
+				Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil {
+				return err
+			}
+			disabled = append(disabled, rows...)
+			return nil
+		}); err != nil || len(disabled) == 0 {
 			return err
 		}
 		// Record the kick with the disable, in the same transaction: a repeat finds nothing

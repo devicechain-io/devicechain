@@ -553,6 +553,11 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 			// The gateway refusal and row lock precede shared cleanup in deleteEdgeEntity.
 			credentials = credentials[:0]
 			kickTenant = ""
+			var pins []uint
+			if err := tx.Unscoped().Model(&DeviceCredential{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("device_id = ?", id).Order("id").Pluck("id", &pins).Error; err != nil {
+				return nil, err
+			}
 			if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("device_id = ?", id), &credentials); err != nil {
 				return nil, err
 			}
@@ -650,18 +655,13 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 
 // DeleteDeviceCredential deletes a single device credential by token (ADR-014), and after
 // the commit evicts it from the credential cache under the device and tenant the deleted
-// row names. The delete returns those columns itself, so nothing is read first.
+// row names. Lock every affected device before its credentials.
 func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool, error) {
 	var credentials []DeviceCredential
 	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		credentials = nil
-		// 🔴 LOCK ORDER OF A CREDENTIAL WRITE UNDER A TRUST ANCHOR: (a move: the target device row), the
-		// credential row, the anchor FOR SHARE, then the queue rows. The rows are read FOR UPDATE first
-		// so the owner and the anchor that are acted on are the ones in force at the delete (a concurrent
-		// move cannot change them underneath), whatever tenants a system caller's token matches.
-		var locked []DeviceCredential
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("token = ?", token).Order("id ASC").Find(&locked).Error; err != nil {
+		locked, err := lockWithdrawal(tx, tx.Unscoped().Where("token = ?", token), false)
+		if err != nil {
 			return err
 		}
 		anchors := map[uint]struct{}{}
@@ -688,7 +688,18 @@ func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool,
 				}
 			}
 		}
-		if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("token = ?", token), &credentials); err != nil {
+		ids := make([]uint, 0, len(locked))
+		for _, c := range locked {
+			ids = append(ids, c.ID)
+		}
+		if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+			var gone []DeviceCredential
+			if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ?", batch), &gone); err != nil {
+				return err
+			}
+			credentials = append(credentials, gone...)
+			return nil
+		}); err != nil {
 			return err
 		}
 		// The kick rows are written in ONE order across everything this call owes (tenant, device token,

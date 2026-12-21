@@ -1219,7 +1219,7 @@ func deviceCredentialFamily() putest.Family[*Api] {
 	return putest.Family[*Api]{
 		Name:    "deviceCredential",
 		Token:   "dcred-1",
-		Migrate: append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}),
+		Migrate: append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}),
 		Seed: func(t *testing.T, api *Api, ctx context.Context) {
 			if _, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "dt"}); err != nil {
 				t.Fatalf("seed device type: %v", err)

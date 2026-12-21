@@ -73,7 +73,7 @@ func TestRedeemingAClaimThatDoesNotExistCarriesNotFound(t *testing.T) {
 	ctx := conflictWireCtx(t)
 	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
 	if err := api.RDB.Database.WithContext(core.WithSystemContext(context.Background())).
-		AutoMigrate(&model.Device{}, &model.DeviceClaim{}); err != nil {
+		AutoMigrate(&model.Device{}, &model.DeviceClaim{}, &model.DeviceReplacement{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	qe := onlyError(t, execServed(t, ctx,

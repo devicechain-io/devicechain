@@ -554,7 +554,7 @@ var rawSQLAllowList = []siteEntry{
 			"and it returns ids only.",
 	},
 	{
-		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "Api.disableX509Successors", Count: 1,
+		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "x509Successors", Count: 1,
 		Why: "a recursive CTE over device_certificate_renewals (the forward renewal chain has no gorm form), used " +
 			"only as a subquery of a gorm-built, tenant-scoped credential statement. Both terms bind tenant_id " +
 			"and trust_anchor_id to the revoked anchor's own tenant, and it returns ids only.",

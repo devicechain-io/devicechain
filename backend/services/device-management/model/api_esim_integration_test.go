@@ -493,8 +493,8 @@ func TestESIMDisableRacingAReportPostgres(t *testing.T) {
 	require.Nil(t, storedESIM(t, api, ctx, a.ID).ObservedAt, "a refused report wrote inventory")
 }
 
-// An operator may enable a credential of replaced hardware again, and v1.18 allowed it, so it stays
-// possible. Its unit must still never be taken for the one in the field: not by the topic its
+// Project a historical swap: v1.18 journaled without a unit operation.
+// A legacy operator may still enable one of those credentials. Its unit must still never be taken for the one in the field: not by the topic its
 // session is granted, and not on the ordinary topic while it is enabled or within a session's
 // lifetime of its going. After that the ordinary topic is the incoming unit's again.
 func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
@@ -540,6 +540,7 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 			require.NoError(t, ordinary())
 			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&DeviceESIM{}).Error)
 
+			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&UnitReplacement{}).Error)
 			c.enable(t, ctx, old)
 			require.Zero(t, connect(secret), "the outgoing unit was granted the incoming unit's topic")
 			require.Equal(t, res.Replacement.ID, connect(res.NewCredential.IssuedCredentialId))
@@ -572,8 +573,8 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 	}
 }
 
-// A credential enabled by a transaction the swap could not see yet is live after it. The swap waits
-// for it and says so, and the credential is still the outgoing unit's.
+// A legacy enable can still commit without locking the device. Once the
+// swap has waited for it, the locked snapshot must retire it too.
 func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
@@ -603,12 +604,12 @@ func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 	require.NoError(t, tx.Commit().Error)
 	swap := <-done
 	require.NoError(t, swap.err)
-	connected, err := api.AuthenticateDeviceConnect(ctx, accessToken("old-credential-"+a.TenantId), time.Now())
-	require.NoError(t, err, "the race left the credential enabled, as it always could")
-	require.Zero(t, api.ConnectReplacement(ctx, connected))
+	_, err := api.AuthenticateDeviceConnect(ctx, accessToken("old-credential-"+a.TenantId), time.Now())
+	require.Error(t, err)
+	require.Equal(t, []string{old.Token}, swap.res.Replacement.RetiredCredentialTokenList())
 	var stored DeviceReplacement
 	require.NoError(t, api.RDB.DB(ctx).Take(&stored, swap.res.Replacement.ID).Error)
-	require.True(t, stored.PriorUnitEnabled)
+	require.False(t, stored.PriorUnitEnabled)
 }
 
 // The migration marks what earlier releases replaced, a renewal carries the mark over, moving the
@@ -648,6 +649,7 @@ func TestESIMPriorUnitReleasePostgres(t *testing.T) {
 				require.NoError(t, api.RDB.DB(ctx).Take(&r, res.Replacement.ID).Error)
 				return r
 			}
+			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&UnitReplacement{}).Error)
 			enable := &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)}
 			for _, c := range []*DeviceCredential{first, second} {
 				_, err := api.UpdateDeviceCredential(ctx, c.Token, enable)
@@ -681,8 +683,7 @@ func TestESIMPriorUnitEnableRacingAReleasePostgres(t *testing.T) {
 	late := seedCredential(t, api, ctx, a.Token, "late", "late-credential-"+a.TenantId, false, nil)
 	res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", time.Now())
 	require.NoError(t, err)
-	_, err = api.UpdateDeviceCredential(ctx, held.Token, &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)})
-	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(held).Update("enabled", true).Error)
 	tx := api.RDB.DB(ctx).Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
@@ -728,6 +729,7 @@ func TestESIMPriorUnitMigrationPostgres(t *testing.T) {
 	want := map[string]bool{"old": true, "minted": false, "later": false, "other": false}
 	require.Equal(t, want, marks())
 
+	require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&UnitReplacement{}).Error)
 	// As v1.18 left it, with the credential enabled again before the upgrade.
 	for _, minted := range []string{"kept", "deleted"} {
 		if minted == "deleted" {
@@ -780,7 +782,13 @@ func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 	api.DeviceSecretKey = testSecretKey
 	ctx := core.WithTenant(t.Context(), "connect-plan")
 	a, b := esimPostgresDevices(t, api, ctx)
-	never := seedCredential(t, api, ctx, b.Token, "never", "never-credential-0123456789abcdefghij", true, nil)
+	// Populate the old shape before the admission and generation migrations.
+	never := DeviceCredential{}
+	never.DeviceId = b.ID
+	never.Token = "never"
+	never.CredentialType = string(CredentialAccessToken)
+	never.CredentialId = "never-credential-0123456789abcdefghij"
+	require.NoError(t, api.RDB.DB(ctx).Omit("ReplacementGeneration").Create(&never).Error)
 	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
 	require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (tenant_id, token, device_type_id, created_at, updated_at)
 		SELECT tenant_id, 'bulk-' || n, device_type_id, now(), now() FROM "device-management".devices, generate_series(1, 20000) n WHERE id = ?`, a.ID).Error)

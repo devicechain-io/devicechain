@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrCredentialIdRequired is returned when a replacement asks for a credential type
@@ -155,17 +156,42 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 			return err
 		}
 
-		// Every live, enabled credential this device holds, with no page. This is a raw
-		// read on the replacement's own transaction rather than anything from rdb's list
-		// API — it predates rdb.ListAllOf and cannot use it, since ListAllOf binds the
-		// manager's own connection and would fall outside this tx. It is bounded by how
-		// many credentials one device holds. A page bound here would leave whatever fell
-		// past the page still able to authenticate, which is precisely the outcome this
-		// operation exists to prevent, and it would do it silently.
-		retired = retired[:0]
-		if err := tx.Where("device_id = ? AND enabled = ?", device.ID, true).
-			Order("id ASC").Find(&retired).Error; err != nil {
+		if err := tx.Model(&DeviceClaim{}).Where("device_id = ? AND status = ?", device.ID, ClaimStatusOpen).
+			Updates(map[string]any{"status": ClaimStatusCanceled, "claim_secret": nil, "claim_secret_digest": nil}).Error; err != nil {
 			return err
+		}
+		if err := deviceCertificateResetOnTx(tx, device).Delete(&DeviceCertificateReset{}).Error; err != nil {
+			return err
+		}
+
+		// Match the journal trigger's entire lock set, even disabled and
+		// soft-deleted rows. Disabling just one prior pin can already lock
+		// the previous journal entry.
+		var all []*DeviceCredential
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id = ?", device.ID).
+			Order("id ASC").Find(&all).Error; err != nil {
+			return err
+		}
+		retired = retired[:0]
+		var pending []uint
+		for _, cred := range all {
+			if cred.CertificateRenewalPending {
+				pending = append(pending, cred.ID)
+			}
+			if cred.Enabled && !cred.DeletedAt.Valid {
+				retired = append(retired, cred)
+			}
+		}
+		if len(pending) > 0 {
+			at, err := rdb.WallNow(tx, func() time.Time { return now })
+			if err != nil {
+				return err
+			}
+			if err := rdb.ForEachKeyBatch(pending, func(ids []uint) error {
+				return invalidatePendingX509Renewals(tx.Unscoped().Session(&gorm.Session{}), device.TenantId, ids, at)
+			}); err != nil {
+				return err
+			}
 		}
 
 		if len(retired) > 0 {
@@ -207,7 +233,11 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 			return err
 		}
 		replacement.OccurredTime = at
-		return tx.Omit("Device").Create(replacement).Error
+		if err := tx.Omit("Device").Create(replacement).Error; err != nil {
+			return err
+		}
+		credential.ReplacementGeneration = &replacement.ID
+		return tx.Model(credential).UpdateColumn("replacement_generation", replacement.ID).Error
 	}
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := api.qualifyUnit(tx, op.binding()); err != nil {

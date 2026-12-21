@@ -195,7 +195,7 @@ func lockCertificateProfile(tx *gorm.DB, profile *ProvisioningProfile, request *
 // is not a refusal of the device but of the operation, hence the code a build without the
 // feature answers.
 func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, live []DeviceCredential, foreign, reset bool) (*provisionDone, error) {
+	request *ProvisionRequest, live []DeviceCredential, foreign, reset bool, generation uint) (*provisionDone, error) {
 	pin := x509trust.Fingerprint(request.Certificate.Leaf)
 	for _, c := range live {
 		if CredentialType(c.CredentialType) == CredentialX509Certificate && c.CredentialId == pin {
@@ -211,7 +211,7 @@ func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, d
 	if !reset {
 		return nil, ErrProvisioningUnavailable
 	}
-	if _, err := insertCertificateCredential(tx, profile, device, request, false); err != nil {
+	if _, err := insertCertificateCredential(tx, profile, device, request, false, &generation); err != nil {
 		return nil, err
 	}
 	if err := deviceCertificateResetOnTx(tx, device).Delete(&DeviceCertificateReset{}).Error; err != nil {
@@ -225,7 +225,7 @@ func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, d
 // stamped with the profile that issued it. As for insertProvisionedCredential, the device row
 // is already written and the credential is inserted by its id.
 func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, renewal bool) (*DeviceCredential, error) {
+	request *ProvisionRequest, renewal bool, generation *uint) (*DeviceCredential, error) {
 	reg := request.Certificate
 	leafPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: reg.Leaf.Raw}))
 	anchorId, profileId := reg.AnchorId, profile.ID
@@ -244,6 +244,7 @@ func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, devi
 			Enabled:               true,
 			ExpiresAt:             sql.NullTime{Time: reg.NotAfter, Valid: true},
 			ProvisioningProfileId: &profileId,
+			ReplacementGeneration: generation,
 		},
 	}
 	cred.Token = core.DeriveDeviceToken(request.ExternalId, provisionedCredentialTokenPrefix)
