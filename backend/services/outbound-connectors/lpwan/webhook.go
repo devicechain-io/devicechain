@@ -48,7 +48,7 @@ func (c *Webhook) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTa
 	if err != nil {
 		return "", err
 	}
-	return request.send(ctx, false)
+	return request.send(ctx, false, time.Time{})
 }
 
 func (c *Webhook) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, deviceID string, p Params, _ time.Time) (preparedEnqueue, error) {

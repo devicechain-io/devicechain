@@ -24,6 +24,7 @@ import {
   clearWidgetDatasource,
   copyWidget,
   createEntityLister,
+  liveDashboardInventory,
   duplicateWidget,
   DEFAULT_CANVAS_DENSITY,
   DEFAULT_CANVAS_PALETTE,
@@ -46,6 +47,7 @@ import {
   setCanvasSizing,
   setSlotScope,
   setBoardPicker,
+  setInventorySlot,
   setSlotCandidates,
   boardSpanFromSearch,
   boardTargetParams,
@@ -607,6 +609,8 @@ export function DashboardWorkspace({
   const {
     selection,
     select,
+    clear: clearInventorySlot,
+    withoutClears,
     reset: resetSelection,
     phase: linkPhase,
     problems: linkProblems,
@@ -663,7 +667,8 @@ export function DashboardWorkspace({
   // a drill selection re-subscribes only the widgets bound to the re-pointed slot.
   const base = useMemo(() => effectiveBindings(working), [working]);
   const entityLister = useMemo(() => createEntityLister(), []);
-  const bindings = useViewerBindings(working, base, selection, resolver, entityLister);
+  const settledBindings = useViewerBindings(working, base, selection, resolver, entityLister);
+  const bindings = useMemo(() => withoutClears(settledBindings), [withoutClears, settledBindings]);
   const bindingsKey = useMemo(() => JSON.stringify(bindings), [bindings]);
   // The context/entity-selector candidate provider (ADR-039 selection amendment): a
   // scoped slot's members come from the resolver, a root slot's from the tenant entity
@@ -1401,6 +1406,8 @@ export function DashboardWorkspace({
             // Selector candidates likewise off in preview — synthetic data has no real
             // entities to offer, and a pick would poison the live overlay.
             candidates={preview || viewportWidth !== undefined || mode === 'edit' ? undefined : candidates}
+            inventory={working.inventorySlot && !preview && viewportWidth === undefined && mode === 'view'
+              ? { source: liveDashboardInventory, clear: clearInventorySlot } : undefined}
           />
           )}
           </div>
@@ -1615,6 +1622,11 @@ export function DashboardWorkspace({
               onBoardPicker={(enabled) => {
                 const slot = widgetSlotName(selected);
                 if (slot) history.commit((w) => setBoardPicker(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
+              }}
+              inventorySlot={working.inventorySlot}
+              onInventorySlot={(enabled) => {
+                const slot = widgetSlotName(selected);
+                if (slot) history.commit((w) => setInventorySlot(w, slot, enabled), { action: 'candidates', name: widgetName(selected) });
               }}
               onClose={() => setSelectedId(null)}
             />

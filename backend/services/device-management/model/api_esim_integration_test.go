@@ -215,7 +215,15 @@ func TestESIMTenantIsolationAndPurgePostgres(t *testing.T) {
 
 func TestESIMMigrationReplayPostgres(t *testing.T) {
 	instance := fmt.Sprintf("dcesimreplay%d", time.Now().UnixNano())
-	mgr := postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
+	// Exercise the historical legacy writer before the pre-roll veto.
+	chain := schema.Migrations
+	for i, m := range chain {
+		if m.ID == schema.NewUnitReplacementSchema().ID {
+			chain = chain[:i]
+			break
+		}
+	}
+	mgr := postgresRdbManagerWithMigrations(t, instance, chain)
 	ctx := core.WithTenant(t.Context(), "esim-replay")
 	api := NewApi(mgr)
 	oldDevice, otherDevice := esimPostgresDevices(t, api, ctx)
@@ -279,6 +287,7 @@ func TestESIMMigrationReplayPostgres(t *testing.T) {
 func TestESIMReplacementIntervalPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
+	api.Replacement = testBoundary{}
 	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("swap-%d", time.Now().UnixNano())), 30*time.Second)
 	defer cancel()
 	a, _ := esimPostgresDevices(t, api, ctx)
@@ -491,6 +500,7 @@ func TestESIMDisableRacingAReportPostgres(t *testing.T) {
 func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
+	api.Replacement = testBoundary{}
 	report := ESIMInventory{ICCID: strp("8947010000123456784")}
 	enable := &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)}
 	for name, c := range map[string]struct {
@@ -567,6 +577,7 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
+	api.Replacement = testBoundary{}
 	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("reenable-race-%d", time.Now().UnixNano())), 30*time.Second)
 	defer cancel()
 	a, _ := esimPostgresDevices(t, api, ctx)
@@ -607,6 +618,7 @@ func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 func TestESIMPriorUnitReleasePostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
+	api.Replacement = testBoundary{}
 	for name, release := range map[string]func(t *testing.T, ctx context.Context, cred *DeviceCredential, other *Device){
 		"disabled": func(t *testing.T, ctx context.Context, cred *DeviceCredential, _ *Device) {
 			_, err := api.UpdateDeviceCredential(ctx, cred.Token, &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
@@ -661,6 +673,7 @@ func TestESIMPriorUnitReleasePostgres(t *testing.T) {
 func TestESIMPriorUnitEnableRacingAReleasePostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	api.DeviceSecretKey = testSecretKey
+	api.Replacement = testBoundary{}
 	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("release-race-%d", time.Now().UnixNano())), 30*time.Second)
 	defer cancel()
 	a, _ := esimPostgresDevices(t, api, ctx)
@@ -694,6 +707,7 @@ func TestESIMPriorUnitMigrationPostgres(t *testing.T) {
 	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcpriorunit%d", time.Now().UnixNano()), schema.Migrations)
 	api := NewApi(mgr)
 	api.DeviceSecretKey = testSecretKey
+	api.Replacement = testBoundary{}
 	ctx := core.WithTenant(t.Context(), "prior-unit")
 	a, b := esimPostgresDevices(t, api, ctx)
 	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
@@ -753,7 +767,15 @@ func TestESIMPriorUnitMigrationPostgres(t *testing.T) {
 // The replacement is read by the credential's primary key and the device_id index, so a
 // connect's cost does not grow with the journal.
 func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
-	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcconnectplan%d", time.Now().UnixNano()), schema.Migrations)
+	// Bulk historical journal rows precede the replacement veto.
+	chain := schema.Migrations
+	for i, m := range chain {
+		if m.ID == schema.NewUnitReplacementSchema().ID {
+			chain = chain[:i]
+			break
+		}
+	}
+	mgr := postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcconnectplan%d", time.Now().UnixNano()), chain)
 	api := NewApi(mgr)
 	api.DeviceSecretKey = testSecretKey
 	ctx := core.WithTenant(t.Context(), "connect-plan")

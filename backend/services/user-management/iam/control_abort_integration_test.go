@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestClaimsV20AbortDecisionRace(t *testing.T) {
@@ -164,4 +165,55 @@ func TestClaimsV20AbortPlacementAndLegacyReturn(t *testing.T) {
 	}
 	require.Equal(t, completeActivation, status.Phase)
 	require.NoError(t, s.SetTenantOverride(ctx, key.tenant, other))
+}
+
+// A vpartition move waits on the placement config row behind an admission holding it FOR SHARE.
+// Under a REPEATABLE READ default the mover's snapshot would predate the admission it waited for,
+// miss the open request and move the tenant from under it. The move must read after its wait.
+func TestClaimsV20PlacementMoveSeesTheAdmissionItWaitedFor(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	table, err := s.EnsurePlacement(ctx, partition.DefaultP)
+	require.NoError(t, err)
+	vp := table.VPartition(s.db.Microservice.InstanceId, key.tenant)
+	c := testCoordinator(s)
+	_, err = c.Request(ctx, requested(key.tenant))
+	require.NoError(t, err)
+	// Park the request as finished and lift its interval's protection, so that only the uncommitted
+	// admission below reopens the request and protects the route. Nothing committed before the wait
+	// can refuse the move.
+	park := db.Model(&journalRequest{}).Where("tenant_id = ?", key.tenant)
+	require.NoError(t, park.Updates(map[string]any{"phase": abortedActivation, "finished_at": time.Now(), "lease_owner": nil}).Error)
+	interval := db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", key.tenant)
+	require.NoError(t, interval.UpdateColumn("protected", false).Error)
+
+	admission := db.Begin()
+	require.NoError(t, admission.Error)
+	defer admission.Rollback()
+	var cfg PartitionConfig
+	require.NoError(t, admission.Clauses(clause.Locking{Strength: "SHARE"}).First(&cfg, partitionConfigID).Error)
+	require.NoError(t, admission.Model(&journalRequest{}).Where("tenant_id = ?", key.tenant).
+		Updates(map[string]any{"phase": prepareActivation, "finished_at": nil}).Error)
+	require.NoError(t, admission.Model(&controlPlacementInterval{}).Where("tenant_id = ?", key.tenant).UpdateColumn("protected", true).Error)
+
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Exec("SET default_transaction_isolation = 'repeatable read'").Error)
+		defer func() { require.NoError(t, conn.Exec("RESET default_transaction_isolation").Error) }()
+		var pid int
+		require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+		mover := NewStore(&rdb.RdbManager{Database: conn, Microservice: s.db.Microservice})
+		done := make(chan error, 1)
+		go func() { done <- mover.AssignVPartition(ctx, vp, 1) }()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			return admission.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Scan(&blocked).Error == nil && blocked
+		}, 10*time.Second, 10*time.Millisecond, "the move must wait behind the admission")
+		require.NoError(t, admission.Commit().Error)
+		require.ErrorIs(t, <-done, errActivationFenced)
+		return nil
+	}))
+	after, err := s.Placement(ctx)
+	require.NoError(t, err)
+	require.Equal(t, table.Generation, after.Generation, "the tenant's vpartition did not move")
 }

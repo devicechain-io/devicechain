@@ -85,7 +85,7 @@ func (c *TTS) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget
 	if err != nil {
 		return "", err
 	}
-	return request.send(ctx, false)
+	return request.send(ctx, false, time.Time{})
 }
 
 func (c *TTS) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, deviceID string, p Params, _ time.Time) (preparedEnqueue, error) {

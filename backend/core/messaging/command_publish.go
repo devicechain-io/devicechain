@@ -28,10 +28,11 @@ import (
 )
 
 // CommandSendWriter prepares a per-device broker handoff before BeginSend.
-// The returned callback is invoked inside the consumed authorization.
+// The returned callback is invoked inside the consumed authorization with the
+// absolute time by which the request must start; it never starts one later.
 type CommandSendWriter interface {
 	PrepareDeviceSend(context.Context, string, Message) (handoff.Digest,
-		func(time.Duration) (handoff.Outcome, handoff.Digest, error), error)
+		func(startBy time.Time) (handoff.Outcome, handoff.Digest, error), error)
 }
 
 // PublishBarrier pins the connection used by a synchronous device writer, and which
@@ -87,7 +88,7 @@ func (b PublishBarrier) Unprovable() bool {
 func (b PublishBarrier) sameSocket() bool { return b.conn.Stats().Reconnects == b.reconnects }
 
 func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, msg Message) (handoff.Digest,
-	func(time.Duration) (handoff.Outcome, handoff.Digest, error), error) {
+	func(startBy time.Time) (handoff.Outcome, handoff.Digest, error), error) {
 	if w.suffix != streams.DeviceCommands {
 		return handoff.Digest{}, nil, errors.New("messaging: guarded send requires the device commands writer")
 	}
@@ -118,20 +119,20 @@ func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, 
 	}
 
 	var used atomic.Bool
-	send := func(remaining time.Duration) (handoff.Outcome, handoff.Digest, error) {
-		deadline := time.Now().Add(remaining)
+	send := func(startBy time.Time) (handoff.Outcome, handoff.Digest, error) {
 		if !used.CompareAndSwap(false, true) {
 			return handoff.Indeterminate, handoff.Digest{}, errors.New("messaging: guarded publish already used")
 		}
-		if remaining <= 0 || !conn.IsConnected() {
+		if !time.Now().Before(startBy) || !conn.IsConnected() {
 			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")),
 				errors.New("messaging: guarded publish could not start")
 		}
-		// Start permission and the PubAck wait are separate. Check the start
-		// deadline at the request boundary, then allow the normal ACK budget.
+		// Start permission and the PubAck wait are separate. startBy bounds the
+		// start of the request only: it is checked at the request boundary, and
+		// the PubAck then has the normal ACK budget of its own.
 		pctx, _, cancel := publishContext(ctx)
 		defer cancel()
-		if pctx.Err() != nil || !time.Now().Before(deadline) {
+		if pctx.Err() != nil || !time.Now().Before(startBy) {
 			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")), context.DeadlineExceeded
 		}
 		start := time.Now()

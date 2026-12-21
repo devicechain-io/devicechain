@@ -17,7 +17,7 @@ func TestChartRefusesFailedReplay(t *testing.T) {
 	for _, tc := range []struct{ name, values string }{
 		{"toggle", "failedEventReplayEnabled: true\ninstance:\n  config:\n    infrastructure:\n" + root},
 		{"external", "failedEventReplayEnabled: true\ninstance:\n  existingSecret: dci-devicechain-config\n  " +
-			"existingRootKeySecret: dci-devicechain-root-key\n  existingSecretChecksum: \"" + strings.Repeat("0", 64) + "\"\n"},
+			"existingRootKeySecret: dci-devicechain-root-key\n  areaMigrateConfigChecksums: {device-management: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}\n  existingSecretChecksum: \"" + strings.Repeat("0", 64) + "\"\n"},
 		{"inline", "instance:\n  config:\n    infrastructure:\n" + root + "      messaging:\n        failedEventReplay: true\n"},
 		{"inline-case-folded", "instance:\n  config:\n    infrastructure:\n" + root + "    INFRASTRUCTURE:\n      MESSAGING:\n        FailedEventReplay: true\n"},
 	} {

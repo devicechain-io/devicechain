@@ -840,6 +840,26 @@ once-returned new credential is installed before telemetry and its command subsc
 Reset keeps that credential in this process. A fresh process cannot recover it and fails that
 gauge loudly. `/status` records credential tokens only, never access tokens or private keys.
 
+**While `replaceDevice` is withheld** (`sim.HarborpulseReplacementWithheld`, true until physical
+replacement can close and drain the outgoing unit's work), the build refuses that replacement
+with a fixed message. The scenario records the refusal once in its ledger (`replacementWithheld`)
+and stops retrying, and the gauge keeps reporting on its original credential. The two
+replacement invariants then hold that the refusal changed nothing:
+- `replacement-identity`: the same logical gauge, no replacement record, refused within its beat,
+  readings throughout.
+- `replacement-credential`: the original credential is still enabled on the gauge, its ingress
+  probe is accepted (202), no credential exists under the token the request named for the
+  incoming unit, and readings are stored after the refusal.
+
+Each control still turns its invariant red:
+- `replacement-new-device` declares a replacement while it is withheld.
+- `replacement-old-credential-left-live` retires the original credential after the refusal.
+- `replacement-requested-credential-created` creates the incoming credential the refused request
+  named, leaving the original enabled.
+
+Any other failure, or the same refusal once the constant is false, records nothing. The beat
+retries and the verifier reports the replacement missing.
+
 At every 21:15 restore, a bounded queue sends the East chargers' original timestamps and values.
 It keeps refused/ambiguous entries, honours Retry-After, waits for the next completed ordinary
 tick, and records a loud dead letter on bounded retry exhaustion. At day 0 26:00 (02:00 the next
@@ -858,7 +878,7 @@ The verifier reads platform truth for eight S5 invariants:
 | `burst-rate-limited` | `burst-unthrottled` (rig packages this control at `hp-showcase`) |
 | `burst-caught-up` | `burst-drop-on-429` |
 | `replacement-identity` | `replacement-new-device` |
-| `replacement-credential` | `replacement-old-credential-left-live` |
+| `replacement-credential` | `replacement-old-credential-left-live`, `replacement-requested-credential-created` |
 
 The watch continues through the following night's rollout, sampling in-flight counts each
 second. Historical completed rollouts use their complete platform dispatch/terminal timeline;

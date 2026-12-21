@@ -70,6 +70,10 @@ export interface BoundDevices {
   dismiss: () => void;
   // Ask again (the check failed rather than the device being absent).
   retry: () => void;
+  /** Clear a view's device pick, including any authored default for that slot. */
+  clear: (slot: string) => void;
+  /** The bindings with every slot cleared by `clear` removed. */
+  withoutClears: (bindings: Record<string, SlotBinding>) => Record<string, SlotBinding>;
 }
 
 const NO_PROBLEMS: LinkProblems = { issues: [], missing: [], failed: [] };
@@ -97,7 +101,7 @@ export function useBoundDevices({
   // together because the write-back below must only run while the address has not moved ahead of
   // the selection: an address that changed from outside is READ, never overwritten by a selection
   // that has not caught up with it yet.
-  const [core, setCore] = useState<{ selection: Record<string, SlotBinding>; synced: string }>(() => ({
+  const [core, setCore] = useState<{ selection: Record<string, SlotBinding>; synced: string; cleared?: ReadonlySet<string> }>(() => ({
     selection: {},
     synced: bindParamsOf(address.search),
   }));
@@ -168,13 +172,34 @@ export function useBoundDevices({
   }, [core, definition, phase, enabled, search]);
 
   const select = useCallback((t: SelectionTarget) => {
-    setCore((c) => ({ ...c, selection: { ...c.selection, [t.slot]: t.binding } }));
+    setCore((c) => {
+      let cleared = c.cleared;
+      if (cleared?.has(t.slot)) {
+        const next = new Set(cleared);
+        next.delete(t.slot);
+        cleared = next.size ? next : undefined;
+      }
+      return { ...c, selection: { ...c.selection, [t.slot]: t.binding }, cleared };
+    });
   }, []);
-  const reset = useCallback(() => setCore((c) => ({ ...c, selection: {} })), []);
+  const clear = useCallback((slot: string) => {
+    setCore((c) => {
+      if (c.cleared?.has(slot)) return c;
+      const { [slot]: _drop, ...selection } = c.selection;
+      return { ...c, selection, cleared: new Set([...(c.cleared ?? []), slot]) };
+    });
+  }, []);
+  const withoutClears = useCallback((bindings: Record<string, SlotBinding>) => {
+    if (!core.cleared?.size) return bindings;
+    const visible = { ...bindings };
+    for (const slot of core.cleared) delete visible[slot];
+    return visible;
+  }, [core.cleared]);
+  const reset = useCallback(() => setCore((c) => ({ synced: c.synced, selection: {} })), []);
 
   const dismiss = useCallback(() => {
     // Keep what DID check out, drop what did not; the write-back effect then cleans the address.
-    setCore((c) => ({ ...c, selection: bindsToSelection(okBinds) }));
+    setCore((c) => ({ synced: c.synced, selection: bindsToSelection(okBinds) }));
     setProblems(null);
     setPhase('ready');
   }, [okBinds]);
@@ -183,5 +208,5 @@ export function useBoundDevices({
     setAttempt((n) => n + 1);
   }, []);
 
-  return { selection, select, reset, phase, problems: phase === 'refused' ? (problems ?? NO_PROBLEMS) : null, dismiss, retry };
+  return { selection, select, clear, withoutClears, reset, phase, problems: phase === 'refused' ? (problems ?? NO_PROBLEMS) : null, dismiss, retry };
 }

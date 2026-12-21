@@ -1785,6 +1785,9 @@ func (c *Client) publishRebirth(group, node string) bool {
 // errCommandNotConnected: the Host has no live broker session to publish a command on.
 var errCommandNotConnected = errors.New("no live broker session to publish a command on")
 
+// errCommandStartExpired is a guarded send whose start deadline passed before the publish.
+var errCommandStartExpired = errors.New("the command's start deadline passed before the publish")
+
 // publishCommand puts one encoded NCMD/DCMD payload on the wire, on the Host Application session
 // this Client already holds. The topic comes from the target (node -> NCMD, device -> DCMD:
 // [tck-id-topics-ncmd-topic], [tck-id-topics-dcmd-topic]); the delivery flags are the spec's

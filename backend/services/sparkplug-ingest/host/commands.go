@@ -425,9 +425,8 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 		var closed atomic.Bool
 		started := false
 		var publishErr error
-		err = permit.Consume(func(remaining time.Duration) error {
-			deadline := time.Now().Add(remaining)
-			if !closed.CompareAndSwap(false, true) || remaining <= 0 {
+		err = permit.Consume(func(deadline time.Time) error {
+			if !closed.CompareAndSwap(false, true) || !time.Now().Before(deadline) {
 				return ErrCommandAuthorization
 			}
 			if err := c.commandReady(ctx); err != nil {
@@ -443,7 +442,7 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 				return ErrCommandAuthorization
 			}
 			started = true
-			publishErr = c.sendCommand(target, ref, payload, client)
+			publishErr = c.sendCommand(target, ref, payload, client, deadline)
 			return publishErr
 		})
 		if closed.CompareAndSwap(false, true) {
@@ -458,10 +457,14 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 		}
 		return wire, err
 	}
-	return wire, c.sendCommand(target, ref, payload, nil)
+	return wire, c.sendCommand(target, ref, payload, nil, time.Time{})
 }
 
-func (c *Client) sendCommand(target CommandTarget, ref *MetricRef, payload []byte, client mqtt.Client) error {
+// A guarded send passes the start deadline of its right (zero for none). It is
+// checked again after the rebirth mark, which waits on the session tracker's
+// lock, and immediately before the publish: the last point this process
+// controls. A send that finds it passed publishes nothing.
+func (c *Client) sendCommand(target CommandTarget, ref *MetricRef, payload []byte, client mqtt.Client, startBy time.Time) error {
 	// A rebirth (the only command with no table ref) is marked as commanded BEFORE the publish: a
 	// node can answer with its same-bdSeq NBIRTH before the publish call returns, and an answer that
 	// finds no mark is dropped as a QoS-1 redelivery, so the rebirth would never confirm. It is
@@ -473,10 +476,20 @@ func (c *Client) sendCommand(target CommandTarget, ref *MetricRef, payload []byt
 		prevPending = c.sessions.MarkCommandedRebirth(target.Group, target.Node)
 	}
 	var err error
-	if client == nil {
+	switch {
+	case !startBy.IsZero() && !time.Now().Before(startBy):
+		err = errCommandStartExpired
+	case client == nil:
 		err = c.publishCommand(target, payload, c.breaker.Published)
-	} else {
+	default:
 		err = writeCommand(client, target, payload, c.breaker.Published)
+	}
+	if errors.Is(err, errCommandStartExpired) {
+		if rebirth {
+			c.sessions.RestoreRebirthPending(target.Group, target.Node, prevPending)
+		}
+		c.breaker.Release()
+		return ErrCommandAuthorization
 	}
 	if err != nil {
 		if errors.Is(err, errCommandNotConnected) {

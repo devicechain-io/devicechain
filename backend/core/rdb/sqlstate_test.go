@@ -36,6 +36,9 @@ func TestSQLStatePredicates(t *testing.T) {
 			if got := SQLState(err); got != tc.code {
 				t.Errorf("SQLState(%v) = %q, want %q", err, got, tc.code)
 			}
+			if IsTooManyConnections(err) {
+				t.Errorf("%v classified as too_many_connections", err)
+			}
 			if IsInvalidPassword(err) != (tc.code == "28P01") {
 				t.Errorf("wrong password classification for %v", err)
 			}
@@ -49,6 +52,15 @@ func TestSQLStatePredicates(t *testing.T) {
 					err, IsLockNotAvailable(err), IsStatementCanceled(err), IsLockTableFull(err), IsLockContention(err))
 			}
 		}
+	}
+}
+
+func TestTooManyConnections(t *testing.T) {
+	if !IsTooManyConnections(fmt.Errorf("connecting: %w", &pgconn.PgError{Code: "53300"})) {
+		t.Error("a wrapped too_many_connections was not recognized")
+	}
+	if IsTooManyConnections(&pgconn.PgError{Code: "53200"}) || IsTooManyConnections(nil) {
+		t.Error("another state was classified as too_many_connections")
 	}
 }
 

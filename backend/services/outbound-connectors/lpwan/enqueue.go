@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/handoff"
 
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
@@ -71,18 +72,50 @@ func (p *preparedEnqueue) prepareOneShot() (handoff.Digest, error) {
 	return handoff.Digest(hash.Sum(nil)), nil
 }
 
-func (p preparedEnqueue) send(ctx context.Context, guarded bool) (string, error) {
+// errStartExpired cancels a guarded request whose start deadline passed before
+// it had a connection to write on.
+var errStartExpired = errors.New("lpwan: the send's start deadline passed before the request started")
+
+// send issues the request. A guarded send passes the start deadline of its
+// right (zero for none): the request must have its connection, the last point
+// before bytes can leave, before that instant. Dialling and the TLS handshake
+// count against it; once the connection is up the request owns its ordinary
+// timeout from ctx.
+func (p preparedEnqueue) send(ctx context.Context, guarded bool, startBy time.Time) (string, error) {
 	var mayHaveWritten atomic.Bool
 	trace := &httptrace.ClientTrace{
 		WroteHeaders: func() { mayHaveWritten.Store(true) },
 		WroteRequest: func(httptrace.WroteRequestInfo) { mayHaveWritten.Store(true) },
 	}
+	const pending, connected, expired = 0, 1, 2
+	var phase atomic.Int32
 	if guarded {
-		// A partial header write can fail before WroteHeaders fires.
-		trace.GotConn = func(httptrace.GotConnInfo) { mayHaveWritten.Store(true) }
+		// A partial header write can fail before WroteHeaders fires, so a
+		// connection counts as written even when the deadline won the race.
+		trace.GotConn = func(httptrace.GotConnInfo) {
+			phase.CompareAndSwap(pending, connected)
+			mayHaveWritten.Store(true)
+		}
+		if !startBy.IsZero() {
+			if !time.Now().Before(startBy) {
+				return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: errStartExpired.Error()}
+			}
+			startCtx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
+			timer := time.AfterFunc(time.Until(startBy), func() {
+				if phase.CompareAndSwap(pending, expired) {
+					cancel(errStartExpired)
+				}
+			})
+			defer timer.Stop()
+			ctx = startCtx
+		}
 	}
 	resp, err := p.client.Do(p.request.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if err != nil {
+		if !mayHaveWritten.Load() && errors.Is(context.Cause(ctx), errStartExpired) {
+			return "", &SendError{Reach: cmddownlink.ReachUnsent, Text: errStartExpired.Error()}
+		}
 		return "", classifyTransport(err, mayHaveWritten.Load())
 	}
 	defer resp.Body.Close()

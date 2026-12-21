@@ -80,6 +80,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "LIST_DEVICES",
 		Why:    esimFilterSkew,
 	},
+	"frontend/packages/dashboards/src/inventory.ts#DashboardInventoryDevices": {
+		Probe:  "frontend/packages/dashboards/src/inventory.ts",
+		Symbol: "INVENTORY_DEVICES",
+		Why:    esimFilterSkew,
+	},
 	"frontend/packages/dashboards/src/internal/fleet-latest-doc.ts#DashboardFleetLatestMeasurement": {
 		Probe:  "frontend/packages/dashboards/src/fleet-latest.ts",
 		Symbol: "fleetRefusalCode",

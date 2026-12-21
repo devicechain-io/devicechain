@@ -269,6 +269,14 @@ func refuseStagedMountCopyWrites(ctx context.Context, typed kubernetes.Interface
 			return fmt.Errorf("extraSecrets cannot write the reserved Secret %s, which holds the instance root key. "+
 				"Nothing has been changed. extraSecrets is carried from the previous release, which no dcctl option or overlay edits: remove the entry from the release's own values with Helm, then run the upgrade again", name)
 		}
+		for _, area := range config.MigrateDocumentAreas() {
+			if name == areaConfigSecretName(instance, area, config.PurposeMigrate) {
+				// dcctl writes it before the release and states its digest; a carried entry
+				// would overwrite it with bytes that no longer match.
+				return fmt.Errorf("extraSecrets cannot write the reserved Secret %s, which holds %s's database document for the upgrade's preflight. "+
+					"Nothing has been changed. extraSecrets is carried from the previous release, which no dcctl option or overlay edits: remove the entry from the release's own values with Helm, then run the upgrade again", name, area)
+			}
+		}
 		if !isInstanceConfigMountSecret(instance, name) {
 			continue
 		}
