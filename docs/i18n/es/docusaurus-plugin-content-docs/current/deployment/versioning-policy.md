@@ -47,6 +47,18 @@ Dos reglas se aplican a lo que una versión menor puede añadir, así que escrib
 - **Valores nuevos** pueden aparecer en una enumeración. Trata un valor desconocido como "algo que aún no gestiono",
   no como un error.
 
+Las siguientes interfaces están **cubiertas desde v2.0**:
+
+- **Verificación dentro de la sesión.** `stepUp(refreshToken, code)` y su resultado `AuthToken`. La persona debe usar su propia sesión con contraseña y un autenticador registrado.
+- **Procedencia registrada de los comandos.** `Command.originClass`, `CommandBatch.originClass` y el significado de las clasificaciones de `OriginClass`. Los registros antiguos pueden devolver un valor nulo. `EMERGENCY` y `SAFETY` están reservados. La aplicación efectiva de la admisión de control sigue en vista previa.
+- **Copias de streams y objetos.** `dcctl backup`, `dcctl backup inspect --verify` y `dcctl restore --plan`, sus opciones y el significado de sus resultados, y el formato legible del manifiesto de copia. La verificación comprueba los bytes enumerados. La planificación comprueba la identidad y el inventario sin hacer cambios. Estas operaciones no establecen un punto de recuperación coordinado.
+- **Skills de MCP.** Los nombres de las skills, las URI de recursos `skill://` y los nombres de los prompts. El texto de una skill puede cambiar en cualquier versión.
+- **Habilitación y descubrimiento del área de automatización.** La entrada opcional (`--enable-area automation` y `dcctl enable-area` para `automation`), y `automationInfo` con sus tipos específicos, incluidos los límites, `compilerBuild` y el significado de `activationServed`. Este campo informa de la disponibilidad en la versión en ejecución. La revisión para la promoción y la activación de intenciones siguen en vista previa.
+- **Renovación X.509 en el mismo dispositivo.** `setProvisioningProfileRenewal`, `X509RenewalPolicyInput`, los campos `x509RenewalEnabled`, `x509RenewalGraceSeconds` y `x509RetireOnFirstUse`, y el comportamiento de renovación MQTT documentado. La renovación se habilita de forma opcional y requiere un ancla con OCSP desactivado. El periodo de gracia se aplica únicamente a la renovación.
+- **Alemán en la consola.** La compatibilidad con el idioma alemán y la selección persistente `de`. El texto traducido puede cambiar en cualquier versión.
+- **Capacidades de perfil.** `deviceCapabilityDiscovery`, `setDeviceProfileCapabilityBindings`, sus campos de enlace y tipos específicos, los roles `SETPOINT` y `MEASURE` y el identificador del paquete `DEVICECHAIN_LIGHTING`. Para escribir enlaces sigue siendo necesario habilitar la edición de capacidades.
+- **Lecturas de intenciones en MCP.** `list_intents`, `get_intent`, `get_intent_versions` y `get_intent_shadow_report`, con sus argumentos, campos de resultado, paginación, filtro de ciclo de vida, envoltorio `untrusted` e intervalos de los informes. Se suman a las herramientas cubiertas `list_intent_events`, `get_intent_configuration_counts` y `list_intent_plans`. Siguen siendo necesarios el área de automatización, el alcance de OAuth y los permisos del inquilino correspondientes.
+
 ### No cubiertas: se describen en las notas de versión {#best-effort-interfaces}
 
 Estas pueden cambiar en una versión menor. Cuando lo hacen, las notas de versión y la sección de esa versión en
@@ -54,7 +66,7 @@ Estas pueden cambiar en una versión menor. Cuando lo hacen, las notas de versi�
 
 - Los valores del chart de Helm y el documento de configuración de la instancia
 - Los nombres de métricas y de alertas
-- El catálogo de herramientas MCP (nombres de las herramientas, entradas y forma de los resultados)
+- El catálogo de herramientas MCP (nombres, entradas y estructura de resultados), con las excepciones cubiertas que se indican arriba
 
 ### Vista previa: puede cambiar en una versión menor, durante un tiempo limitado {#preview-interfaces}
 

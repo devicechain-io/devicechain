@@ -398,7 +398,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 
 ### 导出流和对象内容 {#export-streams-objects}
 
-以下 `v1.6.0` 命令处于**预览**阶段。它们补充数据库备份和根密钥托管；不会导出任何数据库或根密钥，不会选择数据库恢复截止点，也不会协调维护模式。
+流和对象的 `dcctl backup`、`dcctl backup inspect --verify` 和 `dcctl restore --plan` 命令及可读取的备份清单格式[自 v2.0 起受兼容性保障](./versioning-policy.md#covered-interfaces)。它们补充数据库备份和根密钥托管；不会导出任何数据库或根密钥，不会选择数据库恢复截止点，也不会协调维护模式。
 
 导出前请冻结生产者、消费者、上传和删除操作。对于文件系统后端，请在本地以只读方式挂载或导出 blob PVC：`--blob-directory` 指向包含实例目录的根目录（本例中实例目录为 `devicechain/`）。命令不会创建 PVC 导出 Job。实例目录缺失或存在未完成的上传时，导出会失败。对于 S3，省略 `--blob-directory`：使用已部署的 bucket/endpoint 配置及运维人员的标准 AWS 凭据链，不会从服务 Pod 中获取凭据。
 

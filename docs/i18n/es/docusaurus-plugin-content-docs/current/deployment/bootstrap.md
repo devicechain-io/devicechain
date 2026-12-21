@@ -2100,7 +2100,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 `dcctl disable-area` quita un área de una instancia en marcha **y conserva sus datos**. En esta
 versión funciona con un área ligada a su propio inicio de sesión de base de datos y a su propia
-credencial de emisión: `automation` (una Preview). Cualquier otra área se rechaza, porque un área
+credencial de emisión: `automation`. Cualquier otra área se rechaza, porque un área
 puede guardar datos, y sacarla del despliegue dejaría esos datos sin nada que los sirva.
 
 ```bash

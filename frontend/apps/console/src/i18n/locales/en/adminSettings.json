@@ -85,6 +85,6 @@
   "functionalAreaDescription_lwm2m-ingest": "Connects LwM2M devices and receives their telemetry.",
   "functionalAreaName_update-management": "Update management",
   "functionalAreaDescription_update-management": "Manages update artifacts, rollouts and device update progress.",
-  "functionalAreaName_automation": "Automation (Preview)",
+  "functionalAreaName_automation": "Automation",
   "functionalAreaDescription_automation": "Intents: the platform limits they are held to. Preview; intents do not act on devices in this release."
 }

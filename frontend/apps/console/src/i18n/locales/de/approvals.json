@@ -7,7 +7,7 @@
   "notEnabled": "Agentenaktionen sind auf dieser Instanz nicht aktiviert.",
   "empty": "Keine Vorschläge entsprechen diesem Zustand.",
   "stepUp": "Für die Genehmigung ist ein frischer zweiter Faktor erforderlich",
-  "stepUpHelp": "Geben Sie einen neuen Code aus Ihrer Authenticator-App ein. Wiederherstellungscodes können für die Bestätigung nicht verwendet werden. (Vorschau.)",
+  "stepUpHelp": "Geben Sie einen neuen Code aus Ihrer Authenticator-App ein. Wiederherstellungscodes können für die Bestätigung nicht verwendet werden.",
   "signInAgain": "Erneut anmelden",
   "agentActions": "Agentenaktionen",
   "inEffect": "Agentenaktionen sind aktiv.",

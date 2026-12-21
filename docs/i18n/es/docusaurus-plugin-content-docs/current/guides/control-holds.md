@@ -134,7 +134,7 @@ Solo `EVALUATED` es evidencia. Trata los otros tres estados, y cualquier estado 
 
 ## Qué registra un comando {#command-evidence}
 
-Desde la v1.11, la entrega de comandos registra evidencia de admisión de control una vez superadas las comprobaciones existentes. La vista previa abarca los comandos individuales, los lotes y sus reintentos, los ciclos de campaña y los comandos de propuestas de agente aprobadas.
+Desde la v1.11, la entrega de comandos registra evidencia de admisión de control una vez superadas las comprobaciones existentes. Se registra esta evidencia para los comandos individuales, los lotes y sus reintentos, los ciclos de campaña y los comandos de propuestas de agente aprobadas. El campo registrado `originClass` de los comandos y lotes está [cubierto desde v2.0](../deployment/versioning-policy.md#covered-interfaces). La aplicación efectiva de la admisión de control sigue en vista previa.
 
 - **Sobre qué pregunta**: el efecto propio del comando, es decir, la clave del comando, la clase de origen que el comando registra, `DIRECT` para un comando individual y `BULK` para un lote, un reintento o una campaña. Sobre los comandos de una campaña se pregunta como `SCHEDULE`. Sobre una propuesta de agente aprobada se pregunta como `OPTIMIZATION` y como el agente que la propuso, nunca como la persona que la aprobó.
 - **Qué guarda**: `ADMITTED`, `MANUAL_OVER_HOLD` o el código de rechazo que daría una versión posterior (`CONTROL_HOLD` o `CONTROL_CLAIM`), junto con la generación de reclamaciones con la que se evaluó la respuesta.

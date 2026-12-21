@@ -39,13 +39,25 @@ v1.0.0 之前，本页内容均不适用。v1.0.0 之前的发布可能改变什
 - GraphQL 响应中会出现**新字段和新类型**。忽略你不认识的。
 - 枚举中可能出现**新值**。把未知值视为“我还不处理的情形”，而不是错误。
 
+以下接口**自 v2.0 起受兼容性保障**：
+
+- **会话内加强验证。** `stepUp(refreshToken, code)` 及其 `AuthToken` 结果。调用者必须使用本人符合条件的密码会话，并已注册身份验证器。
+- **命令来源记录。** `Command.originClass`、`CommandBatch.originClass` 及 `OriginClass` 的分类含义。旧记录可返回空值。`EMERGENCY` 和 `SAFETY` 为保留值。控制准入的强制执行仍处于预览阶段。
+- **流和对象备份。** `dcctl backup`、`dcctl backup inspect --verify` 和 `dcctl restore --plan`、其选项和结果含义，以及可读取的备份清单格式。验证检查清单所列的字节。规划检查身份和清单覆盖范围，不进行更改。这些操作不会建立协调的恢复检查点。
+- **MCP 技能。** 技能名称、`skill://` 资源 URI 和提示名称。技能文本可在任何版本中更改。
+- **按需启用和发现自动化区域。** 按需启用入口（`--enable-area automation` 以及通过 `dcctl enable-area` 启用 `automation`）、`automationInfo` 及其专用类型，涵盖各项限制、`compilerBuild` 和 `activationServed` 的含义。`activationServed` 表示运行版本中是否提供激活。意图升级审核和激活仍处于预览阶段。
+- **X.509 证书就地续期。** `setProvisioningProfileRenewal`、`X509RenewalPolicyInput`、`x509RenewalEnabled`、`x509RenewalGraceSeconds`、`x509RetireOnFirstUse` 字段和文档所述的 MQTT 续期行为。续期须按需启用，并要求信任锚关闭 OCSP。宽限期仅用于续期。
+- **控制台德语支持。** 德语区域设置及持久保存的 `de` 选项。翻译文案可在任何版本中更改。
+- **配置文件能力。** `deviceCapabilityDiscovery`、`setDeviceProfileCapabilityBindings`、绑定字段及专用类型、`SETPOINT` 和 `MEASURE` 角色，以及 `DEVICECHAIN_LIGHTING` 词汇包标识符。写入绑定仍要求启用能力编写。
+- **MCP 意图读取。** `list_intents`、`get_intent`、`get_intent_versions` 和 `get_intent_shadow_report`，包括各自的参数、结果字段、分页、生命周期筛选、`untrusted` 包装字段和报告时间窗口。它们与 `list_intent_events`、`get_intent_configuration_counts` 和 `list_intent_plans` 一同受保障。仍须启用自动化区域，并具备所需的 OAuth 作用域和租户权限。
+
 ### 不受保障：在发布说明中描述 {#best-effort-interfaces}
 
 这些可以在次版本中变化。变化时，发布说明以及该版本在[发布与升级](./releases-and-upgrades.md)中的章节会写明，并说明你需要做什么：
 
 - Helm chart 的值和实例配置文档
 - 指标名称和告警名称
-- MCP 工具目录（工具名称、输入和结果结构）
+- MCP 工具目录（工具名称、输入和结果结构），上文列出的受保障工具除外
 
 ### 预览：在有限时间内可能在次版本中变更 {#preview-interfaces}
 
