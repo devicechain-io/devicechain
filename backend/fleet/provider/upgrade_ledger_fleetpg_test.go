@@ -8,6 +8,7 @@ package provider
 import (
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-fleet/schema"
@@ -55,6 +56,7 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	// Exactly the target release.
 	require.NoError(t, exact(target))
 	require.True(t, grantsMatch(RuntimeGrants()))
+	require.True(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 
 	// A shorter chain is not this database: a target-only ID is recorded. The
 	// serving pods' rolling check tolerates later additive IDs; the ledger
@@ -62,6 +64,7 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	older := target[:len(target)-1]
 	require.ErrorIs(t, exact(older), rdb.ErrChainNotApplied)
 	require.NoError(t, rdb.VerifyMigrationChain(ctx, runtime, "fleet", older, false))
+	require.False(t, ExactRelease(ctx, runtime, "fleet", older, RuntimeGrants()), "the source must not match a database at the target")
 
 	// A chain naming an ID the database never applied is refused both ways.
 	future := append(slices.Clone(target), &gormigrate.Migration{ID: "zz-not-applied"})
@@ -72,11 +75,39 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	fewer := slices.Clone(RuntimeGrants())
 	require.Greater(t, len(fewer), 1)
 	require.False(t, grantsMatch(fewer[:len(fewer)-1]))
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, fewer[:len(fewer)-1]))
+	// The same privileges stamped by another manifest's job are not this
+	// release. Only the stamp tells them apart.
+	var stamp string
+	require.NoError(t, f.fleet.Gorm.Raw("SELECT obj_description('fleet'::regnamespace, 'pg_namespace')").Row().Scan(&stamp))
+	digest := rdb.ManifestDigest(RuntimeGrants())
+	require.Contains(t, stamp, digest)
+	restamp := func(comment string) {
+		require.NotContains(t, comment, "'")
+		require.NoError(t, f.fleet.Gorm.Exec("COMMENT ON SCHEMA fleet IS '"+comment+"'").Error)
+	}
+	restamp(strings.Replace(stamp, digest, rdb.ManifestDigest(fewer[:len(fewer)-1]), 1))
+	report, err := rdb.VerifyRuntimePrivileges(ctx, runtime, "fleet", RuntimeGrants())
+	require.NoError(t, err)
+	require.Empty(t, report.Extras)
+	require.False(t, report.StampMatched)
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+	restamp(stamp)
+	require.True(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+
+	// A ledger recording an ID this release does not know is a later or a
+	// foreign release. The additive check passes it; the exact one must not.
+	table := rdb.QuoteIdentifier("fleet") + "." + rdb.QuoteIdentifier(rdb.MigrationTableName("fleet"))
+	require.NoError(t, f.fleet.Gorm.Exec("INSERT INTO "+table+" (id) VALUES ('zz-unknown')").Error)
+	require.NoError(t, rdb.VerifyMigrationChain(ctx, runtime, "fleet", target, false))
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
+	require.NoError(t, f.fleet.Gorm.Exec("DELETE FROM "+table+" WHERE id = 'zz-unknown'").Error)
+	require.True(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 
 	// A hole in the recorded ledger is never exactly a release.
-	table := rdb.QuoteIdentifier("fleet") + "." + rdb.QuoteIdentifier(rdb.MigrationTableName("fleet"))
 	middle := target[len(target)/2].ID
 	require.NoError(t, f.fleet.Gorm.Exec("DELETE FROM "+table+" WHERE id = ?", middle).Error)
 	require.ErrorIs(t, exact(target), rdb.ErrChainNotApplied)
 	require.ErrorIs(t, exact(older), rdb.ErrChainNotApplied, "a ledger with a hole must not pass for the source either")
+	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 }
