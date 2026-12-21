@@ -97,6 +97,8 @@ func newInstallFixture(t *testing.T) installFixture {
 			"DROP EXTENSION IF EXISTS timescaledb CASCADE",
 			"CREATE ROLE " + owner + " LOGIN PASSWORD '" + d.OwnerPassword + "'",
 			"CREATE ROLE " + runtime + " LOGIN PASSWORD '" + d.RuntimePassword + "'",
+			"ALTER ROLE " + runtime + " SET log_parameter_max_length = 0",
+			"ALTER ROLE " + runtime + " SET log_parameter_max_length_on_error = 0",
 			"ALTER DATABASE " + owner + " OWNER TO " + owner,
 			"REVOKE ALL ON DATABASE " + owner + " FROM PUBLIC",
 			"GRANT CONNECT ON DATABASE " + owner + " TO " + runtime,
@@ -489,6 +491,15 @@ func TestFleetPGInstallActivation(t *testing.T) {
 		r := activate()
 		require.Empty(t, r.Problems)
 		require.Equal(t, "adoption verified", r.State)
+		require.Empty(t, verify().Problems)
+	}
+	// Only the runtime login has unsafe settings. An owner-side check
+	// cannot protect the connection that actually sends the key.
+	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
+	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
+		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 64").Error)
+		require.Contains(t, verify().Problems, "disable fleet runtime parameter logging on success and error")
+		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 0").Error)
 		require.Empty(t, verify().Problems)
 	}
 	late := f.login(t, true)

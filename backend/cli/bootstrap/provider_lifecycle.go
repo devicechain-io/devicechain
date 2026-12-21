@@ -46,13 +46,16 @@ type providerReceipt struct {
 	Objects                                               map[string]types.UID // Kind/name, all in Namespace
 	Operation                                             providerOperation
 	// The immutable Secrets and ownership stamps retain the original request.
-	Origin         string              `json:",omitempty"`
-	Session        int                 `json:",omitempty"`
-	BackupPair     string              `json:",omitempty"`
-	InstallRequest string              `json:",omitempty"`
-	Generations    providerGenerations `json:",omitempty"`
-	Rotation       *providerRotation   `json:",omitempty"`
-	UsedRequests   []string            `json:",omitempty"`
+	Origin         string `json:",omitempty"`
+	Session        int    `json:",omitempty"`
+	BackupPair     string `json:",omitempty"`
+	InstallRequest string `json:",omitempty"`
+	// Created records acknowledged create replies for live replacement
+	// generations. A recovered inventory UID alone never permits retirement.
+	Created      map[string]types.UID `json:",omitempty"`
+	Generations  providerGenerations  `json:",omitempty"`
+	Rotation     *providerRotation    `json:",omitempty"`
+	UsedRequests []string             `json:",omitempty"`
 	// The last completed upgrade, carried through later rotations.
 	Lineage *providerUpgradeLineage `json:",omitempty"`
 	// Requests that completed before an uninstall or reattachment took the
@@ -68,6 +71,18 @@ type providerOperation struct {
 	Pending, NextPhase string
 	Upgrade            *providerUpgradeReceipt `json:",omitempty"`
 	Withdrawal         *providerWithdrawal     `json:",omitempty"`
+}
+
+func (s providerReceipt) conflict() error {
+	op := s.Operation
+	if rot := s.Rotation; rot != nil && undoing(rot.Step) {
+		hint := ""
+		if rot.Step == "aborting" {
+			hint = ". If a switch landed, finish with the original candidate and without --abort"
+		}
+		return fmt.Errorf("%s has an open provider rotation (%s). Finish with dcctl fleet-manager provider rotate --request %s --abort and the original plan, escrow and trust files%s", lifecycleName, rot.Step, op.Request, hint)
+	}
+	return op.conflict()
 }
 
 func (op providerOperation) conflict() error {
@@ -171,7 +186,7 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 		// advance only changes the candidate. start persists it after the second inventory.
 		if (op.Target != expected.Operation.Target || !starting && (op.Request != request || op.Kind != kind)) && !s.advance(expected.Operation) {
 			if op.Phase != completedPhase {
-				return op.conflict()
+				return s.conflict()
 			}
 			return fmt.Errorf("%s already records completed provider %s request %s. Check the original request and target", lifecycleName, op.Kind, op.Request)
 		}
@@ -406,14 +421,24 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	}
 	live.Operation.Phase = completedPhase
 	live.Operation.Withdrawal = nil
-	// A restored rotation completes as aborted in the same CAS. A completed
-	// rotation stages nothing, so no staged Secret is unacknowledged, and
-	// the provenance marker has nothing left to qualify: dropping it keeps a
-	// retired receipt readable by the earlier build that refuses the field.
+	// Carry only acknowledged UIDs into future rotations and upgrades.
+	// Legacy receipts without provenance cannot grant delete authority.
 	if rot := live.Rotation; rot != nil {
 		done := *rot
 		if done.Step == "restoring" {
 			done.Step = "aborted"
+		} else {
+			live.Created = maps.Clone(live.Created)
+			for _, base := range (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements() {
+				delete(live.Created, "Secret/"+rot.From.name(base))
+				key := "Secret/" + live.Generations.name(base)
+				if rot.Marked && !slices.Contains(rot.Unacknowledged, key) && live.Objects[key] != "" {
+					if live.Created == nil {
+						live.Created = map[string]types.UID{}
+					}
+					live.Created[key] = live.Objects[key]
+				}
+			}
 		}
 		done.Unacknowledged, done.Marked = nil, false
 		live.Rotation = &done

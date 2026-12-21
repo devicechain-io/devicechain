@@ -265,24 +265,25 @@ func (r *providerRollout) drainedDeployment(live *unstructured.Unstructured, key
 	switch {
 	case rot == nil:
 		return false
-	case rot.Step == "draining", rot.Step == "switching", undoing(rot.Step):
+	case rot.Step == "draining", rot.Step == "switching", rot.Step == "proving", rot.Step == "retiring", rot.Step == "retired", undoing(rot.Step):
 	default:
 		return false
 	}
-	old := r
-	if r.rotationTransition() {
-		old = r.previous
+	// During an interrupted switch either template can already have
+	// been drained. Once proving starts only the new one is admissible.
+	matches := func(render *providerRollout) bool {
+		want := render.phases[providerPrivatePhase].objects[key].DeepCopy()
+		if unstructured.SetNestedField(want.Object, int64(0), "spec", "replicas") != nil {
+			return false
+		}
+		// Ownership strips the injected pin. Reconciliation sees the raw object.
+		if containsDesired(live.Object, want.Object) {
+			return true
+		}
+		copy := live.DeepCopy()
+		return removeServingPin(copy) && containsDesired(copy.Object, want.Object)
 	}
-	want := old.phases[providerPrivatePhase].objects[key].DeepCopy()
-	if unstructured.SetNestedField(want.Object, int64(0), "spec", "replicas") != nil {
-		return false
-	}
-	// Ownership strips the injected pin. Reconciliation sees the raw object.
-	if containsDesired(live.Object, want.Object) {
-		return true
-	}
-	copy := live.DeepCopy()
-	return removeServingPin(copy) && containsDesired(copy.Object, want.Object)
+	return matches(r) || r.rotationTransition() && rot.Step == "switching" && matches(r.previous)
 }
 
 func matchesProviderSigner(keys []json.RawMessage, expected string) bool {

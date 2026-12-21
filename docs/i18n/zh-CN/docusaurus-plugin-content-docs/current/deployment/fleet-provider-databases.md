@@ -140,6 +140,16 @@ FROM pg_database WHERE datname = current_database();
 
 ## 轮换凭据 {#rotate}
 
+开始之前，停止所有 v1.18 dcctl 任务。已经通过 Helm 检查的卸载仍可能删除
+提供方。在轮换和中止期间，dcctl 会让 Helm 保持在 `pending-upgrade` 状态，
+使新的 v1.18 卸载被拒绝。如果被中断，即使回执已显示完成，也请重试同一请求。
+切勿手动清除待定状态。
+
+每次轮换和中止都会校验接管密钥。为 Fleet 运行时登录角色将
+`log_parameter_max_length` 和 `log_parameter_max_length_on_error` 都设为 `0`，
+并将其排除在参数审计之外。如果退役时无法证明较早的替换 Secret 由谁创建，
+请查看 Kubernetes 审计日志。仅当它由 dcctl 创建时才删除，然后重复正向命令。
+
 为通过 dcctl 发布的控制台安排暂停登录的维护窗口。使用匹配版本的 dcctl、
 原计划和原托管文件，每个凭据使用新的请求 ID。禁止其他写入。观察器继续运行，
 不会写入受管实例。通过 chart 安装的 v1.18 提供方继续按文档执行 `helm upgrade`。
@@ -206,6 +216,10 @@ dcctl 撤下两条路由，准备不可变 Secret，停止两个工作负载，�
 保留生命周期回执中的当前 Secret 名称。切勿回滚到旧 Helm 修订版。
 
 ### 中止未完成的轮换 {#rotate-abort}
+
+中止 `trust` 之前，先在外部阻断流量。如有需要，恢复签发方的服务证书和 Gateway
+`BackendTLSPolicy`，使两者都能使用原 CA。对于外部登录，在线 IdP 必须能够从运维
+主机使用原 CA 和原端点固定值再次通过发现和 JWKS 检查。
 
 在任何凭据切换之前，可以撤销轮换而不是完成它。使用 `--abort` 再次运行同一命令：
 

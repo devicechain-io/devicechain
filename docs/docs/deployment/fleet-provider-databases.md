@@ -140,6 +140,19 @@ The installer can report `provider database preflight failed: check TLS, role is
 
 ## Rotate a credential {#rotate}
 
+Stop all v1.18 dcctl jobs before starting. An uninstall that already passed
+its Helm check can still remove the provider. During rotation and abort dcctl
+keeps Helm in `pending-upgrade` so a new v1.18 uninstall refuses. If interrupted,
+retry the same request even if the receipt already says complete. Never clear
+the pending status by hand.
+
+Every rotation and abort checks the adoption key. Set both
+`log_parameter_max_length` and `log_parameter_max_length_on_error` to `0`
+for the fleet runtime login and exclude it from parameter auditing.
+If retirement cannot prove who created an earlier replacement Secret, check
+the Kubernetes audit log. Remove it only if dcctl created it, then repeat
+the forward command.
+
 Schedule a sign-in outage for a published dcctl installation. Use matching dcctl,
 the original plan and escrow, and a new request ID per credential. Keep other
 writers out. The observer stays up. Managed instances receive no writes.
@@ -223,6 +236,11 @@ before further operations. Preserve the current Secret names from the lifecycle
 receipt. Never roll back to a previous Helm revision.
 
 ### Abort an unfinished rotation {#rotate-abort}
+
+Before aborting `trust`, block traffic externally. Restore the issuer serving
+certificate and Gateway `BackendTLSPolicy` if needed so both work with the
+original CA. For external login, the live IdP must again pass discovery and
+JWKS checks from the operator host with the original CA and endpoint pins.
 
 Until a credential has switched, a rotation can be undone instead of finished.
 Run the same command with `--abort`:

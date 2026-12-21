@@ -114,12 +114,19 @@ func (x *rotationRun) inputs(ctx context.Context) error {
 		return errCandidate
 	}
 	if err = r.certificates(ctx); err != nil {
-		return errCandidate
+		return x.trustFailure(errCandidate)
 	}
 	if r.p.checkTLS(ctx, x.run.s, x.run.inputs, r.trust["builtin.crt"]) != nil {
-		return errCandidate
+		return x.trustFailure(errCandidate)
 	}
 	return nil
+}
+
+func (x *rotationRun) trustFailure(err error) error {
+	if x.o.Abort && x.o.Credential == "trust" {
+		return errors.Join(err, errors.New("trust abort requires the original trust files. Restore the issuer serving certificate and Gateway BackendTLSPolicy and verify the external IdP against the original CA and pins before retrying --abort"))
+	}
+	return err
 }
 
 // The customer owns the TLS Secrets and Gateway. The replacement must
@@ -256,13 +263,16 @@ func (x *rotationRun) mayLackNext() bool {
 }
 
 // mayRestage reports a forward run that can recreate a staged Secret found
-// missing: before the switch is recorded, for a credential whose staged
+// missing, for a credential whose staged
 // Secret holds only the candidate, so the same candidate stages it exactly.
 func (x *rotationRun) mayRestage() bool {
 	step := x.r.fence.lifecycle.state.Rotation.Step
 	switch x.o.Credential {
 	case "identity-db", "fleet-db", "adoption":
-		return !x.o.Abort && !x.o.Compromised && (step == "draining" || step == "aborting")
+		switch step {
+		case "draining", "aborting", "switching", "proving", "retiring", "retired":
+			return !x.o.Abort && !x.o.Compromised
+		}
 	}
 	return false
 }

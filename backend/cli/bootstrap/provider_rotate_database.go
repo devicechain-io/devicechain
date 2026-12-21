@@ -119,7 +119,10 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 	if err != nil || !signing && done || signing && !x.acceptsState(done, apply) {
 		return errRotateDB
 	}
-	if done && grants.EndBrowserSessions(ctx, false) != nil {
+	// The offline drain is proved before recording the switch. Once
+	// retired, publication may already have admitted new sessions, even
+	// if an interrupted attempt subsequently withdrew the routes.
+	if done && (apply || rot.Step != "retired") && grants.EndBrowserSessions(ctx, false) != nil {
 		return errRotateDB
 	}
 	x.landed = x.landed || done

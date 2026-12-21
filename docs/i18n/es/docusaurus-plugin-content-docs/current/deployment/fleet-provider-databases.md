@@ -140,6 +140,19 @@ El instalador puede mostrar `provider database preflight failed: check TLS, role
 
 ## Rotar una credencial {#rotate}
 
+Detén todas las tareas de dcctl v1.18 antes de empezar. Una desinstalación que
+ya pasó su comprobación de Helm aún puede eliminar el proveedor. Durante la
+rotación y el aborto, dcctl mantiene Helm en `pending-upgrade` para que una nueva
+desinstalación con v1.18 se rechace. Si se interrumpe, repite la misma solicitud
+aunque el recibo ya indique que se completó. Nunca quites el estado pendiente a mano.
+
+Cada rotación y cada aborto verifican la clave de adopción. Configura
+`log_parameter_max_length` y `log_parameter_max_length_on_error` en `0` para
+el usuario de ejecución de Fleet y exclúyelo de la auditoría de parámetros.
+Si la retirada no puede demostrar quién creó un Secret de reemplazo anterior,
+consulta el registro de auditoría de Kubernetes. Elimínalo solo si lo creó
+dcctl y repite el comando de avance.
+
 Programa una pausa del acceso para una consola publicada con dcctl. Usa la misma
 versión de dcctl, el plan y el depósito originales y una solicitud nueva por
 credencial. Excluye a otros escritores. El observador sigue activo y las instancias
@@ -230,6 +243,12 @@ copias de seguridad. Conserva los nombres actuales del recibo de ciclo de vida.
 Nunca vuelvas a una revisión anterior de Helm.
 
 ### Abortar una rotación sin terminar {#rotate-abort}
+
+Antes de abortar `trust`, bloquea el tráfico externamente. Si es necesario,
+restaura el certificado de servicio del emisor y la `BackendTLSPolicy` del Gateway
+para que ambos funcionen con la CA original. Para el inicio de sesión externo, el
+IdP en vivo debe volver a pasar las comprobaciones de descubrimiento y JWKS desde
+el equipo del operador con la CA y los pines de endpoint originales.
 
 Mientras ninguna credencial haya cambiado, puedes deshacer una rotación en lugar
 de terminarla. Ejecuta el mismo comando con `--abort`:

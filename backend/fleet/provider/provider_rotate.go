@@ -15,6 +15,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const parametersPrivate = `current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`
+
 // Rotation uses the same isolated, password-only connections as installation.
 // Only a server rejection of the password is a successful negative probe.
 func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool, area, password string) (*pgx.Conn, error) {
@@ -29,7 +31,7 @@ func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool,
 	var report DatabaseReport
 	report.inspect(ctx, conn, d, user, area, false, Prepared)
 	var safe bool
-	if len(report.Problems) > 0 || conn.QueryRow(ctx, `SELECT current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`).Scan(&safe) != nil || !safe {
+	if len(report.Problems) > 0 || conn.QueryRow(ctx, `SELECT `+parametersPrivate).Scan(&safe) != nil || !safe {
 		conn.Close(ctx)
 		return nil, errRotation
 	}
@@ -229,8 +231,7 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		// here is best effort: a holder can reconnect until the commit, so
 		// the proof that none remains comes after it, in settleSessions.
 		var exclusive bool
-		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1) AND
- current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`,
+		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1) AND `+parametersPrivate,
 			rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&exclusive) != nil || !exclusive || fence(ctx) != nil {
 			return errRotation
 		}

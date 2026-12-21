@@ -279,7 +279,11 @@ For a Helm-managed provider (`provider.enabled` with no dcctl receipt),
 keep using [`helm upgrade` with your provider values file](https://docs.devicechain.io/deployment/fleet-manager#rerun).
 dcctl cannot adopt, upgrade or uninstall that provider.
 
-Use v2.0 dcctl for a dcctl-managed console. A v1.18 uninstall can remove
+Use v2.0 dcctl for a dcctl-managed console. Rotation keeps the latest Helm
+revision pending from before the opening receipt write through completion.
+Repeat the same request if interrupted at either boundary. Stop v1.18 automation
+before starting, since an uninstall may already have passed its pending check.
+A v1.18 uninstall can remove
 the workloads and Helm history of a deployed provider. It leaves both
 PostgreSQL databases, the signing keys, provider Secrets and both routes
 in place. Close traffic immediately if that happens. Do not reinstall over
@@ -557,6 +561,10 @@ receipt. Never roll back to a previous Helm revision.
 
 Until a credential has switched, `--abort` with the same request, plan and
 escrow, the current CA and pin files and no candidate undoes the rotation.
+For a trust abort restore the issuer certificate and Gateway BackendTLSPolicy
+as needed. The original CA and pins must pass live external discovery and JWKS
+checks. Every abort requires both PostgreSQL parameter logging limits set to
+zero on the fleet runtime login.
 Under one held lease dcctl first proves, reading only, that nothing switched
 (both runtime logins accept their current passwords, the current adoption key
 verifies, the signer has no record of the request). It then records `aborting`
@@ -590,7 +598,10 @@ re-staging is found again by the next run. The abort then records
 longer matches the restored one (an input Secret recreated with a new UID) and
 waits out any drain under way until the old pods have exited, reconciles the
 workloads and republishes with the original signer, completing as `aborted`.
-Completion drops `Rotation.Marked` with `Unacknowledged`.
+Completion transfers only acknowledged replacement UIDs to `Created`, then
+drops `Rotation.Marked` and `Unacknowledged`. Later rotations check `Created`
+before deleting a replacement. If proof is missing, verify ownership in the
+API audit log, remove the old Secret only if dcctl created it and retry.
 A signing rotation interrupted between ending browser sessions and replacing
 the signer leaves those sessions ended. The request stays used.
 Compromised rotations and rotations whose switch is recorded are refused. A

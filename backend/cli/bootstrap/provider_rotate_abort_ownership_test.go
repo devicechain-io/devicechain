@@ -82,7 +82,7 @@ func TestProviderRotateAbortPendingCreate(t *testing.T) {
 		})
 	}
 	// The forward run keeps its rule: it uses the Secret after its content
-	// check, and a completed receipt names nothing unacknowledged.
+	// check, but never grants a later rotation permission to delete it.
 	t.Run("forward", func(t *testing.T) {
 		g := newAbortRig(t, "identity-db")
 		name := g.staged()[0]
@@ -91,8 +91,35 @@ func TestProviderRotateAbortPendingCreate(t *testing.T) {
 		require.True(t, interrupted)
 		require.NoError(t, g.forward())
 		require.NoError(t, g.judgeRetired())
-		require.Empty(t, g.state().Rotation.Unacknowledged)
+		require.NotContains(t, g.state().Created, "Secret/"+name)
 	})
+}
+
+func TestProviderRotateRetirementProvenance(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprint(lost), func(t *testing.T) {
+			g := newAbortRig(t, "signing")
+			first := g.staged()[0]
+			if lost {
+				g.loseReply = first
+				_, interrupted := cut(g.forward)
+				require.True(t, interrupted)
+				g.replaceSecret(first, "foreign")
+			}
+			require.NoError(t, g.forward())
+			g.o.Request, g.switched = "rotate-again", false
+			if lost {
+				require.ErrorContains(t, g.forward(), "cannot prove creation of Secret/"+first)
+				g.requireSecret(first, "foreign")
+				require.Equal(t, "retiring", g.state().Rotation.Step)
+				require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", first))
+			}
+			require.NoError(t, g.forward())
+			require.NoError(t, g.judgeRetired())
+			g.requireAbsent(first)
+			require.NotContains(t, g.state().Created, "Secret/"+first)
+		})
+	}
 }
 
 // The object can change between the abort's GET and its DELETE. The DELETE
@@ -261,6 +288,16 @@ func TestProviderRotateAbortRecheck(t *testing.T) {
 			g.requireSecret(name, types.UID(name))
 		}
 	}
+	t.Run("before-route-deletion", func(t *testing.T) {
+		g := newAbortRig(t, "identity-db")
+		g.drive("staging")
+		g.afterDecide = func() { g.switched = true }
+		require.ErrorIs(t, g.abort(), errAbortRefused)
+		require.Equal(t, "aborting", g.state().Rotation.Step)
+		require.NoError(t, g.f.r.exposure(t.Context(), 2), "routes deleted before recheck")
+		require.NoError(t, g.forward())
+		require.NoError(t, g.judgeRetired())
+	})
 	t.Run("self-alter", func(t *testing.T) {
 		g := newAbortRig(t, "identity-db")
 		g.drive("draining")
@@ -370,6 +407,31 @@ func TestProviderRotateMissingStagedAfterSwitch(t *testing.T) {
 			require.NoError(t, g.judgeRetired())
 			_, err := g.f.k.CoreV1().Secrets("fleet").Get(t.Context(), name, metav1.GetOptions{})
 			require.NoError(t, err, "the staged Secret was not staged again")
+		})
+	}
+}
+
+func TestProviderRotateRecordedSwitchRestage(t *testing.T) {
+	for _, step := range []string{"switching", "proving", "retiring", "retired"} {
+		t.Run(step, func(t *testing.T) {
+			g := newAbortRig(t, "identity-db")
+			g.drive(step)
+			name := g.staged()[0]
+			require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", name))
+			g.f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+				s := a.(kt.CreateAction).GetObject().(*v1.Secret)
+				if s.Name != name {
+					return false, nil, nil
+				}
+				s.UID, s.ResourceVersion, s.Namespace = "recreated", "2", "fleet"
+				require.NoError(t, g.f.k.Tracker().Create(secretsResource, s, "fleet"))
+				return true, s, nil
+			})
+			require.ErrorIs(t, g.abort(), errAbortSwitched)
+			require.NoError(t, g.forward())
+			require.NoError(t, g.judgeRetired())
+			g.requireSecret(name, "recreated")
+			require.Equal(t, "recreated/2", g.f.r.versions[name])
 		})
 	}
 }

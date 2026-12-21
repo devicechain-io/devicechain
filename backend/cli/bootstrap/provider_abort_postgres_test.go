@@ -76,6 +76,9 @@ func TestProviderAbortProofPostgres(t *testing.T) {
 
 			// The switch lands: the same proof refuses, before and after a CAS.
 			a.switchCredential(t)
+			if credential == "signing" {
+				a.checkSigningPublication(t)
+			}
 			require.ErrorIs(t, a.x.nothingSwitched(ctx, func(context.Context) error { t.Fatal("decided over a switched credential"); return nil }), errAbortRefused)
 			require.ErrorIs(t, a.x.nothingSwitched(ctx, nil), errAbortRefused)
 		})
@@ -116,15 +119,17 @@ func newAbortPostgres(t *testing.T, credential string) *abortPostgres {
 	a.inputs["adoption-keys.json"] = []byte(fmt.Sprintf("{%q:%q}", a.plan.Project, a.adoption))
 	for _, d := range []struct{ name, area, prefix string }{{a.um, providerdb.Area, "identity"}, {a.fleet, "fleet", "fleet"}} {
 		owner, runtime := d.name, rdb.QuoteIdentifier(rdb.AreaRoleName(d.name, d.area))
-		for _, q := range []string{
+		for i, q := range []string{
 			"CREATE ROLE " + owner + " LOGIN PASSWORD '" + string(a.inputs[d.prefix+"-owner"]) + "'",
 			"CREATE ROLE " + runtime + " LOGIN PASSWORD '" + string(a.inputs[d.prefix+"-runtime"]) + "'",
+			"ALTER ROLE " + runtime + " SET log_parameter_max_length = 0",
+			"ALTER ROLE " + runtime + " SET log_parameter_max_length_on_error = 0",
 			"CREATE DATABASE " + owner + " OWNER " + owner,
 			"REVOKE ALL ON DATABASE " + owner + " FROM PUBLIC",
 			"GRANT CONNECT ON DATABASE " + owner + " TO " + runtime,
 		} {
 			_, err := super.Exec(ctx, q)
-			require.NoError(t, err, q)
+			require.NoError(t, abortSetupError(owner, i, err))
 		}
 		t.Cleanup(func() {
 			ctx := context.Background()
@@ -180,6 +185,43 @@ func newAbortPostgres(t *testing.T, credential string) *abortPostgres {
 		key: testRootKey, fp: "fingerprint",
 	}
 	return a
+}
+
+// Neither the statement nor the server diagnostic is safe to print.
+func abortSetupError(database string, step int, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("provider database %s setup step %d failed", database, step+1)
+}
+
+func TestProviderAbortSetupRedaction(t *testing.T) {
+	err := abortSetupError("fixture", 1, fmt.Errorf("CREATE ROLE test PASSWORD '%s'", providerDryRunCanary))
+	require.ErrorContains(t, err, "fixture")
+	require.NotContains(t, err.Error(), providerDryRunCanary)
+}
+
+func (a *abortPostgres) checkSigningPublication(t *testing.T) {
+	ctx := t.Context()
+	s := &a.x.r.fence.lifecycle.state
+	s.Rotation.Step = "retiring"
+	require.NoError(t, a.x.database(ctx, false))
+	c, err := connectAs(t, a.base, a.base.User.Username(), passwordOf(a.base), a.fleet)
+	require.NoError(t, err)
+	defer c.Close(context.Background())
+	_, err = c.Exec(ctx, `INSERT INTO fleet.provider_browser_states
+		(flow_id,issuer_kind,subject,expires_at,retain_till)
+		VALUES ('new-login','builtin','operator',now()+interval '1 hour',now()+interval '1 hour')`)
+	require.NoError(t, err)
+	require.ErrorIs(t, a.x.database(ctx, false), errRotateDB, "before publication the drain is mandatory")
+	s.Rotation.Step = "retired"
+	for _, phase := range []string{"publishing", "withdrawing", "private"} {
+		s.Operation.Phase = phase
+		require.NoError(t, a.x.database(ctx, false), phase)
+	}
+	var live bool
+	require.NoError(t, c.QueryRow(ctx, "SELECT ended_at IS NULL FROM fleet.provider_browser_states WHERE flow_id='new-login'").Scan(&live))
+	require.True(t, live)
 }
 
 func passwordOf(u *url.URL) string {
