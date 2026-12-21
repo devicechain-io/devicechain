@@ -472,7 +472,7 @@ func lockDeviceProfileForReference(tx *gorm.DB, id uint, token string) error {
 // the delete can be retried.
 var ErrDeviceProfileBusy = errors.New("the device profile is being written by other requests; nothing was deleted, retry the delete")
 
-// profileDeleteLockWait bounds how long a profile delete waits for its profile row.
+// profileDeleteLockWait bounds how long a profile delete waits for its profile row, in total.
 const profileDeleteLockWait = "5s"
 
 // lockProfileForDelete is lockProfile with a bounded wait. Writers that name the profile hold it
@@ -480,27 +480,33 @@ const profileDeleteLockWait = "5s"
 // is already share-locked without queueing it behind a waiting FOR NO KEY UPDATE. A steady stream
 // of overlapping writers could therefore hold the delete off indefinitely. Past the bound the
 // delete gives up with ErrDeviceProfileBusy, having written nothing, instead of waiting without
-// end. The setting is restored once the lock is held, so the rest of the delete keeps the
-// connection's own lock_timeout.
+// end.
+//
+// The bound is statement_timeout, not lock_timeout: the lock statement waits on one holder at a
+// time, and lock_timeout restarts with each, so under overlapping writers every single wait stays
+// short while the statement never returns. Both settings are restored once the lock is held, so
+// the rest of the delete keeps the connection's own.
 func lockProfileForDelete(tx *gorm.DB, id uint, token string) (*DeviceProfile, error) {
 	if tx.Dialector.Name() != "postgres" {
 		return lockProfile(tx, id)
 	}
 	var prior string
-	if err := tx.Raw(`SELECT current_setting('lock_timeout')`).Scan(&prior).Error; err != nil {
+	if err := tx.Raw(`SELECT current_setting('statement_timeout')`).Scan(&prior).Error; err != nil {
 		return nil, err
 	}
-	if err := tx.Exec(`SELECT set_config('lock_timeout', ?, true)`, profileDeleteLockWait).Error; err != nil {
+	if err := tx.Exec(`SELECT set_config('statement_timeout', ?, true)`, profileDeleteLockWait).Error; err != nil {
 		return nil, err
 	}
 	locked, err := lockProfile(tx, id)
 	if err != nil {
-		if rdb.IsLockNotAvailable(err) {
+		// A caller's own cancellation is also a canceled statement; only a bound is busy (this
+		// one, or a lock_timeout the connection carries).
+		if (rdb.IsStatementCanceled(err) || rdb.IsLockNotAvailable(err)) && tx.Statement.Context.Err() == nil {
 			return nil, fmt.Errorf("device profile %q: %w", token, ErrDeviceProfileBusy)
 		}
 		return nil, err
 	}
-	if err := tx.Exec(`SELECT set_config('lock_timeout', ?, true)`, prior).Error; err != nil {
+	if err := tx.Exec(`SELECT set_config('statement_timeout', ?, true)`, prior).Error; err != nil {
 		return nil, err
 	}
 	return locked, nil

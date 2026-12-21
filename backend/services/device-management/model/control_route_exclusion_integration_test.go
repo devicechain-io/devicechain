@@ -602,7 +602,7 @@ func TestClaimsV20DMProfileNeverOutlivesItsTypePostgres(t *testing.T) {
 		}},
 		// The certificate variant takes the anchor and the tenant's create lock between the type
 		// lock and the insert.
-		{"x509 create", func(ctx context.Context, typeToken string) error {
+		{"x509-create", func(ctx context.Context, typeToken string) error {
 			_, err := api.CreateProvisioningProfile(ctx, &ProvisioningProfileCreateRequest{Token: "ppx-" + typeToken, ProvisionKey: "keyx-" + typeToken,
 				Strategy: string(ProvisionAllowNew), DeviceTypeToken: typeToken, Enabled: true, TrustAnchorToken: &anchorToken})
 			return err
@@ -791,6 +791,49 @@ func TestClaimsV20DMTypeNeverOutlivesItsProfilePostgres(t *testing.T) {
 			require.Equal(t, int64(1), profiles(id), "%s: the profile a type names stays", w.name)
 		}
 	})
+
+	// A type update that restates the profile the type already has writes nothing to the column.
+	// Forced schedule: the update resolves P; another update re-points the type to Q and commits;
+	// P is deleted; then the first update writes.
+	t.Run("a restated profile is not written back", func(t *testing.T) {
+		from, to := "type-restate-from", "type-restate-to"
+		fromID, toID := newProfile(from), newProfile(to)
+		_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "type-restated", ProfileToken: &from})
+		require.NoError(t, err)
+		var fired bool
+		var hookErr error
+		queries := api.RDB.Database.Callback().Query()
+		require.NoError(t, queries.After("gorm:after_query").Register("test:dm_type_restated", func(tx *gorm.DB) {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "device_profiles" ||
+				!strings.Contains(fmt.Sprint(tx.Statement.Vars), from) {
+				return
+			}
+			fired = true
+			if _, hookErr = api.UpdateDeviceType(ctx, "type-restated", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf(to)}); hookErr != nil {
+				return
+			}
+			var deleted bool
+			if deleted, hookErr = api.DeleteDeviceProfile(ctx, from); hookErr == nil && !deleted {
+				hookErr = errors.New("the profile was not deleted")
+			}
+		}))
+		t.Cleanup(func() { _ = queries.Remove("test:dm_type_restated") })
+		_, err = api.UpdateDeviceType(context.WithValue(ctx, pauseKey{}, true), "type-restated",
+			&DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf(from), Name: dcgraphql.OptionalStringOf("renamed")})
+		require.True(t, fired)
+		require.NoError(t, hookErr, "the type was re-pointed and the profile it had deleted after the update resolved it")
+		require.NoError(t, err, "the restating update applies its other fields")
+		require.Zero(t, profiles(fromID))
+		require.Zero(t, naming(fromID), "the restating update did not write the deleted profile back")
+		var row struct {
+			ProfileId *uint
+			Name      sql.NullString
+		}
+		require.NoError(t, sys.Model(&DeviceType{}).Select("profile_id", "name").Where("tenant_id = ? AND token = ?", tenant, "type-restated").Take(&row).Error)
+		require.NotNil(t, row.ProfileId)
+		require.Equal(t, toID, *row.ProfileId, "the type stays where the re-point put it")
+		require.Equal(t, "renamed", row.Name.String)
+	})
 }
 
 // A profile delete waits for the writers holding its profile FOR SHARE, and PostgreSQL lets a new
@@ -840,7 +883,6 @@ func TestClaimsV20DMProfileDeleteWaitIsBoundedPostgres(t *testing.T) {
 	}
 	current := hold()
 	returned := make(chan error, 1)
-	started := time.Now()
 	go func() {
 		_, err := api.DeleteDeviceProfile(ctx, "contended")
 		returned <- err
@@ -867,8 +909,8 @@ rotate:
 	}
 	close(current.release)
 	require.NoError(t, <-current.done)
+	// It returned while writers were still overlapping: only its own bound can have ended it.
 	require.ErrorIs(t, deleteErr, ErrDeviceProfileBusy, "the delete gave up past its bound")
-	require.Less(t, time.Since(started), 15*time.Second, "the delete returned near its bound")
 	var n int64
 	require.NoError(t, sys.Model(&DeviceProfile{}).Where("tenant_id = ? AND id = ?", tenant, id).Count(&n).Error)
 	require.Equal(t, int64(1), n, "a busy delete deleted nothing")

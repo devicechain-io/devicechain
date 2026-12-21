@@ -280,7 +280,12 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 	if request.SemanticTypes.Set {
 		assignments["semantic_types"] = semanticTypes
 	}
-	if request.ProfileToken.Set {
+	// Only a real re-point writes the column; guardProfileBreakGlass then locks the old and the new
+	// profile before the write, and refuses a profile that is gone. A restated profile writes
+	// nothing: the id resolved before this transaction may name a profile another writer has since
+	// re-pointed the type off, and a delete may have removed since.
+	repointed := request.ProfileToken.Set && !uintPtrEqual(oldProfileId, profileId)
+	if repointed {
 		assignments["profile_id"] = profileId
 	}
 	if request.MaintenanceWindowToken.Set {
@@ -293,7 +298,6 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		return found, nil
 	}
 
-	repointed := !uintPtrEqual(oldProfileId, profileId)
 	onChannel := request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull
 	db := api.RDB.DB(ctx)
 	var txOptions []*sql.TxOptions
@@ -309,13 +313,6 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 				if err := api.requireShadowRoute(tx); err != nil {
 					return err
 				}
-			}
-		}
-		if request.ProfileToken.Set {
-			// The profile it now names is held until commit, as for a create (lockAdoptedProfile).
-			// The review trigger's own FOR SHARE on it does not check that it still exists.
-			if err := lockAdoptedProfile(tx, profileId, request.ProfileToken.Value); err != nil {
-				return err
 			}
 		}
 		if repointed {

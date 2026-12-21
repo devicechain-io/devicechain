@@ -511,7 +511,9 @@ provisioning profile, all write the parent's id alone, so a type deleted
 meanwhile cannot return past the fence. A provisioning profile's type, a
 device type's profile, and a command, metric or detection-rule definition's
 profile, have no foreign key. So the write holds the parent FOR SHARE from a
-recheck by id to its commit, and only a write that actually moves the row
+recheck by id to its commit (a device type re-point already locks the old and
+the new profile FOR NO KEY UPDATE in the review guard, which refuses a profile
+that is gone), and only a write that actually moves the row
 assigns the column: an update that restates the parent it already has writes
 nothing there, since the id it read may be one the row has since been moved
 off and that has since been deleted. `DeleteDeviceType` takes the type, and
@@ -521,7 +523,7 @@ second either refuses, finds the parent gone, or removes the row with it.
 Neither lock conflicts with a foreign-key check's KEY SHARE, so no insert of
 either release waits on a delete's lock while holding something the delete
 needs. PostgreSQL grants a new FOR SHARE past a waiting FOR NO KEY UPDATE, so
-`DeleteDeviceProfile` bounds its wait at 5s and returns
+`DeleteDeviceProfile` bounds its wait (statement_timeout, 5s) and returns
 `ErrDeviceProfileBusy`, having deleted nothing, rather than wait for
 overlapping writers without end.
 
