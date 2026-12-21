@@ -100,10 +100,15 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "ALARM_NAME_REFUSALS",
 		Why:    "listAlarmsWithNames asks for alarmName and originatorName, and on an older pod's refusal of exactly those fields repeats the read as Alarms and remembers; the home page then shows the alarm key and the device token",
 	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChange": {
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChange": {
 		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
 		Symbol: "RETRY_DIAGNOSTICS_REFUSALS",
 		Why:    "getBulkChange asks for lastErrorAt and progress.retrying, and on an older pod's refusal of exactly those fields sends BulkChangeWithoutRetryDiagnostics; the page then shows the error unlabelled",
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeLines": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "LINE_ERROR_TIME_REFUSALS",
+		Why:    "listBulkChangeLines asks for each line's lastErrorAt, and on an older pod's refusal of exactly that field sends BulkChangeLinesWithoutErrorTime; the lines then show no error time",
 	},
 }
 
