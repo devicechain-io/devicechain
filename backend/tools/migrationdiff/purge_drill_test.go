@@ -471,6 +471,13 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		VALUES ('drill-pod/1', -1, 0) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
 		VALUES ('drill-pod/2', -1, 0, ?)`, victim).Error)
+	writerAreas := []string{`"device-management".`, `"command-delivery".`}
+	for _, area := range writerAreas {
+		mustExec(t, db, "INSERT INTO "+area+`control_writer_generations(role_name,principal,protocol)
+    SELECT rolname,oid,3 FROM pg_roles WHERE rolname=session_user ON CONFLICT DO NOTHING`)
+		require.Error(t, db.Exec("UPDATE "+area+"control_writer_generations SET tenant_id=?", victim).Error)
+		require.Error(t, db.Exec("UPDATE "+area+"control_writer_admission SET tenant_id=?", victim).Error)
+	}
 	// The activation key registry belongs to the instance. Its NULL tenant marker is what lets a
 	// v1.18 user-management pod classify it and go on purging, and no purge may remove a key.
 	signerKey := strings.Repeat("a", 64)
@@ -567,6 +574,10 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'drill-pod/1' AND generation = -1 AND tenant_id IS NULL"))
 	require.EqualValues(t, 1, count(t, db, `"user-management".iam_control_activation_signing_keys`, "key_id = ?", signerKey))
+	for _, area := range writerAreas {
+		require.EqualValues(t, 1, count(t, db, area+"control_writer_admission", "tenant_id IS NULL AND minimum_protocol=0 AND raised_at IS NULL"))
+		require.EqualValues(t, 1, count(t, db, area+"control_writer_generations", "tenant_id IS NULL AND role_name=session_user AND protocol=3"))
+	}
 	t.Logf("swept %d rows across %d tables", res.Rows, len(res.Tables))
 	assert.True(t, res.Complete(),
 		"no table in this schema is registered deferred any more, so the sweep has nothing left "+

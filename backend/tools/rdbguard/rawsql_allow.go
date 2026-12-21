@@ -26,6 +26,23 @@ package rdbguard
 //   - candidates: the automation reconciler's one cross-tenant READ, which returns hints only.
 //   - qualification: read-only, tenant-bound projections of the disposable handoff rig's owner databases.
 var rawSQLAllowList = []siteEntry{
+	// --- isolated PostgreSQL writer admission fixtures (integration only) ---
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Compatibility", Count: 3,
+		Why: "the warm legacy upsert and purge witness name the two fixture tenants peer and victim " +
+			"explicitly in a fresh owner database and check their projections after erasure",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Catalog", Count: 1,
+		Why: "the test plants fixed trigger and grant defects inside rollback-only transactions",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 10,
+		Why: "legacy upserts and readback bind the literal tenant peer in a disposable database. " +
+			"Other probes change only the instance floor or issue zero-row DELETEs on fixture tables " +
+			"to exercise the statement guard before any row can be touched",
+	},
+
 	// --- qualification ---
 	{
 		Path: "backend/core/test/handoffqual/durable.go", Func: "readProjection", Count: 1,

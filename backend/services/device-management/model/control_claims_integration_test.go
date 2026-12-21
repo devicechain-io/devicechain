@@ -31,7 +31,8 @@ import (
 )
 
 func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
-	mgr := newPostgresRdbManager(t)
+	// This replay drops the journal and its triggers. Keep the shared owner fixture intact.
+	mgr := postgresRdbManagerWithMigrations(t, "dcdmjournalreplay", schema.Migrations)
 	ctx := core.WithSystemContext(context.Background())
 	db := mgr.DB(ctx)
 	migration := schema.NewControlJournalSchema()
@@ -260,11 +261,13 @@ func TestControlClaimTablesOnPostgres(t *testing.T) {
 	}
 	require.Equal(t, wantIndexes, indexes())
 
-	// No trigger, no foreign key, no CHECK: nothing here can refuse or cascade.
+	// Only the verified statement guard on each claim table is allowed.
+	// There are still no row triggers, foreign keys or CHECK constraints.
+	require.NoError(t, schema.CheckControlWriterAdmission(sys))
 	var triggers, constraints int64
 	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'device-management' AND c.relname LIKE 'control\_claim%'`).Scan(&triggers).Error)
-	require.Zero(t, triggers)
+	require.EqualValues(t, 3, triggers)
 	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'device-management' AND c.relname LIKE 'control\_claim%' AND k.contype NOT IN ('p', 'u', 'n')`).Scan(&constraints).Error)
 	require.Zero(t, constraints)

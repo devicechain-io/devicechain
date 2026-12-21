@@ -112,6 +112,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
@@ -309,13 +310,14 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge; do
+      for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge WriterCompatibility WriterCatalog WriterRaceAndReplay; do
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
+        if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done
       ;;
     *'ClaimsV20DM'*)
-      for suffix in V20DMRecoveryPostgres V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres; do
+      for suffix in V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMRecoveryPostgres V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done

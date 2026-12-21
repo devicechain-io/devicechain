@@ -7,13 +7,35 @@ ALTER SEQUENCE "command-delivery".command_batches_id_seq OWNED BY "command-deliv
 ALTER SEQUENCE "command-delivery".commands_id_seq OWNED BY "command-delivery".commands.id;
 ALTER SEQUENCE "command-delivery".device_gate_syncs_id_seq OWNED BY "command-delivery".device_gate_syncs.id;
 ALTER SEQUENCE "command-delivery".device_gates_id_seq OWNED BY "command-delivery".device_gates.id;
+ALTER TABLE "command-delivery".command_batches ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".command_batches ENABLE ALWAYS TRIGGER dc_require_control_batch_enqueue;
+ALTER TABLE "command-delivery".command_control_floors ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".command_control_verdicts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".command_control_verdicts ENABLE ALWAYS TRIGGER dc_lock_dispatch_coverage;
+ALTER TABLE "command-delivery".command_dispatch_gates ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".command_dispatch_gates ENABLE ALWAYS TRIGGER dc_protect_gate;
+ALTER TABLE "command-delivery".command_dispatch_reservations ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".command_dispatch_reservations ENABLE ALWAYS TRIGGER dc_protect_attempt;
+ALTER TABLE "command-delivery".command_shadow_boots ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".command_shadow_observations ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control;
+ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2;
 ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue;
+ALTER TABLE "command-delivery".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_activation_releases ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_activation_undo ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_admission_journal ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_admission_policies ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_budget_scopes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_delivery_holds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_handoff_receipts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_writer_admission ENABLE ALWAYS TRIGGER dc_no_truncate_writer_floor;
+ALTER TABLE "command-delivery".control_writer_admission ENABLE ALWAYS TRIGGER dc_preserve_writer_floor;
+ALTER TABLE "command-delivery".control_writer_generations ENABLE ALWAYS TRIGGER dc_change_writer_registration;
+ALTER TABLE "command-delivery".control_writer_generations ENABLE ALWAYS TRIGGER dc_truncate_writer_registrations;
 ALTER TABLE ONLY "command-delivery".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".agent_proposals
@@ -79,6 +101,12 @@ ALTER TABLE ONLY "command-delivery".control_delivery_holds
  ADD CONSTRAINT control_delivery_holds_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".control_handoff_receipts
  ADD CONSTRAINT control_handoff_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id, phase);
+ALTER TABLE ONLY "command-delivery".control_writer_admission
+ ADD CONSTRAINT control_writer_admission_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY "command-delivery".control_writer_generations
+ ADD CONSTRAINT control_writer_generations_pkey PRIMARY KEY (role_name);
+ALTER TABLE ONLY "command-delivery".control_writer_generations
+ ADD CONSTRAINT control_writer_generations_principal_key UNIQUE (principal);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs
  ADD CONSTRAINT device_gate_syncs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gate_syncs_id_seq'::regclass);
@@ -108,6 +136,48 @@ CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
  RETURN NULL;
  END;
  $$;
+CREATE FUNCTION "command-delivery".dc_admit_control_writer() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ minimum bigint;
+BEGIN
+ SELECT minimum_protocol INTO STRICT minimum
+ FROM "command-delivery".control_writer_admission WHERE singleton FOR SHARE;
+ IF minimum > 0 AND NOT EXISTS (
+ SELECT FROM "command-delivery".control_writer_generations w
+ JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
+ WHERE r.rolname = session_user AND r.rolcanlogin AND w.protocol >= minimum
+ ) THEN
+ RAISE EXCEPTION 'writer below control protocol floor' USING ERRCODE = 'DCA01';
+ END IF;
+ RETURN NULL;
+END
+$$;
+CREATE FUNCTION "command-delivery".dc_change_writer_registration() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "command-delivery".control_writer_admission SET generation = generation + 1 WHERE singleton;
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ RETURN NULL;
+END
+$$;
+CREATE FUNCTION "command-delivery".dc_preserve_writer_floor() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP <> 'UPDATE' OR NEW.minimum_protocol < OLD.minimum_protocol THEN
+ RAISE EXCEPTION 'cannot remove or lower control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ NEW.generation := OLD.generation + 1;
+ NEW.raised_at := CASE WHEN NEW.minimum_protocol > OLD.minimum_protocol
+ THEN clock_timestamp() ELSE OLD.raised_at END;
+ RETURN NEW;
+END
+$$;
 CREATE FUNCTION "command-delivery".dc_protect_dispatch() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1035,6 +1105,28 @@ CREATE TABLE "command-delivery".control_handoff_receipts (
  CONSTRAINT control_handoff_receipts_sequence_check CHECK ((sequence > 0)),
  CONSTRAINT control_handoff_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
+CREATE TABLE "command-delivery".control_writer_admission (
+ singleton boolean NOT NULL,
+ minimum_protocol bigint NOT NULL,
+ generation bigint NOT NULL,
+ raised_at timestamp with time zone,
+ tenant_id character varying(128),
+ CONSTRAINT control_writer_admission_check CHECK ((((minimum_protocol = 0) = (raised_at IS NULL)) AND ((raised_at IS NULL) OR isfinite(raised_at)))),
+ CONSTRAINT control_writer_admission_generation_check CHECK ((generation >= 0)),
+ CONSTRAINT control_writer_admission_minimum_protocol_check CHECK ((minimum_protocol >= 0)),
+ CONSTRAINT control_writer_admission_singleton_check CHECK (singleton),
+ CONSTRAINT control_writer_admission_tenant_id_check CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "command-delivery".control_writer_generations (
+ role_name name NOT NULL,
+ principal oid NOT NULL,
+ protocol bigint NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT control_writer_generations_principal_check CHECK ((principal <> (0)::oid)),
+ CONSTRAINT control_writer_generations_protocol_check CHECK ((protocol > 0)),
+ CONSTRAINT control_writer_generations_role_name_check CHECK ((role_name <> ''::name)),
+ CONSTRAINT control_writer_generations_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -1085,13 +1177,35 @@ CREATE TABLE "command-delivery".usage_command_coverage (
  CONSTRAINT usage_command_coverage_singleton_check CHECK (singleton)
 );
 CREATE TRIGGER count_usage_commands AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS usage_admitted_commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".count_usage_commands();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_batches FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_control_floors FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_control_verdicts FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_dispatch_gates FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_dispatch_reservations FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_shadow_boots FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".command_shadow_observations FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".commands FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_aborts FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_identities FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_releases FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_stages FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_undo FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_admission_journal FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_admission_policies FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_budget_scopes FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_delivery_holds FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_handoff_receipts FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "command-delivery".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
+CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "command-delivery".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_preserve_writer_floor();
+CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "command-delivery".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_preserve_writer_floor();
 CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_dispatch_reservations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_require_control_batch_enqueue AFTER INSERT ON "command-delivery".command_batches REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER dc_require_control_enqueue AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
+CREATE TRIGGER dc_truncate_writer_registrations AFTER TRUNCATE ON "command-delivery".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER seal_usage_commands BEFORE UPDATE OF sealed_through ON "command-delivery".usage_command_coverage FOR EACH ROW EXECUTE FUNCTION "command-delivery".seal_usage_commands();
 CREATE UNIQUE INDEX dispatch_unresolved_command ON "command-delivery".command_dispatch_reservations USING btree (tenant_id, command_id) WHERE (state = ANY (ARRAY['RESERVED'::text, 'IN_FLIGHT'::text, 'UNKNOWN'::text]));
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
