@@ -153,6 +153,20 @@ hack/                         license headers, dev scripts, and the ten VALIDATI
                               run's function, and `selftest` with no cluster. Run it on every release
                               candidate and whenever share links, the viewer, nginx.conf or the ingress
                               change).
+                              `claims-release-qualification-rig.sh` (#4363: the release-candidate gate for the
+                              claim-bridge writer admission, manual on the Linux/amd64 drill VM, one private
+                              kind cluster per approved bridge, about two hours a pair: a real HTTP_PULL device
+                              and peer drive direct and batch claims, cancellation and expiry, race probes on
+                              fresh tenants with a PostgreSQL barrier, and an admission probe that needs both
+                              owners staged for one request; the judges (identity, settlement, cancel, expiry,
+                              receipt, token, overlap, classification, atomicity, admission, projection,
+                              dm-stage-bypass, cd-old-guard) each take a green/red/green control, plus 42
+                              single-field defects, and `selftest` runs all of it offline in CI. Only the live
+                              run writes the receipt and its companion, the release workflow's
+                              `claims-qualification` phase reads them from DC_CLAIMS_QUALIFICATION_DIR, and
+                              with no serving driver or writer admission no receipt exists, so the gate stays blocked, never
+                              passing. Run it on every release candidate and whenever the claim writer gate,
+                              the bridge, its judges or the stamped verdict change).
                               `provider-console-rig.sh` checks the stamped private rollout, enrollment,
                               publication, both sign-ins, project isolation, revocation, databases and
                               unchanged observer and ordinary instance on its own kind cluster.
