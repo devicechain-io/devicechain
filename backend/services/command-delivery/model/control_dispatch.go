@@ -32,6 +32,7 @@ const (
 )
 
 type dispatchTenantEpoch struct {
+	pin       uint64 // evidence storage generation, independent of the live routing capture
 	tenant    string
 	epoch     int64
 	known     bool
@@ -207,7 +208,7 @@ func dispatchClaimableStatus(status string) bool {
 }
 
 func dispatchEpoch(tenant string, placement rdb.EvidencePlacement, incarnation rdb.TenantIncarnation) dispatchTenantEpoch {
-	key := dispatchTenantEpoch{tenant: tenant, placement: placement, known: incarnation.Known}
+	key := dispatchTenantEpoch{tenant: tenant, placement: placement, pin: placement.Generation, known: incarnation.Known}
 	if !incarnation.Epoch.IsZero() {
 		key.epoch = incarnation.Epoch.UnixMicro()
 	}
@@ -344,28 +345,45 @@ func (v commandControlVerdict) matchesActivation(active control.Activation) bool
 // The successful CAS is still the only source of a dispatch receipt.
 func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
 	q = q.Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(q.Statement.Context))
-	if !api.checksControl() {
+	// A claim through markCommandSent or confirmCommandDispatch meets the route's record
+	// first, in its own read committed transaction (control_route_exclusion.go). Only a
+	// build that can close a route takes the fence: otherwise the claim is today's.
+	route := legacyRouteOf(q.Statement.Context)
+	fenced := routeExclusionEnabled && route != "" && q.Dialector.Name() == "postgres"
+	if !api.checksControl() && !fenced {
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error
+	}
+	opts := api.activationTx(q)
+	if fenced && opts == nil {
+		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
 	var won bool
 	err := q.Transaction(func(claim *gorm.DB) error {
 		tx := claim.Session(&gorm.Session{NewDB: true})
-		if participant != nil {
-			if err := participant.lock(tx); err != nil {
+		if fenced {
+			if err := fenceLegacyRoute(tx, route); err != nil {
 				return err
 			}
 		}
-		active, err := api.commandActivation(tx)
-		if err != nil {
-			return err
-		}
-		// markCommandSent, confirmCommandDispatch and pull claims return
-		// without a counted handoff. Only ReserveDispatch supplies the
-		// private participant needed to claim under enforcement.
-		if (participant != nil) != active.Verified {
-			return errControlDeferred
+		var active control.Activation
+		if api.checksControl() {
+			if participant != nil {
+				if err := participant.lock(tx); err != nil {
+					return err
+				}
+			}
+			var err error
+			if active, err = api.commandActivation(tx); err != nil {
+				return err
+			}
+			// markCommandSent, confirmCommandDispatch and pull claims return
+			// without a counted handoff. Only ReserveDispatch supplies the
+			// private participant needed to claim under enforcement.
+			if (participant != nil) != active.Verified {
+				return errControlDeferred
+			}
 		}
 		if active.Verified {
 			var cmd Command
@@ -402,7 +420,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			return errControlDeferred
 		}
 		return result.Error
-	}, api.activationTx(q)...)
+	}, opts...)
 	return won && err == nil, err
 }
 

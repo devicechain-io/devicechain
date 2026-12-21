@@ -290,6 +290,18 @@ export type CommandDispatch =
   | { status: 'sent'; token: string }
   | { status: 'rejected'; code: string; reason: string };
 
+// CommandSendOptions are the optional parts of one send.
+//
+// `token` is the command's idempotency key. A caller that may RETRY a send whose answer it never
+// received (the request timed out, the connection dropped after the server accepted it) passes
+// the same token on every attempt of that one submission: the server answers a repeat with the
+// command it already created instead of enqueuing a second one. Omitted, the runtime mints a fresh
+// token, which is right for a genuinely new submission and wrong for a retry. A host that
+// predates this argument ignores it and mints its own, exactly as before.
+export interface CommandSendOptions {
+  token?: string;
+}
+
 // ── Location channel ─────────────────────────────────────────────────────
 //
 // The map widget consumes a fifth surface: where the bound devices ARE. Like the
@@ -357,8 +369,9 @@ export interface WidgetActions {
   // could not be decided at all. OPTIONAL: added after this interface shipped, so a host
   // predating it (or a strictly read-only one) may omit it — a command widget then
   // renders its Send control disabled. `payload` is the request body sent to the device
-  // verbatim (the widget serializes its typed parameter form to JSON).
-  sendCommand?(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch>;
+  // verbatim (the widget serializes its typed parameter form to JSON). `options.token`, when
+  // given, is used as the dispatch token instead of a fresh one (see CommandSendOptions).
+  sendCommand?(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch>;
   // Whether the current viewer holds an authority (e.g. 'alarm:write'). Drives whether
   // an action control renders at all.
   can(authority: string): boolean;
@@ -1384,8 +1397,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   // created in that case, so the open command widgets are NOT reconciled — a re-poll
   // would only re-render the same history and make a refused send look like it did
   // something.
-  async sendCommand(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch> {
-    const token = randomToken();
+  //
+  // A caller-supplied token (options.token) is the retry of one submission: the server returns
+  // the command it already created under that token rather than enqueuing another.
+  async sendCommand(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch> {
+    const token = options?.token || randomToken();
     const result = await gql(COMMAND_AREA, CREATE_COMMAND, {
       request: { token, deviceToken, name, payload: payload ?? null },
     });

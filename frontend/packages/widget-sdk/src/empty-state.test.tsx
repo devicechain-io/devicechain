@@ -83,4 +83,43 @@ describe('the explained empty state', () => {
     expect(tiny.container.querySelector('[data-empty-detail]')).toBeNull();
     expect(tiny.container.querySelector('[aria-hidden]')).toBeNull();
   });
+
+  // Nothing is clipped, so nothing needs a tooltip: the text is whole and the browser's own title is gone.
+  for (const theme of ['light', 'dark']) {
+    it(`keeps the whole text visible and carries no native title (${theme})`, () => {
+      const { container } = render(
+        <div data-theme={theme}>
+          <WidgetBodySizeProvider size={{ width: 300, height: 200 }}>
+            <WidgetEmptyState kind="not-reported" measurement="fuel_level" hint="Last value 4" locale="en" />
+          </WidgetBodySizeProvider>
+        </div>,
+      );
+      expect(container.querySelector('[data-empty-state]')!.hasAttribute('title')).toBe(false);
+      for (const sel of ['[data-empty-title]', '[data-empty-detail]', '[data-empty-hint]']) {
+        const el = container.querySelector<HTMLElement>(sel)!;
+        expect(el.style.overflow, sel).toBe('');
+        expect(el.style.getPropertyValue('-webkit-line-clamp'), sel).toBe('');
+      }
+    });
+  }
+
+  it('drops the glyph in a card too short to hold it above a wrapped title, and tightens its padding', () => {
+    const at = (height: number) =>
+      render(
+        <WidgetBodySizeProvider size={{ width: 120, height }}>
+          <WidgetEmptyState kind="not-reported" locale="en" />
+        </WidgetBodySizeProvider>,
+      );
+    const pads = new Map<number, string>();
+    for (const [height, glyph, padded] of [[50, false, false], [70, false, true], [120, true, true]] as const) {
+      const { container, unmount } = at(height);
+      expect(container.querySelector('[aria-hidden]') !== null, `${height} glyph`).toBe(glyph);
+      const pad = (container.querySelector('[data-empty-state]') as HTMLElement).style.padding;
+      pads.set(height, pad);
+      void padded;
+      unmount();
+    }
+    expect(pads.get(50)).not.toBe(pads.get(120));
+    expect(pads.get(70)).toBe(pads.get(120));
+  });
 });

@@ -276,7 +276,7 @@ def stage_verdict(required, stages, required_all):
     return {"status": "incomplete" if missing else "passed", "stages": stages}
 
 
-def qualification(args):
+def qualification(args, release_probe=None):
     published_bridge(args.bridge, gh_api)
     require(CANDIDATE.fullmatch(args.candidate), "candidate must be an exact v2.0.0-rc.N tag")
     require(sys.platform == "linux" and os.uname().machine == "x86_64",
@@ -290,7 +290,10 @@ def qualification(args):
     stages = dict.fromkeys(args.skip, "skipped")
     required = ("selftest", "artifacts", "install", "seed", "shadow", "roll", "catalogue", "activation",
                 "live-controls", "cleanup")
-    print(run(sys.executable, HACK / "claim-bridge-selftest.py").decode(), end="")
+    if release_probe:
+        require(not args.skip, "release qualification cannot skip stages")
+        required = ("selftest", "artifacts", "install", "seed", "roll", "catalogue", "release-probe", "cleanup")
+    print(run(sys.executable, "-I", HACK / "claim-bridge-selftest.py").decode(), end="")
     stages["selftest"] = "passed"
     with tempfile.TemporaryDirectory(prefix="claims-") as tmp:
         state = Path(tmp)
@@ -304,6 +307,8 @@ def qualification(args):
             directory = state / tag
             directory.mkdir()
             commit = tag_commit(tag)
+            if release_probe and tag == args.candidate:
+                require(commit == args.session.split()[2], "candidate tag moved")
             if tag == args.bridge:
                 archive, sha = bridge_archive(tag, directory)
                 refs = verify_refs(tag, commit, args.evidence)
@@ -326,7 +331,7 @@ def qualification(args):
         require(cluster not in run("kind", "get", "clusters", env=env).decode().splitlines(),
                 "disposable cluster name already exists")
         try:
-            configure_and_run(args, stages, state, env, cluster, context, cli, releases, schemas)
+            configure_and_run(args, stages, state, env, cluster, context, cli, releases, schemas, release_probe)
         finally:
             try:
                 if stages.get("install") == "passed":
@@ -335,8 +340,10 @@ def qualification(args):
                         env=env, timeout=900)
             finally:
                 run("kind", "delete", "cluster", "--name", cluster, env=env)
+                require(cluster not in run("kind", "get", "clusters", env=env).decode().splitlines(),
+                        "disposable cluster survived cleanup")
             stages["cleanup"] = "passed"
-    verdict = stage_verdict(required, stages, require_all == "1")
+    verdict = stage_verdict(required, stages, release_probe is not None or require_all == "1")
     write_json(args.evidence / "verdict.json", {"bridge": args.bridge, "candidate": args.candidate, **verdict})
     print(f"Claims qualification {verdict['status']}. Evidence in {args.evidence}")
 
@@ -483,7 +490,7 @@ def bridge_schemas(state, commit):
     return directory
 
 
-def seed_tenants(args, state, env, cluster, schemas):
+def seed_tenants(args, state, env, cluster, schemas, tenants=TENANTS):
     password = base64.b64decode(cluster.obj("get", "secret", f"{cluster.namespace}-superuser")["data"]["password"])
     require(password.strip(), "bridge did not seed its superuser password")
     log = state / "forward.log"
@@ -501,7 +508,7 @@ def seed_tenants(args, state, env, cluster, schemas):
             else:
                 raise ValueError("could not open disposable ingress port-forward")
             areas = "user-management,device-management,command-delivery,update-management"
-            for tenant in TENANTS:
+            for tenant in tenants:
                 receipt = state / f"{tenant}.json"
                 run(args.apiprobe, "seed", "--instance", cluster.instance, "--receipt", receipt,
                     "--tenant", tenant, "--server", f"localhost:{match[1]}", "--scheme", "http",
@@ -539,7 +546,7 @@ def run_shadow(rig, context, namespace, pg, dbs, state, password, evidence, brid
     require(marker.read_text().strip() == binding, "SHADOW rig returned without a verdict")
 
 
-def configure_and_run(args, stages, state, env, cluster_name, context, cli, releases, schemas):
+def configure_and_run(args, stages, state, env, cluster_name, context, cli, releases, schemas, release_probe=None):
     config = state / "kind.yaml"
     config.write_text(
         'apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n- role: control-plane\n'
@@ -582,7 +589,7 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
         deployments.append(deployment)
     write_json(templates, {"items": deployments})
     rig = HACK / "claim-activation-rig.sh"
-    if "shadow" not in args.skip:
+    if not release_probe and "shadow" not in args.skip:
         run_shadow(rig, context, cluster.namespace, pg, dbs, state, password, args.evidence, args.bridge, env)
         stages["shadow"] = "passed"
     overlay = state / "census.json"
@@ -612,6 +619,10 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
                   "CLAIM_PYTHON": sys.executable, "CLAIM_PG": pg, "CLAIM_DM_DB": dbs[OWNERS[0]]}
     candidate_guards = cluster.guard_catalog(pg, dbs)
     write_json(args.evidence / "candidate-guards.json", candidate_guards)
+    if release_probe:
+        release_probe(args, cluster, driver_env, dbs, releases, bridge_guards, candidate_guards)
+        stages["release-probe"] = "passed"
+        return
     run(args.driver, "prepare", env=driver_env, timeout=600)
     output = run("bash", rig, "activation", args.driver, context, cluster.namespace, *TENANTS,
                  env=driver_env, timeout=5400)
@@ -619,20 +630,24 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
     require((args.evidence / "activation.json").is_file(), "activation produced no retained evidence")
     stages["activation"] = "passed"
     if "live-controls" not in args.skip:
-        cd = OWNERS[1]
-        dm, = candidate_guards[OWNERS[0]]
-        require(dm["enabled"] == "A", "candidate DM trigger is not armed")
-        table = '"device-management".entity_attributes'
-        native = {
-            "dm-stage-bypass": partial(cluster.plant_guard, pg, dbs[OWNERS[0]],
-                                       f"ALTER TABLE {table} DISABLE TRIGGER dc_enforce_control_write",
-                                       f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER dc_enforce_control_write"),
-            "cd-old-guard": partial(cluster.plant_guard, pg, dbs[cd],
-                                    dispatch_guard(bridge_guards[cd]), dispatch_guard(candidate_guards[cd])),
-        }
+        native = guard_plants(cluster, pg, dbs, bridge_guards, candidate_guards)
         for name in faults.CONTROLS:
             faults.live_control(args.driver, name, args.evidence / "live-controls.jsonl", driver_env, native.get(name))
         stages["live-controls"] = "passed"
+
+
+def guard_plants(cluster, pg, dbs, bridge_guards, candidate_guards):
+    cd = OWNERS[1]
+    dm, = candidate_guards[OWNERS[0]]
+    require(dm["enabled"] == "A", "candidate DM trigger is not armed")
+    table = '"device-management".entity_attributes'
+    return {
+        "dm-stage-bypass": partial(cluster.plant_guard, pg, dbs[OWNERS[0]],
+                                  f"ALTER TABLE {table} DISABLE TRIGGER dc_enforce_control_write",
+                                  f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER dc_enforce_control_write"),
+        "cd-old-guard": partial(cluster.plant_guard, pg, dbs[cd],
+                               dispatch_guard(bridge_guards[cd]), dispatch_guard(candidate_guards[cd])),
+    }
 
 
 def dispatch_guard(guards):

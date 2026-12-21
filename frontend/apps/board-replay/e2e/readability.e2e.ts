@@ -67,6 +67,10 @@ async function measure(page: Page, board: string, width: number, theme: string, 
   // A widget whose code arrives after the first frame (its feed is a chunk of its own) is waited for
   // by what it draws, or the settle below could pass before it has appeared.
   if (ready) await page.waitForSelector(ready, { timeout: 30_000 });
+  // DC_WIDE_FONT=1 draws every board in a wide face (Verdana). Not part of CI: a wide face makes text
+  // that ellipsizes by design (a clamped title, a shortened tab name) show up as findings, so this is
+  // a local probe for text that runs out of its card rather than a gate.
+  if (process.env.DC_WIDE_FONT) await page.addStyleTag({ content: '* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.waitForLoadState('networkidle');
   await page.addScriptTag({ content: `window.__gateSignature = ${layoutSignature.toString()};` });

@@ -26,3 +26,19 @@ it.each([
 it('accepts title props on components and ignores code in strings and comments', () => {
   expect(nativeControls('const view = <WidgetFrame title="detail" />; // <details>\nconst markup = "<select>";')).toEqual([]);
 });
+
+it('walks the source and options of a dynamic import', () => {
+  expect(nativeControls(`
+    const load = () => import(window.confirm("Load?") ? "./a" : "./b", {
+      with: { type: globalThis["prompt"]("Type?") }
+    });
+  `)).toEqual(['2 window.confirm', '3 globalThis.prompt']);
+});
+
+it('ignores qualified TypeScript heritage names and scans runtime class bases', () => {
+  expect(nativeControls(`
+    interface Widget extends window.confirm {}
+    class View implements globalThis.prompt.Widget {}
+    class RuntimeView extends window.confirm {}
+  `)).toEqual(['4 window.confirm']);
+});

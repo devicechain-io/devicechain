@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
@@ -140,6 +141,9 @@ func TestMQTT5PreviewAccountBoundary(t *testing.T) {
 			info, err := workerJS.StreamInfo(queue)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, info.State.Msgs, "an APP connection injected a record into Preview")
+			if shared {
+				requireSharedLoginOffPolicyRoute(t, url)
+			}
 		})
 	}
 }
@@ -253,4 +257,74 @@ func mqtt5TestDial(t *testing.T, url, user, principal string) *nats.Conn {
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	return nc
+}
+
+// requireSharedLoginOffPolicyRoute proves on the rendered broker that the retained shared login,
+// whose rules are deny-only, can neither ask nor overhear the MQTT 5 policy question. An
+// unrestricted APP login listens as the control: it hears its own publish, and nothing of the
+// shared login's.
+func requireSharedLoginOffPolicyRoute(t *testing.T, url string) {
+	t.Helper()
+	policy := messaging.MQTT5PolicySubject(mqtt5TestInstance)
+	control := mqtt5TestDial(t, url, "app-probe", "")
+	heard, err := control.SubscribeSync(policy)
+	require.NoError(t, err)
+	require.NoError(t, control.Flush())
+	require.NoError(t, control.Publish(policy, []byte("control")))
+	_, err = heard.NextMsg(2 * time.Second)
+	require.NoError(t, err, "premise: the control hears the policy route")
+
+	refused := make(chan error, 4)
+	shared, err := nats.Connect(url, nats.UserInfo(ServiceUser, ServiceUser),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refused <- err }))
+	require.NoError(t, err)
+	t.Cleanup(shared.Close)
+	require.NoError(t, shared.Publish(policy, []byte("question")))
+	_, err = shared.SubscribeSync(policy)
+	require.NoError(t, err)
+	require.NoError(t, shared.Flush())
+	for _, verb := range []string{"Publish", "Subscription"} {
+		select {
+		case err := <-refused:
+			require.ErrorContains(t, err, "Permissions Violation")
+		case <-time.After(2 * time.Second):
+			t.Fatalf("the shared login's %s on the policy route was not refused", verb)
+		}
+	}
+	_, err = heard.NextMsg(100 * time.Millisecond)
+	require.ErrorIs(t, err, nats.ErrTimeout, "the shared login's question reached the responder")
+}
+
+// TestMQTT5PolicySubjectIsUnnamedUntilThePreviewIsActive pins why the shared login's policy
+// deny can wait for activation. Off, the retained shared login's deny-only rules leave the
+// subject open, but no other login in the APP account may publish or subscribe it, so the
+// shared login has no one to ask and no one to overhear, and the Preview-off render names no
+// MQTT 5 subject. On, the shared login is denied it both ways, and only the responder subscribes.
+func TestMQTT5PolicySubjectIsUnnamedUntilThePreviewIsActive(t *testing.T) {
+	policy := messaging.MQTT5PolicySubject(mqtt5TestInstance)
+	users, err := ServiceUsersWithSharedLogin(mqtt5TestInstance, config.NatsLoginAreas())
+	require.NoError(t, err)
+	app := users[AppAccount]
+	shared, ok := app[ServiceUser]
+	require.True(t, ok, "premise: the render retains the shared login")
+	require.Nil(t, shared.Publish.Allow, "premise: the shared login is deny-only")
+	require.NotContains(t, shared.Publish.Deny, policy)
+	require.NotContains(t, shared.Subscribe.Deny, policy)
+	for user, p := range app {
+		if user == ServiceUser {
+			continue
+		}
+		require.False(t, p.publishes(policy), "%s publishes the policy subject while the Preview is off", user)
+		require.False(t, p.subscribes(policy), "%s subscribes the policy subject while the Preview is off", user)
+	}
+
+	_, err = AddMQTT5PreviewPermissions(mqtt5TestInstance, "1", users)
+	require.NoError(t, err)
+	shared = app[ServiceUser]
+	require.Contains(t, shared.Publish.Deny, policy)
+	require.Contains(t, shared.Subscribe.Deny, policy)
+	for user, p := range app {
+		require.False(t, p.publishes(policy), "%s publishes the policy subject; only the listener may", user)
+		require.Equal(t, user == LoginUser(calloutArea), p.subscribes(policy), user)
+	}
 }

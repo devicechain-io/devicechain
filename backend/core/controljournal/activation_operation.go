@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"reflect"
@@ -45,6 +46,8 @@ type OwnerOperation struct {
 	// This lets the owner verify the decision even after a registry rotation.
 	Abort    []byte            `json:",omitempty"`
 	AbortKey ed25519.PublicKey `json:",omitempty"`
+	// Separately signed by UM and rechecked under the owner fence.
+	Continuity []byte `json:",omitempty"`
 	// For CD GRANTS_CLEAR, UM signs the boot IDs whose HANDOFFS_CLEAR
 	// answers it verified for this exact proof. CD rechecks the registry.
 	ClearedBoots []string `json:",omitempty"`
@@ -122,7 +125,28 @@ func openOperation(authorization []byte, live OwnerBoot, keys KeyLookup, now tim
 		!now.Before(o.Deadline) || o.Deadline.After(now.Add(OperationLifetime)) {
 		return OwnerOperation{}, ErrOwnerProof
 	}
+	if !o.matchesContinuity(keys, now) {
+		return OwnerOperation{}, ErrOwnerProof
+	}
 	return o, nil
+}
+
+func (o OwnerOperation) matchesContinuity(keys KeyLookup, now time.Time) bool {
+	s, err := openContinuity(o.Continuity, keys, now)
+	p := o.ActivationProof
+	p.ErasureEpoch = nil
+	return err == nil && s.Instance == o.Boot.Instance && reflect.DeepEqual(s.ActivationProof, p) &&
+		s.Floors != nil && o.ErasureEpoch != nil && s.Floors.Matches(o.Owner, *o.ErasureEpoch) &&
+		(o.DeviceErasureEpoch == nil || *o.DeviceErasureEpoch == s.Floors.Device)
+}
+
+// CheckContinuity requires this process's endorsement and the exact statement
+// carried by the request. A routing context for ordinary traffic or discovery
+// cannot authorize an owner step. CheckPlacement repeats the signature, clock
+// and route checks against the local database after lock acquisition.
+func (o OwnerOperation) CheckContinuity(ctx context.Context) bool {
+	keys, ok := ownerKeys(ctx, o.Boot, o.Continuity)
+	return ok && o.matchesContinuity(keys, time.Now())
 }
 
 // OwnerReceipt says what the owner's database held at ObservedAt, its own clock. Operation is

@@ -43,7 +43,12 @@ function IncidentHistory<Row>({ widget, source, read, defaultTitle, empty, child
     if (!deviceToken || !source || !read) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Each read is numbered, so a slower earlier read cannot land over a newer one (a board refresh
+    // can start a read while the poll's is still out).
+    let latest = 0;
     async function refresh(hub: WidgetDataSource, fetchPage: Read<Row>, token: string) {
+      const mine = ++latest;
+      clearTimeout(timer);
       let result: Result<Row>;
       try {
         const window = start !== undefined && end !== undefined
@@ -53,14 +58,19 @@ function IncidentHistory<Row>({ widget, source, read, defaultTitle, empty, child
       } catch (error) {
         result = { error };
       }
-      if (disposed) return;
+      if (disposed || mine !== latest) return;
+      freshness?.settle('error' in result ? (isForbiddenError(result.error) ? 'unavailable' : 'failed') : 'ready');
       setAnswer({ source: hub, read: fetchPage, key, result });
       if (!frozen) timer = setTimeout(() => void refresh(hub, fetchPage, token), REFRESH_MS);
     }
+    // A fixed or paused window is read once and not polled, so the board's Refresh is the only way
+    // to read it again (after a transient failure, say). Register with it like every other feed.
+    const freshness = source.boardRefresh?.watch(() => void refresh(source, read, deviceToken));
     void refresh(source, read, deviceToken);
     return () => {
       disposed = true;
       clearTimeout(timer);
+      freshness?.dispose();
     };
   }, [source, read, deviceToken, key, spanSeconds, frozen, start, end]);
 
@@ -149,7 +159,9 @@ export function AlarmTimeline({ widget }: { widget: WidgetInstance }) {
 
 function PresenceStrip({ rows, window, words }: { rows: PresenceTransition[]; window: RangeWindow; words: Words }) {
   const { position } = layoutRange(window);
-  const events = [...rows].reverse(); // The stored-event query returns newest first.
+  // Oldest first. The built-in read returns newest first, but a host's order is not part of the
+  // contract, so sort rather than reverse.
+  const events = [...rows].sort((a, b) => Date.parse(a.occurredTime) - Date.parse(b.occurredTime));
   const label = { CONNECTED: words.connected, DISCONNECTED: words.disconnected };
   return <>
     <Axis window={window} />

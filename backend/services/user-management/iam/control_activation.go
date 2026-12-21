@@ -75,6 +75,7 @@ type Coordinator struct {
 	scan       claimreadiness.Scanner
 	owners     claimreadiness.Collect
 	abort      claimreadiness.AbortTransport
+	discovery  claimreadiness.RecoveryTransport
 	registered func(context.Context, claimreadiness.Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 	keys       claimreadiness.Keys
 	worker     string
@@ -84,6 +85,7 @@ type Coordinator struct {
 func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.Owners, keys claimreadiness.Keys, worker string) *Coordinator {
 	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced}
 	if owners != nil {
+		c.discovery = owners.Abort
 		c.owners, c.registered, c.abort = owners.Collect, owners.Registered, owners.Abort
 	}
 	return c
@@ -115,7 +117,7 @@ func (in ControlRequest) current(p ControlAdmissionPolicyRevision) bool {
 // armed reports whether this build may open or drive an operation that needs the owners. A
 // build whose switch is on but which wires no owner could open an epoch and never finish it.
 func (c *Coordinator) armed() bool {
-	return c.canEnforce && c.owners != nil && c.registered != nil && c.keys != nil
+	return c.canEnforce && c.discovery != nil && c.owners != nil && c.registered != nil && c.keys != nil
 }
 
 func (r journalRequest) key() journalKey { return journalKey{r.TenantId, r.Incarnation, r.RequestID} }

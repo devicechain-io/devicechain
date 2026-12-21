@@ -145,16 +145,24 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	// check, or anywhere below it, finds that instant passed and does not
 	// start. The instant bounds the START of the write, not its end.
 	return &sendRight{reply: reply, deliver: func(send func(startBy time.Time) error) error {
-		db := s.API.RDB.DB(ctx)
+		// One absolute budget covers pool checkout, the shared advisory
+		// fence, gate and policy, including cumulative waits. Keep the
+		// original context for settlement after an expired start.
+		if !time.Now().Before(until) {
+			return errControlDeferred
+		}
+		check, cancel := context.WithDeadline(ctx, until)
+		defer cancel()
+		db := s.API.RDB.DB(check)
 		err := db.Transaction(func(tx *gorm.DB) error {
-			active, err := s.API.commandActivation(tx)
-			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || time.Until(until) <= 0 {
+			g, err := s.lockGate(tx, b)
+			if err != nil || g.Sequence != b.GateSequence || g.State != h.GateOpen || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
-			return nil
+			return controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(check)), g.TenantId)
 		}, s.API.activationTx(db)...)
 		if err != nil {
-			return err
+			return errors.Join(errControlDeferred, err)
 		}
 		if pause := sendChecked.Load(); pause != nil {
 			(*pause)()
