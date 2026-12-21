@@ -6,9 +6,14 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	apps "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	kt "k8s.io/client-go/testing"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
@@ -256,4 +261,80 @@ func TestProviderUpgradeCompletedReceiptNeedsPublishedRelease(t *testing.T) {
 	before := len(f.writes)
 	require.ErrorIs(t, u.held(ctx), errReceipt)
 	require.Len(t, f.writes, before)
+}
+
+// A rolled Deployment is not ready the moment its update is committed. The
+// upgrade waits for identity to be ready before it rolls the console, both
+// after its own update and on a retry that finds the update already there.
+func TestProviderUpgradeWaitsForEachRoll(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry=%v", retry), func(t *testing.T) {
+			h := newInstallHarness(t)
+			require.NoError(t, h.run(t))
+			f := installedUpgrade(t, h)
+			src := f.r.img
+			target := src
+			target.operator.Tag = "v2.1.0"
+			pairs := providerPairs{{"v2.0.0", "v2.1.0"}: {images: src}}
+			// Hold identity's readiness for this many reads after its update.
+			// The fixture's own controller reads the Deployment once inside the
+			// update itself. Let that read through.
+			held, skip := 0, 0
+			hold := 1
+			if retry {
+				hold = 1000
+			}
+			f.d.PrependReactor("update", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+				if a.(kt.UpdateAction).GetObject().(*unstructured.Unstructured).GetName() == identityService {
+					held, skip = hold, 1
+				}
+				return false, nil, nil
+			})
+			f.k.PrependReactor("get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+				name := a.(kt.GetAction).GetName()
+				if name != identityService || held == 0 {
+					return false, nil, nil
+				}
+				if skip > 0 {
+					skip--
+					return false, nil, nil
+				}
+				obj, err := f.k.Tracker().Get(apps.SchemeGroupVersion.WithResource("deployments"), "fleet", name)
+				if err != nil {
+					return false, nil, nil
+				}
+				held--
+				if held == 0 {
+					f.writes = append(f.writes, "ready "+name)
+				}
+				dep := obj.(*apps.Deployment).DeepCopy()
+				dep.Status.UpdatedReplicas, dep.Status.ReadyReplicas, dep.Status.AvailableReplicas = 0, 0, 0
+				return true, dep, nil
+			})
+			f.r.timeout = 3 * time.Second
+			if retry {
+				// The first run commits identity's update, then times out waiting.
+				require.Error(t, f.upgrade("minor", target, pairs, f.upgradeDB))
+				require.Contains(t, f.writes, "update "+identityService)
+				require.NotContains(t, f.writes, "update "+providerService)
+				f.writes = nil
+				held = 0
+				// Hold again once reconcile reaches identity, which it finds
+				// already updated. Reconcile follows the database checks.
+				armed := false
+				f.d.PrependReactor("get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+					if a.(kt.GetAction).GetName() == identityService && !armed && slices.Contains(f.writes, "verify 1") {
+						armed = true
+						held, skip = 1, 0
+					}
+					return false, nil, nil
+				})
+			}
+			require.NoError(t, f.upgrade("minor", target, pairs, f.upgradeDB))
+			ready := slices.Index(f.writes, "ready "+identityService)
+			console := slices.Index(f.writes, "update "+providerService)
+			require.GreaterOrEqual(t, ready, 0)
+			require.Greater(t, console, ready, "console rolled before identity was ready: %v", f.writes)
+		})
+	}
 }
