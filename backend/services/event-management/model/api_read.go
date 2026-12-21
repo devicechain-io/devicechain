@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -746,17 +747,68 @@ func (api *Api) StateChangeEvents(ctx context.Context, criteria EventSearchCrite
 	if err != nil {
 		return nil, boundedReadError(ctx, err, bound)
 	}
-	results := make([]StateChangeEvent, 0)
-	rows, pag, err := readEventPage(ctx, api.RDB, &StateChangeEvent{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = commonEventFilters(criteria)(result)
 		result = api.payloadRows(ctx, incarnation, "state_change_events", result)
 		return api.anchorFilter(ctx, criteria, result)
-	}, criteria, results)
+	}
+	var rows []StateChangeEvent
+	var pag rdb.SearchResultsPagination
+	var next *string
+	if criteria.After == nil {
+		rows, pag, err = readEventPage(ctx, api.RDB, &StateChangeEvent{}, filters, criteria, make([]StateChangeEvent, 0))
+	} else {
+		rows, pag, next, err = rdb.FindKeysetPage(ctx, api.RDB, &StateChangeEvent{}, filters, rdb.KeysetPage{
+			After: *criteria.After, Feed: "stateChangeEvents", PageSize: criteria.PageSize,
+			Filters:      stateChangeCursorFilters(criteria),
+			IncludeTotal: criteria.IncludeTotal == nil || *criteria.IncludeTotal,
+		}, func(row StateChangeEvent) stateChangePageKey {
+			return stateChangePageKey{row.OccurredTime.UTC(), row.EventId, row.State, row.SessionId}
+		}, func(db *gorm.DB, key stateChangePageKey) *gorm.DB {
+			// The first condition repeats the row comparison's leading column as a plain
+			// range: the device's time-ordered index can start at the boundary, which the
+			// row comparison alone (its columns are not in index order) would not allow.
+			return db.Where(`state_change_events.occurred_time <= ? AND (state_change_events.occurred_time,
+				state_change_events.event_id, state_change_events.state, state_change_events.session_id) < (?, ?, ?, ?)`,
+				key.OccurredTime, key.OccurredTime, key.EventID, key.State, key.SessionID)
+		})
+	}
 	if err != nil {
 		return nil, boundedReadError(ctx, err, bound)
 	}
-	results = rows
-	return &StateChangeEventSearchResults{Results: results, Pagination: pag}, nil
+	return &StateChangeEventSearchResults{Results: rows, Pagination: pag, EndCursor: next}, nil
+}
+
+// stateChangeCursorFilters is every facet that selects transitions, normalized
+// (instants as UTC, event types sorted, nothing that pages or counts).
+func stateChangeCursorFilters(c EventSearchCriteria) any {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	types := make([]string, 0, len(c.EventTypes))
+	for _, t := range c.EventTypes {
+		types = append(types, fmt.Sprint(t))
+	}
+	sort.Strings(types)
+	return struct {
+		Device                  *string
+		Types                   []string
+		Start, End              *time.Time
+		AnchorType, AnchorToken *string
+	}{c.DeviceToken, types, utc(c.StartTime), utc(c.EndTime), c.AnchorType, c.AnchorToken}
+}
+
+// The event ID belongs to the parent. State and session complete the same
+// ordering tuple used by StateChangeEvent.DefaultOrder.
+type stateChangePageKey struct {
+	OccurredTime time.Time `json:"occurredTime"`
+	EventID      []byte    `json:"eventId"`
+	State        string    `json:"state"`
+	SessionID    uint64    `json:"sessionId"`
 }
 
 // readEventPage keeps both pagination modes on the same filtered, scoped query.

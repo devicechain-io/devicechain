@@ -47,9 +47,11 @@ const alarm = (patch: Partial<AlarmRow> = {}): AlarmRow => ({
   state: 'CLEARED', acknowledged: true, severity: 'MAJOR', raisedTime: iso(-1), acknowledgedTime: iso(4),
   clearedTime: iso(8), acknowledgedBy: null, lastValue: null, ...patch,
 });
-const alarms = (results: AlarmRow[] = [], totalRecords = results.length) => ({ alarms: { results, pagination: { totalRecords } } });
+const alarms = (results: AlarmRow[] = [], endCursor: string | null = null, hasMore = endCursor !== null) =>
+  ({ alarms: { results, endCursor, pagination: { hasMore } } });
 const edge = (state: string, minute: number, deviceToken = 'pump') => ({ state, occurredTime: iso(minute), deviceToken });
-const transitions = (results: ReturnType<typeof edge>[] = [], hasMore = false) => ({ stateChangeEvents: { results, pagination: { hasMore } } });
+const transitions = (results: ReturnType<typeof edge>[] = [], endCursor: string | null = null, hasMore = endCursor !== null) =>
+  ({ stateChangeEvents: { results, endCursor, pagination: { hasMore } } });
 const g = vi.mocked(gql);
 const alarmRegion = () => within(screen.getByRole('region', { name: 'Alarm timeline' }));
 const presenceRegion = () => within(screen.getByRole('region', { name: 'Presence transitions' }));
@@ -68,8 +70,8 @@ it('reads the selected device and shared bounds, and draws only the current alar
     await screen.findByText('overheat');
     const bounds = { startTime: iso(0), endTime: iso(10), pageNumber: 1, pageSize: 200 };
     expect(g.mock.calls).toEqual(expect.arrayContaining([
-      ['device-management', expect.stringContaining('alarms(criteria:'), { criteria: { ...bounds, originatorType: 'device', originatorToken: 'pump' } }],
-      ['event-management', expect.stringContaining('stateChangeEvents(criteria:'), { criteria: { ...bounds, includeTotal: false, deviceToken: 'pump' } }],
+      ['device-management', expect.stringContaining('alarms(criteria:'), { after: '', criteria: { ...bounds, originatorType: 'device', originatorToken: 'pump' } }],
+      ['event-management', expect.stringContaining('stateChangeEvents(criteria:'), { after: '', criteria: { ...bounds, includeTotal: false, deviceToken: 'pump' } }],
     ]));
     expect(g).toHaveBeenCalledTimes(2);
     expect(measurements).not.toHaveBeenCalled();
@@ -96,7 +98,11 @@ it('plots recorded connect and disconnect edges in time order without turning a 
 });
 
 it('shows both page limits even if the returned transition page contains no visible edges', async () => {
-  g.mockImplementation(async (area) => area === 'device-management' ? alarms([alarm()], 101) : transitions([edge('DEMOTED', 5)], true));
+  g.mockImplementation(async (area, _doc, variables) => {
+    const { after } = variables as { after: string };
+    const next = after + 'more';
+    return area === 'device-management' ? alarms([alarm()], next) : transitions([edge('DEMOTED', 5)], next);
+  });
   render(view());
   await screen.findByText('low pressure');
   expect(alarmRegion().getByRole('status').textContent).toContain('Only the newest are shown');
@@ -158,11 +164,12 @@ it('reads past the first page, so rows beyond it are shown rather than hidden be
     ...edge(i % 2 ? 'DISCONNECTED' : 'CONNECTED', 0), occurredTime: new Date(Date.parse(iso(10)) - (i + 1) * 2000).toISOString(),
   }));
   g.mockImplementation(async (area, _doc, variables) => {
-    const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
-    const from = (pageNumber - 1) * pageSize;
+    const { after, criteria: { pageSize } } = variables as { after: string; criteria: { pageSize: number } };
+    const from = Number(after);
+    const end = from + pageSize;
     return area === 'device-management'
-      ? alarms(all.slice(from, from + pageSize), all.length)
-      : transitions(edges.slice(from, from + pageSize), from + pageSize < edges.length);
+      ? alarms(all.slice(from, end), String(end), end < all.length)
+      : transitions(edges.slice(from, end), String(end), end < edges.length);
   });
   render(view());
   await alarmRegion().findByText('alarm 249');

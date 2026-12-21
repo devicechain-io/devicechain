@@ -116,12 +116,14 @@ func (r *AlarmSeverityCountResolver) Count() int32 { return int32(r.M.Count) }
 // List all alarms that match the given criteria.
 func (r *SchemaResolver) Alarms(ctx context.Context, args struct {
 	Criteria model.AlarmSearchCriteria
+	After    *string
 }) (*AlarmSearchResultsResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
 		return nil, err
 	}
 
 	api := r.GetApi(ctx)
+	args.Criteria.After = args.After
 	found, err := api.Alarms(ctx, args.Criteria)
 	if err != nil {
 		return nil, err

@@ -156,8 +156,7 @@ func (api *Api) Alarms(ctx context.Context, criteria AlarmSearchCriteria) (*Alar
 		return empty, nil
 	}
 
-	results := make([]Alarm, 0)
-	db, pag := api.RDB.ListOf(ctx, &Alarm{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = atAnchor(ofType(filter(result)))
 		if criteria.RaisedDuringSuppression != nil {
 			result = alarmCycleSuppressionFilter(result, *criteria.RaisedDuringSuppression)
@@ -178,12 +177,59 @@ func (api *Api) Alarms(ctx context.Context, criteria AlarmSearchCriteria) (*Alar
 		// the model. One place per model says what the order is, and it says it
 		// table-qualified.
 		return result
-	}, criteria.Pagination)
+	}
+	if criteria.After != nil {
+		rows, pag, next, err := rdb.FindKeysetPage(ctx, api.RDB, &Alarm{}, filters, rdb.KeysetPage{
+			After: *criteria.After, Feed: "alarms", PageSize: criteria.PageSize, IncludeTotal: true,
+			Filters: alarmCursorFilters(criteria, start, end),
+		}, func(row Alarm) alarmPageKey {
+			return alarmPageKey{RaisedTime: row.RaisedTime.UTC(), ID: row.ID}
+		}, func(db *gorm.DB, key alarmPageKey) *gorm.DB {
+			// The first condition repeats the row comparison's leading column as a plain
+			// range, so an index on raised_time can start at the boundary.
+			return db.Where("alarms.raised_time <= ? AND (alarms.raised_time, alarms.id) < (?, ?)",
+				key.RaisedTime, key.RaisedTime, key.ID)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &AlarmSearchResults{Results: rows, Pagination: pag, EndCursor: next}, nil
+	}
+
+	results := make([]Alarm, 0)
+	db, pag := api.RDB.ListOf(ctx, &Alarm{}, filters, criteria.Pagination)
 	db.Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
 	}
 	return &AlarmSearchResults{Results: results, Pagination: pag}, nil
+}
+
+// alarmCursorFilters is every facet that selects alarms, normalized (range bounds
+// as UTC instants, nothing that pages). A cursor from one set is refused under
+// another. The caller's own scope is not listed: it is reapplied to every page.
+func alarmCursorFilters(c AlarmSearchCriteria, start, end *time.Time) any {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	return struct {
+		Suppression                                      *bool
+		OriginatorType, OriginatorToken, State, Severity *string
+		AlarmKey, DeviceType                             *string
+		Acknowledged                                     *bool
+		Start, End                                       *time.Time
+		Anchor                                           *AlarmAnchor
+	}{c.RaisedDuringSuppression, c.OriginatorType, c.OriginatorToken, c.State, c.Severity,
+		c.AlarmKey, c.DeviceType, c.Acknowledged, utc(start), utc(end), c.Anchor}
+}
+
+type alarmPageKey struct {
+	RaisedTime time.Time `json:"raisedTime"`
+	ID         uint      `json:"id"`
 }
 
 // alarmRangeBound parses one bound of an alarm search's time range: absent is no bound, and a

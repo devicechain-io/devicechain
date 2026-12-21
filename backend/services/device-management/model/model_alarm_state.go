@@ -167,6 +167,7 @@ type AlarmSearchCriteria struct {
 	// was when the alarm cycle began, not where it is now. For a caller limited to part of the
 	// tenant the result is also limited to its own scope (see ResolveAlarmAnchor).
 	Anchor *AlarmAnchor
+	After  *string // nil uses page numbers; an empty string starts a cursor walk
 }
 
 // Criteria for counting alarms by their originating device's type. The facets are the alarm
@@ -200,4 +201,5 @@ type AlarmSeverityCount struct {
 type AlarmSearchResults struct {
 	Results    []Alarm
 	Pagination rdb.SearchResultsPagination
+	EndCursor  *string
 }

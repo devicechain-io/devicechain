@@ -260,6 +260,7 @@ func (r *SchemaResolver) BucketedMeasurements(ctx context.Context, args struct {
 // while the device belonged to one of their customers (StateChangeEvent.ScopedBy).
 func (r *SchemaResolver) StateChangeEvents(ctx context.Context, args struct {
 	Criteria EventSearchCriteriaInput
+	After    *string
 }) (*StateChangeEventSearchResultsResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.EventRead); err != nil {
 		return nil, err
@@ -270,6 +271,7 @@ func (r *SchemaResolver) StateChangeEvents(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	criteria.After = args.After
 	found, err := api.StateChangeEvents(ctx, criteria)
 	if err != nil {
 		return nil, err

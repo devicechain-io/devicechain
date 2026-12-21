@@ -153,6 +153,8 @@ type SearchResultsPagination {
 	pageEnd: Int
 	"""Number of records matching the criteria across all pages."""
 	totalRecords: Int
+	"""Whether another page follows this one. Set by cursor reads; null in page-number mode."""
+	hasMore: Boolean
 }
 
 # The input analogue of the pageNumber/pageSize pair the search-criteria inputs carry
@@ -2646,6 +2648,12 @@ type AlarmSearchResults {
     results: [Alarm!]!
     """Where this page sits in the full result set."""
     pagination: SearchResultsPagination!
+    """
+    In cursor mode, the cursor of the last row on this page (null on an empty page and in
+    page-number mode). Pass it as after to read the next page; pagination.hasMore, not this
+    field, says whether there is one.
+    """
+    endCursor: String
 }
 
 """
@@ -8308,6 +8316,18 @@ type Query {
     alarms(
         """The facets the listed alarms must match, and the page to return."""
         criteria: AlarmSearchCriteria!
+        """
+        Omit for page-number paging (unchanged). Pass an empty string to start cursor paging
+        at pageNumber 1, then pass endCursor from the previous page with the same filters; a
+        cursor from another tenant, another query or other filters is refused. Cursor pages
+        ignore pageNumber and continue strictly after the saved (raised time, ID) in descending
+        order, so the continuation survives inserts and a boundary alarm that is cleared or
+        raised again. A live read is not a snapshot: an alarm raised again after its page was read is
+        not listed a second time, and one raised again before its page is reached moves to the
+        newest end, past the cursor, and is missed. Pagination positions are relative to the cursor page, and
+        hasMore says whether to continue.
+        """
+        after: String
     ): AlarmSearchResults!
     """
     Lists alarm disposition labels, newest labelled cycle first: every labelled cycle, including

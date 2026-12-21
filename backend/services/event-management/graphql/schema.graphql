@@ -321,6 +321,12 @@ type StateChangeEventSearchResults {
     results: [StateChangeEvent!]!
     """Where this page sits within all matching transitions."""
     pagination: SearchResultsPagination!
+    """
+    In cursor mode, the cursor of the last row on this page (null on an empty page and in
+    page-number mode). Pass it as after to read the next page; pagination.hasMore, not this
+    field, says whether there is one.
+    """
+    endCursor: String
 }
 
 """One page of measurement events."""
@@ -866,6 +872,16 @@ type Query {
     stateChangeEvents(
         """Filters and page to return."""
         criteria: EventSearchCriteria!
+        """
+        Omit for page-number paging (unchanged). Pass an empty string to start cursor paging at
+        pageNumber 1, then pass endCursor from the previous page with the same filters; a cursor
+        from another tenant, another query or other filters is refused. Cursor pages ignore
+        pageNumber and continue strictly after the saved (occurred time, event ID, state, session
+        ID) in descending order, so inserts between pages never shift a page. pageStart/pageEnd
+        describe this page (1..returned count), totalRecords still counts all matching
+        transitions unless includeTotal is false, and hasMore says whether to continue.
+        """
+        after: String
     ): StateChangeEventSearchResults!
     """
     Aggregates measurements into fixed-width time buckets (average, minimum, maximum, sum and
