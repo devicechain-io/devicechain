@@ -790,6 +790,14 @@ export interface CommandRow {
 }
 ```
 
+## `.:CommandSendOptions`
+
+```ts
+export interface CommandSendOptions {
+    token?: string;
+}
+```
+
 ## `.:CommandSnapshot`
 
 ```ts
@@ -1039,7 +1047,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     can(authority: string): boolean;
     acknowledgeAlarm(alarmToken: string): Promise<void>;
     clearAlarm(alarmToken: string): Promise<void>;
-    sendCommand(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch>;
+    sendCommand(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch>;
     private reconcileAlarms;
     private reconcileCommands;
     disposeAll(): void;
@@ -3219,7 +3227,7 @@ export declare const WIDGET_TYPES: readonly [
 export interface WidgetActions {
     acknowledgeAlarm(alarmToken: string): Promise<void>;
     clearAlarm(alarmToken: string): Promise<void>;
-    sendCommand?(deviceToken: string, name: string, payload?: string): Promise<CommandDispatch>;
+    sendCommand?(deviceToken: string, name: string, payload?: string, options?: CommandSendOptions): Promise<CommandDispatch>;
     can(authority: string): boolean;
 }
 ```
