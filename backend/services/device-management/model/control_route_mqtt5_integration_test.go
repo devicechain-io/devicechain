@@ -42,7 +42,11 @@ func TestClaimsV20DMRouteMQTT5Postgres(t *testing.T) {
 		row, err := api.CloseDeviceRoute(ctx, RouteMQTT5, "ops", "retire MQTT 5 downlinks")
 		done <- closed{row, err}
 	}()
-	time.Sleep(100 * time.Millisecond)
+	// The closure is queued behind the reader's shared lock before the reader answers.
+	require.Eventually(t, func() bool {
+		var waiting int64
+		return sys.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Row().Scan(&waiting) == nil && waiting > 0
+	}, 400*time.Millisecond, 5*time.Millisecond, "the closure did not wait for the reader")
 	var answered time.Time
 	require.NoError(t, reader.Raw("SELECT clock_timestamp()").Row().Scan(&answered))
 	require.NoError(t, reader.Commit().Error)
