@@ -499,8 +499,10 @@ See [Connecting a Device](/guides/connecting-a-device).
 ### Replacement
 
 **Replacement** is for swapping the hardware: a unit has failed and a new one takes its place.
-The device keeps its identity, history, alarms, assignments and group membership. Only the
-credentials change.
+The device keeps its identity, history, alarms, assignments and group membership. Two things
+change: every credential the old unit could use is disabled and a new one is issued for the new
+unit, and the old unit's [eSIM inventory](#esim-inventory) is cleared until the new unit reports
+its own or an operator records it.
 
 **Replacing a unit is not available in this release.** The tab shows a notice and the
 **Replace unit** button is disabled, and the API refuses the request. Replacement comes back once

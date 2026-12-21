@@ -537,7 +537,9 @@ Consulta [Conectar un dispositivo](../guides/connecting-a-device.md).
 
 **Sustitución** sirve para cambiar el hardware: una unidad falló y otra ocupa su lugar. El
 dispositivo conserva su identidad, su historial, sus alarmas, sus asignaciones y su pertenencia a
-grupos. Solo cambian las credenciales.
+grupos. Cambian dos cosas: se deshabilitan todas las credenciales que podía usar la unidad anterior
+y se emite una nueva para la unidad nueva, y se borra el [inventario eSIM](#esim-inventory) de la
+unidad anterior hasta que la unidad nueva informe el suyo o un operador lo registre.
 
 **La sustitución de una unidad no está disponible en esta versión.** La pestaña muestra un aviso,
 el botón **Sustituir unidad** está deshabilitado y la API rechaza la solicitud. La sustitución
