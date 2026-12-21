@@ -56,6 +56,7 @@ type providerRollout struct {
 	chart    *chart.Chart
 	phases   [4]phaseRender
 	last     *release.Release
+	view     *releaseView // see releaseView
 	phase    providerInstallPhase
 	before   providerReceipt
 	started  bool
@@ -85,7 +86,7 @@ func newProviderRollout(o ProviderInstallOptions, p providerPlan, c providerInst
 	}
 	issuer, _ := url.Parse(p.Issuer)
 	console, _ := url.Parse(strings.TrimSuffix(p.Callback, builtinProviderCallback))
-	r := &providerRollout{o: o, p: p, c: c, img: img, chart: ch, timeout: helmTimeout,
+	r := &providerRollout{o: o, p: p, c: c, img: img, chart: ch, timeout: helmTimeout, view: &releaseView{},
 		fence:  &providerInstallFence{k: c.typed, uid: p.ClusterUID},
 		routes: providerRoutes(issuer, console)}
 	r.probe, r.external, r.verify = r.probeEndpoint, r.outside, r.prepared

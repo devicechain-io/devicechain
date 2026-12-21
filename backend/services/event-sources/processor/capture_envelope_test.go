@@ -485,6 +485,16 @@ func TestHTTPBusyTenantGroupCommitAnswersAfterTheEnvelopePubAck(t *testing.T) {
 type beatAck struct {
 	recordingAck
 	progress atomic.Int32
+	acked    chan struct{} // optional buffered notification
+}
+
+func (a *beatAck) Ack() error {
+	err := a.recordingAck.Ack()
+	select {
+	case a.acked <- struct{}{}:
+	default:
+	}
+	return err
 }
 
 func (a *beatAck) InProgress() error { a.progress.Add(1); return nil }
@@ -499,31 +509,42 @@ func TestCaptureMembersAreBeatenWhileTheirRoundsRetryAndARedeliveryStoresNothing
 	key, _, _ := messaging.RoundKeyOf("acme", 1, at)
 	r0 := messaging.EnvelopeDedupID(captureDedupKind, "acme", key.Source(), 0)
 	r1 := messaging.EnvelopeDedupID(captureDedupKind, "acme", key.Source(), 1)
+	const rejections = 3
 	b.mu.Lock()
-	b.failN[r0], b.failN[r1] = 3, 3
+	b.failN[r0], b.failN[r1] = rejections, rejections
 	b.mu.Unlock()
 
 	es := envSource(t, b)
 	es.ce.engine.SetBeatEvery(time.Millisecond)
 	mk := func(seq uint64, delivered int) (messaging.Message, *beatAck) {
-		a := &beatAck{}
+		a := &beatAck{acked: make(chan struct{}, 1)}
 		return envCaptured("acme", seq, delivered, at, a), a
 	}
+	waitForRejection := func(roundID string) {
+		require.Eventually(t, func() bool {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return b.failN[roundID] < rejections
+		}, 2*time.Second, time.Millisecond, "round %s was never rejected", roundID)
+	}
+	// Each rejection confirms the preceding group has closed.
 	m1, a1 := mk(1, 1)
 	es.handle(m1)
-	time.Sleep(40 * time.Millisecond) // a separate group: round 1 (quiet tenant, no company)
+	waitForRejection(r0)
 	m2, a2 := mk(2, 1)
 	es.handle(m2)
-	time.Sleep(50 * time.Millisecond)
+	waitForRejection(r1)
 	// seq 1 is redelivered while rounds 0 and 1 are both still in retry.
 	m1b, a1b := mk(1, 2)
 	es.handle(m1b)
 
+	const ackTimeout = 10 * time.Second // the former 2-second poll plus 8-second fallback
 	for _, a := range []*beatAck{a1, a2, a1b} {
-		require.True(t, a.settled(t) || func() bool {
-			time.Sleep(8 * time.Second)
-			return a.counts() > 0
-		}(), "a source was never acked once the rounds landed")
+		select {
+		case <-a.acked:
+		case <-time.After(ackTimeout):
+			t.Fatal("a source was never acked once the rounds landed")
+		}
 	}
 	assert.Positive(t, a1.progress.Load(), "the walk kept the captured message alive")
 	assert.Positive(t, a2.progress.Load(), "the walk kept the captured message alive")

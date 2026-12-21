@@ -92,6 +92,18 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 				}
 			}
 		}
+		// Resume, ABORT and every later step refuse an open request whose route is lost, so name
+		// the cause rather than leave the operation looking merely slow. A queued return waits
+		// behind the same request and shows the same blocker.
+		if recovery == nil && row.FinishedAt == nil {
+			lost, err := c.placementLost(ctx, db, key.tenant, row)
+			if err != nil {
+				return err
+			}
+			if lost {
+				stopped = append(stopped, placementChangedBlocker)
+			}
+		}
 		// The tenant view must expose an outstanding decision. A retry of
 		// the queued ID still returns its own status.
 		showQueue := key.id == "" && !aborting || key.id != "" && row.RequestID != key.id
@@ -173,19 +185,22 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			return err
 		}
 		for _, undo := range later {
-			if undo.Phase != abortedActivation || undo.FinishedAt == nil || undo.Target != control.ModeShadow || undo.PlacementGroup != row.PlacementGroup {
+			if undo.Phase != abortedActivation || undo.FinishedAt == nil || undo.Target != control.ModeShadow {
 				return nil
 			}
 			if _, _, err := c.proofs(db, undo); err != nil {
 				return err
 			}
 		}
-		place, err := c.store.activationPlacement(ctx, db, key.tenant)
+		// The release and every restoration after it must sit on one unbroken interval of the
+		// route the tenant has now. The same group today does not prove the tenant never left it.
+		lost, err := c.placementLost(ctx, db, key.tenant, append([]journalRequest{row}, later...)...)
 		if err != nil {
 			return err
 		}
-		if ok, err := row.continuous(db, place); err != nil || !ok {
-			return err
+		if lost {
+			status.Blockers = append(status.Blockers, placementChangedBlocker)
+			return nil
 		}
 		status.Active, status.Fenced, status.Effective = true, false, control.ModeEnforce
 		return nil
@@ -194,6 +209,29 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		return nil, err
 	}
 	return out, nil
+}
+
+// placementChangedBlocker names an operation whose pinned route was lost: the tenant moved, or
+// no placement history covers the pin. Nothing in user-management can restore that continuity.
+var placementChangedBlocker = cj.ReadinessBlocker{Area: cj.UserManagement, Code: "PLACEMENT_CHANGED"}
+
+// placementLost reports whether any of the requests has lost continuity with the tenant's route
+// as this read sees it. Missing history counts as lost.
+func (c *Coordinator) placementLost(ctx context.Context, db *gorm.DB, tenant string, rows ...journalRequest) (bool, error) {
+	place, err := c.store.activationPlacement(ctx, db, tenant)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		ok, err := r.continuous(db, place)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // recoveryStatus reports a tenant whose state only the owning services can move on, or nil.

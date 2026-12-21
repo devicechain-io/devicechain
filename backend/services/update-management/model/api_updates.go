@@ -528,13 +528,8 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	if facts.Disabled {
 		return nil, refuse(CodeDeviceDisabled, "device %q is disabled; enable it before assigning an update", deviceToken)
 	}
-	var compatible []string
-	if err := json.Unmarshal(artifact.CompatibleProfiles, &compatible); err != nil {
-		return nil, fmt.Errorf("artifact %q has an unreadable compatibleProfiles document: %w", artifact.Token, err)
-	}
-	if facts.Profile == "" || !slices.Contains(compatible, facts.Profile) {
-		return nil, refuse(CodeIncompatibleProfile,
-			"device %q (profile %q) is not on artifact %q's compatible profile list", deviceToken, facts.Profile, artifact.Token)
+	if err := checkAssignmentProfile(artifact, deviceToken, facts.Profile); err != nil {
+		return nil, err
 	}
 
 	var view *UpdateAssignmentView
@@ -549,7 +544,7 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		if !available {
 			return refuse(CodeArtifactNotAvailable, "artifact %q is no longer available", artifact.Token)
 		}
-		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts)
+		v, err := api.assignInTx(ctx, tx, deviceToken, artifact, facts, assignmentReuseCurrent)
 		view = v
 		return err
 	})
@@ -565,6 +560,26 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	return view, nil
 }
 
+func assignmentProfiles(artifact *Artifact) ([]string, error) {
+	var profiles []string
+	if err := json.Unmarshal(artifact.CompatibleProfiles, &profiles); err != nil {
+		return nil, fmt.Errorf("artifact %q has an unreadable compatibleProfiles document: %w", artifact.Token, err)
+	}
+	return profiles, nil
+}
+
+func checkAssignmentProfile(artifact *Artifact, deviceToken, profile string) error {
+	profiles, err := assignmentProfiles(artifact)
+	if err != nil {
+		return err
+	}
+	if profile == "" || !slices.Contains(profiles, profile) {
+		return refuse(CodeIncompatibleProfile,
+			"device %q (profile %q) is not on artifact %q's compatible profile list", deviceToken, profile, artifact.Token)
+	}
+	return nil
+}
+
 // lockAvailableArtifact rechecks the preflight read and holds the row through
 // commit. PostgreSQL lets dispatchers share the lock but retirement must wait.
 func lockAvailableArtifact(tx *gorm.DB, id uint) (bool, error) {
@@ -576,8 +591,16 @@ func lockAvailableArtifact(tx *gorm.DB, id uint) (bool, error) {
 	return len(found) == 1, res.Error
 }
 
+type assignmentMode int
+
+const (
+	assignmentReuseCurrent assignmentMode = iota
+	assignmentCreateOnly
+	assignmentCreateSigned
+)
+
 func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string, artifact *Artifact,
-	facts DeviceFacts) (*UpdateAssignmentView, error) {
+	facts DeviceFacts, mode assignmentMode) (*UpdateAssignmentView, error) {
 	// Without an identity we cannot prove this writer may replace any current assignment.
 	if facts.Incarnation == 0 {
 		return nil, refuse(CodeDeviceLookupUnavailable, "device %q has no known incarnation", deviceToken)
@@ -613,7 +636,7 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 			return nil, fmt.Errorf("update assignment %q has no attempt row", cur.Token)
 		}
 		if assignmentIsForDevice(cur, facts) && !ota.State(at[0].State).Terminal() {
-			if cur.ArtifactId == artifact.ID {
+			if mode == assignmentReuseCurrent && cur.ArtifactId == artifact.ID {
 				v := &UpdateAssignmentView{Assignment: cur, Attempt: at[0], Artifact: *artifact}
 				if cur.SignatureId.Valid {
 					pins, err := api.pinsOf(tx, []UpdateAssignment{cur})
@@ -658,6 +681,9 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	pin, err := api.pinSignature(tx, artifact)
 	if err != nil {
 		return nil, err
+	}
+	if pin == nil && mode == assignmentCreateSigned {
+		return nil, ErrOTASignedArtifactRequired
 	}
 	if pin == nil && !api.AllowUnverified {
 		// The trust the gate read was derived outside this transaction; the signer behind it was

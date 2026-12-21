@@ -429,7 +429,8 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 	dp := matches[0]
 	var evictions []membershipEviction
 	var changed bool
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		locked, err := lockProfile(tx, dp.ID)
 		if err != nil {
 			return err
@@ -494,7 +495,7 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 			return err
 		}
 		return tx.Unscoped().Delete(dp).Error
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled)...)
 	if err != nil {
 		return false, mapAutomationReviewGuard(err)
 	}
