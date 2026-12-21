@@ -325,7 +325,7 @@ func (r *providerRun) run(ctx context.Context, out io.Writer, seed func(*provide
 	if err != nil {
 		return err
 	}
-	if s.install != nil {
+	if s.install != nil || o.Operation == "restore" && s.offline != nil {
 		if err := s.authenticate(ctx, fp); err != nil {
 			return err
 		}
@@ -437,6 +437,10 @@ func (r *providerRun) seed(ctx context.Context, key, fp string, out io.Writer) e
 			}
 		}
 		if err = r.publish(ctx, key); err != nil {
+			return err
+		}
+		if restore {
+			_, err = fmt.Fprintln(out, "Provider restored offline. Review grants and revocations, then run provider install with this request and escrow.")
 			return err
 		}
 		_, err = fmt.Fprintln(out, "Provider Secrets prepared. Apply the verified provider release separately. Enrollment and explicit project grants are required.")

@@ -430,15 +430,19 @@ func TestProviderGatewayBindings(t *testing.T) {
 	cm, err := cms.Get(ctx, refs[0].(map[string]any)["name"].(string), metav1.GetOptions{})
 	require.NoError(t, err)
 	frozen := cm.Immutable
+	// Inject customer-side changes outside dcctl's write recorder. A
+	// replacement with the same CA must still fail the pinned version.
+	configs := v1.SchemeGroupVersion.WithResource("configmaps")
+	original := cm.DeepCopy()
 	cm.Immutable = nil
-	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	require.NoError(t, f.k.Tracker().Update(configs, cm, "fleet"))
 	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
 	cm.Immutable = frozen
-	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	cm.UID = "replacement"
+	require.NoError(t, f.k.Tracker().Update(configs, cm, "fleet"))
+	require.ErrorContains(t, r.backendTLS(ctx, g), "BackendTLSPolicy")
+	require.NoError(t, f.k.Tracker().Update(configs, original, "fleet"))
 	r.policyCA = "" // the repaired ConfigMap is a new version, and a run accepts only one
-	f.writes = nil  // this test's own two updates
 	require.NoError(t, r.backendTLS(ctx, g))
 	gw := rolloutGateway()
 	tls := gw.Object["spec"].(map[string]any)["listeners"].([]any)[1].(map[string]any)["tls"].(map[string]any)

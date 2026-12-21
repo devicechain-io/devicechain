@@ -28,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	kt "k8s.io/client-go/testing"
 	certutil "k8s.io/client-go/util/cert"
@@ -619,4 +620,34 @@ func TestInstallLostIntentReply(t *testing.T) {
 	h.noWrites(t)
 	h.o.Escrow = files[0]
 	require.NoError(t, h.run(t))
+}
+
+// The API server's reply to a Lease create is not dcctl's to print: it can
+// echo anything the server or an intermediary put there. Name the problem in
+// dcctl's own words, keeping only a held lock's coordinates.
+func TestProviderLeaseErrorsAreDcctlsOwnWords(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"internal", apierrors.NewInternalError(errors.New(providerDryRunCanary)), "cannot acquire dcctl cluster lease. Check the management cluster and retry"},
+		{"forbidden", apierrors.NewForbidden(schema.GroupResource{Group: "coordination.k8s.io", Resource: "leases"}, providerDryRunCanary, errors.New(providerDryRunCanary)), "cannot create Leases"},
+		{"transport", errors.New(providerDryRunCanary), "cannot acquire dcctl cluster lease. Check the management cluster and retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newInstallHarness(t)
+			ctx := t.Context()
+			f := &providerInstallFence{k: h.k, uid: h.p.ClusterUID}
+			require.NoError(t, f.inspect(ctx, h.p, h.o.Request, "install", "v2.0.0"))
+			h.k.PrependReactor("create", "leases", func(kt.Action) (bool, runtime.Object, error) {
+				return true, nil, tc.err
+			})
+			err := f.acquire(ctx, h.o.Context)
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), providerDryRunCanary)
+			require.ErrorContains(t, err, tc.want)
+			require.Nil(t, f.claim)
+		})
+	}
 }

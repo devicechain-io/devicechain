@@ -153,6 +153,37 @@ Si usas un emisor externo, registra el origen exacto de la consola seguido de
 de sesión externo antes de depender de él. Si el emisor rechaza al cliente, usa el código
 de error de la página de inicio de sesión para revisar el ID del cliente y la URI de redirección.
 
+## Desinstalar y volver a conectar un proveedor {#provider-uninstall}
+
+Usa el dcctl v2.0 correspondiente a la instalación publicada con dcctl. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker.
+
+```sh
+dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
+  --plan provider.json --request remove-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+dcctl retira las dos rutas, verifica el cierre del Gateway, elimina las cargas del proveedor y comprueba la ausencia de controladores, pods, Services, políticas, ServiceAccount y configuración del broker. El observador sigue activo. El comando enumera el namespace, el historial de Helm, las bases de identidad y Fleet, la PVC, el archivo de custodia, los Secrets generados y los dos registros de propiedad que conserva. La desinstalación del observador se bloquea mientras haya estado del proveedor. Si se interrumpe, mantén el tráfico cerrado y repite la solicitud. dcctl cierra primero las rutas que registró la ejecución interrumpida, antes de leer el plan, los archivos o las bases de datos, así que el reintento cierra el tráfico aunque no estén disponibles. Investiga cualquier discrepancia de UID antes de seguir. La desinstalación se detiene antes de borrar nada si un Secret conservado, la PVC del broker o alguno de los dos ConfigMaps de propiedad tiene una referencia de propietario, porque al borrar el propietario se borraría también. Quita la referencia y reintenta.
+
+Para volver a conectar el mismo dominio, reutiliza el plan y los archivos con una solicitud nueva. Omite la contraseña de registro, también con `--dry-run`. Cada solicitud se usa una sola vez: dcctl rechaza cualquier solicitud que ya se haya ejecutado, incluidas desinstalaciones o reconexiones anteriores. dcctl autentica el estado conservado, prepara las cargas en privado y verifica los endpoints antes de publicar. Cada reconexión usa una clave de navegador nueva y otro directorio de sesiones en el mismo volumen del broker. Comprueba el espacio disponible. Los usuarios vuelven a iniciar sesión.
+
+En esta versión, la desinstalación solo parte de una instalación que no se haya actualizado ni haya rotado ninguna credencial. dcctl rechaza cualquier otra antes de cambiar nada. Del mismo modo, la actualización y la rotación se rechazan tras una reconexión o una restauración sin conexión.
+
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request attach-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+### Retirada manual
+
+1. Completa la desinstalación del proveedor. Verifica las [copias emparejadas](./fleet-provider-databases.md#backup-and-restore) y guarda el plan, la revisión de Helm y los UID de `fleet-provider-lifecycle`. Detente si falta la prueba de propiedad o hay discrepancias. Condiciona las eliminaciones al UID y a la versión del recurso.
+2. Pide al DBA que retire solo los esquemas, permisos y marcadores verificados del proveedor. Esto elimina las cuentas, claves, historial de proyectos y permisos. Conserva las bases y los usuarios del cliente.
+3. Eliminar la PVC verificada retira el almacenamiento de sesiones. Revisa antes el volumen, la política de recuperación y las instantáneas con su responsable. Retirar los Secrets generados enumerados elimina las credenciales, la confianza, las claves del navegador y la semilla de instalación.
+4. En el namespace, retira al final los ConfigMaps de reserva y ciclo de vida. Así termina el seguimiento de propiedad y reanudación. Mantén el observador salvo que retires por separado su versión verificada y su historial. Conserva el Gateway, los certificados, los Secrets de entrada, los CRD compartidos y los objetos ajenos. Retira el archivo de custodia por separado según la política de conservación cuando las copias cifradas ya no lo necesiten.
+
 ## Desinstalar {#uninstall}
 
 ```bash

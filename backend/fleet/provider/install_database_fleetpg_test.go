@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,6 +121,19 @@ func newInstallFixture(t *testing.T) installFixture {
 // CI's PostgreSQL 17 operand server trusts every host connection, and the check
 // refuses a server that does not ask for a password. Ask for one on these two
 // databases only. The rest of the suite depends on the trust.
+//
+// pg_hba.conf is one file for the whole server, and fixtures in parallel
+// subtests overlap. Each one registers its own line, and the file is always
+// rewritten as every registered line over the original. A fixture that ends
+// removes only its own line: restoring the file it read would drop the line
+// of a fixture that started after it and is still running.
+var hba struct {
+	sync.Mutex
+	original string
+	saved    bool
+	lines    map[string]string
+}
+
 func (f installFixture) requirePasswords(t *testing.T) {
 	t.Helper()
 	trusts := func() bool {
@@ -145,18 +159,46 @@ func (f installFixture) requirePasswords(t *testing.T) {
 			if err := tx.Exec("SELECT lo_export(?::oid, current_setting('hba_file'))", id).Error; err != nil {
 				return err
 			}
-			return tx.Exec("SELECT lo_unlink(?::oid)", id).Error
+			if err := tx.Exec("SELECT lo_unlink(?::oid)", id).Error; err != nil {
+				return err
+			}
+			return tx.Exec("SELECT pg_reload_conf()").Error
 		})
 	}
-	var before string
-	require.NoError(t, db.Raw("SELECT pg_read_file(current_setting('hba_file'))").Row().Scan(&before))
+	// Called with hba held.
+	rewrite := func() error {
+		keys := make([]string, 0, len(hba.lines))
+		for k := range hba.lines {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		for _, k := range keys {
+			b.WriteString(hba.lines[k])
+		}
+		b.WriteString(hba.original)
+		return write(b.String())
+	}
+	key := f.Fleet.Database
+	hba.Lock()
+	if !hba.saved {
+		require.NoError(t, db.Raw("SELECT pg_read_file(current_setting('hba_file'))").Row().Scan(&hba.original))
+		hba.saved, hba.lines = true, map[string]string{}
+	}
+	hba.lines[key] = "host " + f.Identity.Database + "," + f.Fleet.Database + " " + f.Identity.Database + "," + f.Identity.Database + "_user-management," +
+		f.Fleet.Database + "," + f.Fleet.Database + "_fleet all scram-sha-256\n"
+	err := rewrite()
+	hba.Unlock()
+	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, write(before))
-		require.NoError(t, db.Exec("SELECT pg_reload_conf()").Error)
+		hba.Lock()
+		defer hba.Unlock()
+		delete(hba.lines, key)
+		require.NoError(t, rewrite())
+		if len(hba.lines) == 0 {
+			hba.saved = false
+		}
 	})
-	require.NoError(t, write("host "+f.Identity.Database+","+f.Fleet.Database+" "+f.Identity.Database+","+f.Identity.Database+"_user-management,"+
-		f.Fleet.Database+","+f.Fleet.Database+"_fleet all scram-sha-256\n"+before))
-	require.NoError(t, db.Exec("SELECT pg_reload_conf()").Error)
 	require.Eventually(t, func() bool { return !trusts() }, 10*time.Second, 50*time.Millisecond)
 }
 

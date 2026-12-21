@@ -41,6 +41,21 @@ func (r *providerRun) offlineLifecycle(ctx context.Context, c providerInstallClu
 	if err != nil || !observerRelease(last, p.Namespace) || last.Namespace != p.Namespace || last.Info == nil || last.Info.Status != release.StatusDeployed || fleetProviderEnabled(last) {
 		return errRevision
 	}
+	var target *providerRollout
+	if kind == "restore" {
+		img, problems := providerInstallImages(StampedReleaseManifest())
+		if len(problems) > 0 {
+			return errors.Join(problems...)
+		}
+		target, err = newProviderRollout(ProviderInstallOptions{ProviderOptions: o}, p, c, img)
+		if err != nil {
+			return err
+		}
+		target.fence = f
+		if err = target.readRevision(ctx); err != nil || target.phase != providerObserverPhase {
+			return errRevision
+		}
+	}
 	f.observer = func(ctx context.Context) error {
 		now, e := history(ctx).Last(FleetManagerReleaseName)
 		if e != nil || !reflect.DeepEqual(last, now) || !c.ownsObserver(ctx, p.Namespace) {
@@ -49,9 +64,12 @@ func (r *providerRun) offlineLifecycle(ctx context.Context, c providerInstallClu
 		if obj, e := r.s.api.Get(ctx, helmReleaseSecretName(last.Name, last.Version), metav1.GetOptions{}); e != nil || obj.DeletionTimestamp != nil || f.lifecycle.current != nil && obj.UID != f.lifecycle.state.RevisionUID {
 			return errRevision
 		}
-		if kind == "restore" {
+		if target != nil {
+			if _, e := target.ownership(ctx); e != nil {
+				return e
+			}
 			claims, e := r.k.CoreV1().PersistentVolumeClaims(p.Namespace).List(ctx, metav1.ListOptions{Limit: 1})
-			if e != nil || len(claims.Items) != 0 {
+			if e != nil || claims.Continue != "" || len(claims.Items) != 0 || providerGone(ctx, r.k, p.Namespace) != nil {
 				return errors.New("restore requires an isolated namespace with fresh broker storage")
 			}
 		}
@@ -65,6 +83,9 @@ func (r *providerRun) offlineLifecycle(ctx context.Context, c providerInstallClu
 		return err
 	}
 	err = r.connect(ctx)
+	if err == nil {
+		err = r.checkRestore(ctx, &before)
+	}
 	r.close()
 	if err != nil {
 		return err
@@ -97,11 +118,14 @@ func (r *providerRun) offlineHeld(ctx context.Context, before providerReceipt, o
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(live, before) {
-		return errReceipt
-	}
 	if err = r.connect(ctx); err != nil {
 		return err
+	}
+	if err = r.checkRestore(ctx, &live); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(live, before) {
+		return errReceipt
 	}
 	l := f.lifecycle
 	if err = l.start(ctx, live); err != nil {
@@ -110,6 +134,11 @@ func (r *providerRun) offlineHeld(ctx context.Context, before providerReceipt, o
 	if l.state.Operation.Phase == completedPhase {
 		_, err = io.WriteString(out, "Provider offline operation already completed. Check the original receipt before proceeding.\n")
 		return err
+	}
+	if r.o.Operation == "restore" {
+		if err = r.restoreIntent(ctx, live.EscrowFingerprint); err != nil {
+			return err
+		}
 	}
 	if err = r.run(ctx, out, (*providerRun).seed); err != nil {
 		return err
@@ -134,10 +163,7 @@ func (r *providerRun) offlineInventory(ctx context.Context, revision int) (provi
 	if restore && l.current == nil && len(s.Objects) > 0 {
 		return s, errCustody
 	}
-	if s.Objects["Secret/fleet-provider-intent"] != "" {
-		if restore {
-			return s, errCustody
-		}
+	if !restore && s.Objects["Secret/fleet-provider-intent"] != "" {
 		r.o.Operation = "resume"
 	}
 	o := r.o
@@ -152,6 +178,13 @@ func (r *providerRun) offlineInventory(ctx context.Context, revision int) (provi
 	}
 	if restore {
 		s.EscrowFingerprint = fp
+		if s.Objects["Secret/fleet-provider-intent"] != "" {
+			if e = r.s.authenticate(ctx, fp); e != nil {
+				return s, e
+			}
+		} else if len(s.Objects) > 0 {
+			return s, errCustody
+		}
 	}
 	if o.Operation == "resume" {
 		ticket, e := r.s.api.Get(ctx, "fleet-provider-intent", metav1.GetOptions{})

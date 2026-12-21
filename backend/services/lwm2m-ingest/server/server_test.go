@@ -261,7 +261,7 @@ func TestIdleTimeoutReapsWhenConfigured(t *testing.T) {
 // server-side remote address (which pion rebinds only after a validated CID record),
 // so a test can distinguish "same session, roamed" from "new handshake" and can assert
 // that an unvalidated record does not redirect the peer.
-func pionEchoServer(t *testing.T, cidLen int) (addr *net.UDPAddr, accepts func() int, serverRemote func() net.Addr, stop func()) {
+func pionEchoServer(t *testing.T, cidLen int, beforeEcho func([]byte)) (addr *net.UDPAddr, accepts func() int, serverRemote func() net.Addr, stop func()) {
 	t.Helper()
 	cfg := Config{Credentials: map[string][]byte{testIdentity: testPSK}, CIDLength: cidLen, MaxSessions: 10}
 	l, err := piondtls.Listen("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, buildServerDTLSConfig(cfg, nil))
@@ -292,6 +292,9 @@ func pionEchoServer(t *testing.T, cidLen int) (addr *net.UDPAddr, accepts func()
 					n, err := dc.Read(buf)
 					if err != nil {
 						return
+					}
+					if beforeEcho != nil {
+						beforeEcho(buf[:n])
 					}
 					_, _ = dc.Write(buf[:n])
 				}
@@ -366,26 +369,50 @@ func exchange(t *testing.T, conn *piondtls.Conn, phase, msg string) (bool, strin
 // session.
 func TestCidRoamingSurvivesAddressChange(t *testing.T) {
 	t.Run("cid on: session survives the address change", func(t *testing.T) {
-		addr, accepts, serverRemote, stop := pionEchoServer(t, 8)
+		const postRoam = "after-roam"
+		echoReady := make(chan struct{})
+		releaseEcho := sync.OnceFunc(func() { close(echoReady) })
+		addr, accepts, serverRemote, stop := pionEchoServer(t, 8, func(payload []byte) {
+			if string(payload) == postRoam {
+				<-echoReady
+			}
+		})
 		defer stop()
+		defer releaseEcho()
 		conn, rc := pionClient(t, addr, 8)
 		defer conn.Close()
 
 		ok, detail := exchange(t, conn, "pre-roam", "hello")
 		require.True(t, ok, "pre-roam exchange should work: %s", detail)
-		require.Eventually(t, func() bool { return accepts() == 1 }, 2*time.Second, 20*time.Millisecond)
-		before := serverRemote()
+		require.Equal(t, 1, accepts())
 
 		rc.roam(t)
+		wantPeer := rc.LocalAddr().String()
+		require.NotEqual(t, wantPeer, serverRemote().String(), "roam must change the source address")
 
-		ok, detail = exchange(t, conn, "post-roam", "after-roam")
-		require.True(t, ok, "post-roam exchange should work over the same session: %s", detail)
+		// Pion can publish the decrypted request to Read before committing the
+		// peer address. Hold the fixture's echo until the same session has
+		// rebound, so the reply goes to the new socket even if Read wins.
+		require.NoError(t, conn.SetWriteDeadline(time.Now().Add(2*time.Second)))
+		_, err := conn.Write([]byte(postRoam))
+		require.NoError(t, err, "post-roam write")
+		deadline := time.Now().Add(2 * time.Second)
+		require.NoError(t, conn.SetReadDeadline(deadline))
+		require.Eventually(t, func() bool {
+			return serverRemote().String() == wantPeer
+		}, time.Until(deadline), time.Millisecond, "server should rebind to %s", wantPeer)
+		releaseEcho()
+
+		buf := make([]byte, len(postRoam))
+		n, err := conn.Read(buf)
+		require.NoError(t, err, "post-roam echo should arrive over the same session")
+		require.Equal(t, postRoam, string(buf[:n]))
 		assert.Equal(t, 1, accepts(), "no new handshake — the session was routed by Connection ID")
-		assert.NotEqual(t, before.String(), serverRemote().String(), "server should have rebound to the new source address")
+		assert.Equal(t, wantPeer, serverRemote().String(), "server should keep the new source address")
 	})
 
 	t.Run("cid off: the address change strands the session (negative control)", func(t *testing.T) {
-		addr, accepts, _, stop := pionEchoServer(t, 0)
+		addr, accepts, _, stop := pionEchoServer(t, 0, nil)
 		defer stop()
 		conn, rc := pionClient(t, addr, 0)
 		defer conn.Close()
@@ -416,7 +443,7 @@ func TestCidRoamingSurvivesAddressChange(t *testing.T) {
 // so neither moves the peer address. This exercises the property, rather than passing
 // because the datagram never arrived.
 func TestUnvalidatedRecordDoesNotRedirect(t *testing.T) {
-	addr, _, serverRemote, stop := pionEchoServer(t, 8)
+	addr, _, serverRemote, stop := pionEchoServer(t, 8, nil)
 	defer stop()
 	conn, rc := pionClient(t, addr, 8)
 	defer conn.Close()
