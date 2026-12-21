@@ -526,6 +526,29 @@ func lockParentForReference[T any](tx *gorm.DB, id uint, kind, token string) err
 	return nil
 }
 
+// Refusals of a write that found its own row held while it held the parent the row names
+// (lockHeldParentRow). Nothing was written; reread and retry.
+var (
+	errDeviceBusy            = rdb.NewStaleWriteError("device")
+	errCommandDefinitionBusy = rdb.NewStaleWriteError("command definition")
+	errMetricDefinitionBusy  = rdb.NewStaleWriteError("metric definition")
+	errDetectionRuleBusy     = rdb.NewStaleWriteError("detection rule")
+)
+
+// lockHeldParentRow takes an existing row for a write that already holds a parent lock, and
+// refuses with busy instead of waiting. The order parent then child is not every writer's: a
+// tenant purge locks the devices and deletes the definitions first and their types and profiles
+// after, so a write that waited for the child while it held the parent could close a cycle with
+// it. Rolling back releases the parent, and the other writer goes on.
+func lockHeldParentRow[T any](tx *gorm.DB, id uint, strength string, busy *rdb.StaleWriteError) error {
+	var row T
+	err := tx.Clauses(clause.Locking{Strength: strength, Options: "NOWAIT"}).Select("id").First(&row, id).Error
+	if rdb.IsLockNotAvailable(err) {
+		return busy
+	}
+	return err
+}
+
 // readCommittedTx opens a PostgreSQL transaction at READ COMMITTED whatever the database
 // default, so a statement after a row lock sees what the lock waited for. Nested and
 // other-dialect transactions keep theirs.

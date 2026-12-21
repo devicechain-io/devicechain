@@ -561,14 +561,18 @@ profile, have no foreign key. So the write holds the parent FOR SHARE from a
 recheck by id to its commit (a device type re-point instead locks the old and
 the new profile FOR NO KEY UPDATE in the review guard, which refuses a new
 profile that is gone and skips only an old one that is, so a type left naming
-a deleted profile can still be cleared or re-pointed; the update also requires
+a deleted profile can still be cleared or re-pointed. Gone means not a live
+profile of the type's tenant. The review trigger looks a profile up by id
+alone, so where a soft-deleted or another tenant's row is still stored, the
+guard takes that row in the same id order and, if it carries a protection
+policy, journals the change as a break-glass with a fixed reason. The update also requires
 the type to still name the profile it read, so a re-point that lost a race to
 another re-point is refused with `ErrDeviceTypeProfileMoved` rather than have
 the review trigger lock, after the type, a profile the guard never ordered;
 a device re-type likewise holds its old type FOR SHARE after the guard's
 profile and updates only from that type, refusing with `ErrDeviceTypeMoved`
-if the type or the device moved, so every one of these takes profile, then
-type, then device),
+if the type or the device moved, or if the source was deleted once it had, so
+every one of these takes profile, then type, then device),
 and only a write that actually moves the row
 assigns the column: an update that restates the parent it already has writes
 nothing there, since the id it read may be one the row has since been moved
@@ -576,15 +580,26 @@ off and that has since been deleted. `DeleteDeviceType` takes the type, and
 `DeleteDeviceProfile` the profile, FOR NO KEY UPDATE, and only then counts
 (types and profiles) or deletes (definitions) what names it. Whichever comes
 second either refuses, finds the parent gone, or removes the row with it.
+A tenant purge takes rows in the order of its own plan: every device first,
+command and rule definitions and automation reviews before profiles,
+provisioning profiles and trust anchors before types. So a write never waits
+for one of those while it holds the parent. A definition, provisioning
+profile or review create writes its row first and takes the parent last. A
+device re-type and a definition reparent take their existing row NOWAIT under
+the parent, and refuse with a retryable stale-write error, having written
+nothing, if another transaction holds it. A device type create keeps the
+profile first, which is the purge's order too.
 Neither lock conflicts with a foreign-key check's KEY SHARE, so no insert of
 either release waits on a delete's lock while holding something the delete
 needs. PostgreSQL grants a new FOR SHARE past a waiting FOR NO KEY UPDATE, so
 `DeleteDeviceProfile` bounds its wait (statement_timeout, 5s) and returns
 `ErrDeviceProfileBusy`, having deleted nothing, rather than wait for
 overlapping writers without end. An automation review is inserted in a READ
-COMMITTED transaction that holds its profile FOR SHARE and finds its baseline
-activation again, so it is never written after the profile's delete removed
-the profile's unconsumed reviews. A review a v1.18 pod wrote after that delete
+COMMITTED transaction that then takes its profile FOR SHARE and, under that
+lock, checks that the baseline activation it was computed from is still
+stored. The baseline's contents are not read or compared again. A profile
+deleted meanwhile, or deleted and written back by a v1.18 pod without its
+activations, rolls the review back. A review a v1.18 pod wrote after that delete
 names a profile no listing resolves and cannot be consumed; the query below
 does not look for it.
 
@@ -599,10 +614,17 @@ them), the test lets the write finish, judges it as a write on a live device,
 deletes the device through `DeleteDevice`, and requires its credentials and
 relationship edges to have gone with it.
 
-That guarantee needs both sides on this release. A v1.18 profile, type or
-definition write takes no lock, and a v1.18 type delete counts before it
-locks. So while v1.18 pods run, either pairing can still leave a row naming a
-deleted parent. After the last v1.18 pod is gone, run this query on every
+That guarantee needs both sides on this release. A v1.18 provisioning-profile
+or definition write, and a v1.18 type create, take no lock on the parent. A
+v1.18 type re-point does lock the old profile it read and the new one, but
+does not check that the type still names the old one. A v1.18 type delete
+counts before it locks. So while v1.18 pods run, either pairing can still
+leave a row naming a deleted parent, and a stale v1.18 re-point can still
+deadlock: it holds the type when its trigger asks for the type's actual old
+profile, which a writer of this release may hold while it waits for the type.
+PostgreSQL ends that cycle with 40P01 for one of the two, not always the
+v1.18 one. The victim's transaction writes nothing. The survivor commits,
+which can be the stale assignment. This says nothing of other cycles. After the last v1.18 pod is gone, run this query on every
 database that holds the device-management schema. It is read-only, takes no
 row locks, and its lock and statement timeouts make it give up rather than
 wait behind DDL, so it is safe on a live instance. It lists every row naming
@@ -646,8 +668,8 @@ COMMIT;
 
 A provisioning profile it names is repaired by moving it to an existing type
 or deleting it; a device type by pointing it at an existing profile or
-clearing its profile (the guard skips the missing old profile for exactly
-this); a definition by deleting it. The query cannot detect a
+clearing its profile (the guard passes over an old profile that is gone,
+soft-deleted or another tenant's for exactly this); a definition by deleting it. The query cannot detect a
 parent that a v1.18 write re-inserted after its delete (the association
 upsert this release removes): that parent exists again, so nothing dangles,
 and it is repaired by deleting it again. It does not cover claims. Activation

@@ -110,13 +110,37 @@ func TestClaimsV20DMReviewNeverOutlivesItsProfilePostgres(t *testing.T) {
 		require.Zero(t, unconsumed(id), "no review names the deleted profile")
 	})
 
+	// A pod of the previous release saves a definition with the profile it read, which inserts a
+	// deleted profile again under its id. Its activations do not come back, so the review's
+	// baseline is gone although its profile is there.
+	t.Run("the profile is deleted and written back during the comparison", func(t *testing.T) {
+		id := seed("review-restored")
+		var hookErr error
+		comparer.during = func() {
+			comparer.during = nil
+			var stored DeviceProfile
+			if hookErr = sys.Where("tenant_id = ? AND id = ?", tenant, id).Take(&stored).Error; hookErr != nil {
+				return
+			}
+			if _, hookErr = api.DeleteDeviceProfile(deleter, "review-restored"); hookErr == nil {
+				hookErr = sys.Create(&stored).Error
+			}
+		}
+		creator, person := reviewIdentityIn(tenant, "review-creator")
+		_, err := api.RunAutomationReview(creator, person, input("review-restored"))
+		require.NoError(t, hookErr, "the profile was deleted and written back while the review compared")
+		require.Equal(t, int64(1), profiles(id), "the profile is there again under its id")
+		require.ErrorContains(t, err, "the baseline activation was removed while the review ran")
+		require.Zero(t, unconsumed(id), "no review names a baseline that is gone")
+	})
+
 	t.Run("the review insert wins", func(t *testing.T) {
 		id := seed("review-gone-race")
 		type pauseKey struct{}
 		var fired bool
 		var deleted chan error
 		hook := func(tx *gorm.DB) {
-			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "automation_reviews" {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || !takesParentShare(tx, "device_profiles") {
 				return
 			}
 			fired = true
@@ -134,9 +158,9 @@ func TestClaimsV20DMReviewNeverOutlivesItsProfilePostgres(t *testing.T) {
 			waitForRowWaiter(t, sys, returned, "the profile delete, while a review naming the profile was being written,",
 				writer, `%"device_profiles"%FOR NO KEY UPDATE%`)
 		}
-		creates := api.RDB.Database.Callback().Create()
-		require.NoError(t, creates.Before("gorm:create").Register("test:dm_review_profile_race", hook))
-		t.Cleanup(func() { _ = creates.Remove("test:dm_review_profile_race") })
+		queries := api.RDB.Database.Callback().Query()
+		require.NoError(t, queries.After("gorm:query").Register("test:dm_review_profile_race", hook))
+		t.Cleanup(func() { _ = queries.Remove("test:dm_review_profile_race") })
 		creator, person := reviewIdentityIn(tenant, "review-creator")
 		_, err := api.RunAutomationReview(context.WithValue(creator, pauseKey{}, true), person, input("review-gone-race"))
 		require.NoError(t, err, "the review was written")

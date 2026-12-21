@@ -15,8 +15,10 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func breakGlass(ctx context.Context, tx *gorm.DB, profile *DeviceProfile, action, target string, reason *string) error {
@@ -59,16 +61,17 @@ func (api *Api) guardProfileBreakGlass(ctx context.Context, tx *gorm.DB, ids []u
 }
 
 // guardProfileBreakGlassFrom is guardProfileBreakGlass for a change away from the profile gone,
-// which may no longer exist: a reference left dangling by an earlier release, the one thing the
-// repair of such a reference has to move away from. A profile that is gone has no policy to
-// protect it, so it is skipped rather than refused. Every profile that does exist is locked and
-// guarded as before, and gone is still locked first when it exists.
+// which may no longer be a live profile of this tenant: a reference left dangling by an earlier
+// release, the one thing the repair of such a reference has to move away from. Such a profile has
+// no say in the change, so it is passed over rather than refused (holdDeadProfile). Every live
+// profile is locked and guarded as before.
 func (api *Api) guardProfileBreakGlassFrom(ctx context.Context, tx *gorm.DB, ids []uint, gone uint, action, target string, reason *string) error {
 	if api.skipReviewGuardForOldPodTest {
 		return nil
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	profiles := make([]*DeviceProfile, 0, len(ids))
+	var dead []uint
 	// Acquire every profile lock before any policy or journal write.
 	for i, id := range ids {
 		if id == 0 || i > 0 && ids[i-1] == id {
@@ -77,11 +80,20 @@ func (api *Api) guardProfileBreakGlassFrom(ctx context.Context, tx *gorm.DB, ids
 		p, err := lockProfile(tx, id)
 		if err != nil {
 			if gone != 0 && id == gone && errors.Is(err, gorm.ErrRecordNotFound) {
+				if err := holdDeadProfile(ctx, tx, id); err != nil {
+					return err
+				}
+				dead = append(dead, id)
 				continue
 			}
 			return err
 		}
 		profiles = append(profiles, p)
+	}
+	for _, id := range dead {
+		if err := passDeadProfile(ctx, tx, id, action, target); err != nil {
+			return err
+		}
 	}
 	for _, p := range profiles {
 		id := p.ID
@@ -99,6 +111,54 @@ func (api *Api) guardProfileBreakGlassFrom(ctx context.Context, tx *gorm.DB, ids
 		}
 	}
 	return nil
+}
+
+// deadProfileReason is the break-glass reason recorded for a change away from a profile that is
+// not a live profile of the tenant.
+const deadProfileReason = "The previous profile was deleted or does not belong to this tenant."
+
+// holdDeadProfile takes the row of a profile this tenant cannot see, if one is still stored: a
+// soft-deleted profile, or another tenant's. The review trigger looks the old profile up by id
+// alone, so it locks that row FOR SHARE once the type or device is held; taking it here, in
+// ascending id order with the live profiles, is what keeps two such repairs from each waiting for
+// the other's.
+func holdDeadProfile(ctx context.Context, tx *gorm.DB, id uint) error {
+	var held []DeviceProfile
+	if err := tx.WithContext(core.WithSystemContext(ctx)).Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("id", "tenant_id", "deleted_at").Where("id = ?", id).Find(&held).Error; err != nil {
+		return err
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	if len(held) == 1 && held[0].TenantId == tenant && !held[0].DeletedAt.Valid {
+		// It came back since lockProfile missed it (a pod of the previous release can write a
+		// deleted profile back), so it is not dead and its own protection applies.
+		return ErrDeviceTypeProfileMoved
+	}
+	return nil
+}
+
+// passDeadProfile satisfies the review trigger for a dead profile that still carries a
+// protection policy. The trigger applies that policy by profile id, but nobody in this tenant can
+// meet or remove it, and it protects nothing here. The change is journalled like any other made
+// outside review, under a fixed reason. holdDeadProfile's lock keeps the policy from changing.
+func passDeadProfile(ctx context.Context, tx *gorm.DB, id uint, action, target string) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil // the trigger is PostgreSQL's
+	}
+	var required int64
+	if err := tx.WithContext(core.WithSystemContext(ctx)).Model(&AutomationReviewPolicy{}).
+		Where("device_profile_id = ? AND required", id).Count(&required).Error; err != nil || required == 0 {
+		return err
+	}
+	row := &AutomationReviewBreakGlass{DeviceProfileId: id, Action: action, Target: target, Reason: deadProfileReason,
+		Actor: configurationActor(ctx), Amr: datatypes.JSON("[]")}
+	if row.Actor == "" {
+		row.Actor = "system" // an internal caller, as the audit journal names it
+	}
+	if err := tx.Raw("SELECT txid_current()").Scan(&row.Txid).Error; err != nil {
+		return err
+	}
+	return tx.Create(row).Error
 }
 
 // AutomationReviewBreakGlassFor returns at most 200 tenant-scoped history rows,

@@ -324,7 +324,9 @@ witness_test() {
           V20DMDefinitionNeverOutlivesItsProfilePostgres V20DMDeletedParentStaysDeletedPostgres \
           V20DMTypeNeverOutlivesItsProfilePostgres V20DMProfileDeleteWaitIsBoundedPostgres \
           V20DMReviewNeverOutlivesItsProfilePostgres V20DMOrphanRepairPostgres V20DMTypeRepointsDoNotDeadlockPostgres \
-          V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres; do
+          V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres \
+          V20DMRetypeFromADeletedSourceIsStalePostgres V20DMParentWritersDoNotDeadlockWithPurgePostgres \
+          V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done

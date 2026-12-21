@@ -216,11 +216,6 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 		created.TrustAnchorId = &anchor.ID
 	}
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// The type was read before this transaction and the column naming it has no foreign key:
-		// held until commit, so a delete either sees this profile or this create finds it gone.
-		if err := lockDeviceTypeForReference(tx, deviceTypes[0].ID, request.DeviceTypeToken); err != nil {
-			return err
-		}
 		if x509Profile {
 			// The anchor is held FOR SHARE and re-checked, as for a credential: it was read
 			// before this transaction.
@@ -247,7 +242,15 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 		}
 		// Never the association: a copy read before this transaction would insert a type deleted
 		// meanwhile again.
-		return tx.Omit(clause.Associations).Create(created).Error
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
+			return err
+		}
+		// The type was read before this transaction and the column naming it has no foreign key:
+		// held until commit, so a delete either sees this profile or this create finds it gone and
+		// rolls back. It is taken last, after the anchor and the insert, so this write waits for
+		// nothing while it holds the type (a tenant purge deletes provisioning profiles, then
+		// anchors, then types).
+		return lockDeviceTypeForReference(tx, deviceTypes[0].ID, request.DeviceTypeToken)
 	}, readCommittedTx(api.RDB.DB(ctx))...)
 	if err != nil {
 		return nil, identity.ReferenceToNotFound(err, anchorToken)

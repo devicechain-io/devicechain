@@ -212,6 +212,23 @@ func pinDeviceTypeProfile(tx *gorm.DB, typeID uint, profile *uint) error {
 	return nil
 }
 
+// retypeSourceGone turns a source type that is not found into ErrDeviceTypeMoved when the device
+// is still there on another type: another request moved it and the emptied type was deleted, so
+// what the caller named exists and a retry can succeed. Any other error is returned as it is.
+func retypeSourceGone(tx *gorm.DB, deviceID, oldTypeID uint, err error) error {
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var current []Device
+	if readErr := tx.Select("id", "device_type_id").Where("id = ?", deviceID).Find(&current).Error; readErr != nil {
+		return readErr
+	}
+	if len(current) == 1 && current[0].DeviceTypeId != oldTypeID {
+		return ErrDeviceTypeMoved
+	}
+	return err
+}
+
 // Update an existing device type, applying only the fields the caller actually
 // sent. The entity is looked up by the `token` ARGUMENT — the request payload no
 // longer carries one, so an update cannot move a type's token.
@@ -1207,14 +1224,21 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 		if retyped && !api.skipReviewGuardForOldPodTest {
 			var oldType DeviceType
 			if err := tx.First(&oldType, oldTypeId).Error; err != nil {
-				return err
+				return retypeSourceGone(tx, updated.ID, oldTypeId, err)
 			}
 			if oldType.ProfileId != nil {
-				if err := api.guardProfileBreakGlass(ctx, tx, []uint{*oldType.ProfileId}, "MOVE_DEVICE", updated.Token, breakGlassReason); err != nil {
+				// The profile may be gone: the type was re-pointed since and the profile deleted,
+				// which the pin below refuses as stale, or the type names a dead profile, which
+				// must not keep its devices.
+				if err := api.guardProfileBreakGlassFrom(ctx, tx, []uint{*oldType.ProfileId}, *oldType.ProfileId, "MOVE_DEVICE", updated.Token, breakGlassReason); err != nil {
 					return err
 				}
 			}
 			if err := pinDeviceTypeProfile(tx, oldTypeId, oldType.ProfileId); err != nil {
+				return retypeSourceGone(tx, updated.ID, oldTypeId, err)
+			}
+			// The device comes after the type, and a tenant purge takes them the other way round.
+			if err := lockHeldParentRow[Device](tx, updated.ID, "NO KEY UPDATE", errDeviceBusy); err != nil {
 				return err
 			}
 		}

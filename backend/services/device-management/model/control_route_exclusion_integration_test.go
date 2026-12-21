@@ -600,8 +600,7 @@ func TestClaimsV20DMProfileNeverOutlivesItsTypePostgres(t *testing.T) {
 			_, err := api.UpdateProvisioningProfile(ctx, "pp-held", &ProvisioningProfileUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(typeToken)})
 			return err
 		}},
-		// The certificate variant takes the anchor and the tenant's create lock between the type
-		// lock and the insert.
+		// The certificate variant takes the anchor and the tenant's create lock first.
 		{"x509-create", func(ctx context.Context, typeToken string) error {
 			_, err := api.CreateProvisioningProfile(ctx, &ProvisioningProfileCreateRequest{Token: "ppx-" + typeToken, ProvisionKey: "keyx-" + typeToken,
 				Strategy: string(ProvisionAllowNew), DeviceTypeToken: typeToken, Enabled: true, TrustAnchorToken: &anchorToken})
@@ -619,6 +618,35 @@ func TestClaimsV20DMProfileNeverOutlivesItsTypePostgres(t *testing.T) {
 		require.NoError(t, sys.Model(&ProvisioningProfile{}).Where("tenant_id = ? AND device_type_id = ?", tenant, id).Count(&n).Error)
 		return n
 	}
+
+	// A create writes its row before it takes the type, so a delete can also win in between. The
+	// uncommitted row is invisible to it, and the create must then roll back.
+	t.Run("the delete wins after the insert", func(t *testing.T) {
+		var gone string
+		var fired bool
+		var hookErr error
+		creates := api.RDB.Database.Callback().Create()
+		require.NoError(t, creates.After("gorm:create").Register("test:dm_profile_type_gap", func(tx *gorm.DB) {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "provisioning_profiles" {
+				return
+			}
+			fired = true
+			_, hookErr = api.DeleteDeviceType(ctx, gone)
+		}))
+		t.Cleanup(func() { _ = creates.Remove("test:dm_profile_type_gap") })
+		for _, writer := range writers {
+			if writer.name == "retype" {
+				continue
+			}
+			gone, fired, hookErr = "gone-gap-"+writer.name, false, nil
+			id := newType(gone)
+			err := writer.write(context.WithValue(ctx, pauseKey{}, true), gone)
+			require.True(t, fired, writer.name)
+			require.NoError(t, hookErr, "%s: the type was deleted between the insert and the type's lock", writer.name)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound, writer.name)
+			require.Zero(t, naming(id), "%s: the create rolled back", writer.name)
+		}
+	})
 
 	t.Run("the delete wins after the read", func(t *testing.T) {
 		var gone string
@@ -650,7 +678,7 @@ func TestClaimsV20DMProfileNeverOutlivesItsTypePostgres(t *testing.T) {
 		var fired bool
 		var deleted chan error
 		hook := func(tx *gorm.DB) {
-			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != "provisioning_profiles" {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || !takesParentShare(tx, "device_types") {
 				return
 			}
 			fired = true
@@ -666,13 +694,9 @@ func TestClaimsV20DMProfileNeverOutlivesItsTypePostgres(t *testing.T) {
 			waitForRowWaiter(t, sys, returned, "the type delete, while a profile naming the type was being written,",
 				writer, `%"device_types"%FOR NO KEY UPDATE%`)
 		}
-		creates, updates := api.RDB.Database.Callback().Create(), api.RDB.Database.Callback().Update()
-		require.NoError(t, creates.Before("gorm:create").Register("test:dm_profile_type_race", hook))
-		require.NoError(t, updates.Before("gorm:update").Register("test:dm_profile_type_race", hook))
-		t.Cleanup(func() {
-			_ = creates.Remove("test:dm_profile_type_race")
-			_ = updates.Remove("test:dm_profile_type_race")
-		})
+		queries := api.RDB.Database.Callback().Query()
+		require.NoError(t, queries.After("gorm:query").Register("test:dm_profile_type_race", hook))
+		t.Cleanup(func() { _ = queries.Remove("test:dm_profile_type_race") })
 		for _, writer := range writers {
 			gone, fired = "gone-race-"+writer.name, false
 			id := newType(gone)
@@ -905,10 +929,11 @@ func TestClaimsV20DMTypeRepointsDoNotDeadlockPostgres(t *testing.T) {
 	}
 	close(releaseC)
 	if waitedOnC {
-		aErr = <-aDone
+		aErr = receiveWithin(t, aDone, "A")
 	}
-	cErr := <-cDone
-	require.NoError(t, hookErr)
+	require.NoError(t, hookErr, "the schedule was set up (A: %v)", aErr)
+	require.True(t, fired, "A never reached its read (A: %v)", aErr)
+	cErr := receiveWithin(t, cDone, "C")
 	require.False(t, waitedOnC, "the stale re-point waited on a profile the concurrent re-point held (A: %v, C: %v)", aErr, cErr)
 	require.ErrorIs(t, aErr, ErrDeviceTypeProfileMoved, "the stale re-point is refused, writing nothing")
 	require.NoError(t, cErr, "the current re-point completes")
@@ -1001,7 +1026,7 @@ func TestClaimsV20DMStaleRetypeDoesNotDeadlockPostgres(t *testing.T) {
 	// device Y is about to stamp).
 	waitForRowWaiter(t, sys, xDone, "the stale re-type, behind the current re-point,", yPID, "%")
 	close(releaseY)
-	xErr, yErr := <-xDone, <-yDone
+	xErr, yErr := receiveWithin(t, xDone, "the re-type"), receiveWithin(t, yDone, "the re-point")
 	require.NoError(t, hookErr)
 	require.NoError(t, yErr, "the current re-point completes (X: %v)", xErr)
 	require.ErrorIs(t, xErr, ErrDeviceTypeMoved, "the stale re-type is refused, writing nothing")
@@ -1054,6 +1079,93 @@ func TestClaimsV20DMStaleRetypeIsRefusedPostgres(t *testing.T) {
 	var b DeviceType
 	require.NoError(t, sys.Where("tenant_id = ? AND token = ?", tenant, "sr-b").Take(&b).Error)
 	require.Equal(t, b.ID, dev.DeviceTypeId, "the device stays where the other re-type put it")
+}
+
+// A re-type whose source is gone by the time it looks is stale, not addressed to something that
+// does not exist: another request moved the device and deleted the emptied type, or re-pointed
+// the type and deleted the profile it left. Both are the retryable refusal. A device that is
+// itself gone stays not found.
+func TestClaimsV20DMRetypeFromADeletedSourceIsStalePostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	type stepX struct{}
+	for _, c := range []struct {
+		name  string
+		reads func(tx *gorm.DB) bool
+		other func(prefix string) error
+		want  error
+		lands string
+	}{
+		{"moved", func(tx *gorm.DB) bool { _, ok := tx.Statement.Dest.(*[]*Device); return ok }, func(p string) error {
+			if _, err := api.UpdateDevice(ctx, p+"-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(p + "-other")}); err != nil {
+				return err
+			}
+			_, err := api.DeleteDeviceType(ctx, p+"-from")
+			return err
+		}, ErrDeviceTypeMoved, "-other"},
+		{"pinned", func(tx *gorm.DB) bool { _, ok := tx.Statement.Dest.(*DeviceType); return ok }, func(p string) error {
+			if _, err := api.UpdateDevice(ctx, p+"-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(p + "-other")}); err != nil {
+				return err
+			}
+			_, err := api.DeleteDeviceType(ctx, p+"-from")
+			return err
+		}, ErrDeviceTypeMoved, "-other"},
+		{"repointed", func(tx *gorm.DB) bool { _, ok := tx.Statement.Dest.(*DeviceType); return ok }, func(p string) error {
+			if _, err := api.UpdateDeviceType(ctx, p+"-from", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf(p + "-q")}); err != nil {
+				return err
+			}
+			_, err := api.DeleteDeviceProfile(ctx, p+"-p")
+			return err
+		}, ErrDeviceTypeMoved, "-from"},
+		{"deleted", func(tx *gorm.DB) bool { _, ok := tx.Statement.Dest.(*[]*Device); return ok }, func(p string) error {
+			if _, err := api.DeleteDevice(ctx, p+"-dev"); err != nil {
+				return err
+			}
+			_, err := api.DeleteDeviceType(ctx, p+"-from")
+			return err
+		}, gorm.ErrRecordNotFound, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := "ds-" + c.name
+			for _, profile := range []string{p + "-p", p + "-q"} {
+				_, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: profile})
+				require.NoError(t, err)
+			}
+			from := p + "-p"
+			_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: p + "-from", ProfileToken: &from})
+			require.NoError(t, err)
+			for _, typ := range []string{p + "-other", p + "-to"} {
+				_, err = api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: typ})
+				require.NoError(t, err)
+			}
+			_, err = api.CreateDevice(ctx, &DeviceCreateRequest{Token: p + "-dev", DeviceTypeToken: p + "-from"})
+			require.NoError(t, err)
+			var fired bool
+			var hookErr error
+			queries := api.RDB.Database.Callback().Query()
+			require.NoError(t, queries.After("gorm:after_query").Register("test:dm_retype_source_gone", func(tx *gorm.DB) {
+				if tx.Statement.Context.Value(stepX{}) == nil || fired || !c.reads(tx) {
+					return
+				}
+				fired = true
+				hookErr = c.other(p)
+			}))
+			defer func() { _ = queries.Remove("test:dm_retype_source_gone") }()
+			_, err = api.UpdateDevice(context.WithValue(ctx, stepX{}, true), p+"-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(p + "-to")})
+			require.True(t, fired)
+			require.NoError(t, hookErr, "the other request committed while the re-type ran")
+			require.ErrorIs(t, err, c.want)
+			if c.lands == "" {
+				return
+			}
+			var landed string
+			require.NoError(t, sys.Raw(`SELECT t.token FROM "device-management".devices d JOIN "device-management".device_types t ON t.id = d.device_type_id
+ WHERE d.tenant_id = ? AND d.token = ?`, tenant, p+"-dev").Scan(&landed).Error)
+			require.Equal(t, p+c.lands, landed, "the refused re-type wrote nothing")
+			_, err = api.UpdateDevice(ctx, p+"-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf(p + "-to")})
+			require.NoError(t, err, "a retry succeeds")
+		})
+	}
 }
 
 // A profile delete waits for the writers holding its profile FOR SHARE, and PostgreSQL lets a new
@@ -1222,6 +1334,38 @@ func TestClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres(t *testing.T) {
 		return n
 	}
 
+	// A create writes its row before it takes the profile, so a delete can also win in between.
+	// The uncommitted row is invisible to it, and the create must then roll back.
+	t.Run("the delete wins after the insert", func(t *testing.T) {
+		var gone, table string
+		var fired bool
+		var hookErr error
+		creates := api.RDB.Database.Callback().Create()
+		require.NoError(t, creates.After("gorm:create").Register("test:dm_definition_profile_gap", func(tx *gorm.DB) {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != table {
+				return
+			}
+			fired = true
+			var deleted bool
+			if deleted, hookErr = api.DeleteDeviceProfile(ctx, gone); hookErr == nil && !deleted {
+				hookErr = errors.New("the profile was not deleted")
+			}
+		}))
+		t.Cleanup(func() { _ = creates.Remove("test:dm_definition_profile_gap") })
+		for i, w := range writers {
+			if !strings.HasSuffix(w.name, " create") {
+				continue
+			}
+			gone, table, fired, hookErr = fmt.Sprintf("gone-gap-%d", i), w.table, false, nil
+			id := newProfile(gone)
+			err := w.write(context.WithValue(ctx, pauseKey{}, true), gone)
+			require.True(t, fired, w.name)
+			require.NoError(t, hookErr, "%s: the profile was deleted between the insert and the profile's lock", w.name)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound, w.name)
+			require.Zero(t, naming(id), "%s: the create rolled back", w.name)
+		}
+	})
+
 	t.Run("the delete wins after the read", func(t *testing.T) {
 		var gone string
 		var fired bool
@@ -1251,11 +1395,11 @@ func TestClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres(t *testing.T) {
 	})
 
 	t.Run("the definition write wins", func(t *testing.T) {
-		var gone, table string
+		var gone string
 		var fired bool
 		var deleted chan error
 		hook := func(tx *gorm.DB) {
-			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || tx.Statement.Table != table {
+			if tx.Statement.Context.Value(pauseKey{}) == nil || fired || !takesParentShare(tx, "device_profiles") {
 				return
 			}
 			fired = true
@@ -1275,15 +1419,11 @@ func TestClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres(t *testing.T) {
 			waitForRowWaiter(t, sys, returned, "the profile delete, while a definition naming the profile was being written,",
 				writer, `%"device_profiles"%FOR NO KEY UPDATE%`)
 		}
-		creates, updates := api.RDB.Database.Callback().Create(), api.RDB.Database.Callback().Update()
-		require.NoError(t, creates.Before("gorm:create").Register("test:dm_definition_profile_race", hook))
-		require.NoError(t, updates.Before("gorm:update").Register("test:dm_definition_profile_race", hook))
-		t.Cleanup(func() {
-			_ = creates.Remove("test:dm_definition_profile_race")
-			_ = updates.Remove("test:dm_definition_profile_race")
-		})
+		queries := api.RDB.Database.Callback().Query()
+		require.NoError(t, queries.After("gorm:query").Register("test:dm_definition_profile_race", hook))
+		t.Cleanup(func() { _ = queries.Remove("test:dm_definition_profile_race") })
 		for i, w := range writers {
-			gone, table, fired = fmt.Sprintf("gone-race-%d", i), w.table, false
+			gone, fired = fmt.Sprintf("gone-race-%d", i), false
 			id := newProfile(gone)
 			require.NoError(t, w.write(context.WithValue(ctx, pauseKey{}, true), gone), w.name)
 			require.True(t, fired, w.name)

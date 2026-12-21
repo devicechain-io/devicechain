@@ -527,7 +527,9 @@ stage_claims_journal() {
       ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
       ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres \
       ClaimsV20DMReviewNeverOutlivesItsProfilePostgres ClaimsV20DMOrphanRepairPostgres ClaimsV20DMTypeRepointsDoNotDeadlockPostgres \
-      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres; do
+      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres \
+      ClaimsV20DMRetypeFromADeletedSourceIsStalePostgres ClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres \
+      ClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres ClaimsV20DMRestoredProfileIsNotPassedOverPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1

@@ -172,14 +172,16 @@ func (api *Api) CreateDetectionRule(ctx context.Context,
 	// draft edit can never tear the read-model out from under a still-live published rule.
 	// The profile was read before this write and the column naming it has no foreign key: it is
 	// held until commit, so a profile delete either deletes this definition with it or this
-	// create finds the profile gone (lockDeviceProfileForReference). Never the association: a
-	// copy read earlier would insert a deleted profile again.
+	// create finds the profile gone and rolls back (lockDeviceProfileForReference). It is taken
+	// last: an insert can wait on a row another transaction is deleting, and must not hold the
+	// profile meanwhile (a tenant purge deletes definitions, then profiles). Never the
+	// association: a copy read earlier would insert a deleted profile again.
 	db := api.RDB.DB(ctx)
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := lockDeviceProfileForReference(tx, matches[0].ID, matches[0].Token); err != nil {
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 			return err
 		}
-		return tx.Omit(clause.Associations).Create(created).Error
+		return lockDeviceProfileForReference(tx, matches[0].ID, matches[0].Token)
 	}, readCommittedTx(db)...); err != nil {
 		return nil, err
 	}
@@ -308,6 +310,9 @@ func (api *Api) UpdateDetectionRule(ctx context.Context, token string,
 			// As for a create: the profile it moves to is held until commit, taken before the
 			// rule's own row as a profile delete takes the profile before its rules.
 			if err := lockDeviceProfileForReference(tx, reparent.ID, reparent.Token); err != nil {
+				return err
+			}
+			if err := lockHeldParentRow[DetectionRule](tx, updated.ID, "UPDATE", errDetectionRuleBusy); err != nil {
 				return err
 			}
 		}
