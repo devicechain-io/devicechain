@@ -116,6 +116,23 @@ describe('with grouping off', () => {
 });
 
 describe('the tab strip', () => {
+  // A wide face makes a tab's name wider than a phone's column: the name ends in an ellipsis
+  // before the tab claims room the strip does not have, and the whole name stays one hover or
+  // focus away in the board's own tooltip.
+  for (const theme of ['light', 'dark']) {
+    it(`shortens a tab name with an ellipsis and names it in the tooltip (${theme})`, () => {
+      document.documentElement.lang = 'en';
+      render(<div data-theme={theme}><AlarmTable widget={widget()} data={stateWith(TABS)} /></div>);
+      for (const tabEl of screen.getAllByRole('tab')) {
+        expect(tabEl.style.flex).toBe('0 1 auto');
+        const name = tabEl.querySelector<HTMLElement>('[data-tab-name]')!;
+        expect(name.style.textOverflow).toBe('ellipsis');
+        expect(name.style.overflow).toBe('hidden');
+        expect(tabEl.getAttribute('aria-description')).toBe(name.textContent);
+      }
+    });
+  }
+
   it.each([
     ['en', null, 'All'],
     ['es', null, 'Todas'],

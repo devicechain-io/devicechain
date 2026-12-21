@@ -83,4 +83,47 @@ describe('the explained empty state', () => {
     expect(tiny.container.querySelector('[data-empty-detail]')).toBeNull();
     expect(tiny.container.querySelector('[aria-hidden]')).toBeNull();
   });
+
+  it('holds the title to one line, and drops the glyph, in a card too short for a wrapped title', () => {
+    const at = (height: number) =>
+      render(
+        <WidgetBodySizeProvider size={{ width: 120, height }}>
+          <WidgetEmptyState kind="not-reported" locale="en" />
+        </WidgetBodySizeProvider>,
+      );
+    for (const [height, lines, glyph] of [[40, '1', false], [70, '2', false], [120, '2', true]] as const) {
+      const { container, unmount } = at(height);
+      expect(container.querySelector<HTMLElement>('[data-empty-title]')!.style.getPropertyValue('-webkit-line-clamp'), `${height}`).toBe(lines);
+      expect(container.querySelector('[aria-hidden]') !== null, `${height}`).toBe(glyph);
+      unmount();
+    }
+  });
+
+  // A wide face (Verdana) wraps the same words onto more lines than the card has room for. The
+  // text clamps with an ellipsis rather than running out of the card, and the whole of it is one
+  // hover or focus away in the board's own tooltip (never the browser's native title).
+  for (const theme of ['light', 'dark']) {
+    it(`clamps its lines and carries the full text in the board tooltip (${theme})`, () => {
+      const { container } = render(
+        <div data-theme={theme}>
+          <WidgetBodySizeProvider size={{ width: 300, height: 200 }}>
+            <WidgetEmptyState kind="not-reported" measurement="fuel_level" hint="Last value 4" locale="en" />
+          </WidgetBodySizeProvider>
+        </div>,
+      );
+      const root = container.querySelector('[data-empty-state]')!;
+      expect(root.hasAttribute('title')).toBe(false);
+      const title = container.querySelector<HTMLElement>('[data-empty-title]')!;
+      expect(title.getAttribute('data-widget-frame-tooltip')).toBe(
+        `Not reported by this device. ${container.querySelector('[data-empty-detail]')!.textContent}`,
+      );
+      expect(title.tabIndex).toBe(0);
+      for (const [selector, lines] of [['[data-empty-title]', '2'], ['[data-empty-detail]', '4'], ['[data-empty-hint]', '2']] as const) {
+        const el = container.querySelector<HTMLElement>(selector)!;
+        expect(el.style.overflow, selector).toBe('hidden');
+        expect(el.style.getPropertyValue('-webkit-line-clamp'), selector).toBe(lines);
+        expect(el.style.overflowWrap, selector).toBe('anywhere');
+      }
+    });
+  }
 });
