@@ -246,7 +246,8 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 	if request.SemanticTypes.Set {
 		assignments["semantic_types"] = semanticTypes
 	}
-	if request.ProfileToken.Set {
+	repointed := !uintPtrEqual(oldProfileId, profileId)
+	if repointed {
 		assignments["profile_id"] = profileId
 	}
 	if request.MaintenanceWindowToken.Set {
@@ -259,16 +260,22 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		return found, nil
 	}
 
-	repointed := !uintPtrEqual(oldProfileId, profileId)
 	checkRoute := attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull
 	db := api.RDB.DB(ctx)
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err = unitTransaction(db, func(tx *gorm.DB) error {
 		if checkRoute {
 			if err := api.requireShadowRoute(tx); err != nil {
 				return err
 			}
 		}
 		if repointed {
+			// Refresh the source by immutable ID on every attempt. The
+			// trigger must never discover an unguarded OLD after we lock the type.
+			var current DeviceType
+			if err := tx.Select("profile_id").First(&current, found.ID).Error; err != nil {
+				return err
+			}
+			oldProfileId := current.ProfileId
 			var ids []uint
 			if oldProfileId != nil {
 				ids = append(ids, *oldProfileId)
@@ -279,9 +286,18 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 			if err := api.guardProfileBreakGlass(ctx, tx, ids, "REPOINT_TYPE", found.Token, breakGlassReason); err != nil {
 				return err
 			}
+			// FOR UPDATE conflicts with FK KEY SHARE, including v1.18
+			// inserts/retypes. No new member can commit until the stamp is done.
+			var locked DeviceType
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&locked, found.ID).Error; err != nil {
+				return err
+			}
+			if !uintPtrEqual(locked.ProfileId, oldProfileId) {
+				return errDevicesBusy
+			}
 		}
-
-		res := rdb.AdvancingFrom(tx, found.UpdatedAt).Model(found).Omit(clause.Associations).
+		row := *found
+		res := rdb.AdvancingFrom(tx, found.UpdatedAt).Model(&row).Omit(clause.Associations).
 			Where("id = ?", found.ID).Updates(assignments)
 		if res.Error != nil {
 			return res.Error
@@ -292,21 +308,19 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		if !repointed {
 			return nil
 		}
-		// The devices are locked first, in ascending id order, at the unit strength: the bulk
-		// update below takes them in scan order, and a unit writer (which locks in ascending
-		// order) holding one while waiting for another would otherwise close a cycle with it.
+		// A legacy writer or purge can already own any member, even
+		// the first. Never wait for it while holding the parents.
 		var locked []uint
-		if err := tx.Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength}).
+		if err := tx.Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).
 			Where("device_type_id = ?", found.ID).Order("id").Pluck("id", &locked).Error; err != nil {
 			return err
 		}
-		// A re-point moves every device of the type onto another profile, so each one's
-		// membership begins NOW — stored in the same transaction as the re-point, because the
-		// roster facts below and the detection engine's reconcile both read it back
-		// (rosterEntries). UpdateColumn, not Update: a membership change is not an edit of the
-		// device, so its updated_at stays.
-		return tx.Model(&Device{}).Where("device_type_id = ?", found.ID).
-			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
+		// One membership instant across all batches. Keep updated_at
+		// unchanged and never extend the write beyond the checked rows.
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		return rdb.ForEachKeyBatch(locked, func(batch []uint) error {
+			return tx.Model(&Device{}).Where("id IN ? AND device_type_id = ?", batch, found.ID).UpdateColumn("expected_since", at).Error
+		})
 	}, attributeActivationTx(db, checkRoute)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
@@ -458,7 +472,10 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 	// a gateway put behind another gateway, or deleted, in between would leave the new device two
 	// levels deep or naming a gateway that is gone.
 	var change membershipChange
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	initial := *created
+	var profileID, gatewayID uint
+	err = unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		*created = initial
 		// An earmark is checked and its profile locked BEFORE the device is inserted (see
 		// lockEarmarkProfiles for why the order matters).
 		if token := earmarkToken(request.ProvisioningProfileToken); token != "" {
@@ -466,6 +483,10 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 			if err != nil {
 				return err
 			}
+			if profileID != 0 && profileID != profile.ID {
+				return rdb.NewStaleWriteError("provisioning profile")
+			}
+			profileID = profile.ID
 			// A certificate profile's devices carry the token derived from their external id.
 			if created.Token, err = x509EarmarkToken(profile, created.Token, request.ExternalId); err != nil {
 				return err
@@ -476,12 +497,18 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 		if err := api.checkDeviceTokenOnTx(tx, "", created.Token, generation, ""); err != nil {
 			return err
 		}
-		gatewayId, err := gatewayForNewDevice(tx, created.Token, request.GatewayToken)
+		gatewayId, err := gatewayForNewDevice(tx, created.Token, request.GatewayToken, profileID != 0)
 		if err != nil {
 			return err
 		}
+		if gatewayId != nil {
+			if gatewayID != 0 && gatewayID != *gatewayId {
+				return rdb.NewStaleWriteError("gateway")
+			}
+			gatewayID = *gatewayId
+		}
 		created.GatewayId = gatewayId
-		if err := tx.Create(created).Error; err != nil {
+		if err := boundedUnitWrite(tx, func() error { return tx.Create(created).Error }); err != nil {
 			return mapTokenQuarantineError(created.Token, err)
 		}
 		// The aliases land with the device or not at all: an alias another device holds fails
@@ -982,7 +1009,6 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	}
 
 	updated := matches[0]
-	oldTypeId := updated.DeviceTypeId
 
 	// The type hop resolves BEFORE anything is written, so an unknown device type
 	// refuses the WHOLE update rather than applying the fields it liked first. The
@@ -1103,16 +1129,44 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	// The row and its alias set are written in ONE transaction, so an alias another device holds
 	// (CONFLICT) refuses the whole update rather than applying the fields it liked first.
 	storedDisabled := false
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
 		if retyped && !api.skipReviewGuardForOldPodTest {
+			// Resolve the actual source anew after a lost race. Lock
+			// profiles before types and the device last, like the trigger.
+			var source Device
+			if err := tx.Select("device_type_id").First(&source, updated.ID).Error; err != nil {
+				return err
+			}
 			var oldType DeviceType
-			if err := tx.First(&oldType, oldTypeId).Error; err != nil {
+			if err := tx.First(&oldType, source.DeviceTypeId).Error; err != nil {
 				return err
 			}
 			if oldType.ProfileId != nil {
 				if err := api.guardProfileBreakGlass(ctx, tx, []uint{*oldType.ProfileId}, "MOVE_DEVICE", updated.Token, breakGlassReason); err != nil {
 					return err
 				}
+			}
+			var types []DeviceType
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).Where("id IN ?", []uint{source.DeviceTypeId, updated.DeviceTypeId}).Order("id").Find(&types).Error; err != nil {
+				return err
+			}
+			for _, typ := range types {
+				if typ.ID == source.DeviceTypeId && !uintPtrEqual(typ.ProfileId, oldType.ProfileId) {
+					return errDevicesBusy
+				}
+			}
+			if len(types) != 2 {
+				if source.DeviceTypeId == updated.DeviceTypeId {
+					return rdb.NewStaleWriteError("device")
+				}
+				return gorm.ErrRecordNotFound
+			}
+			var locked Device
+			if err := tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).First(&locked, updated.ID).Error; err != nil {
+				return err
+			}
+			if locked.DeviceTypeId != source.DeviceTypeId {
+				return errDevicesBusy
 			}
 		}
 
@@ -1123,13 +1177,23 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 			}
 		}
 		if len(assignments) != 0 {
-			res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(updated).Omit(clause.Associations).
-				Where("id = ?", updated.ID).Updates(assignments)
-			if res.Error != nil {
-				return res.Error
+			write := func() error {
+				row := *updated
+				res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(&row).Omit(clause.Associations).Where("id = ?", updated.ID).Updates(assignments)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return gorm.ErrRecordNotFound
+				}
+				return nil
 			}
-			if res.RowsAffected == 0 {
-				return gorm.ErrRecordNotFound
+			if retyped || request.ExternalId.Set {
+				if err := boundedUnitWrite(tx, write); err != nil {
+					return err
+				}
+			} else if err := write(); err != nil {
+				return err
 			}
 		}
 		// 🔴 THE KICK IS RECORDED WITH THE DISABLE, in this transaction, the way a trust anchor's
@@ -1159,7 +1223,7 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 		if !aliasesSet {
 			return nil
 		}
-		return replaceAliasesOnTx(tx, updated.ID, aliases)
+		return boundedUnitWrite(tx, func() error { return replaceAliasesOnTx(tx, updated.ID, aliases) })
 	}); err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}

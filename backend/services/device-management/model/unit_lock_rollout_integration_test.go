@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"crypto/x509"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,23 +25,6 @@ import (
 // The tests here replay a v1.18 writer that takes SEVERAL devices in no particular order
 // beside this release's multi-device unit writers. A v1.18 pod's statements cannot change, so
 // the new side must never hold one device while waiting for another (lockOwners).
-
-// placeAfter makes the row of device id physically follow the row of device other, so a scan
-// (a cascade, a bulk update) reaches other first. A non-HOT update (token is indexed) writes a
-// new version; it is repeated until the new version lands after the other row.
-func placeAfter(t *testing.T, db *gorm.DB, id, other uint) {
-	t.Helper()
-	for i := 0; i < 20; i++ {
-		require.NoError(t, db.Exec(`UPDATE "device-management".devices SET token = token || 'x' WHERE id = ?`, id).Error)
-		var behind bool
-		require.NoError(t, db.Raw(`SELECT (SELECT ctid FROM "device-management".devices WHERE id = ?) >
- (SELECT ctid FROM "device-management".devices WHERE id = ?)`, id, other).Scan(&behind).Error)
-		if behind {
-			return
-		}
-	}
-	t.Fatal("could not place the lower-id device physically after the higher one")
-}
 
 func lockedDeviceQuery(tx *gorm.DB) bool {
 	_, locking := tx.Statement.Clauses["FOR"]
@@ -78,14 +62,23 @@ func TestCredentialMoveBesideAV118UnorderedDeviceWriterPostgres(t *testing.T) {
 			})
 			require.NoError(t, err)
 			db := f.mgr.DB(f.ctx)
-			placeAfter(t, db, a, b)
+
 			var profileID, typeID uint
 			require.NoError(t, db.Model(&ProvisioningProfile{}).Where("token = ?", "pp-mv").Pluck("id", &profileID).Error)
 			require.NoError(t, db.Model(&DeviceType{}).Where("token = ?", "dt-a").Pluck("id", &typeID).Error)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			held, release := parkDeleteRace(t, f.api, ctx, "query", "move", lockedDeviceQuery)
+			var attempts atomic.Int32
+			held, release := parkDeleteRace(t, f.api, ctx, "query", "move", func(tx *gorm.DB) bool {
+				if !lockedDeviceQuery(tx) {
+					return false
+				}
+				if !strings.Contains(tx.Statement.SQL.String(), "NOWAIT") {
+					attempts.Add(1)
+				}
+				return true
+			})
 			defer release()
 			moved := make(chan error, 1)
 			go func() {
@@ -98,11 +91,14 @@ func TestCredentialMoveBesideAV118UnorderedDeviceWriterPostgres(t *testing.T) {
 			old := db.Begin()
 			require.NoError(t, old.Error)
 			defer old.Rollback()
+			// Force the legacy scan's B-first prefix independently of heap order.
+			require.NoError(t, old.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, b).Error)
 			stmt, args := legacy.sql(f, profileID, typeID)
 			oldDone := make(chan error, 1)
 			go func() { oldDone <- old.Exec(stmt, args...).Error }()
 			// The legacy writer has taken B and waits for A, which the move holds.
 			waitBlockedBy(t, f.mgr.Database, movePID, "%")
+			require.True(t, rdb.IsLockNotAvailable(db.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE NOWAIT`, b).Error))
 			release()
 
 			oldErr := <-oldDone
@@ -121,142 +117,145 @@ func TestCredentialMoveBesideAV118UnorderedDeviceWriterPostgres(t *testing.T) {
 			}
 			var after DeviceCredential
 			require.NoError(t, db.Where("token = ?", "mv").Take(&after).Error)
+			require.GreaterOrEqual(t, attempts.Load(), int32(2))
 			assert.Equal(t, b, after.DeviceId, "the move ran again and committed")
 		})
 	}
 }
 
-// Astra's three-transaction cycle, with this release's gateway assignment: a unit writer (a
-// credential create) holds B and will wait on a v1.18 create's token on A; the assignment holds
-// A and waits for B. Under FOR UPDATE the v1.18 create's foreign-key check waited for the
-// assignment on A, closing the cycle. Under NO KEY UPDATE it does not wait at all.
+// Hold the gateway's first lock while a legacy insert checks its FK.
 func TestGatewayAssignmentDoesNotBlockAV118InsertPostgres(t *testing.T) {
 	f := newPgFixture(t)
 	f.device("gw-a")
 	f.device("gw-b")
-	a, b := pgDeviceID(t, f, "gw-a"), pgDeviceID(t, f, "gw-b")
-	require.Less(t, a, b)
-	db := f.mgr.DB(f.ctx)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	a := pgDeviceID(t, f, "gw-a")
+	ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
 	defer cancel()
-	held, release := parkDeleteRace(t, f.api, ctx, "query", "create", lockedDeviceQuery)
+	held, release := parkDeleteRace(t, f.api, ctx, "query", "gateway", lockedDeviceQuery)
 	defer release()
-	created := make(chan error, 1)
-	go func() {
-		_, err := f.api.CreateDeviceCredential(context.WithValue(f.ctx, deleteRaceRole{}, "create"), &DeviceCredentialCreateRequest{
-			Token: "gw-tok", DeviceToken: "gw-b", CredentialType: string(CredentialAccessToken),
-			CredentialId: "gw-new-" + f.tenant, Enabled: true,
-		})
-		created <- err
-	}()
-	createPID := deleteRacePID(t, ctx, held)
-
 	assigned := make(chan error, 1)
-	go func() { _, err := f.api.AssignDeviceGateway(f.ctx, "gw-a", "gw-b"); assigned <- err }()
-	waitBlockedBy(t, f.mgr.Database, createPID, "%")
-	gatewayPID := deleteRaceWaiter(f.mgr.Database, createPID, "%")
-	require.NotZero(t, gatewayPID)
-
-	old := db.Begin()
-	require.NoError(t, old.Error)
-	defer old.Rollback()
-	requireNotBlockedBy(t, f.mgr.Database, gatewayPID, "%INSERT%device_credentials%", func() error {
-		return old.Exec(`INSERT INTO "device-management".device_credentials
- (tenant_id,token,device_id,credential_type,credential_id,enabled) VALUES (?,'gw-tok',?,'ACCESS_TOKEN','gw-old-'||?,true)`,
-			f.tenant, a, f.tenant).Error
-	}, "the v1.18 insert's foreign-key check beside the gateway assignment")
-	require.NoError(t, old.Commit().Error)
-
+	go func() {
+		_, err := f.api.AssignDeviceGateway(context.WithValue(ctx, deleteRaceRole{}, "gateway"), "gw-a", "gw-b")
+		assigned <- err
+	}()
+	pid := deleteRacePID(t, ctx, held)
+	requireNotBlockedBy(t, f.mgr.Database, pid, "%INSERT%device_credentials%", func() error {
+		return f.mgr.DB(ctx).Exec(`INSERT INTO "device-management".device_credentials
+ (tenant_id,token,device_id,credential_type,credential_id,enabled) VALUES (?,'gw-tok',?,'ACCESS_TOKEN','gw-old-'||?,true)`, f.tenant, a, f.tenant).Error
+	}, "the v1.18 insert's FK beside the gateway assignment")
 	release()
-	err := <-created
-	require.Error(t, err)
-	assert.False(t, rdb.IsDeadlock(err), "40P01: %v", err)
-	assert.True(t, conflict.Is(err), "the new create loses on the token: %v", err)
-	err = <-assigned
-	assert.False(t, rdb.IsDeadlock(err), "the assignment was the deadlock victim (40P01): %v", err)
-	require.NoError(t, err)
+	require.NoError(t, <-assigned)
 }
 
-// The same cycle with a v1.18 gateway assignment (FOR UPDATE on both devices) cannot be broken
-// from this release's side without moving the credential insert ahead of the unit lock. It is a
-// rolling-upgrade-only window that needs an old-pod assignment of A and B and two creates of the
-// SAME credential token on A (old pod) and B (new pod) at once. The outcome is bounded:
-// Postgres aborts exactly one of the three with 40P01 and the other two finish. This test pins
-// that outcome and reports the victim.
-func TestGatewayV118AssignmentCycleIsABoundedDeadlockPostgres(t *testing.T) {
-	f := newPgFixture(t)
-	f.device("og-a")
-	f.device("og-b")
-	a, b := pgDeviceID(t, f, "og-a"), pgDeviceID(t, f, "og-b")
-	require.Less(t, a, b)
-	db := f.mgr.DB(f.ctx)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	held, release := parkDeleteRace(t, f.api, ctx, "query", "create", lockedDeviceQuery)
-	defer release()
-	created := make(chan error, 1)
-	go func() {
-		_, err := f.api.CreateDeviceCredential(context.WithValue(f.ctx, deleteRaceRole{}, "create"), &DeviceCredentialCreateRequest{
-			Token: "og-tok", DeviceToken: "og-b", CredentialType: string(CredentialAccessToken),
-			CredentialId: "og-new-" + f.tenant, Enabled: true,
+// The old gateway holds A and waits for B. A legacy credential writer
+// waits for A's FK while holding either the credential or a unique entry.
+// The new writer must release B before the old transactions can commit.
+func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
+	for _, kind := range []string{"move-edit", "token", "lookup"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newPgFixture(t)
+			f.device("og-a")
+			f.device("og-b")
+			a, b := pgDeviceID(t, f, "og-a"), pgDeviceID(t, f, "og-b")
+			require.Less(t, a, b)
+			ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+			defer cancel()
+			db := f.mgr.DB(ctx)
+			old := db.Begin()
+			require.NoError(t, old.Error)
+			defer old.Rollback()
+			token, lookup := "og-tok", "og-id-"+f.tenant
+			digest, err := f.api.DeviceSecretKey.AccessTokenDigest(f.tenant, lookup)
+			require.NoError(t, err)
+			var original *DeviceCredential
+			if kind == "move-edit" {
+				original = seedCredential(t, f.api, ctx, "og-b", token, lookup, true, nil)
+				_, err := rdb.LockPinned[DeviceCredential](old, original.ID, "UPDATE")
+				require.NoError(t, err)
+			}
+			held, release := parkDeleteRace(t, f.api, ctx, "query", "writer", lockedDeviceQuery)
+			defer release()
+			writer := make(chan error, 1)
+			go func() {
+				wctx := context.WithValue(ctx, deleteRaceRole{}, "writer")
+				if original != nil {
+					var req DeviceCredentialUpdateRequest
+					req.Metadata.Set, req.Metadata.Value = true, strp(`{"site":"new"}`)
+					_, err := f.api.UpdateDeviceCredential(wctx, token, &req)
+					writer <- err
+				} else {
+					req := &DeviceCredentialCreateRequest{Token: token, DeviceToken: "og-b", CredentialType: string(CredentialAccessToken), CredentialId: lookup, Enabled: true}
+					if kind == "token" {
+						req.CredentialId += "-other"
+					} else {
+						req.Token += "-other"
+					}
+					_, err := f.api.CreateDeviceCredential(wctx, req)
+					writer <- err
+				}
+			}()
+			writerPID := deleteRacePID(t, ctx, held)
+			gateway := db.Begin()
+			require.NoError(t, gateway.Error)
+			defer gateway.Rollback()
+			gatewayPID := backendPID(t, gateway)
+			assigned := make(chan error, 1)
+			go func() {
+				err := gateway.Exec(`SELECT id FROM "device-management".devices WHERE id IN (?, ?) ORDER BY id FOR UPDATE`, a, b).Error
+				if err == nil {
+					err = gateway.Exec(`UPDATE "device-management".devices SET gateway_id = ? WHERE id = ?`, b, a).Error
+				}
+				if err == nil {
+					err = gateway.Commit().Error
+				}
+				assigned <- err
+			}()
+			waitBlockedBy(t, f.mgr.Database, writerPID, "%devices%FOR UPDATE%")
+			legacy := make(chan error, 1)
+			go func() {
+				var err error
+				if original != nil {
+					err = old.Exec(`UPDATE "device-management".device_credentials SET device_id = ? WHERE id = ?`, a, original.ID).Error
+				} else {
+					err = old.Exec(`INSERT INTO "device-management".device_credentials
+ (tenant_id,token,device_id,credential_type,credential_id,enabled) VALUES (?,?,?,'ACCESS_TOKEN',?,true)`, f.tenant, token, a, digest).Error
+				}
+				if err == nil {
+					err = old.Commit().Error
+				}
+				legacy <- err
+			}()
+			waitBlockedBy(t, f.mgr.Database, gatewayPID, "%device_credentials%")
+			release()
+			for name, result := range map[string]<-chan error{"gateway": assigned, "legacy": legacy, "writer": writer} {
+				select {
+				case err := <-result:
+					if name != "writer" {
+						require.NoError(t, err, name)
+					} else if original != nil {
+						require.ErrorIs(t, err, errOwnersMoved)
+					} else {
+						require.True(t, conflict.Is(err), "expected committed conflict, got %v", err)
+					}
+				case <-ctx.Done():
+					t.Fatalf("%s did not finish: %v", name, ctx.Err())
+				}
+			}
+			var child Device
+			require.NoError(t, db.First(&child, a).Error)
+			require.Equal(t, &b, child.GatewayId)
+			var rows []DeviceCredential
+			require.NoError(t, db.Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.Equal(t, a, rows[0].DeviceId)
+			require.Equal(t, token, rows[0].Token)
+			if original != nil {
+				require.Equal(t, original.ID, rows[0].ID)
+				require.Equal(t, original.Metadata, rows[0].Metadata)
+			}
 		})
-		created <- err
-	}()
-	createPID := deleteRacePID(t, ctx, held)
-
-	gateway := db.Begin()
-	require.NoError(t, gateway.Error)
-	defer gateway.Rollback()
-	gatewayPID := backendPID(t, gateway)
-	var gatewayErr atomic.Value
-	gatewayDone := make(chan struct{})
-	go func() {
-		defer close(gatewayDone)
-		err := gateway.Exec(`SELECT id FROM "device-management".devices WHERE id IN (?, ?) ORDER BY id FOR UPDATE`, a, b).Error
-		if err == nil {
-			err = gateway.Exec(`UPDATE "device-management".devices SET gateway_id = ? WHERE id = ?`, b, a).Error
-		}
-		if err == nil {
-			err = gateway.Commit().Error
-		}
-		gatewayErr.Store(errBox{err})
-	}()
-	waitBlockedBy(t, f.mgr.Database, createPID, "%")
-
-	old := db.Begin()
-	require.NoError(t, old.Error)
-	defer old.Rollback()
-	oldErr := make(chan error, 1)
-	go func() {
-		err := old.Exec(`INSERT INTO "device-management".device_credentials
- (tenant_id,token,device_id,credential_type,credential_id,enabled) VALUES (?,'og-tok',?,'ACCESS_TOKEN','og-old-'||?,true)`,
-			f.tenant, a, f.tenant).Error
-		if err == nil {
-			err = old.Commit().Error
-		}
-		oldErr <- err
-	}()
-	waitBlockedBy(t, f.mgr.Database, gatewayPID, "%INSERT%device_credentials%")
-	release()
-
-	results := map[string]error{"new create": <-created, "v1.18 create": <-oldErr}
-	<-gatewayDone
-	results["v1.18 gateway assignment"] = gatewayErr.Load().(errBox).err
-	var victims []string
-	for who, err := range results {
-		if rdb.IsDeadlock(err) {
-			victims = append(victims, who)
-		} else if err != nil && !(who == "new create" && conflict.Is(err)) {
-			t.Errorf("%s: %v", who, err)
-		}
 	}
-	require.Len(t, victims, 1, "exactly one transaction is aborted with 40P01: %v", results)
-	t.Logf("deadlock victim: %s", victims[0])
 }
-
-type errBox struct{ err error }
 
 // requireNotLockWaiting runs write on tx (a v1.18 statement) and fails if its backend is ever
 // seen waiting on a lock before it completes.
@@ -324,44 +323,170 @@ func TestX509RenewalCompletionDoesNotBlockAV118InsertPostgres(t *testing.T) {
 	require.NoError(t, old.Rollback().Error)
 }
 
-// A device type re-point bulk-updates every device of the type in scan order. With the
-// higher-id device physically first, it took B and waited for A while a unit writer held A
-// and waited for B: 40P01. The re-point now locks the type's devices in ascending id order
-// first.
-func TestDeviceTypeRepointLocksItsDevicesInIdOrderPostgres(t *testing.T) {
+// Force the B-first prefix of an unordered legacy scan. B stays locked
+// throughout all attempts. Finish the legacy statement after rollback.
+func TestLaterDeviceAgainstLegacyScanPostgres(t *testing.T) {
+	for _, kind := range []string{"gateway", "type", "provisioning"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newPgFixture(t)
+			f.profile("ear", ProvisionAllowNew)
+			for _, token := range []string{"a", "b"} {
+				_, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "dt-a", ProvisioningProfileToken: strp("ear")})
+				require.NoError(t, err)
+			}
+			_, err := f.api.CreateDeviceProfile(f.ctx, &DeviceProfileCreateRequest{Token: "next"})
+			require.NoError(t, err)
+			a, b := pgDeviceID(t, f, "a"), pgDeviceID(t, f, "b")
+			require.Less(t, a, b)
+			db := f.mgr.DB(f.ctx)
+			var before Device
+			require.NoError(t, db.First(&before, a).Error)
+			old := db.Begin()
+			require.NoError(t, old.Error)
+			defer old.Rollback()
+			require.NoError(t, old.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, b).Error)
+			ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+			defer cancel()
+			switch kind {
+			case "gateway":
+				_, err = f.api.AssignDeviceGateway(ctx, "a", "b")
+			case "type":
+				_, err = f.api.UpdateDeviceType(ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("next")})
+			case "provisioning":
+				_, err = f.api.DeleteProvisioningProfile(ctx, "ear")
+			}
+			require.ErrorIs(t, err, errDevicesBusy, "writer waited on later device B")
+			var after Device
+			require.NoError(t, db.First(&after, a).Error)
+			require.Nil(t, after.GatewayId)
+			require.Equal(t, before.ExpectedSince, after.ExpectedSince)
+			require.Equal(t, before.ExpectedProvisioningProfileId, after.ExpectedProvisioningProfileId)
+			var typ DeviceType
+			require.NoError(t, db.First(&typ, before.DeviceTypeId).Error)
+			require.Nil(t, typ.ProfileId)
+			require.NoError(t, old.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE NOWAIT`, a).Error)
+			if kind == "provisioning" {
+				require.NoError(t, old.Exec(`UPDATE "device-management".devices SET expected_since = now() WHERE device_type_id = ?`, typ.ID).Error)
+			} else {
+				require.NoError(t, old.Exec(`DELETE FROM "device-management".provisioning_profiles WHERE id = ?`, *before.ExpectedProvisioningProfileId).Error)
+			}
+			require.NoError(t, old.Commit().Error)
+		})
+	}
+}
+
+func TestTypeRepointFencesLowerIDJoinPostgres(t *testing.T) {
 	f := newPgFixture(t)
-	f.device("rp-a")
-	f.device("rp-b")
-	a, b := pgDeviceID(t, f, "rp-a"), pgDeviceID(t, f, "rp-b")
-	require.Less(t, a, b)
-	_, err := f.api.CreateDeviceProfile(f.ctx, &DeviceProfileCreateRequest{Token: "rp-profile"})
+	lower, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "lower", DeviceTypeToken: "dt-b"})
 	require.NoError(t, err)
-	db := f.mgr.DB(f.ctx)
-	placeAfter(t, db, a, b)
-
-	unit := db.Begin()
-	require.NoError(t, unit.Error)
-	defer unit.Rollback()
-	require.NoError(t, unit.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, a).Error)
-	unitPID := backendPID(t, unit)
-
-	repointed := make(chan error, 1)
+	member, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "member", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+	require.Less(t, lower.ID, member.ID)
+	_, err = f.api.CreateDeviceProfile(f.ctx, &DeviceProfileCreateRequest{Token: "next"})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+	defer cancel()
+	held, release := parkDeleteRace(t, f.api, ctx, "query", "stamp", lockedDeviceQuery)
+	defer release()
+	done := make(chan error, 1)
 	go func() {
-		_, err := f.api.UpdateDeviceType(f.ctx, "dt-a", &DeviceTypeUpdateRequest{
-			ProfileToken: dcgraphql.OptionalString{Set: true, Value: strp("rp-profile")}})
-		repointed <- err
+		_, err := f.api.UpdateDeviceType(context.WithValue(ctx, deleteRaceRole{}, "stamp"), "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("next")})
+		done <- err
 	}()
-	waitBlockedBy(t, f.mgr.Database, unitPID, "%")
-
-	err = unit.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, b).Error
-	if rdb.IsDeadlock(err) {
-		t.Fatalf("the unit writer was the deadlock victim (40P01): the re-point held the higher-id device: %v", err)
-	}
-	require.NoError(t, err, "the unit writer's second lock")
-	require.NoError(t, unit.Commit().Error)
-	err = <-repointed
-	if rdb.IsDeadlock(err) {
-		t.Fatalf("the re-point was the deadlock victim (40P01): %v", err)
-	}
+	deleteRacePID(t, ctx, held)
+	db := f.mgr.DB(ctx)
+	// A v1.18 retype has no application fence. Its FK must see the type lock.
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := fleetSetLockTimeout(tx, "200ms"); err != nil {
+			return err
+		}
+		return tx.Model(&Device{}).Where("id = ?", lower.ID).UpdateColumn("device_type_id", member.DeviceTypeId).Error
+	})
+	require.True(t, rdb.IsLockNotAvailable(err), "unlocked lower-ID member joined after prelock: %v", err)
+	release()
+	require.NoError(t, <-done)
+	var after Device
+	require.NoError(t, db.First(&after, member.ID).Error)
+	require.True(t, after.ExpectedSince.Valid)
+	require.NotEqual(t, member.ExpectedSince, after.ExpectedSince)
+	moved, err := f.api.UpdateDevice(ctx, "lower", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("dt-a")})
 	require.NoError(t, err)
+	require.Equal(t, member.DeviceTypeId, moved.DeviceTypeId)
+	require.True(t, moved.ExpectedSince.Valid)
+}
+
+// Change the source after discovery but before the writer takes its
+// dependent locks. The retry must run the application guard on the new
+// source. Falling through to the database trigger gives a different code.
+func TestStaleBindingRechecksProtectedSourcePostgres(t *testing.T) {
+	for _, kind := range []string{"repoint", "retype", "source profile"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newPGEnforcementRig(t)
+			bound, other, _ := pgEnforcementBindings(t, r)
+			_, err := r.api.CreateDeviceType(r.ctx, &DeviceTypeCreateRequest{Token: "target"})
+			require.NoError(t, err)
+			_, err = r.api.CreateDeviceProfile(r.ctx, &DeviceProfileCreateRequest{Token: "target-profile"})
+			require.NoError(t, err)
+			d, err := r.api.CreateDevice(r.ctx, &DeviceCreateRequest{Token: "moving", DeviceTypeToken: other.Token})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+			defer cancel()
+			reached, resume := parkDeleteRace(t, r.api, ctx, "query", "stale", func(tx *gorm.DB) bool {
+				_, typeRead := tx.Statement.Dest.(*DeviceType)
+				_, locking := tx.Statement.Clauses["FOR"]
+				return typeRead && !locking
+			})
+			defer resume()
+			done := make(chan error, 1)
+			go func() {
+				writer := context.WithValue(ctx, deleteRaceRole{}, "stale")
+				var err error
+				if kind == "repoint" {
+					_, err = r.api.UpdateDeviceType(writer, other.Token, &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("target-profile")})
+				} else {
+					_, err = r.api.UpdateDevice(writer, d.Token, &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("target")})
+				}
+				done <- err
+			}()
+			deleteRacePID(t, ctx, reached)
+			db := r.api.RDB.DB(ctx)
+			if kind == "retype" {
+				require.NoError(t, db.Model(&Device{}).Where("id = ?", d.ID).UpdateColumn("device_type_id", bound.ID).Error)
+			} else {
+				require.NoError(t, db.Model(&DeviceType{}).Where("id = ?", other.ID).UpdateColumn("profile_id", r.profile.ID).Error)
+			}
+			protectReviewRig(t, r, DefaultReviewPolicySettings())
+			resume()
+			reviewErrorCode(t, <-done, "BREAK_GLASS_REASON_REQUIRED")
+			var after Device
+			require.NoError(t, db.First(&after, d.ID).Error)
+			var typ DeviceType
+			require.NoError(t, db.First(&typ, after.DeviceTypeId).Error)
+			require.Equal(t, &r.profile.ID, typ.ProfileId)
+		})
+	}
+}
+
+func TestUnitTimeoutRestoresCallerPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	for _, prior := range []string{"0", "2s", "25ms"} {
+		require.NoError(t, f.mgr.DB(f.ctx).Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, fleetSetLockTimeout(tx, prior))
+			read := func() string {
+				var value string
+				require.NoError(t, tx.Raw("SHOW lock_timeout").Scan(&value).Error)
+				return value
+			}
+			require.NoError(t, boundedUnitWrite(tx, func() error {
+				if prior == "25ms" {
+					require.Equal(t, prior, read())
+				} else {
+					require.Equal(t, "100ms", read())
+				}
+				return nil
+			}))
+			require.Equal(t, prior, read())
+			return nil
+		}))
+	}
 }

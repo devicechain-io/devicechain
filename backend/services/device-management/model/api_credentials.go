@@ -274,11 +274,13 @@ func (api *Api) CreateDeviceCredential(ctx context.Context, request *DeviceCrede
 		return nil, err
 	}
 	created.ReplacementGeneration = &unit.UnitGeneration
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	initial := *created
+	err = unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		*created = initial
 		if err := AdmitUnit(tx, unit.ID, unit.UnitGeneration); err != nil {
 			return err
 		}
-		return tx.Omit("Device").Create(created).Error
+		return boundedUnitWrite(tx, func() error { return tx.Omit("Device").Create(created).Error })
 	})
 	if err != nil {
 		return nil, err
@@ -525,92 +527,94 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 		// The credential is read again under its row lock. A concurrent move that committed after the
 		// unlocked read changed the owner this update locked and admitted, so it is refused as a stale
 		// write (errOwnersMoved: STALE_WRITE, retryable) rather than written over the move.
-		cur, err := rdb.LockPinned[DeviceCredential](tx, updated.ID, "UPDATE")
-		if err != nil {
+		cur := new(DeviceCredential)
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(cur, updated.ID).Error; err != nil {
 			return err
 		}
 		if cur.DeviceId != priorDeviceId {
 			return errOwnersMoved
 		}
-		if grants {
-			if err := requireCurrentCredential(tx, cur, source.UnitGeneration); err != nil {
-				return err
-			}
-		}
-		if cur.CredentialType != readType {
-			return fmt.Errorf("credential %q changed type while this update was prepared; retry", updated.Token)
-		}
-		// A digest derived from the unlocked read (kept as it was, adopted from the legacy plaintext, or
-		// cleared by a type that holds none) must not be written over a secret rotated since: that would
-		// bring back a password the rotation retired. Refused rather than re-derived: the caller retries
-		// against the rotated state.
-		if _, writes := assignments["secret_digest"]; writes && !request.CredentialValue.Set {
-			curLegacy, err := api.legacySecretOf(tx, cur.ID)
-			if err != nil {
-				return err
-			}
-			if cur.SecretDigest != readDigest || curLegacy != readLegacy {
-				return fmt.Errorf("credential %q's secret changed while this update was prepared; retry", updated.Token)
-			}
-		}
-		// A certificate credential LEAVING a device under a pending revocation: the outgoing owner is
-		// the one read here, under the lock.
-		var movedFrom string
-		var movedAnchor uint
-		certMove := repoint && x509 && cur.TrustAnchorId != nil
-		if certMove {
-			movedAnchor = *cur.TrustAnchorId
-			if err := identity.LockTrustAnchorShareByID(tx, movedAnchor); err != nil {
-				return err
-			}
-			var tokens []string
-			if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", cur.TenantId, cur.DeviceId).
-				Pluck("token", &tokens).Error; err != nil {
-				return err
-			}
-			if len(tokens) == 1 {
-				movedFrom = tokens[0]
-			}
-		}
-		var pins []DeviceCredential
-		if successors != nil {
-			if !certMove {
-				if err := identity.LockTrustAnchorShareByID(tx, *cur.TrustAnchorId); err != nil {
+		return boundedUnitWrite(tx, func() error {
+			if grants {
+				if err := requireCurrentCredential(tx, cur, source.UnitGeneration); err != nil {
 					return err
 				}
 			}
-			if err := successors.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Order("id").Find(&pins).Error; err != nil {
-				return err
+			if cur.CredentialType != readType {
+				return fmt.Errorf("credential %q changed type while this update was prepared; retry", updated.Token)
 			}
-			for _, pin := range pins {
-				if _, ok := slices.BinarySearch(owners, pin.DeviceId); !ok {
-					return errOwnersMoved
+			// A digest derived from the unlocked read (kept as it was, adopted from the legacy plaintext, or
+			// cleared by a type that holds none) must not be written over a secret rotated since: that would
+			// bring back a password the rotation retired. Refused rather than re-derived: the caller retries
+			// against the rotated state.
+			if _, writes := assignments["secret_digest"]; writes && !request.CredentialValue.Set {
+				curLegacy, err := api.legacySecretOf(tx, cur.ID)
+				if err != nil {
+					return err
+				}
+				if cur.SecretDigest != readDigest || curLegacy != readLegacy {
+					return fmt.Errorf("credential %q's secret changed while this update was prepared; retry", updated.Token)
 				}
 			}
-		}
-		if len(assignments) != 0 {
-			res := rdb.AdvancingFrom(tx, cur.UpdatedAt).Model(cur).Omit(clause.Associations).
-				Where("id = ?", updated.ID).Updates(assignments)
-			if res.Error != nil {
-				return res.Error
+			// A certificate credential LEAVING a device under a pending revocation: the outgoing owner is
+			// the one read here, under the lock.
+			var movedFrom string
+			var movedAnchor uint
+			certMove := repoint && x509 && cur.TrustAnchorId != nil
+			if certMove {
+				movedAnchor = *cur.TrustAnchorId
+				if err := identity.LockTrustAnchorShareByID(tx, movedAnchor); err != nil {
+					return err
+				}
+				var tokens []string
+				if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", cur.TenantId, cur.DeviceId).
+					Pluck("token", &tokens).Error; err != nil {
+					return err
+				}
+				if len(tokens) == 1 {
+					movedFrom = tokens[0]
+				}
 			}
-			if res.RowsAffected == 0 {
-				return gorm.ErrRecordNotFound
+			var pins []DeviceCredential
+			if successors != nil {
+				if !certMove {
+					if err := identity.LockTrustAnchorShareByID(tx, *cur.TrustAnchorId); err != nil {
+						return err
+					}
+				}
+				if err := successors.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Order("id").Find(&pins).Error; err != nil {
+					return err
+				}
+				for _, pin := range pins {
+					if _, ok := slices.BinarySearch(owners, pin.DeviceId); !ok {
+						return errOwnersMoved
+					}
+				}
 			}
-		}
-		if len(pins) > 0 {
-			if err := api.disableLockedSuccessors(tx, cur.TenantId, *cur.TrustAnchorId, pins); err != nil {
-				return err
+			if len(assignments) != 0 {
+				res := rdb.AdvancingFrom(tx, cur.UpdatedAt).Model(cur).Omit(clause.Associations).
+					Where("id = ?", updated.ID).Updates(assignments)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return gorm.ErrRecordNotFound
+				}
 			}
-		}
-		if certMove && movedFrom != "" {
-			// The device it left is no longer found by the marker's expansion; see
-			// queueOwedRevocationKicksOnTx.
-			return api.queueOwedRevocationKicksOnTx(tx, updated.TenantId, movedAnchor, []string{movedFrom})
-		}
-		return nil
+			if len(pins) > 0 {
+				if err := api.disableLockedSuccessors(tx, cur.TenantId, *cur.TrustAnchorId, pins); err != nil {
+					return err
+				}
+			}
+			if certMove && movedFrom != "" {
+				// The device it left is no longer found by the marker's expansion; see
+				// queueOwedRevocationKicksOnTx.
+				return api.queueOwedRevocationKicksOnTx(tx, updated.TenantId, movedAnchor, []string{movedFrom})
+			}
+			return nil
+		})
 	}
-	err = retryDevicesBusy(func() error { return db.Transaction(move) })
+	err = unitTransaction(db, move)
 	if err != nil {
 		return nil, err
 	}

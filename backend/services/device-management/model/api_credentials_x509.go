@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"time"
 
@@ -90,7 +91,9 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, genera
 		},
 		Device: device,
 	}
+	initial := *created
 	insert := func(tx *gorm.DB) error {
+		*created = initial
 		// The anchor is held FOR SHARE from here to the commit and re-checked: it was read, and
 		// the chain verified, before this transaction, and a disable or a delete since then must
 		// not be missed. Anchor first, then a nonblocking device lock.
@@ -120,33 +123,25 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, genera
 			return identity.InvalidAnchor("device %q already holds %d certificate credentials, the most it may hold; remove one first",
 				device.Token, n)
 		}
-		created.ReplacementGeneration = &generation
-		if err := tx.Omit("Device").Create(created).Error; err != nil {
-			return err
-		}
-		// The unique pin insert can wait for a concurrent retirement to remove the
-		// old pin. Recheck after that wait while the new pin can still roll back.
-		if err := refuseRetiredCertificate(tx, device.TenantId, verified.Fingerprint); err != nil {
-			return err
-		}
-		// The path it was created through, for a later revocation to find its sessions by. A
-		// hint, in the credential's own transaction so a credential never exists without it.
-		return identity.WriteChainLinks(tx, created.ID, anchor.ID, verified.Chain)
+		return boundedUnitWrite(tx, func() error {
+			created.ReplacementGeneration = &generation
+			if err := tx.Omit("Device").Create(created).Error; err != nil {
+				return err
+			}
+			// The unique pin insert can wait for a concurrent retirement to remove the
+			// old pin. Recheck after that wait while the new pin can still roll back.
+			if err := refuseRetiredCertificate(tx, device.TenantId, verified.Fingerprint); err != nil {
+				return err
+			}
+			// The path it was created through, for a later revocation to find its sessions by. A
+			// hint, in the credential's own transaction so a credential never exists without it.
+			return identity.WriteChainLinks(tx, created.ID, anchor.ID, verified.Chain)
+		})
 	}
 	// Yield without holding the anchor. Concurrent creates can still fill
 	// the available slots, but retries cannot follow a swap or recreation.
-	for attempt := 0; ; attempt++ {
-		err = api.RDB.DB(ctx).Transaction(insert)
-		if !rdb.IsLockNotAvailable(err) || attempt == 5 || created.ID != 0 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After((2 * time.Millisecond) << attempt):
-		}
-	}
-	if rdb.IsLockNotAvailable(err) {
+	err = unitTransaction(api.RDB.DB(ctx), insert)
+	if errors.Is(err, errDevicesBusy) {
 		return nil, &DeviceBusyError{Token: device.Token}
 	}
 	if err != nil {

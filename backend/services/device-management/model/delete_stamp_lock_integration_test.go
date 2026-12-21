@@ -151,7 +151,7 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 			_, err := api.UpdateDevice(ctx, token, &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 			return err
 		}},
-		// The re-point locks the type's devices in id order before its bulk update, so it waits there.
+		// The parent-held re-point must yield on the deleting device.
 		{"a type re-point", `SELECT %"devices"%FOR NO KEY UPDATE%`, func(api *Api, ctx context.Context, _ string) error {
 			_, err := api.UpdateDeviceType(ctx, "pump", &DeviceTypeUpdateRequest{
 				ProfileToken: dcgraphql.OptionalString{Set: true, Value: strp("other-profile")}})
@@ -181,13 +181,12 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 					"a roster fact dated %s outlives a deletion stamped %s: the device was changed after its deletion was stamped",
 					fact.ExpectedSince, deletedTime)
 			}
-			// And how it holds here: the writer started after the stamp, so it waited for the
-			// delete and found no device — the disable has nothing to update, and the re-point
-			// moves a type with no devices left, so neither rosters the token.
+			// Disable waits for deletion. The re-point exhausts its NOWAIT
+			// attempts while the delete is parked in its clock callback.
 			if tc.name == "a disable" {
 				require.True(t, errors.Is(werr, gorm.ErrRecordNotFound), "the disable was not locked out: %v", werr)
 			} else {
-				require.NoError(t, werr)
+				require.ErrorIs(t, werr, errDevicesBusy)
 			}
 			require.Empty(t, roster.forToken(token), "a writer locked out by the delete still rostered the device")
 		})

@@ -126,7 +126,7 @@ func TestUnitAdmissionDoesNotBlockAV118InsertOnTheSameDevicePostgres(t *testing.
 
 // A v1.18 move of a non-certificate credential locks the credential, then UPDATEs device_id,
 // whose foreign-key check needs KEY SHARE on the destination. This release's move of the same
-// credential to the same destination admits (locks) both devices first and then waits on the
+// credential to the same destination admits both devices first and then yields on the
 // credential. The old move must complete, and the new one must be refused as a retryable
 // stale write naming nothing it did.
 func TestCredentialMoveBesideAV118MoveToTheSameDestinationPostgres(t *testing.T) {
@@ -145,24 +145,22 @@ func TestCredentialMoveBesideAV118MoveToTheSameDestinationPostgres(t *testing.T)
 	require.NoError(t, old.Error)
 	defer old.Rollback()
 	require.NoError(t, old.Exec(`SELECT id FROM "device-management".device_credentials WHERE id = ? FOR UPDATE`, cred.ID).Error)
-	oldPID := backendPID(t, old)
+	refused, resume := parkUnitRefusal(t, f.api, "device_credentials")
+	defer resume()
 
 	moved := make(chan error, 1)
 	go func() {
 		_, err := f.api.UpdateDeviceCredential(f.ctx, "moving", &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf("dst")})
 		moved <- err
 	}()
-	// The new move has admitted both devices and now waits on the old move's credential lock.
-	waitBlockedBy(t, f.mgr.Database, oldPID, "%device_credentials%")
-
-	// Under FOR UPDATE this statement closes the cycle and is the one the detector picks (40P01).
+	awaitSignal(t, refused, "the credential lock refusal")
 	err = old.Exec(`UPDATE "device-management".device_credentials SET device_id = ? WHERE id = ?`, dst, cred.ID).Error
 	if rdb.IsDeadlock(err) {
 		t.Fatalf("the v1.18 move was the deadlock victim (40P01): its foreign-key check waited on the unit lock: %v", err)
 	}
 	require.NoError(t, err, "the v1.18 move")
 	require.NoError(t, old.Commit().Error)
-
+	resume()
 	err = <-moved
 	require.False(t, rdb.IsDeadlock(err), "the new move was the deadlock victim (40P01): %v", err)
 	require.ErrorIs(t, err, errOwnersMoved)
@@ -202,7 +200,7 @@ func countWithdrawalAttempts(t *testing.T, act func(attempt int) error) (attempt
 }
 
 // A profile revoke races a move of one of its credentials. The revoke read the old owner,
-// waits on it, and finds the credential moved: its first attempt rolls back and the second
+// yields on it, and finds the credential moved: its first attempt rolls back and the second
 // disables the credential under its new owner. Exactly one withdrawal commits, and exactly one
 // set of kick rows (the new owner's) is recorded under the profile.
 func TestRevokeProvisionedDevicesRacingAMoveRetriesOncePostgres(t *testing.T) {
@@ -219,6 +217,8 @@ func TestRevokeProvisionedDevicesRacingAMoveRetriesOncePostgres(t *testing.T) {
 	f.kicker.up = false
 	f.kicker.mu.Unlock()
 
+	refused, resume := parkUnitRefusal(t, f.api, "devices")
+	defer resume()
 	attempts, _ := countWithdrawalAttempts(t, nil)
 	reached, release := f.holdAfterCredentialSave(credToken)
 	moved := make(chan error, 1)
@@ -234,12 +234,13 @@ func TestRevokeProvisionedDevicesRacingAMoveRetriesOncePostgres(t *testing.T) {
 	}
 	revoked := make(chan revokeResult, 1)
 	go func() { n, err := f.api.RevokeProvisionedDevices(f.ctx, "pp-1"); revoked <- revokeResult{n, err} }()
-	waitForBlockedBackend(t, f.mgr.Database)
+	awaitSignal(t, refused, "profile revoke to yield on the device")
 	release()
 
 	if err := <-moved; err != nil {
 		require.ErrorIs(t, err, ErrSessionsNotEnded)
 	}
+	resume()
 	r := <-revoked
 	if r.err != nil {
 		require.ErrorIs(t, r.err, ErrSessionsNotEnded)
@@ -436,12 +437,8 @@ func TestCertificateRegistrationDoesNotBlockAV118InsertOnTheSameDevicePostgres(t
 	assert.Equal(t, ProvisionReplayed, r.res.Outcome)
 }
 
-// Profile delete's ON DELETE SET NULL updates every earmarked device in the order the cascade
-// scans them, which is physical order. A unit writer locks devices in ascending id order. With
-// the higher-id device physically first, the cascade took it and then waited on the lower one
-// the unit writer held, while the unit writer waited on the higher one: 40P01. The delete now
-// locks the earmarked devices in ascending id order first.
-func TestProvisioningProfileDeleteLocksEarmarkedDevicesInIdOrderPostgres(t *testing.T) {
+// A parent-held writer must yield even on the first device (purge can hold it).
+func TestProvisioningProfileDeleteYieldsOnFirstEarmarkPostgres(t *testing.T) {
 	f := newPgFixture(t)
 	f.profile("pp-del", ProvisionAllowNew)
 	for _, tok := range []string{"ear-a", "ear-b"} {
@@ -451,43 +448,45 @@ func TestProvisioningProfileDeleteLocksEarmarkedDevicesInIdOrderPostgres(t *test
 	a, b := pgDeviceID(t, f, "ear-a"), pgDeviceID(t, f, "ear-b")
 	require.Less(t, a, b)
 	db := f.mgr.DB(f.ctx)
-	// A non-HOT update (token is indexed) writes a new version of A after B.
-	behind := false
-	for i := 0; i < 20 && !behind; i++ {
-		require.NoError(t, db.Exec(`UPDATE "device-management".devices SET token = token || 'x' WHERE id = ?`, a).Error)
-		require.NoError(t, db.Raw(`SELECT (SELECT ctid FROM "device-management".devices WHERE id = ?) >
- (SELECT ctid FROM "device-management".devices WHERE id = ?)`, a, b).Scan(&behind).Error)
-	}
-	require.True(t, behind, "could not place the lower-id device physically after the higher one")
-
 	unit := db.Begin()
 	require.NoError(t, unit.Error)
 	defer unit.Rollback()
 	require.NoError(t, unit.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, a).Error)
-	unitPID := backendPID(t, unit)
-
-	type deleteResult struct {
-		ok  bool
-		err error
-	}
-	deleted := make(chan deleteResult, 1)
-	go func() { ok, err := f.api.DeleteProvisioningProfile(f.ctx, "pp-del"); deleted <- deleteResult{ok, err} }()
-	waitBlockedBy(t, f.mgr.Database, unitPID, "%")
-
-	err := unit.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, b).Error
-	if rdb.IsDeadlock(err) {
-		t.Fatalf("the unit writer was the deadlock victim (40P01): the delete's cascade held the higher-id device: %v", err)
-	}
-	require.NoError(t, err, "the unit writer's second lock")
+	ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+	defer cancel()
+	deleted, err := f.api.DeleteProvisioningProfile(ctx, "pp-del")
+	require.ErrorIs(t, err, errDevicesBusy)
+	require.False(t, deleted)
 	require.NoError(t, unit.Commit().Error)
-
-	d := <-deleted
-	if rdb.IsDeadlock(d.err) {
-		t.Fatalf("the profile delete was the deadlock victim (40P01): %v", d.err)
-	}
-	require.NoError(t, d.err)
-	assert.True(t, d.ok)
+	deleted, err = f.api.DeleteProvisioningProfile(f.ctx, "pp-del")
+	require.NoError(t, err)
+	require.True(t, deleted)
 	var left int64
 	require.NoError(t, db.Model(&Device{}).Where("id IN ? AND expected_provisioning_profile_id IS NOT NULL", []uint{a, b}).Count(&left).Error)
 	assert.Zero(t, left, "the earmarks fall back to none")
+}
+
+// A NOWAIT loser is never visible in pg_stat_activity as a waiter.
+// Hold the failed attempt until the test commits its competing transaction.
+func parkUnitRefusal(t *testing.T, api *Api, table string) (<-chan struct{}, func()) {
+	t.Helper()
+	reached, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var once sync.Once
+	const name = "test:park-unit-refusal"
+	callbacks := api.RDB.Database.Callback().Query()
+	require.NoError(t, callbacks.After("gorm:query").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.Table == table && rdb.IsLockNotAvailable(tx.Error) {
+			once.Do(func() {
+				close(reached)
+				select {
+				case <-release:
+				case <-time.After(15 * time.Second):
+					tx.AddError(context.DeadlineExceeded)
+				}
+			})
+		}
+	}))
+	t.Cleanup(func() { resume(); _ = callbacks.Remove(name) })
+	return reached, resume
 }

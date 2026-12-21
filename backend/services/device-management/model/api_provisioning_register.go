@@ -431,7 +431,7 @@ type provisionDone struct {
 // provisionOnce is one transaction of ProvisionDevice: lock, decide, write.
 func (api *Api) provisionOnce(ctx context.Context, tenant string, request *ProvisionRequest, unit *unitDevice) (*provisionDone, error) {
 	var done *provisionDone
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
 		done = nil
 
 		// The profile first: this lock orders every registration against the profile and is
@@ -485,21 +485,10 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 		// unitLockStrength, never UPDATE: a v1.18 credential insert's foreign-key check must be
 		// able to take KEY SHARE on this device while the registration holds it (see
 		// unitLockStrength), or the two close a cycle through the credential token's unique index.
-		deviceLock := clause.Locking{Strength: unitLockStrength}
-		if request.Certificate != nil {
-			deviceLock.Options = "NOWAIT"
-		}
+		deviceLock := clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}
 		var err error
 		if unit.ID != 0 {
-			if request.Certificate != nil {
-				err = tx.Clauses(deviceLock).First(&device, unit.ID).Error
-			} else {
-				var locked *Device
-				locked, err = rdb.LockPinned[Device](tx, unit.ID, unitLockStrength)
-				if err == nil {
-					device = *locked
-				}
-			}
+			err = tx.Clauses(deviceLock).First(&device, unit.ID).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && device.ExternalId.String != request.ExternalId) {
 				return unitswap.ErrBlocked
 			}
@@ -671,7 +660,7 @@ func createProvisionedDevice(tx *gorm.DB, profile *ProvisioningProfile, request 
 	var holder Device
 	// unitLockStrength: a hit returns at once, and the probe must not block a credential insert's
 	// foreign-key check on the holder meanwhile.
-	err := tx.Clauses(clause.Locking{Strength: unitLockStrength}).Where("token = ?", token).First(&holder).Error
+	err := tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).Where("token = ?", token).First(&holder).Error
 	switch {
 	case err == nil:
 		return nil, ErrProvisioningTokenCollision
@@ -692,7 +681,7 @@ func createProvisionedDevice(tx *gorm.DB, profile *ProvisioningProfile, request 
 		ExpectedProvisioningProfileId: &id,
 		StateGeneration:               newStateGeneration(),
 	}
-	if err := tx.Create(device).Error; err != nil {
+	if err := boundedUnitWrite(tx, func() error { return tx.Create(device).Error }); err != nil {
 		return nil, err
 	}
 	return device, nil
@@ -721,7 +710,7 @@ func (api *Api) insertProvisionedCredential(tx *gorm.DB, profile *ProvisioningPr
 	id := profile.ID
 	cred.ProvisioningProfileId = &id
 	cred.ReplacementGeneration = &generation
-	return tx.Omit("Device").Create(cred).Error
+	return boundedUnitWrite(tx, func() error { return tx.Omit("Device").Create(cred).Error })
 }
 
 // classifyProvisionConflict is the answer to a unique violation that survived its retry. The
@@ -753,7 +742,7 @@ func mapProvisionError(err error) error {
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):
 		return ErrProvisioningFailed
-	case rdb.IsLockNotAvailable(err):
+	case rdb.IsLockNotAvailable(err), errors.Is(err, errDevicesBusy):
 		return ErrX509RenewalBusy
 	case errors.Is(err, unitswap.ErrBlocked):
 		// The device this request resolved changed (moved, recreated or swapped) before its

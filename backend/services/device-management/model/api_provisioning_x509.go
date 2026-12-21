@@ -254,7 +254,7 @@ func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, devi
 		// v1.11 callouts only check Enabled. Only a new callout can admit a pending pin.
 		cred.Enabled = false
 	}
-	if err := tx.Omit("Device").Create(cred).Error; err != nil {
+	if err := boundedUnitWrite(tx, func() error { return tx.Omit("Device").Create(cred).Error }); err != nil {
 		return nil, err
 	}
 	// The pin's unique index orders this insert against removal of a predecessor

@@ -485,12 +485,13 @@ func TestReplacementEnableOrderPostgres(t *testing.T) {
 				defer tx.Rollback()
 				_, err := rdb.LockPinned[DeviceCredential](tx, late.ID, "UPDATE")
 				require.NoError(t, err)
-				var pid int
-				require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+				refused, resume := parkUnitRefusal(t, api, "device_credentials")
+				defer resume()
 				start()
-				require.Eventually(t, func() bool { return deleteRaceWaiter(db, pid, "%device_%") != 0 }, 5*time.Second, 10*time.Millisecond)
+				awaitSignal(t, refused, "swap to yield on the legacy pin")
 				require.NoError(t, tx.Model(late).Update("enabled", true).Error)
 				require.NoError(t, tx.Commit().Error)
+				resume()
 			} else {
 				reached, resume := parkDeleteRace(t, api, ctx, "query", "swap", func(tx *gorm.DB) bool {
 					_, locked := tx.Statement.Clauses["FOR"]

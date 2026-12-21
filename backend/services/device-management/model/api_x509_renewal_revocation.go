@@ -64,7 +64,7 @@ func x509Successors(tx *gorm.DB, tenant string, anchorID uint, predecessors *gor
 // are included because first use does not change the key or cure a key compromise.
 // An operator can explicitly re-pin after investigating.
 func (api *Api) disableX509Successors(tx *gorm.DB, tenant string, anchorID uint, predecessors *gorm.DB) error {
-	pins, err := lockWithdrawal(tx, x509Successors(tx, tenant, anchorID, predecessors), true)
+	pins, err := lockWithdrawal(tx, x509Successors(tx, tenant, anchorID, predecessors))
 	if err != nil {
 		return err
 	}

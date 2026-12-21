@@ -168,7 +168,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		// soft-deleted rows. Disabling just one prior pin can already lock
 		// the previous journal entry.
 		var all []*DeviceCredential
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id = ?", device.ID).
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("device_id = ?", device.ID).
 			Order("id ASC").Find(&all).Error; err != nil {
 			return err
 		}
@@ -239,11 +239,15 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		credential.ReplacementGeneration = &replacement.ID
 		return tx.Model(credential).UpdateColumn("replacement_generation", replacement.ID).Error
 	}
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	// Reuse the prepared operation and minted material. Discard all
+	// IDs and timestamps populated by GORM in a rolled-back attempt.
+	initialCredential, initialReplacement := *credential, *replacement
+	err = unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		*credential, *replacement = initialCredential, initialReplacement
 		if err := api.qualifyUnit(tx, op.binding()); err != nil {
 			return err
 		}
-		if err := writeReplacement(tx); err != nil {
+		if err := boundedUnitWrite(tx, func() error { return writeReplacement(tx) }); err != nil {
 			return err
 		}
 		return commitUnit(tx, op.binding(), replacement.ID)

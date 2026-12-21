@@ -151,7 +151,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	}
 	var trackingSources ownershipQueued
 	var deletedTenant string
-	err = api.runAttributeEntityTx(ctx, string(etype), "delete", func(tx *gorm.DB) error {
+	deleteTx := func(tx *gorm.DB) error {
 		trackingSources = ownershipQueued{}
 		// LOCK ORDER: creation holds the gateway before family/membership work.
 		// Device deletion must therefore take that row before shared cleanup too:
@@ -281,7 +281,14 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		}
 		trackingSources, err = queueOwnershipOnTx(tx, sources)
 		return err
-	})
+	}
+	run := func() error { return api.runAttributeEntityTx(ctx, string(etype), "delete", deleteTx) }
+	if etype == entity.TypeDevice {
+		// Retry below token resolution, keeping the original device ID.
+		err = retryUnitWrite(ctx, false, run)
+	} else {
+		err = run()
+	}
 	if errors.Is(err, errEntityGoneBeforeDelete) {
 		// A concurrent delete of the same entity committed first: this one deleted nothing.
 		return false, nil
@@ -555,11 +562,13 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 			credentials = credentials[:0]
 			kickTenant = ""
 			var pins []uint
-			if err := tx.Unscoped().Model(&DeviceCredential{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			if err := tx.Unscoped().Model(&DeviceCredential{}).Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
 				Where("device_id = ?", id).Order("id").Pluck("id", &pins).Error; err != nil {
 				return nil, err
 			}
-			if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("device_id = ?", id), &credentials); err != nil {
+			if err := boundedUnitWrite(tx, func() error {
+				return deleteCredentialsReturningOwners(tx.Unscoped().Where("device_id = ?", id), &credentials)
+			}); err != nil {
 				return nil, err
 			}
 			// The kick is recorded with the delete, in this transaction: the device row is about to
@@ -668,7 +677,7 @@ func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool,
 		Order("id").Pluck("id", &pinnedIDs).Error; err != nil {
 		return false, err
 	}
-	if err := retryWithdrawal(func() error {
+	if err := retryWithdrawal(ctx, func() error {
 		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			credentials = nil
 			if len(pinnedIDs) == 0 {
@@ -678,73 +687,75 @@ func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool,
 			if err != nil {
 				return err
 			}
-			anchors := map[uint]struct{}{}
-			for _, c := range locked {
-				if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
-					anchors[*c.TrustAnchorId] = struct{}{}
-				}
-			}
-			for _, id := range slices.Sorted(maps.Keys(anchors)) {
-				// FOR SHARE, as a registration takes it: a revocation either committed before this (its
-				// marker is visible below) or waits for this commit and then finds the credential gone, as
-				// it would have before the marker existed.
-				if err := identity.LockTrustAnchorShareByID(tx, id); err != nil {
-					return err
-				}
-			}
-			for _, c := range locked {
-				if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
-					if err := api.widenOwedMarkersOnTx(tx, c.TenantId, *c.TrustAnchorId, c.ID); err != nil {
-						return err
+			return boundedUnitWrite(tx, func() error {
+				anchors := map[uint]struct{}{}
+				for _, c := range locked {
+					if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
+						anchors[*c.TrustAnchorId] = struct{}{}
 					}
-					if err := invalidateDeletedX509Successors(tx, c, time.Now().UTC()); err != nil {
+				}
+				for _, id := range slices.Sorted(maps.Keys(anchors)) {
+					// FOR SHARE, as a registration takes it: a revocation either committed before this (its
+					// marker is visible below) or waits for this commit and then finds the credential gone, as
+					// it would have before the marker existed.
+					if err := identity.LockTrustAnchorShareByID(tx, id); err != nil {
 						return err
 					}
 				}
-			}
-			ids := make([]uint, 0, len(locked))
-			for _, c := range locked {
-				ids = append(ids, c.ID)
-			}
-			if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
-				var gone []DeviceCredential
-				if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ?", batch), &gone); err != nil {
+				for _, c := range locked {
+					if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
+						if err := api.widenOwedMarkersOnTx(tx, c.TenantId, *c.TrustAnchorId, c.ID); err != nil {
+							return err
+						}
+						if err := invalidateDeletedX509Successors(tx, c, time.Now().UTC()); err != nil {
+							return err
+						}
+					}
+				}
+				ids := make([]uint, 0, len(locked))
+				for _, c := range locked {
+					ids = append(ids, c.ID)
+				}
+				if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+					var gone []DeviceCredential
+					if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ?", batch), &gone); err != nil {
+						return err
+					}
+					credentials = append(credentials, gone...)
+					return nil
+				}); err != nil {
 					return err
 				}
-				credentials = append(credentials, gone...)
+				// The kick rows are written in ONE order across everything this call owes (tenant, device token,
+				// anchor), so two system deletes that share devices take them in the same order.
+				type owed struct {
+					tenant, device string
+					anchor         uint
+				}
+				var all []owed
+				for _, c := range locked {
+					if c.TrustAnchorId == nil || CredentialType(c.CredentialType) != CredentialX509Certificate {
+						continue
+					}
+					var tokens []string
+					if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", c.TenantId, c.DeviceId).
+						Pluck("token", &tokens).Error; err != nil {
+						return err
+					}
+					for _, t := range tokens {
+						all = append(all, owed{c.TenantId, t, *c.TrustAnchorId})
+					}
+				}
+				slices.SortFunc(all, func(a, b owed) int {
+					return cmp.Or(strings.Compare(a.tenant, b.tenant), strings.Compare(a.device, b.device), cmp.Compare(a.anchor, b.anchor))
+				})
+				for _, o := range slices.Compact(all) {
+					if err := api.queueOwedRevocationKicksOnTx(tx, o.tenant, o.anchor, []string{o.device}); err != nil {
+						return err
+					}
+				}
 				return nil
-			}); err != nil {
-				return err
-			}
-			// The kick rows are written in ONE order across everything this call owes (tenant, device token,
-			// anchor), so two system deletes that share devices take them in the same order.
-			type owed struct {
-				tenant, device string
-				anchor         uint
-			}
-			var all []owed
-			for _, c := range locked {
-				if c.TrustAnchorId == nil || CredentialType(c.CredentialType) != CredentialX509Certificate {
-					continue
-				}
-				var tokens []string
-				if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", c.TenantId, c.DeviceId).
-					Pluck("token", &tokens).Error; err != nil {
-					return err
-				}
-				for _, t := range tokens {
-					all = append(all, owed{c.TenantId, t, *c.TrustAnchorId})
-				}
-			}
-			slices.SortFunc(all, func(a, b owed) int {
-				return cmp.Or(strings.Compare(a.tenant, b.tenant), strings.Compare(a.device, b.device), cmp.Compare(a.anchor, b.anchor))
 			})
-			for _, o := range slices.Compact(all) {
-				if err := api.queueOwedRevocationKicksOnTx(tx, o.tenant, o.anchor, []string{o.device}); err != nil {
-					return err
-				}
-			}
-			return nil
 		})
 	}); err != nil {
 		return false, err
@@ -921,14 +932,23 @@ func (api *Api) DeleteDetectionRule(ctx context.Context, token string) (bool, er
 // the backstop for anything that still slips past (a 23503 is answered as ErrEntityInUse too).
 func (api *Api) DeleteProvisioningProfile(ctx context.Context, token string) (bool, error) {
 	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockProfileByToken(tx, token)
+	var profileID uint
+	err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		deleted = false
+		var locked *ProvisioningProfile
+		var err error
+		if profileID == 0 {
+			locked, err = lockProfileByToken(tx, token)
+		} else {
+			locked, err = rdb.LockPinned[ProvisioningProfile](tx, profileID, "UPDATE")
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		profileID = locked.ID
 		// Unscoped, to count what the foreign key counts.
 		var n int64
 		if err := tx.Unscoped().Model(&DeviceCredential{}).
@@ -945,16 +965,15 @@ func (api *Api) DeleteProvisioningProfile(ctx context.Context, token string) (bo
 		// locked as the sorted scan returns them), at the unit lock strength, which the cascade's
 		// non-key update then already holds.
 		var earmarked []uint
-		if err := tx.Unscoped().Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength}).
+		if err := tx.Unscoped().Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).
 			Where("expected_provisioning_profile_id = ?", locked.ID).Order("id").Pluck("id", &earmarked).Error; err != nil {
 			return err
 		}
-		result := tx.Unscoped().Delete(locked)
-		if result.Error != nil {
+		return boundedUnitWrite(tx, func() error {
+			result := tx.Unscoped().Delete(locked)
+			deleted = result.RowsAffected > 0
 			return result.Error
-		}
-		deleted = result.RowsAffected > 0
-		return nil
+		})
 	})
 	if err != nil {
 		return false, inUseOn(err, fmt.Sprintf("provisioning profile %q still has credentials issued by it", token))

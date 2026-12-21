@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -118,13 +119,10 @@ const unitLockStrength = "NO KEY UPDATE"
 // Re-read under lock and refuse an owner outside that set. The caller
 // writes only returned IDs, never a fresh match by token or profile.
 // Anchor-first withdrawals yield to device-first moves.
-func lockWithdrawal(tx, query *gorm.DB, nowait bool) ([]DeviceCredential, error) {
-	lock := clause.Locking{Strength: "UPDATE"}
-	ownerLock := clause.Locking{Strength: unitLockStrength}
-	if nowait {
-		lock.Options = "NOWAIT"
-		ownerLock.Options = "NOWAIT"
-	}
+func lockWithdrawal(tx, query *gorm.DB) ([]DeviceCredential, error) {
+	// Both callers hold a parent (anchor or provisioning profile).
+	lock := clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}
+	ownerLock := clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}
 	var owners []uint
 	if err := query.Session(&gorm.Session{}).Model(&DeviceCredential{}).Distinct().Pluck("device_id", &owners).Error; err != nil {
 		return nil, err
@@ -169,7 +167,7 @@ func lockWithdrawalByID(tx *gorm.DB, credentialIDs []uint) ([]DeviceCredential, 
 	var locked []DeviceCredential
 	if err := rdb.ForEachKeyBatch(credentialIDs, func(batch []uint) error {
 		var part []DeviceCredential
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", batch).Order("id").Find(&part).Error; err != nil {
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id IN ?", batch).Order("id").Find(&part).Error; err != nil {
 			return err
 		}
 		locked = append(locked, part...)
@@ -181,11 +179,11 @@ func lockWithdrawalByID(tx *gorm.DB, credentialIDs []uint) ([]DeviceCredential, 
 }
 
 // lockOwners locks the owning devices in ascending id order. Only the FIRST device is waited
-// for; every later one is taken NOWAIT (lockLaterDevices), so this writer never holds one
+// for; every later one is taken NOWAIT, so this writer never holds one
 // device while waiting for another. A v1.18 pod has writers that take several devices in no
 // particular order (a provisioning profile's ON DELETE SET NULL cascade, a device type's bulk
 // expected_since update); an ascending writer that waited on its second device could close a
-// cycle with them. With ownerLock NOWAIT (an anchor-first withdrawal) every device is NOWAIT
+// cycle with them. With ownerLock NOWAIT (a parent-first withdrawal) every device is NOWAIT
 // and a 55P03 is returned as it is.
 func lockOwners(tx *gorm.DB, owners []uint, ownerLock clause.Locking) (map[uint]bool, error) {
 	owners = slices.Clone(owners)
@@ -268,11 +266,8 @@ func (e ownersMovedError) Unwrap() []error { return []error{e.StaleWriteError, u
 
 var errOwnersMoved error = ownersMovedError{rdb.NewStaleWriteError("device credential")}
 
-// devicesBusyError is the refusal when a multi-device writer found a later device held by
-// another transaction (lockOwners). Nothing was written. The writer retries its whole
-// transaction a bounded number of times (retryWithdrawal, retryDevicesBusy); what reaches the
-// caller after that is the retryable stale-write refusal (STALE_WRITE, "device was modified by
-// another writer; reload and try again").
+// devicesBusyError is the retryable STALE_WRITE refusal after bounded
+// lock contention. The entire failed attempt has rolled back.
 type devicesBusyError struct{ *rdb.StaleWriteError }
 
 var errDevicesBusy error = devicesBusyError{rdb.NewStaleWriteError("device")}
@@ -281,46 +276,71 @@ var errDevicesBusy error = devicesBusyError{rdb.NewStaleWriteError("device")}
 // short writer holding the device to commit.
 const devicesBusyBackoff = 25 * time.Millisecond
 
-// retryDevicesBusy runs a multi-device write again, a bounded number of times, while it reports
-// errDevicesBusy. The transaction must be safe to run again from the top.
-func retryDevicesBusy(run func() error) error {
+const withdrawalAttempts = 3
+
+// Only withdrawals can safely follow a moved credential to its new owner.
+// The caller pins credential IDs or the issuing profile ID across attempts.
+var onWithdrawalAttempt func(attempt int)
+
+func retryWithdrawal(ctx context.Context, run func() error) error {
+	return retryUnitWrite(ctx, true, run)
+}
+
+// Retry only whole transactions. Identity and generation precede this
+// loop, mutable attempt state is reset inside it, effects follow commit.
+// A unique violation is final. A timeout waiting on that index is not.
+func retryUnitWrite(ctx context.Context, withdrawal bool, run func() error) error {
 	var err error
 	for attempt := 0; attempt < withdrawalAttempts; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * devicesBusyBackoff)
+		if withdrawal && onWithdrawalAttempt != nil {
+			onWithdrawalAttempt(attempt)
 		}
-		if err = run(); !errors.Is(err, errDevicesBusy) {
+		if attempt > 0 && !errors.Is(err, errOwnersMoved) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * devicesBusyBackoff):
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err = run()
+		if withdrawal && errors.Is(err, errOwnersMoved) {
+			continue
+		}
+		if !errors.Is(err, errDevicesBusy) && !rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err) {
 			return err
 		}
+		err = errDevicesBusy
 	}
 	return err
 }
 
-// withdrawalAttempts bounds retryWithdrawal. onWithdrawalAttempt, nil outside tests, is
-// called before each attempt with its index.
-const withdrawalAttempts = 3
+func unitTransaction(db *gorm.DB, run func(*gorm.DB) error, opts ...*sql.TxOptions) error {
+	return retryUnitWrite(db.Statement.Context, false, func() error { return db.Transaction(run, opts...) })
+}
 
-var onWithdrawalAttempt func(attempt int)
-
-// retryWithdrawal runs a withdrawal transaction again, a bounded number of times, while it
-// reports errOwnersMoved or errDevicesBusy. The transaction must reset whatever it accumulates on each run,
-// and must act on the identity (credential IDs, profile ID) its first attempt resolved,
-// never on a fresh match by token: a token can be reused by a credential or profile
-// created after the first attempt.
-func retryWithdrawal(run func() error) error {
-	var err error
-	for attempt := 0; attempt < withdrawalAttempts; attempt++ {
-		if hook := onWithdrawalAttempt; hook != nil {
-			hook(attempt)
-		}
-		if errors.Is(err, errDevicesBusy) {
-			time.Sleep(time.Duration(attempt) * devicesBusyBackoff)
-		}
-		if err = run(); !errors.Is(err, errOwnersMoved) && !errors.Is(err, errDevicesBusy) {
-			return err
-		}
+// Unique indexes and FK/trigger writes have no NOWAIT clause. Bound
+// each implicit wait after admission, preserving stricter caller limits.
+// An error must roll back the transaction, including the local setting.
+func boundedUnitWrite(tx *gorm.DB, write func() error) error {
+	if tx.Dialector.Name() != "postgres" {
+		return write()
 	}
-	return err
+	var previous string
+	if err := tx.Raw("SELECT current_setting('lock_timeout')").Scan(&previous).Error; err != nil {
+		return err
+	}
+	if err := tx.Exec(`SELECT set_config('lock_timeout', '100ms', true)
+ WHERE current_setting('lock_timeout')::interval = interval '0'
+    OR current_setting('lock_timeout')::interval > interval '100ms'`).Error; err != nil {
+		return err
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	return fleetSetLockTimeout(tx, previous)
 }
 
 // Lock hierarchy (containment) or profiles (by ID) first, then devices
