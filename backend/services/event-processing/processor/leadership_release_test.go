@@ -5,14 +5,17 @@ package processor
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -37,8 +40,9 @@ import (
 //     stop returns, as the process exiting does — otherwise a single release attempt
 //     buffered during the outage would land on reconnect anyway, and a one-attempt
 //     release would pass the test meant to show it does not wait for the broker.
-//     The outage also outlasts one JetStream API timeout (5s) for the same reason: a
-//     single attempt waits that long for its reply.
+//     The test waits for the first unconfirmed attempt to time out and the lease to
+//     retry before restarting. If the stop returns first, the connection is closed
+//     before the restart so the buffered attempt cannot land.
 
 // outageBroker is one dedicated embedded server that a test can stop and start again
 // on the same port and store directory.
@@ -151,6 +155,7 @@ func (b *outageBroker) successor(t *testing.T, partition string) (clean bool, ac
 func (b *outageBroker) liveTerm(t *testing.T) *ResolvedEventsProcessor {
 	t.Helper()
 	rp := newTestProcessor(newTestStore(t), nil, 1)
+	rp.cfg.PartitionId = t.Name()
 	ms := &core.Microservice{InstanceId: "aa2", FunctionalArea: "event-processing"}
 	ms.UseMetricsRegistry(prometheus.NewRegistry())
 	rp.metrics = NewDetectMetrics(ms)
@@ -193,6 +198,26 @@ func (b *outageBroker) liveTerm(t *testing.T) *ResolvedEventsProcessor {
 	return rp
 }
 
+// watchReleaseRetry observes the lease retry after a failed broker round trip.
+func watchReleaseRetry(t *testing.T, partition string) func() bool {
+	t.Helper()
+	level := zerolog.GlobalLevel()
+	if level > zerolog.DebugLevel {
+		zerolog.SetGlobalLevel(zerolog.DebugLevel)
+		t.Cleanup(func() { zerolog.SetGlobalLevel(level) })
+	}
+	logs := logSink.Capture(t)
+	key := `"lease_key":"` + base64.RawURLEncoding.EncodeToString([]byte(partition)) + `"`
+	return func() bool {
+		for line := range strings.Lines(logs.String()) {
+			if strings.Contains(line, key) && strings.Contains(line, `"message":"Unconfirmed lease release entered retry backoff"`) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // TestAGracefulStopReleasesThePartitionAcrossABrokerOutage is the upgrade case: the
 // leader is told to stop while its broker is down, and the broker comes back within
 // the stop's budget. The release must land before the process exits, so the next
@@ -205,33 +230,47 @@ func (b *outageBroker) liveTerm(t *testing.T) *ResolvedEventsProcessor {
 func TestAGracefulStopReleasesThePartitionAcrossABrokerOutage(t *testing.T) {
 	b := startOutageBroker(t)
 	rp := b.liveTerm(t)
+	retrying := watchReleaseRetry(t, rp.cfg.PartitionId)
 	b.down(t)
-	back := make(chan struct{})
-	go func() {
-		defer close(back)
-		time.Sleep(7 * time.Second) // longer than one API timeout: see the file comment
-		b.up(t)
-	}()
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), releaseShutdownHeadroom+15*time.Second)
 	defer cancel()
-	start := time.Now()
-	require.NoError(t, rp.ExecuteStop(stopCtx))
-	el := time.Since(start)
-	b.leaderExits()
-	<-back
+	var stopErr error
+	var el time.Duration
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		start := time.Now()
+		stopErr = rp.ExecuteStop(stopCtx)
+		el = time.Since(start)
+		b.leaderExits()
+	}()
+	defer func() { <-stopped }()
+
+	require.Eventually(t, func() bool {
+		select {
+		case <-stopped:
+			return true
+		default:
+			return retrying()
+		}
+	}, 15*time.Second, 10*time.Millisecond, "the lease never reached a retry and the stop is still running")
+	b.up(t)
+	<-stopped
+	require.NoError(t, stopErr)
 	if el > 20*time.Second {
-		t.Fatalf("ExecuteStop took %v across a 7s broker outage with a 15s release budget", el)
+		t.Fatalf("ExecuteStop took %v across a broker outage with a 15s release budget", el)
 	}
 
 	clean, acquireErr := b.successor(t, rp.cfg.PartitionId)
 	if acquireErr != nil {
-		t.Fatalf("the successor's Acquire after a stop during a 7s broker outage = %v, want nil: "+
+		t.Fatalf("the successor's Acquire after a stop during a broker outage = %v, want nil: "+
 			"the departing leader's release did not land, so its entry blocks the partition until it expires", acquireErr)
 	}
 	if !clean {
 		t.Fatal("PriorOwnerReleasedCleanly = false after the stop, want true: the successor would wait out termSlack")
 	}
+	require.True(t, retrying(), "the broker restarted without observing a lease release retry")
 }
 
 // TestAStopThatOutlastsTheBrokerOutageBudgetStillEnds is the negative control: an
@@ -271,10 +310,11 @@ func TestAStopThatOutlastsTheBrokerOutageBudgetStillEnds(t *testing.T) {
 func TestAStopDuringATermEndRetryIsBoundedByTheStopDeadline(t *testing.T) {
 	b := startOutageBroker(t)
 	rp := b.liveTerm(t)
+	retrying := watchReleaseRetry(t, rp.cfg.PartitionId)
 	b.jetStreamOff(t)
 
 	rp.pcancel() // the term ends; the supervisor goroutine runs endTerm, which retries
-	time.Sleep(time.Second)
+	require.Eventually(t, retrying, 10*time.Second, 10*time.Millisecond, "the term-end lease release never reached a retry")
 	if live := testutil.ToFloat64(rp.metrics.detectLive); live != 0 {
 		t.Fatalf("detect_live while the release retries = %v, want 0: the term's readers have stopped", live)
 	}

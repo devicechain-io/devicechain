@@ -3105,6 +3105,10 @@ For a runtime password or project adoption JSON use --candidate-file or
 Both routes close and both workloads stop. Use --compromised to replace
 signing trust, end sessions and invalidate built-in grants. Review grants
 before restoring them. Retry with the same request and inputs.
+Until a credential has switched, --abort with the same request, plan, escrow
+and current CA and pin files, and no candidate, deletes the staged Secrets
+and reopens sign-in with the current credentials. The request stays used.
+A compromised rotation cannot be aborted.
 
 ```
 dcctl fleet-manager provider rotate [flags]
@@ -3113,6 +3117,7 @@ dcctl fleet-manager provider rotate [flags]
 ### Options
 
 ```
+      --abort[=true|false]         Preview. Undo an unfinished rotation that has not switched a credential
       --builtin-ca string          Preview. Path to the built-in issuer CA bundle
       --candidate-file string      Preview. Private file with the new password or adoption JSON
       --candidate-secret string    Preview. Immutable Secret with plan, request and candidate

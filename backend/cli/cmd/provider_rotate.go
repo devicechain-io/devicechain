@@ -16,7 +16,11 @@ For a runtime password or project adoption JSON use --candidate-file or
 --candidate-secret. Signing generates a new sealed key offline.
 Both routes close and both workloads stop. Use --compromised to replace
 signing trust, end sessions and invalidate built-in grants. Review grants
-before restoring them. Retry with the same request and inputs.`
+before restoring them. Retry with the same request and inputs.
+Until a credential has switched, --abort with the same request, plan, escrow
+and current CA and pin files, and no candidate, deletes the staged Secrets
+and reopens sign-in with the current credentials. The request stays used.
+A compromised rotation cannot be aborted.`
 
 func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	var o bootstrap.ProviderRotateOptions
@@ -36,6 +40,7 @@ func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	flags.StringVar(&o.CandidateFile, "candidate-file", "", "Preview. Private file with the new password or adoption JSON")
 	flags.StringVar(&o.CandidateSecret, "candidate-secret", "", "Preview. Immutable Secret with plan, request and candidate")
 	flags.BoolVar(&o.Compromised, "compromised", false, "Preview. Replace signing trust and invalidate all sessions and built-in grants")
+	flags.BoolVar(&o.Abort, "abort", false, "Preview. Undo an unfinished rotation that has not switched a credential")
 	providerFileArguments(sub)
 	return sub
 }

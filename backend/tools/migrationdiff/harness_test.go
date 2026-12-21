@@ -309,7 +309,8 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge; do
+      for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge RouteExclusionPostgres \
+          RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres; do
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done
