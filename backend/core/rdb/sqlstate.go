@@ -29,6 +29,10 @@ func IsStatementCanceled(err error) bool { return SQLState(err) == "57014" }
 // exhaustion. Other allocation failures can report the same state.
 func IsLockTableFull(err error) bool { return SQLState(err) == "53200" }
 
+// IsTooManyConnections reports too_many_connections: the server, or the role's
+// connection limit, has no slot left for a new session.
+func IsTooManyConnections(err error) bool { return SQLState(err) == "53300" }
+
 // IsDeadlock reports deadlock_detected.
 func IsDeadlock(err error) bool { return SQLState(err) == "40P01" }
 

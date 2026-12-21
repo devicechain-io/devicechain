@@ -307,7 +307,7 @@ func preflightFailure(err error) error {
 			"previous release recording a replacement, and the veto's 500ms lock timeout expired. The Job retries up to its "+
 			"backoff limit; if every attempt fails, find the blocking session in pg_stat_activity (pg_blocking_pids), let it "+
 			"finish or end it, and run `dcctl upgrade` again: %w", err)
-	case rdb.SQLState(err) == "53300":
+	case rdb.IsTooManyConnections(err):
 		return fmt.Errorf("the database refused the replacement preflight a connection: the instance login has no free "+
 			"connection slots, most likely because pods from an unfinished rollout still hold them. Wait for that rollout "+
 			"to settle (or scale its surplus pods down) and run `dcctl upgrade` again: %w", err)
