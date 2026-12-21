@@ -153,7 +153,7 @@ func TestBrokerHandoffUnusedGrantIsNotSent(t *testing.T) {
 		require.Error(t, dispatchWithReservations(t, proc, cmd))
 		require.Equal(t, handoff.NotSent, gate.state)
 		require.Equal(t, gate.sendHash, gate.settlement.Body.SendHash)
-		require.ErrorContains(t, gate.grant.late(time.Second), "already consumed")
+		require.ErrorContains(t, gate.grant.late(time.Now().Add(time.Second)), "already consumed")
 		require.Zero(t, writer.publishes)
 	})
 	t.Run("budget exhausted", func(t *testing.T) {
@@ -473,13 +473,13 @@ type brokerTestGrant struct {
 	consumed bool
 	budget   time.Duration
 	skip     bool // return without invoking the send
-	late     func(time.Duration) error
+	late     func(time.Time) error
 	auth     handoff.Envelope[handoff.Authorization]
 }
 
 func (g *brokerTestGrant) Authorization() handoff.Envelope[handoff.Authorization] { return g.auth }
 
-func (g *brokerTestGrant) Consume(send func(time.Duration) error) error {
+func (g *brokerTestGrant) Consume(send func(time.Time) error) error {
 	if g.consumed {
 		return errors.New("begin already consumed")
 	}
@@ -488,7 +488,7 @@ func (g *brokerTestGrant) Consume(send func(time.Duration) error) error {
 		g.late = send
 		return nil
 	}
-	return send(g.budget)
+	return send(time.Now().Add(g.budget))
 }
 
 type brokerTestWriter struct {
@@ -506,7 +506,7 @@ type brokerTestWriter struct {
 }
 
 func (w *brokerTestWriter) PrepareDeviceSend(_ context.Context, device string, msg messaging.Message) (handoff.Digest,
-	func(time.Duration) (handoff.Outcome, handoff.Digest, error), error) {
+	func(time.Time) (handoff.Outcome, handoff.Digest, error), error) {
 	w.gate.calls = append(w.gate.calls, "prepare")
 	if w.prepareErr != nil {
 		return handoff.Digest{}, nil, w.prepareErr
@@ -514,10 +514,10 @@ func (w *brokerTestWriter) PrepareDeviceSend(_ context.Context, device string, m
 	require.NoError(w.gate.t, json.Unmarshal(msg.Value, &w.envelope))
 	require.Equal(w.gate.t, device, w.envelope.DeviceToken)
 	w.wireHash = sha256.Sum256(msg.Value)
-	return w.wireHash, func(budget time.Duration) (handoff.Outcome, handoff.Digest, error) {
+	return w.wireHash, func(startBy time.Time) (handoff.Outcome, handoff.Digest, error) {
 		w.gate.calls = append(w.gate.calls, "publish")
 		w.publishes++
-		require.Positive(w.gate.t, budget)
+		require.True(w.gate.t, time.Now().Before(startBy), "publish called at or after its start deadline")
 		if w.onPublish != nil {
 			w.onPublish()
 		}

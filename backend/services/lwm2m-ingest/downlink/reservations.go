@@ -170,11 +170,14 @@ func (d *Dispatcher) dispatchReserved(ctx context.Context, tenant, device, token
 	// second or late callback can reach the device.
 	var closed atomic.Bool
 	var res OpResult
-	err = grant.Consume(func(remaining time.Duration) error {
+	err = grant.Consume(func(startBy time.Time) error {
 		if !closed.CompareAndSwap(false, true) {
 			return errors.New("CoAP send authorization already consumed")
 		}
-		wire.startBefore = time.Now().Add(min(remaining, time.Until(deadline)))
+		wire.startBefore = startBy
+		if deadline.Before(startBy) {
+			wire.startBefore = deadline
+		}
 		opCtx, cancel := context.WithTimeout(ctx, d.opTimeout)
 		defer cancel()
 		res = command.execute(opCtx, func(ctx context.Context, req coapRequest) (*pool.Message, error) {
