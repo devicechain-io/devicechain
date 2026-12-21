@@ -948,6 +948,7 @@ export interface DashboardDefinition {
     canvas: Canvas;
     widgets: WidgetInstance[];
     slots?: Record<string, SlotDefinition>;
+    inventorySlot?: string;
     timeRange?: BoardTimeRange;
     broadcast?: import('./broadcast').BroadcastShow;
     convertedFrom?: number;
@@ -1060,6 +1061,18 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
 export interface DashboardHubConfig {
     resolver: DeviceResolver;
     authorities?: string[];
+}
+```
+
+## `.:DashboardInventory`
+
+```ts
+export interface DashboardInventory {
+    devices(page: number, deviceType: string | undefined, signal: AbortSignal): Promise<InventoryPage<InventoryRow>>;
+    assets(parent: string | null, page: number, signal: AbortSignal): Promise<InventoryPage<InventoryRow>>;
+    assetDevices(asset: string, page: number, deviceType: string | undefined, signal: AbortSignal): Promise<InventoryPage<InventoryRow>>;
+    groups(page: number, signal: AbortSignal): Promise<InventoryPage<InventoryGroup>>;
+    groupDevices(group: InventoryGroup, after: string | null, deviceType: string | undefined, signal: AbortSignal): Promise<InventoryPage<InventoryRow, string>>;
 }
 ```
 
@@ -1683,6 +1696,32 @@ export type InteractionsFor<C extends WidgetChannel> = {
 } : unknown) & ('control' extends C ? {
     commandSend?: true;
 } : unknown);
+```
+
+## `.:InventoryGroup`
+
+```ts
+export interface InventoryGroup extends InventoryRow {
+    version: number | null;
+}
+```
+
+## `.:InventoryPage`
+
+```ts
+export interface InventoryPage<Row, Cursor = number> {
+    rows: Row[];
+    next: Cursor | null;
+}
+```
+
+## `.:InventoryRow`
+
+```ts
+export interface InventoryRow {
+    token: string;
+    name: string | null;
+}
 ```
 
 ## `.:KnownWidgetInstance`
@@ -3929,6 +3968,12 @@ export declare function lintLayout(def: DashboardDefinition, options: LayoutLint
 export declare function liveColumns(grid: CanvasGrid, containerWidth: number, authored: number, scale?: number): number;
 ```
 
+## `.:liveDashboardInventory`
+
+```ts
+export declare const liveDashboardInventory: DashboardInventory;
+```
+
 ## `.:migrateToSlots`
 
 ```ts
@@ -4299,6 +4344,12 @@ export declare function setCanvasPalette(def: DashboardDefinition, palette: Canv
 
 ```ts
 export declare function setCanvasSizing(def: DashboardDefinition, sizing: CanvasSizing): DashboardDefinition;
+```
+
+## `.:setInventorySlot`
+
+```ts
+export declare function setInventorySlot(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition;
 ```
 
 ## `.:setRelativeAnchor`

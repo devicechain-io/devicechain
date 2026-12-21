@@ -270,6 +270,10 @@ export interface DashboardRendererProps {
     sizing?: CanvasSizing;
     select?: WidgetSelect;
     candidates?: WidgetCandidates;
+    inventory?: {
+        source: DashboardInventory;
+        clear: (slot: string) => void;
+    };
     openBoard?: (target: BoardTarget, range: TimeRangeState) => void;
     timeZone?: string;
     themeRoot?: Element;
@@ -12511,7 +12515,7 @@ export declare function useBoundDevices(props: {
     resolver: Pick<DeviceResolver, 'deviceExists'>;
     address: BoundDevicesAddress;
     enabled?: boolean;
-}): BoundDevices;
+}): BoundDevices & InventoryBindingControls;
 ```
 
 ## `.:useMapRuntime`
@@ -15559,6 +15563,15 @@ type OptionsById = {
 
 ```ts
 export declare const WIDGET_OPTIONS: OptionsById;
+```
+
+## `~use-bound-devices:InventoryBindingControls`
+
+```ts
+interface InventoryBindingControls {
+    clear: (slot: string) => void;
+    withoutClears: (bindings: Record<string, SlotBinding>) => Record<string, SlotBinding>;
+}
 ```
 
 ## `~widgets/time-series-chart:TimeSeriesProps`
