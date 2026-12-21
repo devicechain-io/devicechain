@@ -588,7 +588,7 @@ stage_instance_logins() {
   echo "==> Running dcctl's per-instance database suite"
   if ! dcctl_db_out="$(cd "$ROOT/backend/cli" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
-      go test -count=1 -timeout 10m -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession' ./bootstrap 2>&1)"; then
+      go test -count=1 -timeout 10m -v -run 'InstanceDatabase|Provisioner|ADropBlockedByASuperuserSession|ProviderAbortProofPostgres' ./bootstrap 2>&1)"; then
     printf '%s\n' "$dcctl_db_out"
     echo "dcctl's per-instance database suite FAILED" >&2
     exit 1
@@ -625,6 +625,18 @@ stage_instance_logins() {
            TestInstanceDatabaseBridgeWriterIsolation \
            TestInstanceDatabaseFenceTakeoverLeavesNoSchemaOrConnect; do
     if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
+      echo "dcctl's per-instance database suite did not run $t" >&2
+      exit 1
+    fi
+  done
+  # The provider rotation abort's proof, run as production composes it against both
+  # provider databases behind verified TLS. Subtests are named: one per credential.
+  for t in TestProviderAbortProofPostgres \
+           TestProviderAbortProofPostgres/identity-db \
+           TestProviderAbortProofPostgres/fleet-db \
+           TestProviderAbortProofPostgres/adoption \
+           TestProviderAbortProofPostgres/signing; do
+    if ! grep -q -- "--- PASS: $t " <<<"$dcctl_db_out"; then
       echo "dcctl's per-instance database suite did not run $t" >&2
       exit 1
     fi

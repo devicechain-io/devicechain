@@ -252,9 +252,22 @@ prove that none has. A database that no longer accepts the current credentials
 gives that refusal, and it does not say why. Finish the rotation with the same
 request and candidate instead. If another database session holds the switch
 lock, the abort says so instead. A dcctl switch may be committing, so retry. If
-the refusal persists, find the session holding the lock in `pg_locks` (the
-advisory lock for a runtime password, the `provider_projects` row for the
-adoption key), end it, and retry.
+the refusal persists, find the session holding the lock in `pg_locks`. For a
+runtime password it holds an `advisory` lock in that provider database. For the
+adoption key it holds a lock on the `provider_projects` table in the fleet
+provider database, usually from a transaction left open (see `pg_stat_activity`,
+state `idle in transaction`). Make sure that session is not a dcctl run still in
+progress, end it with `pg_terminate_backend`, and retry.
+
+The lock binds only dcctl. Keep every change made outside dcctl to these
+credentials quiet until the abort reports success: no `ALTER ROLE` on the
+runtime logins and no hand edit of the adoption key. dcctl proves the
+credentials again after recording the abort, but a change that lands after that
+last proof, while dcctl deletes staged Secrets or restores the workloads, is not
+seen. The workloads then cannot connect, and neither the abort nor the forward
+run can finish. To recover, have the database administrator set the changed
+credential back to its current value, the one this abort uses, and repeat the
+same `--abort` command.
 
 dcctl never deletes a staged Secret whose creation reply was lost, because it
 cannot prove that it created that object: the abort names the Secret. Check the
@@ -265,7 +278,8 @@ abort names every staged Secret the same way and deletes none of them. A staged
 Secret that someone else already deleted is forgotten. Another object in its
 place stops the abort. If a database password or adoption key switch already
 landed, the abort refuses, and running the same request without `--abort` stages
-the missing Secret again from the same candidate. A signing key rotation
+the missing Secret again from the same candidate. If that run is interrupted
+too, repeat it. A signing key rotation
 interrupted after it ended browser sessions, but before it replaced the key, can
 still be aborted, but those sessions stay ended and their users sign in again.
 A compromised rotation cannot be aborted. After an abort the request stays used,

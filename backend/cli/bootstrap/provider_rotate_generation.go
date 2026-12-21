@@ -40,19 +40,26 @@ type providerRotation struct {
 	Marked bool `json:",omitempty"`
 }
 
-// stagedKey reports a Secret this open rotation stages: one of its
-// replacements under the rotation's own request.
-func (s providerReceipt) stagedKey(key string) bool {
+// stagedKeys names the Secrets this open rotation stages: its replacements
+// under the rotation's own request. They follow from the receipt alone,
+// whether or not it still records their UIDs.
+func (s providerReceipt) stagedKeys() []string {
 	rot := s.Rotation
 	if rot == nil || s.Operation.Phase == completedPhase {
-		return false
+		return nil
 	}
+	var keys []string
 	for _, base := range (ProviderRotateOptions{Credential: rot.Credential, Compromised: rot.Compromised}).replacements() {
-		if rot.From[base] != s.Operation.Request && key == "Secret/"+(providerGenerations{base: s.Operation.Request}).name(base) {
-			return true
+		if rot.From[base] != s.Operation.Request {
+			keys = append(keys, "Secret/"+(providerGenerations{base: s.Operation.Request}).name(base))
 		}
 	}
-	return false
+	return keys
+}
+
+// stagedKey reports a Secret this open rotation stages.
+func (s providerReceipt) stagedKey(key string) bool {
+	return slices.Contains(s.stagedKeys(), key)
 }
 
 // installID is the request that stamped the release's Secrets and routes:

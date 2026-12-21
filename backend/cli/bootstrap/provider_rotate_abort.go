@@ -39,7 +39,7 @@ var (
 	errAbortSwitched    = errors.New("provider rotation has already switched a credential and cannot be aborted. Finish it with the same request and inputs, without --abort")
 	errAbortCompleted   = errors.New("provider rotation already completed. Nothing to abort")
 	errAbortRefused     = errors.New("provider rotation abort refused: dcctl could not prove that no credential of this rotation has switched or is still switching. Retry the same request with --abort. If a switch has landed, finish the rotation with the same request and inputs, without --abort")
-	errAbortLocked      = errors.New("provider rotation abort refused: another database session holds the lock a dcctl credential switch holds until it commits. A switch may be committing: retry the same request with --abort. If this persists, find the session holding the lock (pg_locks: the advisory lock for a runtime password, the provider_projects row for the adoption key), end it, and retry")
+	errAbortLocked      = errors.New("provider rotation abort refused: another database session holds the lock a dcctl credential switch holds until it commits. A switch may be committing: retry the same request with --abort. If this persists, find the session in pg_locks (an advisory lock in that provider database for a runtime password; a lock on the provider_projects table in the fleet provider database for the adoption key, often a transaction left idle in transaction), make sure it is not a dcctl run in progress, end it with pg_terminate_backend, and retry")
 	errAbortHoldLost    = errors.New("provider rotation abort stopped: the database session that excluded credential switches ended before the abort decision did. Retry the same request with --abort: it proves the credentials again before deleting anything")
 	errAborting         = errors.New("provider rotation is being aborted. Finish the abort with the same request and --abort")
 	errAborted          = errors.New("provider rotation request was aborted and changed no credential. Start a new rotation with a new request")
@@ -380,17 +380,32 @@ func (x *rotationRun) settle(ctx context.Context) error {
 	return nil
 }
 
-// forgetAbsent finds the staged Secrets the receipt records that are
-// confirmed absent, with no write of this rotation pending on them, and
-// forgets them in memory so the inventory accepts their absence. Only an
-// abort does this. repair persists it under the lease and the exclusion.
+// forgetAbsent finds the staged Secrets that are confirmed absent and
+// forgets them in memory so the inventory accepts their absence. An abort
+// looks at the ones the receipt records, with no write pending on them, and
+// repair persists what it finds under the lease and the exclusion.
+//
+// A forward run also looks at every staged Secret the receipt names by its
+// generation, recorded or not, and at one whose create is still pending.
+// Its re-staging is several writes: the inventory without the UID, then the
+// create intent, then the create. So what it owes must follow from the
+// receipt alone, never from what an interrupted run held in memory. It goes
+// on only if its database pass finds the switch landed; a Secret present
+// under a staged name that the receipt does not record still refuses, as
+// foreign, in the inventory comparison.
 func (x *rotationRun) forgetAbsent(ctx context.Context) error {
 	l := x.r.fence.lifecycle
 	s := l.state
 	keys := slices.Sorted(maps.Keys(s.Objects))
 	keys = append(keys, s.Rotation.Unacknowledged...)
+	if !x.o.Abort {
+		keys = append(keys, s.stagedKeys()...)
+	}
 	for _, key := range keys {
-		if !s.stagedKey(key) || slices.Contains(x.stale, key) || strings.HasSuffix(s.Operation.Pending, " "+key) {
+		if !s.stagedKey(key) || slices.Contains(x.stale, key) {
+			continue
+		}
+		if strings.HasSuffix(s.Operation.Pending, " "+key) && (x.o.Abort || s.Operation.Pending != "create "+key) {
 			continue
 		}
 		_, err := x.r.c.typed.CoreV1().Secrets(x.r.p.Namespace).Get(ctx, strings.TrimPrefix(key, "Secret/"), metav1.GetOptions{})

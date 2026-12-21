@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -344,16 +345,33 @@ func TestProviderRotateAbortLegacyReceipt(t *testing.T) {
 // whose database pass finds the switch, stages it again from the same
 // candidate and finishes. Without the switch it still refuses (AbsentStaged).
 func TestProviderRotateMissingStagedAfterSwitch(t *testing.T) {
-	g := newAbortRig(t, "identity-db")
-	g.drive("after-commit")
-	require.Equal(t, "draining", g.state().Rotation.Step)
-	name := g.staged()[0]
-	require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", name))
-	require.ErrorIs(t, g.abort(), errAbortRefused)
-	require.NoError(t, g.forward())
-	require.NoError(t, g.judgeRetired())
-	_, err := g.f.k.CoreV1().Secrets("fleet").Get(t.Context(), name, metav1.GetOptions{})
-	require.NoError(t, err, "the staged Secret was not staged again")
+	// The forward run re-stages in three writes: the inventory without the
+	// lost UID, the create intent, the create. A cut after each, or none
+	// (0), must leave a retry that still finds what it owes.
+	for _, n := range []int{0, 1, 2, 3} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			g := newAbortRig(t, "identity-db")
+			g.drive("after-commit")
+			require.Equal(t, "draining", g.state().Rotation.Step)
+			name := g.staged()[0]
+			require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", name))
+			require.ErrorIs(t, g.abort(), errAbortRefused)
+			if n != 0 {
+				base := len(g.f.writes)
+				g.f.cut = base + n
+				_, interrupted := cut(g.forward)
+				g.f.cut = 0
+				require.True(t, interrupted, "cut %d", n)
+				want := []string{"update fleet-provider-lifecycle", "update fleet-provider-lifecycle", "create " + name}[n-1]
+				require.Equal(t, want, g.f.writes[base+n-1], "cut %d landed on another write", n)
+				require.ErrorIs(t, g.abort(), errAbortRefused)
+			}
+			require.NoError(t, g.forward())
+			require.NoError(t, g.judgeRetired())
+			_, err := g.f.k.CoreV1().Secrets("fleet").Get(t.Context(), name, metav1.GetOptions{})
+			require.NoError(t, err, "the staged Secret was not staged again")
+		})
+	}
 }
 
 // A drain the forward run started is still under way: both Deployments are

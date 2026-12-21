@@ -155,14 +155,20 @@ func TestFleetPGAbortHoldLimits(t *testing.T) {
 	// The hold reports it instead of returning fn's success.
 	t.Run("a lost session is reported", func(t *testing.T) {
 		t.Parallel()
-		f, _, user := setup(t)
-		err := f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(context.Context) error {
-			var n int
-			require.NoError(t, f.fleet.Gorm.Raw("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = ?", user).Scan(&n).Error)
-			require.Equal(t, 1, n)
-			return nil
-		})
-		require.ErrorIs(t, err, ErrHoldLost)
+		failed := errors.New("decision failed")
+		for _, fnErr := range []error{nil, failed} {
+			f, _, user := setup(t)
+			err := f.Fleet.HoldRuntimePassword(t.Context(), f.CA, "fleet", func(context.Context) error {
+				var n int
+				require.NoError(t, f.fleet.Gorm.Raw("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = ?", user).Scan(&n).Error)
+				require.Equal(t, 1, n)
+				return fnErr
+			})
+			require.ErrorIs(t, err, ErrHoldLost, "fn returned %v", fnErr)
+			if fnErr != nil {
+				require.ErrorIs(t, err, fnErr)
+			}
+		}
 	})
 }
 
@@ -254,13 +260,21 @@ func TestFleetPGAbortHoldsAdoption(t *testing.T) {
 		require.True(t, called, "the writer changed the key after the abort decision")
 	})
 	t.Run("a lost session is reported", func(t *testing.T) {
-		g, old, _ := setup(t)
-		err := g.HoldAdoption(t.Context(), old, func(context.Context) error {
-			var n int
-			require.NoError(t, g.DB.Raw("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'").Scan(&n).Error)
-			require.Equal(t, 1, n)
-			return nil
-		})
-		require.ErrorIs(t, err, ErrHoldLost)
+		// Whether fn succeeded or failed, its session's loss is reported, and
+		// fn's own error is kept beside it.
+		failed := errors.New("decision failed")
+		for _, fnErr := range []error{nil, failed} {
+			g, old, _ := setup(t)
+			err := g.HoldAdoption(t.Context(), old, func(context.Context) error {
+				var n int
+				require.NoError(t, g.DB.Raw("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'").Scan(&n).Error)
+				require.Equal(t, 1, n)
+				return fnErr
+			})
+			require.ErrorIs(t, err, ErrHoldLost, "fn returned %v", fnErr)
+			if fnErr != nil {
+				require.ErrorIs(t, err, fnErr)
+			}
+		}
 	})
 }

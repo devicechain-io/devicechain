@@ -263,9 +263,24 @@ credenciales actuales produce ese rechazo, y el rechazo no indica el motivo. En
 ese caso termina la rotación con la misma solicitud y el mismo candidato. Si otra
 sesión de base de datos mantiene el bloqueo del cambio, el aborto lo indica. Un
 cambio de dcctl puede estar confirmándose, así que vuelve a intentarlo. Si el
-rechazo persiste, busca en `pg_locks` la sesión que mantiene el bloqueo (el
-bloqueo consultivo para una contraseña de ejecución, la fila de
-`provider_projects` para la clave de adopción), termínala y vuelve a intentarlo.
+rechazo persiste, busca en `pg_locks` la sesión que mantiene el bloqueo. Para una
+contraseña de ejecución mantiene un bloqueo `advisory` en esa base de datos del
+proveedor. Para la clave de adopción mantiene un bloqueo sobre la tabla
+`provider_projects` en la base de datos de flota del proveedor, normalmente por
+una transacción que quedó abierta (consulta `pg_stat_activity`, estado
+`idle in transaction`). Asegúrate de que esa sesión no sea una ejecución de dcctl
+aún en curso, termínala con `pg_terminate_backend` y vuelve a intentarlo.
+
+El bloqueo solo obliga a dcctl. No hagas fuera de dcctl ningún cambio en estas
+credenciales hasta que el aborto informe que terminó: ningún `ALTER ROLE` sobre
+los usuarios de ejecución y ninguna edición manual de la clave de adopción.
+dcctl vuelve a comprobar las credenciales después de registrar el aborto, pero
+un cambio que llegue después de esa última comprobación, mientras dcctl elimina
+los Secrets preparados o restaura los servicios, no se detecta. Entonces los
+servicios no pueden conectarse, y ni el aborto ni la ejecución hacia delante
+pueden terminar. Para recuperarte, pide al administrador de la base de datos que
+devuelva la credencial cambiada a su valor actual, el que usa este aborto, y
+repite el mismo comando con `--abort`.
 
 dcctl nunca elimina un Secret preparado cuya respuesta de creación se perdió,
 porque no puede demostrar que lo creó él: el aborto indica el Secret. Revisa el
@@ -277,7 +292,8 @@ no elimina ninguno. Un Secret preparado que otra persona ya eliminó se olvida.
 Otro objeto en su lugar detiene el aborto. Si ya se aplicó un cambio de
 contraseña de base de datos o de clave de adopción, el aborto se niega, y al
 ejecutar la misma solicitud sin `--abort` se vuelve a preparar el Secret que
-falta a partir del mismo candidato. Una rotación de la clave de firma
+falta a partir del mismo candidato. Si esa ejecución también se interrumpe,
+repítela. Una rotación de la clave de firma
 interrumpida después de cerrar las sesiones del navegador, pero antes de
 sustituir la clave, aún se puede abortar, pero esas sesiones siguen cerradas y
 sus usuarios vuelven a iniciar sesión. Una rotación comprometida no se puede

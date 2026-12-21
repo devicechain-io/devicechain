@@ -37,8 +37,9 @@ var holdLocking func(context.Context)
 // holds through its ALTER ROLE and COMMIT, and keeps it until fn returns. A
 // change already committed fails the login, or the second login taken under
 // the lock. A dcctl change whose COMMIT is in flight holds the lock, and the
-// hold refuses with ErrSwitchLocked. A later dcctl change waits for the lock
-// and then checks its own authorization.
+// hold refuses with ErrSwitchLocked. A dcctl change attempted during the hold
+// does not get the lock (it only tries) and refuses; retried after the hold,
+// it checks its receipt and lease under the lock before it commits.
 //
 // The lock does not bind a session that changes the password without it:
 // the runtime role can ALTER its own password, and an administrator can.
@@ -98,7 +99,7 @@ func (g GrantOperator) HoldAdoption(ctx context.Context, current []byte, fn func
 	if g.Project == "" || g.Binding == "" || len(current) != 32 || fn == nil {
 		return ErrSwitchUnexcluded
 	}
-	decided := false
+	decided, lost := false, false
 	var fnErr error
 	err := g.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row providerProject
@@ -112,14 +113,21 @@ func (g GrantOperator) HoldAdoption(ctx context.Context, current []byte, fn func
 			return ErrSwitchUnexcluded
 		}
 		decided = true
-		if fnErr = fn(ctx); fnErr != nil {
-			return fnErr
+		fnErr = fn(ctx)
+		// The lock held only if the session did, to the end, whatever fn
+		// returned: a failed fn on a lost session reports both.
+		if tx.Exec("SELECT 1").Error != nil {
+			lost = true
+			return ErrHoldLost
 		}
-		// The lock held only if the session did, to the end.
-		return tx.Exec("SELECT 1").Error
+		return fnErr
 	})
-	if decided && err != nil && !errors.Is(err, fnErr) {
+	switch {
+	case lost:
 		return errors.Join(fnErr, ErrHoldLost)
+	case decided && fnErr == nil && err != nil:
+		// The commit itself failed.
+		return errors.Join(err, ErrHoldLost)
 	}
 	return err
 }

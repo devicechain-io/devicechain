@@ -40,8 +40,10 @@ type rotationRun struct {
 	// database excludes every switch of this rotation, so a durable abort
 	// decision cannot cross a commit.
 	unswitched func(ctx context.Context, decide func(context.Context) error) error
-	// stale holds staged Secrets the receipt records that are confirmed
-	// absent. Only an abort repairs them, under the lease and the exclusion.
+	// stale holds staged Secrets confirmed absent (see forgetAbsent). An
+	// abort forgets them in the receipt under the lease and the exclusion; a
+	// forward run stages them again, only after its database pass found the
+	// switch landed.
 	stale []string
 	// landed reports that the last database pass found a switch of this
 	// rotation in place. Only a forward run of an aborting rotation uses it.

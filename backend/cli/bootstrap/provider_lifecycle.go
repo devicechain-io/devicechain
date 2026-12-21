@@ -407,13 +407,15 @@ func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) 
 	live.Operation.Phase = completedPhase
 	live.Operation.Withdrawal = nil
 	// A restored rotation completes as aborted in the same CAS. A completed
-	// rotation stages nothing, so no staged Secret is unacknowledged.
+	// rotation stages nothing, so no staged Secret is unacknowledged, and
+	// the provenance marker has nothing left to qualify: dropping it keeps a
+	// retired receipt readable by the earlier build that refuses the field.
 	if rot := live.Rotation; rot != nil {
 		done := *rot
 		if done.Step == "restoring" {
 			done.Step = "aborted"
 		}
-		done.Unacknowledged = nil
+		done.Unacknowledged, done.Marked = nil, false
 		live.Rotation = &done
 	}
 	return l.save(ctx, live)

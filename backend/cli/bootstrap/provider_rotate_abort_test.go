@@ -358,7 +358,7 @@ func (g *abortRig) judgeAborted() error {
 	switch {
 	case s.Operation.Kind != "rotate" || s.Operation.Request != g.o.Request || s.Operation.Phase != completedPhase:
 		return fmt.Errorf("operation %+v", s.Operation)
-	case s.Rotation == nil || s.Rotation.Step != "aborted":
+	case s.Rotation == nil || s.Rotation.Step != "aborted" || s.Rotation.Marked:
 		return fmt.Errorf("rotation %+v", s.Rotation)
 	case !maps.Equal(s.Generations, g.base.Generations):
 		return fmt.Errorf("generations %v, started from %v", s.Generations, g.base.Generations)
@@ -388,7 +388,7 @@ func judgeNoAbortOverSwitch(s providerReceipt, switched bool) error {
 
 func (g *abortRig) judgeRetired() error {
 	s := g.state()
-	if s.Operation.Request != g.o.Request || s.Operation.Phase != completedPhase || s.Rotation.Step != "retired" || !g.switched {
+	if s.Operation.Request != g.o.Request || s.Operation.Phase != completedPhase || s.Rotation.Step != "retired" || s.Rotation.Marked || !g.switched {
 		return fmt.Errorf("rotation not completed forward: %+v %+v", s.Operation, s.Rotation)
 	}
 	return g.f.r.exposure(g.t.Context(), 2)
@@ -562,23 +562,54 @@ func TestProviderRotateAbortInterruptionsFromDrained(t *testing.T) {
 }
 
 func abortInterruptions(t *testing.T, stop string) {
-	// The writes before the aborting CAS (start, withdrawal, boundary)
-	// are the same from either stop. before-commit cuts every one;
-	// staging cuts the first, then from the CAS on.
-	from := 2
+	// From before-commit the aborting CAS is the abort's first write. From
+	// staging the abort first finishes the withdrawal the forward run began:
+	// route deletions, the Helm return to private. Those pre-CAS cuts are
+	// represented by the first route deletion (withdrawal half done), the
+	// receipt's intent for the private Helm revision (nothing created yet)
+	// and that revision's create (landed, reply lost); each is retried in
+	// both directions. Every cut from the CAS on is taken.
+	probe := newAbortRig(t, "signing")
+	probe.drive(stop)
+	base := len(probe.f.writes)
+	require.NoError(t, probe.abort())
+	require.NoError(t, probe.judgeAborted())
+	require.Positive(t, probe.casAt)
+	from := probe.casAt - base
+	writes := probe.f.writes[base:]
+	var pre []int
 	if stop == "staging" {
-		probe := newAbortRig(t, "signing")
-		probe.drive(stop)
-		base := len(probe.f.writes)
-		require.NoError(t, probe.abort())
-		require.NoError(t, probe.judgeAborted())
-		require.Positive(t, probe.casAt)
-		from = probe.casAt - base
+		require.Greater(t, from, 5, "the abort from staging did not withdraw first")
+		require.True(t, strings.HasPrefix(writes[0], "delete devicechain-fleet-"), "write 1 is %s", writes[0])
+		require.Equal(t, "update "+lifecycleName, writes[3])
+		require.True(t, strings.HasPrefix(writes[4], "create sh.helm.release.v1."), "write 5 is %s", writes[4])
+		pre = []int{1, 4, 5}
+	} else {
+		require.Equal(t, 1, from, "a drained abort wrote before its CAS")
 	}
-	for n := 1; ; n++ {
-		if n > 1 && n < from {
-			n = from
-		}
+	for _, n := range pre {
+		g := newAbortRig(t, "signing")
+		g.drive(stop)
+		g.f.cut = len(g.f.writes) + n
+		_, interrupted := cut(g.abort)
+		g.f.cut = 0
+		require.True(t, interrupted, "cut %d", n)
+		require.False(t, undoing(g.state().Rotation.Step), "cut %d", n)
+		require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
+		// Not yet recorded: the forward run may still finish, and so may the
+		// abort, on a rig of its own.
+		require.NoError(t, g.forward(), "cut %d", n)
+		require.NoError(t, g.judgeRetired())
+		other := newAbortRig(t, "signing")
+		other.drive(stop)
+		other.f.cut = len(other.f.writes) + n
+		_, interrupted = cut(other.abort)
+		other.f.cut = 0
+		require.True(t, interrupted, "cut %d", n)
+		require.NoError(t, other.finishAbort(), "cut %d", n)
+		require.NoError(t, other.judgeAborted())
+	}
+	for n := from; ; n++ {
 		g := newAbortRig(t, "signing")
 		g.drive(stop)
 		g.f.cut = len(g.f.writes) + n
@@ -591,30 +622,16 @@ func abortInterruptions(t *testing.T, stop string) {
 		}
 		step := g.state().Rotation.Step
 		require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
+		require.True(t, undoing(step) || step == "aborted", "cut %d after the CAS at %s", n, step)
+		before := len(g.f.writes)
 		if step == "aborted" {
 			// Cut after the final CAS: both directions see a finished abort.
-			before := len(g.f.writes)
 			require.ErrorIs(t, g.forward(), errAborted)
 			require.NoError(t, g.abort())
 			require.Len(t, g.f.writes, before)
 			require.NoError(t, g.judgeAborted())
 			continue
 		}
-		if !undoing(step) {
-			// Not yet recorded: the abort retry finishes. So may the forward
-			// run: shown once here, at the first cut (every cut before the
-			// CAS is a forward-recoverable write), and after a commit in
-			// AfterCommit and LateCommit.
-			if n == 1 {
-				require.NoError(t, g.forward(), "cut %d", n)
-				require.NoError(t, g.judgeRetired())
-				continue
-			}
-			require.NoError(t, g.finishAbort(), "cut %d", n)
-			require.NoError(t, g.judgeAborted())
-			continue
-		}
-		before := len(g.f.writes)
 		require.ErrorIs(t, g.forward(), errAborting, "cut %d at %s", n, step)
 		require.Len(t, g.f.writes, before, "a refused forward run wrote")
 		require.NoError(t, g.finishAbort(), "cut %d at %s", n, step)
