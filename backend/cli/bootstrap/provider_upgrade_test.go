@@ -5,10 +5,13 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	apps "k8s.io/api/apps/v1"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kt "k8s.io/client-go/testing"
 	"slices"
 	"strings"
@@ -30,17 +33,11 @@ func installedUpgrade(t *testing.T, h *installHarness) *rolloutFixture {
 // Reconstruct from the API on each attempt. The fixture supplies the
 // lease and simulates controllers, owner sessions and HTTPS probes.
 func (f *rolloutFixture) upgrade(id string, target providerImages, pairs providerPairs, db func(context.Context, int, bool) error) error {
-	r, ctx := f.r, f.t.Context()
-	fresh, err := newProviderRollout(r.o, r.p, r.c, target)
+	u, err := f.prepare(id, target, pairs, db)
 	if err != nil {
 		return err
 	}
-	fresh.timeout, fresh.probe, fresh.external, fresh.verify = r.timeout, r.probe, r.external, r.verify
-	fresh.fence.claim = r.fence.claim
-	*r = *fresh
-	f.checked = map[string]bool{}
-	f.final, f.https = false, false
-	u := providerUpgrade{r: r, request: id, pairs: pairs, database: db}
+	ctx := f.t.Context()
 	if err := u.inspect(ctx); err != nil {
 		return err
 	}
@@ -48,6 +45,22 @@ func (f *rolloutFixture) upgrade(id string, target providerImages, pairs provide
 		return nil
 	}
 	return u.held(ctx)
+}
+
+// prepare rebuilds the rollout the way a new dcctl process would, before
+// the upgrade inspects anything.
+func (f *rolloutFixture) prepare(id string, target providerImages, pairs providerPairs, db func(context.Context, int, bool) error) (*providerUpgrade, error) {
+	r := f.r
+	fresh, err := newProviderRollout(r.o, r.p, r.c, target)
+	if err != nil {
+		return nil, err
+	}
+	fresh.timeout, fresh.probe, fresh.external, fresh.verify = r.timeout, r.probe, r.external, r.verify
+	fresh.fence.claim = r.fence.claim
+	*r = *fresh
+	f.checked = map[string]bool{}
+	f.final, f.https = false, false
+	return &providerUpgrade{r: r, request: id, pairs: pairs, database: db}, nil
 }
 
 func (f *rolloutFixture) upgradeDB(ctx context.Context, index int, migrate bool) error {
@@ -374,4 +387,100 @@ func TestProviderUpgradeRefusesAnUnprobedEndpoint(t *testing.T) {
 	require.NoError(t, f.upgrade("next", img, nil, f.upgradeDB))
 	require.Len(t, f.checked, 4, "retry did not probe every endpoint again")
 	require.NoError(t, f.r.exposure(ctx, 2))
+}
+
+// An upgrade interrupted after recording its withdrawal resumes only over
+// the routes and operation it recorded. Drift in either is refused while
+// inspecting, before the resumed withdrawal writes anything.
+func TestProviderUpgradeRefusesDriftedWithdrawal(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, drift := range []string{"operation", "route"} {
+		t.Run(drift, func(t *testing.T) {
+			f := installedUpgrade(t, h)
+			img := f.r.img
+			run := func() error { return f.upgrade("next", img, nil, f.upgradeDB) }
+			f.cut = 1
+			require.PanicsWithValue(t, "interrupted after write", func() { _ = run() })
+			f.cut = 0
+			require.Equal(t, []string{"update " + lifecycleName}, f.writes)
+			ctx := t.Context()
+			switch drift {
+			case "operation":
+				gvr := v1.SchemeGroupVersion.WithResource("configmaps")
+				obj, err := f.k.Tracker().Get(gvr, "fleet", lifecycleName)
+				require.NoError(t, err)
+				cm := obj.(*v1.ConfigMap).DeepCopy()
+				var s providerReceipt
+				require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &s))
+				require.NotNil(t, s.Operation.Withdrawal)
+				s.Operation.Withdrawal.Operation = "another-operation"
+				raw, err := json.Marshal(s)
+				require.NoError(t, err)
+				cm.Data[lifecycleKey] = string(raw)
+				require.NoError(t, f.k.Tracker().Update(gvr, cm, "fleet"))
+			case "route":
+				obj, err := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+				require.NoError(t, err)
+				u := obj.(*unstructured.Unstructured).DeepCopy()
+				require.NoError(t, f.d.Tracker().Delete(httpRouteGVR, "fleet", issuerRoute))
+				u.SetUID("replacement")
+				require.NoError(t, f.d.Tracker().Create(httpRouteGVR, u, "fleet"))
+			}
+			f.writes = nil
+			err := run()
+			if drift == "operation" {
+				require.ErrorContains(t, err, "ConfigMap/"+lifecycleName+" missing, changed or invalid")
+			} else {
+				require.ErrorContains(t, err, "foreign or unacknowledged HTTPRoute/"+issuerRoute)
+			}
+			require.Empty(t, f.writes)
+			// Nothing was withdrawn: both routes are still there.
+			_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+			require.NoError(t, err)
+			_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+			require.NoError(t, err)
+			if drift == "operation" {
+				require.NoError(t, f.r.exposure(ctx, 2))
+			}
+		})
+	}
+}
+
+// Both drifts above are refused before the upgrade reaches its own route
+// check: the receipt by the withdrawal recovery, the route by ownership. The
+// upgrade's route check is the last line behind them, so it is judged
+// directly on a retry that inspected cleanly.
+func TestProviderUpgradeRouteCheckTrustsOnlyTheRecordedWithdrawal(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	img := f.r.img
+	f.cut = 1
+	require.PanicsWithValue(t, "interrupted after write", func() { _ = f.upgrade("next", img, nil, f.upgradeDB) })
+	f.cut = 0
+	ctx := t.Context()
+	u, err := f.prepare("next", img, nil, f.upgradeDB)
+	require.NoError(t, err)
+	require.NoError(t, u.inspect(ctx))
+	before := len(f.writes)
+	w := u.r.fence.lifecycle.state.Operation.Withdrawal
+	require.NotNil(t, w)
+	require.NoError(t, u.routes(ctx), "the recorded withdrawal matches the live routes")
+
+	op := w.Operation
+	w.Operation = "another-operation"
+	require.ErrorIs(t, u.routes(ctx), errReceipt)
+	w.Operation = op
+
+	for i := range u.r.routes {
+		uid := w.UID[i]
+		for _, drifted := range []string{"", "replacement"} {
+			w.UID[i] = types.UID(drifted)
+			require.ErrorContains(t, u.routes(ctx), "foreign or unacknowledged "+u.r.routes[i].kind+"/"+u.r.routes[i].name)
+		}
+		w.UID[i] = uid
+	}
+	require.NoError(t, u.routes(ctx))
+	require.Len(t, f.writes, before, "the route check wrote")
 }
