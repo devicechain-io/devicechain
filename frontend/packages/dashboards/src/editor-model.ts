@@ -28,7 +28,8 @@ import {
   type PlacedGrid,
 } from './grid';
 import { lintLayout, RELATIVE_PROBE_CELLS, type SpanLimits } from './layout-lint';
-import { DEFAULT_CANVAS_DENSITY, DEFAULT_CANVAS_PALETTE, schemaVersionFor } from './types';
+import { schemaVersionOf } from './dashboard-states';
+import { DEFAULT_CANVAS_DENSITY, DEFAULT_CANVAS_PALETTE } from './types';
 import type {
   Canvas,
   CanvasDensity,
@@ -283,7 +284,7 @@ export function setCanvasDensity(def: DashboardDefinition, density: CanvasDensit
 export function setCanvasPalette(def: DashboardDefinition, palette: CanvasPalette): DashboardDefinition {
   const { palette: _prev, ...rest } = def.canvas;
   const canvas: Canvas = palette === DEFAULT_CANVAS_PALETTE ? rest : { ...rest, palette };
-  return { ...def, schemaVersion: schemaVersionFor(canvas), canvas };
+  return { ...def, schemaVersion: schemaVersionOf({ ...def, canvas }), canvas };
 }
 
 // updateWidget replaces the widget with the matching id, returning a new definition.

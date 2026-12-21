@@ -30,6 +30,10 @@ const (
 	maxShareShortTxt = 256
 	maxShareGrid     = 100
 	maxShareRow      = 500
+	// maxShareStateDepth is how many detail views deep a public link can go. It equals the
+	// viewer's MAX_STATE_DEPTH (frontend/packages/dashboards/src/dashboard-states.ts); a view past
+	// it is unreachable there, so the link is refused instead of carrying it.
+	maxShareStateDepth = 12
 )
 
 // sharePayload is what an anonymous viewer is shown, version 1. It is built field by field from
@@ -188,6 +192,8 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		states[state.ID] = state
 	}
 	pending := make([]visit, 0)
+	depths := make([]int, 0) // depths[i] is how many views deep pending[i] is
+	currentDepth := 0        // the depth of the layout being compiled: 0 is the overview
 	seen := map[visit]string{}
 	widgetCount := len(def.Widgets)
 	enqueue := func(id, device string) (string, error) {
@@ -208,9 +214,13 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 		if widgetCount > maxShareWidgets || len(pending) == maxShareWidgets {
 			return "", shareRefusal("more than %d widgets or detail views", maxShareWidgets)
 		}
+		if currentDepth+1 > maxShareStateDepth {
+			return "", shareRefusal("detail views are nested more than %d deep", maxShareStateDepth)
+		}
 		route := "s" + strconv.Itoa(len(pending)+1)
 		seen[entry] = route
 		pending = append(pending, entry)
+		depths = append(depths, currentDepth+1)
 		return route, nil
 	}
 	var err error
@@ -226,6 +236,7 @@ func compileSharePayload(raw []byte) (datatypes.JSON, []shareSeries, error) {
 	}
 	for i := 0; i < len(pending); i++ {
 		entry := pending[i]
+		currentDepth = depths[i]
 		state := states[entry.state]
 		widgets, err := compileShareWidgets(state.Widgets, def.Slots, state.DeviceSlot, entry.token, payload.Breakpoints, detailSeries, enqueue)
 		if err != nil {

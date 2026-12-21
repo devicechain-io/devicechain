@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isValidToken } from '@devicechain/client';
+import { schemaVersionFor, STATES_SCHEMA_VERSION } from './types';
 import type { DashboardDefinition, KnownWidgetInstance, SlotDefinition, WidgetInstance } from './types';
 
 export const MAX_STATE_DEPTH = 12;
@@ -89,4 +90,15 @@ export function dashboardWidgets(definition: Pick<DashboardDefinition, 'widgets'
   return definition.states?.length
     ? [...definition.widgets, ...definition.states.flatMap(({ widgets }) => widgets)]
     : definition.widgets;
+}
+
+/** True when the board carries something a release without detail states would silently drop. */
+export function usesDashboardStates(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): boolean {
+  return definition.canvas.fullPage === true || !!definition.states?.length ||
+    dashboardWidgets(definition).some((widget) => widgetStateTarget(widget) !== undefined);
+}
+
+/** The format a board is written in: the states format only when it carries states, else palette-driven. */
+export function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): number {
+  return usesDashboardStates(definition) ? STATES_SCHEMA_VERSION : schemaVersionFor(definition.canvas);
 }

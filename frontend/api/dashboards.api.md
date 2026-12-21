@@ -2720,6 +2720,12 @@ export declare const SPACE_TOKEN_PX: {
 export declare const STACK_BELOW_WIDTH = 600;
 ```
 
+## `.:STATES_SCHEMA_VERSION`
+
+```ts
+export declare const STATES_SCHEMA_VERSION = 5;
+```
+
 ## `.:SYNTHETIC_GENERATORS`
 
 ```ts
@@ -4319,6 +4325,12 @@ export declare function sameBinding(a: SlotBinding | undefined, b: SlotBinding |
 export declare function sameLabel(a: string | null | undefined, b: string | null | undefined): boolean;
 ```
 
+## `.:schemaVersionOf`
+
+```ts
+export declare function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): number;
+```
+
 ## `.:sealHistory`
 
 ```ts
@@ -4518,6 +4530,12 @@ export declare function unresolvedWidgets(definition: Pick<DashboardDefinition, 
 
 ```ts
 export declare function updateWidget(def: DashboardDefinition, id: string, next: WidgetInstance): DashboardDefinition;
+```
+
+## `.:usesDashboardStates`
+
+```ts
+export declare function usesDashboardStates(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas'>): boolean;
 ```
 
 ## `.:validateBinds`

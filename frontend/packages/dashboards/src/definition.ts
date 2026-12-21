@@ -29,7 +29,7 @@ import {
   isCanvasDensity,
   isCanvasPalette,
   PALETTE_SCHEMA_VERSION,
-  schemaVersionFor,
+  STATES_SCHEMA_VERSION,
   type AnchorTarget,
   type BoardTimeRange,
   type Breakpoints,
@@ -71,7 +71,7 @@ import { convertLegacyDefinition, GRID_SCHEMA_VERSION, storedSchemaVersion } fro
 import { convertSampleWindows } from './legacy-window';
 import { isValidSpanSeconds } from './time-range';
 import { parseWidgetRef, unresolvedReason } from './widget-compat';
-import { canPushState, isDashboardStateId, isStateDeviceSlot } from './dashboard-states';
+import { canPushState, isDashboardStateId, isStateDeviceSlot, schemaVersionOf } from './dashboard-states';
 import type { DashboardState } from './types';
 import type { WidgetCatalog } from './widget-catalog';
 import { isRecord } from './is-record';
@@ -131,9 +131,9 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   if (!isRecord(input)) throw new DashboardDefinitionError('not a JSON object');
   // Before anything reads the shape: a newer format is refused whole, not read as this one.
   const stored = storedSchemaVersion(input);
-  // The palette format is the one format above the current one this release reads; anything else
-  // above it (a fractional version included) is a format this build does not know.
-  if (stored > CURRENT_SCHEMA_VERSION && stored !== PALETTE_SCHEMA_VERSION) {
+  // The palette and states formats are the only formats above the current one this release reads;
+  // anything else above it (a fractional version included) is a format this build does not know.
+  if (stored > CURRENT_SCHEMA_VERSION && stored !== PALETTE_SCHEMA_VERSION && stored !== STATES_SCHEMA_VERSION) {
     throw new DashboardDefinitionError(`schemaVersion ${stored} is too new`, 'schemaTooNew', stored);
   }
   if (!Array.isArray(input.widgets)) throw new DashboardDefinitionError('widgets must be an array');
@@ -155,9 +155,8 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
 
   const canvas = parseCanvas(raw.canvas);
   const def: DashboardDefinition = {
-    // The format this release writes for this board (a newer one was refused above): the palette
-    // format when it carries a palette, the current one otherwise. A save writes that format.
-    schemaVersion: schemaVersionFor(canvas),
+    // Set from the whole board below, once its states are read.
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     title: typeof raw.title === 'string' ? raw.title : '',
     canvas,
     widgets: widgetsRaw.map((w, i) => parseWidget(w, i, options.catalog)),
@@ -189,6 +188,9 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
       return withStoredFields(state, parsed, OWNED_STATE_KEYS);
     });
   }
+  // The format this release writes for this board (a newer one was refused above): the states
+  // format when it carries states, the palette format when it carries a palette, else the current one.
+  def.schemaVersion = schemaVersionOf(def);
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
   const broadcast = parseBroadcastShow(raw.broadcast);
@@ -963,8 +965,9 @@ export function storedDefinition(def: DashboardDefinition): StoredDashboardDefin
   // palette and the current version must not reach a store in the format an older console
   // would read, strip and save back; nor one without a palette in the format it refuses. Any
   // other version a hand-built definition states is written as stated, as it always was.
-  const version = schemaVersionFor(unmarked.canvas);
-  if (unmarked.schemaVersion !== version && (version === PALETTE_SCHEMA_VERSION || unmarked.schemaVersion === PALETTE_SCHEMA_VERSION)) {
+  const version = schemaVersionOf(unmarked);
+  const isFeatureFormat = (v: number) => v === PALETTE_SCHEMA_VERSION || v === STATES_SCHEMA_VERSION;
+  if (unmarked.schemaVersion !== version && (isFeatureFormat(version) || isFeatureFormat(unmarked.schemaVersion))) {
     unmarked = { ...unmarked, schemaVersion: version };
   }
   const original = writeRawFields(unmarked);

@@ -61,3 +61,25 @@ describe('dashboard states', () => {
     expect(stored.slots.device).toEqual({ type: 'device' });
   });
 });
+
+describe('a preserved future setting keeps the slot it names', () => {
+  const board = {
+    title: 'Plant',
+    slots: { picked: { type: 'device' }, future: { type: 'device' }, unused: { type: 'device' } },
+    widgets: [{
+      id: 'a', type: 'latest-card', futureSetting: { kind: 'slot', slot: 'future' },
+      layout: { base: { mode: 'grid', col: 0, row: 0, cols: 4, rows: 2 } },
+      datasource: { kind: 'slot', slot: 'picked', measurements: ['t'] },
+    }],
+    states: [{ id: 'd', name: 'D', widgets: [], laterSetting: { selectionTarget: 'laterSlot' } }],
+  };
+
+  it('survives pruneSlots and a save round trip, while a slot nothing names is pruned', () => {
+    const parsed = parseDashboardDefinition({ ...board, slots: { ...board.slots, laterSlot: { type: 'device' } } });
+    const pruned = pruneSlots(parsed);
+    expect(Object.keys(pruned.slots ?? {}).sort()).toEqual(['future', 'laterSlot', 'picked']);
+    const saved = JSON.parse(serializeDefinition(pruned)) as { widgets: Record<string, unknown>[]; states: Record<string, unknown>[] };
+    expect(saved.widgets[0].futureSetting).toEqual({ kind: 'slot', slot: 'future' });
+    expect(saved.states[0].laterSetting).toEqual({ selectionTarget: 'laterSlot' });
+  });
+});

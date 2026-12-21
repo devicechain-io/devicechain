@@ -192,14 +192,30 @@ function collectRawSlotReferences(value: unknown, used: Set<string>, depth: numb
   for (const child of Object.values(rec)) collectRawSlotReferences(child, used, depth + 1);
 }
 
+// The settings a recognized record carries that this release does not own are kept beside it
+// under this symbol (see ./definition) and written back on save. A newer release's setting there
+// can name a slot, so those count as uses too, exactly as an unknown widget's raw object does.
+const RAW_FIELDS = Symbol.for('@devicechain/dashboards/rawFields');
+function collectPreservedSlotReferences(record: unknown, used: Set<string>): void {
+  if (typeof record !== 'object' || record === null) return;
+  collectRawSlotReferences((record as { [RAW_FIELDS]?: unknown })[RAW_FIELDS], used, 0);
+}
+
 // pruneSlots removes slots no widget references, and omits the `slots` key entirely
 // when none remain (so a dashboard that loses its last slot serializes clean).
 export function pruneSlots(def: DashboardDefinition): DashboardDefinition {
   if (!def.slots) return def;
   const defSlots = def.slots;
   const used = new Set<string>();
-  for (const state of def.states ?? []) if (state.deviceSlot) used.add(state.deviceSlot);
+  collectPreservedSlotReferences(def, used);
+  collectPreservedSlotReferences(def.canvas, used);
+  for (const state of def.states ?? []) {
+    if (state.deviceSlot) used.add(state.deviceSlot);
+    collectPreservedSlotReferences(state, used);
+  }
   for (const w of dashboardWidgets(def)) {
+    collectPreservedSlotReferences(w, used);
+    collectPreservedSlotReferences((w as { widget?: unknown }).widget, used);
     if (w.datasource?.kind === 'slot') used.add(w.datasource.slot);
     // A widget can also REFERENCE a slot without binding it: a context/entity-selector's
     // (and an alarm-table drill's) `options.selectionTarget` names the slot it re-points.

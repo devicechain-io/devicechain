@@ -706,6 +706,14 @@ export const CURRENT_SCHEMA_VERSION = 3;
 // board set back to `standard` is written in that format again.
 export const PALETTE_SCHEMA_VERSION = 4;
 
+// The format of a board that carries detail states, a widget's `pushState`, or `canvas.fullPage`.
+// It is the palette format plus those additions, and ONLY such a board is written in it, for the
+// same reason as the palette: a release that predates them rebuilds the board from the fields it
+// knows, so in format 3 or 4 its editor would open the board, drop the states and save the loss
+// on the first unrelated edit. A format it does not know it refuses whole ('schemaTooNew'). A
+// board that carries none of them keeps the format it has today.
+export const STATES_SCHEMA_VERSION = 5;
+
 // schemaVersionFor is the format a board with this canvas is written in (see above).
 export function schemaVersionFor(canvas: Pick<Canvas, 'palette'>): number {
   return canvas.palette !== undefined && canvas.palette !== DEFAULT_CANVAS_PALETTE
