@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { CommandDispatch, CommandRow, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(cleanup);
@@ -131,6 +131,21 @@ describe('CommandButton', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /send/i }));
     expect(send).toHaveBeenCalledWith('therm-1', 'ping', undefined, { token: expect.any(String) });
+  });
+
+  it('dispatches once for two direct clicks before pending renders', () => {
+    const send = makeSend(() => new Promise(() => {}));
+    render(<CommandButton
+      widget={widget({ commandName: 'ping', confirmBeforeSend: false })}
+      data={state()}
+      actions={writableActions(send)}
+    />);
+    const button = screen.getByRole('button', { name: 'Send ping' });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('offers no control and explains when the viewer lacks command:write', () => {

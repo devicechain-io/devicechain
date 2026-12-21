@@ -4,7 +4,7 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 
-import { inheritTheme, popupStyle, rootFor } from './popup';
+import { inheritTheme, ModalPopups, popupStyle, rootFor } from './popup';
 
 const FOCUSABLE = [
   'a[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])',
@@ -12,7 +12,9 @@ const FOCUSABLE = [
 ].join(',');
 
 function focusables(panel: HTMLElement): HTMLElement[] {
-  return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.closest('[hidden]'));
+  return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) =>
+    !el.closest('[hidden]') && !el.matches(':disabled') && (!el.hasAttribute('tabindex') || el.tabIndex >= 0),
+  );
 }
 
 // Modal is the library's modal dialog, built rather than borrowed from the browser's <dialog>:
@@ -38,6 +40,7 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
+  const [popups] = useState(() => new Set<HTMLElement>());
   const [host] = useState(() => {
     const node = anchor.ownerDocument.createElement('div');
     node.style.display = 'contents';
@@ -60,8 +63,8 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
     // Focus that lands outside the dialog (a script, a click the backdrop did not catch) is
     // brought back, so the board beneath cannot be operated while the dialog is open.
     const keepFocus = (event: FocusEvent) => {
-      const target = event.composedPath()[0];
-      if (target instanceof Node && !panel.contains(target)) focusFirst();
+      const path = event.composedPath();
+      if (!path.includes(panel) && ![...popups].some((popup) => path.includes(popup))) focusFirst();
     };
     doc.addEventListener('focusin', keepFocus, true);
     doc.addEventListener('fullscreenchange', place);
@@ -71,9 +74,10 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
       host.remove();
       if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
     };
-  }, [anchor, host]);
+  }, [anchor, host, popups]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -82,18 +86,15 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
     }
     if (event.key !== 'Tab') return;
     const panel = panelRef.current!;
-    const items = focusables(panel);
-    const active = (panel.getRootNode() as Document | ShadowRoot).activeElement;
-    if (items.length === 0) {
-      event.preventDefault();
-      panel.focus({ preventScroll: true });
-    } else if (event.shiftKey && (active === items[0] || active === panel)) {
-      event.preventDefault();
-      items[items.length - 1].focus({ preventScroll: true });
-    } else if (!event.shiftKey && active === items[items.length - 1]) {
-      event.preventDefault();
-      items[0].focus({ preventScroll: true });
-    }
+    // The portal roots can have board controls between them in DOM order. Step through
+    // the dialog and its popups explicitly so native Tab never leaves this focus scope.
+    const items = [panel, ...popups].flatMap(focusables);
+    const index = items.findIndex((item) => item === event.target);
+    const next = event.shiftKey
+      ? (index > 0 ? items[index - 1] : items[items.length - 1])
+      : (items[index + 1] ?? items[0]);
+    event.preventDefault();
+    (next ?? panel).focus({ preventScroll: true });
   };
 
   return createPortal(
@@ -116,7 +117,7 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
         onKeyDown={onKeyDown}
         style={{ ...popupStyle, maxHeight: 'calc(100dvh - 32px)', overflow: 'auto', outline: 'none', ...style }}
       >
-        {children}
+        <ModalPopups.Provider value={popups}>{children}</ModalPopups.Provider>
       </div>
     </div>,
     host,

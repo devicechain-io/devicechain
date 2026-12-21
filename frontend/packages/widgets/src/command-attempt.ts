@@ -1,6 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { CommandDispatch, WidgetActions } from '@devicechain/dashboards';
+import { useLayoutEffect, useRef, useState } from 'react';
+
 // The idempotency token of one command submission, held until the platform answers it.
 //
 // A send whose answer never arrived (a timeout, a dropped connection, a gateway error) is
@@ -40,4 +43,69 @@ export class CommandAttempt {
   reset(): void {
     this.held = null;
   }
+}
+
+// All command widgets acquire the same synchronous guard before invoking the host's send seam.
+// A binding change releases the guard for the new subject and invalidates the old result.
+export function useCommandDispatch<T>(
+  actions: WidgetActions | undefined,
+  deviceToken: string | null | undefined,
+  commandName: string | undefined,
+  resetKey: string,
+  sendFailed: string,
+) {
+  const canWrite = actions?.can('command:write') ?? false;
+  const hasSeam = typeof actions?.sendCommand === 'function';
+  const canSend = canWrite && hasSeam && !!deviceToken && !!commandName;
+  const inFlight = useRef(false);
+  const generation = useRef(0);
+  const [attempt] = useState(() => new CommandAttempt());
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState<{ token: string; value: T } | null>(null);
+
+  useLayoutEffect(() => {
+    attempt.reset();
+    inFlight.current = false;
+    setPending(false);
+    setError(null);
+    setAccepted(null);
+    return () => { generation.current += 1; };
+  }, [resetKey, deviceToken, attempt]);
+
+  const send = (payload: string | undefined, value: T): boolean => {
+    if (!canSend || inFlight.current || !actions?.sendCommand || !deviceToken || !commandName) return false;
+    inFlight.current = true;
+    const gen = generation.current;
+    setPending(true);
+    setError(null);
+
+    const settle = () => {
+      if (gen !== generation.current) return;
+      inFlight.current = false;
+      setPending(false);
+    };
+    const failed = () => {
+      if (gen === generation.current) setError(sendFailed);
+    };
+    const token = attempt.token(deviceToken, commandName, payload);
+    let promise: Promise<CommandDispatch>;
+    try {
+      promise = actions.sendCommand(deviceToken, commandName, payload, { token });
+    } catch {
+      failed();
+      settle();
+      return true;
+    }
+    promise.then((dispatch) => {
+      // A definite answer ends this submission. An error leaves the token available for retry.
+      attempt.answered(token);
+      if (gen !== generation.current) return;
+      if (dispatch.status === 'rejected') setError(dispatch.reason);
+      else setAccepted({ token: dispatch.token, value });
+    }).catch(failed).finally(settle);
+    return true;
+  };
+
+  return { canWrite, hasSeam, canSend, pending, error, accepted, send, clearError: () => setError(null) };
 }

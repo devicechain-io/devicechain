@@ -16,11 +16,11 @@ import { CommandToggle } from './widgets/command-toggle';
 
 afterEach(cleanup);
 
-const widget = (type: 'command-slider' | 'command-toggle', options: Record<string, unknown>): WidgetInstance => ({
+const widget = (type: 'command-slider' | 'command-toggle', options: Record<string, unknown>, deviceToken = 'therm-1'): WidgetInstance => ({
   id: 'w',
   type,
   layout: { base: { mode: 'grid' as const, col: 0, row: 0, cols: 4, rows: 2 } },
-  datasource: { kind: 'device', deviceToken: 'therm-1', measurements: [] },
+  datasource: { kind: 'device', deviceToken, measurements: [] },
   options,
 });
 
@@ -58,18 +58,60 @@ const SETPOINT = JSON.stringify([
   { name: 'target', dataType: 'DOUBLE', unit: 'C', required: true, minValue: 15, maxValue: 35 },
   { name: 'mode', dataType: 'STRING', enum: ['heat', 'cool', 'auto'], default: 'auto' },
 ]);
-const slider = (extra: Record<string, unknown> = {}) =>
+const slider = (extra: Record<string, unknown> = {}, deviceToken?: string) =>
   widget('command-slider', {
     commandName: 'setSetpoint',
     commandLabel: 'Setpoint',
     parameterSchema: SETPOINT,
     parameter: 'target',
     ...extra,
-  });
+  }, deviceToken);
 const input = () => screen.getByRole('slider');
 const valueOf = () => input().getAttribute('aria-valuenow');
 
 describe('command subject changes', () => {
+  it('keeps the rebound send pending and retains its token when the old send answers', async () => {
+    let answerFirst!: (value: CommandDispatch) => void;
+    let rejectRebound!: (reason: Error) => void;
+    const first = new Promise<CommandDispatch>((resolve) => { answerFirst = resolve; });
+    const rebound = new Promise<CommandDispatch>((_, reject) => { rejectRebound = reject; });
+    const send = makeSend().mockReturnValueOnce(first).mockReturnValueOnce(rebound);
+    const actions = actionsWith(send);
+    const control = (deviceToken: string, target: number) => {
+      const data = state([row({
+        token: `${deviceToken}-history`, status: 'SUCCESSFUL', payload: JSON.stringify({ target, mode: 'auto' }),
+      })]);
+      return <CommandSlider widget={slider({}, deviceToken)} data={{ ...data, deviceToken }} actions={actions} />;
+    };
+    const submit = (target: number) => {
+      moveSlider(input(), target);
+      releaseSlider(input());
+    };
+    const view = render(control('A', 21));
+    submit(30);
+    view.rerender(control('B', 19));
+    submit(23);
+
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(1, 'A', 'setSetpoint', '{"target":30,"mode":"auto"}', { token: expect.any(String) });
+    expect(send).toHaveBeenNthCalledWith(2, 'B', 'setSetpoint', '{"target":23,"mode":"auto"}', { token: expect.any(String) });
+    expect(input().getAttribute('aria-busy')).toBe('true');
+    await act(async () => { answerFirst({ status: 'sent', token: 'A-send' }); });
+    expect(input().getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('status').textContent).toMatch(/sending/i);
+    expect(valueOf()).toBe('19');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => { rejectRebound(new Error('answer lost')); });
+    expect(screen.getByRole('alert').textContent).toMatch(/couldn.t send the command/i);
+    expect(input().getAttribute('aria-busy')).toBeNull();
+    expect(valueOf()).toBe('19');
+    await act(async () => { submit(23); });
+
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]).toEqual(send.mock.calls[1]);
+  });
+
   for (const kind of ['slider', 'toggle'] as const) {
     for (const late of [false, true]) {
       it(`${kind} discards device A's ${late ? 'late' : 'accepted'} send when rebound to B`, async () => {

@@ -26,6 +26,7 @@ const cases = [
 
 function setup({ mode, type, Component }: typeof cases[number], confirmation?: boolean) {
   const toggle = mode === 'toggle';
+  const min = 15;
   const value = toggle ? true : mode === 'stepper' ? 16 : 22;
   const unit = toggle ? undefined : '°C';
   const options = {
@@ -34,7 +35,7 @@ function setup({ mode, type, Component }: typeof cases[number], confirmation?: b
     parameter: 'target',
     parameterSchema: JSON.stringify([{
       name: 'target', dataType: toggle ? 'BOOLEAN' : 'INT',
-      required: true, unit, minValue: 15, maxValue: 35,
+      required: true, unit, minValue: min, maxValue: 35,
     }]),
     ...(mode === 'stepper' && { mode }),
     ...(confirmation !== undefined && { confirmBeforeSend: confirmation }),
@@ -53,17 +54,19 @@ function setup({ mode, type, Component }: typeof cases[number], confirmation?: b
     const data: CommandStreamState = { deviceToken: reported, commands: [], total: 0, loading: false, error: null };
     return <Component widget={widget} data={data} actions={actionContext} />;
   };
-  const initiate = () => {
-    if (mode === 'toggle') fireEvent.click(screen.getByRole('button', { name: 'On' }));
+  const initiate = (target?: number | boolean) => {
+    const requested = target ?? value;
+    if (mode === 'toggle') fireEvent.click(screen.getByRole('button', { name: requested ? 'On' : 'Off' }));
     else if (mode === 'slider') {
       const slider = screen.getByRole('slider');
-      keySlider(slider, Number(value));
+      keySlider(slider, Number(requested));
       fireEvent.keyDown(slider, { key: 'Enter' });
     } else if (mode === 'stepper') {
-      fireEvent.click(screen.getByRole('button', { name: 'Increase' }));
+      const increases = target === undefined ? 1 : Number(target) - min;
+      for (let i = 0; i < increases; i++) fireEvent.click(screen.getByRole('button', { name: 'Increase' }));
       fireEvent.click(screen.getByRole('button', { name: confirmation ? 'Review' : 'Send' }));
     } else {
-      fireEvent.change(screen.getByRole('spinbutton'), { target: { value: String(value) } });
+      fireEvent.change(screen.getByRole('spinbutton'), { target: { value: String(requested) } });
       fireEvent.click(screen.getByRole('button', { name: 'Send Set target' }));
     }
   };
@@ -184,6 +187,64 @@ describe.each(cases)('command $mode review', (entry) => {
     expect(sendCommand.mock.calls[2][3]?.token).toBeTruthy();
     expect(sendCommand.mock.calls[2][3]?.token).not.toBe(first[3]?.token);
   });
+
+  const retryCases = [
+    { rebind: false, name: 'uses a fresh token for an edited payload after a lost answer' },
+    { rebind: true, name: 'uses a fresh token for the same payload on a rebound device' },
+  ];
+  for (const { rebind, name } of retryCases) {
+    it(name, async () => {
+      const { control, initiate, sendCommand, value } = setup(entry, true);
+      sendCommand.mockRejectedValueOnce(new Error('first answer lost'));
+      sendCommand.mockRejectedValueOnce(new Error('second answer lost'));
+      sendCommand.mockResolvedValue({ status: 'sent', token: 'accepted' });
+      const view = render(control());
+
+      initiate(value);
+      await act(async () => { fireEvent.click(confirm()); });
+      expect(screen.getByRole('alert').textContent).toMatch(/couldn.t (send|issue) the command/i);
+
+      const nextDevice = rebind ? 'device-2' : 'device-1';
+      const nextValue = rebind ? value : typeof value === 'boolean' ? !value : value + 1;
+      if (rebind) view.rerender(control(nextDevice));
+      initiate(nextValue);
+      await act(async () => { fireEvent.click(confirm()); });
+      expect(screen.getByRole('alert').textContent).toMatch(/couldn.t (send|issue) the command/i);
+      initiate(nextValue);
+      await act(async () => { fireEvent.click(confirm()); });
+
+      expect(sendCommand).toHaveBeenCalledTimes(3);
+      expect(sendCommand).toHaveBeenNthCalledWith(1, 'device-1', 'setTarget', JSON.stringify({ target: value }), { token: expect.any(String) });
+      expect(sendCommand).toHaveBeenNthCalledWith(2, nextDevice, 'setTarget', JSON.stringify({ target: nextValue }), { token: expect.any(String) });
+      const [first, next, retry] = sendCommand.mock.calls;
+      expect(next[3]?.token).not.toBe(first[3]?.token);
+      expect(retry).toEqual(next);
+    });
+  }
+
+  if (entry.mode !== 'button') {
+    it('uses a fresh token after rebinding away and back without a send on the intervening device', async () => {
+      const { control, initiate, sendCommand, value } = setup(entry, true);
+      sendCommand.mockRejectedValueOnce(new Error('answer lost'));
+      sendCommand.mockResolvedValue({ status: 'sent', token: 'accepted' });
+      const view = render(control());
+      initiate();
+      await act(async () => { fireEvent.click(confirm()); });
+      expect(screen.getByRole('alert')).toBeTruthy();
+
+      view.rerender(control('device-2'));
+      view.rerender(control('device-1'));
+      initiate();
+      await act(async () => { fireEvent.click(confirm()); });
+
+      const submission = ['device-1', 'setTarget', JSON.stringify({ target: value })];
+      expect(sendCommand).toHaveBeenCalledTimes(2);
+      expect(sendCommand).toHaveBeenNthCalledWith(1, ...submission, { token: expect.any(String) });
+      expect(sendCommand).toHaveBeenNthCalledWith(2, ...submission, { token: expect.any(String) });
+      const [first, next] = sendCommand.mock.calls;
+      expect(next[3]?.token).not.toBe(first[3]?.token);
+    });
+  }
 
   it('drops the review on a rebind, even while the command feed still reports the old device', () => {
     const { control, initiate, sendCommand } = setup(entry, true);
