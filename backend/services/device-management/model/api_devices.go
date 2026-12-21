@@ -450,6 +450,7 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 		MetadataEntity: rdb.MetadataEntity{
 			Metadata: metadataJSON,
 		},
+		DeviceTypeId:    matches[0].ID,
 		DeviceType:      matches[0],
 		DisabledAt:      disabledAtOnCreate(request.Enabled, time.Now()),
 		StateGeneration: newStateGeneration(),
@@ -482,7 +483,10 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 			return err
 		}
 		created.GatewayId = gatewayId
-		if err := tx.Create(created).Error; err != nil {
+		// The type was read before this transaction, so the association is a copy: written
+		// back, a type deleted meanwhile would be inserted again, past every check a type write
+		// makes. The foreign key refuses the device instead.
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 			return mapTokenQuarantineError(created.Token, err)
 		}
 		// The aliases land with the device or not at all: an alias another device holds fails

@@ -113,18 +113,6 @@ func (api *Api) CreateCommandDefinition(ctx context.Context,
 		ParameterSchema: parameterSchemaJSON,
 		Impact:          impact,
 	}
-	if route := commandKeyRoute(created.CommandKey); route != "" && routeExclusionEnabled {
-		db := api.RDB.DB(ctx)
-		if err := db.Transaction(func(tx *gorm.DB) error {
-			if err := fenceDeviceRoute(tx, route); err != nil {
-				return err
-			}
-			return tx.Create(created).Error
-		}, routeTxOptions(db)...); err != nil {
-			return nil, err
-		}
-		return created, nil
-	}
 	result := api.RDB.DB(ctx).Create(created)
 	if result.Error != nil {
 		return nil, result.Error
@@ -254,14 +242,7 @@ func (api *Api) UpdateCommandDefinition(ctx context.Context, token string,
 	if len(assignments) == 0 {
 		return updated, nil
 	}
-	db := api.RDB.DB(ctx)
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		// A new key may open a route the old one did not.
-		if route := commandKeyRoute(commandKey); request.CommandKey.Set && route != "" {
-			if err := fenceDeviceRoute(tx, route); err != nil {
-				return err
-			}
-		}
+	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(updated).Omit(clause.Associations).
 			Where("id = ?", updated.ID).Updates(assignments)
 		if res.Error != nil {
@@ -271,7 +252,7 @@ func (api *Api) UpdateCommandDefinition(ctx context.Context, token string,
 			return gorm.ErrRecordNotFound
 		}
 		return nil
-	}, routeTxOptions(db)...); err != nil {
+	}); err != nil {
 		return nil, err
 	}
 	matches, err = api.CommandDefinitionsById(ctx, []uint{updated.ID})

@@ -205,6 +205,7 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 		ProvisionSecretDigest: secretDigest,
 		ProvisionSecretIssued: !x509Profile,
 		Strategy:              request.Strategy,
+		DeviceTypeId:          deviceTypes[0].ID,
 		DeviceType:            deviceTypes[0],
 		CredentialType:        credentialType,
 		Enabled:               request.Enabled,
@@ -239,7 +240,9 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 				return limit.Exceeded("certificate provisioning profiles", int(n)+1, MaxX509ProfilesPerTenant)
 			}
 		}
-		return tx.Create(created).Error
+		// Never the association: a copy read before this transaction would insert a type deleted
+		// meanwhile again. The foreign key refuses the profile instead.
+		return tx.Omit(clause.Associations).Create(created).Error
 	})
 	if err != nil {
 		return nil, identity.ReferenceToNotFound(err, anchorToken)
@@ -468,7 +471,7 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 			locked.ProvisionSecretIssued = false
 		}
 		updated = locked
-		return tx.Save(locked).Error
+		return tx.Omit(clause.Associations).Save(locked).Error
 	})
 	if err != nil {
 		return nil, err

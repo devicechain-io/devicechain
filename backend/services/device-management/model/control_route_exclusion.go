@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
@@ -41,12 +40,21 @@ const (
 	RouteClosed  = "CLOSED"
 )
 
-// closableRoute names the routes this release can close. OTA and MQTT5 cannot be: their
-// assignments, grants, sessions and queued downlinks live in update-management and the
-// listeners, which nothing here can count or refuse.
+// closableRoute names the routes this release can close: the two whose every opener passes a
+// fence here. The others cannot be, because what hands the device something is not in this
+// store or not behind a write this service fences:
+//   - OTA and MQTT5: assignments, grants, sessions and queued downlinks live in
+//     update-management and the listeners.
+//   - LWM2M and SPARKPLUG: admission reads the active published profile version, not the draft
+//     definitions, and a device whose published vocabulary is empty accepts any command key,
+//     an lwm2m. or sparkplug. one included. No count of definitions shows the route shut.
+//   - LORAWAN: a downlink goes out through a connector outbound-connectors publishes, keyed by
+//     the source a device already reported through; deleting the inbound integration leaves it.
+//
+// Their readiness entries name what opens them and never report them excluded.
 func closableRoute(route string) bool {
 	switch route {
-	case RouteHTTPPull, RouteLoRaWAN, RouteLwM2M, RouteSparkplug, RouteDesiredConfiguration:
+	case RouteHTTPPull, RouteDesiredConfiguration:
 		return true
 	}
 	return false
@@ -111,6 +119,18 @@ type DeviceRouteExclusion struct {
 func (DeviceRouteExclusion) TableName() string { return "control_route_exclusions" }
 func (DeviceRouteExclusion) AuditExempt() bool { return true }
 
+// ErrDeviceRouteEvidenceInvalid is a CLOSED record that no longer matches its digest.
+// Readiness ignores it; closing the route again restarts it at a new generation.
+var ErrDeviceRouteEvidenceInvalid = errors.New("the route's closure record does not match its evidence digest; close the route again")
+
+func (e DeviceRouteExclusion) verifyClosed() error {
+	digest, err := e.closureDigest()
+	if err != nil || string(digest) != string(e.EvidenceDigest) {
+		return ErrDeviceRouteEvidenceInvalid
+	}
+	return nil
+}
+
 // routeBinding is the tenant's placement and erasure epoch as one read saw them.
 type routeBinding struct {
 	tenant    string
@@ -158,9 +178,10 @@ func (e DeviceRouteExclusion) closureDigest() ([]byte, error) {
 	return sum[:], err
 }
 
-// routeOpeners selects the tenant's rows that open a counted route: the same predicates
-// readiness reports. DESIRED_CONFIGURATION has none, because every delivery passes the fence
-// at the moment it is sent; a stored revision is only sent through it.
+// routeOpeners selects the tenant's rows readiness names for a counted route. Only HTTP_PULL's
+// also gates a settlement; the other routes it names cannot be closed (closableRoute).
+// DESIRED_CONFIGURATION has none, because every delivery passes the fence at the moment it is
+// sent; a stored revision is only sent through it.
 func routeOpeners(tx *gorm.DB, route, tenant string) *gorm.DB {
 	switch route {
 	case RouteHTTPPull:
@@ -175,18 +196,6 @@ func routeOpeners(tx *gorm.DB, route, tenant string) *gorm.DB {
 	return nil
 }
 
-// commandKeyRoute is the route a command definition with key opens, or "" for none. It is the
-// prefix test routeOpeners makes in SQL.
-func commandKeyRoute(key string) string {
-	switch {
-	case strings.HasPrefix(key, "lwm2m."):
-		return RouteLwM2M
-	case strings.HasPrefix(key, "sparkplug."):
-		return RouteSparkplug
-	}
-	return ""
-}
-
 // routeLock is taken shared by each write that opens the route and exclusively by every change
 // to the route's record. It comes before the owner lock in both orders.
 //
@@ -195,8 +204,8 @@ func commandKeyRoute(key string) string {
 // it waited for. Under a snapshot taken before the wait, the write would read the route as
 // open and commit after the closure counted.
 const (
-	routeLockShared    = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended(? || chr(31) || ?, 20270411000100))) l`
-	routeLockExclusive = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock(hashtextextended(? || chr(31) || ?, 20270411000100))) l`
+	routeLockShared    = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended(? || chr(31) || ?, 20270413000100))) l`
+	routeLockExclusive = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock(hashtextextended(? || chr(31) || ?, 20270413000100))) l`
 )
 
 func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
@@ -285,6 +294,11 @@ func routeFenceError(err error) error {
 func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 	fn func(tx *gorm.DB, row *DeviceRouteExclusion, now time.Time, b routeBinding) error) (DeviceRouteExclusion, error) {
 	var row DeviceRouteExclusion
+	// Off, nothing here may touch the record: a build that does not fence its writers must
+	// not mark a closing route closed, nor lift one, while those writers bypass the lock.
+	if !routeExclusionEnabled {
+		return row, ErrDeviceRouteClosureUnavailable
+	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return row, errControlDeferred
@@ -354,7 +368,10 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 		return DeviceRouteExclusion{}, errControlDeferred
 	}
 	return api.routeChange(ctx, route, false, func(tx *gorm.DB, row *DeviceRouteExclusion, now time.Time, b routeBinding) error {
-		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(b) {
+		// Only a CLOSED record that still matches its digest stands; a corrupted one restarts
+		// at a new generation, CLOSING, so the refusal holds while it is settled again.
+		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(b) &&
+			(row.State != RouteClosed || row.verifyClosed() == nil) {
 			return nil
 		}
 		next := DeviceRouteExclusion{TenantId: b.tenant, Route: route, State: RouteClosing,
@@ -376,11 +393,11 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 }
 
 // SettleDeviceRoute finishes a closure once no row of the tenant opens the route. The refusal
-// keeps any new one from being written by this release; the operator removes the rest (moves
-// the types off HTTP_PULL, deletes or rekeys the definitions, deletes the integrations). A
-// pod of the previous release ignores the record and can add one meanwhile, so the count
-// need not fall while one runs; the closure then stays CLOSING, which proves nothing. DESIRED_CONFIGURATION has nothing to count: the closure itself waited
-// for every delivery in flight.
+// keeps any new one from being written by this release; the operator moves the rest off
+// HTTP_PULL. A pod of the previous release ignores the record and can add one meanwhile, so
+// the count need not fall while one runs; the closure then stays CLOSING, which proves
+// nothing. DESIRED_CONFIGURATION has nothing to count: the closure itself waited for every
+// delivery in flight, through its handoff to the broker.
 //
 // A document already handed to the broker may still arrive. Neither this record nor anything
 // else in this service can recall it; activation reports it as earlier deliveries that may
@@ -391,7 +408,9 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 			return errControlDeferred
 		}
 		if row.State == RouteClosed {
-			return nil
+			// A record that no longer matches its digest is no evidence; say so rather than
+			// report a settled closure readiness will refuse.
+			return row.verifyClosed()
 		}
 		if q := routeOpeners(tx, route, b.tenant); q != nil {
 			var open int64
@@ -426,7 +445,8 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 func routeReopenFenced(tx *gorm.DB, tenant string) (bool, error) {
 	for _, q := range []*gorm.DB{
 		tx.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant),
-		tx.Model(&controljournal.DeliveryHold{}).Where("tenant_id = ?", tenant),
+		// A returned hold is kept as history; only one still outstanding fences.
+		tx.Model(&controljournal.DeliveryHold{}).Where("tenant_id = ? AND returned_epoch IS NULL", tenant),
 		tx.Model(&controljournal.Policy{}).Where("tenant_id = ? AND (effective <> ? OR activation_epoch IS NOT NULL)", tenant, control.ModeShadow),
 		tx.Model(&controlOwner{}).Where("tenant_id = ? AND (state <> ? OR target <> ?)", tenant, controljournal.OwnerReleased, control.ModeShadow),
 	} {

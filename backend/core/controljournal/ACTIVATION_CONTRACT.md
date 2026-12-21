@@ -31,6 +31,7 @@ every ID already on `main`.
 | 20270409000001 | command-delivery | instance-wide observations of stopped publishers |
 | 20270410000011 | user-management | admission policy guard for open epochs |
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
+| 20270413000100 | device-management | durable route exclusion records |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -435,34 +436,59 @@ Only protocol tests simulate a tenant with all exclusions established.
 **Device-management's routes have a durable record.**
 `control_route_exclusions` holds one row per tenant and route, keyed by
 generation and bound to placement group, placement epoch and erasure epoch.
-`CloseDeviceRoute` writes CLOSING under the route's exclusive advisory lock.
-Every write that opens the route takes the same lock shared, then reads the
+Only a build that can enforce writes or reads it: with enforcement compiled
+off, `CloseDeviceRoute`, `SettleDeviceRoute` and `ReopenDeviceRoute` all
+refuse with `ErrDeviceRouteClosureUnavailable` before touching the table,
+and every write below issues exactly the statements it did before the record
+existed. This build can close two routes, the two whose every opener passes
+a fence here: HTTP_PULL (a device type created or moved onto the channel)
+and DESIRED_CONFIGURATION (every delivery, its fence held through the
+publish). `CloseDeviceRoute` writes CLOSING under the route's exclusive
+advisory lock. Every such write takes the same lock shared, then reads the
 row in a later statement under READ COMMITTED; both waits are bounded to
-500ms (`ErrDeviceRouteBusy` past that, with nothing written). Settlement
-stores a digest on CLOSED. Readiness reports the route excluded only for a
-CLOSED row whose digest matches and whose binding is current. A purge sweeps
-the row; a stale row still refuses until it is closed again at a new
-generation. `ReopenDeviceRoute` takes the owner lock after the route lock and
-refuses while the tenant has a stage, a delivery hold, a policy other than
+500ms (`ErrDeviceRouteBusy` past that, with nothing written). A delivery's
+transaction runs on a context its caller cannot cancel, with a deadline a
+margin past the publish's own, because the broker writer ignores the
+caller's cancellation and would otherwise publish after the fence was
+released. A device or provisioning profile never writes its type back as an
+association, so a type deleted meanwhile cannot return past the fence.
+`SettleDeviceRoute` requires that no device type of the tenant is on
+HTTP_PULL, and stores a digest on CLOSED; DESIRED_CONFIGURATION has nothing
+to count, because the closure waited for every delivery in flight and a
+stored revision is only sent through the fence. A document already handed
+to the broker may still arrive. Readiness reports a route excluded only for
+a CLOSED row whose digest matches and whose binding is current, and for
+HTTP_PULL only while its own read finds no such type, so a type written by a
+previous-release pod after settlement shows as a blocker again. Settling a
+CLOSED row whose digest no longer matches returns
+`ErrDeviceRouteEvidenceInvalid`; closing it again restarts it CLOSING at a
+new generation. A purge sweeps the row; a stale row still refuses until it
+is closed again at a new generation. `ReopenDeviceRoute` takes the owner
+lock after the route lock and refuses while the tenant has a stage, an
+outstanding delivery hold (a returned one is history), a policy other than
 plain SHADOW, or an identity not released to SHADOW. PREPARE does not reread
 the record, so a reopen between readiness and the stage is caught only by
-the next census, which then refuses to advance. Only a build that can enforce writes or reads it: with
-enforcement compiled off, `CloseDeviceRoute` refuses with
-`ErrDeviceRouteClosureUnavailable` and every write below issues exactly the
-statements it did before the record existed. The writes it fences are a
-device type set to HTTP_PULL, a command definition whose key starts
-`lwm2m.` or `sparkplug.`, the creation of any inbound integration (LORAWAN),
-and every desired configuration delivery, whose fence is held through the
-publish. `SettleDeviceRoute` requires that no row of the tenant opens the
-route, and the operator gets there by moving those types off HTTP_PULL and
-deleting or rekeying the definitions and integrations. Readiness requires the
-same in its own read, so a row written by a previous-release pod after
-settlement shows as a blocker again. DESIRED_CONFIGURATION has nothing to
-count: the closure waited for every delivery in flight, and a stored
-revision is only sent through the fence. A document already handed to the
-broker may still arrive. OTA and MQTT5 cannot be closed by this build: their
-evidence lives in update-management and the listeners, so
-`CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`.
+the next census, which then refuses to advance; closing that gap is listed
+below, before enforcement.
+
+The other device routes cannot be closed by this build, and
+`CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`; readiness
+names what opens them and never reports them excluded, a record for one
+included. OTA and MQTT5 keep their evidence in update-management and the
+listeners. LWM2M and SPARKPLUG commands are admitted against the active
+published profile version, not the draft definitions, and a device whose
+published vocabulary is empty accepts any command key, an `lwm2m.` or
+`sparkplug.` one included: no count of definitions shows either route shut.
+A LORAWAN downlink goes out through a connector outbound-connectors
+publishes, keyed by the source a device already reported through, so
+deleting the inbound integration leaves it. Each needs a fence at its own
+send boundary before it can be closed.
+
+HTTP_PULL's record covers the device types, not a poll already under way: a
+poll that passed its channel check can still claim from command-delivery
+after the type left the channel and the route settled. That claim path is
+command-delivery's, and its own exclusion must cover it before HTTP_PULL is
+relied on.
 
 LORAWAN covers every type of inbound integration, because a webhook
 `lorawan_downlink` connector may name any of them. The edge agent's command
@@ -497,6 +523,7 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
+* Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Make user-management and both owners agree on placement. User-management now proves continuity from its placement intervals; the device-management and command-delivery owners still require the pinned generation exactly, so after an unrelated generation advance user-management can report a released request active that both owners refuse. The owners may accept a newer generation only against a fresh signed continuity statement from user-management, verified after their own lock waits. Their erasure identity is unaffected: it is the local purge epoch, and placement only keys the comparison.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
