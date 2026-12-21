@@ -492,7 +492,7 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 				err = tx.Clauses(deviceLock).First(&device, unit.ID).Error
 			} else {
 				var locked *Device
-				locked, err = rdb.LockPinned[Device](tx, unit.ID, "UPDATE")
+				locked, err = rdb.LockPinned[Device](tx, unit.ID, unitLockStrength)
 				if err == nil {
 					device = *locked
 				}
@@ -748,7 +748,10 @@ func mapProvisionError(err error) error {
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):
 		return ErrProvisioningFailed
-	case rdb.IsLockNotAvailable(err):
+	case rdb.IsLockNotAvailable(err), errors.Is(err, unitswap.ErrBlocked):
+		// Both are transient: a device-first writer held the row, or the device this request
+		// resolved changed (moved, recreated or swapped) before its lock. A fresh request
+		// resolves again; both transports already answer this sentinel as busy.
 		return ErrX509RenewalBusy
 	default:
 		return err

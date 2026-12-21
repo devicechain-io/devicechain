@@ -176,7 +176,15 @@ func (api *Api) RevokeProvisionedDevices(ctx context.Context, profileToken strin
 	err := retryWithdrawal(func() error {
 		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			disabled = disabled[:0]
-			profile, err := lockProfileByToken(tx, profileToken)
+			// The first attempt resolves the profile by token; a retry locks THAT profile by id,
+			// so a profile deleted and re-created under the token meanwhile is never revoked by it.
+			var profile *ProvisioningProfile
+			var err error
+			if profileId == 0 {
+				profile, err = lockProfileByToken(tx, profileToken)
+			} else {
+				profile, err = rdb.LockPinned[ProvisioningProfile](tx, profileId, "UPDATE")
+			}
 			if err != nil {
 				return err
 			}

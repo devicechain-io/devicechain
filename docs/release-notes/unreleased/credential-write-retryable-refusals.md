@@ -1,0 +1,15 @@
+---
+section: whats-new
+---
+
+## en
+
+- **Concurrent credential changes return refusals you can retry.** A credential update that races a move of the same credential is refused with the code `STALE_WRITE`, and the message `device credential was modified by another writer; reload and try again`. Read the credential again and repeat the update. If other writes hold the device while a certificate credential is being created, the create is refused with `STALE_WRITE` and the message `device "<token>" is busy; retry certificate creation`. Previously that refusal used `INVALID_VALUE`. Nothing is written in either case. A credential delete or a provisioning-profile revoke that races a move now retries on its own and acts on the credential's new owner. If a credential or profile is re-created under the same token meanwhile, the retry leaves it alone. On the HTTPS registration endpoint, a registration that meets the same contention is answered `503 PROVISIONING_UNAVAILABLE`, with the message `the service is busy; retry later` and `Retry-After: 1`. Previously it was answered `500`. MQTT certificate registration reports it as busy, so the device can reconnect.
+
+## es
+
+- **Los cambios simultáneos de credenciales devuelven rechazos que se pueden reintentar.** Si una actualización de una credencial coincide con un traslado de esa misma credencial, se rechaza con el código `STALE_WRITE` y el mensaje `device credential was modified by another writer; reload and try again`. Vuelva a leer la credencial y repita la actualización. Si otras escrituras mantienen el dispositivo ocupado mientras se crea una credencial de certificado, la creación se rechaza con `STALE_WRITE` y el mensaje `device "<token>" is busy; retry certificate creation`. Antes, ese rechazo usaba `INVALID_VALUE`. En ninguno de los dos casos se escribe nada. Si la eliminación de una credencial o la revocación de un perfil de aprovisionamiento coincide con un traslado, ahora se reintenta por sí sola y actúa sobre el nuevo propietario de la credencial. Si entretanto se vuelve a crear una credencial o un perfil con el mismo token, el reintento no lo toca. En el endpoint de registro HTTPS, un registro que se encuentra con la misma contención recibe `503 PROVISIONING_UNAVAILABLE`, con el mensaje `the service is busy; retry later` y `Retry-After: 1`. Antes recibía `500`. El registro de certificados por MQTT lo notifica como ocupado, de modo que el dispositivo puede volver a conectarse.
+
+## zh-CN
+
+- **并发修改凭据时返回可重试的拒绝。** 如果对某个凭据的更新与同一凭据的迁移同时发生，更新会被拒绝，代码为 `STALE_WRITE`，消息为 `device credential was modified by another writer; reload and try again`。请重新读取该凭据，然后再次执行更新。如果在创建证书凭据时，其他写入操作正占用该设备，创建会被拒绝，代码为 `STALE_WRITE`，消息为 `device "<token>" is busy; retry certificate creation`。此前该拒绝使用的是 `INVALID_VALUE`。这两种情况都不会写入任何数据。如果删除凭据或吊销预配配置文件时恰好遇到迁移，现在会自动重试，并作用于该凭据的新所有者。如果在此期间有凭据或配置文件以相同令牌重新创建，重试不会影响它。在 HTTPS 注册端点上，遇到同样争用的注册请求会收到 `503 PROVISIONING_UNAVAILABLE`，消息为 `the service is busy; retry later`，并带有 `Retry-After: 1`。此前返回的是 `500`。MQTT 证书注册会将其报告为繁忙，设备可以重新连接。

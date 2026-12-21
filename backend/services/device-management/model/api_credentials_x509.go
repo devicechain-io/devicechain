@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/pem"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
@@ -105,7 +106,7 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, genera
 		}
 		// The device is locked so the count below is the count the insert lands on.
 		// Anchor first: yield to a device-first move or withdrawal.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Select("id").First(&Device{}, device.ID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).Select("id").First(&Device{}, device.ID).Error; err != nil {
 			return err
 		}
 		if err := admitLockedUnit(tx, device.ID, generation); err != nil {
@@ -146,10 +147,25 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, genera
 		}
 	}
 	if rdb.IsLockNotAvailable(err) {
-		return nil, identity.InvalidAnchor("device %q is busy; retry certificate creation", device.Token)
+		return nil, &DeviceBusyError{Token: device.Token}
 	}
 	if err != nil {
 		return nil, identity.ReferenceToNotFound(err, anchorToken)
 	}
 	return created, nil
+}
+
+// DeviceBusyError is certificate creation's refusal when device-first writers held the
+// device through every one of its bounded NOWAIT attempts. Nothing was written. It is served
+// as the existing retryable stale-write refusal (code STALE_WRITE), never INVALID_VALUE: the
+// request is valid and the same request may succeed when repeated.
+type DeviceBusyError struct{ Token string }
+
+func (e *DeviceBusyError) Error() string {
+	return fmt.Sprintf("device %q is busy; retry certificate creation", e.Token)
+}
+
+// Extensions carries the stale-write code, so a GraphQL client branches on it, not on prose.
+func (e *DeviceBusyError) Extensions() map[string]any {
+	return rdb.NewStaleWriteError("device").Extensions()
 }

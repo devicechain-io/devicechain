@@ -659,11 +659,21 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 // row names. Lock every affected device before its credentials.
 func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool, error) {
 	var credentials []DeviceCredential
-	// A move that commits while this waits on the old owner is retried against the new one.
+	// The credentials the token names are resolved ONCE. A move that commits while this waits
+	// on the old owner is retried against the new owner of THOSE rows, never against a fresh
+	// match by token, which a credential created since could have taken.
+	var pinned []uint
+	if err := api.RDB.DB(ctx).Unscoped().Model(&DeviceCredential{}).Where("token = ?", token).
+		Order("id").Pluck("id", &pinned).Error; err != nil {
+		return false, err
+	}
 	if err := retryWithdrawal(func() error {
 		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			credentials = nil
-			locked, err := lockWithdrawal(tx, tx.Unscoped().Where("token = ?", token), false)
+			if len(pinned) == 0 {
+				return nil
+			}
+			locked, err := lockWithdrawal(tx, tx.Unscoped().Where("id IN ?", pinned), false)
 			if err != nil {
 				return err
 			}

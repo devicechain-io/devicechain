@@ -21,7 +21,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
-	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -498,7 +497,7 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 				if err := AdmitUnit(tx, id, gen); err != nil {
 					return err
 				}
-			} else if _, err := rdb.LockPinned[Device](tx, id, "UPDATE"); err != nil {
+			} else if _, err := rdb.LockPinned[Device](tx, id, unitLockStrength); err != nil {
 				return err
 			}
 		}
@@ -512,15 +511,15 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 					device.Token, n)
 			}
 		}
-		// The credential is read again under its row lock, and what the save writes is reconciled with
-		// it: the owner in force is the one acted on, so a concurrent move or delete cannot be undone by
-		// this save writing the owner of the earlier, unlocked read.
+		// The credential is read again under its row lock. A concurrent move that committed after the
+		// unlocked read changed the owner this update locked and admitted, so it is refused as a stale
+		// write (errOwnersMoved: STALE_WRITE, retryable) rather than written over the move.
 		cur, err := rdb.LockPinned[DeviceCredential](tx, updated.ID, "UPDATE")
 		if err != nil {
 			return err
 		}
 		if cur.DeviceId != priorDeviceId {
-			return unitswap.ErrBlocked
+			return errOwnersMoved
 		}
 		if grants {
 			if err := requireCurrentCredential(tx, cur, source.UnitGeneration); err != nil {
@@ -574,7 +573,7 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 			}
 			for _, pin := range pins {
 				if _, ok := slices.BinarySearch(owners, pin.DeviceId); !ok {
-					return unitswap.ErrBlocked
+					return errOwnersMoved
 				}
 			}
 		}
