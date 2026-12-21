@@ -1156,7 +1156,7 @@ func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact
 			return err
 		}
 		if assignmentID == 0 {
-			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts)
+			v, err := api.assignInTx(ctx, sp, c.target.DeviceToken, artifact, c.facts, assignmentReuseCurrent)
 			if err != nil {
 				return err
 			}
