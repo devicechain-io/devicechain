@@ -69,7 +69,7 @@ func TestConcurrentDirectAssignmentsReturnTypedConflictOnPostgres(t *testing.T) 
 	defer held.Rollback()
 	var pid int
 	require.NoError(t, held.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
-	winner, err := api.assignInTx(ctx, held, "dev-0", artifact, DeviceFacts{Incarnation: 1})
+	winner, err := api.assignInTx(ctx, held, "dev-0", artifact, DeviceFacts{Incarnation: 1}, assignmentReuseCurrent)
 	require.NoError(t, err)
 
 	done := make(chan error, 1)
@@ -133,7 +133,7 @@ func TestRolloutAdoptionWaitsForConcurrentSupersedeOnPostgres(t *testing.T) {
 	defer hand.Rollback()
 	var handPID int
 	require.NoError(t, hand.Raw("SELECT pg_backend_pid()").Scan(&handPID).Error)
-	replacement, err := a.assignInTx(ctx, hand, "dev-0", &old.Artifact, DeviceFacts{Incarnation: 23, Profile: "gateway"})
+	replacement, err := a.assignInTx(ctx, hand, "dev-0", &old.Artifact, DeviceFacts{Incarnation: 23, Profile: "gateway"}, assignmentReuseCurrent)
 	require.NoError(t, err)
 	type outcome struct {
 		result RolloutStepResult

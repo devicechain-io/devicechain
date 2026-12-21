@@ -61,7 +61,8 @@ jobs:
       - name: Require both pinned PostgreSQL suites
         run: |
           DC_F6M_REPORT_DIR="$PWD/pg16" bash hack/migration-diff.sh verify
-          deploy/images/timescaledb/build.sh operand:ci
+          # Pull the published operand by digest; build only if the tag is unpublished (hack/operand-image-ci.sh).
+          bash hack/operand-image-ci.sh operand:ci
           DC_F6M_REPORT_DIR="$PWD/pg17" MDIFF_LAUNCH=operand MDIFF_IMAGE=operand:ci bash hack/migration-diff.sh verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -92,7 +93,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
-      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2
         if: inputs.artifact_session != ''
         with:
           version: 1.4.0

@@ -38,6 +38,9 @@ func TestPostgresDispatchGuardShadowRollAndReplay(t *testing.T) {
 	ctx := context.Background()
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)
+	// This binary's legacy confirm reads its route record, which its own migrations create
+	// before it serves. The fixture stops the chain earlier for the guard, so install it here.
+	require.NoError(t, NewControlRouteExclusionSchema().Migrate(db))
 	tenant := core.WithTenant(ctx, "held")
 	old := pgCommand(t, api, tenant, "legacy", "pump", CommandQueued, time.Time{}, time.Time{}, "")
 	var legacyEvidence *string

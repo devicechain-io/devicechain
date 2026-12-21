@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -188,9 +189,9 @@ func (api *Api) snapshotDeadline(ctx context.Context) (context.Context, context.
 	return bounded, cancel, func() bool { return src.holdsSnapshotLease(l) }, nil
 }
 
-func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) error) error {
+func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) error, opts ...*sql.TxOptions) error {
 	if !guarded {
-		return db.Transaction(write)
+		return db.Transaction(write, opts...)
 	}
 	ctx, cancel, holds, err := api.snapshotDeadline(db.Statement.Context)
 	if err != nil {
@@ -205,7 +206,7 @@ func (api *Api) snapshotWriteTx(db *gorm.DB, guarded bool, write func(*gorm.DB) 
 			return errSnapshotInactive
 		}
 		return ctx.Err()
-	})
+	}, opts...)
 }
 
 var errSnapshotInactive = fleetErr(FleetCodeNotActivated, "snapshot writers have not converged")

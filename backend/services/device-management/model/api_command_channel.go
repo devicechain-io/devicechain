@@ -28,7 +28,8 @@ func (api *Api) requireShadowRoute(tx *gorm.DB) error {
 // CheckMQTT5Session prevents a new Preview CONNECT from reopening the
 // route. It cannot retract an existing session or a queued downlink.
 func (api *Api) CheckMQTT5Session(ctx context.Context) error {
-	return api.RDB.DB(ctx).Transaction(api.requireShadowRoute)
+	db := api.RDB.DB(ctx)
+	return db.Transaction(api.requireShadowRoute, attributeActivationTx(db, attributeClaimsEnabled)...)
 }
 
 // DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
@@ -36,7 +37,8 @@ func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 // listener that can enforce may ask a pod that cannot during an upgrade.
 func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 	mode := control.ModeShadow
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		// The delivery hold is checked only by a build that can enforce: a dormant build never
 		// writes one, and its policy read must not depend on the hold's table.
 		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
@@ -44,7 +46,7 @@ func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 			mode = active.Mode
 		}
 		return err
-	})
+	}, attributeActivationTx(db, true)...)
 	if err != nil {
 		return "", err
 	}

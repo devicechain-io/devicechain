@@ -144,7 +144,8 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 	return holdRetry(retryAttributeTx(ctx, path, func() error {
 		state := &attributeTxState{path: path}
 		attemptCtx := context.WithValue(ctx, attributeTxContextKey{}, state)
-		err := api.RDB.DB(attemptCtx).Transaction(func(tx *gorm.DB) error {
+		db := api.RDB.DB(attemptCtx)
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := fn(tx); err != nil {
 				return err
 			}
@@ -158,7 +159,7 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 				return attributeBeforeCommitHook(tx)
 			}
 			return nil
-		})
+		}, attributeActivationTx(db, attributeClaimsEnabled)...)
 		if err == nil {
 			return nil
 		}

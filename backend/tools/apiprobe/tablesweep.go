@@ -170,6 +170,12 @@ var tableSweepExemptions = map[string]string{
 		"and the reason is written in publishesNotCovered. The upgrade drill's automation stage publishes " +
 		"at the seeded target in another tenant and counts the row it writes; the probe's draft intent " +
 		"covers intents and intent_events; the table's tenant column is proved by the purge coverage gate.",
+	// Remove this entry when F8 PR 2/3 makes the ota.assign fleet-operation kind executable.
+	"update-management.ota_assignment_receipts": "written only by AssignWithOTAReceipt " +
+		"(backend/services/update-management/model/api_ota_assignment_receipts.go), the receiver for an ota.assign " +
+		"fleet-operation line. No served operation writes it in this release: the ota.assign kind is not executable, so " +
+		"nothing calls the receiver. The table's tenant column is proved by the purge coverage gate, and the receipt by " +
+		"the update-management receipt suites.",
 	"device-management.fleet_operation_counters": "the trigger counts protocol-2 lines here for legacy operations, " +
 		"and snapshot verification uses the generation field. The probe posts protocol-1 config.set device lists, " +
 		"which have neither protocol-2 accounting nor a snapshot to verify.",
@@ -434,6 +440,7 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_activation_undo":       "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
 	"command-delivery.control_activation_aborts":     "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
 	"command-delivery.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
+	"command-delivery.control_route_exclusions":      "Only the owner's route closure writes it, and nothing serves that operation yet. The purge drill seeds this table.",
 	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
 
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
