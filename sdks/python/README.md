@@ -50,7 +50,7 @@ with DeviceClient(
 For an X.509 device, replace `access_token=...` with
 `cert_file="device.pem", key_file="device-key.pem"`. Pass `key_password` for an encrypted key. The certificate
 chain goes in the certificate file, leaf first. The SDK checks the broker hostname and
-uses system trust roots unless you supply `ca_file`. The default TLS port is `1883`.
+uses system trust roots unless you supply `ca_file`. The SDK default port is `1883`; the Helm chart exposes MQTT over TLS on `8883`, so pass `port=8883` there.
 
 ## Delivery and shutdown
 

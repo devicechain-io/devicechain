@@ -10,7 +10,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal, TypeAlias
 from uuid import uuid4
@@ -141,6 +141,12 @@ def _entry(event: Measurements | Alert | Location) -> tuple[str, dict[str, objec
     return "Location", fix
 
 
+# event-sources refuses a reading dated more than 366 days before it receives it, AFTER the
+# broker has acknowledged the publish. Refuse a little earlier so a reading that waits in an
+# application queue is never acknowledged and then dropped.
+MAX_EVENT_AGE = timedelta(days=366) - timedelta(hours=1)
+
+
 def _encode(body: object) -> bytes:
     return json.dumps(body, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
@@ -153,6 +159,8 @@ def encode_event(device: Device, event: Event, *, occurred_time: datetime | None
     utc = when.astimezone(timezone.utc)
     if utc == datetime.min.replace(tzinfo=timezone.utc):
         raise ValueError("the zero instant is reserved")
+    if utc < datetime.now(timezone.utc) - MAX_EVENT_AGE:
+        raise ValueError("occurred_time is older than the platform accepts (366 days)")
     stamp = utc.isoformat().replace("+00:00", "Z")
     if alt_id is None:
         alt_id = str(uuid4())
@@ -176,6 +184,8 @@ def encode_event(device: Device, event: Event, *, occurred_time: datetime | None
 
 @dataclass(frozen=True)
 class Command:
+    """One delivered command. Non-integer numbers in ``payload`` arrive as ``Decimal``."""
+
     token: str
     name: str
     payload: object
@@ -184,7 +194,12 @@ class Command:
 
 @dataclass(frozen=True)
 class Outcome:
-    """Return the actual result of running a command. Payload may be any JSON value."""
+    """Return the actual result of running a command. Payload may be any JSON value.
+
+    A ``str`` payload is a literal string: the SDK JSON-encodes it, because the platform
+    otherwise reads the text ``"false"`` or ``"42"`` back as a boolean or number. To send
+    structured data pass the parsed value (``dict``, ``list``, number, ``bool``).
+    """
 
     success: bool
     payload: object = None
@@ -202,7 +217,8 @@ def _invalid_number(value: str) -> None:
 
 
 def decode_command(device: Device, data: bytes) -> Command:
-    body = json.loads(data.decode("utf-8"), parse_constant=_invalid_number)
+    # Decimal keeps every fractional digit; Python ints are already exact.
+    body = json.loads(data.decode("utf-8"), parse_constant=_invalid_number, parse_float=Decimal)
     if not isinstance(body, dict) or body.get("deviceToken") != device.token:
         raise ValueError("expected a command for this device")
     for key in ("token", "name", "dispatchNonce"):
@@ -217,7 +233,8 @@ def encode_response(command: Command, outcome: Outcome) -> bytes:
         "success": outcome.success,
     }
     if outcome.payload is not None:
-        body["payload"] = outcome.payload
+        body["payload"] = (json.dumps(outcome.payload, allow_nan=False)
+                           if isinstance(outcome.payload, str) else outcome.payload)
     if outcome.error is not None:
         body["error"] = outcome.error
     return _encode(body)

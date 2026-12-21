@@ -47,13 +47,16 @@ with DeviceClient(
     Event().wait(60)
 ```
 
-The default TLS port is `1883`. The SDK checks the hostname and trusts system roots unless
+The SDK's default port is `1883`; the Helm chart's Gateway and LoadBalancer expose MQTT over TLS
+on `8883`, so pass `port=8883` when you connect through them. The SDK checks the hostname and trusts system roots unless
 you supply `ca_file`. For a [certificate device](../guides/device-x509.md), replace
 `access_token=...` with `cert_file="device.pem", key_file="device-key.pem"`.
 Use `key_password` for an encrypted key.
 
 The client ID is `instance:tenant:device`. A second connection with the same ID disconnects
 the first. To keep both, give the second a stable `discriminator`, such as `"rx"`.
+Every client on a device subscribes to the same command topic, so a dispatch can run the
+handlers of both. Use a second client for publishing only, or keep the handlers idempotent.
 The SDK sends credentials only at connection time.
 
 ## Event delivery {#events}
@@ -68,6 +71,11 @@ Ingestion may still fail. The SDK generates a unique `altId` and a UTC timestamp
 For application retries, supply the same `alt_id` and timezone-aware `occurred_time` from the
 first attempt onward so the platform can recognize duplicates.
 
+The platform refuses a reading dated more than 366 days before it receives it, after the
+broker has already acknowledged the publish. `publish_event` therefore raises `ValueError`
+for an `occurred_time` older than `MAX_EVENT_AGE` (366 days minus one hour). Drain offline
+queues and backfills before that horizon.
+
 ## Commands and reconnects {#commands}
 
 `connect()` and entering the context wait for the broker to grant the command subscription.
@@ -76,8 +84,14 @@ backoff from 1 to 60 seconds. Call `wait_ready()` to wait for a new grant. Publi
 `ready` is false raises `ConnectionError`.
 
 The worker calls `on_command` one command at a time. Return `Outcome` after the action finishes.
-An exception produces a failure response. The SDK remembers the last 256 command outcomes in
+An exception produces a failure response. Non-integer numbers in `command.payload` arrive
+as `decimal.Decimal`, so no digits are lost; integers stay exact `int`s. A `str` result
+payload is sent as a literal string. To report structured data, return a `dict`, `list`,
+number or `bool` instead. A command already started when `close()` is called runs to the end,
+but no response is sent for it. The SDK remembers the last 256 command outcomes in
 memory by token and answers a repeat delivery with its new `dispatchNonce`.
+A repeat of a command that is queued or running is merged into it, and the one answer
+carries the newest `dispatchNonce`.
 Make operations idempotent across restarts. Commands sent while offline can be missed.
 
 Leaving the context calls `close()`, stops reconnects and discards queued commands.

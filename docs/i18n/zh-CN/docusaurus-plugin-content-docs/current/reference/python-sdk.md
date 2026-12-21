@@ -46,12 +46,12 @@ with DeviceClient(
     Event().wait(60)
 ```
 
-默认 TLS 端口为 `1883`。SDK 会检查主机名。未指定 `ca_file` 时，SDK 使用系统信任的根证书。
+SDK 默认端口为 `1883`；Helm chart 的 Gateway 和 LoadBalancer 在 `8883` 上提供 MQTT over TLS，通过它们连接时请传入 `port=8883`。SDK 会检查主机名。未指定 `ca_file` 时，SDK 使用系统信任的根证书。
 对于[使用证书的设备](../guides/device-x509.md)，请将 `access_token=...` 替换为
 `cert_file="device.pem", key_file="device-key.pem"`。如果私钥已加密，请通过 `key_password` 提供密码。
 
 客户端 ID 为 `instance:tenant:device`。使用相同 ID 建立第二个连接时，第一个连接会断开。
-要同时保留两个连接，请为第二个连接指定固定的 `discriminator`，例如 `"rx"`。SDK 仅在建立连接时发送凭据。
+要同时保留两个连接，请为第二个连接指定固定的 `discriminator`，例如 `"rx"`。同一设备的所有客户端订阅同一个命令主题，一次下发可能同时运行两个处理程序。请让第二个客户端只负责发布，或确保处理程序幂等。SDK 仅在建立连接时发送凭据。
 
 ## 事件投递 {#events}
 
@@ -64,6 +64,8 @@ with DeviceClient(
 SDK 默认生成唯一的 `altId` 和 UTC 时间戳。如果应用需要重试，请从首次发送起使用相同的
 `alt_id` 和带时区的 `occurred_time`，以便平台识别重复事件。
 
+平台会拒绝发生时间早于接收时间 366 天以上的读数，而此时代理服务器可能已经确认了发布。因此，当 `occurred_time` 早于 `MAX_EVENT_AGE`（366 天减 1 小时）时，`publish_event` 会抛出 `ValueError`。请在该期限之前清空离线队列和回填数据。
+
 ## 命令和重连 {#commands}
 
 调用 `connect()` 或进入上下文时，SDK 会等待代理服务器批准命令订阅。默认超时时间为 30 秒。
@@ -71,8 +73,8 @@ SDK 默认生成唯一的 `altId` 和 UTC 时间戳。如果应用需要重试�
 调用 `wait_ready()` 可等待代理服务器再次批准订阅。若在 `ready` 为假时发布事件，SDK 会抛出 `ConnectionError`。
 
 工作线程按顺序调用 `on_command`，每次处理一条命令。请在操作完成后返回 `Outcome`。
-若处理函数抛出异常，SDK 会回复执行失败。SDK 在内存中按命令令牌保存最近 256 条命令的结果，
-收到重复投递时使用新的 `dispatchNonce` 回复。请确保设备重启后重复执行操作仍具有幂等性。设备可能会错过离线期间发送的命令。
+若处理函数抛出异常，SDK 会回复执行失败。`command.payload` 中的非整数数字以 `decimal.Decimal` 形式传入，不会丢失位数；整数保持精确的 `int`。`str` 类型的结果负载会作为字面字符串发送；若要返回结构化数据，请返回 `dict`、`list`、数字或 `bool`。调用 `close()` 时已开始的命令会运行完毕，但不会为其发送响应。SDK 在内存中按命令令牌保存最近 256 条命令的结果，
+排队或运行中的命令再次投递时会合并为一次，唯一的回复携带最新的 `dispatchNonce`。请确保设备重启后重复执行操作仍具有幂等性。设备可能会错过离线期间发送的命令。
 
 退出上下文时，SDK 会调用 `close()`，停止重连并丢弃排队的命令。
 如果处理函数在五秒后仍未结束，它可能会继续运行，但不会发送响应。

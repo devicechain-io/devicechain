@@ -5,6 +5,7 @@
 
 import json
 import unittest
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
 from devicechain import Alert, Command, Location, Measurements, NewRelationship, Outcome
@@ -111,10 +112,49 @@ class WireTests(unittest.TestCase):
 
     def test_json_response_payload(self):
         # services/command-delivery/processor/contract_test.go, TestResponsePayloadMayBeAnyJSONValue
-        for value in ({"ok": True, "n": [1, 2]}, [1, "two", None], 42.5, False, "rebooting in 5s"):
+        for value in ({"ok": True, "n": [1, 2]}, [1, "two", None], 42.5, False):
             data = encode_response(Command("c", "reset", None, "n"), Outcome(True, value))
             self.assertEqual(json.loads(data), {"commandToken": "c", "dispatchNonce": "n",
                                                 "success": True, "payload": value})
+
+    def test_command_numbers_are_exact(self):
+        command = decode_command(Device("i1", "t1", "probe-1"),
+                                 b'{"token":"c","deviceToken":"probe-1","name":"n","dispatchNonce":"x",'
+                                 b'"payload":{"setpoint":0.1234567890123456789,'
+                                 b'"big":12345678901234567890123,"tiny":1E-30,"whole":2.0}}')
+        self.assertEqual(command.payload["setpoint"], Decimal("0.1234567890123456789"))
+        self.assertEqual(command.payload["big"], 12345678901234567890123)
+        self.assertEqual(command.payload["tiny"], Decimal("1E-30"))
+        self.assertEqual(command.payload["whole"], Decimal("2.0"))
+
+    def test_string_payload_stays_a_string(self):
+        # The platform unwraps a top-level JSON string and stores its text as JSON when it
+        # parses (command-delivery responsePayloadText, rdb.JSONTextOf), so a literal string
+        # must reach it JSON-encoded.
+        def stored(data):
+            payload = json.loads(data)["payload"]
+            if isinstance(payload, str):
+                try:
+                    return json.loads(payload)
+                except ValueError:
+                    return payload
+            return payload
+
+        for value in ("false", "null", "42", '{"a":1}', "[1]", "hello", "", '"q"', "rebooting in 5s"):
+            with self.subTest(value=value):
+                data = encode_response(Command("c", "reset", None, "n"), Outcome(True, value))
+                self.assertEqual(stored(data), value)
+        for value in ({"ok": 1}, [1], 42.5, False, True):
+            data = encode_response(Command("c", "reset", None, "n"), Outcome(True, value))
+            self.assertEqual(stored(data), value)
+
+    def test_stale_events_are_refused_before_publish(self):
+        device = Device("i1", "t1", "probe-1")
+        now = datetime.now(timezone.utc)
+        encode_event(device, Measurements({"n": 1}), occurred_time=now - timedelta(days=300))
+        for age in (366, 400):
+            with self.subTest(age=age), self.assertRaisesRegex(ValueError, "older than"):
+                encode_event(device, Measurements({"n": 1}), occurred_time=now - timedelta(days=age))
 
     def test_incomplete_or_misaddressed_commands(self):
         device = Device("i1", "t1", "probe-1")

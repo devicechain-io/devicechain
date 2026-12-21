@@ -8,9 +8,10 @@ from __future__ import annotations
 import logging
 import math
 import ssl
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from threading import Condition, Thread, current_thread
 from types import TracebackType
@@ -88,7 +89,9 @@ class DeviceClient:
         self._grant = 0
         self._failure: str | None = None
         self._subscription: int | None = None
-        self._commands: deque[Command] = deque()
+        self._commands: OrderedDict[str, Command] = OrderedDict()
+        self._running: str | None = None
+        self._running_nonce = ""
         self._worker = Thread(target=self._run_commands, name="devicechain-commands", daemon=True)
 
         self._mqtt = _new_client(client_id)
@@ -203,10 +206,17 @@ class DeviceClient:
         with self._state:
             if self._closed or self._failure:
                 return
-            if len(self._commands) >= _CAPACITY:
+            if command.token == self._running:
+                # A redispatch of the running command carries the nonce the platform now
+                # expects; the answer, when it comes, echoes the newest one.
+                self._running_nonce = command.dispatch_nonce
+            elif command.token in self._commands:
+                self._commands[command.token] = command  # keep the place, newest delivery
+            elif len(self._commands) >= _CAPACITY:
                 _log.warning("device command queue full, skipping delivery")
                 return
-            self._commands.append(command)
+            else:
+                self._commands[command.token] = command
             self._state.notify_all()
 
     def _run_commands(self) -> None:
@@ -228,14 +238,21 @@ class DeviceClient:
                 if self._closed:
                     return
                 grant = self._grant
-                command = None if has_retry() else self._commands.popleft()
+                command = None
+                if not has_retry():
+                    _, command = self._commands.popitem(last=False)
+                    self._running, self._running_nonce = command.token, command.dispatch_nonce
             if command is None:
                 token, (_, response) = pending.popitem(last=False)
             else:
                 token = command.token
                 pending.pop(token, None)
-                response = self._answer(command, history)
+                outcome = self._answer(command, history)
             with self._state:
+                if command is not None:
+                    self._running = None
+                    command = replace(command, dispatch_nonce=self._running_nonce)
+                    response = self._encode(command, outcome)
                 if self._closed:
                     return
             try:
@@ -246,7 +263,11 @@ class DeviceClient:
                     pending.popitem(last=False)
                 _log.warning("command response not confirmed, holding for reconnect")
 
-    def _answer(self, command: Command, history: OrderedDict[str, Outcome]) -> bytes:
+    @staticmethod
+    def _encode(command: Command, outcome: Outcome) -> bytes:
+        return encode_response(command, outcome)
+
+    def _answer(self, command: Command, history: OrderedDict[str, Outcome]) -> Outcome:
         outcome = history.get(command.token)
         try:
             if outcome is None:
@@ -254,15 +275,14 @@ class DeviceClient:
                 outcome = deepcopy(self._handler(command))
                 if not isinstance(outcome, Outcome):
                     raise TypeError("command handler must return Outcome")
-            response = encode_response(command, outcome)
+            encode_response(command, outcome)  # an unencodable result becomes a failure
         except Exception:
             _log.error("command handler failed or returned an invalid outcome")
             outcome = Outcome(False, error="command handler failed")
-            response = encode_response(command, outcome)
         history[command.token] = outcome
         if len(history) > _CAPACITY:
             history.popitem(last=False)
-        return response
+        return outcome
 
     def close(self) -> None:
         """Stop reconnecting and discard queued commands. Safe to call repeatedly."""

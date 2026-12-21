@@ -199,6 +199,56 @@ class ClientTests(unittest.TestCase):
                 payload["value"] = 4
             self.assertEqual(self.handler.call_count, 4)
 
+    def block_handler(self):
+        started, release = Event(), Event()
+
+        def handle(command):
+            started.set()
+            release.wait(5)
+            return Outcome(True, {"token": command.token})
+
+        self.handler.side_effect = handle
+        return started, release
+
+    def test_repeat_of_running_command_answers_with_newest_nonce(self):
+        started, release = self.block_handler()
+        with self.client():
+            self.deliver()
+            self.assertTrue(started.wait(2))
+            self.deliver({**BOOST, "dispatchNonce": "n-2"})
+            release.set()
+            self.assertEqual(self.published.get(timeout=2)[1]["dispatchNonce"], "n-2")
+            self.handler.assert_called_once()
+            self.assertTrue(self.published.empty())
+
+    def test_repeats_of_queued_command_coalesce_and_keep_newest(self):
+        started, release = self.block_handler()
+        with patch("devicechain.client._CAPACITY", 2), self.client():
+            self.deliver()
+            self.assertTrue(started.wait(2))
+            for n in range(1, 6):
+                self.deliver({**BOOST, "token": "cmd-b", "dispatchNonce": f"b-{n}"})
+            self.deliver({**BOOST, "token": "cmd-c", "dispatchNonce": "c-1"})
+            release.set()
+            answers = {}
+            for _ in range(3):
+                body = self.published.get(timeout=2)[1]
+                answers[body["commandToken"]] = body["dispatchNonce"]
+            self.assertEqual(answers, {"cmd-1": "n-1", "cmd-b": "b-5", "cmd-c": "c-1"})
+            self.assertEqual(self.handler.call_count, 3)
+
+    def test_close_does_not_start_a_queued_command(self):
+        started, release = self.block_handler()
+        device = self.client()
+        device.connect()
+        self.deliver()
+        self.assertTrue(started.wait(2))
+        self.deliver({**BOOST, "token": "cmd-2"})
+        release.set()
+        device.close()
+        self.assertLessEqual(self.handler.call_count, 2)
+        self.assertFalse(device._worker.is_alive())
+
     def test_handler_can_close_its_session(self):
         stopped = Event()
         device = self.client()
@@ -235,12 +285,14 @@ class ClientTests(unittest.TestCase):
             self.assertTrue(finished.wait(2))
             self.assertTrue(self.published.empty())
             self.grant()
-            for nonce in ("n-1", "n-2"):
+            # The repeat coalesced onto the running command: one answer, the newest nonce.
+            for nonce in ("n-2",):
                 self.assertEqual(self.published.get(timeout=2), (
                     "i1/plant_07/command-responses/probe-1",
                     {"commandToken": "cmd-1", "dispatchNonce": nonce,
                      "success": True, "payload": {"ok": True}}, 1, False,
                 ))
+            self.assertTrue(self.published.empty())
             self.handler.assert_called_once()
             self.assertEqual(self.handler.call_args.args[0].payload, {"minutes": 15})
 
