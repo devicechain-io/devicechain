@@ -103,7 +103,7 @@ vi.mock('maplibre-gl', () => {
   };
 });
 
-import { css, SEVERITY_TOKENS, type LocationStreamState, WidgetSelectProvider } from '@devicechain/widget-sdk';
+import { css, SEVERITY_TOKENS, type LocationStreamState, WidgetSelectProvider, WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
 import { TenantBasemapProvider } from '../basemap-context';
 import { ConnectedWidget } from '../connected-widget';
 import { MapDataSourceContext, MapRuntimeProvider, type MapRuntime } from '../map-runtime-context';
@@ -1082,6 +1082,59 @@ describe('opt-in map markers', () => {
     expect(m.fit.mock.calls).toHaveLength(fits);
     view.rerender(board({ ...fleet, forbidden: true }));
     expect(screen.queryByTestId('map-marker')).toBeNull();
+  });
+
+  it('closes an open cluster list when zooming dissolves the cluster', async () => {
+    const fleet = twoDevices();
+    const view = rtlRender(
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <MapWidget widget={widget({ clusterLocations: true, tileUrl: TILE_URL })} data={fleet} />
+      </MapRuntimeProvider>,
+    );
+    const group = await screen.findByRole('button', { name: 'Devices in this cluster (2)' });
+    fireEvent.keyDown(group, { key: 'Enter' });
+    expect(screen.getByRole('region', { name: 'Devices in this cluster (2)' })).toBeTruthy();
+    m.projectionScale = 20_000;
+    act(() => { for (const handler of m.events.get('moveend') ?? []) handler(); });
+    expect(screen.queryByRole('region', { name: 'Devices in this cluster (2)' })).toBeNull();
+    expect(screen.getAllByTestId('map-marker')).toHaveLength(2);
+    expect(document.activeElement).toBe(marker('dozer-1'));
+    view.unmount();
+  });
+
+  it('ages a fix against the wall clock under an absolute window, and against the pause otherwise', async () => {
+    const now = Date.now();
+    const fleet = state({
+      deviceTokens: ['dozer-1'],
+      locations: [sample({ occurredTime: new Date(now - 6 * 3_600_000).toISOString() })],
+    });
+    const board = (range: Parameters<typeof WidgetTimeRangeProvider>[0]['range']) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <WidgetTimeRangeProvider range={range}>
+          <MapWidget widget={widget({ clusterLocations: true, tileUrl: TILE_URL })} data={fleet} />
+        </WidgetTimeRangeProvider>
+      </MapRuntimeProvider>
+    );
+    // A window that ended just after the fix: the fix was recent THEN, but it is six hours old now.
+    const absolute = { spanSeconds: 3600, paused: true, pausedAt: now - 6 * 3_600_000 + 60_000,
+      absolute: { fromMs: now - 7 * 3_600_000, toMs: now - 6 * 3_600_000 + 60_000 } };
+    const view = rtlRender(board(absolute));
+    await screen.findAllByTestId('map-marker');
+    fireEvent.click(marker('dozer-1'));
+    expect(screen.getByText(/Stale fix/)).toBeTruthy();
+    // An ordinary pause freezes the clock at the pause instant, so the same fix is fresh there.
+    view.rerender(board({ spanSeconds: 3600, paused: true, pausedAt: now - 6 * 3_600_000 + 60_000 }));
+    expect(screen.queryByText(/Stale fix/)).toBeNull();
+    view.unmount();
+  });
+
+  it('describes ordinary markers through the shared tooltip, never a native title', async () => {
+    render(<MapWidget widget={widget({ tileUrl: TILE_URL })} data={twoDevices()} />);
+    await screen.findAllByTestId('map-marker');
+    for (const el of screen.getAllByTestId('map-marker')) {
+      expect(el.hasAttribute('title')).toBe(false);
+      expect(el.dataset.widgetTooltip).toBeTruthy();
+    }
   });
 
   it('applies the clustering setting to an already mounted preview', async () => {

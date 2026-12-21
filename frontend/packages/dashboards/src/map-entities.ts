@@ -18,7 +18,7 @@ export interface MapEntityLocations {
 
 export interface MapGeofence {
   token: string;
-  name: string;
+  name: string | null;
   geometry: string;
 }
 

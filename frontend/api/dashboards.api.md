@@ -1904,7 +1904,7 @@ export interface MapEntityLocations {
 ```ts
 export interface MapGeofence {
     token: string;
-    name: string;
+    name: string | null;
     geometry: string;
 }
 ```

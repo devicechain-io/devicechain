@@ -388,7 +388,6 @@ function PlainPanel({
   choose,
   selectable,
   selected,
-  enhanced,
   openCluster,
 }: {
   positions: MapPoint[];
@@ -396,7 +395,6 @@ function PlainPanel({
   choose: (key: string, members?: readonly string[]) => void;
   selectable: boolean;
   selected: string | undefined;
-  enhanced?: boolean;
   openCluster?: string;
 }) {
   const points = projectToPanel(positions);
@@ -418,7 +416,6 @@ function PlainPanel({
           choose={choose}
           selectable={selectable}
           selected={selected === position.key}
-          enhanced={enhanced}
           expanded={openCluster === position.key}
           style={{
             position: 'absolute',
@@ -513,7 +510,10 @@ function LiveMap({
   const members = openCluster?.members.flatMap((key) => positions.find((point) => point.key === key) ?? []);
   const enhanced = clustered || fences !== undefined;
   const words = fleetMapWords();
-  const pausedAt = useWidgetTimeRange()?.pausedAt;
+  const range = useWidgetTimeRange();
+  // Fixes are the latest known positions, so an absolute window (which pauses at its end)
+  // is no reference for their age: that stays the wall clock. An ordinary pause freezes it.
+  const pausedAt = range?.absolute ? undefined : range?.pausedAt;
   const clock = useNow(15_000, clustered && pausedAt === undefined);
   const now = pausedAt ?? clock;
   const selectable = pick !== undefined;
@@ -666,6 +666,15 @@ function LiveMap({
     ])) : positions;
     const keys = new Set(visible.map((p) => p.key));
     let focusedMembers: readonly string[] | undefined;
+    // Regrouping (zoom, pan, a fix moving) can dissolve or reshape the open cluster. A list
+    // that no longer matches a current cluster exactly is closed, and focus follows its members.
+    const memberKey = (list: readonly string[]) => [...list].sort().join('\u0000');
+    const reshaped = openCluster !== undefined && !visible.some(
+      (point) => point.members !== undefined && memberKey(point.members) === memberKey(openCluster.members));
+    if (reshaped) {
+      focusedMembers = openCluster.members;
+      setOpened(undefined);
+    }
     for (const [key, entry] of markers) {
       if (!keys.has(key)) {
         if (enhanced && entry.element === entry.element.ownerDocument.activeElement) focusedMembers = entry.members;
@@ -675,13 +684,13 @@ function LiveMap({
     }
     for (const position of visible) {
       const { key, latitude, longitude } = position;
-      const expanded = openCluster?.key === key;
+      const expanded = !reshaped && openCluster?.key === key;
       const appearance = JSON.stringify([position.description, position.color, position.hollow, position.pointing,
         position.label, position.interactive, selectable, selected === key, enhanced, expanded]);
       const entry = markers.get(key);
       if (entry) {
         if (entry.appearance !== appearance) {
-          drawMarker(entry.element, position, selectable, selected === key, enhanced, expanded);
+          drawMarker(entry.element, position, selectable, selected === key, expanded);
           entry.appearance = appearance;
         }
         if (entry.latitude !== latitude || entry.longitude !== longitude) {
@@ -691,7 +700,7 @@ function LiveMap({
         continue;
       }
       const element = document.createElement('div');
-      drawMarker(element, position, selectable, selected === key, enhanced, expanded);
+      drawMarker(element, position, selectable, selected === key, expanded);
       wireMarker(element, () => chooseRef.current(key, position.members));
       const marker = new renderer.Marker({ element }).setLngLat([longitude, latitude]).addTo(map);
       markers.set(key, { marker, element, latitude, longitude, appearance, members: position.members ?? [key] });
@@ -719,7 +728,7 @@ function LiveMap({
     ? <PlainPanel positions={clustered ? clusterPoints(positions, (point) => ({
         x: point.longitude * 1e9, y: point.latitude * 1e9,
       })) : positions} note={sharedStrings().mapUnavailable} choose={choose} selectable={selectable} selected={selected}
-      enhanced={enhanced} openCluster={openCluster?.key} />
+      openCluster={openCluster?.key} />
     : <div ref={containerRef} data-testid="map-canvas" style={{ width: '100%', height: '100%' }} />;
   const fenceNotice = fences && (fences.loading ? words.loadingFences
     : fences.incomplete || status === 'unavailable' ? words.unavailableFences : undefined);
@@ -832,19 +841,14 @@ const MARKER_DOT_STYLE = {
 } as const;
 
 function drawMarker(el: HTMLElement, point: MapPoint, selectable: boolean, selected: boolean,
-  enhanced = false, expanded = false,
+  expanded = false,
 ) {
   const button = point.interactive || (selectable && point.deviceToken !== undefined);
   el.dataset.testid = 'map-marker';
   if (point.deviceToken !== undefined) el.dataset.device = point.deviceToken;
   if (point.kind) el.dataset.mapEntity = point.kind;
-  if (enhanced) {
-    el.removeAttribute('title');
-    el.dataset.widgetTooltip = point.description;
-  } else {
-    delete el.dataset.widgetTooltip;
-    el.title = point.description;
-  }
+  el.removeAttribute('title');
+  el.dataset.widgetTooltip = point.description;
   el.setAttribute('aria-label', point.description);
   if (button) {
     el.setAttribute('role', 'button');
@@ -934,7 +938,6 @@ function Marker({
   choose,
   selectable,
   selected,
-  enhanced,
   expanded,
 }: {
   position: MapPoint;
@@ -942,7 +945,6 @@ function Marker({
   choose: (key: string, members?: readonly string[]) => void;
   selectable: boolean;
   selected: boolean;
-  enhanced?: boolean;
   expanded?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -952,8 +954,8 @@ function Marker({
     const el = ref.current!;
     return wireMarker(el, () => chooseRef.current(position.key, position.members));
   }, [position.key]);
-  useLayoutEffect(() => drawMarker(ref.current!, position, selectable, selected, enhanced, expanded),
-    [position, selectable, selected, enhanced, expanded]);
+  useLayoutEffect(() => drawMarker(ref.current!, position, selectable, selected, expanded),
+    [position, selectable, selected, expanded]);
   return <div ref={ref} style={style} />;
 }
 
