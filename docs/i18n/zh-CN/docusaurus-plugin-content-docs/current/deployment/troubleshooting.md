@@ -78,8 +78,7 @@ kubectl -n dci-acme logs YOUR_POD -c YOUR_CONTAINER --previous
 | 容量和证书审查期间 | 将存储增长及保留周期与可用容量对照；检查即将到期的信任锚，提前安排证书轮换。 | [规模规划](./sizing.md)、[调优](./tuning-an-instance.md)和[设备证书](./device-certificates.md)。 |
 | 权限审查和租户下线期间 | 审查服务账户和角色；删除租户时，验证擦除完成并执行操作员负责的清理。 | [服务账户](../user-guide/service-accounts.md)和[租户删除](./tenant-deletion.md#operator-steps)。 |
 
-流和对象命令处于 **Preview** 阶段：`dcctl backup inspect --verify` 检查列出的字节，
-`dcctl restore --plan` 只生成计划。要恢复对象，请运行
+`dcctl backup`、`dcctl backup inspect --verify` 和 `dcctl restore --plan` [自 v2.0 起受兼容性保障](./versioning-policy.md#covered-interfaces)，包括可读取的流和对象备份清单格式。验证检查清单所列的字节，规划为只读操作。要恢复对象，请运行
 `dcctl restore <instance> --from <backup-set> --apply --only object-store`。流恢复属于实验性功能，
 不受支持。请单独规划数据库恢复。请遵循[导出流和对象内容](./disaster-recovery.md#export-streams-objects)中的暂停写入和验证要求。
 

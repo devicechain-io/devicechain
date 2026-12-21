@@ -54,7 +54,7 @@ func newProvisioningWireFixture(t *testing.T) scopeFixture {
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatal(err)
 	}
-	f := seedScopeFixture(t, db, &model.ProvisioningProfile{}, &model.DeviceCredential{})
+	f := seedScopeFixture(t, db, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{})
 	f.api.DeviceSecretKey = dmtest.DeviceSecretKey()
 	f.api.EnrollmentKeys = dmtest.EnrollmentKeys()
 	checker, err := credential.NewChecker(credentialtest.NewStore(), map[credential.Kind]credential.Policy{

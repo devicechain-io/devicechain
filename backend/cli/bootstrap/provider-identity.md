@@ -7,10 +7,7 @@ Use the version-matched dcctl on a trusted operator host. Install the observer
 first. These operations prepare the state for the separately verified provider
 Helm release. They never enable actions or change a managed instance. Keep the
 identity endpoints closed until all UM replicas support the same provider
-client, verify-only startup, enrollment and session revocation. During an
-upgrade, close the endpoints first. Before reopening, check that the identity
-Deployment has finished rolling out and every selected pod, including any
-terminating pod, has been replaced by a ready replica of the verified release.
+client, verify-only startup, enrollment and session revocation. Use `provider upgrade` for an installed console.
 Do not roll back to an image that ignores the revocation records. The
 `revoke-session` command needs permission to list identity pods and a released
 dcctl with the matching signed image index. It refuses an empty, unready,
@@ -257,7 +254,7 @@ no existing provider outputs can start without a receipt. A changed UID,
 missing receipt or conflicting release stops the operation. Investigate the
 named object against the original inventory and backups.
 
-Install, standalone bootstrap (including resume) and offline restore share
+Install, upgrade, standalone bootstrap (including resume) and offline restore share
 one request record. It tracks the command, request ID, Target and phase.
 Resume the named operation with the original inputs. A different request
 cannot take over when the Lease is released between attempts. Enrollment,
@@ -287,6 +284,35 @@ the workloads and Helm history of a deployed provider. It leaves both
 PostgreSQL databases, the signing keys, provider Secrets and both routes
 in place. Close traffic immediately if that happens. Do not reinstall over
 this state. Follow [Remove a provider](#remove-a-provider) to retire it.
+
+### Upgrading the console
+
+For a console installed with dcctl, use `provider upgrade`
+from the target release. Back up both databases together. Keep the operator Secret,
+`PGSSLROOTCERT`, original plan, escrow and trust files available. Exclude other
+writers to the release. Choose a fresh request ID. For external login, also
+pass the original `--external-ca` and `--external-pins` files.
+
+```sh
+dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fleet \
+  --plan provider.json --request maintenance-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+Sign-in pauses while dcctl closes both routes, migrates identity then Fleet as
+their respective owners and verifies the migration records and runtime grants.
+It waits for the private workloads and checks every endpoint before publishing
+the issuer and then the console. The observer keeps running. Inventory may lag.
+Managed instances are unchanged.
+
+Use the same release to reconcile. A forward patch or move to the next minor
+requires a pair qualified by the target release. v2.0.0 has no earlier eligible
+source. Unknown builds, downgrades and skipped minors are refused before writes.
+Exit 0 reports completion after Gateway HTTPS checks. After an interruption or
+exit 1, check the receipt and routes. Retry with the **same request ID and inputs**.
+If a route UID is uncertain, block traffic externally and verify ownership in
+the API audit log. Never force a rollback or delete a pending Helm revision.
 
 ### Retrying install
 

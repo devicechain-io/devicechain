@@ -651,7 +651,7 @@ spec:
               protocol: TCP
             {{- end }}
             {{- if or (eq $area "device-management") (eq $area "event-management") }}
-            {{- /* The share-link reader (Preview): answers only dashboard-management's service token. */}}
+            {{- /* The share-link reader: answers only dashboard-management's service token. */}}
             - name: internal-share
               containerPort: 8082 # sharelink.InternalPort
               protocol: TCP

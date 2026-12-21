@@ -169,6 +169,8 @@ func (s *session) clientOptions(id sessionIdentity) *mqtt.ClientOptions {
 	// The fleet reconnects itself, with jittered backoff and a bound on simultaneous CONNECTs.
 	// paho's own reconnect doubles without jitter and has no such bound, so a broker restart
 	// would bring 3,000 devices back in the same instant.
+	// Explicit CONNECTs also give the supervisor a completion token on every retry. Paho calls
+	// OnConnect before store replay on both the initial connection and its automatic reconnects.
 	opts.SetAutoReconnect(false)
 	opts.SetConnectRetry(false)
 	opts.SetOrderMatters(false)

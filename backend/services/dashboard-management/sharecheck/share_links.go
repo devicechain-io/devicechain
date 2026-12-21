@@ -11,7 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/sharelink"
 )
 
-// SharePeers asks the three services behind a public share link (Preview). Each call carries a
+// SharePeers asks the three services behind a public share link. Each call carries a
 // service token minted with exactly the authority that peer answers: member:verify for
 // user-management, share-link:read for device-management and event-management.
 type SharePeers struct {

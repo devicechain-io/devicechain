@@ -635,7 +635,7 @@ create. A stream or bucket cannot be added without a class.
 
 ### Exporting streams and object content {#export-streams-objects}
 
-The following `v1.6.0` commands are **Preview**. They supplement database backups and root-key escrow; they do not export either database or the root key, choose database recovery cutoffs, or orchestrate maintenance mode.
+The stream and object commands `dcctl backup`, `dcctl backup inspect --verify` and `dcctl restore --plan`, along with the readable backup manifest format, are [covered from v2.0](./versioning-policy.md#covered-interfaces). They supplement database backups and root-key escrow; they do not export either database or the root key, choose database recovery cutoffs, or orchestrate maintenance mode.
 
 Freeze producers, consumers, uploads and deletes before export. For the filesystem backend, mount or export the blob PVC read-only locally: `--blob-directory` points to its root, containing the instance directory (`devicechain/` in this example). The command does not create a PVC export Job. A missing instance directory or incomplete upload fails the export. For S3, omit `--blob-directory`: the deployed bucket/endpoint configuration and the operator's standard AWS credential chain are used, not credentials fetched from service pods.
 

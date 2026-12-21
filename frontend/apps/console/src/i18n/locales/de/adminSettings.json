@@ -85,6 +85,6 @@
   "functionalAreaDescription_lwm2m-ingest": "Verbindet LwM2M-Geräte und empfängt deren Telemetrie.",
   "functionalAreaName_update-management": "Update-Verwaltung",
   "functionalAreaDescription_update-management": "Verwaltet Update-Artefakte, Rollouts und den Update-Fortschritt von Geräten.",
-  "functionalAreaName_automation": "Automatisierung (Vorschau)",
+  "functionalAreaName_automation": "Automatisierung",
   "functionalAreaDescription_automation": "Intents: die Plattformgrenzen, an die sie gebunden sind. Vorschau; Intents wirken in diesem Release nicht auf Geräte."
 }

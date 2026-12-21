@@ -19,7 +19,7 @@ func boolp(b bool) *bool { return &b }
 // reads, so one database answers every door a disabled device is refused at.
 func newDisabledDeviceFixture(t *testing.T) credFixture {
 	t.Helper()
-	tables := append(append([]any{}, deviceProfileTables...), &DeviceCredential{})
+	tables := append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{})
 	api := newPartialUpdateApi(t, tables...)
 	return seedCredentialFixture(t, api, countQueries(t, api))
 }

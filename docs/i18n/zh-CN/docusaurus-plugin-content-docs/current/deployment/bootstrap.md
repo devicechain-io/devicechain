@@ -906,7 +906,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 ### 再次移除领域 {#disable-area}
 
-`dcctl disable-area` 从运行中的实例移除一个领域，**并保留其数据**。在此版本中，它适用于绑定了专属数据库登录和专属签发凭据的领域：`automation`（预览功能）。其他任何领域都会被拒绝，因为领域可能保存数据，将其从部署中移除会使这些数据无服务可用。
+`dcctl disable-area` 从运行中的实例移除一个领域，**并保留其数据**。在此版本中，它适用于绑定了专属数据库登录和专属签发凭据的领域：`automation`。其他任何领域都会被拒绝，因为领域可能保存数据，将其从部署中移除会使这些数据无服务可用。
 
 ```bash
 dcctl disable-area local my-instance automation --dry-run

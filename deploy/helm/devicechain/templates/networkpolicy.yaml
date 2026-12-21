@@ -422,7 +422,7 @@ spec:
           port: 8444
     {{- end }}
 {{- /*
-  The share-link readers (Preview): who may reach them.
+  The share-link readers: who may reach them.
 
   device-management and event-management serve the readers a public dashboard share link reads
   through on a port no route targets (internal-share, 8082). That keeps them off every ingress.
