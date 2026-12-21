@@ -172,7 +172,7 @@ func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req journalRe
 
 		done := make(chan error, 1)
 		go func() {
-			done <- reader.advanceActivation(ctx, req.key(), func(_ *gorm.DB, p ControlAdmissionPolicyRevision, _ rdb.EvidencePlacement) error {
+			done <- reader.advanceActivation(ctx, req.key(), func(_ *gorm.DB, p ControlAdmissionPolicyRevision, _ activationPlace) error {
 				if p.InstanceRevision != req.ExpectedEffectiveRevision-req.ExpectedRevision {
 					return ErrControlAdmissionPolicyRevision
 				}

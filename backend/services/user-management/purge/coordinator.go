@@ -5,6 +5,7 @@ package purge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -17,6 +18,13 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 )
+
+// openPurgeIsolation is the isolation of every transaction under the open-purge lock. Completion
+// removes the tenant's placement pin, and the placement guard refuses a pin change from any
+// transaction stricter than READ COMMITTED: a pinned tenant's purge would otherwise retry forever
+// on a database whose default isolation is stricter. Each step locks what it reads, so READ
+// COMMITTED is what it needs anyway.
+var openPurgeIsolation = sql.LevelReadCommitted
 
 // coordinatorLockName namespaces the advisory lock this coordinator holds while a pass
 // runs. Namespaced per concern so it never blocks the migration lock or any other job's.
@@ -356,7 +364,7 @@ func (c *Coordinator) purgeTenant(ctx context.Context, tenant *iam.Tenant, tally
 	}
 
 	withOpenPurge := func(fn func(*iam.Store) error) error {
-		return c.iam.InTransaction(sys, func(tx *iam.Store) error {
+		return c.iam.InTransactionAt(sys, openPurgeIsolation, func(tx *iam.Store) error {
 			if err := tx.LockOpenPurge(sys, rec); err != nil {
 				return fmt.Errorf("locking open purge for %q at %v: %w", rec.Token, rec.Epoch, err)
 			}
