@@ -58,3 +58,14 @@ func TestClaimsV20DMWriterRaceAndReplay(t *testing.T) {
 		require.Equal(t, id, marker)
 	}, []string{"entity_attributes", "device_configuration_revisions", "control_hold_intents"})
 }
+
+func TestClaimsV20DMWriterSnapshotBeforeInstall(t *testing.T) {
+	instance := fmt.Sprintf("dcdmsnap%d", time.Now().UnixNano())
+	id := schema.NewControlWriterAdmissionSchema().ID
+	n := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
+	require.Positive(t, n)
+	open := func(end int) *gorm.DB {
+		return postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:end]).DB(core.WithSystemContext(t.Context()))
+	}
+	writeradmission.SnapshotBeforeInstall(t, open(n), func() { open(n + 1) })
+}

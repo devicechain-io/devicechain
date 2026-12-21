@@ -11,8 +11,10 @@ package writeradmission
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +89,38 @@ func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.D
  AND EXISTS (SELECT FROM control_writer_admission WHERE minimum_protocol=0 AND generation=1 AND raised_at IS NULL AND tenant_id IS NULL)
  AND EXISTS (SELECT FROM control_writer_generations WHERE role_name=session_user AND protocol=3 AND tenant_id IS NULL)`).Scan(&ok).Error)
 	require.True(t, ok)
+	nonOwner(t, db)
+}
+
+// nonOwner writes a guarded table at floor 0 as a role that holds DML on it
+// and nothing on the interlock. The guard reads the floor as its owner, so the
+// write is admitted as before. The control makes the guard SECURITY INVOKER and
+// must be refused for the missing privilege on the floor.
+func nonOwner(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	role := fmt.Sprintf("dc_writer_nonowner_%d", time.Now().UnixNano())
+	schema := currentSchema(t, db)
+	require.NoError(t, db.Exec(`CREATE ROLE "`+role+`" NOLOGIN`).Error)
+	defer func() {
+		require.NoError(t, db.Exec(`DROP OWNED BY "`+role+`"`).Error)
+		require.NoError(t, db.Exec(`DROP ROLE "`+role+`"`).Error)
+	}()
+	require.NoError(t, db.Exec(`GRANT USAGE ON SCHEMA "`+schema+`" TO "`+role+`"`).Error)
+	require.NoError(t, db.Exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON control_admission_policies TO "`+role+`"`).Error)
+	write := func(plant string) error {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		if plant != "" {
+			require.NoError(t, tx.Exec(plant).Error)
+		}
+		require.NoError(t, tx.Exec(`SET LOCAL ROLE "`+role+`"`).Error)
+		return tx.Exec(`INSERT INTO control_admission_policies (tenant_id,requested,effective,revision)
+ VALUES ('nonowner','SHADOW','SHADOW',1)`).Error
+	}
+	require.NoError(t, write(""), "non-owner writer at floor 0")
+	require.Equal(t, "42501", rdb.SQLState(write("ALTER FUNCTION dc_admit_control_writer() SECURITY INVOKER")),
+		"control: an invoker guard needs the writer to read the floor")
 }
 
 // Catalog plants each defect in isolation and rolls it back before the next.
@@ -102,6 +136,8 @@ func Catalog(t *testing.T, db *gorm.DB, check func(*gorm.DB) error) {
 		"GRANT UPDATE ON control_writer_admission TO PUBLIC",
 		"GRANT INSERT(protocol) ON control_writer_generations TO PUBLIC",
 		"GRANT EXECUTE ON FUNCTION dc_admit_control_writer() TO PUBLIC",
+		"ALTER FUNCTION dc_admit_control_writer() SECURITY INVOKER",
+		"ALTER FUNCTION dc_preserve_writer_floor() SECURITY DEFINER",
 		"ALTER TABLE control_writer_generations ALTER COLUMN tenant_id TYPE text",
 	} {
 		require.NoError(t, check(db))
@@ -155,7 +191,12 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 		done := make(chan error, 1)
 		go func() {
 			err := tx.Exec(legacyUpsert).Error
-			tx.Rollback()
+			if err == nil {
+				// An admitted late writer commits, so the projection check below sees it too.
+				err = tx.Commit().Error
+			} else {
+				tx.Rollback()
+			}
 			done <- err
 		}()
 		waits = append(waits, waiter{level, done})
@@ -212,4 +253,125 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	var ok bool
 	require.NoError(t, db.Raw("SELECT minimum_protocol=3 AND generation=8 AND raised_at=? FROM control_writer_admission", stamp).Scan(&ok).Error)
 	require.True(t, ok)
+
+	// Registrations are revoked row by row; TRUNCATE would lock them before the singleton.
+	require.Equal(t, "DCA02", rdb.SQLState(db.Exec("TRUNCATE control_writer_generations").Error))
+	require.NoError(t, db.Raw("SELECT count(*)=1 FROM control_writer_generations WHERE role_name=session_user AND protocol=3").Scan(&ok).Error)
+	require.True(t, ok, "a refused TRUNCATE left the registration")
+
+	// READ COMMITTED revocation: a registered writer waits on the revocation's singleton
+	// update and must re-read the registration afterwards. The control reads the
+	// registration before locking the singleton and must let the revoked writer in.
+	var guard string
+	require.NoError(t, db.Raw("SELECT prosrc FROM pg_proc WHERE proname='dc_admit_control_writer' AND pronamespace=current_schema()::regnamespace").Scan(&guard).Error)
+	require.Equal(t, "DCA01", rdb.SQLState(revokeWhileWaiting(t, db, "rc-witness")), "revoked READ COMMITTED writer")
+	lockLast := `DECLARE minimum bigint; BEGIN
+  IF NOT EXISTS (SELECT FROM control_writer_generations WHERE role_name = session_user AND protocol >= 3) THEN
+    RAISE EXCEPTION 'writer below control protocol floor' USING ERRCODE = 'DCA01';
+  END IF;
+  PERFORM pg_catalog.pg_sleep(0.3);
+  SELECT minimum_protocol INTO minimum FROM control_writer_admission WHERE singleton FOR SHARE;
+  RETURN NULL; END`
+	require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, "+
+		`"`+currentSchema(t, db)+`"`+" AS $control$"+lockLast+"$control$").Error)
+	controlErr := revokeWhileWaiting(t, db, "rc-control")
+	require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $writer$"+guard+"$writer$").Error)
+	require.NoError(t, controlErr, "control: a guard that reads the registration first admits the revoked writer")
+}
+
+func currentSchema(t *testing.T, db *gorm.DB) string {
+	t.Helper()
+	var schema string
+	require.NoError(t, db.Raw("SELECT current_schema()").Scan(&schema).Error)
+	return schema
+}
+
+// revokeWhileWaiting registers this login, starts a READ COMMITTED insert for
+// tenant while a revocation holds the singleton, commits the revocation, and
+// returns the insert's outcome. The registration is restored afterwards. A plain
+// INSERT fires the statement guard once; an upsert would fire it again for its
+// UPDATE event, after the revocation, and hide what the first call decided.
+func revokeWhileWaiting(t *testing.T, db *gorm.DB, tenant string) error {
+	t.Helper()
+	require.NoError(t, db.Exec("UPDATE control_writer_generations SET protocol=3 WHERE role_name=session_user").Error)
+	admin := db.Begin()
+	require.NoError(t, admin.Error)
+	defer admin.Rollback()
+	writer := db.Begin(&sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	var pid int
+	require.NoError(t, writer.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+	done := make(chan error, 1)
+	// The revocation's trigger updates the singleton before the writer reaches it.
+	require.NoError(t, admin.Exec("UPDATE control_writer_generations SET protocol=2 WHERE role_name=session_user").Error)
+	go func() {
+		err := writer.Exec(`INSERT INTO control_admission_policies
+ (tenant_id,requested,effective,revision,synced_at) VALUES (?,'INHERIT','SHADOW',1,clock_timestamp())`, tenant).Error
+		if err == nil {
+			err = writer.Commit().Error
+		} else {
+			writer.Rollback()
+		}
+		done <- err
+	}()
+	// Commit only once the writer is blocked or (control) has read the registration.
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return db.Raw(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid=? AND
+ (wait_event_type='Lock' OR (wait_event_type='Timeout' AND wait_event='PgSleep')))`, pid).Scan(&waiting).Error == nil && waiting
+	}, 5*time.Second, 5*time.Millisecond)
+	require.NoError(t, admin.Commit().Error)
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked READ COMMITTED writer")
+	}
+	require.NoError(t, db.Exec("UPDATE control_writer_generations SET protocol=3 WHERE role_name=session_user").Error)
+	return err
+}
+
+// SnapshotBeforeInstall opens strict snapshots before the interlock is installed
+// and writes a protected table after it: at floor 0 they are admitted as before.
+// A planted guard that requires the singleton row (the original STRICT read)
+// must fail the same write, and a floor row missing from a snapshot that sees its
+// table is refused.
+func SnapshotBeforeInstall(t *testing.T, db *gorm.DB, install func()) {
+	t.Helper()
+	checkMajor(t, db)
+	open := func(level sql.IsolationLevel) *gorm.DB {
+		tx := db.Begin(&sql.TxOptions{Isolation: level})
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { tx.Rollback() })
+		require.NoError(t, tx.Exec("SELECT count(*) FROM control_admission_policies").Error)
+		return tx
+	}
+	control := open(sql.LevelRepeatableRead)
+	writers := []*gorm.DB{open(sql.LevelRepeatableRead), open(sql.LevelSerializable)}
+	install()
+	var guard string
+	require.NoError(t, db.Raw("SELECT prosrc FROM pg_proc WHERE proname='dc_admit_control_writer' AND pronamespace=current_schema()::regnamespace").Scan(&guard).Error)
+	strict := strings.Replace(guard, "INTO minimum", "INTO STRICT minimum", 1)
+	require.NotEqual(t, guard, strict)
+	replace := func(body string) {
+		require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $writer$"+body+"$writer$").Error)
+	}
+	replace(strict)
+	controlErr := control.Exec(legacyUpsert).Error
+	replace(guard)
+	require.Equal(t, "P0002", rdb.SQLState(controlErr), "control: a STRICT floor read refuses a pre-install snapshot")
+	for _, tx := range writers {
+		result := tx.Exec(legacyUpsert)
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+		require.NoError(t, tx.Rollback().Error)
+	}
+	// A floor row that a current snapshot cannot find is refused, not read as zero.
+	gone := db.Begin()
+	require.NoError(t, gone.Error)
+	defer gone.Rollback()
+	require.NoError(t, gone.Exec("ALTER TABLE control_writer_admission DISABLE TRIGGER dc_preserve_writer_floor").Error)
+	require.NoError(t, gone.Exec("DELETE FROM control_writer_admission").Error)
+	require.Equal(t, "DCA02", rdb.SQLState(gone.Exec(legacyUpsert).Error))
 }

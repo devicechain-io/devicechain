@@ -312,14 +312,14 @@ witness_test() {
     *'ClaimsV20CD'*)
       for suffix in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge RouteExclusionPostgres \
           RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
-          WriterCompatibility WriterCatalog WriterRaceAndReplay; do
+          WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterInstallFollowsBatchOrder; do
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
         if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done
       ;;
     *'ClaimsV20DM'*)
-      for suffix in V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMRecoveryPostgres V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres; do
+      for suffix in V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMWriterSnapshotBeforeInstall V20DMRecoveryPostgres V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done

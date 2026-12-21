@@ -59,12 +59,27 @@ func (writerGenerationSnapshot) ddl() string {
 // The lock and login lookup are separate commands in a VOLATILE function.
 // READ COMMITTED gets a fresh registration snapshot after a wait. Stricter
 // snapshots fail serialization on the changed singleton, even on revocation.
+//
+// A REPEATABLE READ or SERIALIZABLE snapshot taken before this migration
+// committed sees neither the singleton nor its table's pg_class row (an SQL
+// catalog scan uses the same snapshot, while the regclass lookup does not).
+// Such a writer started before the interlock existed and is admitted exactly
+// as it was then. A floor row missing from a snapshot that does see the table
+// is refused. Before the floor is first raised, no transaction older than this
+// installation may still be open.
 const writerAdmissionSource = `
 DECLARE
   minimum bigint;
 BEGIN
-  SELECT minimum_protocol INTO STRICT minimum
+  SELECT minimum_protocol INTO minimum
     FROM "device-management".control_writer_admission WHERE singleton FOR SHARE;
+  IF NOT FOUND THEN
+    IF EXISTS (SELECT FROM pg_catalog.pg_class
+      WHERE oid = '"device-management".control_writer_admission'::pg_catalog.regclass) THEN
+      RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
+    END IF;
+    RETURN NULL;
+  END IF;
   IF minimum > 0 AND NOT EXISTS (
     SELECT FROM "device-management".control_writer_generations w
     JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
@@ -90,8 +105,13 @@ BEGIN
 END
 `
 
+// TRUNCATE is refused: it would lock the registrations before the singleton,
+// the reverse of the guard's order. Revoke row by row instead.
 const writerRegistrationSource = `
 BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
+  END IF;
   UPDATE "device-management".control_writer_admission SET generation = generation + 1 WHERE singleton;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
@@ -132,7 +152,13 @@ func NewControlWriterAdmissionSchema() *gormigrate.Migration {
 				{"dc_change_writer_registration", writerRegistrationSource},
 			} {
 				name := writerSchema + fn.name + "()"
-				if err := tx.Exec("CREATE FUNCTION " + name + " RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $writer$" + fn.body + "$writer$; REVOKE ALL ON FUNCTION " + name + " FROM PUBLIC").Error; err != nil {
+				// The guard reads the floor as the schema owner, so a non-owner writer
+				// needs no privilege on the interlock; it still judges session_user.
+				security := ""
+				if fn.name == "dc_admit_control_writer" {
+					security = " SECURITY DEFINER"
+				}
+				if err := tx.Exec("CREATE FUNCTION " + name + " RETURNS trigger LANGUAGE plpgsql" + security + " SET search_path = pg_catalog AS $writer$" + fn.body + "$writer$; REVOKE ALL ON FUNCTION " + name + " FROM PUBLIC").Error; err != nil {
 					return err
 				}
 			}
@@ -149,7 +175,7 @@ func NewControlWriterAdmissionSchema() *gormigrate.Migration {
 			if err := install("control_writer_generations", "dc_change_writer_registration", "AFTER INSERT OR UPDATE OR DELETE", "ROW", "dc_change_writer_registration"); err != nil {
 				return err
 			}
-			if err := install("control_writer_generations", "dc_truncate_writer_registrations", "AFTER TRUNCATE", "STATEMENT", "dc_change_writer_registration"); err != nil {
+			if err := install("control_writer_generations", "dc_truncate_writer_registrations", "BEFORE TRUNCATE", "STATEMENT", "dc_change_writer_registration"); err != nil {
 				return err
 			}
 			for _, table := range strings.Fields(writerRelations) {
@@ -208,7 +234,7 @@ const writerCatalog = `WITH area AS (
  ('control_writer_admission','dc_preserve_writer_floor',27,'dc_preserve_writer_floor'),
  ('control_writer_admission','dc_no_truncate_writer_floor',34,'dc_preserve_writer_floor'),
  ('control_writer_generations','dc_change_writer_registration',29,'dc_change_writer_registration'),
- ('control_writer_generations','dc_truncate_writer_registrations',32,'dc_change_writer_registration')
+ ('control_writer_generations','dc_truncate_writer_registrations',34,'dc_change_writer_registration')
 ), routines(fn,body) AS (
  VALUES ('dc_admit_control_writer',?::text),('dc_preserve_writer_floor',?::text),('dc_change_writer_registration',?::text)
 ), actual AS (
@@ -227,7 +253,7 @@ SELECT (SELECT count(*) FROM "device-management".control_writer_admission WHERE 
    WHERE expected.rel IS NULL OR actual.valid IS NOT TRUE)
  AND (SELECT count(*)=3 AND bool_and(
    p.proowner=a.nspowner AND p.prosrc=r.body AND p.prokind='f' AND p.pronargs=0
-   AND p.prorettype='trigger'::regtype AND NOT p.prosecdef AND NOT p.proisstrict
+   AND p.prorettype='trigger'::regtype AND p.prosecdef=(p.proname='dc_admit_control_writer') AND NOT p.proisstrict
    AND p.provolatile='v' AND l.lanname='plpgsql'
    AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog']
    AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x WHERE x.grantee<>p.proowner))

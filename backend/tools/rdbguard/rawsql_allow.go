@@ -38,11 +38,30 @@ var rawSQLAllowList = []siteEntry{
 		Why: "the test plants fixed trigger and grant defects inside rollback-only transactions",
 	},
 	{
-		Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 21,
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 25,
 		Why: "legacy upserts and readback bind the literal tenant peer in a disposable database. " +
 			"Other probes change only the instance floor and login registrations, whose tenant marker " +
-			"is always NULL, or issue zero-row DELETEs on fixture tables to exercise the statement guard " +
-			"before any row can be touched",
+			"is always NULL, issue zero-row DELETEs on fixture tables to exercise the statement guard " +
+			"before any row can be touched, refuse a registration TRUNCATE, or swap the guard routine " +
+			"for a planted control and restore it",
+	},
+
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "revokeWhileWaiting", Count: 4,
+		Why: "the READ COMMITTED revocation witness changes only this login's registration, whose tenant " +
+			"marker is always NULL, and inserts one row for a literal fixture tenant bound as a parameter " +
+			"in a disposable database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "SnapshotBeforeInstall", Count: 7,
+		Why: "strict snapshots opened before installation read and upsert the literal fixture tenant peer " +
+			"in a disposable database; the other statements swap the guard routine for a planted control " +
+			"and remove the instance floor row inside a rolled-back transaction",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "nonOwner", Count: 7,
+		Why: "a throwaway role is granted DML on one fixture table and inserts the literal fixture tenant " +
+			"nonowner inside a rolled-back transaction in a disposable database; the role is dropped afterwards",
 	},
 
 	// --- qualification ---
