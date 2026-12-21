@@ -253,7 +253,8 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
 		return errors.New("prepared markers and provider adoption isolation not verified")
 	}
-	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) {
+	// A restore's install rechecks its databases on every pass, resume included.
+	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) && !r.fence.lifecycle.state.publishingRestore() {
 		return nil
 	}
 	if r.source == nil {
@@ -261,6 +262,9 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 		if run.connect(ctx) != nil {
 			return errProviderDB
 		}
+	}
+	if err = r.checkRestored(ctx, run.um, run.fleet); err != nil {
+		return err
 	}
 	p := r.p
 	grants := provider.GrantOperator{DB: run.fleet.db, Project: p.Project, Binding: p.binding()}

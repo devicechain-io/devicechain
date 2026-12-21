@@ -41,14 +41,25 @@ func (c dynamicFleetCluster) noRetainedProvider(ctx context.Context, ns string) 
 // UninstallProvider returns the same release to observer values. Helm's
 // uninstall action would delete the observer and purge its history.
 func UninstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer) error {
+	return uninstallProvider(ctx, o, out, connectProviderInstall)
+}
+
+func uninstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error)) error {
 	o.Operation = "uninstall"
+	c, err := connect(o.Context)
+	if err != nil {
+		return errTarget
+	}
+	// Finish a recorded withdrawal before reading the plan, the files or
+	// the databases. Closing traffic must never wait on them.
+	if validProviderNamespace(o.Namespace) {
+		if err = o.recoverPublication(ctx, c); err != nil {
+			return err
+		}
+	}
 	p, err := o.load()
 	if err != nil {
 		return err
-	}
-	c, err := connectProviderInstall(o.Context)
-	if err != nil {
-		return errTarget
 	}
 	if err = checkProviderHistory(ctx, c.typed.CoreV1().Secrets(p.Namespace)); err != nil {
 		return err
@@ -72,22 +83,29 @@ func (r *providerRollout) origin() string {
 func (r *providerRollout) uninstalling() bool { return r.o.Operation == "uninstall" }
 
 // A completed receipt may change hands only at these three boundaries.
-// Preserve the old request for immutable stamps and key derivation.
+// Preserve the old request for immutable stamps and key derivation. Every
+// request the lineage has completed stays spent, so a stale retry of an
+// earlier uninstall or reattachment cannot act on a later one's console.
+// The one exception is a restore, whose own request publishes it.
 func (s *providerReceipt) advance(next providerOperation) bool {
 	old := s.Operation
 	if old.Phase != completedPhase || old.Pending != "" || old.Withdrawal != nil || old.Target != next.Target || s.ReservationUID == "" || s.EscrowFingerprint == "" {
 		return false
 	}
+	fresh := !s.usedRequest(next.Request) && !slices.Contains(s.Retired, next.Request)
 	switch {
-	case old.Kind == "install" && next.Kind == "uninstall" && next.Request != old.Request:
+	case old.Kind == "install" && next.Kind == "uninstall" && fresh:
 		next.Phase = "publishing"
-	case old.Kind == "uninstall" && next.Kind == "install" && next.Request != old.Request && next.Request != s.origin():
+	case old.Kind == "uninstall" && next.Kind == "install" && fresh:
 		s.Session = s.Revision
 	case old.Kind == "restore" && next.Kind == "install" && next.Request == old.Request && s.BackupPair != "":
 	default:
 		return false
 	}
 	s.Origin = s.origin()
+	if old.Request != next.Request && old.Request != s.Origin && !slices.Contains(s.Retired, old.Request) {
+		s.Retired = append(slices.Clone(s.Retired), old.Request)
+	}
 	s.Operation = next
 	return true
 }
@@ -181,8 +199,40 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 	return nil
 }
 
+// Foreground deletion lets the garbage collector remove whatever a deleted
+// controller owns. Everything uninstall retains must be owned by nothing,
+// checked before the first deletion and again immediately before each one.
+func (r *providerRollout) retainedUnowned(ctx context.Context) error {
+	s := r.fence.lifecycle.state
+	core := r.c.typed.CoreV1()
+	for key, uid := range s.Objects {
+		name, ok := strings.CutPrefix(key, "Secret/")
+		if !ok {
+			continue
+		}
+		obj, err := core.Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil || obj.UID != uid || len(obj.OwnerReferences) != 0 {
+			return ownershipError(key)
+		}
+	}
+	pvc, err := core.PersistentVolumeClaims(r.p.Namespace).Get(ctx, brokerClaim, metav1.GetOptions{})
+	if err != nil || retainedClaim(pvc, s.Objects["PersistentVolumeClaim/"+brokerClaim]) != nil {
+		return ownershipError("PersistentVolumeClaim/" + brokerClaim)
+	}
+	for _, name := range []string{lifecycleName, reservationName} {
+		cm, err := core.ConfigMaps(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil || len(cm.OwnerReferences) != 0 {
+			return fmt.Errorf("ConfigMap/%s conflicts with %w", name, errReceipt)
+		}
+	}
+	return nil
+}
+
 func (r *providerRollout) checkUninstall(ctx context.Context) error {
 	if err := r.checkRelease(ctx); err != nil {
+		return err
+	}
+	if err := r.retainedUnowned(ctx); err != nil {
 		return err
 	}
 	if err := r.certificates(ctx); err != nil {
@@ -340,6 +390,9 @@ func (r *providerRollout) deletePrivate(ctx context.Context, key string, obj *un
 		if e != nil || retainedClaim(pvc, l.state.Objects["PersistentVolumeClaim/"+brokerClaim]) != nil {
 			return errReceipt
 		}
+	}
+	if err = r.retainedUnowned(ctx); err != nil {
+		return err
 	}
 	if err = l.plan(ctx, "delete "+key, ""); err != nil {
 		return err

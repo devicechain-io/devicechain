@@ -39,7 +39,7 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 		if apierrors.IsNotFound(err) && (!requireAll || l.state.rotationMayOmit(key)) {
 			continue
 		}
-		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable {
+		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable || len(obj.OwnerReferences) != 0 {
 			return s, ownershipError(key)
 		}
 		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: request}).annotations() {

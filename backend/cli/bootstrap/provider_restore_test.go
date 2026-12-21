@@ -45,7 +45,67 @@ func TestProviderRestoreOneRequest(t *testing.T) {
 	install.Request = "restore-1"
 	require.True(t, s.advance(install))
 	require.Equal(t, "restore-1", s.origin())
+	require.True(t, s.publishingRestore())
 	require.False(t, s.advance(install))
+
+	// Only the install that publishes the restore rechecks its databases.
+	s.Operation.Phase = completedPhase
+	require.True(t, s.advance(providerOperation{Kind: "uninstall", Target: "target", Request: "remove-1"}))
+	require.False(t, s.publishingRestore())
+	s.Operation.Phase = completedPhase
+	require.True(t, s.advance(providerOperation{Kind: "install", Target: "target", Request: "attach-1"}))
+	require.False(t, s.publishingRestore())
+	require.False(t, (providerReceipt{Operation: providerOperation{Kind: "install", Request: "initial-1"}}).publishingRestore())
+}
+
+// A completed request never starts another transition, however many
+// uninstalls and reattachments have happened since it ran.
+func TestProviderLifecycleRefusesSpentRequests(t *testing.T) {
+	s := providerReceipt{ReservationUID: "reservation", EscrowFingerprint: "fp", Operation: providerOperation{Kind: "install", Target: "target", Request: "initial-1", Phase: completedPhase}}
+	step := func(kind, request string) bool {
+		t.Helper()
+		before := s
+		if !s.advance(providerOperation{Kind: kind, Target: "target", Request: request, Phase: "preparing"}) {
+			require.Equal(t, before.Operation, s.Operation)
+			return false
+		}
+		s.Operation.Phase = completedPhase
+		return true
+	}
+	require.True(t, step("uninstall", "remove-1"))
+	require.True(t, step("install", "attach-1"))
+	// A stale retry of the first uninstall would withdraw the new console.
+	require.False(t, step("uninstall", "remove-1"))
+	require.False(t, step("uninstall", "initial-1"))
+	require.True(t, step("uninstall", "remove-2"))
+	require.False(t, step("install", "attach-1"))
+	require.False(t, step("install", "remove-1"))
+	require.False(t, step("install", "initial-1"))
+	require.True(t, step("install", "attach-2"))
+	require.Equal(t, "initial-1", s.origin())
+	require.ElementsMatch(t, []string{"remove-1", "attach-1", "remove-2"}, s.Retired)
+
+	// A restore hands its own request to the install that publishes it,
+	// and that request is then spent like any other.
+	s = providerReceipt{ReservationUID: "reservation", EscrowFingerprint: "fp", BackupPair: strings.Repeat("a", 32), Operation: providerOperation{Kind: "restore", Target: "target", Request: "restore-1", Phase: completedPhase}}
+	require.True(t, step("install", "restore-1"))
+	require.False(t, step("uninstall", "restore-1"))
+	require.True(t, step("uninstall", "remove-1"))
+	require.False(t, step("install", "restore-1"))
+	require.True(t, step("install", "attach-1"))
+	require.False(t, step("uninstall", "remove-1"))
+	require.True(t, s.validRetired())
+
+	// A receipt whose record of spent requests was tampered with is refused.
+	for _, bad := range []providerReceipt{
+		{Retired: []string{"remove-1"}},
+		{Origin: "initial-1", Retired: []string{"initial-1"}},
+		{Origin: "initial-1", Operation: providerOperation{Request: "remove-1"}, Retired: []string{"remove-1"}},
+		{Origin: "initial-1", Retired: []string{"remove-1", "remove-1"}},
+		{Origin: "initial-1", Retired: []string{"Not A Request"}},
+	} {
+		require.False(t, bad.validRetired(), "%+v", bad.Retired)
+	}
 }
 
 func TestProviderGoneRejectsUnlabelledAndTerminatingPods(t *testing.T) {

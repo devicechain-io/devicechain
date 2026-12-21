@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,6 +54,9 @@ type providerReceipt struct {
 	UsedRequests   []string            `json:",omitempty"`
 	// The last completed upgrade, carried through later rotations.
 	Lineage *providerUpgradeLineage `json:",omitempty"`
+	// Requests that completed before an uninstall or reattachment took the
+	// receipt over. None of them may start another transition.
+	Retired []string `json:",omitempty"`
 }
 
 type providerOperation struct {
@@ -198,7 +202,7 @@ func (l *providerLifecycle) load(ctx context.Context) error {
 }
 
 func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
-	if cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || len(cm.Data) != 1 || len(cm.BinaryData) != 0 {
+	if cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || len(cm.OwnerReferences) != 0 || len(cm.Data) != 1 || len(cm.BinaryData) != 0 {
 		return errReceipt
 	}
 	s := &l.state
@@ -206,11 +210,25 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
-	if !s.validUpgrade() {
+	if !s.validUpgrade() || !s.validRetired() {
 		return errReceipt
 	}
 	l.current = cm
 	return nil
+}
+
+// Retired requests belong to a reattached lineage, never repeat, and
+// never include the origin or the request in progress.
+func (s providerReceipt) validRetired() bool {
+	if len(s.Retired) != 0 && s.Origin == "" {
+		return false
+	}
+	for i, id := range s.Retired {
+		if !fleetNamespaceRE.MatchString(id) || id == s.Origin || id == s.Operation.Request || slices.Contains(s.Retired[:i], id) {
+			return false
+		}
+	}
+	return true
 }
 
 func validProviderPhase(phase string) bool {
@@ -238,7 +256,7 @@ func (l *providerLifecycle) reservation(ctx context.Context, create bool) error 
 			return e
 		})
 	}
-	if err != nil || cm.UID == "" || cm.DeletionTimestamp != nil || cm.Immutable == nil || !*cm.Immutable || l.current == nil || cm.Data["receiptUID"] != string(l.current.UID) || l.state.ReservationUID != "" && l.state.ReservationUID != cm.UID {
+	if err != nil || cm.UID == "" || cm.DeletionTimestamp != nil || len(cm.OwnerReferences) != 0 || cm.Immutable == nil || !*cm.Immutable || l.current == nil || cm.Data["receiptUID"] != string(l.current.UID) || l.state.ReservationUID != "" && l.state.ReservationUID != cm.UID {
 		return fmt.Errorf("ConfigMap/%s conflicts with %w", reservationName, errReceipt)
 	}
 	if create && l.state.ReservationUID == "" {

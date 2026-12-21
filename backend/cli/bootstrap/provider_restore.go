@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/secrets"
 )
@@ -36,14 +37,7 @@ func (r *providerRun) checkRestore(ctx context.Context, s *providerReceipt) erro
 	if r.o.Operation != "restore" {
 		return nil
 	}
-	var markers [2]string
-	for i, d := range []*providerConnection{r.um, r.fleet} {
-		if d.verify(ctx) != nil || d.db.WithContext(ctx).Raw(`SELECT obj_description(oid, 'pg_namespace')
-FROM pg_namespace WHERE nspname = ? AND pg_get_userbyid(nspowner) = current_user`, d.area).Row().Scan(&markers[i]) != nil {
-			return errBackupPair
-		}
-	}
-	pair, err := backupPair(s.Realm, markers[0], markers[1], s.BackupPair)
+	pair, err := restoredPair(ctx, s, r.um, r.fleet)
 	if err != nil {
 		return err
 	}
@@ -86,6 +80,42 @@ FROM provider_realms WHERE id='builtin' AND binding=? AND fingerprint=?`, s.Clus
 		return errBackupPair
 	}
 	s.BackupPair = pair
+	return nil
+}
+
+// Both databases still carry the pair the restore recorded.
+func restoredPair(ctx context.Context, s *providerReceipt, um, fleet *providerConnection) (string, error) {
+	var markers [2]string
+	for i, d := range []*providerConnection{um, fleet} {
+		if d.verify(ctx) != nil || d.db.WithContext(ctx).Raw(`SELECT obj_description(oid, 'pg_namespace')
+FROM pg_namespace WHERE nspname = ? AND pg_get_userbyid(nspowner) = current_user`, d.area).Row().Scan(&markers[i]) != nil {
+			return "", errBackupPair
+		}
+	}
+	return backupPair(s.Realm, markers[0], markers[1], s.BackupPair)
+}
+
+// The install that publishes a restore runs under the restore's own request.
+func (s providerReceipt) publishingRestore() bool {
+	return s.BackupPair != "" && s.Operation.Kind == "install" && s.Operation.Request == s.Origin
+}
+
+// Before staging and again before publication, including on resume, both
+// databases must still be the restored pair and Fleet must still hold the
+// restore that quarantined its external grants. A Fleet database reverted
+// to its snapshot at the same endpoint would bring those grants back.
+func (r *providerRollout) checkRestored(ctx context.Context, um, fleet *providerConnection) error {
+	s := r.fence.lifecycle.state
+	if !s.publishingRestore() {
+		return nil
+	}
+	if pair, err := restoredPair(ctx, &s, um, fleet); err != nil || pair != s.BackupPair {
+		return errBackupPair
+	}
+	grants := provider.GrantOperator{DB: fleet.db, Project: r.p.Project, Binding: r.p.binding()}
+	if grants.Restored(ctx, s.Origin, s.Cluster) != nil {
+		return errBackupPair
+	}
 	return nil
 }
 

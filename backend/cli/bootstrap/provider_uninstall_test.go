@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -16,6 +17,8 @@ import (
 	apps "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -245,6 +248,96 @@ func TestProviderUninstallRefusesBeforeWrite(t *testing.T) {
 			require.NoError(t, r.exposure(t.Context(), 2))
 		})
 	}
+}
+
+// Foreground deletion lets the garbage collector take anything a deleted
+// controller owns. A retained Secret, claim or lifecycle record that has
+// gained an owner reference would go with it, the escrow key seed included,
+// so uninstall refuses before its first deletion and again before each one.
+func TestProviderUninstallRefusesOwnedRetainedObjects(t *testing.T) {
+	owner := []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: providerService, UID: "provider"}}
+	// Edit through the tracker: these are another controller's writes.
+	own := func(t *testing.T, f *rolloutFixture, kind, name string) {
+		t.Helper()
+		gvr := v1.SchemeGroupVersion.WithResource(strings.ToLower(kind) + "s")
+		obj, err := f.k.Tracker().Get(gvr, "fleet", name)
+		require.NoError(t, err)
+		m, err := meta.Accessor(obj)
+		require.NoError(t, err)
+		m.SetOwnerReferences(owner)
+		require.NoError(t, f.k.Tracker().Update(gvr, obj, "fleet"))
+	}
+	deployments := apps.SchemeGroupVersion.WithResource("deployments")
+	for _, tc := range []struct{ kind, name string }{
+		{"Secret", "fleet-provider-intent"},
+		{"Secret", providerRoot},
+		{"ConfigMap", lifecycleName},
+		{"ConfigMap", reservationName},
+		{"PersistentVolumeClaim", brokerClaim},
+	} {
+		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
+			f := publishedForRemoval(t)
+			own(t, f, tc.kind, tc.name)
+			f.writes = nil
+			require.Error(t, f.remove())
+			require.Empty(t, f.writes)
+			_, err := f.d.Tracker().Get(deployments, "fleet", providerService)
+			require.NoError(t, err)
+		})
+	}
+	t.Run("owned after withdrawal", func(t *testing.T) {
+		f := publishedForRemoval(t)
+		owned := false
+		f.d.PrependReactor("delete", "*", func(a kt.Action) (bool, runtime.Object, error) {
+			if name := a.(kt.DeleteAction).GetName(); (name == issuerRoute || name == consoleRoute) && !owned {
+				owned = true
+				own(t, f, "Secret", "fleet-provider-intent")
+			}
+			return false, nil, nil
+		})
+		require.ErrorContains(t, f.remove(), "Secret/fleet-provider-intent")
+		require.True(t, owned)
+		for _, name := range []string{providerService, identityService} {
+			_, err := f.d.Tracker().Get(deployments, "fleet", name)
+			require.NoError(t, err, name)
+		}
+	})
+}
+
+// An uninstall that recorded its withdrawal closes what it left public on
+// the next attempt even when its databases, Helm history and installation
+// files are unavailable, exactly as an interrupted publication does.
+func TestProviderUninstallWithdrawalBeforePreflight(t *testing.T) {
+	f := publishedForRemoval(t)
+	ctx := t.Context()
+	// Crash after the console delete, before the issuer delete.
+	f.d.PrependReactor("delete", "httproutes", func(kt.Action) (bool, runtime.Object, error) {
+		panic("interrupted withdrawal")
+	})
+	require.PanicsWithValue(t, "interrupted withdrawal", func() { _ = f.remove() })
+	f.d.ReactionChain = f.d.ReactionChain[1:]
+	require.NoError(t, f.r.fence.claim.ReleaseChecked(ctx))
+	require.Equal(t, "withdrawing", f.r.fence.lifecycle.state.Operation.Phase)
+	_, err := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.NoError(t, err)
+	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.True(t, apierrors.IsNotFound(err))
+	f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
+		t.Fatal("withdrawal depended on Helm or database credentials")
+		return false, nil, nil
+	})
+	o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: f.r.o.Context, Request: "other-1"}}
+	retry := func() error {
+		return uninstallProvider(ctx, o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
+	}
+	// Another request neither closes nor takes over the recorded withdrawal.
+	require.ErrorContains(t, retry(), "open provider uninstall request remove-1")
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.NoError(t, err)
+	o.Request = "remove-1"
+	require.Error(t, retry())
+	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+	require.True(t, apierrors.IsNotFound(err), "issuer still public")
 }
 
 func TestSessionBrowserKeyIgnoresRotationGenerations(t *testing.T) {
