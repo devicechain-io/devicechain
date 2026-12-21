@@ -84,26 +84,9 @@ describe('the explained empty state', () => {
     expect(tiny.container.querySelector('[aria-hidden]')).toBeNull();
   });
 
-  it('holds the title to one line, and drops the glyph, in a card too short for a wrapped title', () => {
-    const at = (height: number) =>
-      render(
-        <WidgetBodySizeProvider size={{ width: 120, height }}>
-          <WidgetEmptyState kind="not-reported" locale="en" />
-        </WidgetBodySizeProvider>,
-      );
-    for (const [height, lines, glyph] of [[40, '1', false], [70, '2', false], [120, '2', true]] as const) {
-      const { container, unmount } = at(height);
-      expect(container.querySelector<HTMLElement>('[data-empty-title]')!.style.getPropertyValue('-webkit-line-clamp'), `${height}`).toBe(lines);
-      expect(container.querySelector('[aria-hidden]') !== null, `${height}`).toBe(glyph);
-      unmount();
-    }
-  });
-
-  // A wide face (Verdana) wraps the same words onto more lines than the card has room for. The
-  // text clamps with an ellipsis rather than running out of the card, and the whole of it is one
-  // hover or focus away in the board's own tooltip (never the browser's native title).
+  // Nothing is clipped, so nothing needs a tooltip: the text is whole and the browser's own title is gone.
   for (const theme of ['light', 'dark']) {
-    it(`clamps its lines and carries the full text in the board tooltip (${theme})`, () => {
+    it(`keeps the whole text visible and carries no native title (${theme})`, () => {
       const { container } = render(
         <div data-theme={theme}>
           <WidgetBodySizeProvider size={{ width: 300, height: 200 }}>
@@ -111,19 +94,32 @@ describe('the explained empty state', () => {
           </WidgetBodySizeProvider>
         </div>,
       );
-      const root = container.querySelector('[data-empty-state]')!;
-      expect(root.hasAttribute('title')).toBe(false);
-      const title = container.querySelector<HTMLElement>('[data-empty-title]')!;
-      expect(title.getAttribute('data-widget-frame-tooltip')).toBe(
-        `Not reported by this device. ${container.querySelector('[data-empty-detail]')!.textContent}`,
-      );
-      expect(title.tabIndex).toBe(0);
-      for (const [selector, lines] of [['[data-empty-title]', '2'], ['[data-empty-detail]', '4'], ['[data-empty-hint]', '2']] as const) {
-        const el = container.querySelector<HTMLElement>(selector)!;
-        expect(el.style.overflow, selector).toBe('hidden');
-        expect(el.style.getPropertyValue('-webkit-line-clamp'), selector).toBe(lines);
-        expect(el.style.overflowWrap, selector).toBe('anywhere');
+      expect(container.querySelector('[data-empty-state]')!.hasAttribute('title')).toBe(false);
+      for (const sel of ['[data-empty-title]', '[data-empty-detail]', '[data-empty-hint]']) {
+        const el = container.querySelector<HTMLElement>(sel)!;
+        expect(el.style.overflow, sel).toBe('');
+        expect(el.style.getPropertyValue('-webkit-line-clamp'), sel).toBe('');
       }
     });
   }
+
+  it('drops the glyph in a card too short to hold it above a wrapped title, and tightens its padding', () => {
+    const at = (height: number) =>
+      render(
+        <WidgetBodySizeProvider size={{ width: 120, height }}>
+          <WidgetEmptyState kind="not-reported" locale="en" />
+        </WidgetBodySizeProvider>,
+      );
+    const pads = new Map<number, string>();
+    for (const [height, glyph, padded] of [[50, false, false], [70, false, true], [120, true, true]] as const) {
+      const { container, unmount } = at(height);
+      expect(container.querySelector('[aria-hidden]') !== null, `${height} glyph`).toBe(glyph);
+      const pad = (container.querySelector('[data-empty-state]') as HTMLElement).style.padding;
+      pads.set(height, pad);
+      void padded;
+      unmount();
+    }
+    expect(pads.get(50)).not.toBe(pads.get(120));
+    expect(pads.get(70)).toBe(pads.get(120));
+  });
 });

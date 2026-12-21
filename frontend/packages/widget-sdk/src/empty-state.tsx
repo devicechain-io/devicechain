@@ -97,10 +97,10 @@ const GLYPH: Record<WidgetEmptyKind, string> = {
 // The sizes (px of the content column) at which the explanation and the hint make room for the title.
 const DETAIL_MIN = { width: 150, height: 84 };
 const HINT_MIN = { width: 150, height: 100 };
-// The glyph needs room for a title that wraps onto a second line (a wide face does so at a width where
-// Inter does not); below it the title is held to one line.
+// A wrapped title (a wide face wraps it onto a second line at a width where Inter does not) needs the
+// room the glyph would take, so the glyph asks for a taller card; a short card also tightens its padding.
 const GLYPH_MIN_HEIGHT = 76;
-const TWO_LINE_TITLE_MIN_HEIGHT = 48;
+const COMPACT_MAX_HEIGHT = 64;
 
 export interface WidgetEmptyStateProps {
   kind: WidgetEmptyKind;
@@ -131,19 +131,7 @@ export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: Wi
   const measured = size.width > 0 && size.height > 0;
   const room = (min: { width: number; height: number }) => !measured || (size.width >= min.width && size.height >= min.height);
   const text = detail ?? copy.detail;
-  // Each line group wraps, and gives up its last lines to an ellipsis when the card is too short
-  // for them (a wide face wraps the same title onto more lines). The whole text is one hover or
-  // focus away: the board's own tooltip, not the browser's.
-  const lines = (max: number): CSSProperties => ({
-    overflowWrap: 'anywhere',
-    // The title keeps its lines; the glyph and the longer text give way to it.
-    flexShrink: 0,
-    maxWidth: '100%',
-    overflow: 'hidden',
-    display: '-webkit-box',
-    WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: max,
-  });
+  const lines: CSSProperties = { overflowWrap: 'anywhere' };
   return (
     <div
       role="status"
@@ -157,27 +145,27 @@ export function WidgetEmptyState({ kind, measurement, hint, detail, locale }: Wi
         width: '100%',
         height: '100%',
         boxSizing: 'border-box',
-        padding: spaceVar(2),
+        padding: measured && size.height < COMPACT_MAX_HEIGHT ? spaceVar(1) : spaceVar(2),
         textAlign: 'center',
         overflow: 'hidden',
         color: css('muted-foreground'),
       }}
     >
       {!measured || size.height >= GLYPH_MIN_HEIGHT ? (
-        <div aria-hidden="true" style={{ fontSize: fontVar('lg'), lineHeight: 1, flexShrink: 0 }}>
+        <div aria-hidden="true" style={{ fontSize: fontVar('lg'), lineHeight: 1 }}>
           {GLYPH[kind]}
         </div>
       ) : null}
-      <div data-empty-title="" tabIndex={0} data-widget-frame-tooltip={`${copy.title}. ${text}`} style={{ ...lines(!measured || size.height >= TWO_LINE_TITLE_MIN_HEIGHT ? 2 : 1), fontSize: fontVar('sm'), fontWeight: 600 }}>
+      <div data-empty-title="" style={{ ...lines, fontSize: fontVar('sm'), fontWeight: 600 }}>
         {copy.title}
       </div>
       {room(DETAIL_MIN) ? (
-        <div data-empty-detail="" style={{ ...lines(4), flexShrink: 1, minHeight: 0, fontSize: fontVar('xs'), opacity: depth ? 'var(--dc-depth-subtitle-opacity, .85)' : 0.85 }}>
+        <div data-empty-detail="" style={{ ...lines, fontSize: fontVar('xs'), opacity: depth ? 'var(--dc-depth-subtitle-opacity, .85)' : 0.85 }}>
           {text}
         </div>
       ) : null}
       {hint && room(HINT_MIN) ? (
-        <div data-empty-hint="" style={{ ...lines(2), flexShrink: 1, minHeight: 0, fontSize: fontVar('xs'), fontVariantNumeric: 'tabular-nums' }}>
+        <div data-empty-hint="" style={{ ...lines, fontSize: fontVar('xs'), fontVariantNumeric: 'tabular-nums' }}>
           {hint}
         </div>
       ) : null}
