@@ -140,18 +140,35 @@ El instalador puede mostrar `provider database preflight failed: check TLS, role
 
 ## Rotar una credencial {#rotate}
 
-Detén todas las tareas de dcctl v1.18 antes de empezar. Una desinstalación que
-ya pasó su comprobación de Helm aún puede eliminar el proveedor. Durante la
-rotación y el aborto, dcctl mantiene Helm en `pending-upgrade` para que una nueva
-desinstalación con v1.18 se rechace. Si se interrumpe, repite la misma solicitud
-aunque el recibo ya indique que se completó. Nunca quites el estado pendiente a mano.
+Detén todas las tareas de dcctl v1.18 antes de empezar. Desde justo antes de
+que dcctl abra la rotación en su recibo hasta justo después de registrar que
+terminó, dcctl mantiene en `pending-upgrade` la última revisión de Helm del
+proveedor, de modo que una desinstalación con v1.18 iniciada en ese intervalo se
+rechaza. No protege las comprobaciones previas, y una desinstalación que ya pasó
+su comprobación de Helm aún puede eliminar el proveedor. Si se interrumpe una
+ejecución, repite la misma solicitud aunque el recibo ya indique que se completó:
+así se termina la escritura de Helm. Una ruta registrada que haya desaparecido
+para entonces se informa y queda cerrada. Una ruta presente con otro UID sigue
+deteniendo la ejecución. Nunca quites el estado pendiente a mano.
 
 Cada rotación y cada aborto verifican la clave de adopción. Configura
 `log_parameter_max_length` y `log_parameter_max_length_on_error` en `0` para
-el usuario de ejecución de Fleet y exclúyelo de la auditoría de parámetros.
-Si la retirada no puede demostrar quién creó un Secret de reemplazo anterior,
-consulta el registro de auditoría de Kubernetes. Elimínalo solo si lo creó
-dcctl y repite el comando de avance.
+el usuario de ejecución de Fleet. Exclúyelo de la auditoría de parámetros y de
+cualquier proxy que registre SQL entre dcctl y la base de datos: los ajustes de
+PostgreSQL no pueden informar de ninguno de los dos. dcctl nombra estos ajustes
+cuando se niega.
+
+Una rotación nueva demuestra primero que dcctl creó cada Secret que va a retirar:
+el recibo debe contener la respuesta de creación que dcctl recibió para él. Un
+recibo escrito por un dcctl anterior no la tiene, y una respuesta perdida durante
+la instalación o una rotación deja ese Secret sin ella. La rotación se rechaza
+entonces antes de escribir nada y nombra los Secrets. Busca el creador de cada
+uno en el registro de auditoría de la API de Kubernetes y repite el comando con
+`--confirm-origin NOMBRE=dcctl` para un Secret que creó dcctl. Para un Secret que
+creó otra parte, usa `--confirm-origin NOMBRE=foreign`: la rotación lo reemplaza
+como siempre, pero deja el Secret anterior en su sitio y deja de registrarlo.
+Considera que su contenido lo conoce quien lo creó y elimínalo tú cuando ya
+nada lo necesite.
 
 Programa una pausa del acceso para una consola publicada con dcctl. Usa la misma
 versión de dcctl, el plan y el depósito originales y una solicitud nueva por
@@ -246,9 +263,11 @@ Nunca vuelvas a una revisión anterior de Helm.
 
 Antes de abortar `trust`, bloquea el tráfico externamente. Si es necesario,
 restaura el certificado de servicio del emisor y la `BackendTLSPolicy` del Gateway
-para que ambos funcionen con la CA original. Para el inicio de sesión externo, el
-IdP en vivo debe volver a pasar las comprobaciones de descubrimiento y JWKS desde
-el equipo del operador con la CA y los pines de endpoint originales.
+para que ambos funcionen con la CA original. Cada aborto reinicia la consola, así
+que, para el inicio de sesión externo, el IdP en vivo debe pasar las comprobaciones
+de descubrimiento y JWKS desde el equipo del operador con la CA y los pines de
+endpoint originales antes de que cualquier aborto escriba nada, sea cual sea la
+credencial que deshace.
 
 Mientras ninguna credencial haya cambiado, puedes deshacer una rotación en lugar
 de terminarla. Ejecuta el mismo comando con `--abort`:

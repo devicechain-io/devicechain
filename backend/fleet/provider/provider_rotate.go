@@ -15,6 +15,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// ProblemParameterLogging is the report problem for a fleet runtime login
+// whose bind parameters PostgreSQL could log. The adoption proof refuses to
+// send the adoption key over it.
+const ProblemParameterLogging = "disable fleet runtime parameter logging on success and error"
+
 const parametersPrivate = `current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`
 
 // Rotation uses the same isolated, password-only connections as installation.

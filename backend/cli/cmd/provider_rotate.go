@@ -20,7 +20,10 @@ before restoring them. Retry with the same request and inputs.
 Until a credential has switched, --abort with the same request, plan, escrow
 and current CA and pin files, and no candidate, deletes the staged Secrets
 and reopens sign-in with the current credentials. The request stays used.
-A compromised rotation cannot be aborted.`
+A compromised rotation cannot be aborted.
+A new rotation first proves that dcctl created every Secret it will retire.
+If it cannot, nothing is changed: check the API audit log, then repeat with
+--confirm-origin NAME=dcctl, or NAME=foreign to leave that Secret in place.`
 
 func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	var o bootstrap.ProviderRotateOptions
@@ -41,6 +44,7 @@ func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	flags.StringVar(&o.CandidateSecret, "candidate-secret", "", "Preview. Immutable Secret with plan, request and candidate")
 	flags.BoolVar(&o.Compromised, "compromised", false, "Preview. Replace signing trust and invalidate all sessions and built-in grants")
 	flags.BoolVar(&o.Abort, "abort", false, "Preview. Undo an unfinished rotation that has not switched a credential")
+	flags.StringToStringVar(&o.Origins, "confirm-origin", nil, "Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove")
 	providerFileArguments(sub)
 	return sub
 }

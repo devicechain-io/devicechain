@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -61,7 +62,38 @@ type issuedPlan struct {
 	ConsumedAt                                                 *time.Time
 }
 
+// ErrAdoptionKeyLogging refuses to send the adoption key over a session
+// whose server could log it as a bind parameter.
+var ErrAdoptionKeyLogging = errors.New("the fleet runtime login can log bind parameters of successful statements: set log_parameter_max_length to 0 for it before adopting")
+
+// bindAdoptionProject sends the project's adoption key as a bind parameter,
+// so it first makes this transaction unable to log it. Parameters on error
+// are suppressed here, for this transaction only. Parameters of successful
+// statements can be logged only when the server logs those statements, and
+// the setting that suppresses them is not the login's to change: the key is
+// sent only when the limit is zero or no such logging is enabled. Audit
+// extensions and SQL-logging proxies are outside what PostgreSQL reports.
 func (s *PostgresStore) bindAdoptionProject(tx *gorm.DB, project string) error {
+	if err := tx.Exec("SET LOCAL log_parameter_max_length_on_error = 0").Error; err != nil {
+		return err
+	}
+	var safe bool
+	if err := tx.Raw(`SELECT current_setting('log_parameter_max_length')::integer = 0 OR (
+		current_setting('log_statement') IN ('none', 'ddl') AND
+		current_setting('log_min_duration_statement') = '-1' AND
+		current_setting('log_min_duration_sample') = '-1' AND
+		current_setting('log_transaction_sample_rate')::numeric = 0)`).Scan(&safe).Error; err != nil {
+		return err
+	}
+	if !safe {
+		return ErrAdoptionKeyLogging
+	}
+	return s.setAdoptionKey(tx, project)
+}
+
+// setAdoptionKey binds the project's key for the rest of the transaction.
+// Only bindAdoptionProject calls it, after its logging guard.
+func (s *PostgresStore) setAdoptionKey(tx *gorm.DB, project string) error {
 	return tx.Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", s.adoptionKeys[project]).Error
 }
 

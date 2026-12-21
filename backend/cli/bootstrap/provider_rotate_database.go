@@ -10,6 +10,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -105,7 +106,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		return errCustody
 	}
 	if report := p.installDatabases(active).VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
-		return errRotateDB
+		return adoptionRefusal(report, errRotateDB)
 	}
 	signing := o.Compromised || o.Credential == "signing"
 	old := ""
@@ -168,4 +169,17 @@ func (x *rotationRun) acceptsState(changed, apply bool) bool {
 		return changed
 	}
 	return false
+}
+
+// errParameterLogging names the one adoption-proof refusal an operator can
+// act on directly. The proof never sends the key over such a login.
+var errParameterLogging = errors.New("the fleet runtime login can log bind parameters: set log_parameter_max_length and log_parameter_max_length_on_error to 0 for it, and keep it out of parameter auditing and SQL-logging proxies, then retry")
+
+// adoptionRefusal surfaces the parameter-logging problem by itself, and
+// keeps every other adoption-proof problem behind the caller's refusal.
+func adoptionRefusal(report provider.DatabaseReport, refused error) error {
+	if slices.Contains(report.Problems, provider.ProblemParameterLogging) {
+		return errors.Join(errParameterLogging, refused)
+	}
+	return refused
 }

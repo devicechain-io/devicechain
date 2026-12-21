@@ -281,8 +281,11 @@ dcctl cannot adopt, upgrade or uninstall that provider.
 
 Use v2.0 dcctl for a dcctl-managed console. Rotation keeps the latest Helm
 revision pending from before the opening receipt write through completion.
-Repeat the same request if interrupted at either boundary. Stop v1.18 automation
-before starting, since an uninstall may already have passed its pending check.
+Repeat the same request if interrupted at either boundary. A completed
+rotation whose revision is still pending finishes under the lease even when a
+recorded route has since disappeared (reported, left closed); a route present
+under another UID still refuses. Stop v1.18 automation before starting, since
+an uninstall may already have passed its pending check.
 A v1.18 uninstall can remove
 the workloads and Helm history of a deployed provider. It leaves both
 PostgreSQL databases, the signing keys, provider Secrets and both routes
@@ -562,9 +565,11 @@ receipt. Never roll back to a previous Helm revision.
 Until a credential has switched, `--abort` with the same request, plan and
 escrow, the current CA and pin files and no candidate undoes the rotation.
 For a trust abort restore the issuer certificate and Gateway BackendTLSPolicy
-as needed. The original CA and pins must pass live external discovery and JWKS
-checks. Every abort requires both PostgreSQL parameter logging limits set to
-zero on the fleet runtime login.
+as needed. Every abort restarts the console, so for every credential the
+external issuer must pass live discovery and JWKS checks with the original CA
+and pins before the abort writes anything. Every abort requires both
+PostgreSQL parameter logging limits set to zero on the fleet runtime login,
+and names them when it refuses.
 Under one held lease dcctl first proves, reading only, that nothing switched
 (both runtime logins accept their current passwords, the current adoption key
 verifies, the signer has no record of the request). It then records `aborting`
@@ -598,10 +603,16 @@ re-staging is found again by the next run. The abort then records
 longer matches the restored one (an input Secret recreated with a new UID) and
 waits out any drain under way until the old pods have exited, reconciles the
 workloads and republishes with the original signer, completing as `aborted`.
-Completion transfers only acknowledged replacement UIDs to `Created`, then
-drops `Rotation.Marked` and `Unacknowledged`. Later rotations check `Created`
-before deleting a replacement. If proof is missing, verify ownership in the
-API audit log, remove the old Secret only if dcctl created it and retry.
+`Created` holds every provider Secret UID taken from a create reply: at
+install, at staging and at restaging. A UID recovered after a lost reply never
+enters it, and completion drops `Rotation.Marked` and `Unacknowledged`. A new
+rotation proves, before its first write, that every Secret it will retire is in
+`Created` under its recorded UID. Otherwise it is refused, naming them; the
+operator's audit-log finding, `--confirm-origin NAME=dcctl` or `NAME=foreign`,
+goes into the opening receipt write as a `Created` entry or as
+`Rotation.Retain`. Retirement deletes only a `Created` Secret and releases a
+retained one from the receipt without deleting it. A rotation opened without
+that proof stops at retirement, leaving the Secret and its deletion intent.
 A signing rotation interrupted between ending browser sessions and replacing
 the signer leaves those sessions ended. The request stays used.
 Compromised rotations and rotations whose switch is recorded are refused. A

@@ -146,7 +146,7 @@ func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.C
 	}
 	dbs := p.installDatabases(x.run.inputs)
 	if report := dbs.VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
-		return errAbortRefused
+		return adoptionRefusal(report, errAbortRefused)
 	}
 	kid, done, err := accounts.ProviderSigner(ctx, x.o.Request, rot.OldSigner, false, false)
 	if err != nil || done || kid != rot.OldSigner {

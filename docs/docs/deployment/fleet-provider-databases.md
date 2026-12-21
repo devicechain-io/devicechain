@@ -140,18 +140,32 @@ The installer can report `provider database preflight failed: check TLS, role is
 
 ## Rotate a credential {#rotate}
 
-Stop all v1.18 dcctl jobs before starting. An uninstall that already passed
-its Helm check can still remove the provider. During rotation and abort dcctl
-keeps Helm in `pending-upgrade` so a new v1.18 uninstall refuses. If interrupted,
-retry the same request even if the receipt already says complete. Never clear
-the pending status by hand.
+Stop all v1.18 dcctl jobs before starting. From just before dcctl opens the
+rotation in its receipt until just after it records completion, dcctl keeps the
+provider's latest Helm revision `pending-upgrade`, so a v1.18 uninstall started
+in that interval refuses. It does not protect the checks that run before, and an
+uninstall that already passed its Helm check can still remove the provider. If
+a run is interrupted, repeat the same request, even if the receipt already says
+complete: that finishes the Helm write. A recorded route that has disappeared
+by then is reported and left closed. A route present under another UID still
+stops the run. Never clear the pending status by hand.
 
 Every rotation and abort checks the adoption key. Set both
 `log_parameter_max_length` and `log_parameter_max_length_on_error` to `0`
-for the fleet runtime login and exclude it from parameter auditing.
-If retirement cannot prove who created an earlier replacement Secret, check
-the Kubernetes audit log. Remove it only if dcctl created it, then repeat
-the forward command.
+for the fleet runtime login. Exclude the login from parameter auditing and from
+any SQL-logging proxy between dcctl and the database: PostgreSQL's settings
+cannot report either. dcctl names these settings when it refuses.
+
+A new rotation first proves that dcctl created each Secret it will retire: the
+receipt must hold the create reply dcctl received for it. A receipt written by
+an earlier dcctl has none, and a reply lost during install or a rotation leaves
+that Secret without one. The rotation is then refused before it writes
+anything, naming the Secrets. Find each creator in the Kubernetes API audit log
+and repeat the command with `--confirm-origin NAME=dcctl` for a Secret dcctl
+created. For a Secret another party created, use `--confirm-origin NAME=foreign`:
+the rotation then replaces it as usual, but leaves the old Secret in place and
+stops recording it. Treat what it holds as known to its creator, and delete it
+yourself once nothing needs it.
 
 Schedule a sign-in outage for a published dcctl installation. Use matching dcctl,
 the original plan and escrow, and a new request ID per credential. Keep other
@@ -239,8 +253,10 @@ receipt. Never roll back to a previous Helm revision.
 
 Before aborting `trust`, block traffic externally. Restore the issuer serving
 certificate and Gateway `BackendTLSPolicy` if needed so both work with the
-original CA. For external login, the live IdP must again pass discovery and
-JWKS checks from the operator host with the original CA and endpoint pins.
+original CA. Every abort restarts the console, so for external login the live
+IdP must pass discovery and JWKS checks from the operator host with the
+original CA and endpoint pins before any abort writes anything, whichever
+credential it undoes.
 
 Until a credential has switched, a rotation can be undone instead of finished.
 Run the same command with `--abort`:

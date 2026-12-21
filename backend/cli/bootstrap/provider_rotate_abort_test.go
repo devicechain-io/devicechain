@@ -79,6 +79,12 @@ type abortRig struct {
 	casAt   int
 	events  []string
 	stepped map[string]bool
+	// stopCompleted cuts a run right after its completion CAS, before Helm
+	// is marked deployed.
+	stopCompleted bool
+	// idpDown is what the external issuer's live discovery and JWKS check
+	// answers. nil: it passes.
+	idpDown error
 }
 
 var secretsResource = v1.SchemeGroupVersion.WithResource("secrets")
@@ -153,6 +159,11 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		if g.holding {
 			g.held[s.Rotation.Step] = true
 		}
+		if g.stopCompleted && s.Operation.Phase == completedPhase {
+			g.stopCompleted = false
+			f.record(a)
+			panic("cut after the completion CAS")
+		}
 		if s.Rotation.Step == g.stopAt && !g.stepped[g.stopAt] {
 			g.stepped[g.stopAt] = true
 			f.record(a)
@@ -198,7 +209,8 @@ func (g *abortRig) reset(o ProviderRotateOptions) *rotationRun {
 	r.previous, r.versions, r.retiredPods, r.signer = nil, nil, nil, ""
 	r.certs = [2]servingCertificate{}
 	r.o = o.ProviderInstallOptions
-	return &rotationRun{o: o, r: r}
+	// The plan's external issuer is not served here. idpDown is its outage.
+	return &rotationRun{o: o, r: r, externalProbe: func(context.Context) error { return g.idpDown }}
 }
 
 // forward runs the rotation with its candidate. Its database pass behaves as
@@ -817,7 +829,7 @@ func TestProviderRotateAbortLiveTrust(t *testing.T) {
 	x := g.aborter()
 	ctx := t.Context()
 	require.NoError(t, x.inspect(ctx))
-	x.o.Credential = "trust"
+	x.o.Credential, x.externalProbe = "trust", nil
 	// The supplied files match the stored pins, but live discovery no
 	// longer matches. Use a local TLS endpoint and prove it was contacted.
 	var calls atomic.Int32
@@ -841,6 +853,27 @@ func TestProviderRotateAbortLiveTrust(t *testing.T) {
 	// An unavailable customer-managed certificate names the recovery.
 	require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", "fleet-identity-tls"))
 	require.ErrorContains(t, x.inputs(ctx), "BackendTLSPolicy")
+}
+
+// Every abort restarts the console, whose startup refreshes the external
+// issuer. An abort of any credential, not only trust, refuses before its
+// first write while that issuer fails, and finishes once it answers again.
+func TestProviderRotateAbortExternalIssuerOutage(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.drive("draining")
+	before, writes := g.state(), len(g.f.writes)
+	g.idpDown = errCandidate
+	err := g.abort()
+	require.ErrorIs(t, err, errCandidate)
+	require.ErrorContains(t, err, "external identity provider")
+	require.Equal(t, before, g.state(), "the refused abort wrote the receipt")
+	require.Len(t, g.f.writes, writes, "the refused abort wrote")
+	for _, name := range g.staged() {
+		g.requireSecret(name, types.UID(name))
+	}
+	g.idpDown = nil
+	require.NoError(t, g.abort())
+	require.NoError(t, g.judgeAborted())
 }
 
 func TestProviderRotateAbortConflict(t *testing.T) {

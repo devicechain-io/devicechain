@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dcctl/operator"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/release"
 	coord "k8s.io/api/coordination/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -95,29 +96,184 @@ func TestProviderRotateAbortPendingCreate(t *testing.T) {
 	})
 }
 
+// rewrite replaces the stored receipt, as an earlier build or an operator
+// edit would leave it.
+func (g *abortRig) rewrite(edit func(*providerReceipt)) {
+	cm, err := g.f.k.CoreV1().ConfigMaps("fleet").Get(g.t.Context(), lifecycleName, metav1.GetOptions{})
+	require.NoError(g.t, err)
+	s := g.state()
+	edit(&s)
+	raw, err := json.Marshal(s)
+	require.NoError(g.t, err)
+	cm = cm.DeepCopy()
+	cm.Data[lifecycleKey] = string(raw)
+	require.NoError(g.t, g.f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("configmaps"), cm, "fleet"))
+}
+
+// requireProvenanceRefusal runs a new rotation over a Secret whose creation
+// the receipt cannot prove. It is refused before any write, and names it.
+func (g *abortRig) requireProvenanceRefusal(name string) {
+	t := g.t
+	before, writes := g.state(), len(g.f.writes)
+	err := g.forward()
+	require.ErrorIs(t, err, errProvenance)
+	require.ErrorContains(t, err, name)
+	require.Equal(t, before, g.state(), "the refusal wrote the receipt")
+	require.Len(t, g.f.writes, writes, "the refusal wrote")
+	require.Equal(t, release.StatusDeployed, g.f.r.last.Info.Status, "the refusal fenced Helm")
+}
+
+// A replacement Secret is retired by the next rotation only when its create
+// reply was recorded. One whose reply was lost (here a same-content
+// substitute took its place) is found before that rotation writes anything.
+// The operator's audit-log finding then decides: dcctl deletes what it
+// created, and leaves a foreign Secret in place, no longer recorded.
 func TestProviderRotateRetirementProvenance(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		t.Run(fmt.Sprint(lost), func(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		lost   bool
+		origin string
+	}{{"acknowledged", false, ""}, {"lost-dcctl", true, "dcctl"}, {"lost-foreign", true, "foreign"}} {
+		t.Run(c.name, func(t *testing.T) {
 			g := newAbortRig(t, "signing")
 			first := g.staged()[0]
-			if lost {
+			if c.lost {
 				g.loseReply = first
 				_, interrupted := cut(g.forward)
 				require.True(t, interrupted)
 				g.replaceSecret(first, "foreign")
 			}
 			require.NoError(t, g.forward())
+			require.Equal(t, !c.lost, g.state().Created["Secret/"+first] != "")
 			g.o.Request, g.switched = "rotate-again", false
-			if lost {
-				require.ErrorContains(t, g.forward(), "cannot prove creation of Secret/"+first)
+			if c.lost {
+				g.requireProvenanceRefusal(first)
 				g.requireSecret(first, "foreign")
-				require.Equal(t, "retiring", g.state().Rotation.Step)
-				require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", first))
+				g.o.Origins = map[string]string{first: c.origin}
 			}
 			require.NoError(t, g.forward())
 			require.NoError(t, g.judgeRetired())
-			g.requireAbsent(first)
-			require.NotContains(t, g.state().Created, "Secret/"+first)
+			s := g.state()
+			require.NotContains(t, s.Objects, "Secret/"+first)
+			require.NotContains(t, s.Created, "Secret/"+first)
+			if c.origin == "foreign" {
+				g.requireSecret(first, "foreign")
+			} else {
+				g.requireAbsent(first)
+			}
+		})
+	}
+}
+
+// The Secrets an install created are retired by the first rotation only
+// with the same proof. A receipt written before the record existed has
+// none, so the first rotation is refused before any write; a lost install
+// reply leaves the same gap for one Secret.
+func TestProviderRotateOriginalProvenance(t *testing.T) {
+	for _, c := range []struct {
+		name, origin string
+		legacy       bool
+	}{{"lost-dcctl", "dcctl", false}, {"legacy-dcctl", "dcctl", true}, {"legacy-foreign", "foreign", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newAbortRig(t, "signing")
+			original := g.o.replacements()[0]
+			require.NotEmpty(t, g.state().Created["Secret/"+original], "the install proved its Secrets")
+			g.rewrite(func(s *providerReceipt) {
+				if c.legacy {
+					s.Created = nil
+				} else {
+					delete(s.Created, "Secret/"+original)
+				}
+			})
+			uid := g.state().Objects["Secret/"+original]
+			g.requireProvenanceRefusal(original)
+			// An origin for a Secret this rotation does not retire, or an
+			// unknown origin, is refused too.
+			g.o.Origins = map[string]string{"fleet-provider-intent": "dcctl"}
+			require.ErrorContains(t, g.forward(), "does not retire")
+			g.o.Origins = map[string]string{original: "mine"}
+			require.ErrorContains(t, g.forward(), "dcctl or foreign")
+			g.o.Origins = map[string]string{original: c.origin}
+			if c.legacy {
+				for _, base := range g.o.replacements()[1:] {
+					g.o.Origins[base] = "dcctl"
+				}
+			}
+			require.NoError(t, g.forward())
+			require.NoError(t, g.judgeRetired())
+			require.NotContains(t, g.state().Objects, "Secret/"+original)
+			if c.origin == "foreign" {
+				g.requireSecret(original, uid)
+			} else {
+				g.requireAbsent(original)
+			}
+			// The confirmation applies only to the start of a rotation.
+			require.ErrorIs(t, g.forward(), errOrigins)
+		})
+	}
+}
+
+// A rotation opened by an earlier build carries no proof for the Secret it
+// retires. Retirement never deletes it unproven: it names it, leaves it
+// and its deletion intent, and finishes once the operator resolved it.
+func TestProviderRotateRetirementRequiresProof(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	original := g.o.replacements()[0]
+	g.drive("draining")
+	g.rewrite(func(s *providerReceipt) { delete(s.Created, "Secret/"+original) })
+	uid := g.state().Objects["Secret/"+original]
+	err := g.forward()
+	require.ErrorContains(t, err, "cannot prove that dcctl created Secret/"+original)
+	g.requireSecret(original, uid)
+	require.Equal(t, "delete Secret/"+original, g.state().Operation.Pending)
+	require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", original))
+	require.NoError(t, g.forward())
+	require.NoError(t, g.judgeRetired())
+}
+
+// The completion CAS lands, then a recorded route disappears before Helm is
+// marked deployed. The same request, forward or aborting, finishes the Helm
+// write under the lease, names the closed route and keeps every other
+// ownership check: a route present under another UID still refuses.
+func TestProviderRotateFinishAfterRouteLoss(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%v", abort), func(t *testing.T) {
+			g := newAbortRig(t, "signing")
+			run := g.forward
+			if abort {
+				g.drive("draining")
+				run = g.abort
+			}
+			g.stopCompleted = true
+			_, interrupted := cut(run)
+			require.True(t, interrupted)
+			require.Equal(t, completedPhase, g.state().Operation.Phase)
+			last, err := g.f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+			require.NoError(t, err)
+			require.Equal(t, release.StatusPendingUpgrade, last.Info.Status)
+
+			// A route recreated under another UID is never adopted.
+			obj, err := g.f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+			require.NoError(t, err)
+			foreign := obj.(*unstructured.Unstructured).DeepCopy()
+			foreign.SetUID("foreign-route")
+			require.NoError(t, g.f.d.Tracker().Delete(httpRouteGVR, "fleet", issuerRoute))
+			require.NoError(t, g.f.d.Tracker().Add(foreign))
+			require.Error(t, run())
+			last, err = g.f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+			require.NoError(t, err)
+			require.Equal(t, release.StatusPendingUpgrade, last.Info.Status)
+
+			// Confirmed absent: the same request finishes Helm.
+			require.NoError(t, g.f.d.Tracker().Delete(httpRouteGVR, "fleet", issuerRoute))
+			before := g.state()
+			require.NoError(t, run())
+			require.Equal(t, before, g.state(), "finishing Helm rewrote the receipt")
+			last, err = g.f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+			require.NoError(t, err)
+			require.Equal(t, release.StatusDeployed, last.Info.Status)
+			_, err = g.f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+			require.NoError(t, err, "the surviving route was touched")
 		})
 	}
 }
@@ -504,4 +660,14 @@ func TestProviderRotateAbortHoldDispatch(t *testing.T) {
 		failing := abortHolds{password: func(context.Context, string, func(context.Context) error) error { return failure }}
 		require.ErrorIs(t, x.exclude(t.Context(), failing, nil), want)
 	}
+}
+
+// The adoption proof's parameter-logging problem is the one an operator can
+// act on directly, so it is named, not folded into a generic refusal.
+func TestProviderAdoptionRefusalNamesLogging(t *testing.T) {
+	err := adoptionRefusal(provider.DatabaseReport{Problems: []string{provider.ProblemParameterLogging}}, errAbortRefused)
+	require.ErrorIs(t, err, errAbortRefused)
+	require.ErrorIs(t, err, errParameterLogging)
+	require.ErrorContains(t, err, "log_parameter_max_length_on_error")
+	require.Equal(t, errRotateDB, adoptionRefusal(provider.DatabaseReport{Problems: []string{"another problem"}}, errRotateDB))
 }

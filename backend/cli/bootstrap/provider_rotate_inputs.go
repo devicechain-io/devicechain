@@ -129,6 +129,15 @@ func (x *rotationRun) trustFailure(err error) error {
 	return err
 }
 
+// externalFailure names what an abort of any other credential needs from
+// the external identity provider before it may restart the console.
+func (x *rotationRun) externalFailure(err error) error {
+	if x.o.Abort && x.o.Credential != "trust" {
+		return errors.Join(err, errors.New("the abort restarts the console, which needs the external identity provider: it must pass discovery and JWKS checks with the current CA and endpoint pins. This run wrote nothing. Retry --abort once it does"))
+	}
+	return x.trustFailure(err)
+}
+
 // The customer owns the TLS Secrets and Gateway. The replacement must
 // already authenticate the exact server and match its BackendTLSPolicy.
 func (x *rotationRun) trustChange(ctx context.Context, from providerGenerations) error {
@@ -208,8 +217,14 @@ func replacementCA(old, next []byte) bool {
 // before withdrawal. Include the pinned built-in signer in the denylist.
 func (x *rotationRun) externalTrust(ctx context.Context) error {
 	r, p := x.r, x.r.p
-	if p.ExternalIssuer == "" || x.o.Credential != "trust" {
+	// Every abort restarts the console, whose startup refreshes every
+	// configured issuer. Prove the external one before the abort writes
+	// anything, whatever credential it undoes.
+	if p.ExternalIssuer == "" || x.o.Credential != "trust" && !x.o.Abort {
 		return nil
+	}
+	if x.externalProbe != nil {
+		return x.externalProbe(ctx)
 	}
 	var pins externalProviderPins
 	roots := x509.NewCertPool()

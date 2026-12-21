@@ -140,15 +140,25 @@ FROM pg_database WHERE datname = current_database();
 
 ## 轮换凭据 {#rotate}
 
-开始之前，停止所有 v1.18 dcctl 任务。已经通过 Helm 检查的卸载仍可能删除
-提供方。在轮换和中止期间，dcctl 会让 Helm 保持在 `pending-upgrade` 状态，
-使新的 v1.18 卸载被拒绝。如果被中断，即使回执已显示完成，也请重试同一请求。
-切勿手动清除待定状态。
+开始之前，停止所有 v1.18 dcctl 任务。从 dcctl 在回执中开启轮换之前，到它记录
+完成之后，dcctl 会让提供方最新的 Helm 修订版保持在 `pending-upgrade` 状态，
+因此在此期间启动的 v1.18 卸载会被拒绝。此前的检查阶段不受保护，已经通过
+Helm 检查的卸载仍可能删除提供方。如果运行被中断，即使回执已显示完成，也请
+重复同一请求：这会完成 Helm 写入。届时已消失的已记录路由会被报告并保持关闭。
+以其他 UID 存在的路由仍会使运行停止。切勿手动清除待定状态。
 
 每次轮换和中止都会校验接管密钥。为 Fleet 运行时登录角色将
-`log_parameter_max_length` 和 `log_parameter_max_length_on_error` 都设为 `0`，
-并将其排除在参数审计之外。如果退役时无法证明较早的替换 Secret 由谁创建，
-请查看 Kubernetes 审计日志。仅当它由 dcctl 创建时才删除，然后重复正向命令。
+`log_parameter_max_length` 和 `log_parameter_max_length_on_error` 都设为 `0`。
+将该登录角色排除在参数审计之外，也不要让它经过 dcctl 与数据库之间任何记录
+SQL 的代理：PostgreSQL 的设置无法反映这两者。dcctl 拒绝时会指出这些设置。
+
+新的轮换会先证明它将退役的每个 Secret 都由 dcctl 创建：回执中必须保存 dcctl
+为其收到的创建响应。早期 dcctl 写入的回执没有这项记录，安装或轮换期间丢失的
+响应也会使该 Secret 缺少记录。此时轮换会在写入任何内容之前被拒绝，并列出这些
+Secret。请在 Kubernetes API 审计日志中查找每个 Secret 的创建者，然后对 dcctl
+创建的 Secret 使用 `--confirm-origin 名称=dcctl` 重复该命令。对于其他方创建的
+Secret，使用 `--confirm-origin 名称=foreign`：轮换照常替换它，但保留旧 Secret
+并不再记录它。请视其内容已为创建者所知，并在不再需要时自行删除。
 
 为通过 dcctl 发布的控制台安排暂停登录的维护窗口。使用匹配版本的 dcctl、
 原计划和原托管文件，每个凭据使用新的请求 ID。禁止其他写入。观察器继续运行，
@@ -218,8 +228,9 @@ dcctl 撤下两条路由，准备不可变 Secret，停止两个工作负载，�
 ### 中止未完成的轮换 {#rotate-abort}
 
 中止 `trust` 之前，先在外部阻断流量。如有需要，恢复签发方的服务证书和 Gateway
-`BackendTLSPolicy`，使两者都能使用原 CA。对于外部登录，在线 IdP 必须能够从运维
-主机使用原 CA 和原端点固定值再次通过发现和 JWKS 检查。
+`BackendTLSPolicy`，使两者都能使用原 CA。每次中止都会重启控制台，因此对于外部
+登录，无论撤销哪种凭据，在任何中止写入内容之前，在线 IdP 都必须能够从运维主机
+使用原 CA 和原端点固定值通过发现和 JWKS 检查。
 
 在任何凭据切换之前，可以撤销轮换而不是完成它。使用 `--abort` 再次运行同一命令：
 

@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +40,10 @@ type providerRotation struct {
 	// an abort treats every staged Secret as unacknowledged. An earlier build
 	// refuses a receipt that carries it.
 	Marked bool `json:",omitempty"`
+	// Retain names original Secrets the operator confirmed, before the
+	// rotation started, that dcctl did not create. Retirement releases them
+	// from the receipt and leaves them in place, never deletes them.
+	Retain []string `json:",omitempty"`
 }
 
 // stagedKeys names the Secrets this open rotation stages: its replacements
@@ -117,7 +123,12 @@ func (s providerReceipt) outputNames() map[string]string {
 	for _, base := range s.outputs() {
 		outputs[s.Generations.name(base)] = s.Generations.request(base, s.installID())
 		if rot := s.Rotation; rot != nil && s.Operation.Phase != completedPhase {
-			outputs[rot.From.name(base)] = rot.From.request(base, s.installID())
+			name := rot.From.name(base)
+			// A retained foreign Secret, once released, is no output.
+			if key := "Secret/" + name; slices.Contains(rot.Retain, key) && s.Objects[key] == "" {
+				continue
+			}
+			outputs[name] = rot.From.request(base, s.installID())
 		}
 	}
 	return outputs
@@ -248,7 +259,62 @@ func (s providerReceipt) nextRotation(o ProviderRotateOptions, tag, kid string, 
 	for _, name := range o.replacements() {
 		s.Generations[name] = o.Request
 	}
-	return s, nil
+	return s, s.provenance(o)
+}
+
+var errProvenance = errors.New("provider rotation refused: the receipt records no create reply for the Secret this rotation would retire, so dcctl cannot prove it created it")
+
+// provenance runs before a rotation writes anything. Every Secret it will
+// retire must have been created by dcctl, as a create reply recorded in
+// Created proves. For a Secret without that record (its install lost the
+// reply, or the receipt predates the record), the operator's finding from
+// the API audit log decides: --confirm-origin NAME=dcctl records the
+// proof in the opening receipt write, NAME=foreign keeps the Secret in place.
+func (s *providerReceipt) provenance(o ProviderRotateOptions) error {
+	retiring := map[string]bool{}
+	var missing []string
+	created := maps.Clone(s.Created)
+	for _, base := range o.replacements() {
+		name := s.Rotation.From.name(base)
+		key := "Secret/" + name
+		retiring[name] = true
+		uid := s.Objects[key]
+		origin := o.Origins[name]
+		switch {
+		case uid == "":
+			// Absent, as an omitted input may be: nothing to retire.
+			if origin != "" {
+				return fmt.Errorf("--confirm-origin names %s, which this receipt does not record", name)
+			}
+		case created[key] == uid:
+			if origin == "foreign" {
+				return fmt.Errorf("--confirm-origin %s=foreign contradicts the create reply recorded for %s", name, key)
+			}
+		case origin == "dcctl":
+			if created == nil {
+				created = map[string]types.UID{}
+			}
+			created[key] = uid
+		case origin == "foreign":
+			s.Rotation.Retain = append(s.Rotation.Retain, key)
+		default:
+			missing = append(missing, name)
+		}
+	}
+	for name, origin := range o.Origins {
+		if !retiring[name] {
+			return fmt.Errorf("--confirm-origin names %s, which this rotation does not retire", name)
+		}
+		if origin != "dcctl" && origin != "foreign" {
+			return fmt.Errorf("--confirm-origin %s=%s: the origin must be dcctl or foreign", name, origin)
+		}
+	}
+	if len(missing) != 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("%w: %s. Nothing was changed. Find each creator in the Kubernetes API audit log, then repeat with --confirm-origin NAME=dcctl for a Secret dcctl created, or NAME=foreign to leave it in place after the rotation", errProvenance, strings.Join(missing, ", "))
+	}
+	s.Created = created
+	return nil
 }
 
 // Exactly one private-to-private revision changes Secret references. Its

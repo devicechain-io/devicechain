@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"helm.sh/helm/v3/pkg/release"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,11 +21,18 @@ type ProviderRotateOptions struct {
 	ProviderInstallOptions
 	Credential, CandidateFile, CandidateSecret string
 	Compromised                                bool
+	// Origins carries the operator's finding, from the API audit log, for
+	// a Secret this rotation retires whose creation the receipt cannot
+	// prove: "dcctl" or "foreign", by Secret name. Only a new rotation
+	// reads it, before its first write.
+	Origins map[string]string
 	// Abort undoes an open rotation that has not switched anything: the
 	// same request, plan and escrow, the current CA and pin files and no
 	// candidate.
 	Abort bool
 }
+
+var errOrigins = errors.New("--confirm-origin applies only when starting a new rotation, before its first write")
 
 type rotationRun struct {
 	r        *providerRollout
@@ -45,6 +53,12 @@ type rotationRun struct {
 	// forward run stages them again, only after its database pass found the
 	// switch landed.
 	stale []string
+	// finishing is a completed rotation whose Helm revision is still
+	// pending; closed names its recorded routes found absent.
+	finishing bool
+	closed    []string
+	// externalProbe replaces the live external issuer refresh in tests.
+	externalProbe func(context.Context) error
 	// landed reports that the last database pass found a switch of this
 	// rotation in place. Only a forward run of an aborting rotation uses it.
 	landed bool
@@ -88,8 +102,16 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 		if e != nil {
 			return e
 		}
-		if r.last.Info.Status == release.StatusPendingUpgrade {
-			return x.leased(ctx, o.Context, out, x.finishPublication)
+		if x.finishing {
+			if err = x.leased(ctx, o.Context, out, x.finishPublication); err != nil {
+				return err
+			}
+			for _, key := range x.closed {
+				if _, err = fmt.Fprintf(out, "%s is absent. Sign-in through it stays closed until the console is published again.\n", key); err != nil {
+					return err
+				}
+			}
+			line = "Provider rotation already recorded. Its Helm revision is now marked deployed."
 		}
 		_, err = fmt.Fprintln(out, line)
 		return err
@@ -99,11 +121,23 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 
 // The receipt CAS landed but Helm may still be pending. Check the
 // published inventory again after acquiring the lease.
+//
+// A recorded route may be absent here (removed after the completion CAS).
+// Ownership still refuses a route present under another UID, so only a
+// confirmed absence is accepted, and it is reported.
 func (x *rotationRun) finishPublication(ctx context.Context) error {
-	if err := x.r.start(ctx); err != nil {
+	r := x.r
+	if err := r.start(ctx); err != nil {
 		return err
 	}
-	return x.r.markDeployed(ctx)
+	x.closed = nil
+	for key := range r.fence.lifecycle.state.Objects {
+		if routeKey(key) && r.before.Objects[key] == "" {
+			x.closed = append(x.closed, key)
+		}
+	}
+	slices.Sort(x.closed)
+	return r.markDeployed(ctx)
 }
 
 // leased runs work under the cluster lease and reports success only if this
@@ -156,6 +190,9 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 		}
 	}
 	x.fresh = s.Operation.Request != o.Request
+	if len(o.Origins) != 0 && (!x.fresh || o.Abort) {
+		return errOrigins
+	}
 	if o.Abort {
 		if x.fresh {
 			return errAbortNothing
@@ -230,9 +267,14 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 		return err
 	}
 	// A route the operator already closed is absent, never foreign. A
-	// compromised rotation accepts that, as recovery does. Every object that
-	// is present must still carry its recorded UID.
-	if err = l.compareInventory(live, x.fresh && o.Compromised); err != nil {
+	// compromised rotation accepts that, as recovery does. So does the
+	// completed rotation whose Helm revision is still pending: otherwise a
+	// route lost after the completion CAS would strand pending-upgrade with
+	// no way to finish. finishPublication takes the lease and proves the
+	// inventory again before it marks Helm deployed. Every object that is
+	// present must still carry its recorded UID.
+	x.finishing = !x.fresh && s.Operation.Phase == completedPhase && r.last.Info.Status == release.StatusPendingUpgrade && r.record.Rotation == o.Request
+	if err = l.compareInventory(live, x.fresh && o.Compromised || x.finishing); err != nil {
 		return err
 	}
 	r.before = live
@@ -326,7 +368,7 @@ func (x *rotationRun) validate(ctx context.Context) error {
 		}
 		r.signer = s.Rotation.OldSigner
 		if err = x.externalTrust(ctx); err != nil {
-			return x.trustFailure(err)
+			return x.externalFailure(err)
 		}
 		return nil
 	}
@@ -577,8 +619,9 @@ func (x *rotationRun) retire(ctx context.Context) error {
 		name := l.state.Rotation.From.name(base)
 		key := "Secret/" + name
 		api := x.run.s.api
+		retain := slices.Contains(l.state.Rotation.Retain, key)
 		obj, err := api.Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) && l.state.Objects[key] == "" {
+		if l.state.Objects[key] == "" && (apierrors.IsNotFound(err) || retain && err == nil) {
 			continue
 		}
 		if err != nil || obj.UID == "" || obj.UID != l.state.Objects[key] || obj.ResourceVersion == "" || obj.DeletionTimestamp != nil {
@@ -587,10 +630,20 @@ func (x *rotationRun) retire(ctx context.Context) error {
 		if err = l.plan(ctx, "delete "+key, ""); err != nil {
 			return err
 		}
-		// Leave the deletion intent pending so a retry can observe a
-		// manually resolved absence. Never delete an inferred generation.
-		if l.state.Rotation.From[base] != "" && l.state.Created[key] != obj.UID {
-			return fmt.Errorf("cannot prove creation of %s. Check the API audit log, remove it only if dcctl created it, then retry this rotation without --abort", key)
+		if retain {
+			// Confirmed foreign before the rotation started: release it
+			// from the receipt and leave it where it is.
+			if err = l.observed(ctx, key, "", ""); err != nil {
+				return err
+			}
+			continue
+		}
+		// The rotation's preflight proved every original. Only a receipt
+		// opened by an earlier build gets here without the proof. Leave the
+		// deletion intent pending so a retry can observe a manually resolved
+		// absence. Never delete a Secret whose creation is unproven.
+		if l.state.Created[key] != obj.UID {
+			return fmt.Errorf("cannot prove that dcctl created %s: this rotation was started by an earlier dcctl. Find its creator in the Kubernetes API audit log. Remove it only if dcctl created it, then repeat this rotation without --abort", key)
 		}
 		if err = providerWrite(ctx, r.fence.claim, key, func(ctx context.Context) error {
 			return api.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &obj.UID, ResourceVersion: &obj.ResourceVersion}})

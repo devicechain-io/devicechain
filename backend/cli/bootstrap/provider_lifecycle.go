@@ -50,8 +50,11 @@ type providerReceipt struct {
 	Session        int    `json:",omitempty"`
 	BackupPair     string `json:",omitempty"`
 	InstallRequest string `json:",omitempty"`
-	// Created records acknowledged create replies for live replacement
-	// generations. A recovered inventory UID alone never permits retirement.
+	// Created records the UIDs of provider Secrets taken from a create reply,
+	// at install and at every rotation, or confirmed by the operator before a
+	// rotation started. Retiring a Secret requires its entry. A UID recovered
+	// from the cluster after a lost reply never enters it, and a receipt
+	// written before this record existed has none: both fail closed.
 	Created      map[string]types.UID `json:",omitempty"`
 	Generations  providerGenerations  `json:",omitempty"`
 	Rotation     *providerRotation    `json:",omitempty"`
@@ -382,6 +385,21 @@ func (l *providerLifecycle) plan(ctx context.Context, change, phase string) erro
 }
 
 func (l *providerLifecycle) observed(ctx context.Context, key string, uid types.UID, fp string) error {
+	return l.record(ctx, key, uid, fp, false)
+}
+
+// created records the UID from a create reply this run received. Only such
+// a UID proves that dcctl created the object, so it alone enters Created,
+// which every retirement requires. A UID recovered from the cluster after
+// a lost reply never does.
+func (l *providerLifecycle) created(ctx context.Context, key string, uid types.UID, fp string) error {
+	if uid == "" {
+		return ownershipError(key)
+	}
+	return l.record(ctx, key, uid, fp, true)
+}
+
+func (l *providerLifecycle) record(ctx context.Context, key string, uid types.UID, fp string, acknowledged bool) error {
 	next := l.state
 	next.Objects = maps.Clone(next.Objects)
 	if uid == "" {
@@ -389,11 +407,22 @@ func (l *providerLifecycle) observed(ctx context.Context, key string, uid types.
 			return ownershipError(key)
 		}
 		delete(next.Objects, key)
+		if _, ok := next.Created[key]; ok {
+			next.Created = maps.Clone(next.Created)
+			delete(next.Created, key)
+		}
 	} else {
 		if next.Operation.Pending != "create "+key {
 			return ownershipError(key)
 		}
 		next.Objects[key] = uid
+		if acknowledged {
+			next.Created = maps.Clone(next.Created)
+			if next.Created == nil {
+				next.Created = map[string]types.UID{}
+			}
+			next.Created[key] = uid
+		}
 	}
 	if fp != "" {
 		next.EscrowFingerprint = fp

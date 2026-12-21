@@ -126,7 +126,11 @@ values file; add `ca.crt` to its database Secret first.
    The provider sends adoption keys as bind parameters. When logging fleet
    database statements, set `log_parameter_max_length = 0` and
    `log_parameter_max_length_on_error = 0` to keep those parameters out of
-   PostgreSQL logs. A multi-project provider pod holds all its configured keys,
+   PostgreSQL logs. The provider suppresses parameters on error for the
+   transaction that sends a key, and refuses to send one while PostgreSQL
+   logs successful statements of that login with their parameters. Exclude
+   the login from parameter auditing and from SQL-logging proxies too:
+   PostgreSQL cannot report either. A multi-project provider pod holds all its configured keys,
    so access to the pod can expose those keys. RLS limits misuse of the database
    login without the matching project keys. See [PostgreSQL logging settings](https://www.postgresql.org/docs/16/runtime-config-logging.html).
 2. In the release namespace, create the three Secrets below from your credential

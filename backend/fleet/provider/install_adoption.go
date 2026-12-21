@@ -304,7 +304,7 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
 	// Check the exact runtime transaction before sending any key bytes.
 	var safe bool
 	if tx.QueryRow(ctx, `SELECT `+parametersPrivate).Scan(&safe) != nil || !safe {
-		r.check(false, "disable fleet runtime parameter logging on success and error")
+		r.check(false, ProblemParameterLogging)
 		return
 	}
 	if _, err = tx.Exec(ctx, "SELECT set_config('devicechain.adoption_key',$1,true)", a.key); err != nil {
