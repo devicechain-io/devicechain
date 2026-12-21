@@ -28,7 +28,7 @@ func (unitAdmissionSnapshot) TableName() string { return "unit_admission_gates" 
 
 func NewUnitAdmissionSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270410000034",
+		ID: "20270412000034",
 		Migrate: func(db *gorm.DB) error {
 			return db.Transaction(func(tx *gorm.DB) error {
 				if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {

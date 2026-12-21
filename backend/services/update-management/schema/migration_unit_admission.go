@@ -28,7 +28,7 @@ func (unitAdmissionSnapshot) TableName() string { return "unit_admission_gates" 
 
 func NewUnitAdmissionSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270410000035",
+		ID: "20270412000035",
 		Migrate: func(db *gorm.DB) error {
 			return db.Transaction(func(tx *gorm.DB) error {
 				if tx.Dialector.Name() == "postgres" {
