@@ -30,6 +30,9 @@ func tenantRowCounts() []seededLocation {
 	return []seededLocation{
 		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
 		{"command-delivery.control_activation_identities", `"command-delivery".control_activation_identities`, "tenant_id = ?", 1},
+		{"device-management.unit_replacements", `"device-management".unit_replacements`, "tenant_id = ?", 1},
+		{"command-delivery.unit_admission_gates", `"command-delivery".unit_admission_gates`, "tenant_id = ?", 1},
+		{"update-management.unit_admission_gates", `"update-management".unit_admission_gates`, "tenant_id = ?", 1},
 		{"command-delivery.command_dispatch_gates", `"command-delivery".command_dispatch_gates`, "tenant_id = ?", 1},
 		{"command-delivery.command_dispatch_reservations", `"command-delivery".command_dispatch_reservations`, "tenant_id = ?", 1},
 		{"command-delivery.control_handoff_receipts", `"command-delivery".control_handoff_receipts`, "tenant_id = ?", 1},

@@ -249,7 +249,35 @@ func main() {
 		},
 	}
 	Microservice = core.NewMicroservice(callbacks)
+	if len(os.Args) == 2 && os.Args[1] == "replacement-preflight" {
+		if err := migrateBeforeReplacement(context.Background(), Microservice); err != nil {
+			log.Fatal().Err(err).Msg("cannot install the replacement journal veto before rollout")
+		}
+		return
+	}
 	Microservice.Run()
+}
+
+// DM still owns its schema. Use its normal advisory-locked owner chain
+// before Helm rolls any serving pod. There is no runtime role to grant,
+// broker connection, GraphQL server or root key in this job.
+func migrateBeforeReplacement(ctx context.Context, ms *core.Microservice) error {
+	if ms.FunctionalArea != "device-management" || core.ValidateToken(ms.InstanceId) != nil {
+		return errors.New("invalid replacement migration identity")
+	}
+	raw, err := os.ReadFile(core.InstanceConfigPath)
+	if err != nil {
+		return err
+	}
+	var cfg mscfg.InstanceConfiguration
+	if err := core.LoadConfiguration(raw, &cfg); err != nil {
+		return err
+	}
+	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb, mscfg.MicroserviceDatastoreConfiguration{})
+	if err := mgr.ExecuteInitialize(ctx); err != nil {
+		return err
+	}
+	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(ctx)), mgr.ExecuteTerminate(ctx))
 }
 
 // Parses the configuration from raw bytes.

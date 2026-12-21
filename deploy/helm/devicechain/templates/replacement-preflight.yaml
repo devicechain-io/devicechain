@@ -1,0 +1,61 @@
+{{- /* DM uses the instance database login. On upgrade the mounted Secret
+already exists. On fresh install DM migrates before serving as usual. */ -}}
+{{- $job := .Values.areaMigration -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-replacement-preflight" .Values.instance.id | trunc 63 | trimSuffix "-" }}
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+    devicechain.io/component: replacement-preflight
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $job.backoffLimit }}
+  activeDeadlineSeconds: {{ $job.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "devicechain.instanceLabels" . | nindent 8 }}
+        devicechain.io/component: replacement-preflight
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "devicechain.image" (dict "area" "device-management" "root" .) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args: ["replacement-preflight"]
+          env:
+            - name: DC_INSTANCE_ID
+              value: {{ .Values.instance.id | quote }}
+            - name: DC_MICROSERVICE_ID
+              value: device-management
+            - name: DC_MS_FUNCTIONAL_AREA
+              value: device-management
+          {{- with $job.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: instance-config
+              mountPath: /etc/dci-config
+              readOnly: true
+      volumes:
+        - name: instance-config
+          secret:
+            secretName: {{ include "devicechain.instanceConfigMountSecret" . | quote }}
+            items:
+              - key: instance-runtime
+                path: instance

@@ -417,6 +417,10 @@ var tableSweepExemptions = map[string]string{
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
 
+	"device-management.unit_replacements":    "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
+	"command-delivery.unit_admission_gates":  "The command owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
+	"update-management.unit_admission_gates": "The update owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
+
 	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 

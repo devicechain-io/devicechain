@@ -212,7 +212,15 @@ func TestESIMTenantIsolationAndPurgePostgres(t *testing.T) {
 
 func TestESIMMigrationReplayPostgres(t *testing.T) {
 	instance := fmt.Sprintf("dcesimreplay%d", time.Now().UnixNano())
-	mgr := postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
+	// Exercise the historical legacy writer before the pre-roll veto.
+	chain := schema.Migrations
+	for i, m := range chain {
+		if m.ID == schema.NewUnitReplacementSchema().ID {
+			chain = chain[:i]
+			break
+		}
+	}
+	mgr := postgresRdbManagerWithMigrations(t, instance, chain)
 	ctx := core.WithTenant(t.Context(), "esim-replay")
 	api := NewApi(mgr)
 	oldDevice, otherDevice := esimPostgresDevices(t, api, ctx)

@@ -6,6 +6,8 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/unitswap"
+	"gorm.io/gorm"
 	"strings"
 	"testing"
 
@@ -48,7 +50,7 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 		t.Fatalf("register token grammar: %v", err)
 	}
 	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceESIM{},
-		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.DeviceAlias{}); err != nil {
+		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceAlias{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -58,7 +60,28 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 		Username:    "tech@acme.example",
 		Authorities: authorityStrings(authorities),
 	})
-	return context.WithValue(ctx, gqlcore.ContextApiKey, keyedApi(db))
+	api := keyedApi(db)
+	api.Replacement = wireBoundary{}
+	return context.WithValue(ctx, gqlcore.ContextApiKey, api)
+}
+
+type wireBoundary struct{}
+
+func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
+	return unitswap.Receipt{Binding: b, Owner: owner, Generation: g}, nil
+}
+func (wireBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
+func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return nil }
+
+func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	api.Replacement = nil
+	result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`, nil)
+	if len(result.errs) != 1 || !strings.Contains(result.errs[0].Message, unitswap.ErrUnavailable.Error()) {
+		t.Fatalf("expected replacement to fail closed, got %v", result.errs)
+	}
 }
 
 func authorityStrings(authorities []auth.Authority) []string {

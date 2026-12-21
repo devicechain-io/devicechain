@@ -510,7 +510,6 @@ unbounded-in-list backend/services/device-management/model/api_attribute_orphans
 unbounded-in-list backend/services/device-management/model/api_control_claims.go Api.SweepExpiredControlClaims 1
 unbounded-in-list backend/services/device-management/model/api_control_coverage.go Api.ControlClaimScopeStates 1
 unbounded-in-list backend/services/device-management/model/api_control_coverage.go controlCoverageForHead 2
-unbounded-in-list backend/services/device-management/model/api_device_replacement.go Api.ReplaceDevice 1
 unbounded-in-list backend/services/device-management/model/api_devices.go Api.emitDeviceRosterBatch 1
 unbounded-in-list backend/services/device-management/model/api_fleet_evidence_export.go fleetEvidenceSnapshot.liveTargets 1
 unbounded-in-list backend/services/device-management/model/api_fleet_retention.go fleetDeleteTombstone 1

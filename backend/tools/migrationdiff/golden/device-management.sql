@@ -424,6 +424,8 @@ ALTER TABLE ONLY "device-management".static_membership_generations
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".tenant_usage_inventory
  ADD CONSTRAINT tenant_usage_inventory_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "device-management".unit_replacements
+ ADD CONSTRAINT unit_replacements_pkey PRIMARY KEY (tenant_id, operation);
 ALTER TABLE ONLY "device-management".usage_inventory_seals
  ADD CONSTRAINT usage_inventory_seals_pkey PRIMARY KEY (day);
 CREATE CONSTRAINT TRIGGER event_scope_version AFTER INSERT OR DELETE OR UPDATE ON "device-management".entity_group_facet_refs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "device-management".bump_event_scope_version();
@@ -559,6 +561,25 @@ CREATE FUNCTION "device-management".automation_review_policy_required(p_profile 
  AS $$
  SELECT EXISTS (SELECT 1 FROM "device-management".automation_review_policies
  WHERE device_profile_id = p_profile AND required)
+$$;
+CREATE FUNCTION "device-management".block_unprepared_replacement() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF NOT EXISTS (
+ SELECT 1 FROM "device-management".unit_replacements u
+ WHERE u.tenant_id = NEW.tenant_id AND u.device_id = NEW.device_id
+ AND u.operation = NULLIF(current_setting('devicechain.replacement_operation', true), '')
+ AND u.qualified_xid = pg_current_xact_id()::text
+ AND u.commands_closed IS NOT NULL AND u.updates_closed IS NOT NULL
+ AND u.generation IS NULL AND NEW.id > u.expected
+ AND u.expected = COALESCE((SELECT max(r.id) FROM "device-management".device_replacements r
+ WHERE r.tenant_id = NEW.tenant_id AND r.device_id = NEW.device_id), 0)
+ ) THEN
+ RAISE EXCEPTION 'physical replacement requires a qualified operation and owner acknowledgements' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END;
 $$;
 CREATE FUNCTION "device-management".bump_event_scope_version() RETURNS trigger
  LANGUAGE plpgsql
@@ -3313,6 +3334,20 @@ CREATE TABLE "device-management".tenant_usage_inventory (
  count bigint NOT NULL,
  CONSTRAINT tenant_usage_inventory_count_check CHECK ((count >= 0))
 );
+CREATE TABLE "device-management".unit_replacements (
+ tenant_id character varying(128) NOT NULL,
+ operation character varying(36) NOT NULL,
+ device_id bigint NOT NULL,
+ expected bigint NOT NULL,
+ actor character varying(256) NOT NULL,
+ prepared_at timestamp with time zone NOT NULL,
+ commands_closed timestamp with time zone,
+ updates_closed timestamp with time zone,
+ qualified_xid text,
+ generation bigint,
+ commands_released timestamp with time zone,
+ updates_released timestamp with time zone
+);
 CREATE TABLE "device-management".usage_inventory_seals (
  day date NOT NULL
 );
@@ -3323,6 +3358,7 @@ CREATE TRIGGER automation_review_guard_profile_update BEFORE UPDATE ON "device-m
 CREATE TRIGGER automation_review_guard_type_update BEFORE UPDATE OF profile_id ON "device-management".device_types FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
+CREATE TRIGGER block_unprepared_replacement BEFORE INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".block_unprepared_replacement();
 CREATE TRIGGER clear_esim_after_replacement AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".clear_esim_after_replacement();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
@@ -3418,3 +3454,4 @@ CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
+CREATE UNIQUE INDEX uix_unit_expected ON "device-management".unit_replacements USING btree (tenant_id, device_id, expected);
