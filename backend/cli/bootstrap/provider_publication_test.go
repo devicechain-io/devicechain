@@ -399,6 +399,25 @@ func TestProviderDeletePreconditions(t *testing.T) {
 	}
 }
 
+// A DELETE that answers success is not a withdrawal. The route is read back,
+// and while it is still there the publication is not returned to private.
+func TestProviderWithdrawalConfirmsTheDelete(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	f.d.PrependReactor("delete", "tlsroutes", func(kt.Action) (bool, runtime.Object, error) {
+		return true, nil, nil
+	})
+	before := len(f.writes)
+	require.ErrorContains(t, f.r.withdraw(t.Context()), consoleRoute+" withdrawal unconfirmed")
+	// The receipt records the withdrawal and the issuer route goes. No Helm
+	// write follows while the console route is still there.
+	require.Equal(t, []string{"update " + lifecycleName, "delete " + issuerRoute}, f.writes[before:])
+	_, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.NoError(t, err)
+}
+
 func TestProviderGatewayBindings(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
