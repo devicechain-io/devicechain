@@ -253,7 +253,10 @@ cmd_place() {
   tenants="$(um_sql "SELECT count(*) FROM iam_tenants WHERE token LIKE 'shard-%'")"
   [[ "$tenants" == 0 ]] || fail "rig tenants already exist; placement must be set before any tenant (run 'down' and start over)"
   say "placing odd vpartitions in group 1, before any tenant exists"
-  um_sql "BEGIN; UPDATE iam_vpartition_assignments SET shard_group = vpartition % $groups;
+  # Config row first, as every placement writer must: the guard refuses a route change made
+  # before it while anyone else holds that row.
+  um_sql "BEGIN; SELECT 1 FROM iam_partition_config WHERE id = 1 FOR UPDATE;
+          UPDATE iam_vpartition_assignments SET shard_group = vpartition % $groups;
           UPDATE iam_partition_config SET generation = generation + 1, updated_at = now(); COMMIT;" >/dev/null
   note "groups now: $(um_sql "SELECT shard_group, count(*) FROM iam_vpartition_assignments GROUP BY 1 ORDER BY 1" | tr '\n' ' ')"
   kn rollout restart deploy/user-management >/dev/null

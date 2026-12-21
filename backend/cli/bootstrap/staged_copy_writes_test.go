@@ -59,6 +59,8 @@ func TestRefuseStagedMountCopyWrites(t *testing.T) {
 		{"no extraSecrets", map[string]interface{}{}, ""},
 		{"the root key Secret", vals(rootKeySecretName(instance)), "extraSecrets cannot write the reserved Secret " + rootKeySecretName(instance)},
 		{"the instance config Secret", vals(instanceConfigSecretName(instance)), "extraSecrets cannot write the reserved Secret " + instanceConfigSecretName(instance)},
+		{"device-management's preflight document", vals("dci-" + instance + "-config-device-management-migrate"),
+			"extraSecrets cannot write the reserved Secret dci-" + instance + "-config-device-management-migrate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewSimpleClientset(objects...)

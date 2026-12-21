@@ -68,7 +68,7 @@ func TestDeviceAffinityChartUsesSeparateLogins(t *testing.T) {
 		t.Fatalf("expected %s on pre-install and pre-upgrade, got events %v", jobName, events)
 	}
 	jobs := releaseHookJobs(st)
-	if len(jobs) != 2 || jobs[1].name != job.Name {
+	if len(jobs) != 3 || jobs[2].name != job.Name {
 		t.Fatalf("dcctl reports %v for the chart's %s Job", jobs, job.Name)
 	}
 	jobPod := job.Spec.Template.Spec.Containers[0]

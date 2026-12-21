@@ -688,7 +688,7 @@ async function seedSpareDevice() {
   assertThat('the boiler-room device exists', async () => (await gql(DM, `query($t:[String!]!){devicesByToken(tokens:$t){token}}`, { t: [SPARE] })).devicesByToken.length === 1);
 }
 
-async function seedMqttCredentialAndReplacement() {
+async function seedMqttCredential() {
   const mq = async () => (await gql(DM, `query($d:String){deviceCredentials(criteria:{pageNumber:1,pageSize:10,device:$d,credentialType:"MQTT_BASIC"}){results{token}}}`, { d: 'bp-therm-003' })).deviceCredentials.results;
   // MQTT_BASIC is the type that carries a password, so it is the one the shown-once banner is
   // shot on (a rotation, repeatable on every run).
@@ -700,11 +700,10 @@ async function seedMqttCredentialAndReplacement() {
         r: { token: 'cred-rooftop-ahu-2-mqtt', deviceToken: 'bp-therm-003', credentialType: 'MQTT_BASIC', credentialId: 'rooftop-ahu-2', credentialValue: 'Rooftop-AHU2-9f3kQ7vL', enabled: true },
       }),
   );
-  // One completed replacement on the boiler-room thermostat, so its Replacement tab has history.
-  // 🔴 The device must be one the SEED owns and the simulator never drives: a replacement retires
-  // the device's credentials, and the simulator never re-enables its own (bp-therm-005 once went
-  // offline for good this way).
-  const reps = async () => (await gql(DM, `query($d:String){deviceReplacements(criteria:{pageNumber:1,pageSize:5,device:$d}){results{id}}}`, { d: SPARE })).deviceReplacements.results;
+  // No replacement is seeded: replaceDevice is refused in this release (physical replacement is
+  // withheld until every service that can still act on the outgoing unit closes its work for the
+  // swap), so the Replacement tab is shot with its notice and an empty history. The boiler-room
+  // thermostat stays its subject, with a credential, for the release that brings it back.
   await ensure(
     `credential for ${SPARE}`,
     async () => (await gql(DM, `query($d:String){deviceCredentials(criteria:{pageNumber:1,pageSize:5,device:$d}){results{token}}}`, { d: SPARE })).deviceCredentials.results.length > 0,
@@ -713,15 +712,7 @@ async function seedMqttCredentialAndReplacement() {
         r: { token: `cred-${SPARE}-1`, deviceToken: SPARE, credentialType: 'ACCESS_TOKEN', credentialId: 'boiler-room-thermostat-key', enabled: true },
       }),
   );
-  await ensure(
-    `replacement history on ${SPARE}`,
-    async () => (await reps()).length > 0,
-    () =>
-      gql(DM, `mutation($r:DeviceReplaceRequest!){replaceDevice(request:$r){device{token}}}`, {
-        r: { deviceToken: SPARE, reason: 'Failed sensor, swapped for the stockroom spare', unitIdentifier: 'SN-4471-B' },
-      }),
-  );
-  assertThat('an MQTT credential and a replacement exist', async () => (await mq()).length > 0 && (await reps()).length > 0);
+  assertThat('an MQTT credential exists', async () => (await mq()).length > 0);
 }
 
 async function seedCredential() {
@@ -1208,7 +1199,7 @@ async function main() {
     ['assets', seedAssets],
     ['spare device', seedSpareDevice],
     ['credential', seedCredential],
-    ['mqtt credential + replacement', seedMqttCredentialAndReplacement],
+    ['mqtt credential', seedMqttCredential],
     ['branding', seedBrandingAndProfile],
     ['over-the-air updates', seedUpdates],
     ['widgets operator', seedWidgetsOperator],

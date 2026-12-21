@@ -216,6 +216,9 @@ data:
   migrate: {{ include "devicechain.areaDocument" (dict "root" . "area" "automation" "purpose" "migrate") | quote }}
   runtimeName: {{ include "devicechain.areaConfigSecret" (dict "root" . "area" "automation" "purpose" "runtime") | quote }}
   migrateName: {{ include "devicechain.areaConfigSecret" (dict "root" . "area" "automation" "purpose" "migrate") | quote }}
+  dmMigrate: {{ include "devicechain.areaDocument" (dict "root" . "area" "device-management" "purpose" "migrate") | quote }}
+  dmMigrateName: {{ include "devicechain.areaConfigSecret" (dict "root" . "area" "device-management" "purpose" "migrate") | quote }}
+  migrateOnly: {{ include "devicechain.migrateDocumentAreas" . | quote }}
   checksum: {{ include "devicechain.areaConfigChecksum" (dict "root" . "area" "automation") | quote }}
 `)})
 	return ch
@@ -325,6 +328,16 @@ func TestTheChartsAreaDocumentIsTheReducersByteForByte(t *testing.T) {
 					t.Errorf("%s: the chart wrote\n%s\nthe reducer\n%s", purpose, data[key], want)
 				}
 			}
+			dm, err := config.AreaDocument(doc, "device-management", config.PurposeMigrate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data["dmMigrate"] != string(dm) || data["dmMigrateName"] != areaConfigSecretName("acme", "device-management", config.PurposeMigrate) {
+				t.Errorf("device-management migrate: the chart wrote %s as %s, the reducer %s", data["dmMigrate"], data["dmMigrateName"], dm)
+			}
+			if got := strings.Join(config.MigrateDocumentAreas(), ","); data["migrateOnly"] != got {
+				t.Errorf("the chart's migrate-only areas are %q, config.MigrateDocumentAreas %q", data["migrateOnly"], got)
+			}
 			if data["runtimeName"] != areaConfigSecretName("acme", "automation", config.PurposeRuntime) ||
 				data["migrateName"] != areaConfigSecretName("acme", "automation", config.PurposeMigrate) {
 				t.Errorf("names: chart %s / %s", data["runtimeName"], data["migrateName"])
@@ -399,7 +412,8 @@ func TestPrepareInstanceConfigSecretsDerivesBothDocuments(t *testing.T) {
 			t.Errorf("%s has no keep policy", s.Name)
 		}
 	}
-	want := []string{"dci-acme-config", "dci-acme-config-automation", "dci-acme-config-automation-migrate"}
+	want := []string{"dci-acme-config", "dci-acme-config-automation", "dci-acme-config-automation-migrate",
+		"dci-acme-config-device-management-migrate"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("names %v, want %v", names, want)
 	}
@@ -428,13 +442,23 @@ func TestPrepareInstanceConfigSecretsDerivesBothDocuments(t *testing.T) {
 	if !strings.Contains(string(migrate), "rdb-instance-pw") {
 		t.Error("the migrate document lost the database credential")
 	}
+	// device-management's replacement preflight gets the same database-only document, and its
+	// digest, though its serving pods mount the instance runtime document.
+	if set.Secrets[3].Data["instance"] != string(migrate) ||
+		set.MigrateChecksums["device-management"] != fmt.Sprintf("%x", sha256.Sum256(migrate)) {
+		t.Error("device-management's migrate document is not the database configuration alone, with its digest")
+	}
+	if _, ok := set.RuntimeChecksums["device-management"]; ok {
+		t.Error("device-management was given a runtime document")
+	}
 
 	st.Profile = "default"
 	_, doc, err = releaseValues(t.Context(), shippedChart(t), st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set, err = prepareInstanceConfigSecrets(st, doc); err != nil || len(set.Secrets) != 1 || len(set.RuntimeChecksums) != 0 {
+	if set, err = prepareInstanceConfigSecrets(st, doc); err != nil || len(set.Secrets) != 2 || len(set.RuntimeChecksums) != 0 ||
+		set.Secrets[1].Name != "dci-acme-config-device-management-migrate" {
 		t.Fatalf("profile default: %d Secrets, %v, %v", len(set.Secrets), set.RuntimeChecksums, err)
 	}
 }
@@ -983,8 +1007,10 @@ func TestNoAreaBoundAreaRendersAsBefore(t *testing.T) {
 			if _, set := vals["instance"].(map[string]interface{})["areaConfigChecksums"]; set {
 				t.Error("areaConfigChecksums is set")
 			}
-			if _, set := vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"]; set {
-				t.Error("areaMigrateConfigChecksums is set")
+			// Only device-management's, for its replacement preflight, which every profile runs.
+			if sums, _ := vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"].(map[string]interface{}); len(sums) != 1 ||
+				sums["device-management"] == nil {
+				t.Errorf("areaMigrateConfigChecksums is %v; want device-management's alone", sums)
 			}
 			for _, d := range renderChartDocs(t, shippedChart(t), vals) {
 				name := d["metadata"].(map[string]interface{})["name"].(string)

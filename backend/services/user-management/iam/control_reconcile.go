@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -197,9 +198,13 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// Before COMMIT a build that can abort lets the drift through: its only
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
-	if err := c.store.advanceActivation(ctx, row.key(), func(_ *gorm.DB, p ControlAdmissionPolicyRevision, _ rdb.EvidencePlacement) error {
+	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
+		}
+		// Prove the route before any owner call: the first one can durably stage at an owner.
+		if ok, err := row.continuous(tx, place); err != nil || !ok {
+			return errors.Join(errActivationFenced, err)
 		}
 		return nil
 	}); err != nil {
@@ -438,10 +443,15 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 		if err := key.request(tx).UpdateColumns(changes).Error; err != nil {
 			return err
 		}
-		if row.Target == control.ModeEnforce && changes["phase"] == completeActivation {
-			return row.startReturn(tx, now, p)
+		if changes["phase"] != completeActivation {
+			return nil
 		}
-		return nil
+		if row.Target == control.ModeEnforce {
+			if err := row.startReturn(tx, now, p); err != nil {
+				return err
+			}
+		}
+		return settleInterval(tx, row.TenantId, row.Incarnation)
 	})
 }
 
@@ -456,7 +466,7 @@ func (row journalRequest) atPlacement(place rdb.EvidencePlacement) bool {
 // binding, proof round and lease after every wait.
 func (c *Coordinator) withLeasedRequest(ctx context.Context, row journalRequest, generation int64, fn func(*gorm.DB, ControlAdmissionPolicyRevision, time.Time) error) error {
 	key := row.key()
-	return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place rdb.EvidencePlacement) error {
+	return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		var locked journalRequest
 		err := key.request(tx).Where("finished_at IS NULL AND phase = ? AND proof_round = ? AND lease_owner = ? AND lease_generation = ?", row.Phase, row.ProofRound, c.worker, generation).
 			Clauses(clause.Locking{Strength: "UPDATE"}).Take(&locked).Error
@@ -468,8 +478,11 @@ func (c *Coordinator) withLeasedRequest(ctx context.Context, row journalRequest,
 			return err
 		}
 		if locked.LeaseUntil == nil || !locked.LeaseUntil.After(now) || locked.Epoch != row.Epoch || locked.Target != row.Target || locked.Revision != row.Revision ||
-			!row.atPlacement(place) || !c.armed() {
+			!c.armed() {
 			return errActivationFenced
+		}
+		if ok, err := row.continuous(tx, place); err != nil || !ok {
+			return errors.Join(errActivationFenced, err)
 		}
 		if locked.PlacementGroup != row.PlacementGroup || locked.PlacementEpoch != row.PlacementEpoch ||
 			locked.ExpectedRevision != row.ExpectedRevision || locked.ExpectedEffectiveRevision != row.ExpectedEffectiveRevision ||

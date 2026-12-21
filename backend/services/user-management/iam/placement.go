@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -274,6 +275,9 @@ func (s *Store) AssignVPartition(ctx context.Context, vpartition, shardGroup int
 				}
 			}
 		}
+		if fenced, err := protectedRoute(tx, &vpartition, ""); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		res := tx.Model(&VPartitionAssignment{}).Where("vpartition = ?", vpartition).
 			Update("shard_group", shardGroup)
 		if res.Error != nil {
@@ -315,6 +319,9 @@ func (s *Store) SetTenantOverride(ctx context.Context, tenantToken string, vpart
 		if err := policyUnfenced(tx, tenantToken); err != nil {
 			return err
 		}
+		if fenced, err := protectedRoute(tx, nil, tenantToken); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		var existing int64
 		if err := tx.Model(&TenantVPartitionOverride{}).Where("tenant_token <> ?", tenantToken).
 			Count(&existing).Error; err != nil {
@@ -336,6 +343,9 @@ func (s *Store) ClearTenantOverride(ctx context.Context, tenantToken string) err
 		if err := policyUnfenced(tx, tenantToken); err != nil {
 			return err
 		}
+		if fenced, err := protectedRoute(tx, nil, tenantToken); err != nil || fenced {
+			return errors.Join(errFencedIf(fenced), err)
+		}
 		return tx.Where("tenant_token = ?", tenantToken).Delete(&TenantVPartitionOverride{}).Error
 	})
 }
@@ -354,7 +364,15 @@ func (s *Store) changePlacement(ctx context.Context, change func(tx *gorm.DB, cf
 // locked, for the locks that must be taken earlier in the lock order.
 func (s *Store) changePlacementAfter(ctx context.Context, first func(tx *gorm.DB) error,
 	change func(tx *gorm.DB, cfg PartitionConfig) error) error {
-	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+	db := s.sys(ctx)
+	// READ COMMITTED whatever the database default: the change resolves open activation requests
+	// after its wait on the config row, and a REPEATABLE READ snapshot taken before that wait
+	// would miss an admission that held the row FOR SHARE and committed meanwhile.
+	var opts *sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
 		if first != nil {
 			if err := first(tx); err != nil {
 				return err
@@ -373,5 +391,5 @@ func (s *Store) changePlacementAfter(ctx context.Context, first func(tx *gorm.DB
 		// Only the generation column: P is never in this statement.
 		return tx.Model(&PartitionConfig{}).Where("id = ?", partitionConfigID).
 			UpdateColumn("generation", gorm.Expr("generation + 1")).Error
-	})
+	}, opts)
 }

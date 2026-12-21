@@ -78,8 +78,9 @@ func TestDeviceAffinityProvisioning(t *testing.T) {
 		}
 	}
 	jobs := releaseHookJobs(st)
-	if len(jobs) != 2 || jobs[0].name != brokerAdminJobName(st.Instance) || jobs[1].name != "acme-device-state-affinity" {
-		t.Errorf("release hook Jobs = %v, want broker admin and device-state affinity", jobs)
+	if len(jobs) != 3 || jobs[0].name != brokerAdminJobName(st.Instance) || jobs[1].name != "acme-replacement-preflight" ||
+		jobs[2].name != "acme-device-state-affinity" {
+		t.Errorf("release hook Jobs = %v, want broker admin, the replacement preflight and device-state affinity", jobs)
 	}
 
 	client := fake.NewClientset()
@@ -174,8 +175,9 @@ func TestDeviceAffinityInactiveKeepsLegacyProvisioning(t *testing.T) {
 			if len(need.Areas) != 0 || need.total() != want {
 				t.Errorf("connection need = %+v, want only the instance's %d connections", need, want)
 			}
-			if jobs := releaseHookJobs(st); len(jobs) != 1 || jobs[0].name != brokerAdminJobName(st.Instance) {
-				t.Errorf("hook Jobs = %v, want only broker admin", jobs)
+			if jobs := releaseHookJobs(st); len(jobs) != 2 || jobs[0].name != brokerAdminJobName(st.Instance) ||
+				jobs[1].name != replacementPreflightHookJob(st.Instance).name {
+				t.Errorf("hook Jobs = %v, want only broker admin and the replacement preflight", jobs)
 			}
 			secrets := areaDatabaseSecretValues(st)
 			if secrets["device-state"] != nil || secrets["device-state-owner"] != nil {

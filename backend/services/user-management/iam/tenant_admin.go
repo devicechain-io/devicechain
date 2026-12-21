@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,19 @@ func (s *Store) InTransaction(ctx context.Context, fn func(tx *Store) error) err
 	return s.sys(ctx).Transaction(func(db *gorm.DB) error {
 		return fn(&Store{db: &rdb.RdbManager{Database: db}})
 	})
+}
+
+// InTransactionAt is InTransaction at the given isolation level on PostgreSQL, whatever the
+// session or database default. Other dialects run at their own default.
+func (s *Store) InTransactionAt(ctx context.Context, level sql.IsolationLevel, fn func(tx *Store) error) error {
+	db := s.sys(ctx)
+	var opts []*sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = append(opts, &sql.TxOptions{Isolation: level})
+	}
+	return db.Transaction(func(db *gorm.DB) error {
+		return fn(&Store{db: &rdb.RdbManager{Database: db}})
+	}, opts...)
 }
 
 // LockTenant reads a tenant row FOR UPDATE, serializing every caller that takes the same

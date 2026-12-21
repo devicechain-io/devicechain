@@ -24,6 +24,8 @@ ALTER SEQUENCE "user-management".secrets_id_seq OWNED BY "user-management".secre
 ALTER SEQUENCE "user-management".signing_keys_id_seq OWNED BY "user-management".signing_keys.id;
 ALTER TABLE "user-management".iam_control_activation_requests ENABLE ALWAYS TRIGGER mark_control_policy_epoch;
 ALTER TABLE "user-management".iam_control_admission_policy_revisions ENABLE ALWAYS TRIGGER guard_control_policy_epoch;
+ALTER TABLE "user-management".iam_tenant_vpartition_overrides ENABLE ALWAYS TRIGGER guard_control_placement_override;
+ALTER TABLE "user-management".iam_vpartition_assignments ENABLE ALWAYS TRIGGER guard_control_placement_assignment;
 ALTER TABLE ONLY "user-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"user-management".audit_events_id_seq'::regclass);
@@ -54,6 +56,8 @@ ALTER TABLE ONLY "user-management".iam_control_activation_signing_keys
  ADD CONSTRAINT iam_control_activation_signing_keys_pkey PRIMARY KEY (key_id);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
+ALTER TABLE ONLY "user-management".iam_control_placement_intervals
+ ADD CONSTRAINT iam_control_placement_intervals_pkey PRIMARY KEY (tenant_id, incarnation, first_epoch);
 ALTER TABLE ONLY "user-management".iam_control_policy_epoch_version
  ADD CONSTRAINT iam_control_policy_epoch_version_pkey PRIMARY KEY (singleton);
 ALTER TABLE ONLY "user-management".iam_control_shadow_receipts
@@ -184,6 +188,79 @@ ALTER TABLE ONLY "user-management".system_settings
  ADD CONSTRAINT system_settings_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY "user-management".user_management_migrations
  ADD CONSTRAINT user_management_migrations_pkey PRIMARY KEY (id);
+CREATE FUNCTION "user-management".guard_control_placement_assignment() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ next bigint;
+ vp integer;
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.vpartition = NEW.vpartition AND OLD.shard_group = NEW.shard_group THEN
+ RETURN NEW;
+ END IF;
+ IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+ RAISE EXCEPTION 'placement changes need READ COMMITTED transactions, this one is %',
+ upper(current_setting('transaction_isolation'))
+ USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
+ END IF;
+ BEGIN
+ SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+ RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+ USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+ END;
+ FOREACH vp IN ARRAY ARRAY[OLD.vpartition, CASE WHEN TG_OP = 'UPDATE' THEN NEW.vpartition END] LOOP
+ CONTINUE WHEN vp IS NULL;
+ IF EXISTS (SELECT FROM "user-management".iam_control_placement_intervals
+ WHERE vpartition = vp AND broken_generation IS NULL AND protected) THEN
+ RAISE EXCEPTION 'vpartition % is held by a control activation and cannot move', vp USING ERRCODE = '55006';
+ END IF;
+ UPDATE "user-management".iam_control_placement_intervals SET broken_generation = next
+ WHERE vpartition = vp AND broken_generation IS NULL;
+ END LOOP;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".guard_control_placement_override() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ next bigint;
+ who text;
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.tenant_token = NEW.tenant_token AND OLD.vpartition = NEW.vpartition THEN
+ RETURN NEW;
+ END IF;
+ IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+ RAISE EXCEPTION 'placement changes need READ COMMITTED transactions, this one is %',
+ upper(current_setting('transaction_isolation'))
+ USING ERRCODE = '55006', HINT = 'Reset default_transaction_isolation to read committed, then retry the change.';
+ END IF;
+ BEGIN
+ SELECT generation + 1 INTO next FROM "user-management".iam_partition_config WHERE id = 1 FOR UPDATE NOWAIT;
+ EXCEPTION WHEN lock_not_available THEN
+ RAISE EXCEPTION 'placement changes must lock iam_partition_config before the route they change'
+ USING ERRCODE = '55006', HINT = 'Lock the config row FOR UPDATE, change the route, then bump its generation, in one transaction.';
+ END;
+ FOREACH who IN ARRAY ARRAY[CASE WHEN TG_OP <> 'INSERT' THEN OLD.tenant_token END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.tenant_token END] LOOP
+ CONTINUE WHEN who IS NULL;
+ IF EXISTS (SELECT FROM "user-management".iam_control_placement_intervals
+ WHERE tenant_id = who AND broken_generation IS NULL AND protected)
+ AND EXISTS (SELECT FROM "user-management".iam_tenants WHERE token = who AND purge_state = 'active') THEN
+ RAISE EXCEPTION 'tenant % is held by a control activation and cannot move', who USING ERRCODE = '55006';
+ END IF;
+ UPDATE "user-management".iam_control_placement_intervals SET broken_generation = next, protected = false
+ WHERE tenant_id = who AND broken_generation IS NULL;
+ END LOOP;
+ IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "user-management".guard_control_policy_epoch() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -291,6 +368,7 @@ CREATE INDEX idx_iam_tenant_tiers_deleted_at ON "user-management".iam_tenant_tie
 CREATE INDEX idx_iam_tenants_deleted_at ON "user-management".iam_tenants USING btree (deleted_at);
 CREATE INDEX idx_iam_tenants_purge_state ON "user-management".iam_tenants USING btree (purge_state);
 CREATE INDEX idx_iam_tenants_tier_id ON "user-management".iam_tenants USING btree (tier_id);
+CREATE INDEX ix_control_interval_vpartition ON "user-management".iam_control_placement_intervals USING btree (vpartition) WHERE (broken_generation IS NULL);
 CREATE INDEX ix_control_request_resume ON "user-management".iam_control_activation_requests USING btree (lease_until NULLS FIRST, updated_at, tenant_id) WHERE (finished_at IS NULL);
 CREATE SCHEMA "user-management";
 CREATE SEQUENCE "user-management".audit_events_id_seq
@@ -642,6 +720,25 @@ CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((((tenant_id)::text = ''::text) AND ((requested)::text = 'SHADOW'::text)) OR (((tenant_id)::text <> ''::text) AND ((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))))),
  CONSTRAINT iam_control_admission_policy_revisions_revision_check CHECK ((revision > 0))
 );
+CREATE TABLE "user-management".iam_control_placement_intervals (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ first_epoch bigint NOT NULL,
+ vpartition integer NOT NULL,
+ shard_group integer NOT NULL,
+ from_generation bigint NOT NULL,
+ broken_generation bigint,
+ protected boolean DEFAULT true NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT control_interval_closed_unprotected CHECK (((broken_generation IS NULL) OR (NOT protected))),
+ CONSTRAINT iam_control_placement_intervals_check CHECK ((broken_generation > from_generation)),
+ CONSTRAINT iam_control_placement_intervals_first_epoch_check CHECK ((first_epoch > 0)),
+ CONSTRAINT iam_control_placement_intervals_from_generation_check CHECK ((from_generation >= 0)),
+ CONSTRAINT iam_control_placement_intervals_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_placement_intervals_shard_group_check CHECK ((shard_group >= 0)),
+ CONSTRAINT iam_control_placement_intervals_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
+ CONSTRAINT iam_control_placement_intervals_vpartition_check CHECK ((vpartition >= 0))
+);
 CREATE TABLE "user-management".iam_control_policy_epoch_version (
  singleton boolean NOT NULL,
  tenant_id character varying(128),
@@ -988,6 +1085,8 @@ CREATE TABLE "user-management".system_settings (
 CREATE TABLE "user-management".user_management_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TRIGGER guard_control_placement_assignment AFTER DELETE OR UPDATE ON "user-management".iam_vpartition_assignments FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_assignment();
+CREATE TRIGGER guard_control_placement_override AFTER INSERT OR DELETE OR UPDATE ON "user-management".iam_tenant_vpartition_overrides FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_override();
 CREATE TRIGGER guard_control_policy_epoch BEFORE INSERT ON "user-management".iam_control_admission_policy_revisions FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_policy_epoch();
 CREATE TRIGGER mark_control_policy_epoch AFTER INSERT OR UPDATE ON "user-management".iam_control_activation_requests FOR EACH ROW EXECUTE FUNCTION "user-management".mark_control_policy_epoch();
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
@@ -1018,5 +1117,6 @@ CREATE UNIQUE INDEX idx_tenant_purge_stores_purge_store ON "user-management".iam
 CREATE UNIQUE INDEX idx_tenant_purges_token_epoch ON "user-management".iam_tenant_purges USING btree (token, epoch);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "user-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX ux_control_epoch_decision ON "user-management".iam_control_activation_receipts USING btree (tenant_id, incarnation, epoch) WHERE (((owner)::text = 'user-management'::text) AND ((kind)::text = ANY ((ARRAY['RELEASE'::character varying, 'ABORT'::character varying])::text[])));
+CREATE UNIQUE INDEX ux_control_interval_open ON "user-management".iam_control_placement_intervals USING btree (tenant_id, incarnation) WHERE (broken_generation IS NULL);
 CREATE UNIQUE INDEX ux_control_request_open ON "user-management".iam_control_activation_requests USING btree (tenant_id) WHERE (finished_at IS NULL);
 CREATE UNIQUE INDEX ux_control_signer_active ON "user-management".iam_control_activation_signing_keys USING btree (active) WHERE active;

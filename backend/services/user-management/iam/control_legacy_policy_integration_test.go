@@ -86,6 +86,9 @@ func TestClaimsV20OldPolicyWriteStopsAnOpenActivation(t *testing.T) {
 				end := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270410000011" })
 				require.Positive(t, end)
 				s, db, key := claimsStoreThrough(t, end)
+				// The stop the guard installs is the subject here, not the
+				// placement fence; the binary under test still records intervals.
+				require.NoError(t, schema.NewControlPlacementIntervals().Migrate(db))
 				ctx := t.Context()
 				_, err := s.EnsurePlacement(ctx, partition.DefaultP)
 				require.NoError(t, err)

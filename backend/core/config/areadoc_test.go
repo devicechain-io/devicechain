@@ -128,6 +128,40 @@ func TestAreaDocumentMigrateKeepsTheDatabaseCredential(t *testing.T) {
 	}
 }
 
+// A migrate-only area (device-management's replacement preflight) gets the same database-only
+// document an area-bound area's migration Job does, loads it for that purpose, and is refused a
+// runtime reduction and the instance document.
+func TestAMigrateOnlyAreaGetsTheDatabaseDocumentAlone(t *testing.T) {
+	for _, area := range MigrateDocumentAreas() {
+		if slices.Contains(AreaDocumentAreas(), area) {
+			t.Errorf("%s is both area-bound and migrate-only", area)
+		}
+		got, err := AreaDocument([]byte(richInstanceDocument), area, PurposeMigrate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := AreaDocument([]byte(richInstanceDocument), "automation", PurposeMigrate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("%s migrate document:\n got %s\nwant %s", area, got, want)
+		}
+		if _, err := AreaBoundInstanceConfiguration(got, area, PurposeMigrate); err != nil {
+			t.Errorf("%s does not load its own migrate document: %v", area, err)
+		}
+		if _, err := AreaDocument([]byte(richInstanceDocument), area, PurposeRuntime); err == nil {
+			t.Errorf("%s was given a runtime reduction", area)
+		}
+		if _, err := AreaBoundInstanceConfiguration([]byte(richInstanceDocument), area, PurposeMigrate); err == nil {
+			t.Errorf("%s loaded the instance document for its migrate purpose", area)
+		}
+	}
+	if len(MigrateDocumentAreas()) == 0 {
+		t.Fatal("no migrate-only area: device-management's replacement preflight reads the database through one")
+	}
+}
+
 func TestAreaDocumentOutputPassesCheckAndIsIdempotent(t *testing.T) {
 	for _, purpose := range []Purpose{PurposeRuntime, PurposeMigrate} {
 		t.Run(string(purpose), func(t *testing.T) {
@@ -239,6 +273,7 @@ func TestAreaDocumentRefusals(t *testing.T) {
 		want            string
 	}{
 		{"not area-bound", richInstanceDocument, "device-management", PurposeRuntime, "not an area-bound area"},
+		{"not area-bound", richInstanceDocument, "event-management", PurposeMigrate, "not an area-bound area"},
 		{"unknown purpose", richInstanceDocument, "automation", "serve", "unknown purpose"},
 		{"empty purpose", richInstanceDocument, "automation", "", "unknown purpose"},
 		{"empty", "", "automation", PurposeRuntime, "the document is empty"},

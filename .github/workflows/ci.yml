@@ -3504,6 +3504,10 @@ jobs:
           # EXT so that each case below fails for the reason it names, rather than
           # for the first unrelated gate the external path happens to trip.
           EXT=("${NAME[@]}" --set metrics.natsBrokerHost=dc-nats.dc-system)
+          # The replacement preflight's database document is dcctl's under existingSecret, so its
+          # digest is required too; a case below drops it and is refused for that alone.
+          DMSUM=(--set instance.areaMigrateConfigChecksums.device-management="$SUM")
+          EXT+=("${DMSUM[@]}")
           refuses "external, no root-key Secret" "Create Secret dci-devicechain-root-key" \
             "${EXT[@]}" --set instance.existingSecretChecksum="$SUM"
           EXT+=(--set instance.existingRootKeySecret=dci-devicechain-root-key)
@@ -3539,7 +3543,7 @@ jobs:
             --set 'functionalAreas.automation.extraEnv[0].name=PLAIN' \
             --set 'functionalAreas.automation.extraEnv[0].value=x'
           refuses "external, renamed Secret" "must be named" \
-            --set instance.existingSecret=somewhere-else \
+            --set instance.existingSecret=somewhere-else "${DMSUM[@]}" \
             --set instance.existingSecretChecksum="$SUM" \
             --set metrics.natsBrokerHost=dc-nats.dc-system
           refuses "external, no checksum" "existingSecretChecksum must be set" "${EXT[@]}"
@@ -3547,7 +3551,7 @@ jobs:
             --skip-schema-validation "${EXT[@]}" \
             --set-string instance.existingSecretChecksum=notadigest
           refuses "external, PodMonitor host not restated" "natsBrokerHost set" \
-            "${NAME[@]}" --set instance.existingSecretChecksum="$SUM"
+            "${NAME[@]}" "${DMSUM[@]}" --set instance.existingSecretChecksum="$SUM"
           refuses "hand-set shutdown block" "set by the chart, not by hand" \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
             --set instance.config.infrastructure.shutdown.drainSeconds=9
@@ -3671,6 +3675,11 @@ jobs:
           renders "inline config, ingest-only" --set profile=ingest-only \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY"
           renders "external config" "${EXT[@]}" --set instance.existingSecretChecksum="$SUM"
+          refuses "external config, no replacement preflight document digest" \
+            "instance.areaMigrateConfigChecksums.device-management must be set too" \
+            "${NAME[@]}" --set metrics.natsBrokerHost=dc-nats.dc-system \
+            --set instance.existingRootKeySecret=dci-devicechain-root-key \
+            --set instance.existingSecretChecksum="$SUM"
           # Under existingSecret the chart cannot create or read automation's migrate document, so the
           # release must state its digest; without it the render is refused, naming the Secret, rather
           # than the migration Job waiting on a missing volume. The control states it.

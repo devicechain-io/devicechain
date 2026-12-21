@@ -346,6 +346,7 @@
   "replaceDeviceConfirm": "Every credential the current unit can authenticate with is disabled, and a new credential is issued for the replacement unit. The device keeps its identity, history, alarms and assignments. This cannot be undone from here.",
   "replaceDeviceAction": "Replace unit",
   "replaceDeviceHint": "Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.",
+  "replaceDeviceUnavailable": "Replacing the physical unit is not available in this release.",
   "replaceDeviceDone": "Unit replaced",
   "replaceDeviceSessionsNotEnded": "Unit replaced and its new credential is below, but the outgoing unit's open connection could not be confirmed closed. It closes no later than when its session token expires. Do not replace again: that mints another credential.",
   "replacementReasonLabel": "Reason",

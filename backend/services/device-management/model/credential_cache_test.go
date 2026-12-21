@@ -61,13 +61,14 @@ type ccFixture struct {
 // credentialCacheTables is everything the writes under test touch: the credential and its
 // device, and every table DeleteDevice's cascade and ReplaceDevice's journal write.
 func credentialCacheTables() []any {
-	return append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &DeviceAlias{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
+	return append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &DeviceAlias{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
 		&EntityRelationship{}, &EntityAttribute{}, &AttributeGeneration{}, &Alarm{}, &EntityGroupMembership{}, &PendingEntityDeletion{}, &PendingAlarmEvent{})
 }
 
 func newCredentialCacheFixture(t *testing.T) ccFixture {
 	t.Helper()
 	api := newPartialUpdateApi(t, credentialCacheTables()...)
+	api.Replacement = testBoundary{}
 	stmts := countQueries(t, api)
 	f := seedCredentialFixture(t, api, stmts)
 	dev2, err := api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "dev2", DeviceTypeToken: "dt"})

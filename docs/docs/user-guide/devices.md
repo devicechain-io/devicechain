@@ -499,26 +499,26 @@ See [Connecting a Device](/guides/connecting-a-device).
 ### Replacement
 
 **Replacement** is for swapping the hardware: a unit has failed and a new one takes its place.
-The device keeps its identity, history, alarms, assignments and group membership. Only the
-credentials change.
+The device keeps its identity, history, alarms, assignments and group membership. Two things
+change: every credential the old unit could use is disabled and a new one is issued for the new
+unit, and the old unit's [eSIM inventory](#esim-inventory) is cleared until the new unit reports
+its own or an operator records it.
 
-<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. The explanation reads 'Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.' The Reason field holds 'Display unreadable after a power surge' and the New unit identifier field holds SN-5180-C, above a Replace unit button. Below, a history table with the columns Replaced, By, Reason, New unit and Credentials retired shows one earlier replacement, with its time hidden in this screenshot: by dana.okafor@acme-properties.example, reason 'Failed sensor, swapped for the stockroom spare', new unit SN-4471-B, 1 credential retired." />
+**A supported replacement is not available in this release.** The tab shows a notice and the
+**Replace unit** button is disabled, and the API refuses the request. Replacement comes back once
+every service that can still act on the old unit, such as command delivery and updates, can close
+its work for the swap first.
 
-1. Enter the **Reason**. It is recorded on the maintenance history.
-2. Enter the **New unit identifier**: the new hardware's own serial number or IMEI. It is recorded
-   on the history. The device's external id does not change.
-3. Choose **Replace unit** and confirm.
+Do not put new hardware behind an existing device by issuing it new credentials yourself. That
+skips the closure a replacement performs: commands and updates meant for the old unit can still
+reach the new one, and the old unit's eSIM inventory stays on the device. To contain a failed or
+lost unit, disable its credentials on the **Credentials** tab. That stops it from connecting and
+does nothing else.
 
-Every credential the old unit could use is disabled, and a new credential is issued for the new
-unit. The new credential is shown once, so copy it before you choose **Done**. It cannot be read
-back from the history.
+<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it, the history reads 'This device has never been replaced.'" />
 
-If the console warns that the old unit's connection could not be confirmed closed, the replacement
-still happened and the credential shown is valid. The old connection closes no later than when its
-session token expires. Do not replace the unit again to retry: that issues another credential.
-
-The table below lists earlier replacements: when, by whom, why, the new unit and how many
-credentials were retired.
+The table lists earlier replacements: when, by whom, why, the new unit and how many credentials
+were retired.
 
 ## Related
 

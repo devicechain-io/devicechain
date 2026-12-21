@@ -56,12 +56,13 @@ func areaConfigSecretName(instance, area string, purpose config.Purpose) string 
 // before the first of them is written.
 type instanceConfigSecretSet struct {
 	// Secrets in write order: the instance document, then each area-bound area's runtime and
-	// migrate documents.
+	// migrate documents, then each migrate-only area's migrate document.
 	Secrets []ownedSecret
 	// RuntimeChecksums maps each area-bound area this run deploys to the sha256 of its runtime
 	// document: the value of the chart's instance.areaConfigChecksums.<area>.
 	RuntimeChecksums map[string]string
-	// MigrateChecksums maps the same areas to the sha256 of their migrate document: the value of
+	// MigrateChecksums maps the same areas, and the migrate-only areas
+	// (config.MigrateDocumentAreas), to the sha256 of their migrate document: the value of
 	// instance.areaMigrateConfigChecksums.<area>, without which the chart refuses an external-config
 	// release, since it cannot see that the Job's Secret exists.
 	MigrateChecksums map[string]string
@@ -121,6 +122,20 @@ func prepareInstanceConfigSecrets(st *State, doc []byte) (instanceConfigSecretSe
 			areaConfigSecret(st.Instance, area, config.PurposeRuntime, runtime),
 			areaConfigSecret(st.Instance, area, config.PurposeMigrate, migrate))
 		set.RuntimeChecksums[area] = fmt.Sprintf("%x", sha256.Sum256(runtime))
+		set.MigrateChecksums[area] = fmt.Sprintf("%x", sha256.Sum256(migrate))
+	}
+	// The migrate-only areas: device-management's replacement preflight, a pre-upgrade hook
+	// that applies its chain before any pod rolls, needs the relational store and nothing
+	// else. Every instance runs device-management, so the document is written on every run.
+	for _, area := range config.MigrateDocumentAreas() {
+		migrate, err := deriveAreaDocument(doc, area, config.PurposeMigrate)
+		if err != nil {
+			return instanceConfigSecretSet{}, err
+		}
+		if _, err := config.AreaBoundInstanceConfiguration(migrate, area, config.PurposeMigrate); err != nil {
+			return instanceConfigSecretSet{}, fmt.Errorf("the reduced migrate configuration document for area %s would not load: %w", area, err)
+		}
+		set.Secrets = append(set.Secrets, areaConfigSecret(st.Instance, area, config.PurposeMigrate, migrate))
 		set.MigrateChecksums[area] = fmt.Sprintf("%x", sha256.Sum256(migrate))
 	}
 	return set, nil
