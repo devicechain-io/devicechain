@@ -98,7 +98,8 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 	}
 	clusterRoles := decodeKind[rbacv1.ClusterRole](t, files[ownerTemplate], "ClusterRole")
 	if len(clusterRoles) != 1 || clusterRoles[0].Name != role || !reflect.DeepEqual(clusterRoles[0].Rules,
-		[]rbacv1.PolicyRule{{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}}}) {
+		[]rbacv1.PolicyRule{{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
+			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}}}) {
 		t.Fatalf("cluster role: %+v", clusterRoles)
 	}
 	bindings := decodeKind[rbacv1.ClusterRoleBinding](t, files[ownerTemplate], "ClusterRoleBinding")
@@ -107,7 +108,8 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 		t.Fatalf("cluster role binding: %+v", bindings)
 	}
 	roles := decodeKind[rbacv1.Role](t, files["devicechain/templates/claim-readiness-census.yaml"], "Role")
-	if len(roles) != 1 || !reflect.DeepEqual(roles[0].Rules, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "get"}}}) {
+	if len(roles) != 1 || roles[0].Namespace != namespace || roles[0].Name != reviewer || !reflect.DeepEqual(roles[0].Rules, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "get"}},
+		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, ResourceNames: []string{"dc-nats"}, Verbs: []string{"get"}}}) {
 		t.Fatalf("census role: %+v", roles)
 	}
 

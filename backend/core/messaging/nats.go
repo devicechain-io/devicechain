@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -3488,6 +3489,11 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 		// The area's own reply-inbox prefix: the broker lets this login subscribe to
 		// "_INBOX_<area>.>" and no other inbox (see InboxPrefix).
 		nats.CustomInboxPrefix(InboxPrefix(nmgr.Microservice.FunctionalArea)),
+	}
+	// A qualified publisher must stay on the configured instance Service,
+	// including reconnects. Never follow a server-advertised external URL.
+	if nmgr.Microservice.BrokerBootID != "" && os.Getenv("DC_OWNER_POD_NAME") != "" {
+		opts = append(opts, nats.IgnoreDiscoveredServers())
 	}
 	if nmgr.noReconnectBuffer {
 		opts = append(opts, nats.ReconnectBufSize(-1))

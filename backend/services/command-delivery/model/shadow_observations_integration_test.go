@@ -22,18 +22,27 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	ctx := core.WithSystemContext(t.Context())
 	api := newPostgresApiOn(t, "dcshadowobservation")
 	db := api.RDB.Database.WithContext(ctx)
-	require.NoError(t, db.Exec("TRUNCATE command_shadow_boots, command_shadow_observations").Error)
+	require.NoError(t, db.Exec("TRUNCATE command_shadow_publishers, command_shadow_boots, command_shadow_observations").Error)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		require.NoError(t, tx.Exec("PREPARE old_boot AS SELECT * FROM command_shadow_boots; EXECUTE old_boot").Error)
 		require.NoError(t, NewShadowObservationsSchema().Migrate(tx))
+		require.NoError(t, NewShadowPublishersSchema().Migrate(tx))
 		require.NoError(t, tx.Exec("EXECUTE old_boot; DEALLOCATE old_boot").Error)
+		require.NoError(t, tx.SavePoint("pin_drift").Error)
+		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_publishers DROP CONSTRAINT shadow_publisher_instance").Error)
+		require.ErrorContains(t, NewShadowPublishersSchema().Migrate(tx), "unexpected command shadow publisher storage")
+		require.NoError(t, tx.RollbackTo("pin_drift").Error)
 		require.NoError(t, tx.SavePoint("before_drift").Error)
 		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_observations DROP CONSTRAINT shadow_observation_instance").Error)
 		require.Error(t, NewShadowObservationsSchema().Migrate(tx))
 		return tx.RollbackTo("before_drift").Error
 	}))
 	b := registerTestBoot(t, api, "cd", "v2")
+	seedPublisher(t, db, b)
+	require.ErrorContains(t, db.Exec("UPDATE command_shadow_publishers SET node_uid='replaced'").Error, "immutable publisher")
+	require.ErrorContains(t, db.Exec("DELETE FROM command_shadow_publishers").Error, "immutable publisher")
 	peer := registerTestBoot(t, NewApi(api.RDB), "other", "v2")
+	require.ErrorContains(t, db.Exec("INSERT INTO command_shadow_publishers SELECT ?,pod_uid,node_uid,container_id,container_started_at,'unsafe' FROM command_shadow_publishers", peer.BootID).Error, "shadow_publisher_instance")
 	s := shadowReview{db: db, fixtureClock: func() time.Time { panic("must use the database clock") }}
 	// Check exclusion deterministically. A race alone can pass without the
 	// lock if the second goroutine runs after the first commit.
@@ -43,6 +52,8 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 		require.True(t, rdb.IsLockNotAvailable(probe.Error), "another connection read the row for share")
 		return rollback
 	}), rollback)
+	_, err := s.begin(ctx, peer.BootID)
+	require.ErrorContains(t, err, "binding")
 	firstReview(t, s, b.BootID)
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
@@ -95,6 +106,9 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	}
 	r := reviewRecord(t, db, b.BootID, 0)
 	require.Equal(t, "OBSERVED", r.State)
+	var pins int64
+	require.NoError(t, db.Model(&shadowPublisher{}).Count(&pins).Error)
+	require.Zero(t, pins)
 	require.NotNil(t, r.ObservedAt)
 	require.False(t, r.BeganAt.Before(r.FirstAt.Add(shadowLookWait)), "the second look began too early")
 	require.Contains(t, r.FirstLook, "dc-nats-2")
@@ -114,11 +128,12 @@ func TestClaimsV20CDClearanceMeetsTheUndo(t *testing.T) {
 	ctx := core.WithSystemContext(t.Context())
 	api := newPostgresApiOn(t, "dcshadowobservation")
 	db := api.RDB.Database.WithContext(ctx)
-	require.NoError(t, db.Exec("TRUNCATE command_shadow_boots, command_shadow_observations").Error)
+	require.NoError(t, db.Exec("TRUNCATE command_shadow_publishers, command_shadow_boots, command_shadow_observations").Error)
 	s := shadowReview{db: db}
 
 	for _, cleared := range []bool{false, true} {
 		b := registerTestBoot(t, NewApi(api.RDB), "cd", "v2")
+		seedPublisher(t, db, b)
 		var row shadowBoot
 		require.NoError(t, db.Where("boot_id = ?", b.BootID).Take(&row).Error)
 		undone := make(chan error, 1)

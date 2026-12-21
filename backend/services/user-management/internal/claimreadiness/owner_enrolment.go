@@ -37,7 +37,10 @@ type checkOwner func(string, cj.OwnerHello) error
 
 type reviewOwner func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error)
 
+type reviewPublisher func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error)
+
 type pendingChallenge struct {
+	start      *cj.PublisherChallenge
 	hello      cj.OwnerHello
 	challenge  cj.OwnerChallenge
 	projection [sha256.Size]byte
@@ -47,14 +50,15 @@ type pendingChallenge struct {
 // Challenges stay on the issuing replica. The owner reuses one TLS connection.
 // A disconnect, replica change or restart requires a fresh challenge.
 type enrolment struct {
-	issuer   OwnerIssuer
-	check    checkOwner
-	review   reviewOwner
-	requests *sourceLimit
-	slots    chan struct{}
-	working  *sourceLimit
-	mu       sync.Mutex
-	pending  map[string]pendingChallenge
+	issuer    OwnerIssuer
+	publisher reviewPublisher
+	check     checkOwner
+	review    reviewOwner
+	requests  *sourceLimit
+	slots     chan struct{}
+	working   *sourceLimit
+	mu        sync.Mutex
+	pending   map[string]pendingChallenge
 }
 
 func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enrolment {
@@ -64,6 +68,10 @@ func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enr
 }
 
 func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.OwnerChallenge, error) {
+	return e.remember(q, token, boot, nil)
+}
+
+func (e *enrolment) remember(q cj.OwnerHello, token string, boot cj.OwnerBoot, start *cj.PublisherChallenge) (cj.OwnerChallenge, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := time.Now()
@@ -77,7 +85,10 @@ func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.
 		return cj.OwnerChallenge{}, errReview
 	}
 	c := cj.OwnerChallenge{Nonce: rand.Text(), Boot: boot}
-	e.pending[c.Nonce] = pendingChallenge{q, c, sha256.Sum256([]byte(token)), now.Add(15 * time.Second)}
+	if start != nil {
+		start.Nonce = c.Nonce
+	}
+	e.pending[c.Nonce] = pendingChallenge{start, q, c, sha256.Sum256([]byte(token)), now.Add(15 * time.Second)}
 	return c, nil
 }
 
@@ -102,7 +113,7 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 	p, ok := e.pending[a.Nonce]
 	delete(e.pending, a.Nonce)
 	e.mu.Unlock()
-	if !ok || !time.Now().Before(p.until) || sha256.Sum256([]byte(token)) != p.projection ||
+	if !ok || p.start != nil || !time.Now().Before(p.until) || sha256.Sum256([]byte(token)) != p.projection ||
 		!p.challenge.Verify(p.hello.PublicKey, a.Proof) {
 		return cj.OwnerResult{}, errReview
 	}
@@ -132,6 +143,37 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 	return result, nil
 }
 
+// This exchange authenticates only the registration. It cannot sign an
+// endorsement, use the activation registry, or relax the normal ready check.
+func (e *enrolment) startPublisher(ctx context.Context, token string, q cj.OwnerHello) (cj.PublisherChallenge, error) {
+	if e.publisher == nil || q.Area != cj.CommandDelivery || e.check(token, q) != nil {
+		return cj.PublisherChallenge{}, errReview
+	}
+	c, _, err := e.publisher(ctx, token, q)
+	if err != nil {
+		return cj.PublisherChallenge{}, err
+	}
+	_, err = e.remember(q, token, c.Boot, &c)
+	return c, err
+}
+
+func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerAnswer) (cj.PublisherChallenge, error) {
+	e.mu.Lock()
+	p := e.pending[a.Nonce]
+	delete(e.pending, a.Nonce)
+	e.mu.Unlock()
+	if p.start == nil || !time.Now().Before(p.until) || sha256.Sum256([]byte(token)) != p.projection || !p.start.Verify(p.hello.PublicKey, a.Proof) {
+		return cj.PublisherChallenge{}, errReview
+	}
+	c, expiry, err := e.publisher(ctx, token, p.hello)
+	c.Nonce = a.Nonce
+	now := time.Now()
+	if err != nil || !now.Before(p.until) || !now.Before(expiry) || c != *p.start {
+		return cj.PublisherChallenge{}, errReview
+	}
+	return c, nil
+}
+
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	source := sourceOf(r.RemoteAddr)
@@ -143,7 +185,7 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if r.URL.Path != "/challenge" && r.URL.Path != "/endorse" {
+	if r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -155,16 +197,26 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Read and decode all of it before the registry or Kubernetes hears of the request.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cj.MaxOwnerBytes))
 	var work func(context.Context) (any, error)
-	if err == nil && r.URL.Path == "/challenge" {
+	if err == nil && (r.URL.Path == "/challenge" || r.URL.Path == "/publisher/challenge") {
 		var q cj.OwnerHello
 		if err = cj.DecodeEnrolment(body, &q); err == nil && len(q.PublicKey) != ed25519.PublicKeySize {
 			err = cj.ErrOwnerProof
 		}
-		work = func(ctx context.Context) (any, error) { return e.challenge(ctx, q, token) }
+		work = func(ctx context.Context) (any, error) {
+			if r.URL.Path == "/publisher/challenge" {
+				return e.startPublisher(ctx, token, q)
+			}
+			return e.challenge(ctx, q, token)
+		}
 	} else if err == nil {
 		var a cj.OwnerAnswer
 		err = cj.DecodeEnrolment(body, &a)
-		work = func(ctx context.Context) (any, error) { return e.finish(ctx, token, a) }
+		work = func(ctx context.Context) (any, error) {
+			if r.URL.Path == "/publisher/bind" {
+				return e.bindPublisher(ctx, token, a)
+			}
+			return e.finish(ctx, token, a)
+		}
 	}
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)

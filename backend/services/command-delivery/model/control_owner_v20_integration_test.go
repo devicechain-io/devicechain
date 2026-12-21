@@ -84,7 +84,7 @@ func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
 	api := newPostgresApiOn(t, "dcclaimsowner")
 	sys := core.WithSystemContext(t.Context())
 	db := api.RDB.DB(sys)
-	require.NoError(t, db.Exec(`TRUNCATE command_shadow_boots, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities, control_activation_releases,
+	require.NoError(t, db.Exec(`TRUNCATE command_shadow_publishers, command_shadow_boots, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts, control_activation_identities, control_activation_releases,
 		control_activation_stages, control_admission_policies, purged_tenants`).Error)
 	for _, tenant := range []string{"active", "peer"} {
 		ctx := core.WithTenant(t.Context(), tenant)

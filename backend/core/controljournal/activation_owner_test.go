@@ -226,3 +226,143 @@ func TestOwnerStartsAndStopsWithoutItsProjection(t *testing.T) {
 		require.NoError(t, p.Stop(t.Context()))
 	}
 }
+
+func TestPublisherExchange(t *testing.T) {
+	t.Setenv("DC_OWNER_POD_NAME", "")
+	for _, fault := range []string{"", "wrong pod", "stale status", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
+		t.Run(fault, func(t *testing.T) {
+			p := NewOwner(nil, CommandDelivery)
+			p.hello.PodName, p.hello.PodUID, p.instance = "writer", "uid", "acme"
+			b := testOwnerBoot(p.hello.PublicKey, time.Now().UTC().Add(-time.Second))
+			b.Area = CommandDelivery
+			c := PublisherChallenge{Nonce: "fresh", Boot: b, NodeName: "node", NodeUID: "uid"}
+			host := "dc-nats.ns"
+			switch fault {
+			case "stale status":
+				c.Boot.StartedAt = b.StartedAt.Add(-time.Minute)
+			case "future status":
+				c.Boot.StartedAt = b.StartedAt.Add(time.Minute)
+			case "wrong pod":
+				c.Boot.PodUID = "new"
+			case "node":
+				c.NodeName = "other"
+			case "node uid":
+				c.NodeUID = ""
+			case "key":
+				c.Boot.KeyID = "other"
+			case "area":
+				c.Boot.Area = DeviceManagement
+			case "instance":
+				c.Boot.Instance = "other"
+			case "start":
+				c.Boot.StartedAt = time.Time{}
+			case "container":
+				c.Boot.ContainerID = ""
+			case "nonce":
+				c.Nonce = ""
+			case "namespace":
+				host = "dc-nats.other"
+			case "external":
+				host = "dc-nats.ns,external"
+			}
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				result := c
+				if r.URL.Path != "/publisher/challenge" {
+					var a OwnerAnswer
+					if r.URL.Path != "/publisher/bind" || json.NewDecoder(r.Body).Decode(&a) != nil || a.Nonce != c.Nonce || !c.Verify(p.hello.PublicKey, a.Proof) || fault == "refused" {
+						w.WriteHeader(403)
+						return
+					}
+					if fault == "changed" {
+						result.NodeUID = "new"
+					}
+				}
+				raw, _ := ownerBytes(result)
+				_, _ = w.Write(raw)
+			}))
+			defer srv.Close()
+			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, b.StartedAt)
+			if fault != "" {
+				require.Error(t, err)
+				require.Empty(t, pin)
+				require.Empty(t, p.boot)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, PublisherIdentity{NodeUID: "uid", ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt}, pin)
+			require.Equal(t, b, p.boot)
+			_, err = p.Endorsement(time.Now())
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestEndorsedRestart(t *testing.T) {
+	f := newOperationFixture(t)
+	b := f.op.Boot
+	b.Area = CommandDelivery
+	f.enrol(t, b, f.issuer)
+	q := PublisherRestart{Nonce: "fresh", Look: ShadowLook{ShadowBoot: ShadowBoot{BootID: "old", PodUID: b.PodUID}, LookID: "one"}, Live: b}
+	proof, err := f.p.AnswerRestart(q)
+	require.NoError(t, err)
+	require.True(t, q.Verify(f.p.hello.PublicKey, proof))
+	q.Look.LookID = "next"
+	require.False(t, q.Verify(f.p.hello.PublicKey, proof))
+	for _, fault := range []string{"nonce", "key", "pod", "old container", "unendorsed", "area"} {
+		bad := q
+		switch fault {
+		case "nonce":
+			bad.Nonce = ""
+		case "key":
+			bad.Look.BootID = b.KeyID
+		case "pod":
+			bad.Look.PodUID = "other"
+		case "old container":
+			bad.Live.ContainerID = "old"
+		case "unendorsed":
+			f.p.current = OwnerEndorsement{}
+		case "area":
+			bad.Live.Area = DeviceManagement
+			f.enrol(t, bad.Live, f.issuer)
+		}
+		_, err = f.p.AnswerRestart(bad)
+		require.Error(t, err, fault)
+	}
+}
+
+func TestPublisherProjectionCannotFallBack(t *testing.T) {
+	t.Setenv("DC_OWNER_POD_NAME", "")
+	p := NewOwner(nil, CommandDelivery)
+	p.hello.PodName, p.hello.PodUID = "cd", "uid"
+	for _, fault := range []string{"key", "area", "owner", "name", "uid", "node", "port", "missing projection"} {
+		t.Run(fault, func(t *testing.T) {
+			ms := &core.Microservice{FunctionalArea: CommandDelivery, BrokerBootID: p.KeyID()}
+			ms.InstanceConfiguration.Infrastructure.Nats.Port = 4222
+			pod, uid, node := "cd", "uid", "node"
+			p.hello.Area = CommandDelivery
+			switch fault {
+			case "key":
+				ms.BrokerBootID = "other"
+			case "area":
+				ms.FunctionalArea = DeviceManagement
+			case "owner":
+				p.hello.Area = DeviceManagement
+			case "name":
+				pod = "other"
+			case "uid":
+				uid = "other"
+			case "node":
+				node = ""
+			case "port":
+				ms.InstanceConfiguration.Infrastructure.Nats.Port = 4223
+			}
+			pin, err := p.PinPublisher(t.Context(), ms, pod, uid, node)
+			require.Empty(t, pin)
+			if fault == "missing projection" {
+				require.ErrorIs(t, err, errProjection)
+			} else {
+				require.ErrorIs(t, err, ErrOwnerProof)
+			}
+		})
+	}
+}

@@ -464,7 +464,7 @@ func loadColumns(ctx context.Context, db *gorm.DB) ([]column, error) {
 		       -- v1.18 needs a varchar tenant_id to classify this instance table.
 		       -- Ignore only the validated, NULL-only compatibility column. If
 		       -- the constraint disappears the ordinary direct rule wins again.
-		       CASE WHEN ns.nspname = ? AND c.relname IN (?, ?)
+		       CASE WHEN ns.nspname = ? AND c.relname IN (?, ?, ?)
 		         AND a.attname = 'tenant_id' THEN EXISTS (
 		           SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid
 		           AND k.contype = 'c' AND k.convalidated
@@ -474,7 +474,7 @@ func loadColumns(ctx context.Context, db *gorm.DB) ([]column, error) {
 		JOIN pg_namespace ns ON ns.oid = c.relnamespace
 		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 		WHERE c.relkind IN ('r', 'p', 'm', 'f')
-		ORDER BY ns.nspname, c.relname, a.attnum`, commandBootRegistry.Schema, commandBootRegistry.Name, commandBootObservations.Name).Scan(&out).Error
+		ORDER BY ns.nspname, c.relname, a.attnum`, commandBootRegistry.Schema, commandBootRegistry.Name, commandBootObservations.Name, commandPublishers.Name).Scan(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("read catalog columns: %w", err)
 	}

@@ -596,7 +596,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods in the instance namespace and create TokenReviews for owner enrolment."
+          "description": "Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and create TokenReviews."
         },
         "release": {
           "type": "string",

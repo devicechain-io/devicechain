@@ -89,6 +89,8 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `stored-receipt` | user-management | all observations, including ABORTED, except the two decision kinds |
 | `abort-authorization` | user-management | its ABORT receipt, the bytes an owner stores with its tombstone |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
+| `publisher-start` | command-delivery process key | one-time startup challenge, live container and original node |
+| `publisher-restart` | endorsed command-delivery process key | fresh nonce, old registration and look, current live boot |
 | `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
@@ -413,7 +415,7 @@ request retains its own ID, epoch, revision and ACK fields.
 
 ## Command publisher boots
 
-The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Enrolment remains asynchronous. The release column records the deployed image reference, including a per-area override.
+The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Endorsement remains asynchronous. In a stamped deployment with the census enabled, a separate startup challenge over the enrolment TLS channel checks the projected credential, the exact running image and container, and the node UID before and after proof of key possession. Only this check permits a not-yet-ready command pod. It issues no endorsement and uses no registry signing key. The immutable companion row commits with the boot. It disappears with the parent and never backfills an old registration. The release column records the deployed image reference, including a per-area override.
 
 PREPARE commits before DRAIN enumerates the registry. Match rows to the live census and require a separate signed HANDOFFS_CLEAR per key, including after a container restart under the same UID. Recheck the set before COMMIT. A later boot cannot win a staged claim because its first UPDATE follows its registration and takes the shared side of the stage lock in the trigger. Post-commit ACK relies on the authorized decision and the continuous stage fence. The v1.18 bridge needs no registration to deliver in SHADOW and independently blocks activation. Before arming, legacy publishers must also have retired.
 
@@ -421,7 +423,7 @@ Count from before the UPDATE through wire exit. An expired SENT row does not pro
 
 ### Observed clearance (internal only)
 
-The operator census is not connected to these operations yet. No timer, purge or ordinary readiness query may initiate clearance. The next slice must authenticate the caller and both sources, bind responses to each fresh look, and supply the live Kubernetes observations. Never accept an operator-supplied verdict. Until then a crash still leaves a blocking row.
+The operator census is not connected to these operations yet. No timer, purge or ordinary readiness query may initiate clearance. The next slice must authenticate the caller and both sources, bind responses to each fresh look, and bind the live Kubernetes and broker observations to that transport. Never accept an operator-supplied verdict. Until then a crash still leaves a blocking row.
 
 1. The command owner starts a look against the exact registration in the primary database. It returns a unique look ID. No lock spans remote calls. Each attempt has 30 seconds on the database clock. A missing result, including a crash during the attempt, invalidates the pair.
 2. The census must read the registered node and confirm it is reachable and Ready, even when the pod UID is absent. Require a complete pod inventory, unambiguous pod termination, or a restart with a verified different live process key in the current container. Another registration alone cannot identify the live key. Derive the expected ordinals and pod UIDs from the stable dc-nats StatefulSet and its pods. Refuse missing permissions, uncertain membership or unhealthy nodes.
@@ -430,13 +432,11 @@ The operator census is not connected to these operations yet. No timer, purge or
 
 Every step reads the committed registration under a row lock. A process that lost the answer to its insert adds the same key again and deletes it in one transaction: a review never sees that row, and each side waits for the other. A registration that reads differently from the one on record, for example after a release that describes it differently, restarts the pair. Records of processes that removed their own registration go when the next look starts. A node deleted for good cannot be read, so its boots stay blocked until a ruling says what evidence replaces it.
 
-The next slice must also guarantee what these operations cannot check:
+The internal observation sources are separate from ordinary readiness.
 
-* Membership comes from the StatefulSet during rollouts and partitions too, never from who answers a PING.
-* Every publisher connects to those servers directly and is listed there under its own name. Refuse an instance with a leaf node or an external route, where a publisher could sit behind another connection.
-* The node is the one the boot ran on. The registration stores only its name, and a node can be replaced under the same name.
-* Pod evidence names the exact container instance. The present census drops terminal pods, so it cannot supply that yet.
-* Reading nodes and the one named StatefulSet stays opt-in and belongs to the census account alone.
+* UM keeps terminal and deleting pods in the raw inventory. It checks the registered node UID, Ready heartbeat and taints and requires the exact container termination or a fresh challenge to an endorsed same-pod successor. CD matches that successor to its own registered container and start. Without authenticated runtime confirmation an absent UID stays blocked, even on a Ready node.
+* UM brackets the broker scan with a stable StatefulSet and its owned, ready revision. DM brackets CONNZ with per-server topology reports. Each system response must identify the expected pod UID from the downward API. Leaf connections, gateways, incomplete meshes and external routes block the look. Qualified publishers use the instance Service even on reconnect.
+* These inputs do not authenticate a remote observation. The operator action, authenticated transport and registry issuer remain prerequisites for clearance. An old or unmarked response cannot establish absence.
 
 These are point-in-time observations. A command issued before switch-on may still arrive just after it. No observation authorizes enforcement or tenant-token reuse.
 

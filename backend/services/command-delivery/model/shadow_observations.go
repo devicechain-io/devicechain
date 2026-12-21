@@ -73,6 +73,16 @@ func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB
 			}
 			return errReviewGone
 		}
+		var pin shadowPublisher
+		res := tx.Where("boot_id = ? AND pod_uid = ?", id, boot.PodUID).Limit(1).Find(&pin)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 || !pin.Complete() {
+			return errors.New("publisher registration lacks a verified container binding")
+		}
+		boot.Registered = pin.PublisherIdentity
+		boot.Registered.ContainerStartedAt = boot.Registered.ContainerStartedAt.UTC()
 		boot.StartedAt = boot.StartedAt.UTC()
 		raw, err := json.Marshal(boot)
 		if err != nil {
@@ -134,7 +144,7 @@ func (s shadowReview) begin(ctx context.Context, id string) (cj.ShadowLook, erro
 		if gone.Error != nil {
 			return gone.Error
 		}
-		look = cj.ShadowLook{ShadowBoot: b.ShadowBoot, NodeName: b.NodeName, LookID: r.LookID}
+		look = cj.ShadowLook{ShadowBoot: b.ShadowBoot, NodeName: b.NodeName, Registered: b.Registered, LookID: r.LookID}
 		return nil
 	})
 	if err != nil {
@@ -147,48 +157,31 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 	if e.ShadowLook != look {
 		return errors.New("missing or stale pod inventory, check census permissions and repeat")
 	}
-	if !e.NodeReady || e.NodeUID == "" {
+	if !look.Registered.Complete() || !e.NodeReady || e.NodeUID != look.Registered.NodeUID {
 		return fmt.Errorf("confirm node %s is reachable and Ready and the census can read it", look.NodeName)
 	}
 	switch e.PodState {
 	case "UID_ABSENT":
-		if e.ContainerID != "" || e.LiveKeyID != "" {
-			return errors.New("pod absence conflicts with a reported container or process, repeat the pod census")
-		}
+		return errors.New("pod absence needs authenticated runtime confirmation from the original node")
 	case "POD_TERMINATED":
-		if e.ContainerID == "" || e.LiveKeyID != "" {
+		if e.ContainerID != look.Registered.ContainerID || !e.ContainerStartedAt.Equal(look.Registered.ContainerStartedAt) || e.LiveKeyID != "" {
 			return errors.New("verify termination of the command container and repeat the pod census")
 		}
 	case "RESTARTED":
-		if e.Restarts < 1 || e.ContainerID == "" || e.LiveKeyID == "" || e.LiveKeyID == look.BootID {
+		if e.Restarts < 1 || e.ContainerID == look.Registered.ContainerID || !e.ContainerStartedAt.After(look.Registered.ContainerStartedAt) || e.ContainerID == "" || e.LiveKeyID == "" || e.LiveKeyID == look.BootID {
 			return errors.New("verify a different process key in the restarted container or wait for pod termination")
 		}
 	default:
 		return fmt.Errorf("pod %s may still be publishing, wait for termination or a verified restart", look.PodName)
 	}
-	if e.Replicas < 1 || len(e.BrokerPods) != e.Replicas {
+	if e.StatefulSetUID == "" || e.Replicas < 1 || len(e.BrokerPods) != e.Replicas {
 		return errors.New("check access to the dc-nats StatefulSet and wait for all expected pods")
 	}
-	if e.Broker.BootID != look.BootID || e.Broker.LookID != look.LookID || len(e.Broker.Servers) != e.Replicas {
-		return errors.New("restore replies from every expected broker and repeat the census")
-	}
-	pods, servers := map[string]bool{}, map[string]bool{}
-	for i := range e.Replicas {
-		name := fmt.Sprintf("dc-nats-%d", i)
-		uid, answer := e.BrokerPods[name], e.Broker.Servers[name]
-		if uid == "" || pods[uid] || answer.ID == "" || servers[answer.ID] || answer.Connections < 0 {
-			return fmt.Errorf("verify the pod and server identity for %s and retry after the rollout", name)
-		}
-		pods[uid], servers[answer.ID] = true, true
-		if !answer.Absent {
-			return fmt.Errorf("wait for command-delivery/%s to disconnect from %s and repeat both looks", look.BootID, name)
-		}
-	}
-	return nil
+	return e.Broker.Check(look, e.BrokerPods)
 }
 
 func sameShadowServers(a, b cj.ShadowCensusObservation) bool {
-	return a.NodeUID == b.NodeUID && maps.Equal(a.BrokerPods, b.BrokerPods) &&
+	return a.StatefulSetUID == b.StatefulSetUID && a.NodeUID == b.NodeUID && maps.Equal(a.BrokerPods, b.BrokerPods) &&
 		maps.EqualFunc(a.Broker.Servers, b.Broker.Servers, func(x, y cj.ShadowServerObservation) bool { return x.ID == y.ID })
 }
 
@@ -197,7 +190,7 @@ func sameShadowServers(a, b cj.ShadowCensusObservation) bool {
 func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 	var blocked error
 	err := s.locked(ctx, look.BootID, func(tx *gorm.DB, b shadowBoot, r *shadowObservation, _ time.Time) error {
-		if r.State != "CHECKING" || r.LookID != look.LookID || look.ShadowBoot != b.ShadowBoot || look.NodeName != b.NodeName {
+		if r.State != "CHECKING" || r.LookID != look.LookID || look.ShadowBoot != b.ShadowBoot || look.Registered != b.Registered || look.NodeName != b.NodeName {
 			return errReviewChanged
 		}
 		blocked = checkShadowLook(look, e)
@@ -207,7 +200,9 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 			var matches int64
 			if err := tx.Model(&shadowBoot{}).
 				Where("boot_id = ? AND process_key_id = ? AND pod_uid = ? AND pod_name = ? AND node_name = ?",
-					e.LiveKeyID, e.LiveKeyID, b.PodUID, b.PodName, b.NodeName).Count(&matches).Error; err != nil {
+					e.LiveKeyID, e.LiveKeyID, b.PodUID, b.PodName, b.NodeName).
+				Where("boot_id IN (?)", tx.Model(&shadowPublisher{}).Select("boot_id").
+					Where("pod_uid = ? AND node_uid = ? AND container_id = ? AND container_started_at = ?", b.PodUID, e.NodeUID, e.ContainerID, e.ContainerStartedAt)).Count(&matches).Error; err != nil {
 				return err
 			}
 			if matches != 1 {
@@ -239,7 +234,7 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 		}
 		var first cj.ShadowCensusObservation
 		if json.Unmarshal([]byte(r.FirstLook), &first) != nil || first.LookID == "" || first.LookID == look.LookID ||
-			first.ShadowBoot != b.ShadowBoot || first.NodeName != b.NodeName || checkShadowLook(first.ShadowLook, first) != nil {
+			first.ShadowBoot != b.ShadowBoot || first.Registered != b.Registered || first.NodeName != b.NodeName || checkShadowLook(first.ShadowLook, first) != nil {
 			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
 			blocked = errors.New("stored observation is incomplete or mismatched, repeat both looks")
 			return nil

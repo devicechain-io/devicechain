@@ -16,24 +16,30 @@ import (
 
 func cleanShadowLook(look cj.ShadowLook) cj.ShadowCensusObservation {
 	e := cj.ShadowCensusObservation{
-		ShadowLook: look, NodeUID: "node-uid", NodeReady: true, PodState: "UID_ABSENT",
+		ShadowLook: look, NodeUID: "node-uid", NodeReady: true, PodState: "POD_TERMINATED", ContainerID: look.Registered.ContainerID, ContainerStartedAt: look.Registered.ContainerStartedAt, StatefulSetUID: "set",
 		Replicas: 3, BrokerPods: map[string]string{},
-		Broker: cj.ShadowBrokerObservation{BootID: look.BootID, LookID: look.LookID, Servers: map[string]cj.ShadowServerObservation{}},
+		Broker: cj.ShadowBrokerObservation{Direct: true, BootID: look.BootID, LookID: look.LookID, Servers: map[string]cj.ShadowServerObservation{}},
 	}
 	for i := range 3 {
 		name := fmt.Sprintf("dc-nats-%d", i)
 		e.BrokerPods[name] = "pod-" + name
-		e.Broker.Servers[name] = cj.ShadowServerObservation{ID: "server-" + name, Connections: 2, Absent: true}
+		e.Broker.Servers[name] = cj.ShadowServerObservation{PodUID: "pod-" + name, ID: "server-" + name, Connections: 2, Absent: true}
 	}
 	return e
+}
+
+func seedPublisher(t *testing.T, db *gorm.DB, b cj.ShadowBoot) {
+	t.Helper()
+	require.NoError(t, db.Create(&shadowPublisher{b.BootID, b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}).Error)
 }
 
 func reviewFixture(t *testing.T) (shadowReview, string, *time.Time) {
 	t.Helper()
 	api := newCampaignTestApi(t)
 	db := api.RDB.Database
-	require.NoError(t, db.AutoMigrate(&shadowBoot{}, &shadowObservation{}))
+	require.NoError(t, db.AutoMigrate(&shadowBoot{}, &shadowObservation{}, &shadowPublisher{}))
 	b := registerTestBoot(t, api, "old", "v2")
+	seedPublisher(t, db, b)
 	now := time.Date(2031, 1, 2, 3, 4, 5, 0, time.UTC)
 	return shadowReview{db, func() time.Time { return now }}, b.BootID, &now
 }
@@ -70,10 +76,20 @@ func TestShadowObservationBlockers(t *testing.T) {
 		"still live key": func(e *evidence) {
 			e.PodState, e.Restarts, e.ContainerID, e.LiveKeyID = "RESTARTED", 1, "container", e.BootID
 		},
-		"unknown key":         func(e *evidence) { e.PodState, e.Restarts, e.ContainerID = "RESTARTED", 1, "container" },
-		"unknown container":   func(e *evidence) { e.PodState, e.Restarts, e.LiveKeyID = "RESTARTED", 1, "next" },
-		"no restart":          func(e *evidence) { e.PodState, e.ContainerID, e.LiveKeyID = "RESTARTED", "container", "next" },
-		"missing termination": func(e *evidence) { e.PodState = "POD_TERMINATED" },
+		"unknown key":       func(e *evidence) { e.PodState, e.Restarts, e.ContainerID = "RESTARTED", 1, "container" },
+		"unknown container": func(e *evidence) { e.PodState, e.Restarts, e.LiveKeyID = "RESTARTED", 1, "next" },
+		"no restart":        func(e *evidence) { e.PodState, e.ContainerID, e.LiveKeyID = "RESTARTED", "container", "next" },
+		"force deleted":     func(e *evidence) { e.PodState = "UID_ABSENT"; e.ContainerID = ""; e.ContainerStartedAt = time.Time{} },
+		"other termination": func(e *evidence) { e.ContainerID = "peer" },
+		"other start":       func(e *evidence) { e.ContainerStartedAt = e.ContainerStartedAt.Add(time.Second) },
+		"unmarked":          func(e *evidence) { e.Broker.Direct = false },
+		"missing set":       func(e *evidence) { e.StatefulSetUID = "" },
+		"other ordinal uid": func(e *evidence) {
+			a := e.Broker.Servers["dc-nats-1"]
+			a.PodUID = "other"
+			e.Broker.Servers["dc-nats-1"] = a
+		},
+		"missing termination": func(e *evidence) { e.ContainerID = "" },
 		"no expected count":   func(e *evidence) { e.Replicas = 0; e.BrokerPods = nil; e.Broker.Servers = nil },
 		"missing broker pod":  func(e *evidence) { delete(e.BrokerPods, "dc-nats-2") },
 		"partition":           func(e *evidence) { delete(e.Broker.Servers, "dc-nats-2") },
@@ -93,7 +109,14 @@ func TestShadowObservationBlockers(t *testing.T) {
 			e.Broker.Servers["dc-nats-2"] = a
 		},
 		"broker pod replaced": func(e *evidence) { e.BrokerPods["dc-nats-1"] = "new" },
-		"node replaced":       func(e *evidence) { e.NodeUID = "new" },
+		"set replaced":        func(e *evidence) { e.StatefulSetUID = "replacement" },
+		"broker replaced with matching response": func(e *evidence) {
+			e.BrokerPods["dc-nats-1"] = "new"
+			a := e.Broker.Servers["dc-nats-1"]
+			a.PodUID = "new"
+			e.Broker.Servers["dc-nats-1"] = a
+		},
+		"node replaced": func(e *evidence) { e.NodeUID = "new" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, id, now := reviewFixture(t)
@@ -103,7 +126,13 @@ func TestShadowObservationBlockers(t *testing.T) {
 			require.NoError(t, err)
 			e := cleanShadowLook(second)
 			plant(&e)
-			if name != "node replaced" && name != "broker pod replaced" && name != "server replaced" {
+			if e.PodState == "RESTARTED" {
+				e.ContainerStartedAt = e.ContainerStartedAt.Add(time.Minute)
+				if name == "unknown container" {
+					e.ContainerID = ""
+				}
+			}
+			if name != "server replaced" && name != "set replaced" && name != "broker replaced with matching response" {
 				require.Error(t, checkShadowLook(second, e), "must also refuse as a first observation")
 			}
 			require.Error(t, s.finish(t.Context(), second, e))
@@ -220,15 +249,18 @@ func TestShadowObservationRestart(t *testing.T) {
 	wrong, err := s.begin(ctx, id)
 	require.NoError(t, err)
 	mismatch := cleanShadowLook(wrong)
+	mismatch.ContainerStartedAt = mismatch.ContainerStartedAt.Add(time.Minute)
 	mismatch.PodState, mismatch.Restarts, mismatch.ContainerID, mismatch.LiveKeyID = "RESTARTED", 1, "current", "peer"
 	require.ErrorContains(t, s.finish(ctx, wrong, mismatch), "no matching registration")
 	require.Nil(t, reviewRecord(t, s.db, id, 1).FirstAt)
 	b.BootID, b.ProcessKeyID = "next", "next"
 	require.NoError(t, s.db.Create(&b).Error)
+	require.NoError(t, s.db.Create(&shadowPublisher{"next", b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "current", ContainerStartedAt: mismatch.ContainerStartedAt}}).Error)
 	for i := range 2 {
 		look, err := s.begin(ctx, id)
 		require.NoError(t, err)
 		e := cleanShadowLook(look)
+		e.ContainerStartedAt = mismatch.ContainerStartedAt
 		e.PodState, e.Restarts, e.ContainerID, e.LiveKeyID = "RESTARTED", 1, "current", "next"
 		err = s.finish(ctx, look, e)
 		if i == 0 {
@@ -281,6 +313,7 @@ func TestShadowObservationDropsAbandonedReviews(t *testing.T) {
 	for _, name := range []string{"left", "waiting", "next"} {
 		b.BootID, b.ProcessKeyID = name, name
 		require.NoError(t, s.db.Create(&b).Error)
+		seedPublisher(t, s.db, b.ShadowBoot)
 	}
 	for range 2 { // clear one, so that its audit must survive
 		look, err := s.begin(ctx, id)
@@ -300,4 +333,108 @@ func TestShadowObservationDropsAbandonedReviews(t *testing.T) {
 		states[r.BootID] = r.State
 	}
 	require.Equal(t, map[string]string{id: "OBSERVED", "waiting": "WAITING", "next": "CHECKING"}, states)
+}
+
+func TestShadowPinRequired(t *testing.T) {
+	s, id, _ := reviewFixture(t)
+	for _, column := range []string{"node_uid", "pod_uid", "container_id", "container_started_at", "legacy"} {
+		t.Run(column, func(t *testing.T) {
+			tx := s.db
+			var pin shadowPublisher
+			require.NoError(t, tx.Take(&pin).Error)
+			original := pin
+			if column == "legacy" {
+				require.NoError(t, tx.Delete(&pin).Error)
+			} else {
+				var v any = ""
+				if column == "container_started_at" {
+					v = time.Time{}
+				}
+				require.NoError(t, tx.Model(&pin).UpdateColumn(column, v).Error)
+			}
+			_, err := s.begin(t.Context(), id)
+			require.ErrorContains(t, err, "binding")
+			if column != "legacy" {
+				require.NoError(t, tx.Save(&original).Error)
+			}
+		})
+	}
+}
+
+func TestPublisherRegistrationAtomic(t *testing.T) {
+	api := newCampaignTestApi(t)
+	db := api.RDB.Database
+	require.NoError(t, db.AutoMigrate(&shadowBoot{}))
+	b := shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: "boot", PodUID: "pod", PodName: "cd"}, NodeName: "node", ProcessKeyID: "boot"}
+	pin := cj.PublisherIdentity{NodeUID: "uid", ContainerID: "old", ContainerStartedAt: time.Now().UTC()}
+	require.Error(t, insertShadowBoot(db, b, pin))
+	var count int64
+	require.NoError(t, db.Model(&shadowBoot{}).Count(&count).Error)
+	require.Zero(t, count, "pin write failure must roll back boot")
+	require.NoError(t, db.AutoMigrate(&shadowPublisher{}))
+	for _, fault := range []string{"pod", "node", "key", "partial"} {
+		row, p := b, pin
+		switch fault {
+		case "pod":
+			row.PodUID = ""
+		case "node":
+			row.NodeName = ""
+		case "key":
+			row.ProcessKeyID = "other"
+		case "partial":
+			p.NodeUID = ""
+		}
+		require.Error(t, insertShadowBoot(db, row, p), fault)
+	}
+	require.NoError(t, insertShadowBoot(db, b, pin))
+	var got shadowPublisher
+	require.NoError(t, db.Take(&got).Error)
+	require.Equal(t, shadowPublisher{b.BootID, b.PodUID, pin}, got)
+}
+
+func TestSuccessorMustMatchRegistration(t *testing.T) {
+	for _, fault := range []string{"node", "container", "started", "unbound", "same container", "older", "pod", "same key"} {
+		t.Run(fault, func(t *testing.T) {
+			s, id, _ := reviewFixture(t)
+			var b shadowBoot
+			require.NoError(t, s.db.Take(&b).Error)
+			l, err := s.begin(t.Context(), id)
+			require.NoError(t, err)
+			e := cleanShadowLook(l)
+			e.PodState, e.LiveKeyID, e.Restarts, e.ContainerID = "RESTARTED", "next", 1, "current"
+			e.ContainerStartedAt = e.ContainerStartedAt.Add(time.Minute)
+			if fault == "same container" {
+				e.ContainerID = l.Registered.ContainerID
+			}
+			if fault == "older" {
+				e.ContainerStartedAt = l.Registered.ContainerStartedAt
+			}
+			if fault == "same key" {
+				e.LiveKeyID = l.BootID
+			}
+			b.BootID, b.ProcessKeyID = "next", "next"
+			require.NoError(t, s.db.Create(&b).Error)
+			pin := shadowPublisher{"next", l.PodUID, cj.PublisherIdentity{NodeUID: e.NodeUID, ContainerID: e.ContainerID, ContainerStartedAt: e.ContainerStartedAt}}
+			switch fault {
+			case "node":
+				pin.NodeUID = "other"
+			case "container":
+				pin.ContainerID = "other"
+			case "started":
+				pin.ContainerStartedAt = pin.ContainerStartedAt.Add(time.Minute)
+			case "pod":
+				pin.PodUID = "different"
+			}
+			if fault != "unbound" {
+				require.NoError(t, s.db.Create(&pin).Error)
+			}
+			err = s.finish(t.Context(), l, e)
+			if fault == "older" || fault == "same container" || fault == "same key" {
+				require.ErrorContains(t, err, "different process")
+			} else {
+				require.ErrorContains(t, err, "no matching registration")
+			}
+			require.Equal(t, "RETRY", reviewRecord(t, s.db, id, 1).State)
+		})
+	}
 }
