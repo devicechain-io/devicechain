@@ -7,7 +7,7 @@ import type { WidgetInstance } from '@devicechain/dashboards';
 import { css, fontVar, optString, spaceVar, useWidgetSelect, viewerLocale } from '@devicechain/widget-sdk';
 import type { ReactNode } from 'react';
 
-import { openBoardLabel, useOpenBoard } from './board-navigation';
+import { useDeviceNavigation } from './board-navigation';
 
 // Keep the entity selector's prompts in its lazy chunk.
 function deviceSelectLabel(token: string): string {
@@ -21,28 +21,28 @@ function deviceSelectLabel(token: string): string {
 
 export function DeviceDrill({ widget, children, boardLink = true }: { widget: WidgetInstance; children: ReactNode; boardLink?: boolean }) {
   const select = useWidgetSelect();
-  const openBoard = useOpenBoard(widget);
+  const navigation = useDeviceNavigation(widget);
   const slot = optString(widget.options, 'selectionTarget')?.trim();
   // A resolved slot can supply a device. A group, anchor or unbound widget cannot pick one.
   if (!select || !slot || widget.datasource?.kind !== 'device') return children;
   const { deviceToken } = widget.datasource;
   if (!isValidToken(deviceToken)) return children;
   const choose = () => select({ slot, binding: { kind: 'device', deviceToken } });
-  const linked = boardLink && openBoard;
+  const linked = boardLink && navigation;
 
   return (
     <div style={{ display: 'grid', gridTemplateRows: 'minmax(0, 1fr) auto', height: '100%', minWidth: 0 }}>
       {children}
       <Button
         type="button"
-        onClick={linked ? () => linked(deviceToken) : choose}
+        onClick={linked ? () => linked.run(deviceToken) : choose}
         style={{
           fontSize: fontVar('sm'), color: css('foreground'), background: css('card'),
           border: `1px solid ${css('border')}`, margin: spaceVar(1), padding: spaceVar(1),
           cursor: 'pointer', overflowWrap: 'anywhere',
         }}
       >
-        {linked ? openBoardLabel() : deviceSelectLabel(deviceToken)}
+        {linked ? linked.label : deviceSelectLabel(deviceToken)}
       </Button>
     </div>
   );

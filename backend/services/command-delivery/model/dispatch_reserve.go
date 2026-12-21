@@ -92,6 +92,9 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	// Authenticate before any remote read. The reservation locks the gate
 	// again, and its deadline never passes the window verified here.
 	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
+		if err := controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(ctx)), g.TenantId); err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
 		if g.State != h.ReserveRequires || g.Sequence != b.GateSequence {
 			return errControlDeferred
 		}

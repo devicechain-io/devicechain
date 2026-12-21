@@ -70,11 +70,9 @@ export interface BoundDevices {
   dismiss: () => void;
   // Ask again (the check failed rather than the device being absent).
   retry: () => void;
-}
-
-interface InventoryBindingControls {
   /** Clear a view's device pick, including any authored default for that slot. */
   clear: (slot: string) => void;
+  /** The bindings with every slot cleared by `clear` removed. */
   withoutClears: (bindings: Record<string, SlotBinding>) => Record<string, SlotBinding>;
 }
 
@@ -97,7 +95,7 @@ export function useBoundDevices({
   // False while the board is being edited: the overlay is empty then, and an empty overlay must
   // not strip the link out of the address the author will return to.
   enabled?: boolean;
-}): BoundDevices & InventoryBindingControls {
+}): BoundDevices {
   // The check that is read on the first render so a link never paints the board's defaults first.
   // The overlay, with the `bind.*` slice of the address it was last made to agree with. They move
   // together because the write-back below must only run while the address has not moved ahead of

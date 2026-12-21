@@ -10,9 +10,11 @@
 
 export * from './broadcast';
 export * from './broadcast-director';
+export * from './dashboard-states';
 
 export type {
   DashboardDefinition,
+  DashboardState,
   BoardTimeRange,
   Canvas,
   CanvasBackground,
@@ -168,6 +170,7 @@ export {
   UNKNOWN_WIDGET_TYPE,
   CURRENT_SCHEMA_VERSION,
   PALETTE_SCHEMA_VERSION,
+  STATES_SCHEMA_VERSION,
   PLACEMENT_ANCHORS,
   PLACEMENT_MODES,
   RESERVED_PLACEMENT_MODES,
@@ -194,7 +197,7 @@ export {
 export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
-export type { MapEntityLocation, MapEntityLocations } from './map-entities';
+export type { MapEntityLocation, MapEntityLocations, MapGeofence } from './map-entities';
 export type { IncidentPage, PresenceTransition } from './internal/incident-reads';
 export { BoardRefresh, type BoardFreshness } from './board-refresh';
 

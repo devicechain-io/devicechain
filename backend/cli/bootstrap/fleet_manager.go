@@ -516,6 +516,11 @@ func uninstallFleetManager(ctx context.Context, cfg *action.Configuration, clust
 	if err := recheckObserver(ctx, cluster, cfg, namespace, snapshot, false); err != nil {
 		return err
 	}
+	if c, ok := cluster.(dynamicFleetCluster); ok {
+		if err := c.noRetainedProvider(ctx, namespace); err != nil {
+			return err
+		}
+	}
 	if _, err := un.Run(FleetManagerReleaseName); err != nil {
 		return fmt.Errorf("uninstalling release %s in namespace %s: %w", FleetManagerReleaseName, namespace, err)
 	}

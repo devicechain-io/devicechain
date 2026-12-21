@@ -209,8 +209,13 @@ func readObserver(ctx context.Context, cluster fleetClusterState, cfg *action.Co
 		if err != nil {
 			return snapshot, op, err
 		}
-		if op.Phase != "" && op.Phase != completedPhase {
-			return snapshot, op, op.conflict()
+		if op.Phase != "" {
+			if op.Phase != completedPhase {
+				return snapshot, op, op.conflict()
+			}
+			if !dryRun {
+				return snapshot, op, errors.New("provider state retained. Use dcctl fleet-manager provider commands and keep the observer in place")
+			}
 		}
 	}
 	snapshot.revisions = make(map[int]*release.Release, len(history))
@@ -228,7 +233,7 @@ func guardObserver(ctx context.Context, cluster fleetClusterState, cfg *action.C
 	if err != nil {
 		return snapshot, err
 	}
-	advice := "This dcctl has no provider " + verb + " command. Leave the release in place"
+	advice := "There is no provider " + verb + " command for unverified releases. Leave the release in place"
 	if verb == "upgrade" && op.Phase == completedPhase {
 		advice = "Use dcctl fleet-manager provider upgrade for an installed console"
 	}

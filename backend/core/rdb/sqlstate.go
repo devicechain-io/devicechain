@@ -15,6 +15,10 @@ func SQLState(err error) string {
 	return ""
 }
 
+// IsInvalidPassword reports invalid_password. A general authorization
+// failure cannot prove that a retired password was rejected.
+func IsInvalidPassword(err error) bool { return SQLState(err) == "28P01" }
+
 // IsLockNotAvailable reports lock_not_available, including lock_timeout.
 func IsLockNotAvailable(err error) bool { return SQLState(err) == "55P03" }
 

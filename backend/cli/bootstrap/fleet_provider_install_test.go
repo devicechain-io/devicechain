@@ -255,6 +255,50 @@ func TestProviderInstallExternalCallback(t *testing.T) {
 	}
 }
 
+// A reattachment or restored install refuses the one-time enrollment
+// password, so its dry run must not demand one.
+func TestProviderInstallDryRunMatchesRetainedReattach(t *testing.T) {
+	p := providerInstallTestPlan()
+	console, problems := p.installProblems(p.Namespace)
+	require.Empty(t, problems)
+	receipt := func(kind, phase string) *corev1.ConfigMap {
+		raw, err := json.Marshal(providerReceipt{Operation: providerOperation{Kind: kind, Request: "x", Phase: phase}})
+		require.NoError(t, err)
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lifecycleName, Namespace: p.Namespace}, Data: map[string]string{lifecycleKey: string(raw)}}
+	}
+	for _, tc := range []struct {
+		name     string
+		cm       *corev1.ConfigMap
+		retained bool
+	}{
+		{"no receipt", nil, false},
+		{"installed", receipt("install", completedPhase), false},
+		{"uninstalling", receipt("uninstall", "private"), false},
+		{"uninstalled", receipt("uninstall", completedPhase), true},
+		{"restored", receipt("restore", completedPhase), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := fake.NewClientset()
+			if tc.cm != nil {
+				require.NoError(t, k.Tracker().Add(tc.cm))
+			}
+			require.Equal(t, tc.retained, providerRetained(t.Context(), k, p.Namespace))
+			o := providerInstallTestOptions(t, p)
+			o.retained = tc.retained
+			withFile := errors.Join(o.inputProblems(p, true, console)...)
+			o.TemporaryFile = ""
+			without := errors.Join(o.inputProblems(p, true, console)...)
+			if tc.retained {
+				require.ErrorContains(t, withFile, "--temporary-file")
+				require.NoError(t, without)
+			} else {
+				require.NoError(t, withFile)
+				require.ErrorContains(t, without, "--temporary-file")
+			}
+		})
+	}
+}
+
 func TestProviderInstallRequiresEachStampedImage(t *testing.T) {
 	for _, name := range []string{"operator", "fleet-provider", "user-management", "dc-nats-server", "frontend"} {
 		t.Run(name, func(t *testing.T) {

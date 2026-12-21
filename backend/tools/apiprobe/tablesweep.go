@@ -424,12 +424,18 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.command_dispatch_gates":        "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
 	"command-delivery.command_dispatch_reservations": "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
 	"command-delivery.control_handoff_receipts":      "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+	"command-delivery.control_activation_undo":       "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
+	"command-delivery.control_activation_aborts":     "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
+	"command-delivery.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
 	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
 
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +
 		"coordinator: no served policy change can prepare an epoch.",
 	"device-management.control_activation_identities": "DM activation identity is written only by the unserved signed coordinator. Ordinary configuration writes cannot stage a tenant.",
+	"device-management.control_activation_undo":       "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
+	"device-management.control_activation_aborts":     "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
+	"device-management.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
 	"device-management.control_activation_releases":   "DM release proofs require signed coordinator authorization. Ordinary configuration writes cannot release a tenant.",
 	"device-management.control_hold_intents": "a control hold waiting for commands already being sent to finish. " +
 		"A row exists only while a tenant is enforced, and this release enforces nothing.",

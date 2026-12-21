@@ -26,12 +26,15 @@ func installReleasedCommandOwner(t *testing.T, db *gorm.DB, epoch, revision int6
 	now := time.Now().UTC()
 	b := controljournal.ActivationBinding{TenantId: "acme", Incarnation: 1, ErasureEpoch: new(int64),
 		Epoch: epoch, Revision: revision, RequestID: fmt.Sprint(epoch), Target: control.ModeEnforce}
+	binding, err := b.Canonical()
+	require.NoError(t, err)
+	hash := sha256.Sum256(binding)
 	h := sha256.Sum256([]byte("signed"))
 	require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandIdentity{}).Error)
 	require.NoError(t, db.Where("tenant_id = ? AND epoch = ?", "acme", epoch).Delete(&commandRelease{}).Error)
-	require.NoError(t, db.Create(&commandIdentity{ActivationBinding: b, BindingHash: h[:], State: controljournal.OwnerReleased,
+	require.NoError(t, db.Create(&commandIdentity{ActivationBinding: b, BindingHash: hash[:], State: controljournal.OwnerReleased,
 		PreparedAt: now, CommittedAt: &now, ReleasedAt: &now}).Error)
-	require.NoError(t, db.Create(&commandRelease{ActivationBinding: b, BindingHash: h[:], ReleaseHash: h[:],
+	require.NoError(t, db.Create(&commandRelease{ActivationBinding: b, BindingHash: hash[:], ReleaseHash: h[:],
 		Authorization: []byte("signed"), ReleasedAt: now}).Error)
 }
 
@@ -40,7 +43,7 @@ func TestClaimsV20CDOwner(t *testing.T) {
 	db := api.RDB.DB(ctx)
 	op := commandOperation{Binding: controljournal.ActivationBinding{TenantId: "acme", Incarnation: 1,
 		ErasureEpoch: new(int64), Epoch: 18, Revision: 4, Target: control.ModeShadow, RequestID: "return"},
-		Phase: controljournal.OwnerPrepared, SignedBinding: []byte("binding"), Deadline: time.Now().Add(time.Minute)}
+		Phase: controljournal.OwnerPrepared, Deadline: time.Now().Add(time.Minute)}
 	apply := func() error { _, err := api.applyCommandOperation(ctx, op); return err }
 	require.NoError(t, apply())
 	require.NoError(t, apply())
@@ -407,4 +410,42 @@ func commandReleaseFor(t *testing.T, proof controljournal.ActivationProof) []byt
 	evidence, err := controljournal.SignActivationEvidence(controljournal.PurposeReleaseAuthorization, ed25519.NewKeyFromSeed(make([]byte, 32)), payload)
 	require.NoError(t, err)
 	return evidence
+}
+
+// A writer from the previous release does not take the stage interlock: during a rolling upgrade
+// it can copy user-management's committed SHADOW return into the projection before this owner
+// commits. The stage still fences dispatch, so the owner finishes the return instead of refusing
+// COMMIT on every retry. Anything else ahead of the stage still refuses.
+func TestClaimsV20CDCommitsAReturnAnOldWriterAlreadyCopied(t *testing.T) {
+	for _, plant := range []string{"copied", "enforce", "ahead"} {
+		t.Run(plant, func(t *testing.T) {
+			api, ctx := commandActivationFixture(t)
+			db := api.RDB.DB(ctx)
+			op := commandOperation{Binding: controljournal.ActivationBinding{TenantId: "acme", Incarnation: 1,
+				ErasureEpoch: new(int64), Epoch: 18, Revision: 4, Target: control.ModeShadow, RequestID: "return"},
+				Phase: controljournal.OwnerPrepared, Deadline: time.Now().Add(time.Minute)}
+			apply := func() error { _, err := api.applyCommandOperation(ctx, op); return err }
+			require.NoError(t, apply())
+			copied := map[string]any{"effective": control.ModeShadow, "requested": control.ModeShadow, "revision": 4, "activation_epoch": nil}
+			switch plant {
+			case "enforce":
+				copied = map[string]any{"revision": 4}
+			case "ahead":
+				copied["revision"] = 5
+			}
+			require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").Updates(copied).Error)
+			op.Phase = controljournal.OwnerCommitted
+			if plant != "copied" {
+				require.ErrorIs(t, apply(), errControlDeferred)
+				return
+			}
+			require.NoError(t, apply())
+			require.NoError(t, apply(), "a retry")
+			op.Phase, op.Authorization = controljournal.OwnerReleased, []byte("signed release")
+			require.NoError(t, apply())
+			active, err := api.commandActivation(db)
+			require.NoError(t, err)
+			require.False(t, active.Verified)
+		})
+	}
 }

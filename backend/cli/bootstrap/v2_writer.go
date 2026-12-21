@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -179,8 +180,17 @@ func (b *bridgeWriterCheck) drained(ctx context.Context, ns, stamp string) (bool
 		}
 		found = true
 		if zero || pod.Annotations[restartedAt] != stamp {
-			return false, "waiting for old pod " + pod.Name + " to exit", nil
+			return false, "waiting for old pod " + pod.Name + " (" + podController(pod) + ") to exit", nil
 		}
 	}
 	return zero || found, "waiting for a replacement pod", nil
+}
+
+// podController names what keeps a pod running, so an operator can tell one of
+// device-management's own ReplicaSets from a copy someone else made with its label.
+func podController(pod *corev1.Pod) string {
+	if ref := metav1.GetControllerOf(pod); ref != nil {
+		return "owned by " + ref.Kind + " " + ref.Name
+	}
+	return "no controller"
 }

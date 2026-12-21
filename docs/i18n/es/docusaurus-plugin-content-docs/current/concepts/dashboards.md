@@ -12,8 +12,17 @@ Disponible: el editor de lienzo (canvas), con deshacer y rehacer, duplicar, y co
 Planeado: selectores de fuente de datos con recorrido del grafo de relaciones, edición del diseño por punto de quiebre y más widgets.
 :::
 
-Para abrir un panel de detalle, configura **Token del panel publicado** y **Ranura de dispositivo en el panel de destino** en un widget compatible.
-Una fila de tabla, un marcador del mapa o una tarjeta puede abrir ese panel publicado con el dispositivo elegido en la ranura.
+## Navegar a un detalle dentro del panel {#dashboard-states}
+
+Abre **Estados** en el editor de la consola y añade un estado para la vista de detalle. Cada estado tiene sus propios widgets, y todos comparten la configuración de cuadrícula y la apariencia del panel. Para mostrar el dispositivo seleccionado, configura un widget de detalle con una ranura de dispositivo y elígela en **Ranura para el dispositivo seleccionado**. Los demás widgets de detalle pueden reutilizarla con **Usar el dispositivo seleccionado**.
+
+Vuelve a **Resumen**, selecciona una tabla, una tabla de flota, una tabla de alarmas, un mapa o una tarjeta de último valor, y configura **Abrir estado al seleccionar un dispositivo**. Usa **Probar la navegación de detalle** para ensayar con datos sintéticos. En la consola y en `/dash`, **Atrás** o la ruta de navegación devuelve a un estado anterior. La URL guarda la ruta y los dispositivos seleccionados. Al abrirla se vuelve a comprobar el acceso a los dispositivos. Para abrir otro panel publicado, usa **Token del panel publicado** y **Ranura de dispositivo en el panel de destino**.
+
+En un enlace público, una tarjeta de último valor puede abrir un estado de detalle con los widgets que admite el visor público. El enlace fija los estados accesibles y solo muestra pares de dispositivo y medida que ya aparecen en el resumen. **Copiar enlace de detalle** copia la URL del estado actual con la credencial en el fragmento.
+
+## Diseño de página completa {#full-page-layout}
+
+En **Diseño de página**, elige **Página completa** para ocupar toda el área visible y ocultar los controles de la aplicación. El panel conserva el aspecto Depth y muestra la ruta de navegación al abrir un detalle. **Salir de la página completa** devuelve a la vista estándar en la consola o en `/dash` con sesión iniciada. Las emisiones conservan el diseño de sus escenas en modo quiosco.
 
 ## El lienzo
 
@@ -97,6 +106,10 @@ El widget de mapa renderiza las posiciones de los dispositivos sobre el **mapa b
 Si ningún nivel tiene una fuente de teselas —un operador definió el valor por defecto de la instancia como `{}` y el inquilino no definió nada—, el widget sigue dibujando un mapa real, sobre un mapa base del mundo incorporado con continentes y fronteras de dominio público. Un panel plano con posiciones relativas queda solo para el caso en que el propio motor de mapas no pueda cargarse ni iniciarse, por ejemplo detrás de un proxy que lo bloquea o en un navegador sin WebGL utilizable.
 
 Leer posiciones también requiere la autoridad `location:read`. **No** la otorga la base de solo lectura que recibe cada miembro; consulta [ubicación de dispositivos](../guides/connecting-a-device.md). A quien no la tenga se le indica, en lugar de mostrarle un mapa vacío.
+
+Activa **Agrupar posiciones cercanas** en los ajustes del widget de mapa para agrupar los marcadores de dispositivos al nivel de zoom actual. Abre un grupo numerado con Intro o Espacio para explorar sus dispositivos, incluidos los que comparten coordenadas. Pulsa Escape para volver al mapa. Selecciona un marcador o un dispositivo del grupo para ver cuándo se registró su última posición. Por defecto, las posiciones de hace más de cinco minutos se marcan como desactualizadas. Ajusta **Marcar posiciones como desactualizadas tras (segundos)** a la frecuencia con la que informa la flota. Cada nueva posición actualiza el marcador y conserva la vista actual.
+
+Introduce los **Tokens de geocercas** separados por comas para superponer los límites seleccionados de la configuración actual. Puedes encontrar los tokens en **Geocercas** en la consola. La superposición usa el permiso `device:read` del usuario e indica si un límite no está disponible porque falta la geocerca o el alcance del usuario impide consultarla. Las posiciones de dispositivos siguen sujetas a los permisos de ubicación del usuario.
 
 ### Acciones y permisos
 

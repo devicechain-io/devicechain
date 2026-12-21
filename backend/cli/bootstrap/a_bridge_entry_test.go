@@ -409,10 +409,12 @@ func TestV2DrainsBridgeWritersBeforeHelm(t *testing.T) {
 		old.Name = "terminating"
 		old.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 		old.Finalizers = []string{"test/draining"}
+		// A copy that carries the area label but is not the Deployment's own: the refusal names its owner.
+		old.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "copy-7f9", Controller: new(true)}}
 		require.NoError(t, typed.Tracker().Create(corev1.SchemeGroupVersion.WithResource("pods"), old, ns))
 		retry()
 		err = rolloutWithLoginResize(t.Context(), st, apply)
-		require.ErrorContains(t, err, "old pod terminating")
+		require.ErrorContains(t, err, "waiting for old pod terminating (owned by ReplicaSet copy-7f9) to exit")
 		require.Zero(t, helm)
 		require.Equal(t, 2, patches)
 		require.NoError(t, pods.Delete(t.Context(), old.Name, metav1.DeleteOptions{}))
@@ -634,6 +636,13 @@ func TestBridgeDrainBoundsItsRequests(t *testing.T) {
 		require.ErrorContains(t, b.drain(ctx, &State{Instance: "i"}), "draining old device-management connections")
 		require.Equal(t, writerDrainTimeout, time.Since(start))
 	})
+}
+
+// A bare pod with the area label has nothing that would restart it; say so rather than name no one.
+func TestBridgeDrainNamesAPodWithoutAController(t *testing.T) {
+	pod := bridgeTestPod(deviceWriterArea, "v1.18.1", "")
+	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n", Controller: new(false)}}
+	require.Equal(t, "no controller", podController(pod))
 }
 
 // A killed run can leave a surge pod that has not started. It has no digest to

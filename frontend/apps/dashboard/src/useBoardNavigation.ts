@@ -11,6 +11,7 @@ export function useBoardNavigation(enabled: boolean) {
   // The original board stays with App, including an unsaved paste and its manifest.
   // Each later entry loads its published board under the current viewer's credentials.
   const serial = useRef(0);
+  const currentId = useRef(0);
   const [entry, setEntry] = useState<{ id: number; search: string }>();
   const [result, setResult] = useState<{ id: number; value: Awaited<ReturnType<typeof loadPublishedDashboard>> }>();
   const search = entry?.search;
@@ -22,8 +23,11 @@ export function useBoardNavigation(enabled: boolean) {
     if (!enabled) return;
     const onPop = () => {
       if (serial.current === 0) return;
+      const id = window.history.state?.boardDrill ?? 0;
+      if (id === currentId.current) return;
+      currentId.current = id;
       setResult(undefined);
-      setEntry({ id: window.history.state?.boardDrill ?? 0, search: window.location.search });
+      setEntry({ id, search: window.location.search });
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -45,6 +49,7 @@ export function useBoardNavigation(enabled: boolean) {
     const next = boardTargetParams(search, target, range);
     next.set('dashboard', target.boardToken);
     const id = ++serial.current;
+    currentId.current = id;
     window.history.pushState({ boardDrill: id }, '', `${pathname}?${next}${hash}`);
     setResult(undefined);
     setEntry({ id, search: window.location.search });
@@ -52,6 +57,7 @@ export function useBoardNavigation(enabled: boolean) {
 
   function reset() {
     serial.current = 0;
+    currentId.current = 0;
     setEntry(undefined);
     setResult(undefined);
   }
