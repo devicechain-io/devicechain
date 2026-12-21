@@ -162,8 +162,8 @@ describe('Console home', () => {
     const totals = await screen.findByRole('navigation', { name: 'Totals' });
     const tile = (name: string) => within(totals).findByRole('link', { name });
     expect((await tile('Devices 82')).getAttribute('href')).toBe('/devices');
-    expect((await tile('Online 61')).getAttribute('href')).toBe('/devices');
-    expect((await tile('Offline 9')).getAttribute('href')).toBe('/devices');
+    expect((await tile('Online 61')).getAttribute('href')).toBe('/devices?presence=online');
+    expect((await tile('Offline 9')).getAttribute('href')).toBe('/devices?presence=offline');
     expect((await tile('Major 4')).getAttribute('href')).toBe('/alarms?state=ACTIVE&severity=MAJOR');
     expect((await tile('Critical 13')).getAttribute('href')).toBe('/alarms?state=ACTIVE&severity=CRITICAL');
     expect(calls.filter(({ op, args }) => op === 'Alarms' && args.criteria?.pageSize === 1)).toHaveLength(5);

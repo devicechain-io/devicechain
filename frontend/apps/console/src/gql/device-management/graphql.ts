@@ -2871,6 +2871,13 @@ export type DevicesQueryVariables = Exact<{
 
 export type DevicesQuery = { devices: { results: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type DevicesByTokenRowsQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type DevicesByTokenRowsQuery = { devicesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }> };
+
 export type DeviceNamesQueryVariables = Exact<{
   tokens: Array<string> | string;
 }>;
@@ -5282,6 +5289,30 @@ export const DevicesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DevicesQuery, DevicesQueryVariables>;
+export const DevicesByTokenRowsDocument = new TypedDocumentString(`
+    query DevicesByTokenRows($tokens: [String!]!) {
+  devicesByToken(tokens: $tokens) {
+    id
+    token
+    name
+    description
+    externalId
+    metadata
+    createdAt
+    enabled
+    disabledAt
+    deviceType {
+      id
+      token
+      name
+      icon
+      backgroundColor
+      foregroundColor
+      borderColor
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DevicesByTokenRowsQuery, DevicesByTokenRowsQueryVariables>;
 export const DeviceNamesDocument = new TypedDocumentString(`
     query DeviceNames($tokens: [String!]!) {
   devicesByToken(tokens: $tokens) {
