@@ -151,8 +151,8 @@ func legacyRouteOf(ctx context.Context) string {
 // CLOSING commit it waited for. Under a transaction snapshot taken before the wait, the claim
 // would read the route as open and commit after the closure counted its SENT rows.
 const (
-	routeLockShared    = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended(? || chr(31) || ?, 20270410000051))) l`
-	routeLockExclusive = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock(hashtextextended(? || chr(31) || ?, 20270410000051))) l`
+	routeLockShared    = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended(? || chr(31) || ?, 20270413000051))) l`
+	routeLockExclusive = `SELECT current_setting('transaction_isolation') FROM (SELECT pg_advisory_xact_lock(hashtextextended(? || chr(31) || ?, 20270413000051))) l`
 )
 
 func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {

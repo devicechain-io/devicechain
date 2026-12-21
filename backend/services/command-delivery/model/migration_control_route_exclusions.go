@@ -52,7 +52,7 @@ func (routeExclusionSnapshot) ddl() string {
 // route; only a CLOSED row bound to the tenant's current placement and erasure
 // epoch is evidence that the route was drained.
 func NewControlRouteExclusionSchema() *gormigrate.Migration {
-	return commandMigrationV20("20270410000051", func(tx *gorm.DB) error {
+	return commandMigrationV20("20270413000051", func(tx *gorm.DB) error {
 		for _, ddl := range []string{routeExclusionSnapshot{}.ddl(),
 			`LOCK TABLE "command-delivery".control_route_exclusions IN SHARE ROW EXCLUSIVE MODE`} {
 			if err := tx.Exec(ddl).Error; err != nil {
