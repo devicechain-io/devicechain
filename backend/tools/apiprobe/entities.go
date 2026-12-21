@@ -189,6 +189,14 @@ type entity struct {
 	// later entities can reference them. Most entries need none.
 	Record func(*state, map[string]any)
 
+	// Withheld, when set, is why the build under test refuses this write BY DESIGN. A seed
+	// against the build under test (no --baseline-schemas) names the entity skipped with
+	// this reason instead of failing on the refusal; a seed against a baseline that can
+	// express it still writes it, so the upgrade drill keeps reading the row back. Remove
+	// it in the change that makes the write available again: a withheld row is coverage
+	// the table sweep no longer has, and its exemption says so.
+	Withheld string
+
 	// After, when set, runs once after the create succeeded, with the authenticated
 	// tenant session. It is for the one step a GraphQL mutation cannot express: an
 	// artifact is declared over GraphQL and its bytes go over an HTTP PUT. A failure
@@ -856,6 +864,10 @@ var entities = []entity{
 		// as part of one device's history — so the receipt keys on the device, as the
 		// device-claim entry does for the same reason.
 		TokenFrom: func(s *state) string { return s.tokens["device"] },
+		// Physical replacement is refused while its boundary lands in slices: the services
+		// cannot yet prove that work for the outgoing unit has stopped. Written against
+		// the v1.18 baseline; skipped by name against the build under test.
+		Withheld: "replaceDevice is refused until physical replacement can close and drain the outgoing unit's work",
 	},
 	{
 		// Depends on: device. credentialValue is NOT selected: it is write-only

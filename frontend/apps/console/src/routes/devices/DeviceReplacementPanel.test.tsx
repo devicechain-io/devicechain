@@ -83,9 +83,38 @@ function routeGql(replace: unknown = replaceResult, journal: unknown = emptyJour
 }
 
 describe('DeviceReplacementPanel', () => {
+  // The release default: the server refuses every replacement, so the panel offers no
+  // form, sends nothing, and still shows the history.
+  it('withholds the swap by default and still lists past swaps', async () => {
+    routeGql(replaceResult, {
+      deviceReplacements: {
+        results: [
+          {
+            id: '3',
+            occurredTime: '2026-03-01T10:00:00Z',
+            actor: 'tech@acme.example',
+            reason: 'Cracked housing',
+            unitIdentifier: 'SN-11111',
+            retiredCredentialTokens: ['a'],
+          },
+        ],
+        pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 },
+      },
+    });
+    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    expect(await screen.findByText('SN-11111')).toBeTruthy();
+    expect(screen.getByTestId('replacement-unavailable').textContent).toMatch(/not available in this release/);
+    const action = screen.getByRole('button', { name: /Replace unit/ }) as HTMLButtonElement;
+    expect(action.disabled).toBe(true);
+    fireEvent.click(action);
+    expect(screen.queryByPlaceholderText(/./)).toBeNull();
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(gqlMock.mock.calls.some(([, doc]) => String(doc).includes('replaceDevice('))).toBe(false);
+  });
+
   it('shows the minted credential once the swap lands, and keeps it visible', async () => {
     routeGql();
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
 
     await waitFor(() => expect(screen.getByText('This device has never been replaced.')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
@@ -104,7 +133,7 @@ describe('DeviceReplacementPanel', () => {
 
   it('keeps the credential and warns when the old unit could not be disconnected', async () => {
     routeGql({ replaceDevice: { ...replaceResult.replaceDevice, sessionsEnded: false } });
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
 
     await waitFor(() => expect(screen.getByText('This device has never been replaced.')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
@@ -129,7 +158,7 @@ describe('DeviceReplacementPanel', () => {
       }
       return Promise.resolve(emptyJournal);
     });
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
 
     await waitFor(() => expect(screen.getByText('This device has never been replaced.')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
@@ -142,7 +171,7 @@ describe('DeviceReplacementPanel', () => {
 
   it('sends the operator annotations and no identity fields at all', async () => {
     routeGql();
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
     await waitFor(() => expect(gqlMock).toHaveBeenCalled());
 
     fireEvent.change(screen.getByPlaceholderText('Water ingress'), {
@@ -171,7 +200,7 @@ describe('DeviceReplacementPanel', () => {
   it('does nothing when the operator cancels the confirmation', async () => {
     confirmMock.mockResolvedValue(false);
     routeGql();
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
     await waitFor(() => expect(gqlMock).toHaveBeenCalled());
 
     fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));
@@ -204,7 +233,7 @@ describe('DeviceReplacementPanel', () => {
         pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 },
       },
     });
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
 
     await waitFor(() => expect(screen.getByText('tech@acme.example')).toBeTruthy());
     expect(screen.getByText('SN-88213')).toBeTruthy();
@@ -222,7 +251,7 @@ describe('DeviceReplacementPanel', () => {
         ? Promise.reject(new Error('device credential lookup ambiguous'))
         : Promise.resolve(emptyJournal),
     );
-    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    render(<DeviceReplacementPanel deviceToken="dozer-01" available />);
     await waitFor(() => expect(gqlMock).toHaveBeenCalled());
 
     fireEvent.click(screen.getByRole('button', { name: /Replace unit/ }));

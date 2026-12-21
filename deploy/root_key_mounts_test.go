@@ -397,6 +397,7 @@ func TestExternalConfigRequiresRootKeySecret(t *testing.T) {
 instance:
   existingSecret: dci-devicechain-config
   existingSecretChecksum: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  areaMigrateConfigChecksums: {device-management: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
 metrics:
   natsBrokerHost: dc-nats
 `

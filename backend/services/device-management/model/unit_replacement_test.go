@@ -1,0 +1,118 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type testBoundary struct {
+	reply          func(unitswap.Receipt) (unitswap.Receipt, error)
+	drain, qualify error
+}
+
+func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
+	ack := unitswap.Receipt{Binding: b, Owner: owner, Generation: g}
+	if f.reply != nil {
+		return f.reply(ack)
+	}
+	return ack, nil
+}
+func (f testBoundary) Drain(context.Context, unitswap.Binding) error { return f.drain }
+func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return f.qualify }
+
+func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "dozer")
+	req := &DeviceReplaceRequest{DeviceToken: d.Token}
+	swap := func() (*DeviceReplaceResult, error) { return api.ReplaceDevice(ctx, req, "tech", time.Now()) }
+	admit := func(gen uint) error {
+		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error { return AdmitUnit(tx, d.ID, gen) })
+	}
+	api.Replacement = nil
+	_, err := swap()
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	require.NoError(t, admit(0))
+	var first unitswap.Receipt
+	api.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		if r.Owner == unitswap.Updates {
+			return unitswap.Receipt{}, unitswap.ErrUnavailable
+		}
+		first = r
+		return r, nil
+	}}
+	_, err = swap()
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
+	_, err = swap()
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	var op UnitReplacement
+	require.NoError(t, operationRow(api.RDB.DB(ctx), first.Binding).Take(&op).Error)
+	require.NotNil(t, op.CommandsClosed)
+	require.Nil(t, op.UpdatesClosed)
+	require.Nil(t, op.Generation)
+	// A restarted coordinator only resends the missing owner request.
+	restarted := NewApi(api.RDB)
+	restarted.DeviceSecretKey = api.DeviceSecretKey
+	restarted.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		require.Equal(t, unitswap.Updates, r.Owner)
+		return r, nil
+	}}
+	require.NoError(t, restarted.RecoverReplacements(ctx))
+	retry := func() (*DeviceReplaceResult, error) {
+		return restarted.ResumeReplacement(ctx, req, "tech", time.Now(), first.Binding)
+	}
+	for _, fail := range []testBoundary{{drain: unitswap.ErrBlocked}, {qualify: unitswap.ErrBlocked}} {
+		restarted.Replacement = fail
+		_, err = retry()
+		require.ErrorIs(t, err, unitswap.ErrBlocked)
+		require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
+	}
+	restarted.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		require.Positive(t, r.Generation)
+		if r.Owner == unitswap.Commands {
+			return unitswap.Receipt{}, unitswap.ErrUnavailable
+		}
+		return r, nil
+	}}
+	result, err := retry()
+	require.NoError(t, err)
+	gen := result.Replacement.ID
+	require.Positive(t, gen)
+	require.ErrorIs(t, admit(gen), unitswap.ErrBlocked)
+	restarted.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		require.Equal(t, unitswap.Commands, r.Owner)
+		require.Equal(t, gen, r.Generation)
+		return r, nil
+	}}
+	require.NoError(t, restarted.RecoverReplacements(ctx))
+	require.NoError(t, admit(gen))
+	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
+	_, err = retry()
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+
+	// During B -> C inject the actual durable reply from A -> B.
+	api.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		if r.Owner == unitswap.Commands {
+			return first, nil
+		}
+		return r, nil
+	}}
+	_, err = swap()
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	var next UnitReplacement
+	require.NoError(t, api.RDB.DB(ctx).Where("expected = ?", gen).Take(&next).Error)
+	require.NotEqual(t, first.Operation, next.Operation)
+	require.Nil(t, next.CommandsClosed)
+	require.Nil(t, next.Generation)
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceReplacement{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}
