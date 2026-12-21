@@ -126,8 +126,7 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		}
 		// Match the chart's opt-in with a stamped release. The default system
 		// login cannot read routes, gateways or leaf connections.
-		enabled, _ := lookupPath(values, splitPath("claimReadinessCensus.enabled"))
-		if enabled == true && st.releaseCatalogue != "" {
+		if publisherCensusOn(st) && st.releaseCatalogue != "" {
 			users[natsauth.SystemAccount][natsauth.SysUser] = natsauth.PublisherCensusPermissions()
 		}
 		preview, err := mqtt5PreviewBroker(st, users)

@@ -13,10 +13,21 @@ type PublisherIdentity struct {
 	NodeUID            string `gorm:"column:node_uid"`
 	ContainerID        string
 	ContainerStartedAt time.Time
+	ProcessStartedAt   time.Time
 }
 
 func (p PublisherIdentity) Complete() bool {
-	return p.NodeUID != "" && p.ContainerID != "" && !p.ContainerStartedAt.IsZero()
+	return p.NodeUID != "" && p.ContainerID != "" && !p.ContainerStartedAt.IsZero() && !p.ProcessStartedAt.IsZero()
+}
+
+// Ended reports whether a container that finished at this time can have been
+// this process's own. Just after a restart the API can still describe the
+// previous container, and the process then registers with that container's ID.
+// The previous container ended before this process started, on the same node
+// clock, so its end never counts here. Kubernetes drops the fraction of a
+// second, so an equal time is refused too.
+func (p PublisherIdentity) Ended(finished time.Time) bool {
+	return p.Complete() && finished.After(p.ProcessStartedAt)
 }
 
 // ShadowLook is issued by the command owner before each fresh census.
@@ -49,9 +60,11 @@ type ShadowCensusObservation struct {
 	ShadowLook
 	NodeUID                string
 	NodeReady              bool
-	PodState               string // UID_ABSENT, POD_TERMINATED or RESTARTED
+	NodeRenewedAt          time.Time // kubelet's Lease for this node, and it must advance between looks
+	PodState               string    // POD_TERMINATED or RESTARTED. UID_ABSENT is reserved: nothing sends it and it is refused.
 	ContainerID, LiveKeyID string
 	ContainerStartedAt     time.Time
+	ContainerFinishedAt    time.Time // POD_TERMINATED only
 
 	StatefulSetUID string
 	Restarts       int

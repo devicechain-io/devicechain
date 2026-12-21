@@ -6,6 +6,9 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,9 +17,21 @@ import (
 	"gorm.io/gorm"
 )
 
+// Each look reads a newer lease renewal. The same look always reads the same one.
+var (
+	testRenewals     sync.Map
+	testRenewalCount atomic.Int64
+)
+
+func testRenewal(look cj.ShadowLook) time.Time {
+	at, _ := testRenewals.LoadOrStore(look.LookID, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Add(time.Duration(testRenewalCount.Add(1))*time.Second))
+	return at.(time.Time)
+}
+
 func cleanShadowLook(look cj.ShadowLook) cj.ShadowCensusObservation {
 	e := cj.ShadowCensusObservation{
-		ShadowLook: look, NodeUID: "node-uid", NodeReady: true, PodState: "POD_TERMINATED", ContainerID: look.Registered.ContainerID, ContainerStartedAt: look.Registered.ContainerStartedAt, StatefulSetUID: "set",
+		ShadowLook: look, NodeUID: "node-uid", NodeReady: true, NodeRenewedAt: testRenewal(look), PodState: "POD_TERMINATED", ContainerID: look.Registered.ContainerID, ContainerStartedAt: look.Registered.ContainerStartedAt,
+		ContainerFinishedAt: look.Registered.ProcessStartedAt.Add(time.Second), StatefulSetUID: "set",
 		Replicas: 3, BrokerPods: map[string]string{},
 		Broker: cj.ShadowBrokerObservation{Direct: true, BootID: look.BootID, LookID: look.LookID, Servers: map[string]cj.ShadowServerObservation{}},
 	}
@@ -30,7 +45,7 @@ func cleanShadowLook(look cj.ShadowLook) cj.ShadowCensusObservation {
 
 func seedPublisher(t *testing.T, db *gorm.DB, b cj.ShadowBoot) {
 	t.Helper()
-	require.NoError(t, db.Create(&shadowPublisher{b.BootID, b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}).Error)
+	require.NoError(t, db.Create(&shadowPublisher{b.BootID, b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), ProcessStartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}).Error)
 }
 
 func reviewFixture(t *testing.T) (shadowReview, string, *time.Time) {
@@ -76,14 +91,18 @@ func TestShadowObservationBlockers(t *testing.T) {
 		"still live key": func(e *evidence) {
 			e.PodState, e.Restarts, e.ContainerID, e.LiveKeyID = "RESTARTED", 1, "container", e.BootID
 		},
-		"unknown key":       func(e *evidence) { e.PodState, e.Restarts, e.ContainerID = "RESTARTED", 1, "container" },
-		"unknown container": func(e *evidence) { e.PodState, e.Restarts, e.LiveKeyID = "RESTARTED", 1, "next" },
-		"no restart":        func(e *evidence) { e.PodState, e.ContainerID, e.LiveKeyID = "RESTARTED", "container", "next" },
-		"force deleted":     func(e *evidence) { e.PodState = "UID_ABSENT"; e.ContainerID = ""; e.ContainerStartedAt = time.Time{} },
-		"other termination": func(e *evidence) { e.ContainerID = "peer" },
-		"other start":       func(e *evidence) { e.ContainerStartedAt = e.ContainerStartedAt.Add(time.Second) },
-		"unmarked":          func(e *evidence) { e.Broker.Direct = false },
-		"missing set":       func(e *evidence) { e.StatefulSetUID = "" },
+		"unknown key":                    func(e *evidence) { e.PodState, e.Restarts, e.ContainerID = "RESTARTED", 1, "container" },
+		"unknown container":              func(e *evidence) { e.PodState, e.Restarts, e.LiveKeyID = "RESTARTED", 1, "next" },
+		"no restart":                     func(e *evidence) { e.PodState, e.ContainerID, e.LiveKeyID = "RESTARTED", "container", "next" },
+		"force deleted":                  func(e *evidence) { e.PodState = "UID_ABSENT"; e.ContainerID = ""; e.ContainerStartedAt = time.Time{} },
+		"other termination":              func(e *evidence) { e.ContainerID = "peer" },
+		"no lease":                       func(e *evidence) { e.NodeRenewedAt = time.Time{} },
+		"no end":                         func(e *evidence) { e.ContainerFinishedAt = time.Time{} },
+		"end of the container before":    func(e *evidence) { e.ContainerFinishedAt = e.Registered.ProcessStartedAt.Add(-time.Second) },
+		"end in the second of the start": func(e *evidence) { e.ContainerFinishedAt = e.Registered.ProcessStartedAt },
+		"other start":                    func(e *evidence) { e.ContainerStartedAt = e.ContainerStartedAt.Add(time.Second) },
+		"unmarked":                       func(e *evidence) { e.Broker.Direct = false },
+		"missing set":                    func(e *evidence) { e.StatefulSetUID = "" },
 		"other ordinal uid": func(e *evidence) {
 			a := e.Broker.Servers["dc-nats-1"]
 			a.PodUID = "other"
@@ -255,7 +274,7 @@ func TestShadowObservationRestart(t *testing.T) {
 	require.Nil(t, reviewRecord(t, s.db, id, 1).FirstAt)
 	b.BootID, b.ProcessKeyID = "next", "next"
 	require.NoError(t, s.db.Create(&b).Error)
-	require.NoError(t, s.db.Create(&shadowPublisher{"next", b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "current", ContainerStartedAt: mismatch.ContainerStartedAt}}).Error)
+	require.NoError(t, s.db.Create(&shadowPublisher{"next", b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "current", ContainerStartedAt: mismatch.ContainerStartedAt, ProcessStartedAt: mismatch.ContainerStartedAt}}).Error)
 	for i := range 2 {
 		look, err := s.begin(ctx, id)
 		require.NoError(t, err)
@@ -337,7 +356,7 @@ func TestShadowObservationDropsAbandonedReviews(t *testing.T) {
 
 func TestShadowPinRequired(t *testing.T) {
 	s, id, _ := reviewFixture(t)
-	for _, column := range []string{"node_uid", "pod_uid", "container_id", "container_started_at", "legacy"} {
+	for _, column := range []string{"node_uid", "pod_uid", "container_id", "container_started_at", "process_started_at", "legacy"} {
 		t.Run(column, func(t *testing.T) {
 			tx := s.db
 			var pin shadowPublisher
@@ -347,7 +366,7 @@ func TestShadowPinRequired(t *testing.T) {
 				require.NoError(t, tx.Delete(&pin).Error)
 			} else {
 				var v any = ""
-				if column == "container_started_at" {
+				if strings.HasSuffix(column, "_at") {
 					v = time.Time{}
 				}
 				require.NoError(t, tx.Model(&pin).UpdateColumn(column, v).Error)
@@ -366,7 +385,7 @@ func TestPublisherRegistrationAtomic(t *testing.T) {
 	db := api.RDB.Database
 	require.NoError(t, db.AutoMigrate(&shadowBoot{}))
 	b := shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: "boot", PodUID: "pod", PodName: "cd"}, NodeName: "node", ProcessKeyID: "boot"}
-	pin := cj.PublisherIdentity{NodeUID: "uid", ContainerID: "old", ContainerStartedAt: time.Now().UTC()}
+	pin := cj.PublisherIdentity{NodeUID: "uid", ContainerID: "old", ContainerStartedAt: time.Now().UTC(), ProcessStartedAt: time.Now().UTC()}
 	require.Error(t, insertShadowBoot(db, b, pin))
 	var count int64
 	require.NoError(t, db.Model(&shadowBoot{}).Count(&count).Error)
@@ -414,7 +433,7 @@ func TestSuccessorMustMatchRegistration(t *testing.T) {
 			}
 			b.BootID, b.ProcessKeyID = "next", "next"
 			require.NoError(t, s.db.Create(&b).Error)
-			pin := shadowPublisher{"next", l.PodUID, cj.PublisherIdentity{NodeUID: e.NodeUID, ContainerID: e.ContainerID, ContainerStartedAt: e.ContainerStartedAt}}
+			pin := shadowPublisher{"next", l.PodUID, cj.PublisherIdentity{NodeUID: e.NodeUID, ContainerID: e.ContainerID, ContainerStartedAt: e.ContainerStartedAt, ProcessStartedAt: e.ContainerStartedAt}}
 			switch fault {
 			case "node":
 				pin.NodeUID = "other"
@@ -437,4 +456,49 @@ func TestSuccessorMustMatchRegistration(t *testing.T) {
 			require.Equal(t, "RETRY", reviewRecord(t, s.db, id, 1).State)
 		})
 	}
+}
+
+// Readiness from one old report can pass both looks. The lease cannot.
+func TestShadowObservationNeedsANewLeaseRenewal(t *testing.T) {
+	ctx := t.Context()
+	for name, change := range map[string]time.Duration{"same": 0, "older": -time.Second, "newer": time.Microsecond} {
+		t.Run(name, func(t *testing.T) {
+			s, id, now := reviewFixture(t)
+			first := firstReview(t, s, id)
+			early, err := s.begin(ctx, id)
+			require.NoError(t, err)
+			e := cleanShadowLook(early)
+			e.NodeRenewedAt = testRenewal(first)
+			require.ErrorContains(t, s.finish(ctx, early, e), "at or after", "too early is not a lost node")
+			*now = now.Add(time.Minute)
+			look, err := s.begin(ctx, id)
+			require.NoError(t, err)
+			e = cleanShadowLook(look)
+			e.NodeRenewedAt = testRenewal(first).Add(change)
+			err = s.finish(ctx, look, e)
+			if name == "newer" {
+				require.NoError(t, err)
+				require.Equal(t, "OBSERVED", reviewRecord(t, s.db, id, 0).State)
+				return
+			}
+			require.ErrorContains(t, err, "has not renewed its lease")
+			require.Nil(t, reviewRecord(t, s.db, id, 1).FirstAt)
+			firstReview(t, s, id)
+		})
+	}
+}
+
+// A process can be bound to the container before it. Then its own container also has another
+// ID and a later start, so a restart must have begun after the process itself.
+func TestShadowRestartBeginsAfterTheRegisteredProcess(t *testing.T) {
+	s, id, _ := reviewFixture(t)
+	look, err := s.begin(t.Context(), id)
+	require.NoError(t, err)
+	look.Registered.ProcessStartedAt = look.Registered.ContainerStartedAt.Add(time.Minute)
+	e := cleanShadowLook(look)
+	e.PodState, e.Restarts, e.ContainerID, e.LiveKeyID = "RESTARTED", 1, "current", "next"
+	e.ContainerStartedAt = look.Registered.ProcessStartedAt
+	require.ErrorContains(t, checkShadowLook(look, e), "different process key")
+	e.ContainerStartedAt = e.ContainerStartedAt.Add(time.Second)
+	require.NoError(t, checkShadowLook(look, e))
 }

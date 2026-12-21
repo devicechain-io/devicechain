@@ -551,7 +551,7 @@ func TestPublisherStartScope(t *testing.T) {
 	token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"aud": []string{cj.OwnerAudience}, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "sub": "system:serviceaccount:ns:cd",
 		"kubernetes.io": map[string]any{"namespace": "ns", "serviceaccount": map[string]string{"name": "cd", "uid": "account"}, "pod": map[string]string{"name": "cd", "uid": "cd-uid"}}}).SignedString(cluster)
 	require.NoError(t, err)
-	for _, fault := range []string{"", "wrong area", "wrong projection", "missing node", "other node", "node replaced", "terminated", "waiting", "deleting", "bad image", "wrong purpose", "wrong key", "new token", "expired", "old container", "wrong scope", "no reviewer"} {
+	for _, fault := range []string{"", "wrong area", "wrong projection", "missing node", "other node", "node replaced", "terminated", "waiting", "deleting", "bad image", "wrong purpose", "wrong key", "new token", "expired", "old container", "wrong scope", "no reviewer", "no process start"} {
 		t.Run(fault, func(t *testing.T) {
 			catalogue := testCatalogue("v2.0.0")
 			p := releasePod(catalogue, "cd", cj.CommandDelivery)
@@ -597,11 +597,14 @@ func TestPublisherStartScope(t *testing.T) {
 				e.ServeHTTP(w, req)
 				return w
 			}
+			hello := cj.PublisherHello{OwnerHello: q, ProcessStartedAt: now.Add(time.Millisecond)}
 			reject := true
 			credential := token
 			switch fault {
 			case "wrong area":
-				q.Area = cj.DeviceManagement
+				hello.Area = cj.DeviceManagement
+			case "no process start":
+				hello.ProcessStartedAt = time.Time{}
 			case "missing node":
 				delete(extra, "authentication.kubernetes.io/node-uid")
 			case "other node":
@@ -623,7 +626,7 @@ func TestPublisherStartScope(t *testing.T) {
 			default:
 				reject = false
 			}
-			w := post("/publisher/challenge", credential, q)
+			w := post("/publisher/challenge", credential, hello)
 			if reject {
 				require.Equal(t, 403, w.Code)
 				return
@@ -632,6 +635,7 @@ func TestPublisherStartScope(t *testing.T) {
 			var c cj.PublisherChallenge
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &c))
 			require.Equal(t, "uid", c.NodeUID)
+			require.Equal(t, hello.ProcessStartedAt, c.ProcessStartedAt)
 			require.Equal(t, "container", c.Boot.ContainerID)
 			purpose := cj.PurposePublisherStart
 			signer := key
@@ -660,8 +664,57 @@ func TestPublisherStartScope(t *testing.T) {
 				return
 			}
 			require.Equal(t, 200, w.Code)
+			var bound cj.PublisherChallenge
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &bound))
+			require.Equal(t, c, bound)
 			require.Equal(t, int32(3), reads.Load())
 			require.Equal(t, 403, post(path, credential, answer).Code)
 		})
 	}
+}
+
+// The API still describes the previous container, twice, inside the five seconds that the
+// process accepts. The process registers with that container's identity, and nothing in the two
+// answers can show it. When the previous container's end is reported, it must not count as this
+// process's end.
+func TestPublisherBoundToThePreviousContainerIsNotEnded(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	previous := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Second)
+	ended := previous.Add(2 * time.Second)
+	process := ended.Add(400 * time.Millisecond) // the kubelet started the next container
+	boot := cj.OwnerBoot{ContainerID: "previous", StartedAt: previous, PodUID: "cd-uid", KeyID: cj.ActivationKeyID(pub)}
+	require.Less(t, process.Sub(boot.StartedAt), cj.OwnerClockSkew)
+	reviews := 0
+	e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)
+	e.publisher = func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
+		reviews++
+		return cj.PublisherChallenge{Boot: boot, NodeName: "node", NodeUID: "node-uid"}, time.Now().Add(time.Hour), nil
+	}
+	c, err := e.startPublisher(t.Context(), "token", cj.PublisherHello{ProcessStartedAt: process,
+		OwnerHello: cj.OwnerHello{Area: cj.CommandDelivery, PodName: "cd", PodUID: "cd-uid", PublicKey: pub}})
+	require.NoError(t, err)
+	raw, err := json.Marshal(c)
+	require.NoError(t, err)
+	proof, err := cj.SignActivationEvidence(cj.PurposePublisherStart, key, raw)
+	require.NoError(t, err)
+	bound, err := e.bindPublisher(t.Context(), "token", cj.OwnerAnswer{Nonce: c.Nonce, Proof: proof})
+	require.NoError(t, err, "two identical stale answers pass the registration")
+	require.Equal(t, 2, reviews)
+
+	l := publisherLook()
+	l.Registered = cj.PublisherIdentity{NodeUID: bound.NodeUID, ContainerID: bound.Boot.ContainerID, ContainerStartedAt: bound.Boot.StartedAt, ProcessStartedAt: bound.ProcessStartedAt}
+	p := releasePod(testCatalogue("v2.0.0"), "cd", cj.CommandDelivery)
+	p.Metadata.Namespace, p.Spec.NodeName, p.Status.Phase = "ns", "node", "Running"
+	s := &p.Status.ContainerStatuses[0]
+	s.ContainerID, s.State.Running = "previous", nil
+	s.State.Terminated = &terminatedState{ContainerID: "previous", StartedAt: previous, FinishedAt: ended}
+	r := ownerReviewer{namespace: "ns"}
+	_, err = r.publisherState(t.Context(), l, []pod{p}, ShadowSources{})
+	require.ErrorIs(t, err, errInconclusive, "the previous container's end cleared a running process")
+	// The same evidence a second later is after this process started, so it is its own end.
+	s.State.Terminated.FinishedAt = ended.Add(time.Second)
+	out, err := r.publisherState(t.Context(), l, []pod{p}, ShadowSources{})
+	require.NoError(t, err)
+	require.Equal(t, "POD_TERMINATED", out.PodState)
 }

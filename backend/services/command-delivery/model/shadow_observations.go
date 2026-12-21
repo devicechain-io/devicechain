@@ -83,6 +83,7 @@ func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB
 		}
 		boot.Registered = pin.PublisherIdentity
 		boot.Registered.ContainerStartedAt = boot.Registered.ContainerStartedAt.UTC()
+		boot.Registered.ProcessStartedAt = boot.Registered.ProcessStartedAt.UTC()
 		boot.StartedAt = boot.StartedAt.UTC()
 		raw, err := json.Marshal(boot)
 		if err != nil {
@@ -157,7 +158,7 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 	if e.ShadowLook != look {
 		return errors.New("missing or stale pod inventory, check census permissions and repeat")
 	}
-	if !look.Registered.Complete() || !e.NodeReady || e.NodeUID != look.Registered.NodeUID {
+	if !look.Registered.Complete() || !e.NodeReady || e.NodeRenewedAt.IsZero() || e.NodeUID != look.Registered.NodeUID {
 		return fmt.Errorf("confirm node %s is reachable and Ready and the census can read it", look.NodeName)
 	}
 	switch e.PodState {
@@ -167,8 +168,11 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 		if e.ContainerID != look.Registered.ContainerID || !e.ContainerStartedAt.Equal(look.Registered.ContainerStartedAt) || e.LiveKeyID != "" {
 			return errors.New("verify termination of the command container and repeat the pod census")
 		}
+		if !look.Registered.Ended(e.ContainerFinishedAt) {
+			return errors.New("this termination is not later than the start of the registered process, so it can belong to the container before it: wait for a verified restart")
+		}
 	case "RESTARTED":
-		if e.Restarts < 1 || e.ContainerID == look.Registered.ContainerID || !e.ContainerStartedAt.After(look.Registered.ContainerStartedAt) || e.ContainerID == "" || e.LiveKeyID == "" || e.LiveKeyID == look.BootID {
+		if e.Restarts < 1 || e.ContainerID == look.Registered.ContainerID || !e.ContainerStartedAt.After(look.Registered.ContainerStartedAt) || !e.ContainerStartedAt.After(look.Registered.ProcessStartedAt) || e.ContainerID == "" || e.LiveKeyID == "" || e.LiveKeyID == look.BootID {
 			return errors.New("verify a different process key in the restarted container or wait for pod termination")
 		}
 	default:
@@ -248,6 +252,13 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 		// A slow response or lock wait cannot satisfy the interval.
 		if r.BeganAt.Before(r.FirstAt.Add(shadowLookWait)) {
 			blocked = fmt.Errorf("repeat the census at or after %s", r.FirstAt.Add(shadowLookWait).Format(time.RFC3339Nano))
+			return nil
+		}
+		// Readiness can be repeated from one old report. Only a renewal written
+		// since the first look shows that the node was still connected.
+		if !e.NodeRenewedAt.After(first.NodeRenewedAt) {
+			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
+			blocked = fmt.Errorf("node %s has not renewed its lease since the first look, repeat both looks when it is connected", look.NodeName)
 			return nil
 		}
 		r.State, r.ObservedAt, r.SecondLook = "OBSERVED", &now, string(raw)

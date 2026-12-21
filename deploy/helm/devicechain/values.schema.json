@@ -596,7 +596,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and create TokenReviews."
+          "description": "Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and their leases in kube-node-lease, and create TokenReviews. Needs Kubernetes 1.30 or newer."
         },
         "release": {
           "type": "string",

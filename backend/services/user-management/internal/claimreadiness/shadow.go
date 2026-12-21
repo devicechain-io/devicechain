@@ -64,6 +64,42 @@ func (r ownerReviewer) readyNode(ctx context.Context, name, uid string) error {
 	return nil
 }
 
+// renewed returns the time of the kubelet's last lease renewal. The Ready
+// heartbeat above can stay unchanged for five minutes, so two looks could read
+// the same one after the node was lost. The kubelet renews this lease about
+// every ten seconds, and a node recreated under the same name has another UID.
+func (r ownerReviewer) renewed(ctx context.Context, name, uid string) (time.Time, error) {
+	var l struct {
+		Metadata struct {
+			Name, Namespace   string
+			OwnerReferences   []podOwner
+			DeletionTimestamp *string
+		}
+		Spec struct {
+			HolderIdentity       string
+			LeaseDurationSeconds int
+			RenewTime            time.Time
+		}
+	}
+	if !podName.MatchString(name) || uid == "" ||
+		r.api(ctx, "/apis/coordination.k8s.io/v1/namespaces/"+nodeLeases+"/leases/"+name, nil, &l) != nil ||
+		l.Metadata.Name != name || l.Metadata.Namespace != nodeLeases || l.Metadata.DeletionTimestamp != nil || l.Spec.HolderIdentity != name ||
+		len(l.Metadata.OwnerReferences) != 1 {
+		return time.Time{}, errReview
+	}
+	o := l.Metadata.OwnerReferences[0]
+	// A cluster can set a longer lease, but a renewal older than the wait
+	// between looks could not advance by the second one.
+	valid := min(time.Duration(l.Spec.LeaseDurationSeconds)*time.Second, time.Minute)
+	age := time.Since(l.Spec.RenewTime)
+	if o.APIVersion != "v1" || o.Kind != "Node" || o.Name != name || o.UID != uid || valid <= 0 || age < -cj.OwnerClockSkew || age > valid+cj.OwnerClockSkew {
+		return time.Time{}, errReview
+	}
+	return l.Spec.RenewTime.UTC(), nil
+}
+
+const nodeLeases = "kube-node-lease"
+
 type brokerSet struct {
 	Metadata struct {
 		Name, UID, Namespace string
@@ -85,6 +121,32 @@ type membership struct {
 	uid, revision string
 	generation    int64
 	pods          map[string]string
+	containers    map[string]brokerContainer
+}
+
+// brokerContainer changes when the server restarts inside the same pod. The
+// pod UID, the revision and the readiness can all look the same afterwards.
+type brokerContainer struct {
+	id      string
+	started time.Time
+}
+
+func (a membership) same(b membership) bool {
+	return a.uid == b.uid && a.generation == b.generation && a.revision == b.revision && maps.Equal(a.pods, b.pods) && maps.Equal(a.containers, b.containers)
+}
+
+func runningBroker(p pod) (brokerContainer, bool) {
+	var found brokerContainer
+	for _, s := range p.Status.ContainerStatuses {
+		if s.Name != "nats" {
+			continue
+		}
+		if found.id != "" || s.ContainerID == "" || s.State.Running == nil || s.State.Running.StartedAt.IsZero() || s.State.Terminated != nil || s.State.Waiting != nil {
+			return brokerContainer{}, false
+		}
+		found = brokerContainer{s.ContainerID, s.State.Running.StartedAt.UTC()}
+	}
+	return found, found.id != ""
 }
 
 // Keep the complete list for the publisher check, including terminal and
@@ -110,7 +172,7 @@ func (set brokerSet) members(namespace string, pods []pod) (membership, error) {
 		n < 1 || set.Spec.Ordinals.Start != 0 || s.Replicas != n || s.CurrentReplicas != n || s.UpdatedReplicas != n || s.ReadyReplicas != n || s.AvailableReplicas != n {
 		return membership{}, errInconclusive
 	}
-	m := membership{meta.UID, s.CurrentRevision, meta.Generation, map[string]string{}}
+	m := membership{meta.UID, s.CurrentRevision, meta.Generation, map[string]string{}, map[string]brokerContainer{}}
 	seen := map[string]bool{}
 	for _, p := range pods {
 		name, uid := p.Metadata.Name, p.Metadata.UID
@@ -132,7 +194,11 @@ func (set brokerSet) members(namespace string, pods []pod) (membership, error) {
 			!slices.ContainsFunc(p.Status.Conditions, func(c podCondition) bool { return c.Type == "Ready" && c.Status == "True" }) {
 			return membership{}, errInconclusive
 		}
-		seen[uid], m.pods[name] = true, uid
+		c, ok := runningBroker(p)
+		if !ok {
+			return membership{}, errInconclusive
+		}
+		seen[uid], m.pods[name], m.containers[name] = true, uid, c
 	}
 	if len(m.pods) != n {
 		return membership{}, errInconclusive
@@ -191,7 +257,7 @@ func (r ownerReviewer) observe(ctx context.Context, l cj.ShadowLook, src ShadowS
 		return none, err
 	}
 	after, current, err := r.rawCensus(ctx)
-	if err != nil || before.uid != after.uid || before.generation != after.generation || before.revision != after.revision || !maps.Equal(before.pods, after.pods) ||
+	if err != nil || !before.same(after) ||
 		r.readyNode(ctx, l.NodeName, l.Registered.NodeUID) != nil {
 		return none, errInconclusive
 	}
@@ -199,7 +265,12 @@ func (r ownerReviewer) observe(ctx context.Context, l cj.ShadowLook, src ShadowS
 	if !r.confirmPublisher(ctx, e, current) {
 		return none, errInconclusive
 	}
-	e.NodeUID, e.NodeReady = l.Registered.NodeUID, true
+	// Last, so that the node was still reporting after everything above.
+	renewed, err := r.renewed(ctx, l.NodeName, l.Registered.NodeUID)
+	if err != nil {
+		return none, errInconclusive
+	}
+	e.NodeUID, e.NodeReady, e.NodeRenewedAt = l.Registered.NodeUID, true, renewed
 	e.StatefulSetUID, e.Replicas, e.BrokerPods, e.Broker = before.uid, len(before.pods), before.pods, result
 	return e, nil
 }
@@ -245,15 +316,20 @@ func (r ownerReviewer) publisherState(ctx context.Context, l cj.ShadowLook, pods
 	s := p.Status.ContainerStatuses[0]
 	e := cj.ShadowCensusObservation{ShadowLook: l, ContainerID: s.ContainerID}
 	if t := s.State.Terminated; t != nil {
-		if s.State.Running != nil || s.State.Waiting != nil || s.ContainerID != l.Registered.ContainerID || t.ContainerID != s.ContainerID ||
-			!t.StartedAt.Equal(l.Registered.ContainerStartedAt) || t.FinishedAt.Before(t.StartedAt) {
+		// Kubernetes writes ContainerStatusUnknown when the kubelet can no longer
+		// find the container, which is not a report that the process ended.
+		if t.Reason == "ContainerStatusUnknown" || (p.Status.Phase != "Running" && p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed") {
 			return none, errInconclusive
 		}
-		e.PodState, e.ContainerStartedAt = "POD_TERMINATED", t.StartedAt.UTC()
+		if s.State.Running != nil || s.State.Waiting != nil || s.ContainerID != l.Registered.ContainerID || t.ContainerID != s.ContainerID ||
+			!t.StartedAt.Equal(l.Registered.ContainerStartedAt) || t.FinishedAt.Before(t.StartedAt) || !l.Registered.Ended(t.FinishedAt) {
+			return none, errInconclusive
+		}
+		e.PodState, e.ContainerStartedAt, e.ContainerFinishedAt = "POD_TERMINATED", t.StartedAt.UTC(), t.FinishedAt.UTC()
 		return e, nil
 	}
 	if s.State.Running == nil || s.State.Waiting != nil || s.RestartCount < 1 || s.ContainerID == l.Registered.ContainerID ||
-		!s.State.Running.StartedAt.After(l.Registered.ContainerStartedAt) || src.Successor == nil || src.Challenge == nil || src.Keys == nil ||
+		!s.State.Running.StartedAt.After(l.Registered.ContainerStartedAt) || !s.State.Running.StartedAt.After(l.Registered.ProcessStartedAt) || src.Successor == nil || src.Challenge == nil || src.Keys == nil ||
 		p.Spec.ServiceAccountName != r.accounts[cj.CommandDelivery] || p.Metadata.Labels["devicechain.io/instance"] != r.instance ||
 		p.Metadata.Labels["devicechain.io/functional-area"] != cj.CommandDelivery || len(p.Spec.Containers) != 1 || p.Spec.Containers[0].Name != cj.CommandDelivery ||
 		len(p.Spec.InitContainers)+len(p.Spec.EphemeralContainers) != 0 {

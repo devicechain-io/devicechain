@@ -417,7 +417,7 @@ func seedShared(t *testing.T, db *gorm.DB) {
 		(boot_id, pod_name, pod_uid, node_name, release, process_key_id, started_at)
 		VALUES ('drill-boot','cd','uid','node','v2','drill-boot',now()) ON CONFLICT DO NOTHING`)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_publishers
- (boot_id,pod_uid,node_uid,container_id,container_started_at) VALUES ('drill-boot','uid','node-uid','container',now()) ON CONFLICT DO NOTHING`)
+ (boot_id,pod_uid,node_uid,container_id,container_started_at,process_started_at) VALUES ('drill-boot','uid','node-uid','container',now(),now()) ON CONFLICT DO NOTHING`)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_observations
 		(boot_id, registration, state, look_id, began_at, first_at, first_look, observed_at, second_look)
 		VALUES ('past-boot','{}','OBSERVED','second',now(),now()-interval '1 minute','{}',now(),'{}') ON CONFLICT DO NOTHING`)

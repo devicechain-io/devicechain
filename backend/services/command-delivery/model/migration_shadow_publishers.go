@@ -21,6 +21,7 @@ type shadowPublisherSnapshot struct {
 	NodeUID            string    `gorm:"column:node_uid;not null"`
 	ContainerID        string    `gorm:"not null"`
 	ContainerStartedAt time.Time `gorm:"not null"`
+	ProcessStartedAt   time.Time `gorm:"not null"`
 	TenantID           *string   `gorm:"type:varchar(128);check:shadow_publisher_instance,tenant_id IS NULL"`
 }
 
@@ -44,7 +45,7 @@ func NewShadowPublishersSchema() *gormigrate.Migration {
  (SELECT string_agg(a.attname||':'||format_type(a.atttypid,a.atttypmod)||
  CASE WHEN a.attnotnull THEN '!' ELSE '' END,',' ORDER BY a.attnum)
  FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
- = 'boot_id:text!,pod_uid:text!,node_uid:text!,container_id:text!,container_started_at:timestamp with time zone!,tenant_id:character varying(128)'
+ = 'boot_id:text!,pod_uid:text!,node_uid:text!,container_id:text!,container_started_at:timestamp with time zone!,process_started_at:timestamp with time zone!,tenant_id:character varying(128)'
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype='p' AND conkey=ARRAY[1]::smallint[])
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype='c' AND convalidated AND pg_get_expr(conbin,conrelid)='(tenant_id IS NULL)')
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype='f' AND convalidated AND confdeltype='c'

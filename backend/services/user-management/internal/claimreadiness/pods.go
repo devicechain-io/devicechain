@@ -68,7 +68,7 @@ type runningState struct{ StartedAt time.Time }
 
 type terminatedState struct {
 	ExitCode              int32
-	ContainerID           string
+	ContainerID, Reason   string
 	StartedAt, FinishedAt time.Time
 }
 

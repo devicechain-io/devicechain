@@ -50,6 +50,32 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "devicechain.claimReadinessCensusName" . }}
     namespace: {{ $namespace }}
+---
+{{- /* Each kubelet renews its node's lease here about every ten seconds. The node object alone
+can repeat an old report. Lease names are node names, which change, so this cannot name them. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: kube-node-lease
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: kube-node-lease
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "devicechain.claimReadinessCensusName" . }}
+    namespace: {{ $namespace }}
 {{- /* Only user-management sees the leaf key. The short-lived endorsement has a separate
 registry signer. An upgrade keeps the pair it finds: a new CA would refuse every owner until
 each node had refreshed both mounts. It makes another only when the pair is missing, incomplete

@@ -66,7 +66,7 @@ type OwnerResult struct {
 	Endorsement []byte
 }
 
-func DecodeEnrolment[T OwnerHello | OwnerAnswer](data []byte, out *T) error {
+func DecodeEnrolment[T OwnerHello | PublisherHello | OwnerAnswer](data []byte, out *T) error {
 	return decodeOwner(data, out)
 }
 

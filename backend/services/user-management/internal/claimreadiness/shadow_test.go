@@ -20,8 +20,9 @@ import (
 )
 
 func publisherLook() cj.ShadowLook {
+	started := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	return cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "old", PodName: "cd", PodUID: "cd-uid"}, LookID: "look", NodeName: "node",
-		Registered: cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: time.Now().UTC().Truncate(time.Second).Add(-time.Hour)}}
+		Registered: cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: started, ProcessStartedAt: started.Add(time.Millisecond)}}
 }
 
 func stableBrokers() (brokerSet, pod) {
@@ -37,15 +38,19 @@ func stableBrokers() (brokerSet, pod) {
 	p.Metadata.Labels = map[string]string{"controller-revision-hash": "rev"}
 	p.Status.Phase = "Running"
 	p.Status.Conditions = []podCondition{{Type: "Ready", Status: "True"}}
+	c := containerState{Name: "nats", ContainerID: "server"}
+	c.State.Running = &runningState{StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	p.Status.ContainerStatuses = []containerState{{Name: "reloader", ContainerID: "side"}, c}
 	return set, p
 }
 
 func TestBrokerMembership(t *testing.T) {
-	for _, fault := range []string{"", "name", "ns", "uid", "deleting", "observed", "generation", "revision", "rolling", "zero", "start", "replicas", "current", "updated", "ready", "available", "pod namespace", "ordinal", "missing", "box", "extra foreign ordinal", "extra", "duplicate", "foreign", "owner name", "two owners", "uncontrolled", "kind", "old revision", "leaving", "phase", "unready", "empty uid"} {
+	for _, fault := range []string{"", "name", "ns", "uid", "deleting", "observed", "generation", "revision", "rolling", "zero", "start", "replicas", "current", "updated", "ready", "available", "pod namespace", "ordinal", "missing", "box", "extra foreign ordinal", "extra", "duplicate", "foreign", "owner name", "two owners", "uncontrolled", "kind", "old revision", "leaving", "phase", "unready", "empty uid", "no server", "two servers", "no container id", "server stopped", "server waiting", "no server start"} {
 		t.Run(fault, func(t *testing.T) {
 			set, p := stableBrokers()
 			s := &set.Status
 			owner := &p.Metadata.OwnerReferences[0]
+			server := &p.Status.ContainerStatuses[1]
 			var others []pod
 			switch fault {
 			case "name":
@@ -121,6 +126,18 @@ func TestBrokerMembership(t *testing.T) {
 				p.Status.Conditions = nil
 			case "empty uid":
 				p.Metadata.UID = ""
+			case "no server":
+				server.Name = "other"
+			case "two servers":
+				p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, *server)
+			case "no container id":
+				server.ContainerID = ""
+			case "server stopped":
+				server.State.Running, server.State.Terminated = nil, &terminatedState{}
+			case "server waiting":
+				server.State.Waiting = &struct{}{}
+			case "no server start":
+				server.State.Running = &runningState{}
 			}
 			m, err := set.members("ns", append(others, p))
 			if fault != "" && fault != "box" {
@@ -134,7 +151,7 @@ func TestBrokerMembership(t *testing.T) {
 }
 
 func TestRawPublisherCensus(t *testing.T) {
-	for _, fault := range []string{"", "deleting", "force deleted", "replacement", "duplicate pod", "node lost", "pod gc", "wrong node", "other name", "namespace", "running", "waiting", "container", "terminated id", "start", "finish", "missing status", "other status", "node denied", "set denied", "page denied", "missing page", "node changed", "node deleted", "stale", "future", "unreachable", "not ready", "missing ready", "ambiguous ready", "broker error", "unmarked", "set replaced", "set changed", "revision changed", "broker replaced", "lost termination during scan", "restarted during scan", "gone during scan", "node replaced during scan", "missing pin", "no observer"} {
+	for _, fault := range []string{"", "deleting", "force deleted", "replacement", "duplicate pod", "node lost", "pod gc", "wrong node", "other name", "namespace", "running", "waiting", "container", "terminated id", "start", "finish", "missing status", "other status", "node denied", "set denied", "page denied", "missing page", "node changed", "node deleted", "stale", "future", "unreachable", "not ready", "missing ready", "ambiguous ready", "broker error", "unmarked", "server restarted during scan", "server started again during scan", "set replaced", "set changed", "revision changed", "broker replaced", "lost termination during scan", "restarted during scan", "gone during scan", "node replaced during scan", "missing pin", "no process start", "no observer", "previous container", "same second", "status unknown", "phase unknown", "phase pending", "phase empty", "still running phase", "lease denied", "lease of another node", "lease of the old node", "unowned lease", "lease holder", "lease leaving", "lease lapsed", "long lease lapsed", "lease from the future", "lease without duration"} {
 		t.Run(fault, func(t *testing.T) {
 			l := publisherLook()
 			set, broker := stableBrokers()
@@ -143,10 +160,44 @@ func TestRawPublisherCensus(t *testing.T) {
 			s := &p.Status.ContainerStatuses[0]
 			s.ContainerID = "old"
 			s.State.Running = nil
-			s.State.Terminated = &terminatedState{ContainerID: "old", StartedAt: l.Registered.ContainerStartedAt, FinishedAt: time.Now()}
+			s.State.Terminated = &terminatedState{ContainerID: "old", StartedAt: l.Registered.ContainerStartedAt, FinishedAt: time.Now(), Reason: "Error"}
 			now := time.Now()
 			heartbeat, status, uid := now, "True", "node-uid"
+			renewed, duration, holder := now.Add(-20*time.Second), 40, "node"
+			leaseOwner := map[string]any{"apiVersion": "v1", "kind": "Node", "name": "node", "uid": "node-uid"}
 			switch fault {
+			case "no process start":
+				l.Registered.ProcessStartedAt = time.Time{}
+			case "previous container":
+				// The process registered while the API still described the container
+				// before it, and that container's end was reported later.
+				l.Registered.ProcessStartedAt = now.Add(time.Second)
+			case "same second":
+				l.Registered.ProcessStartedAt = s.State.Terminated.FinishedAt
+			case "status unknown":
+				s.State.Terminated.Reason = "ContainerStatusUnknown"
+			case "phase unknown":
+				p.Status.Phase = "Unknown"
+			case "phase pending":
+				p.Status.Phase = "Pending"
+			case "phase empty":
+				p.Status.Phase = ""
+			case "still running phase":
+				p.Status.Phase = "Running" // the kubelet is about to start the container again
+			case "lease of another node":
+				leaseOwner["name"] = "other"
+			case "lease of the old node":
+				leaseOwner["uid"] = "old"
+			case "lease holder":
+				holder = "other"
+			case "lease lapsed":
+				renewed = now.Add(-46 * time.Second)
+			case "long lease lapsed":
+				renewed, duration = now.Add(-66*time.Second), 600
+			case "lease from the future":
+				renewed = now.Add(time.Minute)
+			case "lease without duration":
+				duration = 0
 			case "missing pin":
 				l.Registered.NodeUID = ""
 			case "deleting":
@@ -220,6 +271,19 @@ func TestRawPublisherCensus(t *testing.T) {
 						n["spec"] = map[string]any{"taints": []any{map[string]string{"key": "node.kubernetes.io/unreachable"}}}
 					}
 					_ = enc.Encode(n)
+				case "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/node":
+					if fault == "lease denied" {
+						w.WriteHeader(403)
+						return
+					}
+					meta := map[string]any{"name": "node", "namespace": "kube-node-lease", "ownerReferences": []any{leaseOwner}}
+					if fault == "unowned lease" {
+						delete(meta, "ownerReferences")
+					}
+					if fault == "lease leaving" {
+						meta["deletionTimestamp"] = "now"
+					}
+					_ = enc.Encode(map[string]any{"metadata": meta, "spec": map[string]any{"holderIdentity": holder, "leaseDurationSeconds": duration, "renewTime": renewed}})
 				case "/apis/apps/v1/namespaces/ns/statefulsets/dc-nats":
 					if fault == "set denied" {
 						w.WriteHeader(403)
@@ -242,8 +306,16 @@ func TestRawPublisherCensus(t *testing.T) {
 					_ = enc.Encode(set)
 				case "/api/v1/namespaces/ns/pods":
 					if req.URL.Query().Get("continue") == "" {
-						if scanned.Load() && fault == "broker replaced" {
-							broker.Metadata.UID = "new"
+						if scanned.Load() {
+							server := &broker.Status.ContainerStatuses[1]
+							switch fault {
+							case "broker replaced":
+								broker.Metadata.UID = "new"
+							case "server restarted during scan": // same pod, revision and readiness
+								server.ContainerID = "restarted"
+							case "server started again during scan":
+								server.State.Running.StartedAt = server.State.Running.StartedAt.Add(time.Second)
+							}
 						}
 						_ = enc.Encode(map[string]any{"items": []pod{broker}, "metadata": map[string]string{"continue": "page2"}})
 						return
@@ -289,13 +361,15 @@ func TestRawPublisherCensus(t *testing.T) {
 				src.Brokers = nil
 			}
 			out, err := r.observe(t.Context(), l, src)
-			if fault != "" && fault != "deleting" {
+			if fault != "" && fault != "deleting" && fault != "still running phase" {
 				require.Error(t, err)
 				require.Empty(t, out)
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, terminalPod(p))
+			require.Equal(t, fault != "still running phase", terminalPod(p))
+			require.True(t, out.NodeRenewedAt.Equal(renewed))
+			require.True(t, out.ContainerFinishedAt.Equal(s.State.Terminated.FinishedAt))
 			require.Equal(t, "POD_TERMINATED", out.PodState)
 			require.True(t, out.NodeReady)
 		})
@@ -307,7 +381,7 @@ func TestPublisherRestart(t *testing.T) {
 	require.NoError(t, err)
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	for _, fault := range []string{"", "same container", "old start", "no restart", "waiting", "not ready", "sidecar", "account", "image", "old key", "no endorsement", "wrong issuer", "previous container", "replayed", "missing challenge", "wrong purpose", "gone", "missing source"} {
+	for _, fault := range []string{"", "same container", "old start", "before the process", "no restart", "waiting", "not ready", "sidecar", "account", "image", "old key", "no endorsement", "wrong issuer", "previous container", "replayed", "missing challenge", "wrong purpose", "gone", "missing source"} {
 		t.Run(fault, func(t *testing.T) {
 			l := publisherLook()
 			c := testCatalogue("v2.0.0")
@@ -319,6 +393,8 @@ func TestPublisherRestart(t *testing.T) {
 			switch fault {
 			case "same container":
 				s.ContainerID = "old"
+			case "before the process":
+				l.Registered.ProcessStartedAt = s.State.Running.StartedAt
 			case "old start":
 				s.State.Running.StartedAt = l.Registered.ContainerStartedAt
 			case "no restart":

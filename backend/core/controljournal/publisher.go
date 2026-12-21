@@ -16,6 +16,15 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
+// PublisherHello adds when this process started, by its own clock. The kubelet
+// on the same node stamps a container's end with that clock too, so no skew
+// between machines enters the comparison (see PublisherIdentity.Ended). Owner
+// enrolment keeps OwnerHello as it is: an earlier release refuses new fields.
+type PublisherHello struct {
+	OwnerHello
+	ProcessStartedAt time.Time
+}
+
 // PublisherChallenge is scoped to startup. UM returns this same challenge
 // over the owner TLS channel only after possession and a second live review.
 // It grants no authority and needs no activation key.
@@ -23,6 +32,7 @@ type PublisherChallenge struct {
 	Nonce             string
 	Boot              OwnerBoot
 	NodeName, NodeUID string
+	ProcessStartedAt  time.Time // the publisher's own claim, signed with the rest
 }
 
 func (c PublisherChallenge) Verify(pub ed25519.PublicKey, proof []byte) bool {
@@ -90,7 +100,8 @@ func retryPublisher(ctx context.Context, attempt func(context.Context) error) er
 
 func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host string, started time.Time) (PublisherIdentity, error) {
 	var none PublisherIdentity
-	hello, err := ownerBytes(p.hello)
+	started = started.UTC().Truncate(time.Microsecond) // the precision of the database
+	hello, err := ownerBytes(PublisherHello{p.hello, started})
 	if err != nil {
 		return none, err
 	}
@@ -102,7 +113,7 @@ func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Clien
 	// A stale Running status from a previous container can survive a fast
 	// restart under the same pod UID. Compare to the local process start,
 	// not the time the process eventually reaches registration.
-	if b.StartedAt.Sub(started).Abs() > OwnerClockSkew || c.Nonce == "" || c.NodeUID == "" || c.NodeName != node || !b.valid() || b.Area != CommandDelivery || b.Instance != p.instance ||
+	if b.StartedAt.Sub(started).Abs() > OwnerClockSkew || c.Nonce == "" || c.NodeUID == "" || c.NodeName != node || started.IsZero() || !c.ProcessStartedAt.Equal(started) || !b.valid() || b.Area != CommandDelivery || b.Instance != p.instance ||
 		b.PodUID != p.hello.PodUID || b.PodName != p.hello.PodName || b.KeyID != p.KeyID() || !p.sameContainer(b) ||
 		(host != "dc-nats" && host != "dc-nats."+b.Namespace && host != "dc-nats."+b.Namespace+".svc" && host != "dc-nats."+b.Namespace+".svc.cluster.local") {
 		return none, ErrOwnerProof
@@ -129,7 +140,7 @@ func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Clien
 	p.mu.Lock()
 	p.boot = b // renewal cannot move this key to another container
 	p.mu.Unlock()
-	return PublisherIdentity{NodeUID: c.NodeUID, ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt}, nil
+	return PublisherIdentity{NodeUID: c.NodeUID, ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: c.ProcessStartedAt}, nil
 }
 
 // PublisherRestart binds a fresh challenge to the old look and the current,

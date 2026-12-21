@@ -841,6 +841,7 @@ CREATE TABLE "command-delivery".command_shadow_publishers (
  node_uid text NOT NULL,
  container_id text NOT NULL,
  container_started_at timestamp with time zone NOT NULL,
+ process_started_at timestamp with time zone NOT NULL,
  tenant_id character varying(128),
  CONSTRAINT shadow_publisher_instance CHECK ((tenant_id IS NULL))
 );

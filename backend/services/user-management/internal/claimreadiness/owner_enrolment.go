@@ -145,14 +145,16 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 
 // This exchange authenticates only the registration. It cannot sign an
 // endorsement, use the activation registry, or relax the normal ready check.
-func (e *enrolment) startPublisher(ctx context.Context, token string, q cj.OwnerHello) (cj.PublisherChallenge, error) {
-	if e.publisher == nil || q.Area != cj.CommandDelivery || e.check(token, q) != nil {
+func (e *enrolment) startPublisher(ctx context.Context, token string, h cj.PublisherHello) (cj.PublisherChallenge, error) {
+	q := h.OwnerHello
+	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
 		return cj.PublisherChallenge{}, errReview
 	}
 	c, _, err := e.publisher(ctx, token, q)
 	if err != nil {
 		return cj.PublisherChallenge{}, err
 	}
+	c.ProcessStartedAt = h.ProcessStartedAt
 	_, err = e.remember(q, token, c.Boot, &c)
 	return c, err
 }
@@ -166,7 +168,7 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 		return cj.PublisherChallenge{}, errReview
 	}
 	c, expiry, err := e.publisher(ctx, token, p.hello)
-	c.Nonce = a.Nonce
+	c.Nonce, c.ProcessStartedAt = a.Nonce, p.start.ProcessStartedAt
 	now := time.Now()
 	if err != nil || !now.Before(p.until) || !now.Before(expiry) || c != *p.start {
 		return cj.PublisherChallenge{}, errReview
@@ -198,13 +200,19 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cj.MaxOwnerBytes))
 	var work func(context.Context) (any, error)
 	if err == nil && (r.URL.Path == "/challenge" || r.URL.Path == "/publisher/challenge") {
-		var q cj.OwnerHello
-		if err = cj.DecodeEnrolment(body, &q); err == nil && len(q.PublicKey) != ed25519.PublicKeySize {
+		var h cj.PublisherHello
+		if r.URL.Path == "/challenge" {
+			err = cj.DecodeEnrolment(body, &h.OwnerHello)
+		} else {
+			err = cj.DecodeEnrolment(body, &h)
+		}
+		q := h.OwnerHello
+		if err == nil && len(q.PublicKey) != ed25519.PublicKeySize {
 			err = cj.ErrOwnerProof
 		}
 		work = func(ctx context.Context) (any, error) {
 			if r.URL.Path == "/publisher/challenge" {
-				return e.startPublisher(ctx, token, q)
+				return e.startPublisher(ctx, token, h)
 			}
 			return e.challenge(ctx, q, token)
 		}
