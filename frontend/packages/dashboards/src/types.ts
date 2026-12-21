@@ -723,6 +723,8 @@ export interface DashboardDefinition {
   // Named entity roles bound at mount (ADR-039 runtime binding). Optional — absent
   // on a dashboard that uses no slots.
   slots?: Record<string, SlotDefinition>;
+  /** Root device slot driven by the optional fleet inventory browser. */
+  inventorySlot?: string;
   // The board's time range (D-1). Optional: a board that names none draws the default hour.
   timeRange?: BoardTimeRange;
   /** Optional presentation for the kiosk viewer. The authored board layout remains independent. */

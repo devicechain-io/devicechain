@@ -137,6 +137,26 @@ La conexión de una suscripción se cierra cuando caduca el token de acceso con 
 [Suscripciones por WebSocket](../reference/graphql-api.md#subscriptions-over-websocket)). El visor
 independiente `/dash` renueva su token de acceso poco antes de que caduque, así que un panel que se deja en una pantalla sigue recibiendo datos en vivo. Si la renovación es rechazada, el visor lo indica (consulta [Renovación de sesión](#session-refresh-and-kiosk-mode)) en lugar de quedarse congelado.
 
+### Inventario de la flota {#fleet-inventory}
+
+Para añadir el **Inventario de la flota** a un panel en vivo, edita un widget que use una ranura de
+dispositivo raíz y activa **Explorar el inventario de la flota** en sus ajustes de vinculación. El
+inventario controla una ranura por panel. Al elegir un dispositivo, se actualizan todos los widgets
+que siguen esa ranura. Si configuras un tipo de dispositivo para el selector, la lista se limita a
+ese tipo.
+
+Abre **Inventario de la flota** encima de los widgets y elige cómo explorar.
+
+- **Todos los dispositivos** muestra por páginas los dispositivos que tu cuenta puede consultar.
+- **Árbol de activos** carga primero los activos raíz. Elige un activo para ver sus dispositivos y
+  cargar el nivel siguiente. Usa **Nivel superior** para volver al nivel anterior.
+- **Grupos de dispositivos** ofrece grupos estáticos y grupos dinámicos con una versión publicada.
+  La lista usa la versión que estaba publicada al cargar los grupos.
+
+Al cambiar el contexto de exploración, la ranura de dispositivo se vacía hasta que elijas un
+dispositivo de ese contexto. Cada página respeta el acceso de tu cuenta a los dispositivos. Para
+explorar los grupos y la jerarquía de activos se necesita acceso a los dispositivos de todo el tenant.
+
 ### Estado de la conexión y recuperación {#connection-state-and-recovery}
 
 La cabecera del panel muestra si sus datos en vivo están llegando: **en vivo**, **reconectando**

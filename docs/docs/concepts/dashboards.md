@@ -139,6 +139,25 @@ viewer renews its access token shortly before it expires, so a board left runnin
 receiving live data. If the renewal is refused, the viewer says so (see [Session
 refresh](#session-refresh-and-kiosk-mode)) instead of freezing.
 
+### Fleet inventory {#fleet-inventory}
+
+To add **Fleet inventory** to a live dashboard, edit a widget that uses a root device slot and enable
+**Browse fleet inventory** in its binding settings. The browser drives one slot per board. Every
+widget that follows that slot updates when you choose a device. A picker device type, if set, limits
+the listed devices.
+
+Open **Fleet inventory** above the widgets and choose how to browse.
+
+- **All devices** pages through the devices your account can read.
+- **Asset tree** loads root assets first. Choose an asset to see its devices and load the next level
+  of the hierarchy. Use **Parent level** to go back up.
+- **Device groups** offers static groups and dynamic groups with a published version. The roster
+  uses the version that was published when the group list loaded.
+
+Changing the browse context clears the device slot until you pick a device in that context. The
+roster uses your account's device access on every page. Group and asset hierarchy browsing require
+tenant-wide device access.
+
 ### Connection state and recovery {#connection-state-and-recovery}
 
 The board's header shows whether its live data is arriving: **live**, **reconnecting** while a

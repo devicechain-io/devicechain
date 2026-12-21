@@ -1,4 +1,6 @@
 {
+  "widgetFleetInventory": "Explorar el inventario de la flota",
+  "widgetFleetInventoryHint": "Muestra una lista paginada de dispositivos, el árbol de activos y los grupos de dispositivos para esta ranura en el panel en vivo.",
   "shareMethods": "Opciones para compartir",
   "sharePublishedDescription": "El acceso compartido se aplica a las versiones publicadas del panel.",
   "shareSignedIn": "Acceso con sesión",

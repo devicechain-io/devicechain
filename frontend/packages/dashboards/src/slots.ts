@@ -225,6 +225,10 @@ export function pruneSlots(def: DashboardDefinition): DashboardDefinition {
   }
   const slots: Record<string, SlotDefinition> = {};
   for (const [name, slot] of Object.entries(def.slots)) if (used.has(name)) slots[name] = slot;
+  if (def.inventorySlot && !used.has(def.inventorySlot)) {
+    const { inventorySlot: _drop, ...rest } = def;
+    def = rest;
+  }
   if (Object.keys(slots).length === 0) {
     const { slots: _drop, ...rest } = def;
     return rest;
@@ -262,7 +266,19 @@ export function setSlotScope(
   if (!canScopeSlot(slots, slotName, scope.parent)) return def;
   const { boardPicker: _drop, ...rest } = current;
   slots[slotName] = { ...rest, scope: { parent: scope.parent, strategy: scope.strategy } };
-  return { ...def, slots };
+  return { ...setInventorySlot(def, slotName, false), slots };
+}
+
+/** Attach the inventory browser to one root device slot. */
+export function setInventorySlot(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition {
+  if (!enabled) {
+    if (def.inventorySlot !== slotName) return def;
+    const { inventorySlot: _drop, ...rest } = def;
+    return rest;
+  }
+  const slot = def.slots && Object.prototype.hasOwnProperty.call(def.slots, slotName) ? def.slots[slotName] : undefined;
+  if (slot?.type !== 'device' || slot.scope || def.inventorySlot === slotName) return def;
+  return { ...def, inventorySlot: slotName };
 }
 
 export function setBoardPicker(def: DashboardDefinition, slotName: string, enabled: boolean): DashboardDefinition {

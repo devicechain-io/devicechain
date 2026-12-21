@@ -1,4 +1,6 @@
 {
+  "widgetFleetInventory": "Flotteninventar durchsuchen",
+  "widgetFleetInventoryHint": "Zeigt im Live-Dashboard eine seitenweise Geräteliste, den Asset-Baum und die Gerätegruppen für diesen Slot an.",
   "shareMethods": "Freigabemethoden",
   "sharePublishedDescription": "Die Freigabe gilt für veröffentlichte Dashboard-Versionen.",
   "shareSignedIn": "Zugriff mit Anmeldung",

@@ -165,6 +165,7 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   // dashboard serializes unchanged (no spurious `"slots":{}` diff).
   const slots = parseSlots(raw.slots);
   if (slots) def.slots = slots;
+  if (typeof raw.inventorySlot === 'string' && raw.inventorySlot) def.inventorySlot = raw.inventorySlot;
   const timeRange = parseBoardTimeRange(raw.timeRange);
   if (timeRange) def.timeRange = timeRange;
   const broadcast = parseBroadcastShow(raw.broadcast);
@@ -588,7 +589,7 @@ function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undef
 // intentional absence) always win over stored data.
 const OWNED_BOARD_KEYS = {
   schemaVersion: true, title: true, canvas: true, widgets: true, slots: true, timeRange: true,
-  broadcast: true, convertedFrom: true, convertedWindows: true,
+  broadcast: true, inventorySlot: true, convertedFrom: true, convertedWindows: true,
 } satisfies Record<keyof DashboardDefinition, true>;
 const OWNED_CANVAS_KEYS = {
   grid: true, sizing: true, breakpoints: true, frame: true, density: true, palette: true,

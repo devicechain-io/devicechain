@@ -1,4 +1,6 @@
 {
+  "widgetFleetInventory": "Browse fleet inventory",
+  "widgetFleetInventoryHint": "Show a paged device roster, asset tree, and device groups for this slot in the live dashboard.",
   "shareMethods": "Sharing methods",
   "sharePublishedDescription": "Sharing applies to published dashboard versions.",
   "shareSignedIn": "Signed-in access",
