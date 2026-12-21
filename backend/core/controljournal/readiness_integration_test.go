@@ -208,6 +208,65 @@ func TestBudgetRechecksObservationAfterPostgresLockWait(t *testing.T) {
 	}
 }
 
+// The refresher reads the stages after it waits for the owner lock. On a
+// connection whose default is REPEATABLE READ its snapshot would be taken by
+// the lock statement, before the owner committed, and miss the stage the owner
+// inserted while the refresher waited, advancing the projection past a
+// prepared transition. The refresh pins READ COMMITTED, so it sees the stage.
+func TestPolicyRefreshSeesStageCommittedDuringOwnerLockWait(t *testing.T) {
+	for area, exclusive := range map[string]string{
+		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
+		CommandDelivery:  "SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))",
+	} {
+		t.Run(area, func(t *testing.T) {
+			db, schema := journalPostgres(t)
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "a"), 10*time.Second)
+			defer cancel()
+			require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+				conn = conn.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true})
+				require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
+				require.NoError(t, conn.Migrator().CreateTable(&ActivationStage{}, &Policy{}))
+				require.NoError(t, conn.Exec("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ").Error)
+				defer func() {
+					require.NoError(t, conn.Exec("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED").Error)
+				}()
+				var pid int
+				require.NoError(t, conn.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+				j := &Journal{
+					live:   &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: area}},
+					stores: map[int]*gorm.DB{0: conn},
+					source: func(context.Context, string) (Policy, error) {
+						return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+					},
+				}
+
+				owner := db.WithContext(ctx).Begin()
+				require.NoError(t, owner.Error)
+				defer owner.Rollback()
+				require.NoError(t, owner.Exec("SET LOCAL search_path TO "+schema).Error)
+				require.NoError(t, owner.Exec(exclusive, "a").Error)
+
+				refreshed := make(chan error, 1)
+				go func() { refreshed <- j.refreshPolicy(ctx, "a") }()
+				// The refresher is blocked by the owner's lock before the stage exists.
+				require.Eventually(t, func() bool {
+					var waiting bool
+					err := owner.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Row().Scan(&waiting)
+					return err == nil && waiting
+				}, 5*time.Second, 10*time.Millisecond)
+				require.NoError(t, owner.Create(&ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}).Error)
+				require.NoError(t, owner.Commit().Error)
+				require.NoError(t, <-refreshed)
+
+				var count int64
+				require.NoError(t, conn.Model(&Policy{}).Count(&count).Error)
+				require.Zero(t, count, "the refresh advanced the projection past a stage committed while it waited")
+				return nil
+			}))
+		})
+	}
+}
+
 func TestPolicyRefreshUsesOwnerLockOnPostgres(t *testing.T) {
 	for area, exclusive := range map[string]string{
 		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
