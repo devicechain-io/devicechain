@@ -1,4 +1,6 @@
 {
+  "widgetFleetInventory": "Explorar el inventario de la flota",
+  "widgetFleetInventoryHint": "Muestra una lista paginada de dispositivos, el árbol de activos y los grupos de dispositivos para esta ranura en el panel en vivo.",
   "states": "Estados",
   "stateLayout": "Diseño que se va a editar",
   "stateOverview": "Resumen",
