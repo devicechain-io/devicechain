@@ -165,13 +165,14 @@ func (s *DispatchStore) locked(ctx context.Context, b h.Binding, fn func(*gorm.D
 	if err := s.addressed(ctx, b); err != nil {
 		return err
 	}
-	return s.API.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := s.API.RDB.DB(ctx)
+	return db.Transaction(func(tx *gorm.DB) error {
 		g, err := s.lockGate(tx, b)
 		if err != nil {
 			return err
 		}
 		return fn(tx, g)
-	})
+	}, s.API.activationTx(db)...)
 }
 
 func unresolved(tx *gorm.DB, tenant string) *gorm.DB {

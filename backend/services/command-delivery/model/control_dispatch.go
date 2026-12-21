@@ -402,7 +402,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			return errControlDeferred
 		}
 		return result.Error
-	})
+	}, api.activationTx(q)...)
 	return won && err == nil, err
 }
 
@@ -511,5 +511,5 @@ func (api *Api) CheckDispatchHandoff(ctx context.Context, before *Command, nonce
 		}
 		_, err = api.dispatchAdmission(tx, before, active, &current)
 		return err
-	})
+	}, api.activationTx(api.RDB.DB(ctx))...)
 }

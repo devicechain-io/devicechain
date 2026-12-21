@@ -1,4 +1,6 @@
 {
+  "widgetFleetInventory": "Browse fleet inventory",
+  "widgetFleetInventoryHint": "Show a paged device roster, asset tree, and device groups for this slot in the live dashboard.",
   "states": "States",
   "stateLayout": "Layout to edit",
   "stateOverview": "Overview",
