@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"github.com/devicechain-io/dc-microservice/config"
 	"slices"
 	"strings"
 	"testing"
@@ -14,13 +15,14 @@ import (
 
 // The chart's replacement preflight runs device-management's migration chain on upgrade, before
 // any serving pod rolls, so dcctl must find it by the name it reports a failure under, and it must
-// read the same document device-management's own pods read: the instance login that owns the
-// schema is in it, and a Job that mounted another copy could migrate with a stale credential.
+// read device-management's reduced migrate document, the Secret prepareInstanceConfigSecrets
+// writes from the configuration being installed: the database alone, never the instance document
+// with its other shared credentials.
 func TestTheReplacementPreflightIsTheHookDcctlReports(t *testing.T) {
 	rel := renderRelease(t, acmeValues(t, "default"))
 	var job *batchv1.Job
 	for _, h := range rel.Hooks {
-		if !strings.Contains(h.Manifest, "devicechain.io/component: replacement-preflight") {
+		if !strings.Contains(h.Manifest, "devicechain.io/component: replacement-preflight") || h.Kind != "Job" {
 			continue
 		}
 		if job != nil {
@@ -45,16 +47,9 @@ func TestTheReplacementPreflightIsTheHookDcctlReports(t *testing.T) {
 		!slices.Equal(pod.Containers[0].Args, []string{"replacement-preflight"}) {
 		t.Fatalf("the preflight runs %v", pod.Containers)
 	}
-	dep := renderedDeploymentOf(t, rel, "device-management")
-	var served string
-	for _, v := range dep.Spec.Template.Spec.Volumes {
-		if v.Name == "instance-config" && v.Secret != nil {
-			served = v.Secret.SecretName
-		}
-	}
-	if len(pod.Volumes) != 1 || pod.Volumes[0].Secret == nil || served == "" ||
-		pod.Volumes[0].Secret.SecretName != served ||
-		len(pod.Volumes[0].Secret.Items) != 1 || pod.Volumes[0].Secret.Items[0].Key != "instance-runtime" {
-		t.Errorf("the preflight mounts %+v; device-management's pods mount the instance-runtime entry of %q", pod.Volumes, served)
+	want := areaConfigSecretName("acme", "device-management", config.PurposeMigrate)
+	if len(pod.Volumes) != 1 || pod.Volumes[0].Secret == nil || pod.Volumes[0].Secret.SecretName != want ||
+		len(pod.Volumes[0].Secret.Items) != 0 {
+		t.Errorf("the preflight mounts %+v; want the whole of %q", pod.Volumes, want)
 	}
 }

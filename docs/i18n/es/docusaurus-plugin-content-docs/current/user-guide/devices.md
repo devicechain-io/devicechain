@@ -539,24 +539,17 @@ Consulta [Conectar un dispositivo](../guides/connecting-a-device.md).
 dispositivo conserva su identidad, su historial, sus alarmas, sus asignaciones y su pertenencia a
 grupos. Solo cambian las credenciales.
 
-<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Una explicación indica que se vincula una unidad física nueva al dispositivo y que todo se conserva salvo las credenciales. El campo Motivo contiene 'Display unreadable after a power surge' y el campo Identificador de la unidad nueva contiene SN-5180-C, sobre un botón Sustituir unidad. Debajo, una tabla de historial muestra una sustitución anterior, con la hora oculta en esta captura: hecha por dana.okafor@acme-properties.example, con el motivo 'Failed sensor, swapped for the stockroom spare', unidad nueva SN-4471-B, 1 credencial retirada." />
+**La sustitución de una unidad no está disponible en esta versión.** La pestaña muestra un aviso,
+el botón **Sustituir unidad** está deshabilitado y la API rechaza la solicitud. La sustitución
+volverá cuando todos los servicios que todavía pueden actuar sobre la unidad anterior, como la
+entrega de comandos y las actualizaciones, puedan cerrar antes su trabajo para el cambio. Mientras
+tanto, para retirar una unidad averiada, deshabilita sus credenciales en la pestaña
+**Credenciales** y emite credenciales nuevas para la unidad nueva.
 
-1. Escribe el **Motivo**. Queda registrado en el historial de mantenimiento.
-2. Escribe el **Identificador de la unidad nueva**: el número de serie o el IMEI del hardware
-   nuevo. Queda registrado en el historial. El ID externo del dispositivo no cambia.
-3. Elige **Sustituir unidad** y confirma.
+<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un aviso indica que la sustitución de la unidad física no está disponible en esta versión, sobre un botón Sustituir unidad deshabilitado. Debajo está el historial de sustituciones." />
 
-Todas las credenciales que podía usar la unidad anterior se deshabilitan, y se emite una
-credencial nueva para la unidad nueva. La credencial nueva se muestra una sola vez, así que cópiala
-antes de elegir **Listo**. No se puede recuperar desde el historial.
-
-Si la consola avisa de que no se pudo confirmar el cierre de la conexión de la unidad anterior, la
-sustitución se hizo igualmente y la credencial mostrada es válida. La conexión anterior se cierra
-como muy tarde cuando caduca su token de sesión. No vuelvas a sustituir la unidad para reintentarlo:
-eso emite otra credencial.
-
-La tabla de abajo enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y
-cuántas credenciales se retiraron.
+La tabla enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y cuántas
+credenciales se retiraron.
 
 ## Relacionado
 

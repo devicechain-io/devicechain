@@ -37,6 +37,9 @@
 #   burst-caught-up             refused entries are retried and stored exactly with original values
 #   replacement-identity       one physical replacement preserves logical identity and readings
 #   replacement-credential     retired credentials disabled and refused by ingress; new one enabled
+#                              (while replaceDevice is withheld, sim.HarborpulseReplacementWithheld,
+#                              both instead hold that the refusal changed nothing: same gauge, no
+#                              record, original credential enabled and accepted, readings throughout)
 #   charger-mqtt-stored         token MQTT chargers store readings and have asserted ONLINE presence
 #   charger-x509-admitted       pinned certificate chargers store; revoked charger is refused afterwards
 #   connectivity-alarm         the planted MQTT disconnect raises, reconnect clears
@@ -106,6 +109,8 @@
 #   burst-drop-on-429   --scenario-defect burst-drop-on-429   burst-caught-up
 #   replacement-new-device --scenario-defect replacement-new-device replacement-identity
 #   replacement-old-credential-left-live --scenario-defect replacement-old-credential-left-live replacement-credential
+#     (withheld build: new-device declares a replacement the build refused; left-live retires the
+#     original credential after the refusal; each still turns its invariant red)
 #   attribute-not-updated --scenario-defect attribute-not-updated attribute-threshold-moves
 #   downlink-nack       --scenario-defect downlink-nack       downlink-acknowledged
 #   backfill-wrong-window --scenario-defect backfill-wrong-window backfill-completes
@@ -445,7 +450,7 @@ observer_grant() {
 offline_controls() {
   say "offline controls (no cluster)"
   (cd "$repo_root/backend/sims/dc-simulator" &&
-    go test -count=1 -timeout 15m -run 'TestCleanDayPassesEveryInvariant|TestEachControlTurnsExactlyItsInvariantRed|TestEachS3ControlTurnsExactlyItsInvariantRed|TestEachS3bControlTurnsExactlyItsInvariantRed|TestEachS4ControlTurnsExactlyItsInvariantRed|TestEachS5OTAControlModelsLiveEvidence|TestEachS5BurstControlModelsLiveEvidence|TestEachS5ReplacementControlModelsLiveEvidence|TestWithoutASinkTheSinkInvariantsAreNotJudged|TestCorrelationJudgesANonFiringRed|TestCoverageRefusesAGapATierCouldHideIn|TestFoldedDecodeFailures|TestFoldedGrowthOfOne|TestNotificationAttemptsAreJudgedOnTheWatchedDayOnly|TestDutyMailIsAttributed|TestMaintenance|TestHarborLamp|TestPreview' ./scenarioverify/ ./sim/ >/dev/null &&
+    go test -count=1 -timeout 15m -run 'TestCleanDayPassesEveryInvariant|TestEachControlTurnsExactlyItsInvariantRed|TestEachS3ControlTurnsExactlyItsInvariantRed|TestEachS3bControlTurnsExactlyItsInvariantRed|TestEachS4ControlTurnsExactlyItsInvariantRed|TestEachS5OTAControlModelsLiveEvidence|TestEachS5BurstControlModelsLiveEvidence|TestEachS5ReplacementControlModelsLiveEvidence|TestS5ReplacementWithheldStateIsJudged|TestHarborpulseReplacementWithheld|TestHarborpulseReplacementUnexpectedRefusalIsRetried|TestWithoutASinkTheSinkInvariantsAreNotJudged|TestCorrelationJudgesANonFiringRed|TestCoverageRefusesAGapATierCouldHideIn|TestFoldedDecodeFailures|TestFoldedGrowthOfOne|TestNotificationAttemptsAreJudgedOnTheWatchedDayOnly|TestDutyMailIsAttributed|TestMaintenance|TestHarborLamp|TestPreview' ./scenarioverify/ ./sim/ >/dev/null &&
     go test -count=1 -timeout 15m ./scenariosink/ >/dev/null) ||
     fail "the verifier's or the sink's own controls failed (go test ./scenarioverify/ ./scenariosink/ in backend/sims/dc-simulator)"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -timeout 15m -run 'TestEachS6ControlTurnsExactlyItsInvariantRed|TestS6|TestHarborpulseS6' ./scenarioverify/ ./sim/ >/dev/null) || fail "S6 controls failed"

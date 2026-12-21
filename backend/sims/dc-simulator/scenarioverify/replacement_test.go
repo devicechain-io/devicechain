@@ -15,7 +15,39 @@ import (
 	"github.com/devicechain-io/dc-simulator/sim"
 )
 
+// cleanReplacement models the scheduled replacement as the build under test answers it: refused and
+// changing nothing while replaceDevice is withheld, a handover once it is available.
 func (d *day) cleanReplacement() {
+	if sim.HarborpulseReplacementWithheld {
+		d.cleanReplacementWithheld()
+		return
+	}
+	d.cleanReplacementAvailable()
+}
+
+// cleanReplacementWithheld is the refused replacement: no record, the original credential still
+// enabled and accepted (the probe's battery reading stored), and the gauge reporting throughout.
+func (d *day) cleanReplacementWithheld() {
+	original, _ := sim.DeriveDeviceCredential(1, sim.HarborpulseReplacementDevice)
+	device := ReplacementDevice{ID: "gauge-id", Token: sim.HarborpulseReplacementDevice, ExternalID: sim.HarborpulseReplacementExternalID}
+	d.s5.ReplacementWithheld = true
+	d.s5.Ledger.Replacement = nil
+	d.s5.Ledger.ReplacementWithheld = &sim.ScenarioReplacementWithheld{Device: device.Token, At: at(12.5).Format(time.RFC3339Nano), Refusal: sim.HarborpulseReplacementWithheldRefusal}
+	s := ReplacementEvidence{Device: &device, ProbeStatus: 202, ProbeAt: at(27), Credentials: map[string]ReplacementCredential{}}
+	c := ReplacementCredential{Token: original, Enabled: true}
+	c.Device.Token = device.Token
+	s.Credentials[original] = c
+	for h := 12.0; h < WatchTo; h += 0.5 {
+		s.Readings = append(s.Readings, Reading{Name: sim.HarborpulseWaterLevelKey, At: at(h).Add(time.Second), Value: 1})
+	}
+	s.Readings = append(s.Readings, Reading{Name: sim.HarborpulseBatteryKey, At: at(27), Value: 3.14159})
+	d.s5.Replacement = s
+}
+
+// cleanReplacementAvailable is the handover a build with replaceDevice available performs.
+func (d *day) cleanReplacementAvailable() {
+	d.s5.ReplacementWithheld = false
+	d.s5.Ledger.ReplacementWithheld = nil
 	old, _ := sim.DeriveDeviceCredential(1, sim.HarborpulseReplacementDevice)
 	next := sim.HarborpulseReplacementDevice + "-replacement"
 	device := ReplacementDevice{ID: "gauge-id", Token: sim.HarborpulseReplacementDevice, ExternalID: sim.HarborpulseReplacementExternalID}
@@ -33,9 +65,86 @@ func (d *day) cleanReplacement() {
 	d.s5.Replacement = s
 }
 
+// availableDay is cleanDay with replaceDevice available: the handover the later slices restore.
+func availableDay() *day {
+	d := cleanDay()
+	d.cleanReplacementAvailable()
+	return d
+}
+
+// The withheld build's controls, as the live rig plants them. replacement-new-device declares a
+// replacement on a separate device although the mutation is withheld; replacement-old-credential-
+// left-live, under a withheld build, retires the original credential although the refusal must
+// change nothing.
+func TestEachS5ReplacementControlModelsLiveEvidenceWhileWithheld(t *testing.T) {
+	t.Run(sim.HarborpulseDefectReplacementOldCredentialLeftLive, func(t *testing.T) {
+		evaluateOneRed(t, InvReplacementCredential, "disabled", func(d *day) {
+			d.cleanReplacementWithheld()
+			original, _ := sim.DeriveDeviceCredential(1, sim.HarborpulseReplacementDevice)
+			c := d.s5.Replacement.Credentials[original]
+			c.Enabled = false
+			d.s5.Replacement.Credentials[original] = c
+			d.s5.Replacement.ProbeStatus = 401
+		})
+	})
+	t.Run(sim.HarborpulseDefectReplacementNewDevice, func(t *testing.T) {
+		// The declared replacement also voids the refusal the credential invariant judges.
+		evaluateRed(t, InvReplacementIdentity, "withheld", []string{InvReplacementCredential}, func(d *day) {
+			d.cleanReplacementWithheld()
+			d.s5.Ledger.ReplacementWithheld = nil
+			d.s5.Ledger.Replacement = &sim.ScenarioReplacement{Device: sim.HarborpulseReplacementSeparateDevice, At: at(12.5).Format(time.RFC3339Nano)}
+		})
+	})
+}
+
+// The two ways the withheld state can be wrong, each red. A build that still withholds replacement
+// but let one through; and, the control for the slices that re-enable it, a build expected to
+// replace that refused with the withheld message.
+func TestS5ReplacementWithheldStateIsJudged(t *testing.T) {
+	d := cleanDay()
+	d.cleanReplacementWithheld()
+	if err := replacementIdentity(d.observe()); err != nil {
+		t.Fatalf("clean withheld identity: %v", err)
+	}
+	if err := replacementCredential(d.observe()); err != nil {
+		t.Fatalf("clean withheld credential: %v", err)
+	}
+	through := availableDay()
+	through.s5.ReplacementWithheld = true
+	if err := replacementIdentity(through.observe()); err == nil || !strings.Contains(err.Error(), "withheld") {
+		t.Fatalf("a replacement that went through on a withheld build passed: %v", err)
+	}
+	refused := cleanDay()
+	refused.cleanReplacementWithheld()
+	refused.s5.ReplacementWithheld = false
+	if err := replacementIdentity(refused.observe()); err == nil || !strings.Contains(err.Error(), "expects replacement to be available") {
+		t.Fatalf("an unexpected refusal on a build that replaces passed: %v", err)
+	}
+	for name, mutate := range map[string]func(*S5){
+		"record":   func(s *S5) { s.Replacement.Records = []ReplacementRecord{{}} },
+		"message":  func(s *S5) { s.Ledger.ReplacementWithheld.Refusal = "some other failure" },
+		"late":     func(s *S5) { s.Ledger.ReplacementWithheld.At = at(12.5).Add(time.Minute).Format(time.RFC3339Nano) },
+		"early":    func(s *S5) { s.Ledger.ReplacementWithheld.At = at(12.5).Add(-time.Second).Format(time.RFC3339Nano) },
+		"gap":      func(s *S5) { s.Replacement.Readings = s.Replacement.Readings[2:] },
+		"missing":  func(s *S5) { s.Ledger.ReplacementWithheld = nil },
+		"probe":    func(s *S5) { s.Replacement.ProbeStatus = 401 },
+		"no-after": func(s *S5) { s.Replacement.Readings = s.Replacement.Readings[:1] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := cleanDay()
+			d.cleanReplacementWithheld()
+			mutate(&d.s5)
+			if replacementIdentity(d.observe()) == nil && replacementCredential(d.observe()) == nil {
+				t.Fatal("a wrong withheld refusal passed both invariants")
+			}
+		})
+	}
+}
+
 func TestEachS5ReplacementControlModelsLiveEvidence(t *testing.T) {
 	t.Run(sim.HarborpulseDefectReplacementOldCredentialLeftLive, func(t *testing.T) {
 		evaluateOneRed(t, InvReplacementCredential, "enabled", func(d *day) {
+			d.cleanReplacementAvailable()
 			old, _ := sim.DeriveDeviceCredential(1, sim.HarborpulseReplacementDevice)
 			c := d.s5.Replacement.Credentials[old]
 			c.Enabled = true
@@ -50,6 +159,7 @@ func TestEachS5ReplacementControlModelsLiveEvidence(t *testing.T) {
 		// alarm, MQTT bulletins and duty pages. The East-only correlation/webhook
 		// and the acknowledged north-2 control retain their evidence.
 		evaluateRed(t, InvReplacementIdentity, "records", []string{InvFloodEscalates, InvMQTTBulletin, InvNotifyEscalates}, func(d *day) {
+			d.cleanReplacementAvailable()
 			old, next := sim.HarborpulseReplacementDevice, sim.HarborpulseReplacementSeparateDevice
 			d.s5.Replacement.Records = nil
 			// The new logical device did not exist before the replacement beat.
@@ -92,7 +202,7 @@ func TestS5ReplacementIdentityGuards(t *testing.T) {
 		"after":    func(s *S5) { s.Replacement.Readings = s.Replacement.Readings[:1] },
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := cleanDay()
+			d := availableDay()
 			mutate(&d.s5)
 			if replacementIdentity(d.observe()) == nil {
 				t.Fatal("invalid replacement identity passed")
@@ -114,7 +224,7 @@ func TestS5ReplacementCredentialGuards(t *testing.T) {
 		"no-after":         func(s *S5) { s.Replacement.Readings = s.Replacement.Readings[:1] },
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := cleanDay()
+			d := availableDay()
 			mutate(&d.s5)
 			if replacementCredential(d.observe()) == nil {
 				t.Fatal("invalid replacement credential passed")
@@ -180,7 +290,7 @@ func TestReplacementVerifierDocuments(t *testing.T) {
 // the store's microseconds, so the two strings of ONE replacement differ. That is not a second
 // replacement; an instant a whole second away is.
 func TestReplacementInstantIsComparedAsAnInstant(t *testing.T) {
-	d := cleanDay()
+	d := availableDay()
 	stored := at(12.5).Add(123456 * time.Microsecond)
 	d.s5.Replacement.Records[0].OccurredTime = stored.Format(time.RFC3339Nano)
 	d.s5.Ledger.Replacement.At = stored.Add(789 * time.Nanosecond).In(time.FixedZone("x", 3600)).Format(time.RFC3339Nano)

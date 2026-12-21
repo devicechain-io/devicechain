@@ -502,23 +502,16 @@ See [Connecting a Device](/guides/connecting-a-device).
 The device keeps its identity, history, alarms, assignments and group membership. Only the
 credentials change.
 
-<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. The explanation reads 'Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.' The Reason field holds 'Display unreadable after a power surge' and the New unit identifier field holds SN-5180-C, above a Replace unit button. Below, a history table with the columns Replaced, By, Reason, New unit and Credentials retired shows one earlier replacement, with its time hidden in this screenshot: by dana.okafor@acme-properties.example, reason 'Failed sensor, swapped for the stockroom spare', new unit SN-4471-B, 1 credential retired." />
+**Replacing a unit is not available in this release.** The tab shows a notice and the
+**Replace unit** button is disabled, and the API refuses the request. Replacement comes back once
+every service that can still act on the old unit, such as command delivery and updates, can close
+its work for the swap first. Until then, to take a failed unit out of service, disable its
+credentials on the **Credentials** tab and issue new ones for the new unit.
 
-1. Enter the **Reason**. It is recorded on the maintenance history.
-2. Enter the **New unit identifier**: the new hardware's own serial number or IMEI. It is recorded
-   on the history. The device's external id does not change.
-3. Choose **Replace unit** and confirm.
+<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it is the replacement history, with the columns Replaced, By, Reason, New unit and Credentials retired." />
 
-Every credential the old unit could use is disabled, and a new credential is issued for the new
-unit. The new credential is shown once, so copy it before you choose **Done**. It cannot be read
-back from the history.
-
-If the console warns that the old unit's connection could not be confirmed closed, the replacement
-still happened and the credential shown is valid. The old connection closes no later than when its
-session token expires. Do not replace the unit again to retry: that issues another credential.
-
-The table below lists earlier replacements: when, by whom, why, the new unit and how many
-credentials were retired.
+The table lists earlier replacements: when, by whom, why, the new unit and how many credentials
+were retired.
 
 ## Related
 

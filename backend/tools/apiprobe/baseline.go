@@ -382,8 +382,11 @@ func (b *baseline) typeDeclaresField(area, typeName, field string) bool {
 // about the wrong entity, and the real cause would be a skip printed minutes
 // earlier and scrolled past.
 //
-// A nil baseline means no filtering at all: a seed against the current release
-// writes the whole table, which is what `verify` on a fresh install expects.
+// A nil baseline means no baseline filtering: a seed against the current release
+// writes the whole table, which is what `verify` on a fresh install expects, EXCEPT
+// an entity the build under test withholds (entity.Withheld), whose operation this
+// build refuses by design. That one is skipped and printed, and refused outright,
+// like a baseline skip, when later entities reference it.
 func plan(e entity, base *baseline) (write bool, why string, err error) {
 	if base == nil {
 		if e.Withheld != "" {

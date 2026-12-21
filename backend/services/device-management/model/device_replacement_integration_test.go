@@ -107,14 +107,25 @@ func TestReplacementOldWriterVetoPostgres(t *testing.T) {
 		require.True(t, cred.Enabled)
 	}
 	attempt(false, false)
+	// A session that switches ordinary triggers off (replication role replica) is still vetoed.
+	replica := db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec("SET LOCAL session_replication_role = replica").Error)
+		require.NoError(t, tx.Model(&DeviceCredential{}).Where("device_id = ?", d.ID).Update("enabled", false).Error)
+		return tx.Exec(`INSERT INTO "device-management".device_replacements
+ (tenant_id,device_id,occurred_time,retired_credential_tokens,new_credential_token,new_credential_type)
+ VALUES (?, ?, clock_timestamp(),'[]','incoming','ACCESS_TOKEN')`, d.TenantId, d.ID).Error
+	})
+	require.Equal(t, "23514", rdb.SQLState(replica), "a replica-role writer bypassed the veto: %v", replica)
 	require.NoError(t, schema.CheckUnitVeto(sys))
-	require.NoError(t, sys.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`ALTER TABLE "device-management".device_replacements DISABLE TRIGGER block_unprepared_replacement`).Error; err != nil {
-			return err
-		}
-		require.Error(t, schema.CheckUnitVeto(tx))
-		return tx.Exec(`ALTER TABLE "device-management".device_replacements ENABLE TRIGGER block_unprepared_replacement`).Error
-	}))
+	for _, weaker := range []string{"DISABLE TRIGGER", "ENABLE TRIGGER", "ENABLE REPLICA TRIGGER"} {
+		require.NoError(t, sys.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(`ALTER TABLE "device-management".device_replacements ` + weaker + ` block_unprepared_replacement`).Error; err != nil {
+				return err
+			}
+			require.Error(t, schema.CheckUnitVeto(tx), weaker)
+			return tx.Exec(`ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement`).Error
+		}))
+	}
 	attempt(true, true)
 	require.NoError(t, api.exchangeUnit(ctx, op))
 	attempt(false, false)

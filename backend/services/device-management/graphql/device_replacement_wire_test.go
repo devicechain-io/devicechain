@@ -79,7 +79,8 @@ func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {
 	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
 	api.Replacement = nil
 	result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`, nil)
-	if len(result.errs) != 1 || !strings.Contains(result.errs[0].Message, unitswap.ErrUnavailable.Error()) {
+	// Exactly the message: the harborpulse scenario recognizes the withheld refusal by it.
+	if len(result.errs) != 1 || result.errs[0].Message != unitswap.ErrUnavailable.Error() {
 		t.Fatalf("expected replacement to fail closed, got %v", result.errs)
 	}
 }

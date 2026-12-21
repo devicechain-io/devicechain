@@ -7,22 +7,63 @@ started, and until then a previous-release pod could still record a replacement 
 areas already ran the new build. Helm runs this Job, waits for it, and rolls nothing until it has
 succeeded; a failed Job fails the upgrade and keeps its pod for its log (dcctl adds that log).
 
-Device-management signs in as the instance's login, which owns its schema, so the Job mounts the
-same instance-runtime document the serving pods mount and runs `device-management
-replacement-preflight`, which builds no server, peer or broker connection and stops once the
-chain is applied and the veto is checked. It uses the advisory-locked chain the pods use, so a pod
-that starts later finds nothing left to apply. Its connections come out of the rollout headroom
-the instance login is sized with: no pod has surged yet while a pre-upgrade hook runs.
+WHAT IT MOUNTS. Device-management signs in as the instance's login, which owns its schema, so the
+Job needs that login's database configuration, and nothing else: it mounts device-management's
+REDUCED MIGRATE document (devicechain.areaConfigSecret, purpose migrate), the instance document
+reduced to the relational store, never the instance document with its other shared credentials.
+`device-management replacement-preflight` loads it for that purpose, refuses the instance
+document, builds no server, peer or broker connection, and stops once the chain is applied and the
+veto is checked. It uses the advisory-locked chain the pods use, so a pod that starts later finds
+nothing left to apply. Its pool is the two connections that chain needs, out of the rollout
+headroom the instance login is sized with: no pod has surged yet while a pre-upgrade hook runs.
+
+THE TARGET'S DOCUMENT, UNDER ONE NAME. Under instance.existingSecret (dcctl's way) dcctl writes the
+reduction from the configuration it is installing, before the release, and states its sha256 as
+instance.areaMigrateConfigChecksums.device-management, which becomes the pod's annotation. The
+chart cannot read that Secret, and an upgrade driven by Helm alone is not supported, so it does not
+refuse a release without the value: the volume is optional, and a Job whose Secret is missing
+stops at once naming it, which fails the upgrade before any pod rolls. With inline config the chart renders
+the same reduction of the target's values under the same name, as a hook-scoped Secret. Either way
+the Job reads the database settings of the release being installed, not of the one it replaces.
 
 Not pre-install: a fresh install has no previous-release writer, and its pods migrate before they
 serve as usual.
 */}}
 {{- $job := .Values.areaMigration -}}
+{{- $ns := include "devicechain.instanceNamespace" . -}}
+{{- $configSecret := include "devicechain.areaConfigSecret" (dict "root" . "area" "device-management" "purpose" "migrate") -}}
+{{- $migrateSum := "" -}}
+{{- if .Values.instance.existingSecret -}}
+{{- $migrateSum = get (.Values.instance.areaMigrateConfigChecksums | default dict) "device-management" | default "" -}}
+{{- if and $migrateSum (not (regexMatch "^[0-9a-f]{64}$" $migrateSum)) -}}
+{{- fail (printf "instance.areaMigrateConfigChecksums.device-management must be a sha256 digest, 64 lowercase hex characters, and is %q. It becomes a pod annotation." $migrateSum) -}}
+{{- end -}}
+{{- else -}}
+{{- $migrateSum = include "devicechain.areaDocument" (dict "root" . "area" "device-management" "purpose" "migrate") | sha256sum -}}
+{{- end }}
+{{- if not .Values.instance.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $configSecret }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+    devicechain.io/component: replacement-preflight
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+type: Opaque
+stringData:
+  instance: {{ include "devicechain.areaDocument" (dict "root" . "area" "device-management" "purpose" "migrate") | quote }}
+---
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ printf "%s-replacement-preflight" .Values.instance.id | trunc 63 | trimSuffix "-" }}
-  namespace: {{ include "devicechain.instanceNamespace" . }}
+  namespace: {{ $ns }}
   labels:
     {{- include "devicechain.instanceLabels" . | nindent 4 }}
     devicechain.io/component: replacement-preflight
@@ -38,6 +79,8 @@ spec:
       labels:
         {{- include "devicechain.instanceLabels" . | nindent 8 }}
         devicechain.io/component: replacement-preflight
+      annotations:
+        checksum/instance-secret: {{ $migrateSum | default "none" | quote }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -72,7 +115,6 @@ spec:
       volumes:
         - name: instance-config
           secret:
-            secretName: {{ include "devicechain.instanceConfigMountSecret" . | quote }}
-            items:
-              - key: instance-runtime
-                path: instance
+            secretName: {{ $configSecret | quote }}
+            {{- /* Optional: a missing or keyless Secret starts the pod, and the command names it. */}}
+            optional: true

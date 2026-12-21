@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -198,7 +199,16 @@ func TestTheBrokerAdminHookCanBeSwitchedOff(t *testing.T) {
 	vals := acmeValues(t, "default")
 	vals["brokerAdmin"] = map[string]interface{}{"enabled": false}
 	rel := renderRelease(t, vals)
-	if len(rel.Hooks) != 1 || rel.Hooks[0].Name != replacementPreflightHookJob("acme").name {
+	// The preflight's Job, and with inline config its hook-scoped database document.
+	left := map[string]bool{}
+	for _, h := range rel.Hooks {
+		left[h.Kind+"/"+h.Name] = true
+	}
+	want := map[string]bool{"Job/" + replacementPreflightHookJob("acme").name: true}
+	if _, inline := left["Secret/"+areaConfigSecretName("acme", "device-management", config.PurposeMigrate)]; inline {
+		want["Secret/"+areaConfigSecretName("acme", "device-management", config.PurposeMigrate)] = true
+	}
+	if !maps.Equal(left, want) {
 		names := make([]string, 0, len(rel.Hooks))
 		for _, h := range rel.Hooks {
 			names = append(names, h.Kind+"/"+h.Name)

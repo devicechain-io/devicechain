@@ -261,23 +261,58 @@ func main() {
 // DM still owns its schema. Use its normal advisory-locked owner chain
 // before Helm rolls any serving pod. There is no runtime role to grant,
 // broker connection, GraphQL server or root key in this job.
+//
+// It reads the instance document REDUCED to the relational store (the
+// migrate document dcctl writes as dci-<id>-config-device-management-migrate)
+// and refuses the instance document, which carries every other shared
+// credential. Its pool is the two connections the owner chain needs (one for
+// the advisory lock, one for the chain), so it takes as little as possible
+// of the instance login's rollout headroom.
 func migrateBeforeReplacement(ctx context.Context, ms *core.Microservice) error {
 	if ms.FunctionalArea != "device-management" || core.ValidateToken(ms.InstanceId) != nil {
 		return errors.New("invalid replacement migration identity")
 	}
 	raw, err := os.ReadFile(core.InstanceConfigPath)
 	if err != nil {
+		return fmt.Errorf("reading the replacement preflight's database document from Secret dci-%s-config-device-management-migrate, "+
+			"which `dcctl upgrade` writes before the upgrade: %w", ms.InstanceId, err)
+	}
+	return applyReplacementPreflight(ctx, ms, raw)
+}
+
+// applyReplacementPreflight is migrateBeforeReplacement past reading the mount.
+func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw []byte) error {
+	cfg, err := mscfg.AreaBoundInstanceConfiguration(raw, "device-management", mscfg.PurposeMigrate)
+	if err != nil {
 		return err
 	}
-	var cfg mscfg.InstanceConfiguration
-	if err := core.LoadConfiguration(raw, &cfg); err != nil {
-		return err
-	}
-	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb, mscfg.MicroserviceDatastoreConfiguration{})
+	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb,
+		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
 	if err := mgr.ExecuteInitialize(ctx); err != nil {
-		return err
+		return preflightFailure(err)
 	}
 	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(ctx)), mgr.ExecuteTerminate(ctx))
+}
+
+// preflightConnections is the owner chain's minimum: the advisory lock's and the chain's.
+const preflightConnections = 2
+
+// preflightFailure names what an operator does about the two failures a
+// retried upgrade can meet while a previous rollout is unfinished. Anything
+// else is returned as it is.
+func preflightFailure(err error) error {
+	switch {
+	case rdb.IsLockNotAvailable(err):
+		return fmt.Errorf("the replacement journal is locked by another transaction, most likely a device-management pod of the "+
+			"previous release recording a replacement, and the veto's 500ms lock timeout expired. The Job retries up to its "+
+			"backoff limit; if every attempt fails, find the blocking session in pg_stat_activity (pg_blocking_pids), let it "+
+			"finish or end it, and run `dcctl upgrade` again: %w", err)
+	case rdb.SQLState(err) == "53300":
+		return fmt.Errorf("the database refused the replacement preflight a connection: the instance login has no free "+
+			"connection slots, most likely because pods from an unfinished rollout still hold them. Wait for that rollout "+
+			"to settle (or scale its surplus pods down) and run `dcctl upgrade` again: %w", err)
+	}
+	return err
 }
 
 // Parses the configuration from raw bytes.

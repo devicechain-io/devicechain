@@ -5,9 +5,31 @@ package sim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
+
+// HarborpulseReplacementWithheld is whether the build under test refuses replaceDevice by design.
+// Physical replacement lands in slices and is refused until the services can close and drain the
+// outgoing unit's work; while it is, the scheduled replacement must meet exactly
+// HarborpulseReplacementWithheldRefusal and change nothing, and the verifier judges that instead of
+// a handover. The change that makes replacement available again sets this false, and from then on
+// the same refusal is a failure: the beat retries and the verifier reports the replacement missing.
+const HarborpulseReplacementWithheld = true
+
+// HarborpulseReplacementWithheldRefusal is device-management's message for the withheld mutation.
+const HarborpulseReplacementWithheldRefusal = "physical replacement requires compatible services, owner closure and verified drainage"
+
+// isWithheldRefusal reports whether err is device-management refusing the mutation with exactly the
+// withheld message, and nothing else beside it. The client keeps server text out of Error(), so
+// the message is read from the typed refusal.
+func isWithheldRefusal(err error) bool {
+	var refused *userclient.GraphQLError
+	return errors.As(err, &refused) && len(refused.Messages) == 1 && refused.Messages[0] == HarborpulseReplacementWithheldRefusal
+}
 
 const (
 	HarborpulseReplacementDevice                      = "hp-gauge-north-3"
@@ -168,7 +190,22 @@ func (s *harborpulse) replacementBeat(ctx context.Context, rt *Runtime, now time
 				"deviceToken": old.Token, "credentialType": credentialTypeAccessToken, "credentialToken": old.Token + "-replacement", "reason": "water ingress", "unitIdentifier": HarborpulseReplacementUnit(s.seed),
 			}}, &got)
 			if err != nil {
-				return err
+				if !s.replacementWithheld || !isWithheldRefusal(err) {
+					return err
+				}
+				// Withheld by design: record the refusal, release the gauge on its original
+				// credential and stop retrying. The verifier holds that nothing changed.
+				s.s5.ledger.ReplacementWithheld = &ScenarioReplacementWithheld{Device: old.Token, At: now.UTC().Format(time.RFC3339Nano), Refusal: HarborpulseReplacementWithheldRefusal}
+				if s.defects.replacementOldCredentialLeftLive {
+					// Under a withheld build this control plants the fault the refusal must not
+					// have: the outgoing unit's credential retired anyway.
+					if err := setHarborCredentialEnabled(ctx, rt, old.CredentialToken, false); err != nil {
+						return err
+					}
+				}
+				delete(rt.pausedDevices, old.Token)
+				s.s5.replacementDone = true
+				return nil
 			}
 			if got.ReplaceDevice == nil || got.ReplaceDevice.NewCredential.CredentialID == "" {
 				return fmt.Errorf("%s paused: replacement returned no credential", old.Token)

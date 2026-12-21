@@ -54,6 +54,9 @@ import (
 type harborpulse struct {
 	seed int64
 	load Load
+	// replacementWithheld is HarborpulseReplacementWithheld, a field so a test can run the
+	// scenario against a build in either state without touching the constant.
+	replacementWithheld bool
 	// dayLength and defects are the ScenarioOptions; set before the first Manifest or Tick.
 	dayLength time.Duration
 	defects   harborDefects
@@ -80,7 +83,8 @@ type harborpulse struct {
 
 // NewHarborpulse returns the harborpulse Sim seeded from the handshake. Prefer NewSim.
 func NewHarborpulse(seed int64, load Load) Sim {
-	return &harborpulse{seed: seed, load: load, dayLength: harborpulseDayLength, now: time.Now, scheduled: map[int]bool{}}
+	return &harborpulse{seed: seed, load: load, dayLength: harborpulseDayLength, now: time.Now, scheduled: map[int]bool{},
+		replacementWithheld: HarborpulseReplacementWithheld}
 }
 
 // The planted defects harborpulse can run with (--scenario-defect). Each breaks ONE thing the day

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/rs/zerolog"
 )
@@ -29,10 +30,12 @@ type replacementFake struct {
 	replaces, creates int
 	enabled           map[string]bool
 	lost              bool
+	refuse            string // answer replaceDevice with this GraphQL error, changing nothing
 }
 
 func replacementSetup(t *testing.T, defects ...string) (*harborpulse, *Runtime, *replacementFake) {
 	s := harborWith(t, defects...)
+	s.replacementWithheld = false // the handover; replacementWithheldSetup models the refusal
 	s.s5.ledger = &ScenarioS5{OTA: ScenarioOTA{Artifact: "fixture-firmware"}}
 	oldToken, oldSecret := deriveCredential(s.seed, HarborpulseReplacementDevice)
 	f := &replacementFake{t: t, enabled: map[string]bool{oldToken: true}}
@@ -75,6 +78,10 @@ func (f *replacementFake) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("replacement request identity/type/reason")
 		}
 		f.replaces++
+		if f.refuse != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []any{map[string]any{"message": f.refuse}}})
+			return
+		}
 		record := harborReplacementRecord{OccurredTime: time.Now().UTC().Format(time.RFC3339Nano), UnitIdentifier: request.UnitIdentifier, NewCredentialToken: request.CredentialToken}
 		for token, enabled := range f.enabled {
 			if enabled {
@@ -239,5 +246,90 @@ func TestHarborpulseReplacementDocuments(t *testing.T) {
 		if errs := schema.ValidateWithVariables(doc.q, doc.v); len(errs) > 0 {
 			t.Fatal(errs)
 		}
+	}
+}
+
+// replacementWithheldSetup is the scenario against a build that withholds replaceDevice.
+func replacementWithheldSetup(t *testing.T, defects ...string) (*harborpulse, *Runtime, *replacementFake) {
+	s, rt, f := replacementSetup(t, defects...)
+	s.replacementWithheld = true
+	f.refuse = HarborpulseReplacementWithheldRefusal
+	return s, rt, f
+}
+
+func TestHarborpulseReplacementWithheldByDefault(t *testing.T) {
+	if HarborpulseReplacementWithheldRefusal != unitswap.ErrUnavailable.Error() {
+		t.Fatal("the scenario's withheld refusal is not device-management's message")
+	}
+	if NewHarborpulse(1, Load{}).(*harborpulse).replacementWithheld != HarborpulseReplacementWithheld {
+		t.Fatal("the scenario does not take the build's replacement state")
+	}
+}
+
+// Withheld: the refusal is recorded once, the gauge goes on reporting on its original credential,
+// and the beat does not retry it.
+func TestHarborpulseReplacementWithheldRecordsTheRefusalOnce(t *testing.T) {
+	s, rt, f := replacementWithheldSetup(t)
+	ctx := context.Background()
+	before := rt.Devices[0]
+	rt.reconnectDevice = func(context.Context, DeviceInstance, DeviceInstance) error {
+		t.Error("a refused replacement reconnected the gauge")
+		return nil
+	}
+	for i := 0; i < 3; i++ {
+		if err := s.replacementBeat(ctx, rt, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := s.s5Ledger()
+	if f.replaces != 1 || l.Replacement != nil || l.ReplacementWithheld == nil ||
+		l.ReplacementWithheld.Device != HarborpulseReplacementDevice || l.ReplacementWithheld.Refusal != HarborpulseReplacementWithheldRefusal {
+		t.Fatalf("replaces=%d ledger=%+v", f.replaces, l)
+	}
+	if err := EmitAll(ctx, rt, 1, constantMetrics); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.emits) != 1 || f.emits[0] != before.CredentialId || !f.enabled[before.CredentialToken] {
+		t.Fatal("the gauge stopped reporting on its original credential")
+	}
+}
+
+// The control for the build that withholds: replacement-old-credential-left-live plants a refusal
+// that still retired the original credential.
+func TestHarborpulseReplacementWithheldDefectRetiresTheOriginal(t *testing.T) {
+	s, rt, f := replacementWithheldSetup(t, HarborpulseDefectReplacementOldCredentialLeftLive)
+	if err := s.replacementBeat(context.Background(), rt, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.enabled[rt.Devices[0].CredentialToken] || s.s5Ledger().ReplacementWithheld == nil {
+		t.Fatal("the withheld control did not retire the original credential")
+	}
+}
+
+// Any other failure, and the withheld refusal on a build that is expected to replace, stay loud:
+// no declaration, and the next beat tries again.
+func TestHarborpulseReplacementUnexpectedRefusalIsRetried(t *testing.T) {
+	for name, setup := range map[string]func(*harborpulse, *replacementFake){
+		"withheld message, replacement available": func(s *harborpulse, f *replacementFake) {
+			s.replacementWithheld = false
+			f.refuse = HarborpulseReplacementWithheldRefusal
+		},
+		"other refusal, replacement withheld": func(s *harborpulse, f *replacementFake) {
+			s.replacementWithheld = true
+			f.refuse = "device not found"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, rt, f := replacementSetup(t)
+			setup(s, f)
+			for i := 0; i < 2; i++ {
+				if s.replacementBeat(context.Background(), rt, time.Now()) == nil {
+					t.Fatal("an unexpected refusal was not loud")
+				}
+			}
+			if l := s.s5Ledger(); f.replaces != 2 || l.Replacement != nil || l.ReplacementWithheld != nil {
+				t.Fatalf("replaces=%d ledger=%+v", f.replaces, l)
+			}
+		})
 	}
 }

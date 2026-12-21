@@ -327,8 +327,15 @@ func TestTheMigrationJobDoesNotDependOnTheBrokerAdministrator(t *testing.T) {
 	if job, _ := migrateHookJob(t, rel, areaMigrateJobName(st.Instance, "automation")); job == nil {
 		t.Fatal("brokerAdmin.enabled=false removed automation's migration Job")
 	}
-	// The replacement preflight is device-management's and needs no broker either.
-	if len(areaMigrateHooks(t, rel))+1 != len(rel.Hooks) {
+	// The replacement preflight is device-management's and needs no broker either (with inline
+	// config its document is a hook-scoped Secret beside it).
+	preflight := 0
+	for _, h := range rel.Hooks {
+		if strings.Contains(h.Manifest, "devicechain.io/component: replacement-preflight") {
+			preflight++
+		}
+	}
+	if len(areaMigrateHooks(t, rel))+preflight != len(rel.Hooks) || preflight == 0 {
 		t.Errorf("brokerAdmin.enabled=false still rendered hooks other than the migration Job's and the replacement preflight: %d of %d", len(areaMigrateHooks(t, rel)), len(rel.Hooks))
 	}
 }

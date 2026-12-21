@@ -46,8 +46,14 @@ func NewUnitReplacementSchema() *gormigrate.Migration {
 				if err := tx.Exec(requireUnitOperation).Error; err != nil {
 					return err
 				}
-				return tx.Exec(`CREATE OR REPLACE TRIGGER block_unprepared_replacement BEFORE INSERT ON "device-management".device_replacements
- FOR EACH ROW EXECUTE FUNCTION "device-management".block_unprepared_replacement()`).Error
+				if err := tx.Exec(`CREATE OR REPLACE TRIGGER block_unprepared_replacement BEFORE INSERT ON "device-management".device_replacements
+ FOR EACH ROW EXECUTE FUNCTION "device-management".block_unprepared_replacement()`).Error; err != nil {
+					return err
+				}
+				// ALWAYS: an ordinary trigger does not fire under session_replication_role =
+				// replica, and a writer veto that a session setting switches off is no veto.
+				// Re-run every time, so a replay re-arms a trigger left at ORIGIN.
+				return tx.Exec(`ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement`).Error
 			})
 		},
 		Rollback: func(*gorm.DB) error { return errors.New("cannot remove the physical replacement writer fence") },
@@ -90,7 +96,7 @@ func CheckUnitVeto(db *gorm.DB) error {
  JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
  JOIN pg_catalog.pg_language l ON l.oid=p.prolang
  WHERE t.tgrelid='"device-management".device_replacements'::regclass
- AND t.tgname='block_unprepared_replacement' AND t.tgenabled IN ('O','A')
+ AND t.tgname='block_unprepared_replacement' AND t.tgenabled='A'
  AND t.tgtype=7 AND t.tgqual IS NULL AND t.tgnargs=0
  AND p.oid='"device-management".block_unprepared_replacement()'::regprocedure
  AND l.lanname='plpgsql' AND NOT p.prosecdef AND p.provolatile='v'
@@ -99,7 +105,10 @@ func CheckUnitVeto(db *gorm.DB) error {
 		return err
 	}
 	if !installed {
-		return errors.New("replacement journal veto is missing, disabled or incompatible")
+		return errors.New("replacement journal veto is missing, not ENABLE ALWAYS, or incompatible: re-arm it with " +
+			"ALTER TABLE \"device-management\".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement " +
+			"signed in as the instance's database owner, or, if the trigger is missing, delete the row with id 20270410000033 " +
+			"from device_management_migrations so the upgrade reinstalls it; then run dcctl upgrade again")
 	}
 	return nil
 }

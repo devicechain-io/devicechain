@@ -346,6 +346,7 @@
   "replaceDeviceConfirm": "Alle Zugangsdaten, mit denen sich die aktuelle Einheit authentifizieren kann, werden deaktiviert, und für die Ersatzeinheit werden neue Zugangsdaten ausgestellt. Das Gerät behält seine Identität, seinen Verlauf, seine Alarme und seine Zuweisungen. Dies kann von hier aus nicht rückgängig gemacht werden.",
   "replaceDeviceAction": "Einheit austauschen",
   "replaceDeviceHint": "Binden Sie eine neue physische Einheit an dieses Gerät. Identität, externe ID, Typ, Verlauf, Alarme, Zuweisungen und Gruppenmitgliedschaft bleiben erhalten – nur die Zugangsdaten ändern sich.",
+  "replaceDeviceUnavailable": "Der Austausch der physischen Einheit ist in dieser Version nicht verfügbar. Der Server lehnt ihn ab, bis jeder Dienst, der noch auf die ausgebaute Einheit wirken kann, seine Arbeit für den Austausch abgeschlossen hat. Frühere Austausche sind unten aufgeführt.",
   "replaceDeviceDone": "Einheit ausgetauscht",
   "replaceDeviceSessionsNotEnded": "Einheit ausgetauscht, die neue Zugangsberechtigung steht unten, aber das Schließen der offenen Verbindung der ausgebauten Einheit konnte nicht bestätigt werden. Sie schließt spätestens, wenn ihr Sitzungstoken abläuft. Nicht erneut austauschen: Das stellt eine weitere Zugangsberechtigung aus.",
   "replacementReasonLabel": "Grund",

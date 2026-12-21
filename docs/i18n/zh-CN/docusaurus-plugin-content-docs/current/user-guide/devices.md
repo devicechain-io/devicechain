@@ -337,17 +337,11 @@ HTTP 返回 `202` 或收到 MQTT 确认，只表示事件已被接收，并不�
 
 **Replacement**（更换）用于更换硬件：某台设备已损坏，由新设备接替。设备保留其身份、历史、告警、分配和分组成员资格，只有凭据会改变。
 
-<GuideShot id="device-detail-replacement" alt="设备 Boiler room thermostat 的 Replacement 选项卡。说明文字为“Bind a new physical unit to this device. Its identity, external id, type, history, alarms, assignments and group membership all carry forward — only the credentials change.”。Reason 输入框的内容是“Display unreadable after a power surge”，New unit identifier 输入框的内容是 SN-5180-C，其上方是 Replace unit 按钮。下方的历史表列为 Replaced、By、Reason、New unit 和 Credentials retired，显示一条此前的更换记录（截图中隐藏了时间）：操作人 dana.okafor@acme-properties.example，原因“Failed sensor, swapped for the stockroom spare”，新设备 SN-4471-B，停用 1 条凭据。" />
+**此版本暂不支持更换设备。** 该选项卡显示一条提示，**Replace unit**（更换设备）按钮处于禁用状态，API 也会拒绝该请求。待所有仍可能作用于旧设备的服务（例如命令下发和更新）都能先完成其更换相关工作后，更换功能才会恢复。在此之前，如需停用故障设备，请在 **Credentials** 选项卡中禁用其凭据，并为新设备签发新凭据。
 
-1. 填写 **Reason**（原因），它会记录在维护历史中。
-2. 填写 **New unit identifier**（新设备标识）：新硬件自己的序列号或 IMEI，它会记录在历史中。设备的外部 ID 不会改变。
-3. 选择 **Replace unit**（更换设备）并确认。
+<GuideShot id="device-detail-replacement" alt="设备 Boiler room thermostat 的 Replacement 选项卡。一条提示说明此版本暂不支持更换物理设备，其下方是处于禁用状态的 Replace unit 按钮，再下方是更换历史表。" />
 
-旧设备能够使用的所有凭据都会被禁用，并为新设备签发新的凭据。新凭据只显示一次，请在选择 **Done** 之前复制它，之后无法从历史中读回。
-
-如果控制台提示无法确认旧设备的连接已关闭，更换仍已完成，显示的凭据有效。旧连接最迟在其会话令牌过期时关闭。请勿为了重试而再次更换设备：那会再签发一个凭据。
-
-下方的表格列出此前的更换记录：时间、操作人、原因、新设备以及停用了多少条凭据。
+表格列出此前的更换记录：时间、操作人、原因、新设备以及停用了多少条凭据。
 
 ## 相关内容 {#related}
 
