@@ -192,7 +192,7 @@ y cambia las encarnaciones de cuentas integradas. Exige un nuevo inicio de sesi�
 Revisa los permisos y usa `resolve` y `grant` para las cuentas aprobadas.
 Mantén el bloqueo hasta verificar el cambio y permite las pruebas de Gateway de dcctl.
 
-Quien tenga una credencial filtrada no puede frenar una rotación comprometida. Si
+Quien tenga una credencial filtrada no puede sobrevivir en silencio a una rotación comprometida. Si
 ya eliminaste las rutas de la consola, dcctl acepta su ausencia, pero cualquier
 ruta con el mismo nombre que no haya creado la detiene. Si un administrador de
 base de datos ya puso el candidato como contraseña del usuario de ejecución, dcctl
@@ -200,7 +200,11 @@ lo acepta y lo usa. Si la base rechaza tanto la contraseña actual como la
 candidata, por ejemplo porque quien la filtró la cambió antes, dcctl se detiene
 sin cambiar nada. Pide a un administrador de base de datos que ponga el candidato
 como contraseña del usuario de ejecución y termine sus sesiones, y repite la misma
-solicitud. El Gateway debe seguir programado: dcctl comprueba a través de él que
+solicitud. Un usuario de ejecución puede terminar sus propias sesiones, así que
+quien ya tenga una sesión puede seguir terminando las de dcctl. En ese caso dcctl
+se detiene y lo indica, sin dar el cambio por completado. Pide a un administrador
+de base de datos que termine las sesiones del usuario de ejecución como
+superusuario y repite la misma solicitud. El Gateway debe seguir programado: dcctl comprueba a través de él que
 la consola está cerrada antes del cambio.
 
 La rotación y la actualización comparten un mismo registro de la instalación, así

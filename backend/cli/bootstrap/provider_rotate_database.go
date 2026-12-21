@@ -57,7 +57,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 			d, area, key = dbs.Fleet, "fleet", "fleet-runtime"
 		}
 		switched, err = d.RotateRuntimePassword(ctx, ca, area, string(x.next[key]), scramSHA256Verifier, before)
-		if errors.Is(err, provider.ErrRuntimePasswordUnknown) {
+		if errors.Is(err, provider.ErrRuntimePasswordUnknown) || errors.Is(err, provider.ErrRuntimeSessionsHeld) {
 			return err
 		}
 		if err != nil || !x.acceptsPassword(switched, apply) {

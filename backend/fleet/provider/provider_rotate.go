@@ -38,6 +38,13 @@ func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool,
 
 var errRotation = errors.New("provider runtime password state unverified")
 
+// ErrRuntimeSessionsHeld means another session of the runtime role kept
+// ending dcctl's connections, so dcctl could not prove that every session
+// opened with the old password has ended. A role may end its own backends,
+// so only a database administrator can break this: end the role's sessions
+// as a superuser, then retry with the same request.
+var ErrRuntimeSessionsHeld = errors.New("another session of the runtime role keeps ending dcctl's connections. A database administrator must end the runtime role's sessions as a superuser, then retry with the same request")
+
 // ErrRuntimePasswordUnknown means the server refused both the current and the
 // candidate password, so dcctl cannot log in as the role to change it. Only a
 // database administrator can recover: set the role's password to the
@@ -85,6 +92,13 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 // change can still open a session after it. Keep ending the role's other
 // sessions for that whole window plus a margin, reconnecting with the
 // candidate if a holder ends ours, then prove none remains.
+//
+// The window is read once, at the start. An operator who lowers
+// authentication_timeout during it only shortens what a handshake can take.
+//
+// A holder that already has a session can keep ending ours, because a role
+// may end its own backends. That fails closed with ErrRuntimeSessionsHeld,
+// which names the administrator's step.
 func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPool, area, candidate string) error {
 	var conn *pgx.Conn
 	defer func() {
@@ -92,33 +106,52 @@ func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPoo
 			conn.Close(context.WithoutCancel(ctx))
 		}
 	}()
+	budget := sessionReconnects
+	// Every connection a holder ends counts against one budget, wherever it
+	// is ended: during login, inspection, the drain or the final proof.
 	connect := func() error {
-		if conn != nil {
-			conn.Close(ctx)
+		for {
+			if conn != nil {
+				conn.Close(ctx)
+				conn = nil
+			}
+			if ctx.Err() != nil {
+				return errRotation
+			}
+			c, err := d.runtimeLogin(ctx, roots, area, candidate)
+			if c != nil {
+				conn = c
+				return nil
+			}
+			if err == nil {
+				// The candidate itself is refused: the state changed.
+				return errRotation
+			}
+			if budget == 0 {
+				return ErrRuntimeSessionsHeld
+			}
+			budget--
 		}
-		var err error
-		if conn, err = d.runtimeLogin(ctx, roots, area, candidate); err != nil || conn == nil {
-			conn = nil
-			return errRotation
-		}
-		return nil
 	}
 	if err := connect(); err != nil {
 		return err
 	}
 	var secs int
-	if conn.QueryRow(ctx, `SELECT setting::int FROM pg_settings WHERE name = 'authentication_timeout'`).Scan(&secs) != nil || secs < 1 {
+	for conn.QueryRow(ctx, `SELECT setting::int FROM pg_settings WHERE name = 'authentication_timeout'`).Scan(&secs) != nil {
+		if err := connect(); err != nil {
+			return err
+		}
+	}
+	if secs < 1 {
 		return errRotation
 	}
 	deadline := time.Now().Add(time.Duration(secs)*time.Second + authenticationMargin)
-	reconnects := 0
 	for {
 		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
-			if ctx.Err() != nil || reconnects == 10 || connect() != nil {
-				return errRotation
+			if err := connect(); err != nil {
+				return err
 			}
-			reconnects++
 			continue
 		}
 		if !time.Now().Before(deadline) {
@@ -130,8 +163,17 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return endOtherSessions(ctx, conn)
+	for endOtherSessions(ctx, conn) != nil {
+		if err := connect(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
+
+// sessionReconnects bounds how often a holder may end dcctl's connection
+// before the rotation stops and names the administrator's step.
+const sessionReconnects = 10
 
 // authenticationMargin covers clock and scheduling slack past the server's
 // authentication_timeout.
@@ -162,7 +204,13 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		return changed, err
 	}
 	if changed {
-		if fence(ctx) != nil || d.settleSessions(ctx, roots, area, candidate) != nil {
+		if fence(ctx) != nil {
+			return false, errRotation
+		}
+		if err := d.settleSessions(ctx, roots, area, candidate); err != nil {
+			if errors.Is(err, ErrRuntimeSessionsHeld) {
+				return false, err
+			}
 			return false, errRotation
 		}
 		return true, nil
@@ -199,7 +247,22 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		return fence(ctx)
 	})
 	if err != nil {
-		return false, errRotation
+		if !old.IsClosed() {
+			return false, errRotation
+		}
+		// A holder ended our session. The commit may still have landed
+		// before its reply was lost, so learn the state now and settle in
+		// this run if it did.
+		changed, e := d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
+		if e == nil && changed {
+			return true, nil
+		}
+		if errors.Is(e, ErrRuntimePasswordUnknown) {
+			return false, e
+		}
+		// Either the change rolled back with our session or the settling
+		// lost to the holder. Both need the administrator's step.
+		return false, ErrRuntimeSessionsHeld
 	}
 	// Now only the candidate works: the changed branch settles every
 	// session a holder of the old password opened or is still opening.
