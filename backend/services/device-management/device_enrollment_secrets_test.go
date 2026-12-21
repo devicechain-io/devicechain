@@ -35,7 +35,7 @@ func rawColumn(t *testing.T, db *gorm.DB, table, col, token string) any {
 }
 
 func TestTheStartupStepDigestsEveryPlaintextEnrollmentSecretInPlace(t *testing.T) {
-	db := putest.NewSQLiteDB(t, &model.ProvisioningProfile{}, &model.DeviceClaim{}, &model.DeviceCredential{})
+	db := putest.NewSQLiteDB(t, &model.ProvisioningProfile{}, &model.DeviceClaim{}, &model.DeviceCredential{}, &model.DeviceReplacement{})
 	// Seeding writes rows of two tenants, so it runs as the instance does.
 	seed := db.WithContext(core.WithSystemContext(context.Background()))
 	keys := dmtest.EnrollmentKeys()

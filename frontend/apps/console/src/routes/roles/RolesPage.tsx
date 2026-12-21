@@ -16,13 +16,14 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { useAuth } from '@/auth/AuthProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { mayWrite } from '@/lib/scope';
 import { listTenantRoles } from '@/lib/api/members';
-import { rowLinkProps } from '@/routes/common';
 
 // The roles that can be given to this tenant's members: the ones the instance operator
 // defined (shown and assignable, but changed only by the operator) and the ones this
@@ -64,12 +65,14 @@ export default function RolesPage() {
           </DataTableHead>
           <DataTableBody>
             {roles.map((r) => (
-              <DataTableRow key={r.token} {...rowLinkProps(() => navigate(`/roles/${encodeURIComponent(r.token)}`))}>
+              <DataTableRow key={r.token} {...dataTableLinkedRow}>
                 <DataTableCell>
-                  <div className="flex flex-col">
-                    <span className="font-medium text-foreground">{r.name || r.token}</span>
-                    {r.name && <span className="font-mono text-xs text-muted-foreground">{r.token}</span>}
-                  </div>
+                  <DataTableLink to={`/roles/${encodeURIComponent(r.token)}`}>
+  <div className="flex flex-col">
+                      <span className="font-medium text-foreground">{r.name || r.token}</span>
+                      {r.name && <span className="font-mono text-xs text-muted-foreground">{r.token}</span>}
+                    </div>
+                  </DataTableLink>
                 </DataTableCell>
                 <DataTableCell>
                   <Badge variant={r.owner === 'INSTANCE' ? 'secondary' : 'outline'}>

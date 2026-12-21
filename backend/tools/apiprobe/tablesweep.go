@@ -145,7 +145,7 @@ func reconcileTableCoverage(
 // exemption, and TestEveryExemptionExplainsItself rejects it. The question each answers
 // is: why is it CORRECT for this table to be empty after a tenant has been fully seeded?
 var tableSweepExemptions = map[string]string{
-	"dashboard-management.dashboard_share_links": "public share links (Preview) are off unless the dashboard-management " +
+	"dashboard-management.dashboard_share_links": "public share links are off unless the dashboard-management " +
 		"pods list the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS, a deployment setting rather than tenant data, so the " +
 		"probe's seeded tenant cannot create one through createDashboardShareLink; the table's tenant column is proved " +
 		"by the purge coverage gate.",
@@ -445,6 +445,7 @@ var tableSweepExemptions = map[string]string{
 	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
 	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
 	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_policy_epoch_version":    "instance-wide marker with an enforced NULL tenant column, written only when an activation opens. The enforcement build gate prevents a live PREPARE.",
 	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 	"user-management.iam_control_shadow_receipts":         "operator-only receipts for explicit SHADOW no-ops. The purge drill seeds both tenants.",
 

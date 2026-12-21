@@ -134,7 +134,7 @@ Only `EVALUATED` is evidence. Treat the other three states, and any state or out
 
 ## What a command records {#command-evidence}
 
-From v1.11, command delivery records control-admission evidence after its existing checks pass. The Preview covers single commands, batches and their retries, campaign cycles, and commands from approved agent proposals.
+From v1.11, command delivery records control-admission evidence after its existing checks pass. This evidence is recorded for single commands, batches and their retries, campaign cycles, and commands from approved agent proposals. The recorded `originClass` on commands and batches is [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). Control-admission enforcement remains in Preview.
 
 - **What it asks about** is the command's own effect: the command key, the origin class the command records, `DIRECT` for a single command and `BULK` for a batch, a retry or a campaign. A campaign's commands are asked about as `SCHEDULE`. An approved agent proposal is asked about as `OPTIMIZATION` and as the agent that proposed it, never as the person who approved it.
 - **What it keeps** is `ADMITTED`, `MANUAL_OVER_HOLD`, or the refusal code a later release would give (`CONTROL_HOLD` or `CONTROL_CLAIM`), together with the claim generation the answer was judged at.

@@ -7,7 +7,6 @@
 import {
   useCallback,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { Link } from 'react-router-dom';
@@ -45,26 +44,6 @@ export function errMessage(err: unknown): string {
 // type-picker options so the two stay in lockstep.
 export function typeCountLabel(count: number, t: TFunction): string {
   return count === 0 ? t('devices:typeCountUnused') : t('devices:typeCount', { count });
-}
-
-// rowLinkProps makes a whole table row behave like a link to a detail page:
-// clickable, keyboard-focusable, and activatable with Enter/Space. Spread it onto
-// a DataTableRow whose cells are plain content; a nested interactive control (e.g.
-// a per-row delete button) is fine as long as it stops propagation of both click
-// and keydown so it doesn't also trigger the row's navigation.
-export function rowLinkProps(onActivate: () => void) {
-  return {
-    role: 'button' as const,
-    tabIndex: 0,
-    className: 'cursor-pointer',
-    onClick: onActivate,
-    onKeyDown: (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        onActivate();
-      }
-    },
-  };
 }
 
 // StatusBadge renders an enabled/disabled pill — green with a check when enabled,

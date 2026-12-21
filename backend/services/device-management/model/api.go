@@ -652,6 +652,10 @@ type DeviceManagementApi interface {
 	// AuthenticateDeviceConnect it is never answered from memory. What it returns is NOT
 	// authenticated until the caller has verified the presented chain to the anchor.
 	ResolveX509Connect(ctx context.Context, fingerprint string, now time.Time) (*X509Connect, error)
+	// ConnectReplacement is the device's latest hardware replacement as the credential that
+	// authenticated its connect sees it, for the session's grant. The callout calls it only once
+	// the connect is authenticated. Zero when there is none, and when it cannot be read.
+	ConnectReplacement(ctx context.Context, device *Device) uint
 	CompleteX509Renewal(ctx context.Context, found *X509Connect, verified *x509trust.Verified,
 		now time.Time, admission *X509Admission, confirm func(context.Context) error) error
 	// ResolveX509Revocation reads what the connect's trust anchor knows about the identities on

@@ -19,6 +19,7 @@ require (
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/devicechain-io/dc-user-management v0.0.1
 	github.com/fatih/color v1.19.0
+	github.com/go-gormigrate/gormigrate/v2 v2.1.7
 	github.com/graph-gophers/graphql-go v1.11.1
 	github.com/hashicorp/go-version v1.9.0
 	github.com/hashicorp/terraform-exec v0.26.0
@@ -117,7 +118,6 @@ require (
 	github.com/glebarez/go-sqlite v1.21.2 // indirect
 	github.com/glebarez/sqlite v1.11.0 // indirect
 	github.com/go-errors/errors v1.5.1 // indirect
-	github.com/go-gormigrate/gormigrate/v2 v2.1.7 // indirect
 	github.com/go-gorp/gorp/v3 v3.1.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect

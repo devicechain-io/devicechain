@@ -154,8 +154,13 @@ func checkActivationWaitsForInstanceWriter(t *testing.T, s *Store, req journalRe
 	writer := db.Begin()
 	require.NoError(t, writer.Error)
 	defer writer.Rollback()
+	// Inject a pre-upgrade append. The normal legacy INSERT is fenced now.
+	// Restore the guard in the same transaction so no other writer bypasses it.
+	require.NoError(t, writer.Exec("ALTER TABLE iam_control_admission_policy_revisions DISABLE TRIGGER guard_control_policy_epoch").Error)
 	require.NoError(t, writer.Create(&ControlAdmissionPolicyRevision{TenantId: "", Revision: 1,
 		Requested: control.ModeShadow, Actor: "operator", Reason: "first default"}).Error)
+
+	require.NoError(t, writer.Exec("ALTER TABLE iam_control_admission_policy_revisions ENABLE ALWAYS TRIGGER guard_control_policy_epoch").Error)
 
 	// Pin both the session default and the backend whose lock request we observe.
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {

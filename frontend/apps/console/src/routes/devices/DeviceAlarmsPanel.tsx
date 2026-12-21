@@ -30,7 +30,8 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { AlarmSeverityBadge, AlarmStatusBadge } from '@/routes/alarms/badges';
-import { formatAlarmValue } from '@/routes/alarms/alarmDisplay';
+import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
+import { alarmDisplayName, formatAlarmValue } from '@/routes/alarms/alarmDisplay';
 
 const pageSize = 10;
 // The list refreshes on a timer: the live stream is a tenant-wide feed, and a device tab that
@@ -59,6 +60,7 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
 
   const results = data?.results ?? [];
   const { suppressions, historyMarks } = useSuppressions(results.map(a => a.token), data);
+  const namesOf = useAlarmNames(results.map((a) => a.token), data);
   const unitOf = useMetricUnits(results.length > 0 ? [deviceToken] : []);
 
   const acknowledge = async (token: string) => {
@@ -114,7 +116,7 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
                     <MaintenanceHistoryMark stamp={historyMarks.get(a.token)} />
                   </DataTableCell>
                   <DataTableCell>
-                    <div className="font-medium text-foreground">{a.alarmKey}</div>
+                    <div className="font-medium text-foreground">{alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName })}</div>
                     <div className="font-mono text-xs text-muted-foreground">{a.metricKey}</div>
                   </DataTableCell>
                   <DataTableCell className="text-right tabular-nums text-foreground">

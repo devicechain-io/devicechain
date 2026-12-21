@@ -21,7 +21,7 @@ const importSecret = "factory-secret-0123456789"
 
 func newImportApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
-	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &rdb.AuditEvent{})...)
+	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &rdb.AuditEvent{})...)
 	// The unique indexes production gets from migrations, so a collision is refused by the
 	// database too and not only by the reads that precede the write.
 	require.NoError(t, rdb.CreateTenantTokenIndex(api.RDB.Database, &Device{}))

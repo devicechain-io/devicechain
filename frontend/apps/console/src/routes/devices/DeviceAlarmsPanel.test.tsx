@@ -54,6 +54,10 @@ beforeEach(() => {
         return Promise.resolve({
           alarms: { results: rows, pagination: { pageStart: 1, pageEnd: rows.length, totalRecords: rows.length } },
         });
+      case 'AlarmNames':
+        return Promise.resolve({
+          alarmsByToken: [{ token: 'a', alarmName: 'Stuck door above 8 °C', originatorName: 'Cold room 1' }, { token: 'b', alarmName: null, originatorName: null }],
+        });
       case 'DeviceMetricVocabulary':
         return Promise.resolve({
           deviceMetricVocabulary: { metrics: [{ metricKey: 'temperature', unit: '°C', dataType: 'DOUBLE' }] },
@@ -86,9 +90,16 @@ describe('DeviceAlarmsPanel', () => {
     });
   });
 
+  it('names an alarm by its authored name, and by its key when it has none', async () => {
+    renderPanel();
+    await screen.findByText('Stuck door above 8 °C');
+    expect(screen.getByText('key-b')).toBeTruthy();
+    expect(screen.queryByText('key-a')).toBeNull();
+  });
+
   it('prints each value with its unit', async () => {
     renderPanel();
-    await waitFor(() => expect(screen.getByText('key-a').closest('tr')!.textContent).toContain('91.25 °C'));
+    await waitFor(() => expect(screen.getByText('key-b').closest('tr')!.textContent).toContain('91.25 °C'));
   });
 
   it('acknowledges one alarm, and only an active unacknowledged one offers it', async () => {

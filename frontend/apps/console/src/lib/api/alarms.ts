@@ -133,6 +133,47 @@ export async function listAlarmsWithNames(opts: AlarmListOptions): Promise<{ res
   );
 }
 
+// The names of a page of alarms, read apart from the page so every list that shows alarms can
+// name them the way the dashboard does (the authored alarm name, the device's name) without each
+// list's own document growing two fields. Names are decoration: a service that does not define
+// them, a caller without tenant-wide device:read (the service answers null) and a failed read all
+// leave the page showing the alarm key and the originator token.
+const ALARM_NAMES = graphql(`
+  query AlarmNames($tokens: [String!]!) {
+    alarmsByToken(tokens: $tokens) {
+      token
+      alarmName
+      originatorName
+    }
+  }
+`);
+
+export interface AlarmNames {
+  alarmName: string | null;
+  originatorName: string | null;
+}
+
+/** Names for the alarms with these tokens, keyed by token. Never throws: no names is a valid answer. */
+export async function readAlarmNames(tokens: string[]): Promise<Map<string, AlarmNames>> {
+  const unique = [...new Set(tokens)];
+  const names = new Map<string, AlarmNames>();
+  if (!unique.length) return names;
+  const read = async () => {
+    for (let i = 0; i < unique.length; i += 200) {
+      const page = await gql('device-management', ALARM_NAMES, { tokens: unique.slice(i, i + 200) });
+      for (const row of page.alarmsByToken) {
+        names.set(row.token, { alarmName: row.alarmName ?? null, originatorName: row.originatorName ?? null });
+      }
+    }
+  };
+  try {
+    await alarmNames.read(read, async () => undefined, (err) => refusedAsUnserved(err, ALARM_NAME_REFUSALS));
+  } catch {
+    names.clear();
+  }
+  return names;
+}
+
 // ── Operator mutations ────────────────────────────────────────────────────
 // The acknowledging identity is recorded server-side from the authenticated
 // subject; the client supplies only the alarm token. Both return the updated Alarm,

@@ -5,10 +5,12 @@ package graphql
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/rs/zerolog/log"
 )
 
 // ReplaceDevice binds a NEW physical unit to an EXISTING logical device identity
@@ -35,8 +37,20 @@ func (r *SchemaResolver) ReplaceDevice(ctx context.Context, args struct {
 
 	api := r.GetApi(ctx)
 	result, err := api.ReplaceDevice(ctx, &args.Request, publisher(ctx), time.Now())
+	// The replacement is committed even when the outgoing unit's sessions could not be confirmed
+	// ended; that is the result's sessionsEnded, not a failed mutation. An error would null the
+	// result and lose the incoming unit's credential, which cannot be read again, leaving the
+	// operator a device nothing can connect as.
+	ended, err := model.SessionsEndedOf(err)
 	if err != nil {
 		return nil, err
 	}
-	return &DeviceReplaceResultResolver{M: *result, S: r, C: ctx}, nil
+	if result == nil || result.Device == nil {
+		return nil, errors.New("the replacement returned no result")
+	}
+	if !ended {
+		log.Warn().Str("device", result.Device.Token).
+			Msg("A device was replaced, but the outgoing unit's live broker sessions could not be confirmed ended.")
+	}
+	return &DeviceReplaceResultResolver{M: *result, S: r, C: ctx, Ended: ended}, nil
 }

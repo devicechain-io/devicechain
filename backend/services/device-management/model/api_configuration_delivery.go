@@ -53,6 +53,10 @@ const (
 	// open is not ended by that, so its syncs and reports are refused here, per message, until it
 	// is enabled again.
 	ReportRejectedDeviceDisabled = "device_disabled"
+	// ReportRejectedReplacedUnit: the device's hardware has been replaced and the eSIM report does
+	// not show that the unit now in the field sent it: it came on the device's ordinary topic
+	// while a session of the outgoing unit could still be open, or named another replacement.
+	ReportRejectedReplacedUnit = "replaced_unit"
 )
 
 // ConfigurationReportRefusal is a device report that was understood and refused. It is not a
@@ -161,6 +165,15 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 }
 
 type deviceReportAppendTimeKey struct{}
+
+type deviceReportPublishTimeKey struct{}
+
+// WithDeviceReportPublishTime carries when the broker accepted the device's publish, where the
+// message proves it (messaging.DevicePublishedAt). The append time orders reports; only this one
+// says a report was sent after a given moment.
+func WithDeviceReportPublishTime(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, deviceReportPublishTimeKey{}, at)
+}
 
 // WithDeviceReportAppendTime carries the broker's append time through every attempt to apply
 // a report, including attempts held in process after the stream copy has expired.

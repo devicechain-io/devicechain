@@ -13,6 +13,25 @@ import (
 var referenceTranslations = []struct {
 	english, spanish, chinese string
 }{
+	{english: providerUpgradeShort,
+		spanish: "Vista previa. Actualizar una consola de proveedor administrada con dcctl",
+		chinese: "预览版。升级由 dcctl 管理的提供方控制台"},
+	{english: providerUpgradeHelp,
+		spanish: `Usa el dcctl de la versión de destino y el plan, el archivo de custodia y los archivos de confianza originales.
+Elige un identificador de solicitud nuevo. Tras una interrupción, repite el comando con el mismo identificador y los mismos datos.
+Solo se admite la misma versión o una actualización validada entre las dos versiones. El inicio de sesión se suspende
+mientras dcctl cierra ambas rutas, migra primero identidad y después Fleet con sus respectivos propietarios,
+comprueba los permisos y verifica cada punto de acceso privado. El observador sigue activo.
+Las instancias administradas no cambian. El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway.
+Si recibes el código 1, comprueba el registro de la operación y las rutas.
+Para instalaciones de v1.18 con Helm, sigue usando helm upgrade con el archivo de valores del proveedor.`,
+		chinese: `请使用目标版本的 dcctl 以及原有的计划、托管文件和信任文件。
+选择新的请求 ID。操作中断后，请使用相同的 ID 和输入重试。
+仅允许协调同一版本或在已验证的版本组合之间向前升级。登录会暂停。
+dcctl 关闭两条路由后，分别以数据库所有者的身份先迁移身份库，再迁移 Fleet 库，
+检查权限并验证每个私有端点。观察器继续运行，受管实例保持不变。
+退出码 0 表示已通过网关 HTTPS 验证并完成操作。退出码 1 表示需要检查操作记录和路由状态。
+对于通过 Helm 安装的 v1.18 提供方，请继续使用 helm upgrade 并传入提供方的值文件。`},
 	{
 		english: `Match HTTP status or GraphQL error codes in scripts. dcctl replaces server-supplied
 error text with fixed descriptions. GraphQL refusals with an unknown or missing code

@@ -68,7 +68,7 @@ describe('TenantsPage', () => {
   it('lists a row that opens its detail route', async () => {
     h.list.mockResolvedValue([row()]);
     renderListPage(<TenantsPage />);
-    const rowEl = await screen.findByRole('button', { name: /acme/ });
+    const rowEl = await screen.findByRole('link', { name: /acme/ });
     expect(screen.getByRole('table')).toBeTruthy();
     fireEvent.click(rowEl);
     expect(screen.getByTestId('where').textContent).toBe('/admin/tenants/acme');

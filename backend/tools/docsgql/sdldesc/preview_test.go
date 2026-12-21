@@ -95,6 +95,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"ControlEffectKind", "ControlEffectInput", "ControlAdmissionInput", "ControlAdmission", "ControlAdmissionEntry",
 		},
 		"automation": {
+			"Query.automationInfo", "AutomationLimits", "AutomationInfo",
 			"Query.previewIntent", "IntentPreview", "IntentPreviewDeclaration",
 			"Intent.status", "IntentStatus", "IntentState", "IntentHealth",
 			"Query.intentPlans", "IntentPlan", "IntentPlanSearchCriteria", "IntentPlanSearchResults", "SearchResultsPagination",
@@ -113,7 +114,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 	}
 	preview := map[string][]string{
 		"automation": {
-			"IntentLifecycle.ACTIVE", "Query.automationInfo", "AutomationLimits", "AutomationInfo",
+			"IntentLifecycle.ACTIVE",
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
 		},

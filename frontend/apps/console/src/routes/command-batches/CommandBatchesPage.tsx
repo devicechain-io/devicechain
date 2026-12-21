@@ -37,13 +37,14 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { formatTime } from '@/lib/utils';
-import { rowLinkProps } from '@/routes/common';
 import {
   DataTable,
   DataTableBody,
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
+  DataTableLink,
+  dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormDrawer } from '@/components/registry';
@@ -170,10 +171,12 @@ export default function CommandBatchesPage() {
               {results.map((b) => (
                 <DataTableRow
                   key={b.id}
-                  {...rowLinkProps(() => navigate(`/command-batches/${encodeURIComponent(b.token)}`))}
+                  {...dataTableLinkedRow}
                 >
                   <DataTableCell className="whitespace-nowrap text-muted-foreground">
-                    {formatTime(b.createdAt)}
+                    <DataTableLink to={`/command-batches/${encodeURIComponent(b.token)}`}>
+                      {formatTime(b.createdAt)}
+                    </DataTableLink>
                   </DataTableCell>
                   <DataTableCell className="font-medium text-foreground">{b.name}</DataTableCell>
                   <DataTableCell>

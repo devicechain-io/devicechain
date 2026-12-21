@@ -71,12 +71,8 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 // cache is evicted after the commit: on this replica before the call returns, on the others
 // by broadcast, and within 5 s on one the broadcast does not reach.
 //
-// 🔴 THAT STOPS RECONNECTION, NOT THE SESSION ALREADY IN FLIGHT, and the difference
-// matters to whoever is standing at the device. Nothing here evicts a connected
-// client: a retired unit that is still powered and still holding its session keeps
-// publishing until it drops or its device JWT expires (12h). What is guaranteed is
-// that it can never come back. An operator who needs the old unit silent NOW has to
-// power it down; the platform will not do it for them.
+// Session termination runs after commit and can fail. The eSIM writer
+// independently checks the session's replacement ID under this same lock.
 //
 // # Consequences a caller should know
 //
@@ -89,8 +85,8 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 //     the database. That is the correct answer — reuse would make the two units
 //     indistinguishable at authentication, which is the thing being prevented — and
 //     it fails loudly rather than silently rebinding.
-//   - now is supplied by the caller so the recorded instant is deterministic in
-//     tests. It is the SERVER's clock in production, never a request field.
+//   - PostgreSQL stamps the journal when the swap is applied. The caller's
+//     clock is the fallback for deterministic SQLite tests.
 //
 // Preparation and commit both pin the same device. No DM row lock is
 // held during an owner call. Until those owners and rollout qualification
@@ -135,7 +131,6 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	// the record that claims to list everything this replacement retired.
 	replacement := &DeviceReplacement{
 		DeviceId:           device.ID,
-		OccurredTime:       now,
 		Actor:              actor,
 		Reason:             rdb.NullStrOf(request.Reason),
 		UnitIdentifier:     rdb.NullStrOf(request.UnitIdentifier),
@@ -206,6 +201,12 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		if err := tx.Omit("Device").Create(credential).Error; err != nil {
 			return err
 		}
+		// A truthful journal timestamp, independent of broker clocks or session expiry.
+		at, err := rdb.WallNow(tx, func() time.Time { return now })
+		if err != nil {
+			return err
+		}
+		replacement.OccurredTime = at
 		return tx.Omit("Device").Create(replacement).Error
 	}
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {

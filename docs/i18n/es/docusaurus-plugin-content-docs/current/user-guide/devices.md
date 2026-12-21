@@ -550,6 +550,11 @@ Todas las credenciales que podía usar la unidad anterior se deshabilitan, y se 
 credencial nueva para la unidad nueva. La credencial nueva se muestra una sola vez, así que cópiala
 antes de elegir **Listo**. No se puede recuperar desde el historial.
 
+Si la consola avisa de que no se pudo confirmar el cierre de la conexión de la unidad anterior, la
+sustitución se hizo igualmente y la credencial mostrada es válida. La conexión anterior se cierra
+como muy tarde cuando caduca su token de sesión. No vuelvas a sustituir la unidad para reintentarlo:
+eso emite otra credencial.
+
 La tabla de abajo enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y
 cuántas credenciales se retiraron.
 

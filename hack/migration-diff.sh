@@ -486,7 +486,9 @@ stage_claims_journal() {
   fi
   printf '%s\n' "$claims_out"
   for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner; do
+      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
+      OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
+      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder; do
     if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
       exit 1

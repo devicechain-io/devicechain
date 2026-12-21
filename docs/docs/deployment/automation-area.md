@@ -8,7 +8,7 @@ The automation area holds [declared intents](../guides/intents.md): each one nam
 
 Shadow drift counts compare the intent with DeviceChain's desired records. Use `dcctl intent counts TOKEN` or `intentConfigurationCounts` to see counts based on both desired records and the last accepted device reports. Use `dcctl intent status TOKEN --watch` or `intentEvents` to follow lifecycle and evaluation changes.
 
-The Preview field `automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
+The `automationInfo.limits.maxDevicesPerIntent` field reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
 
 ## What the area does in this release {#what-it-does}
 

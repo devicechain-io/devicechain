@@ -111,7 +111,7 @@ export const SCHEMAS = [
     area: 'automation',
     publish: false,
     note: 'The intent layer serves lifecycle operations, document preview and shadow observations. '
-      + 'automationInfo and activation review are in Preview. '
+      + 'Intent promotion review and activation are in Preview. '
       + 'Intents are declarations in this release; nothing actuates. Not published as a '
       + 'reference page yet.',
   },

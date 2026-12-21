@@ -88,8 +88,33 @@ usaste para instalarla.
 Para un proveedor habilitado en v1.18 mediante el chart de Helm, usa `helm upgrade` y vuelve a pasar
 el archivo de valores del proveedor, con `provider.enabled: true` y el digest de la imagen del
 proveedor para la versión de destino. Antes, añade `ca.crt` al Secret de base de datos del proveedor,
-como indican las notas de actualización de v2.0; el `dsn` del Secret requiere `sslmode=verify-full` y un host que coincida con el certificado del servidor. Actualizar un proveedor instalado con
-`dcctl fleet-manager provider install` todavía no está disponible en esta versión preliminar.
+como indican las notas de actualización de v2.0; el `dsn` del Secret requiere `sslmode=verify-full` y un host que coincida con el certificado del servidor.
+
+Para una consola instalada con dcctl, usa [provider upgrade](../reference/dcctl.md#dcctl-fleet-manager-provider-upgrade)
+de la versión de destino. Haz una copia conjunta de ambas bases de datos. Conserva el Secret del operador,
+`PGSSLROOTCERT`, el plan, el archivo de custodia y los archivos de confianza originales. Evita que otros
+procesos cambien la instalación. Elige un identificador de solicitud nuevo. Para el acceso externo, incluye
+también los archivos originales de `--external-ca` y `--external-pins`.
+
+```sh
+dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fleet \
+  --plan provider.json --request maintenance-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
+
+El inicio de sesión se suspende mientras dcctl cierra ambas rutas, migra primero la base de identidad
+y luego la de Fleet con sus respectivos propietarios y comprueba las migraciones y los permisos.
+Espera a que las cargas privadas estén listas y verifica cada punto de acceso antes de publicar el emisor y,
+después, la consola. El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
+
+Puedes reconciliar la misma versión. Un parche posterior o el paso a la siguiente versión menor requiere
+una combinación validada por la versión de destino. No hay versiones de origen anteriores compatibles con v2.0.0.
+Se rechazan las compilaciones desconocidas, los retrocesos y los saltos de versiones menores antes de escribir.
+El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway. Tras una interrupción o el código 1,
+comprueba el registro y las rutas. Repite con **el mismo identificador y los mismos datos**.
+Si no puedes confirmar el UID de una ruta, bloquea el tráfico externamente y verifica la propiedad en el registro
+de auditoría de la API. Nunca fuerces una reversión ni elimines una revisión pendiente de Helm.
 
 `dcctl fleet-manager install` rechaza lo siguiente antes de hacer cambios:
 
