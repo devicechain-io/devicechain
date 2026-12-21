@@ -180,6 +180,21 @@ abort as a capability probe. Never take the answer from the operator.
   this interlock. For an older open binding, verify uninterrupted ownership at
   the original group and epoch from placement history and both owners' durable
   records before recovery. If continuity cannot be proved, keep it fenced.
+* UM records that history in `iam_control_placement_intervals`: one row per
+  uninterrupted route (effective vpartition and its group) an owner-assisted
+  request relies on, opened or re-protected in the admission transaction after
+  the config row. Triggers on the assignment and override tables, which every
+  placement writer of any release goes through, refuse a move that touches a
+  protected interval (SQLSTATE 55006, an ordinary statement error) and close
+  any other interval they touch at the generation the move commits. A closed
+  interval never reopens. Protection lasts until no request is open and the last
+  completed request left the tenant in SHADOW, so a released ENFORCE cannot
+  move. A purge that removes the pin after the tenant row closes the interval.
+  Route changes need READ COMMITTED: a stricter snapshot could predate the
+  interval it must refuse. UM's continuity predicate is the plain group and
+  generation comparison plus an unbroken interval on the same route that began
+  no later than the pin and the request's epoch; missing history is not
+  continuity.
 * Resolve on **each attempt**, outside the transaction, against a fresh,
   complete deployment inventory including leaving writers. Require the exact
   container, process key and unexpired registry endorsement. Attest every
@@ -409,7 +424,7 @@ Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
-* Make user-management and both owners agree on placement. Today user-management accepts a newer generation in the same group while the device-management and command-delivery owners still require the pinned generation exactly, so user-management can report a released request active that both owners refuse. All three must accept a newer generation only with continuity evidence: the same group now does not prove the tenant never moved away and back.
+* Make user-management and both owners agree on placement. User-management now proves continuity from its placement intervals; the device-management and command-delivery owners still require the pinned generation exactly, so after an unrelated generation advance user-management can report a released request active that both owners refuse. The owners may accept a newer generation only against a fresh signed continuity statement from user-management, verified after their own lock waits. Their erasure identity is unaffected: it is the local purge epoch, and placement only keys the comparison.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
