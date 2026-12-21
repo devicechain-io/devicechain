@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -330,10 +332,36 @@ func TestEndorsedRestart(t *testing.T) {
 	}
 }
 
+func TestPublisherStartWaitsForItsReviewer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		require.NoError(t, retryPublisher(t.Context(), func(context.Context) error {
+			if calls++; calls < 3 {
+				return errRefused // the kubelet has not reported the container yet
+			}
+			return nil
+		}))
+		require.Equal(t, 3, calls)
+
+		began := time.Now()
+		require.ErrorIs(t, retryPublisher(t.Context(), func(context.Context) error { return ErrOwnerProof }), ErrOwnerProof)
+		require.Equal(t, publisherBudget, time.Since(began), "a refusal that lasts must still stop the start")
+
+		calls = 0
+		require.ErrorIs(t, retryPublisher(t.Context(), func(context.Context) error { calls++; return errProjection }), errProjection)
+		require.Equal(t, 1, calls)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		began = time.Now()
+		require.ErrorIs(t, retryPublisher(ctx, func(context.Context) error { cancel(); return errExchange }), errExchange)
+		require.Zero(t, time.Since(began), "a shutdown must not wait for the budget")
+	})
+}
+
 func TestPublisherProjectionCannotFallBack(t *testing.T) {
-	t.Setenv("DC_OWNER_POD_NAME", "")
-	p := NewOwner(nil, CommandDelivery)
-	p.hello.PodName, p.hello.PodUID = "cd", "uid"
+	t.Setenv("DC_OWNER_POD_NAME", "cd")
+	t.Setenv("DC_POD_UID", "uid")
+	p := NewOwner(&core.Microservice{FunctionalArea: CommandDelivery}, CommandDelivery)
 	for _, fault := range []string{"key", "area", "owner", "name", "uid", "node", "port", "missing projection"} {
 		t.Run(fault, func(t *testing.T) {
 			ms := &core.Microservice{FunctionalArea: CommandDelivery, BrokerBootID: p.KeyID()}

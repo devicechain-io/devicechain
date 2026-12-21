@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"reflect"
@@ -124,16 +125,28 @@ func openOperation(authorization []byte, live OwnerBoot, keys KeyLookup, now tim
 		!now.Before(o.Deadline) || o.Deadline.After(now.Add(OperationLifetime)) {
 		return OwnerOperation{}, ErrOwnerProof
 	}
-	if len(o.Continuity) != 0 {
-		s, err := openContinuity(o.Continuity, keys, now)
-		p := o.ActivationProof
-		p.ErasureEpoch = nil
-		if err != nil || s.Instance != live.Instance || !reflect.DeepEqual(s.ActivationProof, p) || s.Floors == nil ||
-			!s.Floors.Matches(live.Area, *o.ErasureEpoch) || o.DeviceErasureEpoch != nil && *o.DeviceErasureEpoch != s.Floors.Device {
-			return OwnerOperation{}, ErrOwnerProof
-		}
+	if !o.matchesContinuity(keys, now) {
+		return OwnerOperation{}, ErrOwnerProof
 	}
 	return o, nil
+}
+
+func (o OwnerOperation) matchesContinuity(keys KeyLookup, now time.Time) bool {
+	s, err := openContinuity(o.Continuity, keys, now)
+	p := o.ActivationProof
+	p.ErasureEpoch = nil
+	return err == nil && s.Instance == o.Boot.Instance && reflect.DeepEqual(s.ActivationProof, p) &&
+		s.Floors != nil && o.ErasureEpoch != nil && s.Floors.Matches(o.Owner, *o.ErasureEpoch) &&
+		(o.DeviceErasureEpoch == nil || *o.DeviceErasureEpoch == s.Floors.Device)
+}
+
+// CheckContinuity requires this process's endorsement and the exact statement
+// carried by the request. A routing context for ordinary traffic or discovery
+// cannot authorize an owner step. CheckPlacement repeats the signature, clock
+// and route checks against the local database after lock acquisition.
+func (o OwnerOperation) CheckContinuity(ctx context.Context) bool {
+	keys, ok := ownerKeys(ctx, o.Boot, o.Continuity)
+	return ok && o.matchesContinuity(keys, time.Now())
 }
 
 // OwnerReceipt says what the owner's database held at ObservedAt, its own clock. Operation is

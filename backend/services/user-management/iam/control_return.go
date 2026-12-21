@@ -4,12 +4,16 @@
 package iam
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"math"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"gorm.io/gorm"
 )
 
@@ -96,4 +100,92 @@ func (r journalRequest) startReturn(tx *gorm.DB, now time.Time, p ControlAdmissi
 		return err
 	}
 	return next.event(tx, prepareActivation, now)
+}
+
+type liftAnswer struct {
+	op              cj.DeliveryOperation
+	request, answer []byte
+}
+
+// RELEASE remains open until both stores confirm delivery is clear. The
+// immutable RELEASED receipts identify the two local bindings, including
+// independent purge floors. An aborted request never replaces a release.
+func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, lease int64, census cr.Census) ([]liftAnswer, error) {
+	var prior, current receipts
+	var proof cj.ActivationProof
+	err := c.withLeasedPlacement(ctx, row, lease, func(tx *gorm.DB, policy ControlAdmissionPolicyRevision, _ time.Time, place activationPlace) error {
+		if !row.onPolicy(policy) {
+			return errActivationFenced
+		}
+		var prev journalRequest
+		if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch < ? AND phase = ?", row.TenantId, row.Incarnation, row.Epoch, completeActivation).Order("epoch DESC").Limit(1).Find(&prev).Error; err != nil {
+			return err
+		}
+		// A return queued behind an aborted initial activation has no
+		// preceding ENFORCE release and cannot have a delivery hold.
+		if prev.Epoch == 0 || prev.Target == control.ModeShadow {
+			return nil
+		}
+		if ok, err := prev.continuous(tx, place); err != nil || !ok || prev.Target != control.ModeEnforce || prev.FinishedAt == nil {
+			return errActivationFenced
+		}
+		var hash []byte
+		var err error
+		prior, _, err = c.proofs(tx, prev)
+		if err != nil {
+			return err
+		}
+		current, hash, err = c.proofs(tx, row)
+		if err != nil {
+			return err
+		}
+		for _, set := range []receipts{prior, current} {
+			if !set.complete(prepareActivation, census) || !set.complete(commitActivation, census) || !set.complete(ackActivation, census) || !set.complete(releaseActivation, census) {
+				return errActivationFenced
+			}
+		}
+		proof = row.proof(hash)
+		return nil
+	})
+	if err != nil || prior == nil {
+		return nil, err
+	}
+
+	var answers []liftAnswer
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		target, err := c.resolveOwner(ctx, census, proof, area)
+		if err != nil {
+			return nil, err
+		}
+		slot := storeProof(area, cj.ReceiptReleased)
+		back := current[slot].ActivationProof
+		op := cj.DeliveryOperation{Held: prior[slot].ActivationBinding, Return: &back, Boot: target.Boot,
+			Deadline:   time.Now().UTC().Truncate(time.Microsecond).Add(cj.ContinuityLifetime),
+			Continuity: census.Continuity, Release: current[storeProof(cj.UserManagement, cj.ReceiptRelease)].Evidence}
+		raw, err := op.Encode()
+		if err != nil {
+			return nil, err
+		}
+		request, err := c.keys.Sign(ctx, cj.PurposeActivationBinding, raw)
+		if err != nil {
+			return nil, err
+		}
+		answer, err := c.discovery.Deliver(ctx, op.Boot, bytes.Clone(request))
+		if err != nil {
+			return nil, err
+		}
+		answers = append(answers, liftAnswer{op, request, answer})
+	}
+	fresh := c.census(ctx, row.TenantId, row.Revision)
+	if len(fresh.RecoveryBlockers()) != 0 {
+		return nil, errActivationFenced
+	}
+	for _, a := range answers {
+		area := a.op.Boot.Area
+		live, err := c.resolveOwner(ctx, fresh, proof, area)
+		if err != nil || live.Boot != a.op.Boot || !fresh.SameInventory(census, area) {
+			return nil, errActivationFenced
+		}
+	}
+	return answers, nil
 }

@@ -42,3 +42,22 @@ rotation. The response signs the request digest, current endorsement and
 database observation time under `PurposeOwnerOperation`. A lost response
 does not require repeating a state change. Keep the coordinator fenced
 until both lift acknowledgements have been verified and persisted.
+
+## Recovery across placement advances
+
+A queued SHADOW return inherits the old pin. A separately admitted return
+can have a later pin. In either case the signed continuity must cover the
+held epoch and generation in the same uninterrupted interval. The group,
+tenant, incarnation and receiving store's floor stay fixed. Never substitute
+the live generation into a historical binding.
+
+UM requests both lifts on every return from a completed ENFORCE. A store
+with no outstanding hold confirms the exact preceding release. A store
+with a different open hold refuses. After both SHADOW RELEASED receipts
+are durable, UM keeps the request in RELEASE with the interval protected.
+A worker that loses an answer or restarts renews continuity from the open
+lease, resolves current boots and retries both lifts with the stored release.
+The two owners persist their own results. UM verifies both replies again
+under the request lock and records the pair as COMPLETE in the transaction
+that settles the interval. No expiring transport evidence has to survive
+a restart.

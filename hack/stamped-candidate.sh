@@ -69,7 +69,7 @@ case "${1:-}" in
     companion="$(sha256sum "$RUNNER_TEMP/provider-console.json")"
     record provider-console passed "sha256:${companion%% *}"
     ;;
-  record) [[ ${2:?phase required} != provider-console ]] && record "$2" ;;
+  record) [[ ${2:?phase required} != provider-console && $2 != claims-qualification ]] && record "$2" ;;
   # Wrap an existing upgrade phase. The ordinary drill uses the same commands.
   upgrade)
     phase="${2:?phase required}"
@@ -98,6 +98,7 @@ case "${1:-}" in
     ;;
   verdict)
     current="$(session)"
+    bash hack/claims-release-qualification-rig.sh verify "${2:?receipt directory required}"
     cd backend/cli
     exec go run ./internal/candidateverdict "${2:?receipt directory required}" "$current"
     ;;

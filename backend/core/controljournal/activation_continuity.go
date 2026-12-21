@@ -64,6 +64,7 @@ type PlacementMirror func() partition.Table
 
 type placementKey struct{}
 type placementCheck struct {
+	boot      OwnerBoot
 	discovery bool
 	instance  string
 	mirror    PlacementMirror
@@ -78,13 +79,24 @@ func WithContinuity(ctx context.Context, instance string, mirror PlacementMirror
 }
 
 func (p *OwnerProcess) WithPlacement(ctx context.Context, boot OwnerBoot, mirror PlacementMirror, evidence []byte) context.Context {
-	return WithContinuity(ctx, boot.Instance, mirror, func(string) (ed25519.PublicKey, error) {
+	live := func(string) (ed25519.PublicKey, error) {
 		current, key, _, err := p.endorsed(time.Now())
 		if err != nil || current != boot {
 			return nil, ErrOwnerProof
 		}
 		return key, nil
-	}, evidence)
+	}
+	return context.WithValue(ctx, placementKey{}, placementCheck{
+		boot: boot, instance: boot.Instance, mirror: mirror, live: live, evidence: bytes.Clone(evidence),
+	})
+}
+
+// Only an enrolled process can supply the boot-specific verification key.
+// A generic routing context or a discovery challenge cannot authorize writes.
+func ownerKeys(ctx context.Context, boot OwnerBoot, evidence []byte) (KeyLookup, bool) {
+	check, ok := ctx.Value(placementKey{}).(placementCheck)
+	return check.live, ok && !check.discovery && check.boot == boot && check.mirror != nil &&
+		len(evidence) > 0 && bytes.Equal(check.evidence, evidence)
 }
 
 // EvidenceRoute keeps the live observation coordinate separate from the

@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -975,7 +976,7 @@ func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
 	require.Empty(t, state)
 }
 
-// skewDatabaseClock makes every unqualified clock_timestamp() of this process an hour fast.
+// skewDatabaseClock makes every unqualified clock_timestamp() of this process three seconds fast.
 // A step that read the pod's clock instead would show it.
 func skewDatabaseClock(t *testing.T, db *gorm.DB) {
 	t.Helper()
@@ -984,7 +985,7 @@ func skewDatabaseClock(t *testing.T, db *gorm.DB) {
 	pool.SetMaxOpenConns(1)
 	require.NoError(t, db.Exec(`CREATE SCHEMA IF NOT EXISTS skew;
 		CREATE OR REPLACE FUNCTION skew.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
-		$fn$SELECT pg_catalog.clock_timestamp() + interval '1 hour'$fn$;
+		$fn$SELECT pg_catalog.clock_timestamp() + interval '3 seconds'$fn$;
 		SET search_path = skew, "command-delivery", pg_catalog`).Error)
 }
 
@@ -1000,24 +1001,21 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 	skewDatabaseClock(t, db)
 	const withoutGuard = `ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control_v2`
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	// The tenant was purged half an hour ago by the database, half an hour from now by this pod.
+	// The tenant was purged according to the database but not yet according to this pod.
 	purged := now.Add(-time.Hour)
-	require.NoError(t, db.Exec("INSERT INTO purged_tenants VALUES ('acme', ?, ?, ?)", purged, purged, now.Add(30*time.Minute)).Error)
+	require.NoError(t, db.Exec("INSERT INTO purged_tenants VALUES ('acme', ?, ?, ?)", purged, purged, now.Add(time.Second)).Error)
 	for _, target := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
 		op := commandOwnerFixture(target, now)
 		op.Deadline = now.Add(2 * time.Hour)
 		*op.ErasureEpoch = purged.UnixMicro()
 		if target == control.ModeEnforce {
-			q := controljournal.Continuity{ActivationProof: op.ActivationProof, Deadline: now.Add(30 * time.Minute)}
-			q.ErasureEpoch = nil
-			_, _, err := api.probeControlFloor(ctx, q, nil)
-			require.ErrorIs(t, err, errControlDeferred, "database time after the wait controls expiry")
-			q.Deadline = op.Deadline
-			floor, _, err := api.probeControlFloor(ctx, q, nil)
+			o := ownerqual.New(t, op.Boot)
+			api.PlacementMirror = o.Mirror
+			floor, err := o.Probe(t, api, ctx, op.ActivationProof)
 			require.NoError(t, err)
-			require.Equal(t, purged.UnixMicro(), floor.Epoch.UnixMicro())
+			require.Equal(t, purged.UnixMicro(), floor)
 			require.NoError(t, db.Exec(withoutGuard).Error)
-			_, _, err = api.probeControlFloor(ctx, q, nil)
+			_, err = o.Probe(t, api, ctx, op.ActivationProof)
 			require.Error(t, err)
 			require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2`).Error)
 		}
@@ -1033,16 +1031,16 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 			if kind == controljournal.ReceiptReleased {
 				r.Release = commandReleaseFor(t, op.ActivationProof)
 			}
-			at, err := api.ApplyControlOperation(ctx, r)
+			at, err := ownerqual.Apply(t, api, ctx, r)
 			if err == nil {
-				require.True(t, at.After(now.Add(59*time.Minute)), "%s was dated by this pod: %s", kind, at)
+				require.True(t, at.After(now.Add(2*time.Second)), "%s was dated by this pod: %s", kind, at)
 			}
 			return err
 		}
 		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptGrantsClear,
 			controljournal.ReceiptAck, controljournal.ReceiptReleased} {
-			// Half an hour is still to come for this pod and over for the database.
-			op.Deadline = now.Add(30 * time.Minute)
+			// One second is still to come for this pod and over for the database.
+			op.Deadline = now.Add(time.Second)
 			require.ErrorIs(t, apply(kind), errControlDeferred, "%s %s after its deadline", target, kind)
 			op.Deadline = now.Add(2 * time.Hour)
 			for range 2 {
@@ -1088,6 +1086,18 @@ func TestClaimsV20CDRecoveryPostgres(t *testing.T) {
 	require.NoError(t, db.Exec(`TRUNCATE command_dispatch_gates,command_dispatch_reservations,control_handoff_receipts,
  control_activation_identities,control_activation_releases,control_activation_stages,control_activation_undo,
  control_activation_aborts,control_delivery_holds,control_admission_policies,purged_tenants`).Error)
+
+	owner := ownerqual.New(t, op.Boot)
+	api.PlacementMirror = owner.Mirror
+	_, probeErr := owner.Probe(t, api, ctx, op.ActivationProof)
+	require.NoError(t, probeErr)
+	blocker := db.Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	require.NoError(t, blocker.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))", tenant).Error)
+	probeErr = owner.WaitForExpiry(t, api, ctx, op.ActivationProof, func() { waitForLockWaiters(t, db, 1) }, func() error { return blocker.Rollback().Error })
+	require.ErrorIs(t, probeErr, errControlDeferred)
+
 	for range 2 {
 		require.NoError(t, NewControlRecoverySchema().Migrate(db))
 	}
@@ -1106,13 +1116,14 @@ func TestClaimsV20CDRecoveryPostgres(t *testing.T) {
 	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
 	abort := abortRequest(t, op, "change")
 	for range 2 {
-		_, err := api.ApplyControlOperation(ctx, abort)
+		_, err := ownerqual.Apply(t, api, ctx, abort)
 		require.NoError(t, err)
 	}
 	require.Error(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
 	op.Epoch++
 	op.RequestID = "hold"
 	exerciseDeliveryHold(t, api, ctx, op)
+	op.PlacementEpoch++
 	op.Epoch += 2
 	op.Revision += 2
 	op.RequestID = "erased"
@@ -1131,12 +1142,12 @@ func TestClaimsV20CDRecoveryPostgres(t *testing.T) {
 		require.NoError(t, db.Model(row).Where("tenant_id = ?", tenant).Count(&n).Error)
 		require.Zero(t, n)
 	}
-	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "late"))
+	_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, op, "late"))
 	require.Error(t, err)
 	op.Incarnation++
 	*op.ErasureEpoch = now.UnixMicro()
 	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
-	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "new"))
+	_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, op, "new"))
 	require.NoError(t, err)
 }
 
@@ -1227,5 +1238,42 @@ func TestClaimsV20CDActivationReadNeedsReadCommitted(t *testing.T) {
 		} else {
 			require.ErrorIs(t, err, errControlDeferred, level.String())
 		}
+	}
+}
+
+// Park the transactions at the same locks as an owner hold and a seal.
+// Neither can release its lock until Consume has returned.
+func TestClaimsV20CDConsumeStartBudgetPostgres(t *testing.T) {
+	for _, step := range []string{"hold", "seal"} {
+		t.Run(step, func(t *testing.T) {
+			f, sys, requests := pgDispatchFixture(t, "dcdispatchbudget"+step, "budget")
+			f.request = requests[0]
+			send := f.reserve(t)
+			send.ValidUntil = time.Now().Add(350 * time.Millisecond)
+			right, err := f.BeginSend(f.ctx, send)
+			require.NoError(t, err)
+			blocker := sys.Begin()
+			require.NoError(t, blocker.Error)
+			defer blocker.Rollback()
+			if step == "hold" {
+				require.NoError(t, blocker.Exec("SELECT pg_advisory_xact_lock(hashtextextended('acme', 20270405000106))").Error)
+			} else {
+				require.NoError(t, blocker.Exec("SELECT pg_advisory_xact_lock_shared(hashtextextended('acme', 20270405000106))").Error)
+				require.NoError(t, blocker.Exec("SELECT 1 FROM command_dispatch_gates WHERE tenant_id = 'acme' FOR UPDATE").Error)
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- right.Consume(func(time.Time) error { t.Error("blocked send reached wire"); return nil })
+			}()
+			waitForLockWaiters(t, sys, 1)
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, errControlDeferred)
+			case <-time.After(time.Second):
+				t.Fatal("Consume waited beyond its start budget")
+			}
+			require.NoError(t, blocker.Rollback().Error)
+			f.settle(t, send, h.DefinitiveNoSend, testDigest(send))
+		})
 	}
 }

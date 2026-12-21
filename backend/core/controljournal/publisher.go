@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"net/http"
 	"time"
+
+	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/core"
 )
@@ -39,19 +42,50 @@ func verifyPublisher[T any](purpose ActivationPurpose, expected T, pub ed25519.P
 // deployment projects the owner identity. Never fall back after a refusal.
 func (p *OwnerProcess) PinPublisher(ctx context.Context, ms *core.Microservice, pod, uid, node string) (PublisherIdentity, error) {
 	var pin PublisherIdentity
-	if p.hello.PodName == "" {
+	if p.task == nil { // enrolment is off, as in Start and Stop
 		return pin, nil
 	}
 	cfg := ms.InstanceConfiguration.Infrastructure.Nats
 	if p.hello.Area != CommandDelivery || ms.FunctionalArea != CommandDelivery || ms.BrokerBootID != p.KeyID() || pod != p.hello.PodName || uid != p.hello.PodUID || node == "" || cfg.Port != 4222 {
 		return pin, ErrOwnerProof
 	}
-	err := ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) error {
-		var err error
-		pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, ms.StartTime)
-		return err
+	err := retryPublisher(ctx, func(ctx context.Context) error {
+		return ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) error {
+			var err error
+			pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, ms.StartTime)
+			return err
+		})
 	})
 	return pin, err
+}
+
+// The chart's startup probe allows 150 seconds. A reviewer source may send ten
+// requests in ten seconds, and one attempt sends two.
+const (
+	publisherRetry  = 3 * time.Second
+	publisherBudget = 45 * time.Second
+)
+
+// retryPublisher repeats a refused exchange within one startup. The kubelet
+// reports a new container a moment after it runs, and user-management may still
+// be starting or be the previous release. Exiting instead would meet the same
+// race after a growing restart delay. The last refusal is returned: running out
+// of time never admits an unbound process.
+func retryPublisher(ctx context.Context, attempt func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, publisherBudget)
+	defer cancel()
+	for {
+		err := attempt(ctx)
+		if err == nil || errors.Is(err, errProjection) {
+			return err
+		}
+		log.Warn().Err(err).Msg("Waiting for user-management to verify this container")
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(publisherRetry):
+		}
+	}
 }
 
 func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host string, started time.Time) (PublisherIdentity, error) {

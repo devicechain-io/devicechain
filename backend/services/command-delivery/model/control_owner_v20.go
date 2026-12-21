@@ -176,7 +176,7 @@ func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.Owne
 }
 
 func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOperation) (time.Time, error) {
-	if _, err := o.Encode(); err != nil || !api.checksControl() || o.Boot.Area != controljournal.CommandDelivery {
+	if _, err := o.Encode(); err != nil || !api.checksControl() || o.Boot.Area != controljournal.CommandDelivery || !o.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	return api.applyCommandOperation(ctx, commandOperation{Binding: o.Binding(), Deadline: o.Deadline, Phase: controljournal.OwnerPrepared, Delivery: &o})
@@ -187,7 +187,7 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 // lifecycle and incarnation and the authority for the phase, with both ACKs for RELEASED.
 // No endpoint calls this yet, and it refuses while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !api.checksControl() || !op.Valid() || op.Owner != controljournal.CommandDelivery {
+	if !api.checksControl() || !op.Valid() || op.Owner != controljournal.CommandDelivery || !op.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared,
