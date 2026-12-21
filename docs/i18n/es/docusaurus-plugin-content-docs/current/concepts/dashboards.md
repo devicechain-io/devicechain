@@ -270,6 +270,12 @@ La dirección puede llevar parámetros, de modo que un marcador o una pantalla d
 
 Un parámetro con un valor no reconocido se ignora y se escribe un aviso en la consola del navegador; el panel se carga igualmente con ese ajuste en su valor por defecto.
 
+#### Evidencias del tablero de operaciones {#wallboard-evidence}
+
+Activa **Incluir el contexto de la vista en las descargas del tablero** en el editor de tableros de la consola y publica el tablero. En el visor con sesión iniciada, **Descargar datos del panel** agrupa en un ZIP los archivos CSV y PNG disponibles de los widgets visibles. También incluye `board-context.json` con la hora de captura, la selección activa hecha en el visor, el intervalo del tablero y la última actualización correcta. Los intervalos pausados y fijos registran el inicio y el fin en UTC. Los tableros en directo registran la duración del intervalo móvil. Algunos widgets tienen su propio intervalo, por lo que conviene consultar los archivos junto con el contexto del tablero.
+
+**Actualizar datos** solicita datos para la selección y el intervalo actuales, incluso cuando el tablero está en pausa. Si falla una fuente, aparece un mensaje de datos desactualizados. En el modo quiosco con controles, los botones de evidencias aparecen junto al de pantalla completa. Si falla la precarga por un problema de conexión, la lista de reproducción vuelve a intentarlo al cambiar desde un tablero con la opción activada. Usa la vista estándar del tablero para descargar evidencias de un tablero que también tenga una presentación.
+
 #### Listas de reproducción {#playlists}
 
 Una pantalla de pared que deba recorrer varios paneles usa `rotate`:

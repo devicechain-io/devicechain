@@ -286,6 +286,50 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	check(f.InstallDatabases, Prepared, "user-management runtime wrong database marker")
 }
 
+// A runtime session that closes while the pending check is running is one
+// the check waits out, the way an activation does: a previous check's own
+// session can outlive its client briefly. One that stays open is refused,
+// as the held-open case in TestFleetPGInstallTargets shows.
+func TestFleetPGPendingWaitsForAClosingRuntimeSession(t *testing.T) {
+	f := newInstallFixture(t)
+	ctx := t.Context()
+	busy := f.login(t, true)
+	runtimeSessions := func() int {
+		var n int
+		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=?", f.Fleet.Database+"_fleet").Row().Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, runtimeSessions())
+	done := make(chan DatabaseReport, 1)
+	go func() { done <- f.VerifyDatabases(ctx, Pending) }()
+	// Close the busy session once the check's own runtime session has
+	// counted the other sessions. A check that waits is then polling; one
+	// that does not has already counted the busy session.
+	counted := func() bool {
+		var n int
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=? AND pid<>? AND query LIKE '%pg_stat_activity%'`,
+			f.Fleet.Database+"_fleet", busy.PgConn().PID()).Row().Scan(&n))
+		return n == 1
+	}
+	var report DatabaseReport
+	finished := false
+	require.Eventually(t, func() bool {
+		select {
+		case report = <-done:
+			finished = true
+			return true
+		default:
+			return counted()
+		}
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, busy.Close(ctx))
+	if !finished {
+		report = <-done
+	}
+	require.Empty(t, report.Problems)
+	require.Equal(t, "databases verified", report.State)
+}
+
 // Console trust is replaced only while this check passes, so one object in either
 // database, or one consumed marker, has to refuse it.
 func TestFleetPGPendingRefusesAnyContent(t *testing.T) {

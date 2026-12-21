@@ -1196,6 +1196,9 @@ export function View({
   const rangeNotice = rejectedWindow ? rejectedLinkNote(rejectedWindow, timeLabels) : undefined;
 
   const title = definition.title || t('view:untitled');
+  const enhancedEvidence = definition.wallboardEvidence === true;
+  const evidenceView = enhancedEvidence ? { timeRange, selection, bindings } : undefined;
+  const evidenceControls = !enhancedEvidence || bound.phase === 'ready';
   const basemap = useTenantBasemapQuery();
   const stack = readStateStack(search);
   const hasStatePath = definition.states?.length && stack?.length !== 0;
@@ -1262,7 +1265,8 @@ export function View({
           {/* Kept clear of the fullscreen button opposite: a fixed window's pill is long enough to
               reach it on a narrow screen, and wraps instead. */}
           <div
-            style={{
+            className={enhancedEvidence && kiosk && kioskChrome ? 'wallboard-evidence-header' : undefined}
+            style={enhancedEvidence && kiosk && kioskChrome ? undefined : {
               position: 'fixed',
               ...(hasStatePath ? { bottom: 8 } : { top: 8 }),
               left: 8,
@@ -1275,7 +1279,8 @@ export function View({
           >
             {/* chrome=0 hides it only while the board is live: a dropped board still says so. */}
             <ConnectionStatus hub={hub} onlyWhenDown={!kiosk || !kioskChrome} />
-            <BoardEvidence title={title} evidence={evidence} refresh={refresh} quiet={!kiosk || !kioskChrome} controls={kiosk && kioskChrome} />
+            <BoardEvidence title={title} evidence={evidence} refresh={refresh} view={evidenceView}
+              quiet={!kiosk || !kioskChrome} controls={kiosk && kioskChrome && evidenceControls} />
             {/* A wall board has no controls, but it must never be frozen without saying so. */}
             {timeRange.absolute ? (
               <AbsoluteIndicator absolute={timeRange.absolute} labels={timeLabels} />
@@ -1283,8 +1288,9 @@ export function View({
               timeRange.paused && <PausedIndicator pausedAt={timeRange.pausedAt} labels={timeLabels} />
             )}
             {onBoardBack && <HeaderButton onClick={onBoardBack}>{t('view:boardBack')}</HeaderButton>}
+            {kiosk && kioskChrome && enhancedEvidence && <FullscreenButton inline />}
           </div>
-          {kiosk && kioskChrome && <FullscreenButton />}
+          {kiosk && kioskChrome && !enhancedEvidence && <FullscreenButton />}
           {!kiosk && fullPage && (
             <div style={{ position: 'absolute', right: 8, bottom: 8, zIndex: 10 }}>
               <HeaderButton onClick={() => setLeftFullPage(true)}>{t('view:exitFullPage')}</HeaderButton>
@@ -1309,7 +1315,7 @@ export function View({
           <div style={{ flex: '1 1 auto', fontWeight: 600 }}>{title}</div>
           <TimeRangeBar state={timeRange} controls={timeRangeControls} labels={timeLabels} notice={rangeNotice} />
           <ConnectionStatus hub={hub} />
-          <BoardEvidence title={title} evidence={evidence} refresh={refresh} />
+          <BoardEvidence title={title} evidence={evidence} refresh={refresh} view={evidenceView} controls={evidenceControls} />
           <LocaleSwitcher />
           {onToggleTheme && (
             <HeaderButton onClick={onToggleTheme} data-shot="dash-theme-toggle">

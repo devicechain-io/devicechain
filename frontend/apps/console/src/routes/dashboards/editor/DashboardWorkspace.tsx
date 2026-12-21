@@ -10,6 +10,7 @@
 
 import { NumberField } from '@/components/ui/number-field';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -309,6 +310,13 @@ function CanvasSettings({
           className="h-9 w-40"
         />
       </div>
+      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Checkbox
+          checked={definition.wallboardEvidence === true}
+          onCheckedChange={(on) => commit({ ...definition, wallboardEvidence: on === true }, 'wallboard-evidence')}
+        />
+        {t('workspaceWallboardEvidence')}
+      </label>
       <div className="flex items-center gap-2">
         <label htmlFor="board-page-layout" className="text-sm text-muted-foreground">{t('statePageLayout')}</label>
         <Select id="board-page-layout" value={definition.canvas.fullPage ? 'full' : 'standard'}

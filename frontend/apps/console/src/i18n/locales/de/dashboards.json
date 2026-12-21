@@ -193,6 +193,7 @@
   "widgetElevationRaised": "Erhöht",
   "widgetElevationFloating": "Schwebend",
   "workspacePalette": "Farbpalette",
+  "workspaceWallboardEvidence": "Ansichtskontext in Dashboard-Downloads aufnehmen",
   "workspacePaletteStandard": "Standard",
   "workspacePaletteOperator": "Bediener (High-Performance)",
   "workspaceConvertedNotice": "Aus dem bisherigen Raster umgewandelt. Prüfen Sie das Layout und speichern Sie dann, um es im neuen Format zu behalten.",

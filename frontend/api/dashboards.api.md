@@ -953,6 +953,7 @@ export interface DashboardDefinition {
     inventorySlot?: string;
     timeRange?: BoardTimeRange;
     broadcast?: import('./broadcast').BroadcastShow;
+    wallboardEvidence?: boolean;
     convertedFrom?: number;
     convertedWindows?: string[];
 }
@@ -4385,7 +4386,7 @@ export declare function sameLabel(a: string | null | undefined, b: string | null
 ## `.:schemaVersionOf`
 
 ```ts
-export declare function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'inventorySlot'>): number;
+export declare function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'wallboardEvidence' | 'inventorySlot'>): number;
 ```
 
 ## `.:sealHistory`

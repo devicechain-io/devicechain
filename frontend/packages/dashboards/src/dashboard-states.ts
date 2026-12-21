@@ -100,10 +100,13 @@ export function usesDashboardStates(definition: Pick<DashboardDefinition, 'widge
 
 /**
  * The format a board is written in: the states format when it carries states or any other
- * board-level field a release without them would silently drop (the fleet inventory slot),
- * else palette-driven. That format is one an older release refuses whole.
+ * board-level field a release without them would silently drop (the wallboard evidence
+ * opt-in and the fleet inventory slot), else palette-driven. That format is one an older
+ * release refuses whole.
  */
-export function schemaVersionOf(definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'inventorySlot'>): number {
-  return usesDashboardStates(definition) || definition.inventorySlot !== undefined
+export function schemaVersionOf(
+  definition: Pick<DashboardDefinition, 'widgets' | 'states' | 'canvas' | 'wallboardEvidence' | 'inventorySlot'>,
+): number {
+  return usesDashboardStates(definition) || definition.wallboardEvidence === true || definition.inventorySlot !== undefined
     ? STATES_SCHEMA_VERSION : schemaVersionFor(definition.canvas);
 }
