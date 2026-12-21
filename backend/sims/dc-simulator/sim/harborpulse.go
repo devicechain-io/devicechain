@@ -54,6 +54,9 @@ import (
 type harborpulse struct {
 	seed int64
 	load Load
+	// replacementWithheld is HarborpulseReplacementWithheld, a field so a test can run the
+	// scenario against a build in either state without touching the constant.
+	replacementWithheld bool
 	// dayLength and defects are the ScenarioOptions; set before the first Manifest or Tick.
 	dayLength time.Duration
 	defects   harborDefects
@@ -80,7 +83,8 @@ type harborpulse struct {
 
 // NewHarborpulse returns the harborpulse Sim seeded from the handshake. Prefer NewSim.
 func NewHarborpulse(seed int64, load Load) Sim {
-	return &harborpulse{seed: seed, load: load, dayLength: harborpulseDayLength, now: time.Now, scheduled: map[int]bool{}}
+	return &harborpulse{seed: seed, load: load, dayLength: harborpulseDayLength, now: time.Now, scheduled: map[int]bool{},
+		replacementWithheld: HarborpulseReplacementWithheld}
 }
 
 // The planted defects harborpulse can run with (--scenario-defect). Each breaks ONE thing the day
@@ -132,6 +136,7 @@ func HarborpulseDefects() []string {
 		HarborpulseDefectMQTTUnreachable, HarborpulseDefectNightDimAllLights,
 		HarborpulseDefectOTACapThree, HarborpulseDefectOTAFailureDisabled, HarborpulseDefectOTAGroupMissingCharger, HarborpulseDefectOTASignatureOmitted, HarborpulseDefectRefuseDerate,
 		HarborpulseDefectReplacementNewDevice, HarborpulseDefectReplacementOldCredentialLeftLive,
+		HarborpulseDefectReplacementRequestedCredentialCreated,
 		HarborpulseDefectSilenceNorthLamp, HarborpulseDefectSuppressionWrongDevice, HarborpulseDefectTruckStaysHome, HarborpulseDefectUnscopedWatch,
 		HarborpulseDefectUnsignedWebhook, HarborpulseDefectWrongWellDepth,
 	}
@@ -166,6 +171,7 @@ type harborDefects struct {
 	otaSignatureOmitted, otaGroupMissingCharger, otaCapThree, otaFailureDisabled bool
 	burstDropOn429                                                               bool
 	replacementNewDevice, replacementOldCredentialLeftLive                       bool
+	replacementRequestedCredentialCreated                                        bool
 	suppressionWrongDevice                                                       bool
 	names                                                                        []string
 }
@@ -199,6 +205,8 @@ func (s *harborpulse) ConfigureScenario(o ScenarioOptions) error {
 			d.replacementNewDevice = true
 		case HarborpulseDefectReplacementOldCredentialLeftLive:
 			d.replacementOldCredentialLeftLive = true
+		case HarborpulseDefectReplacementRequestedCredentialCreated:
+			d.replacementRequestedCredentialCreated = true
 		case HarborpulseDefectBurstDropOn429:
 			d.burstDropOn429 = true
 		case HarborpulseDefectOTASignatureOmitted:

@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
@@ -120,14 +121,26 @@ func TestESIMReportSubjectAndAppendTime(t *testing.T) {
 	require.Nil(t, rows[0].ConnectivityProvider)
 }
 
+// acceptingReplacementBoundary stands in for the owners and the rollout qualification later
+// slices supply: every owner acknowledges, nothing needs draining and the rollout qualifies.
+// Production wires none, so replaceDevice is refused there.
+type acceptingReplacementBoundary struct{}
+
+func (acceptingReplacementBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
+	return unitswap.Receipt{Binding: b, Owner: owner, Generation: g}, nil
+}
+func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
+func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return nil }
+
 // The ID is public. Only a broker denial proves that an outgoing connection
 // cannot choose the next unit's topic, even if it guesses the exact ID.
 func TestESIMReplacementGrantAtBroker(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}))
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()
+	api.Replacement = acceptingReplacementBoundary{}
 	ctx := core.WithTenant(t.Context(), "acme")
 	device := model.Device{TokenReference: rdb.TokenReference{Token: "modem"}}
 	require.NoError(t, db.WithContext(ctx).Create(&device).Error)

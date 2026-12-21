@@ -378,6 +378,17 @@ automation
 {{- end -}}
 
 {{/*
+devicechain.migrateDocumentAreas — the areas that are NOT area-bound and still mount a REDUCED
+document for purpose "migrate" alone, in a pre-upgrade Job that applies the area's schema and needs
+the relational store and nothing else: device-management's replacement preflight. Their serving
+pods mount the instance document as before. The Go side is config.MigrateDocumentAreas
+(backend/core/config/areadoc.go); a test holds the two together.
+*/}}
+{{- define "devicechain.migrateDocumentAreas" -}}
+device-management
+{{- end -}}
+
+{{/*
 The Secret holding one area-bound area's mint credential (key `credential`), mounted into that
 area's Deployment and into user-management (which checks it) at /etc/dci-mint/<area>, and into
 nothing else. dcctl writes it under dci-<id>-mint-<area>; instance.areaMintSecrets (area to name)
@@ -599,7 +610,8 @@ expected, and on a result with no keys. Only for inline config: under instance.e
 chart cannot read the document, and dcctl (or whoever supplies the Secrets) writes the reduction.
 */}}
 {{- define "devicechain.areaDocument" -}}
-{{- if not (has .area (splitList "," (include "devicechain.areaBoundAreas" .root))) -}}
+{{- $migrateOnly := and (eq .purpose "migrate") (has .area (splitList "," (include "devicechain.migrateDocumentAreas" .root))) -}}
+{{- if not (or $migrateOnly (has .area (splitList "," (include "devicechain.areaBoundAreas" .root)))) -}}
   {{- fail (printf "devicechain.areaDocument: %q is not an area-bound area" .area) -}}
 {{- end -}}
 {{- $tree := dict -}}

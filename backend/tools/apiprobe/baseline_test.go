@@ -406,11 +406,27 @@ func TestTheEntitiesAV011BaselineDropsAreLeaves(t *testing.T) {
 // No baseline means no filtering: a seed against the current release writes the
 // whole table. A `plan` that filtered anyway would silently shrink every fresh
 // install's coverage, and the receipt would still look complete.
+//
+// The one exception is a row the build under test withholds by design, and that set is
+// pinned by name: a Withheld added anywhere else, or left behind once the write is
+// available again, fails here rather than quietly shrinking the sweep.
 func TestWithNoBaselineEverythingIsWritten(t *testing.T) {
+	withheld := map[string]bool{"device-replacement": true}
 	for _, e := range entities {
 		write, why, err := plan(e, nil)
+		if withheld[e.Name] {
+			if write || err != nil || !strings.Contains(why, e.Withheld) || e.Withheld == "" {
+				t.Errorf("plan(%q, nil) = %v, %q, %v; want it skipped as withheld", e.Name, write, why, err)
+			}
+			continue
+		}
 		if !write || err != nil || why != "" {
 			t.Errorf("plan(%q, nil) = %v, %q, %v; want everything written", e.Name, write, why, err)
+		}
+	}
+	for _, e := range allEntities() {
+		if e.Withheld != "" && !withheld[e.Name] {
+			t.Errorf("%s is withheld but not in this test's set", e.Name)
 		}
 	}
 }

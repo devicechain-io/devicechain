@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +72,9 @@ func TestTheChartRendersTheBrokerAdminHook(t *testing.T) {
 	for _, h := range rel.Hooks {
 		if strings.Contains(h.Manifest, "devicechain.io/component: area-migrate") {
 			continue // the area migration Jobs and their documents: areamigratejob_chart_test.go
+		}
+		if strings.Contains(h.Manifest, "devicechain.io/component: replacement-preflight") {
+			continue // device-management's pre-upgrade migration: replacementpreflight_test.go
 		}
 		switch h.Kind {
 		case "Job":
@@ -189,13 +193,27 @@ func TestOnlyTheBrokerAdminJobMountsTheAdministratorsLogin(t *testing.T) {
 	}
 }
 
-// With brokerAdmin.enabled=false the chart renders no hook at all.
+// With brokerAdmin.enabled=false the chart renders none of the broker administrator's hooks: the
+// replacement preflight, which needs nothing of the broker, is the only one left.
 func TestTheBrokerAdminHookCanBeSwitchedOff(t *testing.T) {
 	vals := acmeValues(t, "default")
 	vals["brokerAdmin"] = map[string]interface{}{"enabled": false}
 	rel := renderRelease(t, vals)
-	if len(rel.Hooks) != 0 {
-		t.Fatalf("brokerAdmin.enabled=false still rendered %d hooks", len(rel.Hooks))
+	// The preflight's Job, and with inline config its hook-scoped database document.
+	left := map[string]bool{}
+	for _, h := range rel.Hooks {
+		left[h.Kind+"/"+h.Name] = true
+	}
+	want := map[string]bool{"Job/" + replacementPreflightHookJob("acme").name: true}
+	if _, inline := left["Secret/"+areaConfigSecretName("acme", "device-management", config.PurposeMigrate)]; inline {
+		want["Secret/"+areaConfigSecretName("acme", "device-management", config.PurposeMigrate)] = true
+	}
+	if !maps.Equal(left, want) {
+		names := make([]string, 0, len(rel.Hooks))
+		for _, h := range rel.Hooks {
+			names = append(names, h.Kind+"/"+h.Name)
+		}
+		t.Fatalf("brokerAdmin.enabled=false still rendered %v; only the replacement preflight may remain", names)
 	}
 }
 

@@ -45,6 +45,8 @@ func externalValues(checksum string) map[string]interface{} {
 		"existingSecret":        "dci-dctest-config",
 		"existingRootKeySecret": "dci-dctest-root-key",
 		"areaDatabaseSecrets":   namedAreaLoginSecrets("dctest"),
+		// device-management's replacement preflight document, which dcctl always states.
+		"areaMigrateConfigChecksums": map[string]interface{}{"device-management": strings.Repeat("d", 64)},
 	}
 	if checksum != "" {
 		inst["existingSecretChecksum"] = checksum
@@ -354,7 +356,7 @@ func TestNetworkPolicyNeedsItsPortsRestatedUnderAnExternalSecret(t *testing.T) {
 		v["networkPolicy"] = map[string]interface{}{"enabled": true}
 		// Profile full ships automation, whose own reduced document needs its digest stated too.
 		v["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("b")}
-		v["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("m")}
+		v["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("m"), "device-management": digest("m")}
 		return v
 	}
 

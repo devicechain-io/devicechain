@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/config"
 
 	"github.com/fatih/color"
 	"helm.sh/helm/v3/pkg/chart"
@@ -243,6 +244,23 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	inst["existingSecret"] = instanceConfigSecretName(instance)
 	inst["existingSecretChecksum"] = instanceConfigChecksum(runtimeDoc)
 	inst["existingRootKeySecret"] = rootKeySecretName(instance)
+	// The migrate-only areas' documents (device-management's replacement preflight), which the
+	// chart requires a digest for under existingSecret. The same derivation prepareInstanceConfigSecrets
+	// writes the Secrets from; withAreaConfigChecksums later restates the whole map from that set.
+	migrateSums := map[string]interface{}{}
+	if prev, ok := inst["areaMigrateConfigChecksums"].(map[string]interface{}); ok {
+		for k, v := range prev {
+			migrateSums[k] = v
+		}
+	}
+	for _, area := range config.MigrateDocumentAreas() {
+		migrate, err := config.AreaDocument(doc, area, config.PurposeMigrate)
+		if err != nil {
+			return nil, fmt.Errorf("deriving the migrate configuration document for area %s: %w", area, err)
+		}
+		migrateSums[area] = fmt.Sprintf("%x", sha256.Sum256(migrate))
+	}
+	inst["areaMigrateConfigChecksums"] = migrateSums
 	vals["instance"] = inst
 
 	// 🔑 RESTATED WHETHER OR NOT THIS RUN'S TOP-LEVEL TOGGLES CONSUME THEM. The chart

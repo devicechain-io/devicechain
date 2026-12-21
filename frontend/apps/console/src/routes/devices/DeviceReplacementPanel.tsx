@@ -43,7 +43,21 @@ import { listDeviceReplacements, replaceDevice } from '@/lib/api/replacements';
 // The mutation needs device:write (the result carries a bearer); the history reads
 // at device:read. DeviceDetailPage mounts the whole tab only for a device:write
 // holder, so the form is never shown to someone it would 403 for.
-export function DeviceReplacementPanel({ deviceToken }: { deviceToken: string }) {
+//
+// 🔴 REPLACEMENT IS WITHHELD IN THIS RELEASE. The server refuses replaceDevice until
+// every service that can still act on the outgoing unit (command delivery, updates)
+// closes its work for the swap, so the panel offers no form, only a notice and the
+// history: an operator is not invited to fill in a request that is always refused.
+// replacementAvailable flips back when the server can perform it.
+export const replacementAvailable = false;
+
+export function DeviceReplacementPanel({
+  deviceToken,
+  available = replacementAvailable,
+}: {
+  deviceToken: string;
+  available?: boolean;
+}) {
   const { t } = useTranslation('devices');
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -136,30 +150,41 @@ export function DeviceReplacementPanel({ deviceToken }: { deviceToken: string })
         </div>
       )}
 
-      <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
-        <p className="text-xs text-muted-foreground">{t('replaceDeviceHint')}</p>
-        <FormField label={t('replacementReasonLabel')} description={t('replacementReasonHint')}>
-          <Input
-            value={reason}
-            data-shot="replacement-reason"
-            onChange={(e) => setReason(e.target.value)}
-            placeholder={t('replacementReasonPlaceholder')}
-            {...noAutofill}
-          />
-        </FormField>
-        <FormField label={t('newUnitIdentifierLabel')} description={t('newUnitIdentifierHint')}>
-          <Input
-            value={unitIdentifier}
-            data-shot="replacement-unit"
-            onChange={(e) => setUnitIdentifier(e.target.value)}
-            placeholder={t('newUnitIdentifierPlaceholder')}
-            {...noAutofill}
-          />
-        </FormField>
-        <Button onClick={submit} loading={submitting} disabled={submitting}>
-          <Replace size={14} /> {t('replaceDeviceAction')}
-        </Button>
-      </div>
+      {available ? (
+        <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
+          <p className="text-xs text-muted-foreground">{t('replaceDeviceHint')}</p>
+          <FormField label={t('replacementReasonLabel')} description={t('replacementReasonHint')}>
+            <Input
+              value={reason}
+              data-shot="replacement-reason"
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={t('replacementReasonPlaceholder')}
+              {...noAutofill}
+            />
+          </FormField>
+          <FormField label={t('newUnitIdentifierLabel')} description={t('newUnitIdentifierHint')}>
+            <Input
+              value={unitIdentifier}
+              data-shot="replacement-unit"
+              onChange={(e) => setUnitIdentifier(e.target.value)}
+              placeholder={t('newUnitIdentifierPlaceholder')}
+              {...noAutofill}
+            />
+          </FormField>
+          <Button onClick={submit} loading={submitting} disabled={submitting}>
+            <Replace size={14} /> {t('replaceDeviceAction')}
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-3 rounded-lg border border-border bg-muted/40 p-4">
+          <p className="text-xs text-muted-foreground" data-testid="replacement-unavailable">
+            {t('replaceDeviceUnavailable')}
+          </p>
+          <Button disabled>
+            <Replace size={14} /> {t('replaceDeviceAction')}
+          </Button>
+        </div>
+      )}
 
       {loading ? (
         <LoadingState description={t('loadingReplacements')} />

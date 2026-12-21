@@ -116,7 +116,8 @@ func hookJobFailure(ctx context.Context, typed kubernetes.Interface, instance st
 }
 
 // releaseHookFailure is hookJobsFailure for every hook Job this run's release can hold: the
-// broker administrator's, area migration Jobs, and the device-state affinity bootstrap Job.
+// broker administrator's, the replacement preflight, area migration Jobs, and the device-state
+// affinity bootstrap Job.
 func releaseHookFailure(ctx context.Context, st *State, err error) error {
 	if err == nil {
 		return nil
@@ -128,7 +129,7 @@ func releaseHookFailure(ctx context.Context, st *State, err error) error {
 // resolved leaves only the broker administrator's: the run has already failed for a reason of
 // its own, and this only adds a diagnosis to it.
 func releaseHookJobs(st *State) []hookJob {
-	jobs := []hookJob{brokerAdminHookJob(st.Instance)}
+	jobs := []hookJob{brokerAdminHookJob(st.Instance), replacementPreflightHookJob(st.Instance)}
 	if need, err := instanceConnectionNeed(st); err == nil {
 		for _, a := range need.Areas {
 			switch a.Area {
@@ -148,6 +149,20 @@ func releaseHookJobs(st *State) []hookJob {
 		}
 	}
 	return jobs
+}
+
+// replacementPreflightHookJob is the chart's pre-upgrade Job that applies device-management's
+// migrations, the replacement journal's veto among them, before any serving pod rolls
+// (templates/replacement-preflight.yaml names it the same way).
+func replacementPreflightHookJob(instance string) hookJob {
+	name := instance + "-replacement-preflight"
+	name = strings.TrimSuffix(name[:min(len(name), maxJobNameLen)], "-")
+	return hookJob{
+		name: name,
+		what: "The device-management replacement preflight Job",
+		retry: "Fix what it names and run the upgrade again: the Job re-applies only what is " +
+			"not applied yet",
+	}
 }
 
 func indent(s string) string {

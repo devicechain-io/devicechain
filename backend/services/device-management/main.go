@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/jackc/pgx/v5/pgconn"
 	"os"
 	"sync"
 	"time"
@@ -249,7 +251,101 @@ func main() {
 		},
 	}
 	Microservice = core.NewMicroservice(callbacks)
+	if len(os.Args) == 2 && os.Args[1] == "replacement-preflight" {
+		if err := migrateBeforeReplacement(context.Background(), Microservice); err != nil {
+			log.Fatal().Err(err).Msg("cannot install the replacement journal veto before rollout")
+		}
+		return
+	}
 	Microservice.Run()
+}
+
+// DM still owns its schema. Use its normal advisory-locked owner chain
+// before Helm rolls any serving pod. There is no runtime role to grant,
+// broker connection, GraphQL server or root key in this job.
+//
+// It reads the instance document REDUCED to the relational store (the
+// migrate document dcctl writes as dci-<id>-config-device-management-migrate)
+// and refuses the instance document, which carries every other shared
+// credential. Its pool is the two connections the owner chain needs (one for
+// the advisory lock, one for the chain), so it takes as little as possible
+// of the instance login's rollout headroom.
+func migrateBeforeReplacement(ctx context.Context, ms *core.Microservice) error {
+	if ms.FunctionalArea != "device-management" || core.ValidateToken(ms.InstanceId) != nil {
+		return errors.New("invalid replacement migration identity")
+	}
+	raw, err := os.ReadFile(core.InstanceConfigPath)
+	if err != nil {
+		return fmt.Errorf("reading the replacement preflight's database document from Secret dci-%s-config-device-management-migrate, "+
+			"which `dcctl upgrade` writes before the upgrade: %w", ms.InstanceId, err)
+	}
+	if err := checkPreflightDocument(raw, os.Getenv(preflightDocumentDigestEnv), ms.InstanceId); err != nil {
+		return err
+	}
+	return applyReplacementPreflight(ctx, ms, raw)
+}
+
+// preflightDocumentDigestEnv carries the sha256 the release states for the mounted document.
+const preflightDocumentDigestEnv = "DC_REPLACEMENT_PREFLIGHT_DOCUMENT_SHA256"
+
+// checkPreflightDocument refuses, before any connection, a mounted document whose digest is not
+// the one the release states: a stale document that still parses could name another database.
+func checkPreflightDocument(raw []byte, want, instance string) error {
+	if want == "" {
+		return fmt.Errorf("%s is not set: the release states no digest for the replacement preflight's database document", preflightDocumentDigestEnv)
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != want {
+		return fmt.Errorf("the database document in Secret dci-%s-config-device-management-migrate has sha256 %s, and the release "+
+			"states %s: it was not written for this upgrade. Run `dcctl upgrade` again, which rewrites the Secret from the "+
+			"configuration being installed", instance, got, want)
+	}
+	return nil
+}
+
+// applyReplacementPreflight is migrateBeforeReplacement past reading the mount.
+func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw []byte) error {
+	cfg, err := mscfg.AreaBoundInstanceConfiguration(raw, "device-management", mscfg.PurposeMigrate)
+	if err != nil {
+		return err
+	}
+	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb,
+		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	if err := mgr.ExecuteInitialize(ctx); err != nil {
+		return preflightFailure(err)
+	}
+	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(ctx)), mgr.ExecuteTerminate(ctx))
+}
+
+// preflightConnections is the owner chain's minimum: the advisory lock's and the chain's.
+const preflightConnections = 2
+
+// preflightFailure names what an operator does about the two failures a
+// retried upgrade can meet while a previous rollout is unfinished. Anything
+// else is returned as it is. Neither message names more than the error
+// proves: a lock timeout can come from any migration in device-management's
+// chain, and too_many_connections from the server's limit or the login's.
+func preflightFailure(err error) error {
+	switch {
+	case rdb.IsLockNotAvailable(err):
+		where := "a table"
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.TableName != "" {
+			where = "relation " + pg.TableName
+			if pg.SchemaName != "" {
+				where = fmt.Sprintf("relation %q.%s", pg.SchemaName, pg.TableName)
+			}
+		}
+		return fmt.Errorf("a device-management migration could not lock %s within its lock timeout: another transaction "+
+			"holds it, for example a device-management pod of the previous release or an earlier unfinished upgrade. The Job "+
+			"retries up to its backoff limit; if every attempt fails, find the blocking session (pg_blocking_pids in "+
+			"pg_stat_activity), let it finish or end it, and run `dcctl upgrade` again: %w", where, err)
+	case rdb.IsTooManyConnections(err):
+		return fmt.Errorf("the database refused the replacement preflight a connection (too_many_connections): the "+
+			"server, or the login the preflight signs in as, has no free connection slot. Pods from an unfinished rollout "+
+			"are one common cause. Free connections (let that rollout settle, or scale surplus pods down) and run "+
+			"`dcctl upgrade` again: %w", err)
+	}
+	return err
 }
 
 // Parses the configuration from raw bytes.

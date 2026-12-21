@@ -86,7 +86,8 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
-	holds holdCoordinator
+	holds       holdCoordinator
+	Replacement ReplacementBoundary
 	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
 	// older profile publishers have drained.
 	ProfileCapabilitiesEnabled bool
