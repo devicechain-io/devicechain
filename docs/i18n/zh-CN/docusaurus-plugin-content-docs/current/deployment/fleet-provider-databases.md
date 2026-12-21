@@ -195,7 +195,7 @@ dcctl 的会话。此时 dcctl 会停止并说明原因，不会认定更改已�
 请求 ID 都不能再次使用。
 
 在 dcctl 报告完成之前，请保持候选文件或 Secret 不变。重试与其绑定；在切换之前，
-除非再次提供相同的候选值，否则控制台会一直离线。轮换无法中止。如果在准备阶段之后
+除非再次提供相同的候选值或[中止轮换](#rotate-abort)，否则控制台会一直离线。如果在准备阶段之后
 丢失数据库候选密码，生命周期回执中记录的已准备替换 Secret 保存着相同的密码。请在运维主机上
 据此重新创建候选值，切勿留在 shell 历史或日志中。成功后删除候选 Secret 或文件，
 此时已准备的 Secret 已保存该凭据。
@@ -204,6 +204,28 @@ dcctl 撤下两条路由，准备不可变 Secret，停止两个工作负载，�
 上一代并重新开放。请允许更新两个 Deployment 和删除退役 Secret。失败时保持关闭，
 使用相同请求和输入重试。成功后先更新单独管理的运维和最终授权输入及备份，再进行其他操作。
 保留生命周期回执中的当前 Secret 名称。切勿回滚到旧 Helm 修订版。
+
+### 中止未完成的轮换 {#rotate-abort}
+
+在任何凭据切换之前，可以撤销轮换而不是完成它。使用 `--abort` 再次运行同一命令：
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --abort
+```
+
+使用同一请求、计划和托管文件，以及当前的 CA 和端点固定文件，而不是替换后的文件。
+不要提供候选值参数，`--credential` 可省略。请保持设置 `PGSSLROOTCERT`：在记录任何内容之前，
+dcctl 会证明两个运行时账号仍接受当前密码、当前接管密钥仍可验证、签名密钥未被替换。
+随后它只删除生命周期回执中记录的已准备 Secret，用当前凭据重启两个工作负载并重新开放两条路由。
+如被中断，重复同一命令即可。
+
+一旦有凭据已切换，dcctl 会拒绝中止。如果密码更改已提交但回复丢失，中止操作会说明这一点且不做任何更改，
+此时请使用同一请求和候选值完成轮换。泄露后的轮换无法中止。中止后该请求仍视为已使用，
+请使用新的请求 ID 开始下一次轮换。中止尚未完成时，不带 `--abort` 的同一请求只有在 dcctl
+发现切换确实已经生效时才会继续，此时它会重新准备 Secret 并完成轮换。
 
 ## 成对备份和恢复 {#backup-and-restore}
 

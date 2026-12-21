@@ -555,6 +555,18 @@ success update the separately managed operator and finalizer inputs and backups
 before further operations. Preserve the current Secret names from the lifecycle
 receipt. Never roll back to a previous Helm revision.
 
+Until a credential has switched, `--abort` with the same request, plan and
+escrow, the current CA and pin files and no candidate undoes the rotation.
+Under one held lease dcctl first proves, reading only, that nothing switched
+(both runtime logins accept their current passwords, the current adoption key
+verifies, the signer has no record of the request), and only then records
+`aborting`. It deletes the staged Secrets with the receipt's UIDs as delete
+preconditions, records `restoring` with the original generation, reconciles the
+workloads and republishes, completing as `aborted`. The request stays used.
+Compromised rotations and rotations whose switch is recorded are refused. A
+forward run of an aborting rotation continues only if its own database pass
+finds a switch in place: it restages and returns to `draining`.
+
 ## Disaster recovery
 
 Back up both databases together, including database comments, role grants,

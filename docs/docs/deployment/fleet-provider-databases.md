@@ -208,7 +208,7 @@ follow the other. Every request ID either one has used stays used.
 
 Keep the candidate file or Secret unchanged until dcctl reports completion. A
 retry is bound to it, and until the switch the console stays offline unless the
-same candidate is supplied again. There is no abort. If a database password
+same candidate is supplied again, or until you [abort it](#rotate-abort). If a database password
 candidate is lost after staging, the staged replacement Secret named in the
 lifecycle receipt holds the same password. Recreate the candidate from it on
 the operator host, never in shell history or a log. After success, delete the
@@ -221,6 +221,35 @@ keep traffic closed and retry the same request with unchanged inputs. After
 success update the separately managed operator and finalizer inputs and backups
 before further operations. Preserve the current Secret names from the lifecycle
 receipt. Never roll back to a previous Helm revision.
+
+### Abort an unfinished rotation {#rotate-abort}
+
+Until a credential has switched, a rotation can be undone instead of finished.
+Run the same command with `--abort`:
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --abort
+```
+
+Use the same request, plan and escrow, and the current CA and pin files, not
+replacement ones. Omit the candidate flags. `--credential` is optional. Keep
+`PGSSLROOTCERT` set: before it records anything, dcctl proves that both runtime
+logins still accept their current passwords, that the current adoption key still
+verifies and that the signing key was not replaced. It then deletes only the
+staged Secrets that the lifecycle receipt records, restarts both workloads with
+the current credentials and reopens both routes. If interrupted, repeat the
+same command.
+
+dcctl refuses to abort once a credential has switched. If a password change
+committed but its reply was lost, the abort says so and changes nothing. Finish
+the rotation with the same request and candidate instead. A compromised rotation
+cannot be aborted. After an abort the request stays used, so start the next
+rotation with a new request ID. While an abort is unfinished, a run of the same
+request without `--abort` continues only if dcctl finds that a switch landed after
+all. It then stages the Secrets again and finishes the rotation.
 
 ## Back up and restore the pair {#backup-and-restore}
 

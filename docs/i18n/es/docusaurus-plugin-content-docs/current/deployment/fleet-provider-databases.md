@@ -213,7 +213,7 @@ cualquiera de las dos queda usado.
 
 Conserva sin cambios el archivo o Secret candidato hasta que dcctl informe que
 terminó. Cada reintento depende de él y, hasta el cambio, la consola sigue sin
-servicio salvo que vuelvas a aportar el mismo candidato. No hay forma de abortar.
+servicio salvo que vuelvas a aportar el mismo candidato o la [abortes](#rotate-abort).
 Si pierdes una contraseña de base de datos candidata tras la preparación, el
 Secret de reemplazo preparado que nombra el recibo de ciclo de vida guarda la
 misma contraseña. Vuelve a crear el
@@ -228,6 +228,37 @@ mantén el acceso cerrado y repite la solicitud sin cambiar las entradas. Despu�
 éxito actualiza las entradas independientes del operador y del finalizador y las
 copias de seguridad. Conserva los nombres actuales del recibo de ciclo de vida.
 Nunca vuelvas a una revisión anterior de Helm.
+
+### Abortar una rotación sin terminar {#rotate-abort}
+
+Mientras ninguna credencial haya cambiado, puedes deshacer una rotación en lugar
+de terminarla. Ejecuta el mismo comando con `--abort`:
+
+```sh
+dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
+  --plan provider.json --request rotate-01 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt --abort
+```
+
+Usa la misma solicitud, el mismo plan y el mismo depósito de claves, y los
+archivos de CA y de puntos de conexión actuales, no los de reemplazo. Omite las
+opciones de candidato. `--credential` es opcional. Mantén definido
+`PGSSLROOTCERT`: antes de registrar nada, dcctl comprueba que ambos usuarios de
+ejecución siguen aceptando sus contraseñas actuales, que la clave de adopción
+actual sigue verificándose y que la clave de firma no se ha sustituido. Después
+elimina solo los Secrets preparados que registra el recibo de ciclo de vida,
+reinicia ambos servicios con las credenciales actuales y reabre ambas rutas. Si
+se interrumpe, repite el mismo comando.
+
+dcctl se niega a abortar en cuanto una credencial ha cambiado. Si el cambio de una
+contraseña se confirmó pero se perdió la respuesta, el aborto lo indica y no
+cambia nada. En ese caso termina la rotación con la misma solicitud y el mismo
+candidato. Una rotación comprometida no se puede abortar. Tras un aborto la
+solicitud queda usada, así que inicia la siguiente rotación con un ID de
+solicitud nuevo. Mientras un aborto no ha terminado, una ejecución de la misma
+solicitud sin `--abort` solo continúa si dcctl descubre que un cambio sí llegó a
+aplicarse. Entonces vuelve a preparar los Secrets y termina la rotación.
 
 ## Respaldar y restaurar el par {#backup-and-restore}
 
