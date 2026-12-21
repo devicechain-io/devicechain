@@ -113,7 +113,7 @@ func TestClaimsV20DMRouteExclusionPostgres(t *testing.T) {
  VALUES (?, 'HTTP_PULL', 'CLOSED', 1, 0, 0, 0, now(), now(), sha256('x'), 'ops', 'well formed')`, bad).Error, "the control: a complete row is accepted")
 	require.NoError(t, sys.Exec(`DELETE FROM "device-management".control_route_exclusions WHERE tenant_id = ?`, bad).Error)
 
-	for _, route := range []string{RouteOTA, RouteMQTT5, RouteLwM2M, RouteSparkplug, RouteLoRaWAN, "MARK_COMMAND_SENT"} {
+	for _, route := range []string{RouteOTA, RouteLwM2M, RouteSparkplug, RouteLoRaWAN, "MARK_COMMAND_SENT"} {
 		_, err := api.CloseDeviceRoute(ctx, route, "ops", "retire")
 		require.ErrorIs(t, err, ErrDeviceRouteNotClosable, route)
 	}

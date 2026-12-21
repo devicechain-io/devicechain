@@ -34,9 +34,18 @@ func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 // DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
 // unreadable policy is an error, never SHADOW. It reads the policy in every build, because a
 // listener that can enforce may ask a pod that cannot during an upgrade.
+//
+// In a build that closes device routes it is also the MQTT5 route's only opener, and takes its
+// fence first: a tenant whose route is closing or closed gets no answer, so its listeners write
+// nothing more once the answers they hold run out (mqtt5RouteDrainWait).
 func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 	mode := control.ModeShadow
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// The route lock comes before the owner lock that the policy read takes.
+		if err := fenceDeviceRoute(tx, RouteMQTT5); err != nil {
+			return err
+		}
 		// The delivery hold is checked only by a build that can enforce: a dormant build never
 		// writes one, and its policy read must not depend on the hold's table.
 		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
@@ -44,7 +53,7 @@ func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 			mode = active.Mode
 		}
 		return err
-	})
+	}, routeTxOptions(db)...)
 	if err != nil {
 		return "", err
 	}

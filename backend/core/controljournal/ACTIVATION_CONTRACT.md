@@ -440,10 +440,10 @@ Only a build that can enforce writes or reads it: with enforcement compiled
 off, `CloseDeviceRoute`, `SettleDeviceRoute` and `ReopenDeviceRoute` all
 refuse with `ErrDeviceRouteClosureUnavailable` before touching the table,
 and every write below issues exactly the statements it did before the record
-existed. This build can close two routes, the two whose every opener passes
-a fence here: HTTP_PULL (a device type created or moved onto the channel)
-and DESIRED_CONFIGURATION (every delivery, its fence held through the
-publish). `CloseDeviceRoute` writes CLOSING under the route's exclusive
+existed. This build can close three routes, those whose every opener passes
+a fence here: HTTP_PULL (a device type created or moved onto the channel),
+DESIRED_CONFIGURATION (every delivery, its fence held through the
+publish) and MQTT5 (every answer `DownlinkMode` gives a listener). `CloseDeviceRoute` writes CLOSING under the route's exclusive
 advisory lock. Every such write takes the same lock shared, then reads the
 row in a later statement under READ COMMITTED; both waits are bounded to
 500ms (`ErrDeviceRouteBusy` past that, with nothing written). A delivery's
@@ -474,8 +474,7 @@ below, before enforcement.
 The other device routes cannot be closed by this build, and
 `CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`; readiness
 names what opens them and never reports them excluded, a record for one
-included. OTA and MQTT5 keep their evidence in update-management and the
-listeners. LWM2M and SPARKPLUG commands are admitted against the active
+included. OTA keeps its evidence in update-management. LWM2M and SPARKPLUG commands are admitted against the active
 published profile version, not the draft definitions, and a device whose
 published vocabulary is empty accepts any command key, an `lwm2m.` or
 `sparkplug.` one included: no count of definitions shows either route shut.
@@ -511,6 +510,21 @@ writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
 A staged tenant gets no SHADOW answer, and a socket write ends with the
 answer or the grant, whichever ends first. So clearing evidence for MQTT5 has
 to wait that long after STAGED.
+
+The MQTT5 route record closes the same gap before the stage. `DownlinkMode`
+takes the route's fence before it reads the policy, so a tenant whose route
+is closing or closed gets no answer at all. An answer it did give was read
+under the shared lock, before the closure's exclusive lock and so before
+`ClosingAt`, and the listener counts its lease from the moment it asked. A
+downlink queued behind a PUBACK asks again before it is written. The
+Preview's JetStream queues carry uplinks only. `SettleDeviceRoute` therefore
+refuses MQTT5 with `RouteLeaseDrainingError` until `ClosingAt` plus
+`MQTT5DownlinkPolicyLease` plus `MQTT5DoorClockSkew` on the database clock,
+and readiness counts no devices for a CLOSED MQTT5 route. Two things this
+record cannot see, both owed before enforcement:
+
+* A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.
+* A device-management pod that does not fence answers the question without reading the record. A v1.18 pod does not answer it (it drops the question); a v2.0 pod from a build that cannot enforce answers SHADOW. Writer admission must cover the answering pods too.
 
 Two known limits:
 
