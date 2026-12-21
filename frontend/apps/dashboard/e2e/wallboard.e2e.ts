@@ -23,7 +23,7 @@ const definition = {
 };
 
 async function openWallboard(page: Page, theme: string, palette: string, {
-  width = 360, locale = 'en', kiosk = false, frameReview = false, bucketCount = 1,
+  width = 360, locale = 'en', kiosk = false, frameReview = false, bucketCount = 1, wallboardEvidence = false,
 } = {}) {
   let failure = false;
   const reads: { deviceToken: string; startTime: string; endTime: string }[] = [];
@@ -55,7 +55,7 @@ async function openWallboard(page: Page, theme: string, palette: string, {
           } },
         ],
       } : definition;
-      return reply({ publishedDashboard: { definition: JSON.stringify(board) } });
+      return reply({ publishedDashboard: { definition: JSON.stringify(wallboardEvidence ? { ...board, wallboardEvidence } : board) } });
     }
     if (query.includes('devicesByToken(')) return reply({ devicesByToken: variables.tokens.map((token: string) => ({ token })) });
     if (query.includes('bucketedMeasurements(')) {
@@ -74,7 +74,7 @@ async function openWallboard(page: Page, theme: string, palette: string, {
   const search = new URLSearchParams({ dashboard: 'wall', theme, palette, from: start, to: end, 'bind.pump': 'pump-2' });
   if (kiosk) search.set('kiosk', '1');
   await page.goto(`/dash/?${search}`);
-  return { reads, fail: () => { failure = true; } };
+  return { reads, fail: () => { failure = true; }, recover: () => { failure = false; } };
 }
 
 const frameText = (page: Page, text: string) => page.locator('[data-widget="history"]').getByText(text, { exact: true });
@@ -225,13 +225,14 @@ test('a frame tooltip flips above the trigger at the bottom of the viewport', as
 
 for (const theme of ['light', 'dark']) {
   for (const palette of ['standard', 'operator']) {
-    test(`a frozen wallboard exports its selected range at 360px in ${theme} ${palette}`, async ({ page }, info) => {
-      const { reads, fail } = await openWallboard(page, theme, palette);
+    const width = palette === 'standard' ? 360 : 1024;
+    test(`a frozen wallboard exports its selected range at ${width}px in ${theme} ${palette}`, async ({ page }, info) => {
+      const { reads, fail, recover } = await openWallboard(page, theme, palette, { width, wallboardEvidence: true });
       const download = page.getByRole('button', { name: 'Download board data' });
       const reading = page.getByRole('region', { name: 'Pump history' }).getByText('42', { exact: true });
       await expect(reading).toBeVisible();
       await expect(page.locator('canvas').first()).toBeVisible();
-      await expect(page.locator('time').filter({ hasText: 'Last updated' })).toBeVisible();
+      await expect(page.locator('time').filter({ hasText: 'Most recent successful update' })).toBeVisible();
       const beforeExport = reads.length;
       const customRange = page.getByRole('button', { name: 'Custom range' });
       let reachedRange = false;
@@ -241,12 +242,18 @@ for (const theme of ['light', 'dark']) {
       }
       expect(reachedRange).toBe(true);
       await expect(download).toBeFocused();
-      expect((await download.boundingBox())!.x + (await download.boundingBox())!.width).toBeLessThanOrEqual(360);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+      expect((await download.boundingBox())!.x + (await download.boundingBox())!.width).toBeLessThanOrEqual(width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       const saved = page.waitForEvent('download');
       await page.keyboard.press('Enter');
       const archive = await saved;
       const files = unzipSync(await readFile((await archive.path())!));
+      expect(JSON.parse(strFromU8(files['board-context.json']))).toMatchObject({
+        title: 'Pump wallboard',
+        range: { mode: 'fixed', startTime: new Date(start).toISOString(), endTime: new Date(end).toISOString() },
+        selection: [{ slot: 'pump', kind: 'device', token: 'pump-2' }],
+        freshness: { stale: false },
+      });
       const history = Object.entries(files).find(([name]) => name.includes('Pump-history') && name.endsWith('.csv'));
       expect(history).toBeDefined();
       const csv = strFromU8(history![1]);
@@ -266,9 +273,41 @@ for (const theme of ['light', 'dark']) {
       await expect.poll(() => [...new Set(reads.slice(beforeExport).map((read) => Date.parse(read.endTime)))].sort())
         .toEqual([Date.parse(end) - 1, Date.parse(end)]);
       await expect(reading).toBeVisible();
+      recover();
+      await page.getByRole('button', { name: 'Refresh data' }).press('Enter');
+      await expect(page.getByRole('alert').filter({ hasText: 'Data is stale' })).toBeHidden();
       await page.screenshot({ path: info.outputPath('wallboard.png') });
     });
   }
+}
+
+test('the existing archive format is kept when wallboard evidence is unset', async ({ page }) => {
+  await openWallboard(page, 'light', 'standard');
+  await expect(page.locator('time').filter({ hasText: 'Last updated' })).toBeVisible();
+  await expect(page.locator('canvas').first()).toBeVisible();
+  const saved = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download board data' }).press('Enter');
+  const archive = await saved;
+  expect(Object.keys(unzipSync(await readFile((await archive.path())!)))).not.toContain('board-context.json');
+});
+
+for (const theme of ['light', 'dark']) {
+  test(`phone kiosk evidence controls leave room for the board in ${theme}`, async ({ page }) => {
+    await openWallboard(page, theme, 'operator', { kiosk: true, wallboardEvidence: true });
+    const header = page.locator('.wallboard-evidence-header');
+    const reading = page.getByRole('region', { name: 'Pump history' }).getByText('42', { exact: true });
+    await expect(reading).toBeVisible();
+    const download = header.getByRole('button', { name: 'Download board data' });
+    for (let i = 0; i < 12 && !(await download.evaluate((el) => el === document.activeElement)); i++) {
+      await page.keyboard.press('Tab');
+    }
+    await expect(download).toBeFocused();
+    const fullscreen = header.locator('[data-shot="dash-fullscreen"] button');
+    await expect(fullscreen).toBeVisible();
+    const controls = (await header.boundingBox())!;
+    expect((await reading.boundingBox())!.y).toBeGreaterThanOrEqual(controls.y + controls.height);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  });
 }
 
 test.describe('wallboard range controls', () => {

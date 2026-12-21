@@ -2,6 +2,8 @@
   "boardBack": "Volver al panel anterior",
   "boardRefresh": "Actualizar datos",
   "boardLastUpdated": "Última actualización {{time}}",
+  "boardMostRecentUpdate": "Última actualización correcta {{time}}",
+  "boardNoUpdate": "Aún no hay actualizaciones correctas",
   "boardStale": "Los datos no están al día. La actualización falló.",
   "boardDownload": "Descargar datos del panel",
   "boardDownloading": "Preparando la descarga…",

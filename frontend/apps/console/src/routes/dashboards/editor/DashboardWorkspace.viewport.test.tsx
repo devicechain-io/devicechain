@@ -282,6 +282,15 @@ describe('dashboard settings from a newer editor', () => {
     return vi.mocked(updateDashboard).mock.calls[0][1];
   }
 
+  it('saves the wallboard evidence opt-in alongside fields from a newer editor', async () => {
+    edit();
+    const setting = screen.getByRole('checkbox', { name: 'Include view context in board downloads' });
+    expect(setting.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(setting);
+    expect(setting.getAttribute('aria-checked')).toBe('true');
+    expect(JSON.parse((await save()).definition!)).toMatchObject({ ...raw, wallboardEvidence: true });
+  });
+
   it('FutureFieldsSurviveEditSave through draft preview and undo', async () => {
     edit();
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Undone title' } });

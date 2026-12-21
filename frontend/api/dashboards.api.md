@@ -950,6 +950,7 @@ export interface DashboardDefinition {
     slots?: Record<string, SlotDefinition>;
     timeRange?: BoardTimeRange;
     broadcast?: import('./broadcast').BroadcastShow;
+    wallboardEvidence?: boolean;
     convertedFrom?: number;
     convertedWindows?: string[];
 }

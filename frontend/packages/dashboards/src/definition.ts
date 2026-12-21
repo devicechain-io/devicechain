@@ -169,6 +169,7 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   if (timeRange) def.timeRange = timeRange;
   const broadcast = parseBroadcastShow(raw.broadcast);
   if (broadcast) def.broadcast = withStoredFields(raw.broadcast, broadcast, OWNED_BROADCAST_KEYS);
+  if (typeof raw.wallboardEvidence === 'boolean') def.wallboardEvidence = raw.wallboardEvidence;
   validatePlacements(def);
   // Only a conversion that changed something worth reviewing leaves a mark: a re-laid-out grid
   // (an empty board has no layout to review), or a chart that lost its sample-count window. A
@@ -588,7 +589,7 @@ function parseWidget(raw: unknown, index: number, catalog: WidgetCatalog | undef
 // intentional absence) always win over stored data.
 const OWNED_BOARD_KEYS = {
   schemaVersion: true, title: true, canvas: true, widgets: true, slots: true, timeRange: true,
-  broadcast: true, convertedFrom: true, convertedWindows: true,
+  broadcast: true, wallboardEvidence: true, convertedFrom: true, convertedWindows: true,
 } satisfies Record<keyof DashboardDefinition, true>;
 const OWNED_CANVAS_KEYS = {
   grid: true, sizing: true, breakpoints: true, frame: true, density: true, palette: true,

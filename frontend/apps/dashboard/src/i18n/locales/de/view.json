@@ -2,6 +2,8 @@
   "boardBack": "Zurück zum vorherigen Dashboard",
   "boardRefresh": "Daten aktualisieren",
   "boardLastUpdated": "Zuletzt aktualisiert {{time}}",
+  "boardMostRecentUpdate": "Letzte erfolgreiche Aktualisierung {{time}}",
+  "boardNoUpdate": "Noch keine erfolgreiche Aktualisierung",
   "boardStale": "Die Daten sind veraltet. Die Aktualisierung ist fehlgeschlagen.",
   "boardDownload": "Dashboard-Daten herunterladen",
   "boardDownloading": "Download wird vorbereitet…",
