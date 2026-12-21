@@ -170,7 +170,8 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		return nil, err
 	}
 	var op FleetOperation
-	err = api.snapshotWriteTx(api.RDB.DB(ctx), api.snapshotSource() != nil, func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = api.snapshotWriteTx(db, api.snapshotSource() != nil, func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -245,7 +246,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 			return err
 		}
 		return fleetSnapshotPlanStillLive(tx, op.ExpiresAt.Time)
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && input.Patch != nil)...)
 	if rdb.IsLockNotAvailable(err) {
 		return nil, fleetErr(FleetCodeAdmissionBusy, "fleet operation admission is busy; retry")
 	}

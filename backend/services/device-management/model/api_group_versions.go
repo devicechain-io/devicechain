@@ -115,7 +115,8 @@ func (api *Api) PublishEntityGroupIf(ctx context.Context, token string,
 	var evictions []membershipEviction
 	var changed bool
 	var members []uint
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		// The family lock FIRST, before the group row is touched (see movePointerOnTx).
 		from, err := api.lockFamilyAndReadPointerOnTx(ctx, tx, group)
 		if err != nil {
@@ -146,7 +147,7 @@ func (api *Api) PublishEntityGroupIf(ctx context.Context, token string,
 		}
 		_, err = queueOwnershipOnTx(tx, members)
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && group.MemberType == "device")...)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +216,8 @@ func (api *Api) RollbackEntityGroup(ctx context.Context, token string, version i
 	var evictions []membershipEviction
 	var changed bool
 	var members []uint
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		from, err := api.lockFamilyAndReadPointerOnTx(ctx, tx, group)
 		if err != nil {
 			return err
@@ -234,7 +236,7 @@ func (api *Api) RollbackEntityGroup(ctx context.Context, token string, version i
 		}
 		_, err = queueOwnershipOnTx(tx, members)
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && group.MemberType == "device")...)
 	if err != nil {
 		return nil, err
 	}

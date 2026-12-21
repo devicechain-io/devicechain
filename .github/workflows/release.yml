@@ -1982,7 +1982,8 @@ jobs:
           PG: ${{ matrix.pg }}
         run: |
           if [[ "$PG" == pg17 ]]; then
-            bash hack/ci-retry.sh deploy/images/timescaledb/build.sh operand:ci
+            # Pull the published operand by digest; build only if the tag is unpublished (hack/operand-image-ci.sh).
+            bash hack/operand-image-ci.sh operand:ci
             export MDIFF_IMAGE=operand:ci MDIFF_LAUNCH=operand MDIFF_CONTAINER=dc-mdiff-operand
           fi
           # verify's default plan includes schema, replay, replay-fleet and the planner.

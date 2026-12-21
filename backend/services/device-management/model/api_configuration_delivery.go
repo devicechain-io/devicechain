@@ -95,13 +95,14 @@ func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev 
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	return db.Transaction(func(tx *gorm.DB) error {
 		if err := api.requireShadowRoute(tx); err != nil {
 			return err
 		}
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
-	})
+	}, attributeActivationTx(db, true)...)
 }
 
 // publishMintedConfiguration delivers a freshly minted revision after its transaction has

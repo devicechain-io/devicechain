@@ -161,7 +161,8 @@ func (api *Api) fleetOperationByToken(ctx context.Context, token string) (*Fleet
 func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *FleetOperationCreateRequest, n *fleetNormalized,
 	plan *FleetPlan, actor string) (*FleetOperation, error) {
 	var created *FleetOperation
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := fleetSetLockTimeout(tx, fleetAdmissionLockTimeout); err != nil {
 			return err
 		}
@@ -234,7 +235,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		}
 		created = op
 		return nil
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled && (n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet))...)
 	if err != nil {
 		if rdb.IsLockNotAvailable(err) {
 			return nil, fleetErr(FleetCodeAdmissionBusy, "fleet operation admission is busy; retry")

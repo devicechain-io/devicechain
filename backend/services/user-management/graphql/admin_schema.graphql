@@ -1972,7 +1972,7 @@ type ControlActivationStatus {
     deviceAcknowledged: Boolean!
     """Whether command delivery acknowledged this epoch."""
     commandAcknowledged: Boolean!
-    """Admission failures or owners whose signed abort readback is pending."""
+    """Admission failures, owners whose signed abort readback is pending, or a placement route the operation lost."""
     blockers: [ControlAdmissionReadinessBlocker!]!
 }
 

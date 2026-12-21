@@ -315,7 +315,8 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 	var evictions []membershipEviction
 	var changed bool
 	var activeSince time.Time
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := lockTenantCreates(tx, profile.TenantId, "active_rules"); err != nil {
 			return err
 		}
@@ -421,7 +422,7 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 		// state, not the mutable draft.
 		evictions, changed, err = api.syncProfileScopeRefsAndEnroll(ctx, tx, profile.ID, scopedRulesInSnapshot(newSnap))
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
@@ -618,7 +619,8 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 	var evictions []membershipEviction
 	var changed bool
 	var activeSince time.Time
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := lockTenantCreates(tx, profile.TenantId, "active_rules"); err != nil {
 			return err
 		}
@@ -674,7 +676,7 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 		// the same transaction as the pointer flip.
 		evictions, changed, err = api.syncProfileScopeRefsAndEnroll(ctx, tx, profile.ID, scopedRulesInSnapshot(targetSnap))
 		return err
-	})
+	}, attributeActivationTx(db, attributeClaimsEnabled)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
