@@ -140,6 +140,9 @@ func TestMQTT5PreviewAccountBoundary(t *testing.T) {
 			info, err := workerJS.StreamInfo(queue)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, info.State.Msgs, "an APP connection injected a record into Preview")
+			if shared {
+				requireSharedLoginOffPolicyRoute(t, url)
+			}
 		})
 	}
 }
@@ -253,4 +256,40 @@ func mqtt5TestDial(t *testing.T, url, user, principal string) *nats.Conn {
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	return nc
+}
+
+// requireSharedLoginOffPolicyRoute proves on the rendered broker that the retained shared login,
+// whose rules are deny-only, can neither ask nor overhear the MQTT 5 policy question. An
+// unrestricted APP login listens as the control: it hears its own publish, and nothing of the
+// shared login's.
+func requireSharedLoginOffPolicyRoute(t *testing.T, url string) {
+	t.Helper()
+	policy := messaging.MQTT5PolicySubject(mqtt5TestInstance)
+	control := mqtt5TestDial(t, url, "app-probe", "")
+	heard, err := control.SubscribeSync(policy)
+	require.NoError(t, err)
+	require.NoError(t, control.Flush())
+	require.NoError(t, control.Publish(policy, []byte("control")))
+	_, err = heard.NextMsg(2 * time.Second)
+	require.NoError(t, err, "premise: the control hears the policy route")
+
+	refused := make(chan error, 4)
+	shared, err := nats.Connect(url, nats.UserInfo(ServiceUser, ServiceUser),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refused <- err }))
+	require.NoError(t, err)
+	t.Cleanup(shared.Close)
+	require.NoError(t, shared.Publish(policy, []byte("question")))
+	_, err = shared.SubscribeSync(policy)
+	require.NoError(t, err)
+	require.NoError(t, shared.Flush())
+	for _, verb := range []string{"Publish", "Subscription"} {
+		select {
+		case err := <-refused:
+			require.ErrorContains(t, err, "Permissions Violation")
+		case <-time.After(2 * time.Second):
+			t.Fatalf("the shared login's %s on the policy route was not refused", verb)
+		}
+	}
+	_, err = heard.NextMsg(100 * time.Millisecond)
+	require.ErrorIs(t, err, nats.ErrTimeout, "the shared login's question reached the responder")
 }

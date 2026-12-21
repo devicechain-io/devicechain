@@ -46,8 +46,9 @@ func MQTT5HealthSubject(instance string) string {
 
 // MQTT5PolicySubject carries a listener's question about one tenant's control mode, and nothing
 // else. It is versioned and has its own subscriptions, apart from the CONNECT doors: a
-// device-management pod of v1.18 or earlier answers neither, so a question can never reach one
-// that drops it, and a burst of CONNECTs cannot take the slots the questions are answered from.
+// device-management pod of v1.18 or earlier subscribes only to the CONNECT and health doors, and
+// drops a question it cannot decode, so a question here never reaches one; and a burst of
+// CONNECTs cannot take the slots the questions are answered from.
 // Bump mqtt5PolicyVersion whenever a responder of the previous version would misread a question.
 func MQTT5PolicySubject(instance string) string {
 	return controlSubjectRoot + instance + mqtt5PolicyLeaf + mqtt5PolicyVersion
@@ -102,8 +103,9 @@ type MQTT5DoorRequest struct {
 	UserNkey string    `json:"userNkey"` // fresh user key also serves as the nonce
 
 	// PolicyTenant asks for that tenant's control mode in place of a CONNECT decision. Only a
-	// listener that can enforce control claims sets it, and only on MQTT5PolicySubject: a CONNECT
-	// door refuses a request that carries it.
+	// listener that can enforce control claims sets it, and only on MQTT5PolicySubject. A CONNECT
+	// door drops a request whose PolicyTenant is non-empty, and the policy route one whose
+	// PolicyTenant is empty; an omitted, empty or null field all read as empty.
 	PolicyTenant string `json:"policyTenant,omitempty"`
 }
 

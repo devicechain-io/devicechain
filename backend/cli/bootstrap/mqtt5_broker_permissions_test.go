@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 )
 
@@ -63,6 +64,16 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 			require.NotContains(t, before[dm].Subscribe.Allow, natsauth.MQTT5StampedAuthorizeSubject(st.Instance))
 			require.Contains(t, after[dm].Subscribe.Allow, natsauth.MQTT5StampedAuthorizeSubject(st.Instance))
 			require.Equal(t, off[natsauth.SystemAccount], on[natsauth.SystemAccount])
+			// The retained shared login is deny-only: it must deny the policy route both ways, or
+			// it could ask or overhear what only the listener and the responder may.
+			if shared, ok := after[natsauth.ServiceUser]; ok {
+				policy := messaging.MQTT5PolicySubject(st.Instance)
+				require.Contains(t, shared.Publish.Deny, policy)
+				require.NotNil(t, shared.Subscribe)
+				require.Contains(t, shared.Subscribe.Deny, policy)
+			} else {
+				require.Empty(t, sharedPassword, "premise: the upgrade render retains the shared login")
+			}
 		})
 	}
 }

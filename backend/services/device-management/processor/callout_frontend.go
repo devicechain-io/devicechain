@@ -33,9 +33,11 @@ import (
 const (
 	frontendAuthQueue       = "dc-device-mqtt5-frontend"
 	frontendAuthMaxInFlight = 16
-	// The policy questions' own slots (messaging.MQTT5PolicySubject). A listener shares one
-	// answer per tenant for messaging.MQTT5DownlinkPolicyLease, so it asks at most about once per
-	// lease for each tenant it serves; a CONNECT burst never spends these.
+	// The policy questions' own slots (messaging.MQTT5PolicySubject), per replica and shared by
+	// both door generations. A listener shares one answer per tenant for
+	// messaging.MQTT5DownlinkPolicyLease, so while answers succeed it asks about once per lease
+	// for each tenant it serves; a failed answer is not kept, and the next downlink asks again.
+	// A CONNECT burst never spends these. Sizing them under load is owed before enforcement.
 	frontendPolicyMaxInFlight   = 8
 	maxFrontendAuthRequestBytes = 1 << 20
 	maxFrontendAuthReplyBytes   = 64 << 10
@@ -66,7 +68,7 @@ type frontendIncarnationLookup func(context.Context, string) (time.Time, error)
 // The APP broker administrator must already have provisioned the replay stream and
 // scoped NATS grant. The responder never creates the stream or handles plaintext.
 func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) error {
-	return c.serveFrontend(seed, frontendPublic, nil)
+	return c.serveFrontendRoutes(seed, frontendPublic, nil)
 }
 
 // ServeStampedFrontend serves both generations of the authorization door.
@@ -74,28 +76,53 @@ func (c *CalloutResponder) ServeStampedFrontend(seed, frontendPublic string, loo
 	if lookup == nil {
 		return errors.New("stamped MQTT 5 authorization requires a tenant incarnation lookup")
 	}
-	return c.serveFrontend(seed, frontendPublic, lookup)
+	return c.serveFrontendRoutes(seed, frontendPublic, lookup)
 }
 
-func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup frontendIncarnationLookup) error {
-	if !nkeys.IsValidPublicCurveKey(frontendPublic) {
-		return errors.New("invalid MQTT 5 listener curve public key")
-	}
-	codec, err := natsauth.NewXKeyCodec(seed)
+// policyRouteRequired is whether the policy route is a condition of serving the Preview at all.
+// Only a listener that can enforce asks on it, so in a build that cannot, a broker that will not
+// confirm it costs no CONNECT: it is logged and the doors stay up. Tests set it.
+var policyRouteRequired = control.Enforced
+
+// policyRouteFault stands in for a broker that will not confirm the policy route. Tests only.
+var policyRouteFault func() error
+
+// serveFrontendRoutes opens the CONNECT doors, then the policy route. The policy route is
+// subscribed after the doors are live and outside the lock their callbacks wait on, so its broker
+// round trip never delays a CONNECT.
+func (c *CalloutResponder) serveFrontendRoutes(seed, frontendPublic string, lookup frontendIncarnationLookup) error {
+	policy, err := c.serveFrontend(seed, frontendPublic, lookup)
 	if err != nil {
 		return err
 	}
+	if err := policy(); err != nil {
+		if policyRouteRequired {
+			return fmt.Errorf("serve the MQTT 5 policy route: %w", err)
+		}
+		log.Warn().Err(err).Msg("MQTT 5 Preview could not serve the control-mode route; CONNECTs are unaffected, and no listener in this release asks on it.")
+	}
+	return nil
+}
+
+func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup frontendIncarnationLookup) (func() error, error) {
+	if !nkeys.IsValidPublicCurveKey(frontendPublic) {
+		return nil, errors.New("invalid MQTT 5 listener curve public key")
+	}
+	codec, err := natsauth.NewXKeyCodec(seed)
+	if err != nil {
+		return nil, err
+	}
 	tokenStatus, ok := c.api.(frontendTokenStatus)
 	if !ok {
-		return errors.New("MQTT 5 authorization requires device token quarantine status")
+		return nil, errors.New("MQTT 5 authorization requires device token quarantine status")
 	}
 	if _, ok := c.api.(frontendPolicy); !ok {
-		return errors.New("MQTT 5 authorization requires the tenant control policy")
+		return nil, errors.New("MQTT 5 authorization requires the tenant control policy")
 	}
 	// A bound that evicts only broker sessions would admit past a device's Preview sessions.
 	if c.sessions != nil {
 		if _, ok := c.sessions.evictor.(PreviewSessionEvictor); !ok {
-			return errors.New("MQTT 5 authorization requires the session bound to evict Preview sessions")
+			return nil, errors.New("MQTT 5 authorization requires the session bound to evict Preview sessions")
 		}
 	}
 	// frontendMu, not mu, is held across the broker round trips below: mu is the lock the
@@ -107,22 +134,22 @@ func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup fro
 	stopped := c.stopped
 	c.mu.Unlock()
 	if stopped || len(c.frontendSubs) != 0 {
-		return errors.New("MQTT 5 authorization responder cannot start in its current state")
+		return nil, errors.New("MQTT 5 authorization responder cannot start in its current state")
 	}
 
 	js, err := c.conn.JetStream()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(c.base, messaging.MQTT5DoorWindow)
 	defer cancel()
 	nonces := messaging.MQTT5ReplayStream(c.instanceId)
 	info, err := js.StreamInfo(nonces, nats.Context(ctx))
 	if err != nil {
-		return fmt.Errorf("read MQTT 5 authorization replay stream: %w", err)
+		return nil, fmt.Errorf("read MQTT 5 authorization replay stream: %w", err)
 	}
 	if err := checkFrontendReplayStore(info.Config, c.instanceId); err != nil {
-		return err
+		return nil, err
 	}
 
 	subscribe := func(subject string, kind frontendDoor, stamp frontendIncarnationLookup, slots, pending, pendingBytes int) (*nats.Subscription, error) {
@@ -165,19 +192,36 @@ func (c *CalloutResponder) serveFrontend(seed, frontendPublic string, lookup fro
 			}
 		}
 		if err != nil {
-			return unwind(err)
+			return nil, unwind(err)
 		}
 	}
-	// One policy route for both CONNECT doors: a question names a tenant, not a grant generation.
-	// A question carries no credential, so its pending bytes stay small.
-	policy, err := subscribe(messaging.MQTT5PolicySubject(c.instanceId), frontendPolicyDoor, nil,
-		frontendPolicyMaxInFlight, 256, 256<<10)
-	if err != nil {
-		return unwind(err)
-	}
-	subs = append(subs, policy)
 	c.frontendSubs = subs
-	return nil
+	// One policy route for both CONNECT doors: a question names a tenant, not a grant generation.
+	// A question carries no credential, so its pending bytes stay small. The caller opens it after
+	// frontendMu is released. A Stop that has begun meanwhile leaves it closed: Stop marks itself
+	// stopped before it reads frontendSubs, under the same lock this appends under.
+	return func() error {
+		if policyRouteFault != nil {
+			if err := policyRouteFault(); err != nil {
+				return err
+			}
+		}
+		sub, err := subscribe(messaging.MQTT5PolicySubject(c.instanceId), frontendPolicyDoor, nil,
+			frontendPolicyMaxInFlight, 256, 256<<10)
+		if err != nil {
+			return err
+		}
+		c.frontendMu.Lock()
+		defer c.frontendMu.Unlock()
+		c.mu.Lock()
+		stopped := c.stopped
+		c.mu.Unlock()
+		if stopped || len(c.frontendSubs) == 0 {
+			return sub.Unsubscribe()
+		}
+		c.frontendSubs = append(c.frontendSubs, sub)
+		return nil
+	}, nil
 }
 
 func checkFrontendReplayStore(cfg nats.StreamConfig, instance string) error {
@@ -228,7 +272,11 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, door frontendDoor, bu
 		c.mu.Unlock()
 	default:
 		c.mu.Unlock()
-		c.dropFrontend(frontendDropBusy)
+		if door == frontendPolicyDoor {
+			c.dropFrontend(frontendDropPolicyBusy)
+		} else {
+			c.dropFrontend(frontendDropBusy)
+		}
 		return
 	}
 	go func() {
@@ -269,7 +317,7 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, door frontendDoor, bu
 		// receive is not issued.
 		remaining := req.Deadline.Sub(now) - messaging.MQTT5DoorClockSkew
 		if remaining <= 0 {
-			c.dropFrontend(frontendDropExpired)
+			c.dropFrontend(ifPolicy(policy, frontendDropPolicyLate, frontendDropExpired))
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.base, remaining)
@@ -284,7 +332,7 @@ func (c *CalloutResponder) dispatchFrontend(msg *nats.Msg, door frontendDoor, bu
 			sealed, err := codec.Seal(body, frontendPublic)
 			switch {
 			case ctx.Err() != nil:
-				c.dropFrontend(frontendDropDeadline)
+				c.dropFrontend(ifPolicy(policy, frontendDropPolicyLate, frontendDropDeadline))
 				return false
 			case err != nil || len(sealed) > maxFrontendAuthReplyBytes:
 				c.dropFrontend(frontendDropReply)
@@ -448,10 +496,22 @@ const (
 	frontendDropReplayStore = "replay-store" // the replay store refused the claim; answered with a refusal
 	frontendDropDeadline    = "deadline"     // the decision was ready after the deadline; withheld
 	frontendDropReply       = "reply"        // the reply could not be built or sealed
+	// A control-mode question, told apart from a CONNECT: the listener withholds that tenant's
+	// downlinks and closes the session at its next downlink that needs a fresh answer.
+	frontendDropPolicyBusy = "policy-busy" // every policy slot was taken
+	frontendDropPolicyLate = "policy-late" // no time was left, or the answer was ready too late
 )
 
+func ifPolicy(policy bool, onPolicy, otherwise string) string {
+	if policy {
+		return onPolicy
+	}
+	return otherwise
+}
+
 var frontendDropReasons = []string{frontendDropMalformed, frontendDropBusy, frontendDropExpired,
-	frontendDropReplayed, frontendDropReplayStore, frontendDropDeadline, frontendDropReply}
+	frontendDropReplayed, frontendDropReplayStore, frontendDropDeadline, frontendDropReply,
+	frontendDropPolicyBusy, frontendDropPolicyLate}
 
 // frontendDropLogEvery throttles the log of the drops an operator has to act on.
 const frontendDropLogEvery = 10 * time.Second
@@ -501,6 +561,10 @@ func (c *CalloutResponder) dropFrontend(reason string) {
 		msg = "MQTT 5 Preview dropped device connects that ran out of time before a decision was sent."
 	case frontendDropBusy:
 		msg = "MQTT 5 Preview dropped device connects because every authorization slot was in use."
+	case frontendDropPolicyBusy:
+		msg = "MQTT 5 Preview dropped control-mode questions because every policy slot was in use; the listeners withhold those tenants' downlinks."
+	case frontendDropPolicyLate:
+		msg = "MQTT 5 Preview could not answer control-mode questions in time; the listeners withhold those tenants' downlinks."
 	default:
 		return
 	}

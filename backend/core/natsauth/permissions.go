@@ -649,10 +649,15 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 		return nil, err
 	}
 	shared := ServicePermissions()
+	// The MQTT 5 policy question belongs to the listener and device-management's responder alone
+	// (MQTT5FrontendPermissions, MQTT5ResponderPermissions). No release that still runs on this
+	// login asks or answers it, so it is denied both ways whether or not the Preview is on.
+	policy := messaging.MQTT5PolicySubject(instanceId)
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
 		messaging.IngestReadingAdmissionSubject(instanceId),
-		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
+		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>", policy)
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId),
+		messaging.IngestReadingAdmissionSubject(instanceId), policy}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }
