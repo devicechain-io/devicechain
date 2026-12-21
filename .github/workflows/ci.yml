@@ -2922,6 +2922,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  python-device-sdk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdks/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+      - name: Install and construct a TLS client without connecting
+        run: |
+          python -m pip install .
+          python - <<'PY'
+          from importlib.resources import files
+          from devicechain import DeviceClient, Outcome
+          assert files("devicechain").joinpath("py.typed").is_file()
+          DeviceClient("broker.invalid", "inst", "acme", "d1", access_token="test",
+                       on_command=lambda command: Outcome(False)).close()
+          PY
+      - name: Python device SDK unit tests
+        run: python -m unittest discover -s tests -v
+
   # ---------------------------------------------------------------------------
   # C# SDK (sdks/csharp): restore, build both TFMs (netstandard2.1 + net8.0), test.
   # TreatWarningsAsErrors + IsAotCompatible keep the Unity/IL2CPP guarantee honest.
@@ -4875,6 +4898,7 @@ jobs:
       - actions
       - docs
       - frontend
+      - python-device-sdk
       - csharp
       - unity-compile-check
       - sim-traffic

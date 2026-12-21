@@ -6,9 +6,11 @@ package iam
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"gorm.io/gorm"
 )
 
@@ -26,6 +28,11 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		if t.PurgeState.Deleted() || key.incarnation != 0 && key.incarnation != t.ID {
 			return errActivationFenced
 		}
+		defer func() {
+			if out != nil {
+				out.Incarnation = t.ID
+			}
+		}()
 		db := c.store.sys(ctx)
 		var recovery *ControlStatus
 		if !c.armed() {
@@ -69,13 +76,41 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		}
 		// Such an operation cannot finish, and neither can a return that waits behind it.
 		stopped := row.policyBlockers(policy)
-		if (key.id == "" || row.RequestID != key.id) && row.Target == control.ModeEnforce && row.FinishedAt == nil {
+		var set receipts
+		if recovery == nil {
+			set, _, err = c.proofs(db, row)
+			if err != nil {
+				return err
+			}
+		}
+		aborting := set.has(cj.UserManagement, cj.ReceiptAbort)
+		if aborting {
+			stopped = nil
+			for _, need := range required(abortingActivation, cr.Census{}) {
+				if !set.has(need.Owner, need.Kind) {
+					stopped = append(stopped, cj.ReadinessBlocker{Area: need.Owner, Code: "ABORT_READBACK_PENDING"})
+				}
+			}
+		}
+		// The tenant view must expose an outstanding decision. A retry of
+		// the queued ID still returns its own status.
+		showQueue := key.id == "" && !aborting || key.id != "" && row.RequestID != key.id
+		if showQueue && row.Target == control.ModeEnforce && row.FinishedAt == nil {
 			pending, err := row.pending(db)
 			if err != nil {
 				return err
 			}
 			if pending.AfterEpoch != 0 && (key.id == "" || pending.RequestID == key.id) {
-				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: row.Revision + 1, Fenced: true, Blockers: stopped}
+				// Only an estimate until promotion inserts the successor: a v1.18
+				// policy write can still move it, even once the earlier decision is known.
+				base := row.Revision
+				if !row.beforeCommit() || aborting {
+					if policy.InstanceRevision >= math.MaxInt64-policy.Revision {
+						return errActivationFenced
+					}
+					base = policy.InstanceRevision + policy.Revision
+				}
+				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: base + 1, RevisionProvisional: true, Fenced: true, Blockers: stopped}
 				if recovery != nil {
 					out.Phase, out.Blockers = recoveryRequired, recovery.Blockers
 				}
@@ -94,39 +129,63 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 		status := &ControlStatus{Tenant: key.tenant, RequestID: row.RequestID, Phase: row.Phase, Target: row.Target,
 			Epoch: row.Epoch, Revision: row.Revision, Effective: control.ModeShadow, Fenced: row.Phase != completeActivation, Blockers: stopped}
 		out = status
-		set, _, err := c.proofs(db, row)
-		if err != nil {
-			return err
-		}
-		status.DeviceAck = set.has(cj.DeviceManagement, cj.ReceiptAck)
-		status.CommandAck = set.has(cj.CommandDelivery, cj.ReceiptAck)
-		if row.Phase != completeActivation || row.Target != control.ModeEnforce {
-			return nil
+		if aborting {
+			if row.FinishedAt == nil {
+				status.Phase = abortingActivation
+				return nil
+			}
+			status.Fenced = policy.Requested == control.ModeEnforce
+			if !status.Fenced || row.Target != control.ModeShadow {
+				return nil
+			}
+			// Keep the cancelled request's identity and ACK fields. Only
+			// effective mode can come from the previous release.
+			var prior journalRequest
+			if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch < ? AND phase <> ?", key.tenant, t.ID, row.Epoch, abortedActivation).Order("epoch DESC").Limit(1).Find(&prior).Error; err != nil {
+				return err
+			}
+			if prior.Phase != completeActivation || prior.Target != control.ModeEnforce {
+				return nil
+			}
+			row = prior
+			set, _, err = c.proofs(db, row)
+			if err != nil {
+				return err
+			}
+		} else {
+			status.DeviceAck = set.has(cj.DeviceManagement, cj.ReceiptAck)
+			status.CommandAck = set.has(cj.CommandDelivery, cj.ReceiptAck)
+			if row.Phase != completeActivation || row.Target != control.ModeEnforce {
+				return nil
+			}
 		}
 		status.Fenced = true
 		if !c.armed() || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
 			policy.Revision != row.ExpectedRevision+1 || policy.InstanceRevision != row.Revision-policy.Revision ||
-			!status.DeviceAck || !status.CommandAck || !set.has(cj.UserManagement, cj.ReceiptRelease) ||
-			!set.has(cj.DeviceManagement, cj.ReceiptReleased) || !set.has(cj.CommandDelivery, cj.ReceiptReleased) {
+			!set.complete(commitActivation, cr.Census{}) || !set.has(cj.UserManagement, cj.ReceiptRelease) ||
+			!set.complete(releaseActivation, cr.Census{}) {
 			return nil
 		}
-		var later int64
-		if err := db.Model(&journalRequest{}).Where("tenant_id = ? AND incarnation = ? AND epoch > ?", key.tenant, t.ID, row.Epoch).Count(&later).Error; err != nil {
+		// No later stage may supersede this release. Only a verified
+		// restoration with both signed readbacks leaves it in force.
+		var later []journalRequest
+		if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch > ?", key.tenant, t.ID, row.Epoch).Order("epoch DESC").Find(&later).Error; err != nil {
 			return err
 		}
-		if later != 0 {
-			return nil
-		}
-		// A placement change invalidates even a complete set of old receipts.
-		// The repeatable read already fixes this snapshot, so avoid FOR SHARE.
-		if c.store.db.Microservice != nil {
-			var cfg PartitionConfig
-			if err := db.First(&cfg, partitionConfigID).Error; err != nil {
-				return err
-			}
-			if cfg.Generation != row.PlacementEpoch {
+		for _, undo := range later {
+			if undo.Phase != abortedActivation || undo.FinishedAt == nil || undo.Target != control.ModeShadow || undo.PlacementGroup != row.PlacementGroup {
 				return nil
 			}
+			if _, _, err := c.proofs(db, undo); err != nil {
+				return err
+			}
+		}
+		place, err := c.store.activationPlacement(ctx, db, key.tenant)
+		if err != nil {
+			return err
+		}
+		if !row.atPlacement(place) {
+			return nil
 		}
 		status.Active, status.Fenced, status.Effective = true, false, control.ModeEnforce
 		return nil

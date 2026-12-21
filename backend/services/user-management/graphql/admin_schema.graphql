@@ -1927,6 +1927,20 @@ input ControlActivationRequest {
     reason: String!
 }
 
+"""Cancel an uncommitted activation by its original identity."""
+input ControlActivationAbortRequest {
+    """Tenant token."""
+    tenant: String!
+    """Original activation request ID."""
+    requestId: String!
+    """Positive decimal tenant incarnation from the original activation."""
+    expectedIncarnation: String!
+    """Positive decimal epoch of that activation."""
+    expectedEpoch: String!
+    """Reason for cancellation recorded in the signed decision."""
+    reason: String!
+}
+
 """Progress of one operator request. A blocked preflight allocates no epoch."""
 type ControlActivationStatus {
     """Tenant token."""
@@ -1934,7 +1948,7 @@ type ControlActivationStatus {
     """Operator's retry key."""
     requestId: String!
     """
-    Current barrier, COMPLETE, BLOCKED or RECOVERY_REQUIRED. RECOVERY_REQUIRED means the tenant holds
+    Current barrier, QUEUED, ABORTING, ABORTED, COMPLETE, BLOCKED or RECOVERY_REQUIRED. RECOVERY_REQUIRED means the tenant holds
     enforcement state that this build cannot finish or undo. A request answered with it changed nothing.
     """
     phase: String!
@@ -1942,10 +1956,14 @@ type ControlActivationStatus {
     requestedMode: String!
     """Last verified mode. Check fenced before relying on it."""
     effectiveMode: String!
+    """Decimal tenant incarnation for a recorded request. Preserve it for cancellation retries."""
+    incarnation: String
     """Decimal operation epoch, absent when none was allocated."""
     epoch: String
-    """Decimal effective revision for the operation."""
+    """Decimal effective revision for the operation. A queued estimate can change."""
     revision: String!
+    """Whether the revision depends on an earlier decision and is still an estimate."""
+    revisionProvisional: Boolean!
     """Whether enforcement is verified and released."""
     active: Boolean!
     """Whether the operation still requires recovery or more evidence."""
@@ -1954,7 +1972,7 @@ type ControlActivationStatus {
     deviceAcknowledged: Boolean!
     """Whether command delivery acknowledged this epoch."""
     commandAcknowledged: Boolean!
-    """Readiness failures that prevented admission."""
+    """Admission failures or owners whose signed abort readback is pending."""
     blockers: [ControlAdmissionReadinessBlocker!]!
 }
 
@@ -2680,6 +2698,11 @@ type Mutation {
     requestTenantControlEnforcement(
         """Audited request with the current policy revisions."""
         request: ControlActivationRequest!
+    ): ControlActivationStatus!
+    """Abort an uncommitted activation. Requires tenant:write and support at both owners."""
+    abortTenantControlActivation(
+        """Activation identity and audit reason."""
+        request: ControlActivationAbortRequest!
     ): ControlActivationStatus!
     """Explicitly return to SHADOW without an activation preflight. Requires tenant:write."""
     returnTenantControlToShadow(

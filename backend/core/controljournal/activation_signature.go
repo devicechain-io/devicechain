@@ -28,6 +28,7 @@ const (
 	PurposeActivationBinding    ActivationPurpose = "activation-binding"
 	PurposeOwnerOperation       ActivationPurpose = "owner-operation"
 	PurposeStoredReceipt        ActivationPurpose = "stored-receipt"
+	PurposeAbortAuthorization   ActivationPurpose = "abort-authorization"
 	PurposeReleaseAuthorization ActivationPurpose = "release-authorization"
 )
 
@@ -42,7 +43,7 @@ var ErrActivationEvidence = errors.New("invalid signed activation evidence")
 func (p ActivationPurpose) valid() bool {
 	switch p {
 	case PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
-		PurposeStoredReceipt, PurposeReleaseAuthorization:
+		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization:
 		return true
 	}
 	return false

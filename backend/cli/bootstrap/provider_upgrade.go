@@ -44,24 +44,32 @@ func UpgradeProvider(ctx context.Context, o ProviderInstallOptions, out io.Write
 	if err = u.inspect(ctx); err != nil {
 		return err
 	}
+	return u.leased(ctx, o.Context, out, u.held)
+}
+
+// leased runs work under the cluster lease and reports its outcome only if
+// the lease was still this run's own when it was given back.
+func (u *providerUpgrade) leased(ctx context.Context, kubeContext string, out io.Writer, work func(context.Context) error) error {
 	if u.completed() {
 		if _, e := io.WriteString(out, "Provider upgrade already completed. No changes made.\n"); e != nil {
 			return errors.New("could not report completed provider upgrade")
 		}
 		return nil
 	}
-	f := r.fence
-	if err = f.acquireSettled(ctx, o.Context); err != nil {
+	f := u.r.fence
+	if err := f.acquireSettled(ctx, kubeContext); err != nil {
 		return err
 	}
-	work, cancel := context.WithCancel(ctx)
+	held, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f.claim.cancelWorkOnLoss(cancel)
-	err = u.held(work)
-	if e := f.claim.ReleaseChecked(context.WithoutCancel(ctx)); e != nil || f.claim.Lost() {
+	err := work(held)
+	// Lost alone cannot tell: the renewal loop may not have looked since the
+	// lease was taken over. Only a lease this run still held counts.
+	if e := f.claim.ReleaseHeld(context.WithoutCancel(ctx)); e != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
-	return r.report(out, err)
+	return u.r.report(out, err)
 }
 
 type providerUpgrade struct {

@@ -54,6 +54,7 @@ const (
 	ReceiptAck           ReceiptKind = "ACK"
 	ReceiptRelease       ReceiptKind = "RELEASE"
 	ReceiptAbort         ReceiptKind = "ABORT"
+	ReceiptAborted       ReceiptKind = "ABORTED"
 	ReceiptReleased      ReceiptKind = "RELEASED"
 )
 
@@ -73,7 +74,7 @@ type ActivationReceipt struct {
 // ValidShape checks the storage contract only. The coordinator must still
 // authenticate the envelope, verify freshness and authorize each barrier.
 func (r ActivationReceipt) ValidShape() bool {
-	return r.validSlot() && len(r.Evidence) > 0 && len(r.Evidence) <= maxActivationEvidence &&
+	return r.validSlot() && ((r.Kind != ReceiptAborted && r.Kind != ReceiptAbort) || r.ValidUntil == nil) && len(r.Evidence) > 0 && len(r.Evidence) <= maxActivationEvidence &&
 		!r.ObservedAt.IsZero() && r.ObservedAt.Nanosecond()%1000 == 0 &&
 		(r.ValidUntil == nil || (r.ValidUntil.Nanosecond()%1000 == 0 && r.ValidUntil.After(r.ObservedAt)))
 }
@@ -95,7 +96,7 @@ func (r ActivationReceipt) validSlot() bool {
 	case UserManagement:
 		return r.Kind == ReceiptCensus || r.Kind == ReceiptRelease || r.Kind == ReceiptAbort
 	case DeviceManagement, CommandDelivery:
-		return r.Kind == ReceiptStaged || r.Kind == ReceiptWritersIdle || r.Kind == ReceiptAck || r.Kind == ReceiptReleased ||
+		return r.Kind == ReceiptStaged || r.Kind == ReceiptWritersIdle || r.Kind == ReceiptAck || r.Kind == ReceiptReleased || r.Kind == ReceiptAborted ||
 			(r.Owner == CommandDelivery && (r.Kind == ReceiptGrantsClear || r.Kind == ReceiptHandoffsClear))
 	case UpdateManagement:
 		return r.Kind == ReceiptStaged || r.Kind == ReceiptIssuerIdle || r.Kind == ReceiptGrantsClear || r.Kind == ReceiptReleased
@@ -104,8 +105,8 @@ func (r ActivationReceipt) validSlot() bool {
 }
 
 // OwnerState belongs to the independent activation identity (DM/CD) or
-// issuer fence (OTA). Only RELEASED with matching durable authorization
-// can clear the fence. An absent projection is never evidence of release.
+// issuer fence (OTA). ABORTED is a tombstone outside this state machine.
+// An abort restores the previous identity. An absent projection is never evidence of release.
 type OwnerState string
 
 const (

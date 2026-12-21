@@ -34,7 +34,7 @@ func journalDB(t *testing.T) *rdb.RdbManager {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&Policy{}, &Row{}))
+	require.NoError(t, db.AutoMigrate(&Policy{}, &Row{}, &ActivationStage{}))
 	return &rdb.RdbManager{Database: db}
 }
 
@@ -227,6 +227,27 @@ func TestPolicyReadsAreTenantSpecificAndFailToShadow(t *testing.T) {
 	mode, _, err := readPolicy(core.WithTenant(context.Background(), "a"), db)
 	require.Error(t, err)
 	require.Equal(t, control.ModeShadow, mode)
+}
+
+// A delayed observation of a promoted SHADOW return can see UM's COMMIT
+// before the owner. Installing it would make ACK reject its own revision.
+func TestPolicyRefreshDefersToActivationStage(t *testing.T) {
+	db := journalDB(t)
+	ctx := core.WithTenant(t.Context(), "a")
+	stage := ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}
+	j := &Journal{db: db, source: func(context.Context, string) (Policy, error) {
+		return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+	}}
+	require.NoError(t, db.Database.Create(&stage).Error)
+	require.NoError(t, j.refreshPolicy(ctx, "a"))
+	var count int64
+	require.NoError(t, db.Database.Model(&Policy{}).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.Database.Delete(&stage).Error)
+	require.NoError(t, j.refreshPolicy(ctx, "a"))
+	_, rev, err := readPolicy(ctx, db)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, rev)
 }
 
 func TestJournalMaterializesCurrentPolicyWithoutDowngrading(t *testing.T) {
