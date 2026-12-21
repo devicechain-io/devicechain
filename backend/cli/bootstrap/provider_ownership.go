@@ -39,7 +39,7 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 		if apierrors.IsNotFound(err) && (!requireAll || l.state.rotationMayOmit(key)) {
 			continue
 		}
-		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable {
+		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable || len(obj.OwnerReferences) != 0 {
 			return s, ownershipError(key)
 		}
 		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: request}).annotations() {
@@ -83,7 +83,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		return s, err
 	}
 	pending := r.last.Info.Status == release.StatusPendingUpgrade
-	if r.phase != providerObserverPhase {
+	if r.phase != providerObserverPhase || r.uninstalling() {
 		// A pending revision also changes its predecessor's Helm status.
 		prev, e := r.c.typed.CoreV1().Secrets(s.Namespace).Get(ctx, helmReleaseSecretName(s.Release, s.Revision-1), metav1.GetOptions{})
 		if e != nil || prev.UID == "" || prev.DeletionTimestamp != nil {
@@ -104,14 +104,15 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		prior, e := r.identify(rel)
 		withdrawing := prior == providerPublishPhase && r.phase == providerPrivatePhase
 		rotating := r.rotationTransition() && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
-		if e != nil || !rotating && !withdrawing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
+		removing := r.uninstalling() && r.phase == providerObserverPhase && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
+		if e != nil || !rotating && !withdrawing && !removing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
 			return s, errRevision
 		}
 	}
 	if l.state.Operation.Phase == "withdrawing" && r.phase == providerPublishPhase {
 		s.Operation.Phase = "withdrawing"
 	}
-	if l.state.Operation.Phase == completedPhase && (pending || r.phase != providerPublishPhase) {
+	if l.state.Operation.Phase == completedPhase && (pending || r.phase != providerPublishPhase && !r.uninstalling() && l.state.Operation.Kind != "restore") {
 		return s, errRevision
 	}
 	for key, obj := range r.phases[providerPrivatePhase].objects {
@@ -123,11 +124,16 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			wanted = r.source.phases[r.phase].objects[key]
 		}
 		live, e := r.c.dyn.Resource(providerResource(obj)).Namespace(r.p.Namespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
-		if apierrors.IsNotFound(e) && (wanted == nil || pending && r.phase != providerPublishPhase) {
+		if apierrors.IsNotFound(e) && (wanted == nil || pending && r.phase != providerPublishPhase || r.uninstalling() && r.phase == providerPrivatePhase) {
 			continue
 		}
 		if e != nil || wanted == nil || !r.owned(live) || live.GroupVersionKind() != wanted.GroupVersionKind() {
 			return s, ownershipError(key)
+		}
+		if r.uninstalling() && live.GetKind() == "StatefulSet" {
+			if err := retainBroker(live); err != nil {
+				return s, err
+			}
 		}
 		// A Deployment's last environment entry is injected after rendering.
 		// Compare all chart entries here. The full pin and template are
@@ -171,6 +177,15 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 	}
 	// Retain-policy StatefulSet claims have no controller reference. Prove
 	// the link through the actual ordinal-zero pod and its volume instead.
+	if e == nil && l.state.Objects[key] != "" {
+		if err := retainedClaim(pvc, l.state.Objects[key]); err != nil {
+			return s, err
+		}
+		if r.phase == providerObserverPhase || r.uninstalling() || pending && r.phase == providerIdentityPhase && s.Session > 0 {
+			s.Objects[key] = pvc.UID
+			return s, nil
+		}
+	}
 	if e != nil || pvc.UID == "" || pvc.DeletionTimestamp != nil || pvc.Labels["app.kubernetes.io/name"] != brokerService || s.Objects["StatefulSet/"+brokerService] == "" {
 		return s, ownershipError(key)
 	}
@@ -190,8 +205,22 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 }
 
 func (r *providerRollout) inspect(ctx context.Context) error {
-	if err := r.fence.inspect(ctx, r.p, r.o.Request, "install", r.img.operator.Tag); err != nil {
+	kind := "install"
+	if r.o.Operation == "uninstall" {
+		kind = "uninstall"
+	}
+	if err := r.fence.inspect(ctx, r.p, r.o.Request, kind, r.img.operator.Tag); err != nil {
 		return err
+	}
+	l := r.fence.lifecycle
+	if kind == "uninstall" && l.current == nil {
+		return errReceipt
+	}
+	if r.img.session != l.state.Session {
+		r.img.session = l.state.Session
+		if err := r.render(r.chart); err != nil {
+			return err
+		}
 	}
 	if err := r.readRevision(ctx); err != nil {
 		return err

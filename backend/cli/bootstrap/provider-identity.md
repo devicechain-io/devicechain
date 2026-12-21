@@ -254,7 +254,7 @@ no existing provider outputs can start without a receipt. A changed UID,
 missing receipt or conflicting release stops the operation. Investigate the
 named object against the original inventory and backups.
 
-Install, upgrade, standalone bootstrap (including resume) and offline restore share
+Install, upgrade, uninstall, standalone bootstrap (including resume) and offline restore share
 one request record. It tracks the command, request ID, Target and phase.
 Resume the named operation with the original inputs. A different request
 cannot take over when the Lease is released between attempts. Enrollment,
@@ -283,7 +283,7 @@ Use v2.0 dcctl for a dcctl-managed console. A v1.18 uninstall can remove
 the workloads and Helm history of a deployed provider. It leaves both
 PostgreSQL databases, the signing keys, provider Secrets and both routes
 in place. Close traffic immediately if that happens. Do not reinstall over
-this state. Follow [Remove a provider](#remove-a-provider) to retire it.
+this state. Reconcile the inventory and backups before manual retirement.
 
 ### Upgrading the console
 
@@ -364,8 +364,7 @@ replaced. A recheck that fails after its local files and serving certificates
 were accepted closes both routes, even when the cause is a lost connection
 from the operator host. Repeat install to publish again.
 
-The issuer route is managed separately from the chart. Uninstalling the
-release leaves it behind. Delete `devicechain-fleet-issuer` by hand.
+Use provider uninstall to withdraw both routes by recorded UID. Never delete a route by name alone.
 
 Before publishing a new escrow, dcctl flushes and reopens the encrypted
 temporary file. It records the fingerprint in the immutable `fleet-provider-intent`
@@ -563,19 +562,25 @@ sealed secrets, audit records, adoption authorizations and receipts. Protect
 the escrow, passphrase, provider credentials, adoption keys, plan, PKI and
 release manifest separately. Never restore broker volumes or browser keys.
 
+While writers are stopped, have the DBA save any existing schema comments. Set the comment on schema `user-management` in identity and schema `fleet` in Fleet to the same `dcctl-backup-v1:REALM:PAIR` value. Substitute the exact Realm digest and a new random 16-byte value in 32 lowercase hex digits for PAIR. Use PostgreSQL `COMMENT ON SCHEMA` as each owner, quoting the schema name. Capture both backups including schema comments, then reinstate the original comments on the source before allowing writes. Keep database comments unchanged. Never reuse a pair ID or add it after restoring. The marker attests to this coordinated backup procedure. dcctl cannot independently establish simultaneity.
+
+Verify the backups and their markers on isolated hosts. Provide a fresh observer namespace with no provider workloads, routes, generated Secrets or volumes. Missing or mismatched markers, an incorrect escrow or a different pair on retry stop restore before it records the operation.
+
+```sh
+dcctl fleet-manager provider restore --kube-context management --namespace dc-fleet \
+  --plan provider.json --request recover-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase
+```
+
 Restore the databases offline to isolated infrastructure with matching
 database names and privileges. Verify post-backup account changes and
 revocations, including external grants, before reopening access. Prepare
 a fresh management cluster and observer, update the plan's cluster UID and
 database addresses, update the authorized Target digest and supply the input
 Secrets. Run `restore` with the original escrow and a new request ID. Keep
-both services offline and repeat that ID after interruption. Scale both
-Deployments and all their ReplicaSets to zero or remove them. Wait for
-every console and identity pod, including terminating pods, to disappear.
-List all pods in the namespace without a label selector and check for
-surviving writers. dcctl relies on `app.kubernetes.io/name` to identify
-pods. If an administrator changed or removed that label by hand, a running
-pod can escape detection. Stop it before starting recovery.
+both services offline and repeat that ID after interruption. Remove the provider controllers and wait for all provider
+and broker pods, including terminating pods, to disappear. dcctl lists pods
+and ReplicaSets without selectors and permits only the observer's replicas.
 
 dcctl checks again before writing and before transaction commit. The command
 checks the signing key, factor seeds, existing Fleet project and adoption
@@ -595,72 +600,37 @@ fresh request ID and the exact `--issuer`, `--subject` and `--permission`.
 The plan fixes the external client. The command records the operator,
 request and tuple in `fleet.provider_grant_actions` in the transaction
 that releases that permission. Ordinary `grant` refuses quarantined tuples.
-Keep browser and external login closed in this build. A future rollout
-requires fresh broker storage, new browser and standing credentials and
-fresh sign-ins.
+
+
+Keep access closed until you finish the review. Use `resolve` and `grant` for approved built-in access and `regrant` for reviewed external permissions. Then follow [the private installation steps](#provider-uninstall) with the updated plan, trust files and **the same restore ID** (`recover-1` here). Omit `--temporary-file`. For unfinished enrollment use `recover`, enroll privately and finalize before publication.
 
 ## Remove a provider
 
-Use this manual v2.0 procedure only to retire a published dcctl-managed
-console **and its observer**. It destroys data. The example uses the dedicated namespace,
-context, databases and logins from this guide. Substitute your verified
-values throughout. Use v2.0 dcctl for provider operations. Its observer
-uninstall command refuses a provider release.
+### Provider uninstall
 
-1. Block both public hosts at the customer boundary. Stop installers,
-   GitOps reconciliation, other Helm clients and database writers. Keep
-   exclusive control throughout. Take and verify the backups you need.
-   Inspect the receipt, release history and routes before deleting anything.
+Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](https://docs.devicechain.io/deployment/fleet-manager#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim.
 
-   ```sh
-   kubectl --context management -n dc-fleet get configmap fleet-provider-lifecycle -o jsonpath='{.data.receipt\.json}'
-   helm history devicechain-fleet --kube-context management -n dc-fleet
-   kubectl --context management -n dc-fleet get httproutes.gateway.networking.k8s.io,tlsroutes.gateway.networking.k8s.io -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
-   ```
+```sh
+dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
+  --plan provider.json --request remove-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
 
-   Match the cluster, namespace, release revision and object UIDs to the
-   receipt and original plan. Stop on any conflict. If installation was
-   interrupted, resolve it first. If an old uninstall already removed the
-   release, confirm that in the audit log and skip the Helm steps.
+dcctl withdraws both routes, checks Gateway closure, removes the provider workloads and verifies that the controllers, pods, Services, policies, ServiceAccount and broker configuration are gone. It leaves the observer running and lists the retained namespace, Helm history, identity and Fleet databases, broker PVC, escrow, generated Secrets and both ownership records. An ordinary observer uninstall refuses provider state. If interrupted, keep traffic closed and repeat the same request. Investigate any UID mismatch before continuing.
 
-2. Remove the two verified routes explicitly. Helm keeps the console route
-   and never owns the issuer route. Confirm traffic has stopped at the
-   Gateway, then uninstall the release with Helm 3.
+To reconnect the same realm, reuse the plan and files with a new request. Omit the enrollment password. dcctl authenticates the retained state and stages privately before checking the endpoints and publishing. Each reattachment uses a new browser key and a fresh session directory on the retained broker volume. Check available space first. Users sign in again.
 
-   ```sh
-   kubectl --context management -n dc-fleet delete tlsroutes.gateway.networking.k8s.io devicechain-fleet-console
-   kubectl --context management -n dc-fleet delete httproutes.gateway.networking.k8s.io devicechain-fleet-issuer
-   helm uninstall devicechain-fleet --kube-context management -n dc-fleet --wait
-   kubectl --context management -n dc-fleet get pods,pvc
-   ```
+```sh
+dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
+  --plan provider.json --request attach-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase --builtin-ca /private/login-ca.crt \
+  --console-ca /private/console-ca.crt
+```
 
-3. Wait for every provider and broker pod to disappear. Check the broker
-   claim and nine generated Secrets against the receipt. Record the backing
-   volume name before deleting the claim. Have the storage administrator
-   erase any retained volume and snapshots according to retention policy.
+### Manual retirement
 
-   ```sh
-   kubectl --context management -n dc-fleet delete pvc store-devicechain-fleet-identity-nats-0
-   kubectl --context management -n dc-fleet delete secret fleet-provider-intent fleet-console-trust fleet-identity-root fleet-identity-db fleet-identity-broker fleet-db fleet-auth fleet-browser fleet-standing
-   ```
-
-4. Have the DBA verify the exact database comments, owners and destinations.
-   For the example where both targets share a server, connect as the DBA
-   to the maintenance database with `psql`, outside a transaction. Stop on
-   any error. Drop only dedicated databases and logins.
-
-   ```sql
-   DROP DATABASE "identity";
-   DROP DATABASE "inventory";
-   DROP ROLE "identity_user-management", "inventory_fleet", "identity", "inventory";
-   ```
-
-5. Retire the receipt last. Have the owners retire dedicated input Secrets,
-   PKI, Gateway listeners, backend TLS policy, CA bundle, DNS and external
-   login registration. Retire escrow, passwords and backup copies under
-   your retention policy. The namespace and FleetManager CRD may be reused.
-   Leave shared infrastructure and unrelated objects alone.
-
-   ```sh
-   kubectl --context management -n dc-fleet delete configmap fleet-provider-reservation fleet-provider-lifecycle
-   ```
+1. Complete provider uninstall. Verify the [paired backups](#disaster-recovery) and record the plan, Helm revision and object UIDs from `fleet-provider-lifecycle`. Stop on missing or conflicting ownership evidence. Use UID and resource version preconditions for deletions.
+2. Have the DBA retire only the verified provider schemas, grants and markers. This removes accounts, keys, project history and permissions. Leave customer databases and logins in place.
+3. Removing the verified broker claim retires its session storage. Check the backing volume, reclaim policy and snapshots with the storage owner first. Removing the listed generated Secrets retires workload credentials, trust, browser keys and the intent seed.
+4. Remove the reservation and lifecycle ConfigMaps last in the namespace. This ends dcctl resume and ownership tracking. Keep the observer unless separately retiring its verified release and history. Leave the Gateway, certificates, input Secrets, shared CRDs and unrelated objects alone. Retire escrow separately under the retention policy only when encrypted backups no longer need it.

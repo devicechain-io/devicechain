@@ -226,6 +226,18 @@ receipt. Never roll back to a previous Helm revision.
 
 Back up both databases as one recovery set. Quiesce writers across both databases or use a coordinated backup that preserves a common recovery point. Keep the database comments, role definitions and grants, sealed secrets, audit records, adoption authorizations and receipts. Protect the escrow, passphrase, provider credentials, adoption key, public plan, PKI and release manifest separately.
 
+While writers are stopped, have the DBA save any existing schema comments. Set the comment on schema `user-management` in identity and schema `fleet` in Fleet to the same `dcctl-backup-v1:REALM:PAIR` value. Substitute the exact Realm digest and a new random 16-byte value in 32 lowercase hex digits for PAIR. Use PostgreSQL `COMMENT ON SCHEMA` as each owner, quoting the schema name. Capture both backups including schema comments, then reinstate the original comments on the source before allowing writes. Keep database comments unchanged. Never reuse a pair ID or add it after restoring. The marker attests to this coordinated backup procedure. dcctl cannot independently establish simultaneity.
+
+Verify the backups and their markers on isolated hosts. Provide a fresh observer namespace with no provider workloads, routes, generated Secrets or volumes. Missing or mismatched markers, an incorrect escrow or a different pair on retry stop restore before it records the operation. Every install after a restore, later reattachments included, checks both markers and the Fleet restore record again before staging and before publication, including on retry. If either database no longer matches, for example because it was restored again from another backup, install stops before staging or publishing. Do not edit the markers. Find out which backup each database holds. The marker is a label the DBA writes, not proof of origin. Anyone who can comment on either schema can make two unrelated backups match, so choose the two backups from your backup system's own records and integrity checks, never from the marker alone.
+
 Restore both backups offline to isolated database infrastructure. Preserve the database names, owners, privileges and consumed comments. Use a fresh management cluster and observer with fresh broker storage and browser credentials. Keep the original namespace name. Update the plan's cluster UID and database endpoints. Recompute the Target digest and provision the input Secrets on the new cluster. Preserve the realm fields and confirm the Realm digest matches.
 
 After the database restore, have the operator run [the offline provider restore command](../reference/dcctl.md#dcctl-fleet-manager-provider-restore) with the original escrow and a fresh request ID. Reuse that ID if interrupted. It verifies both databases, rotates the signer, invalidates built-in grants, sessions and pending enrollments, and quarantines external grants. Review changes and revocations since the backup before approving any access. Keep browser and external login closed after the offline restore.
+
+```sh
+dcctl fleet-manager provider restore --kube-context management --namespace dc-fleet \
+  --plan provider.json --request recover-1 --escrow /vault/provider.escrow \
+  --passphrase-file /private/passphrase
+```
+
+Keep access closed until you finish the review. Use `resolve` and `grant` for approved built-in access and `regrant` for reviewed external permissions. Then follow [the private installation steps](./fleet-manager.md#provider-uninstall) with the updated plan, trust files and **the same restore ID** (`recover-1` here). Omit `--temporary-file`. For unfinished enrollment use `recover`, enroll privately and finalize before publication.

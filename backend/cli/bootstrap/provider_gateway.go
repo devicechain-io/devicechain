@@ -396,7 +396,7 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 		}
 	}
 	for i := 0; i < open; i++ {
-		if !seen[i] && !absentOK {
+		if !seen[i] && !absentOK && !(r.uninstalling() && r.fence.lifecycle.state.Operation.Phase == "withdrawing") {
 			return fmt.Errorf("missing route %s", r.routes[i].name)
 		}
 	}

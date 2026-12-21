@@ -28,11 +28,24 @@ type providerRotation struct {
 	OldPods                          map[types.UID]bool
 }
 
+// installID is the request that stamped the release's Secrets and routes:
+// the one a rotation, a reattachment or an upgrade inherited, else the
+// current operation's own.
 func (s providerReceipt) installID() string {
 	if s.InstallRequest != "" {
 		return s.InstallRequest
 	}
+	if s.Origin != "" {
+		return s.Origin
+	}
 	return s.Operation.installRequest()
+}
+
+// retainedLineage reports a receipt that went through uninstall,
+// reattachment or offline restore. Upgrade and rotation do not carry its
+// session and backup records yet, so both refuse it before any write.
+func (s providerReceipt) retainedLineage() bool {
+	return s.Origin != "" || s.Session != 0 || s.BackupPair != ""
 }
 
 func (g providerGenerations) name(base string) string {
@@ -67,7 +80,7 @@ func (g providerGenerations) apply(values map[string]any) {
 
 func (s providerReceipt) outputNames() map[string]string {
 	outputs := map[string]string{}
-	for _, base := range providerOutputs {
+	for _, base := range s.outputs() {
 		outputs[s.Generations.name(base)] = s.Generations.request(base, s.installID())
 		if rot := s.Rotation; rot != nil && s.Operation.Phase != completedPhase {
 			outputs[rot.From.name(base)] = rot.From.request(base, s.installID())

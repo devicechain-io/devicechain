@@ -39,7 +39,14 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	if s.Operation.Phase != "publishing" && s.Operation.Phase != "withdrawing" {
 		return nil
 	}
-	if s.Operation.Kind != "install" || s.Operation.Request != o.Request {
+	// An uninstall publishes nothing. Once it has recorded the routes it is
+	// withdrawing, the same request closes them here. Before that, its own
+	// checks still apply.
+	uninstall := s.Operation.Kind == "uninstall"
+	if uninstall && o.Operation == "uninstall" && s.Operation.Request == o.Request && (s.Operation.Phase != "withdrawing" || s.Operation.Withdrawal == nil) {
+		return nil
+	}
+	if s.Operation.Kind != "install" && !uninstall || s.Operation.Request != o.Request || uninstall && o.Operation != "uninstall" {
 		return s.Operation.conflict()
 	}
 	if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || s.Operation.Target == "" {
