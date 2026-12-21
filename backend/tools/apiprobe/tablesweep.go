@@ -417,6 +417,13 @@ var tableSweepExemptions = map[string]string{
 		"actuation is off by default and the seed neither executes an agent proposal nor kills one, so no " +
 		"row is expected; an absent row means \"never killed\".",
 
+	"device-management.device_replacements": "The sweep tenant seeds against the build under test, which refuses replaceDevice until physical " +
+		"replacement can close and drain the outgoing unit's work (the device-replacement row is Withheld). The upgrade drill still " +
+		"writes one against the baseline and reads it back. Remove this entry with the Withheld.",
+	"device-management.unit_replacements":    "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
+	"command-delivery.unit_admission_gates":  "The command owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
+	"update-management.unit_admission_gates": "The update owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
+
 	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 
@@ -447,6 +454,7 @@ var tableSweepExemptions = map[string]string{
 	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
 	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
 	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_placement_intervals":     "operator-only routes that owner-assisted activations rely on. The enforcement build gate prevents a live PREPARE; the purge drill seeds both tenants.",
 	"user-management.iam_control_policy_epoch_version":    "instance-wide marker with an enforced NULL tenant column, written only when an activation opens. The enforcement build gate prevents a live PREPARE.",
 	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 	"user-management.iam_control_shadow_receipts":         "operator-only receipts for explicit SHADOW no-ops. The purge drill seeds both tenants.",

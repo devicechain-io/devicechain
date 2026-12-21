@@ -239,6 +239,7 @@ v118_oauth_render_guards() {
       gsum="$(k -n "$gns" get secret "$gcfg" -o json | jq -er '.data["instance-runtime"]' | base64 -d | sha256sum | cut -d' ' -f1)"
       ext_render=(helm template v118-oauth "${chart[@]}" --kube-context "$kube_context" --dry-run=server
         --set instance.id=v118oauth --set "instance.existingSecretChecksum=$gsum"
+        --set "instance.areaMigrateConfigChecksums.device-management=$gsum"
         --set instance.existingRootKeySecret=dci-v118oauth-root-key --set metrics.natsBrokerHost=dc-nats)
       "${ext_render[@]}" --set "instance.existingSecret=$gcfg" >"$v118_private/observe-external.yaml" 2>"$v118_dir/external-observe.log" ||
         fail "candidate chart refused the legacy observe field on a live external Secret"

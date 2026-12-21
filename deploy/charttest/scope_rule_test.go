@@ -132,7 +132,7 @@ func TestTheScopeRuleIsRefusedInTheSharedDocument(t *testing.T) {
 func TestTheScopeRuleIsRefusedInTheInlineConfigBesideAnExternalSecret(t *testing.T) {
 	values := func(ta, mode string) string {
 		return "instance:\n  existingRootKeySecret: " + rootKeySecret + "\n  existingSecret: " + configSecret +
-			"\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
+			"\n  areaMigrateConfigChecksums: {device-management: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}\n  existingSecretChecksum: " + strings.Repeat("a", 64) +
 			"\n  config: {infrastructure: {" + ta + ": {unscopedClientCredentials: " + mode + "}}}\n" +
 			"metrics: {natsBrokerHost: dc-nats}\n"
 	}
@@ -151,7 +151,7 @@ func TestExtraSecretsCannotWriteAnAreasConfiguration(t *testing.T) {
 	sum := strings.Repeat("a", 64)
 	external := "instance:\n  existingRootKeySecret: " + rootKeySecret + "\n  existingSecret: " + configSecret +
 		"\n  existingSecretChecksum: " + sum + "\n  areaConfigChecksums: {automation: " + sum +
-		"}\n  areaMigrateConfigChecksums: {automation: " + sum + "}\n  areaDatabaseSecrets: {automation: dci-devicechain-db-automation}\n"
+		"}\n  areaMigrateConfigChecksums: {automation: " + sum + ", device-management: " + sum + "}\n  areaDatabaseSecrets: {automation: dci-devicechain-db-automation}\n"
 	const area = "dci-devicechain-config-automation"
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	clean := `{"instance":"` + b64(`{"infrastructure":{}}`) + `"}`
@@ -182,6 +182,20 @@ func TestExtraSecretsCannotWriteAnAreasConfiguration(t *testing.T) {
 					}
 					refusedNaming(t, err, "extraSecrets cannot write the reserved Secret "+name)
 				}
+			})
+		}
+		// device-management's preflight document is reserved in every profile, automation or not.
+		const preflightDoc = "dci-devicechain-config-device-management-migrate"
+		for _, areas := range []string{with, without} {
+			if source == "external" && areas == without {
+				continue
+			}
+			t.Run(source+" "+preflightDoc+" "+areas, func(t *testing.T) {
+				_, err := renderWithRootKeyLookup(t, values(areas, preflightDoc), live())
+				if err == nil {
+					t.Fatal("the chart rendered")
+				}
+				refusedNaming(t, err, "extraSecrets cannot write the reserved Secret "+preflightDoc)
 			})
 		}
 		// Only those names, and only while the area runs.
@@ -238,7 +252,7 @@ func TestTheScopeRuleIsRefusedInAnExternalDocument(t *testing.T) {
 		_, err := renderWithRootKeyLookup(t, "enabledFunctionalAreas: [user-management, device-management, automation]\n"+
 			"instance:\n  existingRootKeySecret: "+rootKeySecret+"\n  existingSecret: "+configSecret+
 			"\n  existingSecretChecksum: "+sum+"\n  configMountSecret: "+mount+
-			"\n  areaConfigChecksums: {automation: "+sum+"}\n  areaMigrateConfigChecksums: {automation: "+sum+"}\n  areaDatabaseSecrets: {automation: dci-devicechain-db-automation}\n"+
+			"\n  areaConfigChecksums: {automation: "+sum+"}\n  areaMigrateConfigChecksums: {automation: "+sum+", device-management: "+sum+"}\n  areaDatabaseSecrets: {automation: dci-devicechain-db-automation}\n"+
 			"metrics: {natsBrokerHost: dc-nats}\n", live)
 		return err
 	}

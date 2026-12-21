@@ -46,6 +46,13 @@ const (
 // the external config_test package holds the two together.
 var areaDocumentAreas = []string{"automation"}
 
+// migrateDocumentAreas are the areas that are NOT area-bound and still load a reduced document
+// for PurposeMigrate alone: a pre-upgrade Job that applies the area's schema and needs the
+// relational store and nothing else. device-management's replacement preflight is the one: it
+// runs before any pod rolls, so it must not be handed the instance document's other shared
+// credentials. Its serving pods still mount the instance runtime document.
+var migrateDocumentAreas = []string{"device-management"}
+
 // areaDocumentPaths holds two lists per purpose. emit is what AreaDocument writes. accept is
 // what the loader tolerates, and is emit plus acceptOnly. A key enters accept in release N and
 // emit in N+1, so a pod of release N (still running while N+1 rolls out) accepts every document
@@ -104,6 +111,10 @@ var areaDocumentPaths = map[Purpose]struct{ emit, acceptOnly []string }{
 // AreaDocumentAreas returns the areas that load a reduced document, sorted.
 func AreaDocumentAreas() []string { return slices.Sorted(slices.Values(areaDocumentAreas)) }
 
+// MigrateDocumentAreas returns the areas that are not area-bound and load a reduced document for
+// PurposeMigrate only, sorted.
+func MigrateDocumentAreas() []string { return slices.Sorted(slices.Values(migrateDocumentAreas)) }
+
 // AreaDocumentPaths returns the emit and accept lists for purpose, each sorted. accept is a
 // superset of emit.
 func AreaDocumentPaths(purpose Purpose) (emit, accept []string, err error) {
@@ -138,7 +149,8 @@ func pathTree(paths []string) pathNode {
 // areaDocumentTree checks area and purpose and returns the tree for which ("emit" or
 // "accept"). Both refusals are errors: neither ever falls back to the instance document.
 func areaDocumentTree(area string, purpose Purpose, accept bool) (pathNode, error) {
-	if !slices.Contains(areaDocumentAreas, area) {
+	migrateOnly := purpose == PurposeMigrate && slices.Contains(migrateDocumentAreas, area)
+	if !slices.Contains(areaDocumentAreas, area) && !migrateOnly {
 		return nil, fmt.Errorf("area document: %q is not an area-bound area", area)
 	}
 	emit, acc, err := AreaDocumentPaths(purpose)

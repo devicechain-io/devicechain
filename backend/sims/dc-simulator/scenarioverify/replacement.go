@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-simulator/sim"
@@ -50,7 +51,16 @@ func init() {
 
 func replacementIdentity(o Observations) error {
 	s := o.S5.Replacement
-	if o.S5.Ledger == nil || o.S5.Ledger.Replacement == nil {
+	if o.S5.Ledger == nil {
+		return fmt.Errorf("no replacement declaration")
+	}
+	if o.S5.ReplacementWithheld {
+		return withheldReplacementIdentity(o)
+	}
+	if w := o.S5.Ledger.ReplacementWithheld; w != nil {
+		return fmt.Errorf("replaceDevice was refused (%q) although this build expects replacement to be available", w.Refusal)
+	}
+	if o.S5.Ledger.Replacement == nil {
 		return fmt.Errorf("no replacement declaration")
 	}
 	l := o.S5.Ledger.Replacement
@@ -100,6 +110,9 @@ func replacementIdentity(o Observations) error {
 }
 
 func replacementCredential(o Observations) error {
+	if o.S5.Ledger != nil && o.S5.ReplacementWithheld {
+		return withheldReplacementCredential(o)
+	}
 	if o.S5.Ledger == nil || o.S5.Ledger.Replacement == nil {
 		return fmt.Errorf("no replacement declaration")
 	}
@@ -145,6 +158,95 @@ func replacementCredential(o Observations) error {
 		}
 	}
 	return fmt.Errorf("no stored readings after replacement")
+}
+
+// withheldDeclaration is the refusal the run recorded, or why it does not stand for one: a build
+// that withholds replaceDevice must refuse the scheduled replacement with exactly its message.
+func withheldDeclaration(o Observations) (*sim.ScenarioReplacementWithheld, error) {
+	l := o.S5.Ledger
+	if l.Replacement != nil {
+		return nil, fmt.Errorf("a replacement of %s was declared although replaceDevice is withheld in this build", l.Replacement.Device)
+	}
+	w := l.ReplacementWithheld
+	if w == nil {
+		return nil, fmt.Errorf("no replacement declaration: the withheld refusal was never recorded")
+	}
+	if w.Device != sim.HarborpulseReplacementDevice || !strings.Contains(w.Refusal, sim.HarborpulseReplacementWithheldRefusal) {
+		return nil, fmt.Errorf("refusal %q for %s is not the withheld refusal", w.Refusal, w.Device)
+	}
+	return w, nil
+}
+
+// withheldReplacementIdentity holds that the refused replacement changed nothing about the
+// gauge: same logical device, no journal record, and readings through the beat and the watch.
+func withheldReplacementIdentity(o Observations) error {
+	w, err := withheldDeclaration(o)
+	if err != nil {
+		return err
+	}
+	s := o.S5.Replacement
+	if s.Device == nil || s.Device.Token != sim.HarborpulseReplacementDevice || s.Device.ID == "" || s.Device.ExternalID != sim.HarborpulseReplacementExternalID {
+		return fmt.Errorf("logical gauge identity differs")
+	}
+	if len(s.Records) != 0 {
+		return fmt.Errorf("replacement records for this run=%d although replaceDevice is withheld", len(s.Records))
+	}
+	at, err := time.Parse(time.RFC3339Nano, w.At)
+	if err != nil {
+		return fmt.Errorf("refusal instant %q: %w", w.At, err)
+	}
+	beat := o.Clock.At(0, sim.HarborpulseReplacementHour)
+	if at.Before(beat) || at.After(beat.Add(30*time.Second)) {
+		return fmt.Errorf("replacement refusal outside its scheduled beat")
+	}
+	for h := sim.HarborpulseReplacementHour - 0.5; h < 24*float64(o.Day)+WatchTo; h += 0.5 {
+		from, to := o.Clock.At(0, h), o.Clock.At(0, h+0.5)
+		found := false
+		for _, reading := range s.Readings {
+			if reading.Name == sim.HarborpulseWaterLevelKey && !reading.At.Before(from) && reading.At.Before(to) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("logical gauge has no readings in sim half hour %.1f", h)
+		}
+	}
+	return nil
+}
+
+// withheldReplacementCredential holds that the refusal left the original credential enabled on the
+// gauge and still accepted by ingress, wrote no credential under the token the request named for
+// the incoming unit, and readings were stored after the refusal.
+func withheldReplacementCredential(o Observations) error {
+	w, err := withheldDeclaration(o)
+	if err != nil {
+		return err
+	}
+	s := o.S5.Replacement
+	original, _ := sim.DeriveDeviceCredential(o.S3.Seed, sim.HarborpulseReplacementDevice)
+	c, ok := s.Credentials[original]
+	if !ok || !c.Enabled || c.Device.Token != sim.HarborpulseReplacementDevice {
+		return fmt.Errorf("original credential %s is missing, disabled or on another device although the replacement was refused", original)
+	}
+	// The refused request named the incoming unit's credential; a refusal that still wrote it is a
+	// half-done swap even with the original left enabled.
+	if requested := sim.HarborpulseReplacementRequestedCredential(sim.HarborpulseReplacementDevice); s.Credentials[requested].Token != "" {
+		return fmt.Errorf("the refused replacement left the requested incoming credential %s in place", requested)
+	}
+	if s.ProbeStatus != http.StatusAccepted {
+		return fmt.Errorf("original credential ingress probe=%d, want 202", s.ProbeStatus)
+	}
+	when, err := time.Parse(time.RFC3339Nano, w.At)
+	if err != nil {
+		return err
+	}
+	for _, r := range s.Readings {
+		if r.Name == sim.HarborpulseWaterLevelKey && r.At.After(when) {
+			return nil
+		}
+	}
+	return fmt.Errorf("no stored readings after the refused replacement")
 }
 
 func classifyReplacementProbe(status int) error {
@@ -198,6 +300,7 @@ func (r *Reader) probeOldCredential(ctx context.Context) (int, time.Time, error)
 }
 
 func readReplacement(ctx context.Context, r *Reader, o *Observations) error {
+	o.S5.ReplacementWithheld = sim.HarborpulseReplacementWithheld
 	s := &o.S5.Replacement
 	var devices struct{ DevicesByToken []ReplacementDevice }
 	if err := r.session.Query(ctx, r.endpoints.DeviceMgmtGraphQL, queryReplacementDevice, map[string]any{"tokens": []string{sim.HarborpulseReplacementDevice}}, &devices); err != nil {
@@ -239,15 +342,22 @@ func readReplacement(ctx context.Context, r *Reader, o *Observations) error {
 			return fmt.Errorf("inconsistent replacement pagination")
 		}
 	}
-	if o.S5.Ledger.Replacement == nil {
+	var tokens []string
+	device := sim.HarborpulseReplacementDevice
+	switch l, w := o.S5.Ledger.Replacement, o.S5.Ledger.ReplacementWithheld; {
+	case l != nil:
+		if _, err := time.Parse(time.RFC3339Nano, l.At); err != nil {
+			return err
+		}
+		device = l.Device
+		tokens = append(append(tokens, l.RetiredCredentialTokens...), l.NewCredentialToken)
+	case w != nil:
+		// Refused: the original credential is the one to read back and probe.
+		original, _ := sim.DeriveDeviceCredential(r.seed, sim.HarborpulseReplacementDevice)
+		tokens = append(tokens, original, sim.HarborpulseReplacementRequestedCredential(sim.HarborpulseReplacementDevice))
+	default:
 		return nil
 	}
-	l := o.S5.Ledger.Replacement
-	if _, err := time.Parse(time.RFC3339Nano, l.At); err != nil {
-		return err
-	}
-	tokens := append([]string(nil), l.RetiredCredentialTokens...)
-	tokens = append(tokens, l.NewCredentialToken)
 	for _, record := range s.Records {
 		tokens = append(tokens, record.RetiredCredentialTokens...)
 		tokens = append(tokens, record.NewCredentialToken)
@@ -290,6 +400,6 @@ func readReplacement(ctx context.Context, r *Reader, o *Observations) error {
 			return fmt.Errorf("accepted old credential probe not yet stored: no verdict")
 		}
 	}
-	s.Readings, err = r.Readings(ctx, l.Device, o.Clock.At(0, 12), o.Clock.At(o.Day, WatchTo))
+	s.Readings, err = r.Readings(ctx, device, o.Clock.At(0, 12), o.Clock.At(o.Day, WatchTo))
 	return err
 }

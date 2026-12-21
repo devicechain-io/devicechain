@@ -484,7 +484,7 @@ func TestAbortTenantPlacement(t *testing.T) {
 			ctx := t.Context()
 			c, in := coordinatorFixture(t)
 			db := c.store.sys(ctx)
-			require.NoError(t, db.AutoMigrate(&PartitionConfig{}, &VPartitionAssignment{}, &TenantVPartitionOverride{}, &TenantPurge{}, &TenantPurgeStore{}))
+			require.NoError(t, db.AutoMigrate(&PartitionConfig{}, &VPartitionAssignment{}, &TenantVPartitionOverride{}, &TenantPurge{}, &TenantPurgeStore{}, &controlPlacementInterval{}))
 			c.store.db.Microservice = &core.Microservice{InstanceId: "instance", FunctionalArea: "user-management"}
 			require.NoError(t, db.Create(&Tenant{Token: "peer", Enabled: true}).Error)
 			table, err := c.store.EnsurePlacement(ctx, 4)

@@ -28,6 +28,8 @@ ALTER TABLE ONLY "update-management".purged_tenants
 ALTER TABLE ONLY "update-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".secrets ALTER COLUMN id SET DEFAULT nextval('"update-management".secrets_id_seq'::regclass);
+ALTER TABLE ONLY "update-management".unit_admission_gates
+ ADD CONSTRAINT unit_admission_gates_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "update-management".update_assignments
  ADD CONSTRAINT update_assignments_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".update_assignments ALTER COLUMN id SET DEFAULT nextval('"update-management".update_assignments_id_seq'::regclass);
@@ -221,6 +223,15 @@ CREATE TABLE "update-management".secrets (
  wrapped_dek bytea NOT NULL,
  kek_version bigint NOT NULL,
  alg character varying(32) NOT NULL
+);
+CREATE TABLE "update-management".unit_admission_gates (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ generation bigint DEFAULT 0 NOT NULL,
+ operation character varying(36) DEFAULT ''::character varying NOT NULL,
+ closed_at timestamp with time zone,
+ released_at timestamp with time zone,
+ expected bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "update-management".update_assignments (
  id bigint NOT NULL,

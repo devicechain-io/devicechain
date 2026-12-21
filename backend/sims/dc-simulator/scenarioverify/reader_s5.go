@@ -16,7 +16,10 @@ import (
 // S5 separates declarations (the sim ledger) from evidence read from the platform.
 // Later S5 readers add restore and replacement evidence here.
 type S5 struct {
-	Replacement          ReplacementEvidence
+	Replacement ReplacementEvidence
+	// ReplacementWithheld is what the build under test is expected to do with the scheduled
+	// replacement (sim.HarborpulseReplacementWithheld): refuse it and change nothing.
+	ReplacementWithheld  bool
 	Ledger               *sim.ScenarioS5
 	Artifact             *OTAArtifact
 	Signer               *OTASigner
