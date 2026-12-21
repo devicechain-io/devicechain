@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
@@ -292,4 +293,38 @@ func requireSharedLoginOffPolicyRoute(t *testing.T, url string) {
 	}
 	_, err = heard.NextMsg(100 * time.Millisecond)
 	require.ErrorIs(t, err, nats.ErrTimeout, "the shared login's question reached the responder")
+}
+
+// TestMQTT5PolicySubjectIsUnnamedUntilThePreviewIsActive pins why the shared login's policy
+// deny can wait for activation. Off, the retained shared login's deny-only rules leave the
+// subject open, but no other login in the APP account may publish or subscribe it, so the
+// shared login has no one to ask and no one to overhear, and the Preview-off render names no
+// MQTT 5 subject. On, the shared login is denied it both ways, and only the responder subscribes.
+func TestMQTT5PolicySubjectIsUnnamedUntilThePreviewIsActive(t *testing.T) {
+	policy := messaging.MQTT5PolicySubject(mqtt5TestInstance)
+	users, err := ServiceUsersWithSharedLogin(mqtt5TestInstance, config.NatsLoginAreas())
+	require.NoError(t, err)
+	app := users[AppAccount]
+	shared, ok := app[ServiceUser]
+	require.True(t, ok, "premise: the render retains the shared login")
+	require.Nil(t, shared.Publish.Allow, "premise: the shared login is deny-only")
+	require.NotContains(t, shared.Publish.Deny, policy)
+	require.NotContains(t, shared.Subscribe.Deny, policy)
+	for user, p := range app {
+		if user == ServiceUser {
+			continue
+		}
+		require.False(t, p.publishes(policy), "%s publishes the policy subject while the Preview is off", user)
+		require.False(t, p.subscribes(policy), "%s subscribes the policy subject while the Preview is off", user)
+	}
+
+	_, err = AddMQTT5PreviewPermissions(mqtt5TestInstance, "1", users)
+	require.NoError(t, err)
+	shared = app[ServiceUser]
+	require.Contains(t, shared.Publish.Deny, policy)
+	require.Contains(t, shared.Subscribe.Deny, policy)
+	for user, p := range app {
+		require.False(t, p.publishes(policy), "%s publishes the policy subject; only the listener may", user)
+		require.Equal(t, user == LoginUser(calloutArea), p.subscribes(policy), user)
+	}
 }

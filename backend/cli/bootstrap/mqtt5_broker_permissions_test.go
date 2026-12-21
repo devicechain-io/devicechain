@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -57,7 +58,7 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 			before, after := off[natsauth.AppAccount], on[natsauth.AppAccount]
 			require.Len(t, after, len(before))
 			for user, permissions := range before {
-				if user != dm {
+				if user != dm && user != natsauth.ServiceUser {
 					require.Equal(t, permissions, after[user], user)
 				}
 			}
@@ -66,11 +67,19 @@ func TestMQTT5BrokerPermissionRender(t *testing.T) {
 			require.Equal(t, off[natsauth.SystemAccount], on[natsauth.SystemAccount])
 			// The retained shared login is deny-only: it must deny the policy route both ways, or
 			// it could ask or overhear what only the listener and the responder may.
+			// That deny is the shared login's ONLY change on activation, and a Preview-off render
+			// does not name the subject at all.
 			if shared, ok := after[natsauth.ServiceUser]; ok {
 				policy := messaging.MQTT5PolicySubject(st.Instance)
-				require.Contains(t, shared.Publish.Deny, policy)
+				offShared := before[natsauth.ServiceUser]
+				require.NotContains(t, offShared.Publish.Deny, policy)
+				require.NotNil(t, offShared.Subscribe)
+				require.NotContains(t, offShared.Subscribe.Deny, policy)
+				require.Equal(t, append(slices.Clone(offShared.Publish.Deny), policy), shared.Publish.Deny)
 				require.NotNil(t, shared.Subscribe)
-				require.Contains(t, shared.Subscribe.Deny, policy)
+				require.Equal(t, append(slices.Clone(offShared.Subscribe.Deny), policy), shared.Subscribe.Deny)
+				require.Equal(t, offShared.Publish.Allow, shared.Publish.Allow)
+				require.Equal(t, offShared.Subscribe.Allow, shared.Subscribe.Allow)
 			} else {
 				require.Empty(t, sharedPassword, "premise: the upgrade render retains the shared login")
 			}
