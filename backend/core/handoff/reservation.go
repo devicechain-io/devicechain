@@ -136,6 +136,10 @@ func (a Authorization) Grants(begin Digest, holder Producer) bool {
 // before invoking the wire operation with its remaining start budget.
 // Disable automatic retries. Check the budget before each nested CoAP
 // operation and keep the attempt outstanding through the last one.
+// command-delivery's in-process implementation also checks the activation
+// and any hold again before the write. A remote implementation, one whose
+// right crosses a process boundary, would not: it must make the same check
+// at the store before it may stand in for this one.
 type SendOnce interface {
 	// Authorization returns CD's signed answer and grants nothing. The holder
 	// verifies the envelope and Grants before Consume. If either fails it does

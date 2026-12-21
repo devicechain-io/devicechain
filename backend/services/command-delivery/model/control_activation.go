@@ -27,6 +27,9 @@ func (api *Api) checksControl() bool {
 // sharedOwnerFence is the writers' side of the lock every activation step takes.
 const sharedOwnerFence = "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 20270405000106))"
 
+// transactionIsolation names the reading transaction's isolation level.
+const transactionIsolation = "SELECT current_setting('transaction_isolation')"
+
 // BrokerDispatchEnforced resolves the authoritative local policy before the
 // broker chooses its claim path. A staged or unreadable tenant returns an error.
 func (api *Api) BrokerDispatchEnforced(ctx context.Context) (bool, error) {
@@ -52,10 +55,20 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
 	// Take the owner fence before the policy row, in an activation step's order.
 	// The guard takes it later in this transaction anyway, and asking for it with
-	// the policy row already locked could deadlock with such a step.
+	// the policy row already locked could deadlock with such a step. The reads
+	// below must see the state the fence admits: a REPEATABLE READ snapshot can
+	// predate the transition the fence waited for, so any isolation but READ
+	// COMMITTED defers.
 	if db.Dialector.Name() == "postgres" {
 		if err := db.Exec(sharedOwnerFence, tenant).Error; err != nil {
 			return active, err
+		}
+		var isolation string
+		if err := db.Raw(transactionIsolation).Scan(&isolation).Error; err != nil {
+			return active, err
+		}
+		if isolation != "read committed" {
+			return active, errControlDeferred
 		}
 	}
 	if delivery {

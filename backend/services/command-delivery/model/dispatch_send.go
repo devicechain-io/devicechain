@@ -130,17 +130,28 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	if !time.Now().Before(until) {
 		return nil, errControlDeferred
 	}
-	// A right can sit unspent across a hold. Serialize its one use with
-	// the owner lock too, leaving the IN_FLIGHT record available to settle.
+	// A right can sit unspent across a hold or a stage, so its one use checks
+	// again under the owner fence. The write happens after that check commits:
+	// an owner step waits only 500ms for the fence and must not wait on a
+	// device. The attempt stays IN_FLIGHT until its holder settles it after
+	// the write, and PREPARE and COMMIT wait for that. A hold applied after the
+	// check stops only later sends; this one ends by its start budget.
 	return &sendRight{reply: reply, deliver: func(send func(time.Duration) error) error {
-		return s.API.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		err := s.API.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			active, err := s.API.commandActivation(tx)
-			left := time.Until(until)
-			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || left <= 0 {
+			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
-			return send(left)
+			return nil
 		})
+		if err != nil {
+			return err
+		}
+		left := time.Until(until)
+		if left <= 0 {
+			return errControlDeferred
+		}
+		return send(left)
 	}}, nil
 }
 

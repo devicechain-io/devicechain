@@ -113,6 +113,11 @@ func TestClaimsV20DMAbortFailsClosed(t *testing.T) {
 		"DELETE FROM control_activation_releases",
 		"CREATE TRIGGER fail_undo BEFORE DELETE ON control_activation_stages BEGIN SELECT RAISE(ABORT, 'late failure'); END",
 		"purge between stage and abort", "recreated tenant",
+		// A v1.18 writer copied the staged SHADOW return. ABORT would restore an
+		// ENFORCE release that no longer matches the projection, and every send
+		// would then refuse, so it is refused here instead: the contract keeps
+		// such writers out before an owner accepts PREPARE.
+		"UPDATE control_admission_policies SET requested = 'SHADOW', effective = 'SHADOW', revision = 4, activation_epoch = NULL",
 	} {
 		t.Run(damage, func(t *testing.T) {
 			e := claimsPost(t)

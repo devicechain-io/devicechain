@@ -1125,3 +1125,54 @@ func TestClaimsV20CDRecoveryPostgres(t *testing.T) {
 	_, err = api.ApplyControlOperation(ctx, abortRequest(t, op, "new"))
 	require.NoError(t, err)
 }
+
+// A send on the wire holds no owner fence. An owner step waits at most 500ms
+// for the fence, so a device write that takes longer must not stand between
+// it and a hold, ABORT, COMMIT or RELEASE. The attempt stays IN_FLIGHT until its
+// holder settles it after the write, and that is what PREPARE and COMMIT wait for.
+func TestDispatchGatePostgresSendHoldsNoOwnerFence(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchwire", "wire")
+	f.request = requests[0]
+	right, err := f.BeginSend(f.ctx, f.reserve(t))
+	require.NoError(t, err)
+	onWire, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- right.Consume(func(time.Duration) error { close(onWire); <-release; return nil })
+	}()
+	select {
+	case <-onWire:
+	case err := <-done:
+		t.Fatalf("the send never reached the wire: %v", err)
+	}
+	owner := sys.Begin()
+	require.NoError(t, owner.Error)
+	defer owner.Rollback()
+	require.NoError(t, owner.Exec("SET LOCAL lock_timeout = '500ms'").Error)
+	err = owner.Exec("SELECT pg_advisory_xact_lock(hashtextextended('acme', 20270405000106))").Error
+	idle, idleErr := dispatchIdle(owner, "acme")
+	close(release)
+	require.NoError(t, err, "an owner step waited on a send on the wire")
+	require.NoError(t, idleErr)
+	require.False(t, idle, "the attempt on the wire still keeps the tenant from going idle")
+	require.NoError(t, owner.Rollback().Error)
+	require.NoError(t, <-done)
+}
+
+// The policy read must see the state the owner fence admits. Under REPEATABLE
+// READ the snapshot can predate a transition the fence waited for, so a reader
+// at any isolation but READ COMMITTED defers instead of trusting it.
+func TestClaimsV20CDActivationReadNeedsReadCommitted(t *testing.T) {
+	f, _, _ := pgDispatchFixture(t, "dcactivationisolation")
+	for _, level := range []sql.IsolationLevel{sql.LevelReadCommitted, sql.LevelRepeatableRead, sql.LevelSerializable} {
+		err := f.db.Transaction(func(tx *gorm.DB) error {
+			_, err := f.API.commandActivation(tx)
+			return err
+		}, &sql.TxOptions{Isolation: level})
+		if level == sql.LevelReadCommitted {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, errControlDeferred, level.String())
+		}
+	}
+}

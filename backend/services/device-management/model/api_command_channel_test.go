@@ -221,3 +221,26 @@ func TestCommandRoutesCannotReopenAfterActivation(t *testing.T) {
 	_, err = api.UpdateDeviceType(ctx, "plain", change)
 	require.NoError(t, err)
 }
+
+// A delivery hold stops new MQTT5 downlinks as it stops configuration
+// deliveries. A build that cannot enforce never writes a hold and does not read
+// one, so it still answers the stored mode.
+func TestMQTT5DownlinksStopUnderADeliveryHold(t *testing.T) {
+	api, ctx := configTestApi(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	forceClaimsWriter(t, "acme")
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	got, err := api.DownlinkMode(ctx)
+	require.NoError(t, err)
+	require.Equal(t, control.ModeEnforce, got)
+	require.NoError(t, db.Create(&controljournal.DeliveryHold{RecoveryKey: controljournal.RecoveryKey{
+		TenantId: "acme", Incarnation: 1, Epoch: 17, BindingHash: make([]byte, 32)}}).Error)
+	_, err = api.DownlinkMode(ctx)
+	require.ErrorIs(t, err, errControlDeferred, "a held tenant must not start a downlink")
+	attributeClaimsEnabled = false
+	got, err = api.DownlinkMode(ctx)
+	attributeClaimsEnabled = true
+	require.NoError(t, err)
+	require.Equal(t, control.ModeEnforce, got)
+}
