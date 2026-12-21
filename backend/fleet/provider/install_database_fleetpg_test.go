@@ -302,13 +302,30 @@ func TestFleetPGPendingWaitsForAClosingRuntimeSession(t *testing.T) {
 	require.Equal(t, 1, runtimeSessions())
 	done := make(chan DatabaseReport, 1)
 	go func() { done <- f.VerifyDatabases(ctx, Pending) }()
-	// The check's own runtime session is open. Close the busy one well
-	// inside the check's wait, and well after a check that did not wait
-	// would have counted it.
-	require.Eventually(t, func() bool { return runtimeSessions() == 2 }, 10*time.Second, 10*time.Millisecond)
-	time.Sleep(time.Second)
+	// Close the busy session once the check's own runtime session has
+	// counted the other sessions. A check that waits is then polling; one
+	// that does not has already counted the busy session.
+	counted := func() bool {
+		var n int
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=? AND pid<>? AND query LIKE '%pg_stat_activity%'`,
+			f.Fleet.Database+"_fleet", busy.PgConn().PID()).Row().Scan(&n))
+		return n == 1
+	}
+	var report DatabaseReport
+	finished := false
+	require.Eventually(t, func() bool {
+		select {
+		case report = <-done:
+			finished = true
+			return true
+		default:
+			return counted()
+		}
+	}, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, busy.Close(ctx))
-	report := <-done
+	if !finished {
+		report = <-done
+	}
 	require.Empty(t, report.Problems)
 	require.Equal(t, "databases verified", report.State)
 }
