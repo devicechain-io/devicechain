@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -203,6 +204,48 @@ func TestBudgetRechecksObservationAfterPostgresLockWait(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, row.CapturedAt.Before(observed.Add(time.Second)))
 			checkBudgetResult(t, age, row, slot, leases)
+		})
+	}
+}
+
+func TestPolicyRefreshUsesOwnerLockOnPostgres(t *testing.T) {
+	for area, exclusive := range map[string]string{
+		DeviceManagement: "SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))",
+		CommandDelivery:  "SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))",
+	} {
+		t.Run(area, func(t *testing.T) {
+			db, schema := journalPostgres(t)
+			ctx := core.WithTenant(t.Context(), "a")
+			require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+				conn = conn.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true})
+				require.NoError(t, conn.Exec("SET search_path TO "+schema).Error)
+				require.NoError(t, conn.Exec("SET lock_timeout = '50ms'").Error)
+				require.NoError(t, conn.Migrator().CreateTable(&ActivationStage{}, &Policy{}))
+				j := &Journal{
+					live:   &rdb.RdbManager{Microservice: &core.Microservice{FunctionalArea: area}},
+					stores: map[int]*gorm.DB{0: conn},
+					source: func(context.Context, string) (Policy, error) {
+						return Policy{TenantId: "a", Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 7}, nil
+					},
+				}
+				holder := db.Begin()
+				defer holder.Rollback()
+				require.NoError(t, holder.Exec(exclusive, "a").Error)
+				require.Equal(t, "55P03", rdb.SQLState(j.refreshPolicy(ctx, "a")))
+				require.NoError(t, holder.Rollback().Error)
+				stage := ActivationStage{TenantId: "a", PreparedEpoch: 2, PreparedRevision: 7}
+				require.NoError(t, conn.Create(&stage).Error)
+				require.NoError(t, j.refreshPolicy(ctx, "a"))
+				var count int64
+				require.NoError(t, conn.Model(&Policy{}).Count(&count).Error)
+				require.Zero(t, count)
+				require.NoError(t, conn.Delete(&stage).Error)
+				require.NoError(t, j.refreshPolicy(ctx, "a"))
+				var projection Policy
+				require.NoError(t, conn.Take(&projection).Error)
+				require.EqualValues(t, 7, projection.Revision)
+				return nil
+			}))
 		})
 	}
 }

@@ -178,7 +178,8 @@ func (journalReceipt) TableName() string { return "iam_control_activation_receip
 // Persist an already verified envelope. Never rewrite evidence on retry.
 // The coordinator verifies both live replies and the persisted set.
 func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof controljournal.ActivationReceipt) error {
-	if generation <= 0 || worker == "" || !proof.ValidShape() {
+	// Only decideAbort may insert ABORT, under the policy and placement locks.
+	if generation <= 0 || worker == "" || !proof.ValidShape() || proof.Kind == controljournal.ReceiptAbort {
 		return errActivationFenced
 	}
 	key := journalKey{proof.TenantId, proof.Incarnation, proof.RequestID}
@@ -200,6 +201,13 @@ func appendJournalReceipt(db *gorm.DB, worker string, generation int64, proof co
 			return err
 		}
 		if row.LeaseUntil == nil || !row.LeaseUntil.After(now) || (proof.ValidUntil != nil && !proof.ValidUntil.After(now)) {
+			return errActivationFenced
+		}
+		var aborts int64
+		if err := tx.Model(&journalReceipt{}).Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND kind = ?", proof.TenantId, proof.Incarnation, proof.Epoch, controljournal.ReceiptAbort).Count(&aborts).Error; err != nil {
+			return err
+		}
+		if (proof.Kind == controljournal.ReceiptAborted) != (aborts == 1) {
 			return errActivationFenced
 		}
 		// The request lock serializes the first receipt, regardless of producer.

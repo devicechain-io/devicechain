@@ -16,9 +16,9 @@ import (
 const (
 	MaxOwnerBytes = maxActivationEvidence
 	OwnerLifetime = 2 * time.Minute
-	// ownerClockSkew admits an endorsement whose issuer runs slightly ahead of
-	// the verifier. It never extends an expiry.
-	ownerClockSkew = 5 * time.Second
+	// OwnerClockSkew bounds comparisons between clocks for endorsements
+	// and database observations. It never extends an expiry or deadline.
+	OwnerClockSkew = 5 * time.Second
 )
 
 var ErrOwnerProof = errors.New("claims: invalid or stale owner proof")
@@ -75,7 +75,7 @@ func EndorseOwner(boot OwnerBoot, public ed25519.PublicKey, now, expires time.Ti
 func (c OwnerEndorsement) valid(live OwnerBoot, now time.Time) bool {
 	return live.valid() && c.Boot == live && len(c.PublicKey) == ed25519.PublicKeySize && live.KeyID == ActivationKeyID(c.PublicKey) &&
 		c.IssuedAt.Location() == time.UTC && c.ValidUntil.Location() == time.UTC &&
-		!c.IssuedAt.Before(live.StartedAt) && !now.Add(ownerClockSkew).Before(c.IssuedAt) && now.Before(c.ValidUntil) &&
+		!c.IssuedAt.Before(live.StartedAt) && !now.Add(OwnerClockSkew).Before(c.IssuedAt) && now.Before(c.ValidUntil) &&
 		!c.ValidUntil.After(c.IssuedAt.Add(OwnerLifetime))
 }
 

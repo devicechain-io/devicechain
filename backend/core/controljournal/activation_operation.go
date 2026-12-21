@@ -41,6 +41,10 @@ type OwnerOperation struct {
 	// these bytes. A rotated key may have signed them, which an owner cannot look up, so the
 	// signature on this request vouches for them. user-management checks theirs in VerifyReceipt.
 	Release []byte
+	// Abort and its registry public key travel inside the fresh, live-key signature.
+	// This lets the owner verify the decision even after a registry rotation.
+	Abort    []byte            `json:",omitempty"`
+	AbortKey ed25519.PublicKey `json:",omitempty"`
 	// For CD GRANTS_CLEAR, UM signs the boot IDs whose HANDOFFS_CLEAR
 	// answers it verified for this exact proof. CD rechecks the registry.
 	ClearedBoots []string `json:",omitempty"`
@@ -50,15 +54,14 @@ type OwnerOperation struct {
 // round nor the census, which change while the operation stays the same.
 func (b ActivationBinding) Canonical() ([]byte, error) { return ownerBytes(b) }
 
-// committed reports a receipt that outlives the request. The others are evidence for COMMIT
-// and expire with it.
+// committed identifies requests that bind the command dispatch gate.
 func (o OwnerOperation) committed() bool {
 	return o.Action == ReceiptAck || o.Action == ReceiptReleased
 }
 
 func (o OwnerOperation) receipt(observed time.Time, evidence []byte) ActivationReceipt {
 	r := ActivationReceipt{ActivationProof: o.ActivationProof, Owner: o.Owner, Kind: o.Action, Subject: o.Subject, ObservedAt: observed, Evidence: evidence}
-	if !o.committed() {
+	if !o.committed() && o.Action != ReceiptAborted {
 		r.ValidUntil = &o.Deadline
 	}
 	return r
@@ -73,6 +76,13 @@ func (o OwnerOperation) Valid() bool {
 
 func (o OwnerOperation) validShape() bool {
 	device := o.Owner == CommandDelivery && o.committed()
+	if o.Action == ReceiptAborted {
+		if !o.aborts() {
+			return false
+		}
+	} else if o.Abort != nil || o.AbortKey != nil {
+		return false
+	}
 	if len(o.ClearedBoots) != 0 && (o.Owner != CommandDelivery || o.Action != ReceiptGrantsClear) {
 		return false
 	}
@@ -141,7 +151,7 @@ func (p *OwnerProcess) Answer(authorization []byte, apply func(OwnerOperation) (
 		return nil, err
 	}
 	boot, _, endorsement, err := p.endorsed(time.Now())
-	if err != nil || boot != o.Boot {
+	if err != nil || boot != o.Boot || !observed.Before(o.Deadline) {
 		return nil, ErrOwnerProof
 	}
 	sum := sha256.Sum256(authorization)
@@ -172,6 +182,11 @@ func (o OwnerOperation) VerifyReceipt(authorization, evidence []byte, keys Colle
 		decodeOwner(evidence[activationEvidenceHeader:], &r) != nil {
 		return ActivationReceipt{}, ErrOwnerProof
 	}
+	if o.Action == ReceiptAborted {
+		if _, err := VerifyActivationEvidence(PurposeAbortAuthorization, o.Abort, keys.Stored); err != nil {
+			return ActivationReceipt{}, ErrOwnerProof
+		}
+	}
 	if len(o.Release) > 0 {
 		if _, err := VerifyActivationEvidence(PurposeReleaseAuthorization, o.Release, keys.Stored); err != nil {
 			return ActivationReceipt{}, ErrOwnerProof
@@ -186,7 +201,7 @@ func (o OwnerOperation) VerifyReceipt(authorization, evidence []byte, keys Colle
 	sum := sha256.Sum256(authorization)
 	out := o.receipt(r.ObservedAt, bytes.Clone(evidence))
 	if err != nil || !bytes.Equal(r.Operation, sum[:]) || !out.ValidShape() || r.ObservedAt.Location() != time.UTC ||
-		r.ObservedAt.Before(o.Boot.StartedAt) || r.ObservedAt.After(now.Add(ownerClockSkew)) {
+		!r.ObservedAt.Before(o.Deadline) || r.ObservedAt.Before(o.Boot.StartedAt.Add(-OwnerClockSkew)) || r.ObservedAt.After(now.Add(OwnerClockSkew)) {
 		return ActivationReceipt{}, ErrOwnerProof
 	}
 	return out, nil
