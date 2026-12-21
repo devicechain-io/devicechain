@@ -84,5 +84,21 @@ func AddMQTT5PreviewPermissions(instance, generation string, users map[string]ma
 	if p, ok := app[LoginUser(calloutArea)]; ok && p.Publish != nil && p.Subscribe != nil {
 		app[LoginUser(calloutArea)] = mqtt5ResponderPermissions(instance, p)
 	}
+	// The MQTT 5 policy question belongs to the listener and device-management's responder alone.
+	// The retained shared login is deny-only, so while the Preview is active it is denied the
+	// subject both ways: no release that runs on it asks or answers the question. While the Preview
+	// is off nothing names the subject: no allow-list login publishes or subscribes it (the
+	// responder's grant is added just above, the listener's login is not rendered), so the shared
+	// login there has no one to ask and no one to overhear, and a Preview-off render stays free of
+	// MQTT 5 subjects.
+	if shared, ok := app[ServiceUser]; ok && shared.Publish != nil {
+		policy := messaging.MQTT5PolicySubject(instance)
+		shared.Publish.Deny = append(shared.Publish.Deny, policy)
+		if shared.Subscribe == nil {
+			shared.Subscribe = &Rules{}
+		}
+		shared.Subscribe.Deny = append(shared.Subscribe.Deny, policy)
+		app[ServiceUser] = shared
+	}
 	return exports, nil
 }

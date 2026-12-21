@@ -180,8 +180,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
-          cache: true
-          cache-dependency-path: "**/go.sum"
+          # CodeQL needs to trace compilation. Prefetch dependencies below without
+          # archiving the module tree or sharing build outputs with validation CI.
+          cache: false
 
       # Prefetch the module graph with a bounded retry and a fallback off the module proxy, so
       # one dropped stream from proxy.golang.org does not fail the job inside whichever build

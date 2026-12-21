@@ -36,6 +36,13 @@ func (api *Api) ReadControlFloor(ctx context.Context) (floor control.ClaimFloor,
 		if !incarnation.Epoch.IsZero() {
 			floor.Incarnation = incarnation.Epoch.UnixMicro()
 		}
+		if attributeClaimsEnabled {
+			route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, tenant, floor.Incarnation, placement, now)
+			if err != nil {
+				return err
+			}
+			floor.Placement = route.Live
+		}
 		floor.ObservedAt = now
 		var head ControlClaimHead
 		result := tx.Limit(1).Find(&head)

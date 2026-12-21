@@ -93,6 +93,9 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
+| `placement-continuity` | user-management | protected interval, original proof, instance, route, current generation and optional floor pair |
+| `floor-challenge` | user-management | fresh nonce, exact boot, signed continuity and any pending ABORT |
+| `floor-response` | an owner's per-boot key | digest of the exact challenge, database time, primary floor, absence of erasure, catalog and undo checks |
 
 user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
 
@@ -236,6 +239,50 @@ abort as a capability probe. Never take the answer from the operator.
   Check every earlier round's floors before deciding. Compare against the
   signed decision on retry and recheck locally under lock before applying.
   Never rebase across erasure.
+
+### Continuity and discovery in this build
+
+The coordinator signs a continuity statement for up to 30 seconds. Discovery
+uses a statement without floors. Each probe shares the owner's activation
+transaction through the purge, catalog, identity and undo checks. It performs
+no writes. A lost ABORTED answer can instead be confirmed against the exact
+tombstone. The response binds the full signed challenge, including its
+random nonce. Only a response to this outstanding request can be used.
+Both responses must still verify under the live registry after the coordinator
+reacquires the request lock.
+
+The first CENSUS receipt signs the two floors together with its immutable
+columns and commits before either STAGED call. A new round checks every old
+pair even if neither owner answered STAGED. An earlier cancellation pins the
+pair in ABORT itself. A legacy CENSUS without the pair cannot qualify.
+The collector gets fresh continuity with both floors to forward on owner
+operations. For delivery, ReleasedContinuity uses the same snapshot and
+eligibility checks as status. An owner compares the signed route to its own
+placement mirror after waiting. Only the home database qualifies. The
+command owner checks the live generation of primary observations and stores
+floors and verdicts at the original placement epoch, with its own purge
+epoch as incarnation and the device owner's as source epoch.
+
+The owner-operation envelope gains exactly one field, and the delivery
+envelope the same one:
+
+* `OwnerOperation.Continuity` and `DeliveryOperation.Continuity` carry the
+  signed statement bytes (`omitempty`, so an envelope without one encodes as
+  before). `openOperation` checks a present statement against the
+  operation's own proof (with a nil erasure epoch), the owner's instance and
+  the floor for the owner's area, and the device floor when the operation
+  carries `DeviceErasureEpoch`.
+* An owner answering through `AnswerControlOperation` or `AnswerDelivery`
+  installs the placement check for every operation, so one that arrives
+  without a statement, with an expired one or with no placement mirror is
+  refused after the lock waits. A transport or writer-admission change that
+  builds on the envelope must forward the collector's fresh statement
+  (`Census.Continuity`) on every owner call and must not add a second route
+  or floor field: the statement is the only source of both.
+
+There is no production transport, mirror hookup or writer admission gate
+in this build. The compiled-off path issues no challenge or statement.
+Placement generation is separate from the route exclusion evidence below.
 
 ### Decision and delivery
 
@@ -605,7 +652,8 @@ route. Three things this record cannot see, all owed before enforcement:
 
 Two known limits:
 
-* The mode question travels on the CONNECT authorization subject. A v1.18 device-management pod drops it, so a listener that can enforce closes the session at its next downlink. The question needs a versioned subject with its own capacity before any listener depends on it.
+* The mode question has a versioned subject of its own (`messaging.MQTT5PolicySubject`) and its own responder slots (eight per device-management replica, shared by both door generations). A CONNECT door drops a request with a non-empty `policyTenant`, and the policy route drops one without. A v1.18 device-management pod subscribes only to the CONNECT and health doors, so during a rolling upgrade a question reaches only a current pod, and a CONNECT burst cannot take its slots. The retained shared `dc_service` login is denied the subject both ways once the Preview is activated; before that no login is granted the subject, so it has no one to ask or overhear, and a Preview-off render names no MQTT 5 subject. While the route is dormant, a broker that will not confirm it is logged and leaves the CONNECT doors up; a build that can enforce refuses to start the Preview without it.
+* Before a listener that can enforce is enabled, the broker must carry both effective grants and a policy round trip must succeed. Rolling device-management first is not enough. The Preview render extends device-management's APP grant with the subscription, but the listener brings its own APP login, whose publish grant (`natsauth.MQTT5FrontendPermissions`) is provisioned separately, and `--skip-infrastructure` leaves the broker on its existing configuration. The listener's readiness probes the CONNECT health route only, so it can report ready while every question fails, and then it closes each session at its next downlink that needs a fresh answer. Enforcement needs a readiness check that asks the policy route, the size of the policy slots measured under a fleet's worth of tenants (a failed answer is not cached, so failures are re-asked at every downlink), and the drops it counts as `policy-busy` and `policy-late` watched.
 * Route evidence is one scan. It carries no stage, epoch or expiry, and a route can change between the scan and COMMIT, ACK or release. Clearing evidence has to be a fenced receipt from the owner, bound to the stage and held through release.
 
 Review new call sites in `TestEveryActuationPathConsultsControlClaims` and
@@ -618,7 +666,7 @@ Also before enforcement is switched on:
 * Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
-* Make user-management and both owners agree on placement. User-management now proves continuity from its placement intervals; the device-management and command-delivery owners still require the pinned generation exactly, so after an unrelated generation advance user-management can report a released request active that both owners refuse. The owners may accept a newer generation only against a fresh signed continuity statement from user-management, verified after their own lock waits. Their erasure identity is unaffected: it is the local purge epoch, and placement only keys the comparison.
+* Wire authenticated discovery, independent placement mirrors and renewal on every delivery and refresh path. Qualify the complete inventory through replacement and retirement before enabling. A non-home database still needs per-shard purge and migration guarantees.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.

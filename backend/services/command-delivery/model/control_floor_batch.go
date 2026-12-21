@@ -176,7 +176,7 @@ func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, ten
 		tenant := tenants[i]
 		placement := api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant))
 		if !fact.Valid() || fact.Tenant != tenant || fact.Group != group || placement.Group != group ||
-			fact.Placement != placement.Generation || slices.Contains(busy, tenant) {
+			slices.Contains(busy, tenant) {
 			continue
 		}
 		var epoch int64
@@ -186,7 +186,13 @@ func (api *Api) writeFloorBatch(ctx context.Context, tx *gorm.DB, group int, ten
 			}
 			epoch = purge.Epoch.UnixMicro()
 		}
-		rows = append(rows, observedFloor(fact, epoch, true))
+		route, err := api.floorRoute(ctx, tx, dispatchTenantEpoch{tenant: tenant, epoch: epoch, placement: placement})
+		if err != nil || !acceptsFloor(route, fact) {
+			continue
+		}
+		row := observedFloor(fact, epoch, true)
+		row.PlacementEpoch = route.Pin
+		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
 		return nil, nil

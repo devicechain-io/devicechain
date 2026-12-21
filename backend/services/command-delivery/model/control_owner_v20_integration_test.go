@@ -1007,6 +1007,20 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 		op := commandOwnerFixture(target, now)
 		op.Deadline = now.Add(2 * time.Hour)
 		*op.ErasureEpoch = purged.UnixMicro()
+		if target == control.ModeEnforce {
+			q := controljournal.Continuity{ActivationProof: op.ActivationProof, Deadline: now.Add(30 * time.Minute)}
+			q.ErasureEpoch = nil
+			_, _, err := api.probeControlFloor(ctx, q, nil)
+			require.ErrorIs(t, err, errControlDeferred, "database time after the wait controls expiry")
+			q.Deadline = op.Deadline
+			floor, _, err := api.probeControlFloor(ctx, q, nil)
+			require.NoError(t, err)
+			require.Equal(t, purged.UnixMicro(), floor.Epoch.UnixMicro())
+			require.NoError(t, db.Exec(withoutGuard).Error)
+			_, _, err = api.probeControlFloor(ctx, q, nil)
+			require.Error(t, err)
+			require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2`).Error)
+		}
 		if target == control.ModeShadow {
 			op.Epoch, op.Revision, op.RequestID = 19, 5, "return"
 		}

@@ -73,6 +73,17 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 		}
 		set[key] = r
 	}
+	if r, ok := set[storeProof(cj.UserManagement, cj.ReceiptCensus)]; ok {
+		pair, err := cr.PinnedFloors(db, c.keys, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		for area, floor := range floors {
+			if !pair.Matches(area, floor) {
+				return nil, nil, errActivationFenced
+			}
+		}
+	}
 	aborting := set.has(cj.UserManagement, cj.ReceiptAbort)
 	if aborting && !row.beforeCommit() && row.Phase != abortedActivation || row.Phase == abortedActivation && !aborting {
 		return nil, nil, errActivationFenced
@@ -264,6 +275,42 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	if !pre && row.Target == control.ModeEnforce && len(census.RouteBlockers(row.TenantId)) != 0 {
 		return errActivationFenced
 	}
+	// Pin both observations in one durable CENSUS before asking even the
+	// first owner to stage. Recovery uses that same pair, including after
+	// a lost answer. A changed round must discover and compare again.
+	if !pre {
+		if old == nil || !set.complete(prepareActivation, census) {
+			return errActivationFenced
+		}
+		hash = old
+	}
+	proof := row.proof(hash)
+	if !set.complete(row.Phase, census) {
+		if err := c.keys.Mint(ctx, census); err != nil {
+			return err
+		}
+	}
+	slot := storeProof(cj.UserManagement, cj.ReceiptCensus)
+	if pin, ok := set[slot]; ok {
+		census.Floors, err = cr.PinnedFloors(db, c.keys, pin)
+	} else if row.Phase == prepareActivation {
+		census.Floors, err = c.pinPair(ctx, row, generation, census, proof)
+		if err == nil {
+			set, _, err = c.proofs(db, row)
+		}
+	} else {
+		return errActivationFenced
+	}
+	if err != nil {
+		return err
+	}
+	if !set.has(cj.UserManagement, cj.ReceiptCensus) {
+		return errActivationFenced
+	}
+	census.Continuity, err = c.continuity(ctx, row, generation, proof, &census.Floors)
+	if err != nil {
+		return err
+	}
 	// Never use a PREPARE inventory. Re-enumerate before COMMIT too,
 	// including after a lease takeover. A new container can keep UID and IP.
 	if row.Phase == drainActivation || row.Phase == quiesceActivation {
@@ -294,22 +341,6 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			}
 		}
 	}
-	// After COMMIT we must finish the committed round, never authorize
-	// another decision. New replicas inherit the store fence.
-	if !pre {
-		if old == nil || !set.complete(prepareActivation, census) {
-			return errActivationFenced
-		}
-		hash = old
-	}
-	// The first signature of the instance creates its key, on this census's proof that no
-	// older user-management pod runs. An owner is called only once the answer can be signed.
-	if !set.complete(row.Phase, census) {
-		if err := c.keys.Mint(ctx, census); err != nil {
-			return err
-		}
-	}
-	proof := row.proof(hash)
 	for _, need := range required(row.Phase, census) {
 		if _, ok := set[need]; ok {
 			continue
@@ -336,7 +367,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 				}
 				return err
 			}
-			if !matchesReceipt(receipt, proof, need) {
+			if !matchesReceipt(receipt, proof, need) || !census.Floors.Matches(need.Owner, *receipt.ErasureEpoch) {
 				return fmt.Errorf("%w: %s for %s", errActivationFenced, need.Kind, need.Subject)
 			}
 			observed, err := rdb.WallNow(db, time.Now)
@@ -465,6 +496,12 @@ func (row journalRequest) atPlacement(place rdb.EvidencePlacement) bool {
 // Network calls and signing run outside these locks. Recheck the immutable
 // binding, proof round and lease after every wait.
 func (c *Coordinator) withLeasedRequest(ctx context.Context, row journalRequest, generation int64, fn func(*gorm.DB, ControlAdmissionPolicyRevision, time.Time) error) error {
+	return c.withLeasedPlacement(ctx, row, generation, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time, _ activationPlace) error {
+		return fn(tx, p, now)
+	})
+}
+
+func (c *Coordinator) withLeasedPlacement(ctx context.Context, row journalRequest, generation int64, fn func(*gorm.DB, ControlAdmissionPolicyRevision, time.Time, activationPlace) error) error {
 	key := row.key()
 	return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		var locked journalRequest
@@ -489,6 +526,6 @@ func (c *Coordinator) withLeasedRequest(ctx context.Context, row journalRequest,
 			locked.Actor != row.Actor || locked.Reason != row.Reason {
 			return errActivationFenced
 		}
-		return fn(tx, p, now)
+		return fn(tx, p, now, place)
 	})
 }

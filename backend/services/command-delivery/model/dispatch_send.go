@@ -147,11 +147,11 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	return &sendRight{reply: reply, deliver: func(send func(startBy time.Time) error) error {
 		db := s.API.RDB.DB(ctx)
 		err := db.Transaction(func(tx *gorm.DB) error {
-			active, err := s.API.commandActivation(tx)
-			if err != nil || !active.Verified || active.PolicyStamp != b.Activation || time.Until(until) <= 0 {
+			g, err := s.lockGate(tx, b)
+			if err != nil || g.Sequence != b.GateSequence || g.State != h.GateOpen || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
-			return nil
+			return controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(ctx)), g.TenantId)
 		}, s.API.activationTx(db)...)
 		if err != nil {
 			return err
