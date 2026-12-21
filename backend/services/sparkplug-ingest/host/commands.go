@@ -425,9 +425,8 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 		var closed atomic.Bool
 		started := false
 		var publishErr error
-		err = permit.Consume(func(remaining time.Duration) error {
-			deadline := time.Now().Add(remaining)
-			if !closed.CompareAndSwap(false, true) || remaining <= 0 {
+		err = permit.Consume(func(deadline time.Time) error {
+			if !closed.CompareAndSwap(false, true) || !time.Now().Before(deadline) {
 				return ErrCommandAuthorization
 			}
 			if err := c.commandReady(ctx); err != nil {

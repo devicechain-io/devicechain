@@ -1138,7 +1138,7 @@ func TestDispatchGatePostgresSendHoldsNoOwnerFence(t *testing.T) {
 	onWire, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- right.Consume(func(time.Duration) error { close(onWire); <-release; return nil })
+		done <- right.Consume(func(time.Time) error { close(onWire); <-release; return nil })
 	}()
 	select {
 	case <-onWire:
@@ -1159,9 +1159,48 @@ func TestDispatchGatePostgresSendHoldsNoOwnerFence(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// A database whose default isolation is stricter than READ COMMITTED still
+// reserves, delivers and settles on an enforcing tenant: every transaction
+// that reads the activation under the owner fence opens at READ COMMITTED
+// itself rather than inheriting the default, which would defer it forever.
+func TestClaimsV20CDDeliveryAndSettlementUnderAStrictDefault(t *testing.T) {
+	for _, level := range []string{"repeatable read", "serializable"} {
+		t.Run(level, func(t *testing.T) {
+			f, sys, requests := pgDispatchFixture(t, "dcdeliverystrict", "strict")
+			f.request = requests[0]
+			require.NoError(t, sys.Exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(), '`+level+`'); END $$`).Error)
+			t.Cleanup(func() {
+				_ = sys.WithContext(core.WithSystemContext(context.Background())).Exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET default_transaction_isolation', current_database()); END $$`).Error
+			})
+			pool, err := sys.DB()
+			require.NoError(t, err)
+			pool.SetMaxIdleConns(0) // reconnect so the new default applies
+			pool.SetMaxIdleConns(10)
+			var got string
+			require.NoError(t, sys.Raw("SHOW transaction_isolation").Scan(&got).Error)
+			require.Equal(t, level, got)
+
+			enforced, err := f.API.BrokerDispatchEnforced(f.ctx)
+			require.NoError(t, err, "a read outside a transaction")
+			require.True(t, enforced)
+			send := f.reserve(t)
+			right, err := f.BeginSend(f.ctx, send)
+			require.NoError(t, err, "begin")
+			wired := false
+			require.NoError(t, right.Consume(func(time.Time) error { wired = true; return nil }), "delivery")
+			require.True(t, wired)
+			status, err := f.SettleDispatch(f.ctx, h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{
+				Attempt: send.Body.Attempts[0], SendHash: testDigest(send), Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}}})
+			require.NoError(t, err, "settlement")
+			require.Equal(t, h.HandedOff, status.Body.State)
+		})
+	}
+}
+
 // The policy read must see the state the owner fence admits. Under REPEATABLE
 // READ the snapshot can predate a transition the fence waited for, so a reader
-// at any isolation but READ COMMITTED defers instead of trusting it.
+// inside a transaction its caller opened at any isolation but READ COMMITTED
+// defers instead of trusting it.
 func TestClaimsV20CDActivationReadNeedsReadCommitted(t *testing.T) {
 	f, _, _ := pgDispatchFixture(t, "dcactivationisolation")
 	for _, level := range []sql.IsolationLevel{sql.LevelReadCommitted, sql.LevelRepeatableRead, sql.LevelSerializable} {

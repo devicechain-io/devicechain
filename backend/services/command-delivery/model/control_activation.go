@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -30,6 +31,22 @@ const sharedOwnerFence = "SELECT pg_advisory_xact_lock_shared(hashtextextended(?
 // transactionIsolation names the reading transaction's isolation level.
 const transactionIsolation = "SELECT current_setting('transaction_isolation')"
 
+// activationTx returns the options for a transaction that reads the
+// activation under the owner fence: READ COMMITTED on postgres, whatever the
+// database's default, so each read sees the state the fence admitted. Inside
+// an open transaction it returns none and the outer transaction's level
+// applies; readCommandActivation defers unless that level is READ COMMITTED.
+// With no control boundary nothing reads the activation, and none either.
+func (api *Api) activationTx(db *gorm.DB) []*sql.TxOptions {
+	if !api.checksControl() || db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return nil
+	}
+	return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
+}
+
 // BrokerDispatchEnforced resolves the authoritative local policy before the
 // broker chooses its claim path. A staged or unreadable tenant returns an error.
 func (api *Api) BrokerDispatchEnforced(ctx context.Context) (bool, error) {
@@ -52,13 +69,24 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return active, core.ErrNoTenant
 	}
+	if opts := api.activationTx(db); opts != nil {
+		// Outside a transaction each statement would be its own, releasing the
+		// fence before the reads it guards. Read inside one at READ COMMITTED.
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			active, err = api.readCommandActivation(tx, delivery)
+			return err
+		}, opts...)
+		return active, err
+	}
 	db = db.Session(&gorm.Session{NewDB: true, Context: tenantWideReadContext(ctx)})
 	// Take the owner fence before the policy row, in an activation step's order.
 	// The guard takes it later in this transaction anyway, and asking for it with
 	// the policy row already locked could deadlock with such a step. The reads
 	// below must see the state the fence admits: a REPEATABLE READ snapshot can
 	// predate the transition the fence waited for, so any isolation but READ
-	// COMMITTED defers.
+	// COMMITTED defers. Every transaction that reaches here is opened with
+	// activationTx, so that refusal is only for a caller that broke the rule.
 	if db.Dialector.Name() == "postgres" {
 		if err := db.Exec(sharedOwnerFence, tenant).Error; err != nil {
 			return active, err

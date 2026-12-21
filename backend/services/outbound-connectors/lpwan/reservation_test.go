@@ -54,7 +54,7 @@ type reservationFixture struct {
 	verified       handoff.Send
 	callTwice      bool
 	result         control.Outcome
-	late           func(time.Duration) error
+	late           func(time.Time) error
 	// Alter what CD answers, not what it holds.
 	alterReserved func(*handoff.Attempt)
 	alterSettled  func(*handoff.Attempt)
@@ -154,7 +154,7 @@ func (f *reservationFixture) BeginSend(_ context.Context, env handoff.Envelope[h
 	return f, nil
 }
 
-func (f *reservationFixture) Consume(send func(time.Duration) error) error {
+func (f *reservationFixture) Consume(send func(time.Time) error) error {
 	f.consumes++
 	require.Equal(f.t, f.begin, f.verified, "the authorization is verified against the begin that was signed")
 	if f.consumed.Swap(true) {
@@ -164,9 +164,9 @@ func (f *reservationFixture) Consume(send func(time.Duration) error) error {
 		f.late = send
 		return errors.New("authorization expired")
 	}
-	err := send(f.startBudget)
+	err := send(f.r.now.Add(f.startBudget))
 	if f.callTwice {
-		require.Error(f.t, send(f.startBudget))
+		require.Error(f.t, send(f.r.now.Add(f.startBudget)))
 	}
 	return err
 }
@@ -409,7 +409,7 @@ func TestReservedEnqueueReturnsALiveCommandItNeverStarted(t *testing.T) {
 			require.False(t, f.settlements[0].Rejected)
 			require.Empty(t, r.resp.envs)
 			if f.late != nil {
-				require.Error(t, f.late(time.Second), "a callback after Consume returned")
+				require.Error(t, f.late(time.Now().Add(time.Second)), "a callback after Consume returned")
 			}
 			require.Zero(t, f.transportCalls.Load())
 		})

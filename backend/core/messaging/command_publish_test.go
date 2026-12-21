@@ -21,15 +21,55 @@ func TestGuardedCommandPublishConfirmsPubAck(t *testing.T) {
 	digest, publish, err := writer.PrepareDeviceSend(ctx, "pump", Message{Value: []byte("command")})
 	require.NoError(t, err)
 	require.NotEqual(t, handoff.Digest{}, digest)
-	outcome, receipt, err := publish(time.Second)
+	outcome, receipt, err := publish(time.Now().Add(time.Second))
 	require.NoError(t, err)
 	require.Equal(t, handoff.ConfirmedHandoff, outcome)
 	require.NotEqual(t, handoff.Digest{}, receipt)
-	_, _, err = publish(time.Second)
+	_, _, err = publish(time.Now().Add(time.Second))
 	require.Error(t, err)
 	info, err := nmgr.js.StreamInfo(StreamName(nmgr.Microservice.InstanceId, streams.DeviceCommands))
 	require.NoError(t, err)
 	require.EqualValues(t, 1, info.State.Msgs)
+}
+
+// The callback is handed an absolute start deadline. A sender that pauses
+// after it was granted finds that instant passed and starts nothing; the same
+// pause with a deadline taken afresh after it does publish, which is what a
+// re-based duration used to allow.
+func TestGuardedCommandPublishRefusesAPassedStartDeadline(t *testing.T) {
+	const pause = 150 * time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+		sent  uint64
+	}{
+		{name: "granted deadline passed during the pause"},
+		{name: "control: a deadline taken after the pause", fresh: true, sent: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nmgr, writer, _, _ := guardedCommandWriter(t)
+			ctx := core.WithTenant(t.Context(), "acme")
+			_, publish, err := writer.PrepareDeviceSend(ctx, "pump", Message{Value: []byte("command")})
+			require.NoError(t, err)
+			startBy := time.Now().Add(pause / 2)
+			time.Sleep(pause) // the sender is paused between its grant and the wire
+			if tc.fresh {
+				startBy = time.Now().Add(pause / 2)
+			}
+			outcome, receipt, err := publish(startBy)
+			info, ierr := nmgr.js.StreamInfo(StreamName(nmgr.Microservice.InstanceId, streams.DeviceCommands))
+			require.NoError(t, ierr)
+			require.Equal(t, tc.sent, info.State.Msgs)
+			if tc.fresh {
+				require.NoError(t, err)
+				require.Equal(t, handoff.ConfirmedHandoff, outcome)
+				return
+			}
+			require.Error(t, err)
+			require.Equal(t, handoff.DefinitiveNoSend, outcome, "nothing started, so nothing can have been sent")
+			require.NotEqual(t, handoff.Digest{}, receipt)
+		})
+	}
 }
 
 func TestGuardedCommandPublishRequiresNoReconnectBuffer(t *testing.T) {
@@ -66,7 +106,7 @@ func TestGuardedCommandPublishDoesNotResend(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				outcome, _, err := publish(time.Second)
+				outcome, _, err := publish(time.Now().Add(time.Second))
 				done <- result{outcome, err}
 			}()
 			first, err := sub.NextMsg(time.Second)

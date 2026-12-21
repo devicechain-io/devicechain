@@ -190,7 +190,7 @@ func (p *dispatchPermitFake) Authorization() handoff.Envelope[handoff.Authorizat
 	return handoff.Envelope[handoff.Authorization]{Body: p.answer}
 }
 
-func (p *dispatchPermitFake) Consume(send func(time.Duration) error) error {
+func (p *dispatchPermitFake) Consume(send func(time.Time) error) error {
 	if p.used {
 		return errors.New("send right already consumed")
 	}
@@ -198,7 +198,7 @@ func (p *dispatchPermitFake) Consume(send func(time.Duration) error) error {
 	if p.refuse {
 		return errors.New("authorization expired")
 	}
-	return send(time.Second)
+	return send(time.Now().Add(time.Second))
 }
 
 func TestLiveAndWakeReserveAndAuthorizeRecordedWire(t *testing.T) {

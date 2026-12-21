@@ -953,6 +953,13 @@ func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.
 	if db == nil {
 		return ErrStoreUnavailable
 	}
+	// READ COMMITTED whatever the database default: a run may read an
+	// activation under its owner fence, and a snapshot taken before that lock
+	// wait would miss the transition it waited for.
+	var opts []*sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		latest, err := captureFence(tx, tenant)
 		if err != nil {
@@ -961,7 +968,7 @@ func (j *Journal) WithCapture(ctx context.Context, tenant string, placement rdb.
 		return run(tx, func(at time.Time, incarnation rdb.TenantIncarnation) bool {
 			return captureSurvives(latest, at, incarnation)
 		})
-	})
+	}, opts...)
 }
 
 // EvidenceIncarnation resolves a capture on an auxiliary store. Callers use

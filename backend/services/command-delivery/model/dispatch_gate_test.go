@@ -238,7 +238,7 @@ func TestDispatchLostBeginSurvivesExpiryAndCancellation(t *testing.T) {
 	right, err := f.BeginSend(f.ctx, send)
 	require.NoError(t, err)
 	calls := 0
-	wire := func(left time.Duration) error { calls++; require.Positive(t, left); return nil }
+	wire := func(startBy time.Time) error { calls++; require.True(t, time.Now().Before(startBy)); return nil }
 	require.NoError(t, right.Consume(wire))
 	require.Error(t, right.Consume(wire))
 	require.Equal(t, 1, calls)
@@ -444,7 +444,7 @@ func TestDispatchBrokerBeforeConfirmation(t *testing.T) {
 	require.Error(t, err)
 	right, err := f.BeginSend(f.ctx, send)
 	require.NoError(t, err)
-	require.NoError(t, right.Consume(func(time.Duration) error { return nil }))
+	require.NoError(t, right.Consume(func(time.Time) error { return nil }))
 	_, err = f.SettleDispatch(f.ctx, h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{Attempt: broker, SendHash: testDigest(send), Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}}})
 	require.NoError(t, err)
 	confirm := f.reserve(t)
@@ -456,7 +456,7 @@ func TestDispatchBrokerBeforeConfirmation(t *testing.T) {
 	// claim evidence. No worker has refreshed it for the new one.
 	right, err = f.BeginSend(f.ctx, confirm)
 	require.NoError(t, err)
-	require.NoError(t, right.Consume(func(time.Duration) error { return nil }))
+	require.NoError(t, right.Consume(func(time.Time) error { return nil }))
 }
 
 func TestDispatchLimitsUnderGate(t *testing.T) {
@@ -838,4 +838,39 @@ func TestDispatchAdapterForgoneSendRequeues(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// A right's wire is given the instant fixed when CD granted it. A sender that
+// pauses after the last check, or below it, does not get its budget back by
+// re-basing a duration on its own clock: the transport compares that instant
+// at the start of the write.
+func TestDispatchSendRightKeepsItsOriginalStartDeadline(t *testing.T) {
+	t.Cleanup(func() { sendChecked.Store(nil) })
+	const pause = 300 * time.Millisecond
+
+	t.Run("a paused sender is handed the granted instant", func(t *testing.T) {
+		f := newDispatchFixture(t)
+		right, err := f.BeginSend(f.ctx, f.reserve(t))
+		require.NoError(t, err)
+		// The granted instant cannot be later than this: CD measured the
+		// remaining budget before BeginSend returned.
+		latest := time.Now().Add(right.Authorization().Body.Remaining)
+		sendChecked.Store(new(func() { time.Sleep(pause) }))
+		var startBy time.Time
+		require.NoError(t, right.Consume(func(at time.Time) error { startBy = at; return nil }))
+		require.False(t, startBy.After(latest),
+			"the wire was given a start deadline %s past the one CD granted", startBy.Sub(latest))
+	})
+
+	t.Run("a sender paused past the granted instant does not start", func(t *testing.T) {
+		f := newDispatchFixture(t)
+		f.request.ValidUntil = time.Now().Add(2 * pause)
+		send := f.reserve(t)
+		right, err := f.BeginSend(f.ctx, send)
+		require.NoError(t, err)
+		sendChecked.Store(new(func() { time.Sleep(3 * pause) }))
+		calls := 0
+		require.Error(t, right.Consume(func(time.Time) error { calls++; return nil }))
+		require.Zero(t, calls, "the wire was called after the start deadline CD granted")
+	})
 }

@@ -133,19 +133,25 @@ func (a Authorization) Grants(begin Digest, holder Producer) bool {
 
 // SendOnce is the local transport client's one-shot wrapper around a
 // verified Envelope[Authorization]. Consume must reject reuse and expiry
-// before invoking the wire operation with its remaining start budget.
+// before invoking the wire operation with its start deadline: the absolute
+// time by which the transport must START the send. It bounds the start, not
+// the end; an acknowledgement wait after the start has its own budget. Every
+// layer passes that instant on, or an earlier one of its own, and never turns
+// it back into a duration, so a pause between layers cannot extend it.
 // Disable automatic retries. Check the budget before each nested CoAP
 // operation and keep the attempt outstanding through the last one.
 // command-delivery's in-process implementation also checks the activation
 // and any hold again before the write. A remote implementation, one whose
 // right crosses a process boundary, would not: it must make the same check
-// at the store before it may stand in for this one.
+// at the store before it may stand in for this one, and it would fix the start
+// deadline on its own clock as the signed reply arrives, from the reply's
+// Remaining, so no clock but its own is ever compared with that instant.
 type SendOnce interface {
 	// Authorization returns CD's signed answer and grants nothing. The holder
 	// verifies the envelope and Grants before Consume. If either fails it does
 	// not send, and settles NOT_SENT with the digest of its begin.
 	Authorization() Envelope[Authorization]
-	Consume(send func(time.Duration) error) error
+	Consume(send func(startBy time.Time) error) error
 }
 
 // AttemptState is independent of command status and authorization expiry.
