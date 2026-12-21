@@ -652,3 +652,49 @@ func TestProviderPublicationWaitsForTheIssuer(t *testing.T) {
 	require.Greater(t, reads, 1)
 	require.Greater(t, consolePosted, 1, "console posted before the issuer was accepted")
 }
+
+// The broker's retained claim has no controller reference. Each link that
+// proves it belongs to the recorded StatefulSet is required on its own: the
+// claim's label, the ordinal-zero pod's controller, and that pod's store
+// volume naming the claim.
+func TestProviderBrokerClaimOwnership(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	r, ctx := f.r, t.Context()
+	require.NoError(t, r.readRevision(ctx))
+	key := "PersistentVolumeClaim/" + brokerClaim
+	s, err := r.ownership(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, "pvc", s.Objects[key])
+	pvcs, pods := f.k.CoreV1().PersistentVolumeClaims("fleet"), f.k.CoreV1().Pods("fleet")
+	claim, err := pvcs.Get(ctx, brokerClaim, metav1.GetOptions{})
+	require.NoError(t, err)
+	pod, err := pods.Get(ctx, brokerService+"-0", metav1.GetOptions{})
+	require.NoError(t, err)
+	for name, drift := range map[string]func(*v1.PersistentVolumeClaim, *v1.Pod){
+		"label":      func(c *v1.PersistentVolumeClaim, _ *v1.Pod) { c.Labels["app.kubernetes.io/name"] = "other" },
+		"controller": func(_ *v1.PersistentVolumeClaim, p *v1.Pod) { p.OwnerReferences[0].UID = "other" },
+		"volume":     func(_ *v1.PersistentVolumeClaim, p *v1.Pod) { p.Spec.Volumes[0].Name = "other" },
+		"claim": func(_ *v1.PersistentVolumeClaim, p *v1.Pod) {
+			p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "other"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, p := claim.DeepCopy(), pod.DeepCopy()
+			drift(c, p)
+			_, err := pvcs.Update(ctx, c, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = pods.Update(ctx, p, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = r.ownership(ctx)
+			require.EqualError(t, err, ownershipError(key).Error())
+			_, err = pvcs.Update(ctx, claim.DeepCopy(), metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = pods.Update(ctx, pod.DeepCopy(), metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = r.ownership(ctx)
+			require.NoError(t, err)
+		})
+	}
+}
