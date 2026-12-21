@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
 
 import { controlStrings, type ControlStrings } from './command-control-strings';
+import { CommandAttempt } from './command-attempt';
 import { deliveryGroup, type LastSent, type Optimistic, type Refusal } from './command-control-core';
 import { commandStatusInk, commandStatusLabel } from './widgets/command-status';
 import { Tooltip } from './controls/tooltip';
@@ -76,14 +77,17 @@ export function useCommandSender(
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<Optimistic | null>(null);
+  // The unanswered submission's token, reused when the operator retries it (see CommandAttempt).
+  const [attempt] = useState(() => new CommandAttempt());
 
   useEffect(() => {
     generation.current += 1;
+    attempt.reset();
     inFlight.current = false;
     setPending(false);
     setError(null);
     setOptimistic(null);
-  }, [resetKey, deviceToken]);
+  }, [resetKey, deviceToken, attempt]);
 
   const send = useCallback(
     (payload: string, value: number | boolean): boolean => {
@@ -97,9 +101,10 @@ export function useCommandSender(
         inFlight.current = false;
         setPending(false);
       };
+      const token = attempt.token(deviceToken, commandName, payload);
       let promise: Promise<CommandDispatch>;
       try {
-        promise = actions.sendCommand(deviceToken, commandName, payload);
+        promise = actions.sendCommand(deviceToken, commandName, payload, { token });
       } catch {
         setError(strings.sendFailed);
         settle();
@@ -107,6 +112,9 @@ export function useCommandSender(
       }
       promise
         .then((dispatch) => {
+          // A definite answer ends this submission, whether or not the widget still shows it. A
+          // thrown error (below) does not: the command may exist, so a retry keeps the token.
+          attempt.answered(token);
           if (gen !== generation.current) return;
           // A refusal is shown with the server's reason (it is client-safe and the operator can act
           // on it); a thrown error is an availability failure whose text is internal, so it gets
@@ -120,7 +128,7 @@ export function useCommandSender(
         .finally(settle);
       return true;
     },
-    [actions, canSend, commandName, deviceToken, strings.sendFailed],
+    [actions, attempt, canSend, commandName, deviceToken, strings.sendFailed],
   );
 
   // A view with no send seam at all (a read-only embed) is told so, rather than blamed on the

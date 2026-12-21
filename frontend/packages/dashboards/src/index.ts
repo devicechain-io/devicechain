@@ -214,6 +214,7 @@ export {
   type CommandSnapshot,
   type CommandStreamSink,
   type CommandDispatch,
+  type CommandSendOptions,
   type LocationSubscription,
   type LocationSnapshot,
   type LocationStreamSink,

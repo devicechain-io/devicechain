@@ -108,7 +108,7 @@ describe('command-slider', () => {
     expect(send).not.toHaveBeenCalled();
     releaseSlider(input());
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":22,"mode":"auto"}');
+    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":22,"mode":"auto"}', { token: expect.any(String) });
   });
 
   it('sends on Enter for a keyboard user, but not on an arrow key', () => {
@@ -467,7 +467,7 @@ describe('command-slider, stepper mode', () => {
     expect(screen.getByRole('status').textContent).toMatch(/Press Send/);
     press('send');
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":17,"mode":"auto"}');
+    expect(send).toHaveBeenCalledWith('therm-1', 'setSetpoint', '{"target":17,"mode":"auto"}', { token: expect.any(String) });
     press('send');
     expect(send).toHaveBeenCalledTimes(1);
   });
@@ -572,7 +572,7 @@ describe('command-slider, stepper mode', () => {
     press('up');
     expect(num()).toBe(1);
     press('send');
-    expect(send).toHaveBeenCalledWith('therm-1', 'dim', '{"level":1}');
+    expect(send).toHaveBeenCalledWith('therm-1', 'dim', '{"level":1}', { token: expect.any(String) });
   });
 
   it('says there is no value, rather than announcing the minimum, before anything was sent', () => {
@@ -617,7 +617,7 @@ describe('command-toggle', () => {
     expect(send).not.toHaveBeenCalled();
     fireEvent.click(sw());
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]).toEqual(['therm-1', 'setPower', '{"enabled":false}']);
+    expect(send.mock.calls[0]).toEqual(['therm-1', 'setPower', '{"enabled":false}', { token: expect.any(String) }]);
     expect(JSON.parse(send.mock.calls[0][2]!).enabled).toBe(false);
   });
 
