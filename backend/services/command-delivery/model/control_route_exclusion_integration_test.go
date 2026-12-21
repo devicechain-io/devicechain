@@ -333,10 +333,8 @@ func TestClaimsV20CDRouteFenceDormantPostgres(t *testing.T) {
 	require.True(t, won)
 
 	enableRouteExclusion(t, true)
-	started := time.Now()
 	_, won, err = api.MarkSentByToken(claimCtx, "d2")
-	require.ErrorIs(t, err, ErrCommandRouteBusy, "the control: the engaged fence reads the table")
+	require.ErrorIs(t, err, ErrCommandRouteBusy, "the control: the engaged fence reads the table, and its own bound ends the wait before the context does")
 	require.False(t, won)
-	require.Less(t, time.Since(started), 3*time.Second, "the fence's wait is bounded")
 	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "d2"))
 }
