@@ -45,17 +45,21 @@ func TestProviderRestoreOneRequest(t *testing.T) {
 	install.Request = "restore-1"
 	require.True(t, s.advance(install))
 	require.Equal(t, "restore-1", s.origin())
-	require.True(t, s.publishingRestore())
+	require.True(t, s.restoredInstall())
 	require.False(t, s.advance(install))
 
-	// Only the install that publishes the restore rechecks its databases.
+	// Every install in a restored lineage rechecks its databases against
+	// the original restore, reattachments included: a Fleet database
+	// reverted between an uninstall and the next install would otherwise
+	// bring the quarantined grants back.
 	s.Operation.Phase = completedPhase
 	require.True(t, s.advance(providerOperation{Kind: "uninstall", Target: "target", Request: "remove-1"}))
-	require.False(t, s.publishingRestore())
+	require.False(t, s.restoredInstall())
 	s.Operation.Phase = completedPhase
 	require.True(t, s.advance(providerOperation{Kind: "install", Target: "target", Request: "attach-1"}))
-	require.False(t, s.publishingRestore())
-	require.False(t, (providerReceipt{Operation: providerOperation{Kind: "install", Request: "initial-1"}}).publishingRestore())
+	require.True(t, s.restoredInstall())
+	require.Equal(t, "restore-1", s.Origin)
+	require.False(t, (providerReceipt{Operation: providerOperation{Kind: "install", Request: "initial-1"}}).restoredInstall())
 }
 
 // A completed request never starts another transition, however many

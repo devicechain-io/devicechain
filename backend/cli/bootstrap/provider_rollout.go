@@ -253,8 +253,8 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
 		return errors.New("prepared markers and provider adoption isolation not verified")
 	}
-	// A restore's install rechecks its databases on every pass, resume included.
-	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) && !r.fence.lifecycle.state.publishingRestore() {
+	// An install in a restored lineage rechecks its databases on every pass, resume included.
+	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) && !r.fence.lifecycle.state.restoredInstall() {
 		return nil
 	}
 	if r.source == nil {

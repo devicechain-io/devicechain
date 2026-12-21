@@ -95,18 +95,21 @@ FROM pg_namespace WHERE nspname = ? AND pg_get_userbyid(nspowner) = current_user
 	return backupPair(s.Realm, markers[0], markers[1], s.BackupPair)
 }
 
-// The install that publishes a restore runs under the restore's own request.
-func (s providerReceipt) publishingRestore() bool {
-	return s.BackupPair != "" && s.Operation.Kind == "install" && s.Operation.Request == s.Origin
+// Every install in a restored lineage: the one that publishes the restore
+// under its own request, and each later reattachment. Origin stays the
+// restore request throughout.
+func (s providerReceipt) restoredInstall() bool {
+	return s.BackupPair != "" && s.Operation.Kind == "install"
 }
 
 // Before staging and again before publication, including on resume, both
 // databases must still be the restored pair and Fleet must still hold the
 // restore that quarantined its external grants. A Fleet database reverted
-// to its snapshot at the same endpoint would bring those grants back.
+// to its snapshot at the same endpoint, even between an uninstall and a
+// reattachment, would bring those grants back.
 func (r *providerRollout) checkRestored(ctx context.Context, um, fleet *providerConnection) error {
 	s := r.fence.lifecycle.state
-	if !s.publishingRestore() {
+	if !s.restoredInstall() {
 		return nil
 	}
 	if pair, err := restoredPair(ctx, &s, um, fleet); err != nil || pair != s.BackupPair {

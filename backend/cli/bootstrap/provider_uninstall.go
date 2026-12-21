@@ -201,7 +201,10 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 
 // Foreground deletion lets the garbage collector remove whatever a deleted
 // controller owns. Everything uninstall retains must be owned by nothing,
-// checked before the first deletion and again immediately before each one.
+// checked before the first deletion and again before and after each one.
+// Helm's release-history Secrets are not listed here: every pass re-reads
+// the observer revision and compares its UID with the receipt, so losing
+// one stops the run with errRevision.
 func (r *providerRollout) retainedUnowned(ctx context.Context) error {
 	s := r.fence.lifecycle.state
 	core := r.c.typed.CoreV1()
@@ -411,6 +414,10 @@ func (r *providerRollout) deletePrivate(ctx context.Context, key string, obj *un
 		}
 		return ownershipError(key)
 	}); err != nil {
+		return err
+	}
+	// An owner reference added while the delete was settling.
+	if err = r.retainedUnowned(ctx); err != nil {
 		return err
 	}
 	return l.observed(ctx, key, "", "")
