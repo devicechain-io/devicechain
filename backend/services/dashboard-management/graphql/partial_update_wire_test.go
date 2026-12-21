@@ -49,6 +49,8 @@ import (
 // two tests at the bottom are what keep that split from silently reverting: one asserts
 // the null reaches the resolver, the other that the resolver refuses it.
 
+const wireDefinitionWithSettings = `{"schemaVersion":3,"title":"Original title","canvas":{"grid":{"columns":12,"minCellSize":56,"gutter":8,"padding":0},"sizing":"fill","breakpoints":{"base":0},"depth":"glass"},"widgets":[],"broadcast":{"scenes":[{"title":"Overview","durationSeconds":12,"transition":"push"}]}}`
+
 const wireDefinition = `{"schemaVersion":1,"widgets":[]}`
 
 // newWireFixture builds a real Api over a throwaway database and a context carrying it
@@ -247,5 +249,141 @@ func TestEveryUpdateMutationIsCoveredByTheWireTests(t *testing.T) {
 	if found < 1 {
 		t.Fatal("no update* mutation was found in the schema; this guard has stopped seeing " +
 			"the surface it certifies")
+	}
+}
+
+func TestUpdateDashboardRefusesV118TitleEditDroppingSettings(t *testing.T) {
+	api, ctx := newWireFixture(t)
+	name := "Original title"
+	const legacyEdit = `{"schemaVersion":3,"title":"Renamed","canvas":{"grid":{"columns":12,"minCellSize":56,"gutter":8,"padding":0},"sizing":"fill","breakpoints":{"base":0}},"widgets":[]}`
+	before, err := api.CreateDashboard(ctx, &model.DashboardCreateRequest{
+		Token: "dash-a", Name: &name, Definition: wireDefinitionWithSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	response := schema.Exec(ctx, `mutation($request: DashboardUpdateRequest!, $expectedUpdatedAt: String) {
+		updateDashboard(token: "dash-a", request: $request, expectedUpdatedAt: $expectedUpdatedAt) { token }
+	}`, "", map[string]any{
+		"request":           map[string]any{"name": "Renamed", "definition": legacyEdit},
+		"expectedUpdatedAt": *gqlcore.FormatTime(before.UpdatedAt),
+	})
+	if len(response.Errors) != 1 {
+		t.Errorf("expected one removal refusal, got %v (data %s)", response.Errors, response.Data)
+	} else {
+		refusal := response.Errors[0]
+		if refusal.Extensions["code"] != "DASHBOARD_SETTING_CLEAR_REQUIRED" ||
+			!strings.Contains(refusal.Message, "reload") || !strings.Contains(refusal.Message, "preserve") {
+			t.Errorf("expected a typed refusal with reload and preservation guidance, got %+v (%v)", refusal, refusal.Extensions)
+		}
+	}
+
+	found, err := api.DashboardsByToken(ctx, []string{"dash-a"})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("reload: %v (%d rows)", err, len(found))
+	}
+	after := found[0]
+	if after.Name != before.Name || string(after.Definition) != string(before.Definition) || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("refused write changed draft: name=%q definition=%s updatedAt=%s", after.Name.String, after.Definition, after.UpdatedAt)
+	}
+}
+
+func TestUpdateDashboardClearSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		definition string
+		clears     []any
+		version    string
+		wantCode   string
+	}{
+		{
+			name:       "explicitly clears both settings",
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[]}`,
+			clears:     []any{"CANVAS_DEPTH", "BROADCAST"}, version: "current",
+		},
+		{
+			name:       "explicitly clears depth and preserves broadcast",
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[],"broadcast":{"scenes":[{"title":"Overview","durationSeconds":12}]}}`,
+			clears:     []any{"CANVAS_DEPTH"}, version: "current",
+		},
+		{
+			name:       "explicit null without intent",
+			definition: `{"schemaVersion":3,"canvas":{"depth":null},"widgets":[],"broadcast":null}`,
+			version:    "current", wantCode: "DASHBOARD_SETTING_CLEAR_REQUIRED",
+		},
+		{
+			name:       "naming only one clear does not authorize both",
+			definition: `{"schemaVersion":3,"canvas":{"depth":null},"widgets":[],"broadcast":null}`,
+			clears:     []any{"BROADCAST"}, version: "current", wantCode: "DASHBOARD_SETTING_CLEAR_REQUIRED",
+		},
+		{
+			name:       "explicit clear needs a timestamp",
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[]}`,
+			clears:     []any{"CANVAS_DEPTH", "BROADCAST"}, wantCode: "DASHBOARD_SETTING_CLEAR_REQUIRED",
+		},
+		{
+			name:       "explicit clear needs a matching timestamp",
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[]}`,
+			clears:     []any{"CANVAS_DEPTH", "BROADCAST"}, version: "stale", wantCode: "STALE_WRITE",
+		},
+		{name: "metadata-only update preserves both settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx := newWireFixture(t)
+			name := "Original title"
+			before, err := api.CreateDashboard(ctx, &model.DashboardCreateRequest{
+				Token: "dash-a", Name: &name, Definition: wireDefinitionWithSettings,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			request := map[string]any{"name": "Renamed"}
+			if tc.definition != "" {
+				request["definition"] = tc.definition
+			}
+			var timestamp any
+			switch tc.version {
+			case "current":
+				timestamp = *gqlcore.FormatTime(before.UpdatedAt)
+			case "stale":
+				timestamp = "2000-01-01T00:00:00Z"
+			}
+			schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+			var clears any
+			if tc.clears != nil {
+				clears = tc.clears
+			}
+			response := schema.Exec(ctx, `mutation($request: DashboardUpdateRequest!, $ts: String, $clears: [DashboardSetting!]) {
+				updateDashboard(token: "dash-a", request: $request, expectedUpdatedAt: $ts, clearSettings: $clears) { token }
+			}`, "", map[string]any{"request": request, "ts": timestamp, "clears": clears})
+
+			found, err := api.DashboardsByToken(ctx, []string{"dash-a"})
+			if err != nil || len(found) != 1 {
+				t.Fatalf("reload: %v (%d rows)", err, len(found))
+			}
+			after := found[0]
+			if tc.wantCode != "" {
+				if len(response.Errors) != 1 || response.Errors[0].Extensions["code"] != tc.wantCode {
+					t.Errorf("expected %s, got %v", tc.wantCode, response.Errors)
+				}
+				if after.Name != before.Name || string(after.Definition) != string(before.Definition) || !after.UpdatedAt.Equal(before.UpdatedAt) {
+					t.Error("refusal changed the draft")
+				}
+				return
+			}
+			if len(response.Errors) != 0 {
+				t.Fatalf("update refused: %v", response.Errors)
+			}
+			wantDefinition := tc.definition
+			if wantDefinition == "" {
+				wantDefinition = wireDefinitionWithSettings
+			}
+			if after.Name.String != "Renamed" || string(after.Definition) != wantDefinition || !after.UpdatedAt.After(before.UpdatedAt) {
+				t.Errorf("unexpected draft after update: name=%q definition=%s updatedAt=%s", after.Name.String, after.Definition, after.UpdatedAt)
+			}
+		})
 	}
 }

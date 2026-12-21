@@ -165,6 +165,14 @@ input DashboardUpdateRequest {
     definition: String
 }
 
+"""A setting that updateDashboard can explicitly remove from a draft definition."""
+enum DashboardSetting {
+    """The canvas.depth setting."""
+    CANVAS_DEPTH
+    """The top-level broadcast setting."""
+    BROADCAST
+}
+
 """Criteria for searching dashboards."""
 input DashboardSearchCriteria {
     """Page to return, starting at 1."""
@@ -410,6 +418,12 @@ type Mutation {
         request names no field.
         """
         expectedUpdatedAt: String
+        """
+        Settings the replacement definition may omit or set to null. Requires a matching
+        expectedUpdatedAt for a clear. Removing a stored setting without explicit intent is
+        refused with DASHBOARD_SETTING_CLEAR_REQUIRED.
+        """
+        clearSettings: [DashboardSetting!]
     ): Dashboard!
     """
     Freezes the current draft into a new immutable version, numbered one above the

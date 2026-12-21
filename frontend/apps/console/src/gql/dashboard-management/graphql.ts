@@ -31,6 +31,13 @@ export type DashboardSearchCriteria = {
   pageSize: number;
 };
 
+/** A setting that updateDashboard can explicitly remove from a draft definition. */
+export type DashboardSetting =
+  /** The top-level broadcast setting. */
+  | 'BROADCAST'
+  /** The canvas.depth setting. */
+  | 'CANVAS_DEPTH';
+
 /** What a public share link shows, and for how long. */
 export type DashboardShareLinkInput = {
   /**
@@ -151,6 +158,16 @@ export type UpdateDashboardMutationVariables = Exact<{
 
 
 export type UpdateDashboardMutation = { updateDashboard: { token: string, updatedAt: string | null } };
+
+export type UpdateDashboardWithClearSettingsMutationVariables = Exact<{
+  token: string;
+  request: DashboardUpdateRequest;
+  expectedUpdatedAt?: string | null | undefined;
+  clearSettings?: Array<DashboardSetting> | DashboardSetting | null | undefined;
+}>;
+
+
+export type UpdateDashboardWithClearSettingsMutation = { updateDashboard: { token: string, updatedAt: string | null } };
 
 export type DashboardVersionsQueryVariables = Exact<{
   token: string;
@@ -359,6 +376,19 @@ export const UpdateDashboardDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<UpdateDashboardMutation, UpdateDashboardMutationVariables>;
+export const UpdateDashboardWithClearSettingsDocument = new TypedDocumentString(`
+    mutation UpdateDashboardWithClearSettings($token: String!, $request: DashboardUpdateRequest!, $expectedUpdatedAt: String, $clearSettings: [DashboardSetting!]) {
+  updateDashboard(
+    token: $token
+    request: $request
+    expectedUpdatedAt: $expectedUpdatedAt
+    clearSettings: $clearSettings
+  ) {
+    token
+    updatedAt
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateDashboardWithClearSettingsMutation, UpdateDashboardWithClearSettingsMutationVariables>;
 export const DashboardVersionsDocument = new TypedDocumentString(`
     query DashboardVersions($token: String!, $limit: Int) {
   dashboardVersions(token: $token, limit: $limit) {

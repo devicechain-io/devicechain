@@ -6,11 +6,13 @@ package model
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // THE TWO THINGS ABOUT A DASHBOARD'S PARTIAL UPDATE THAT THE GENERIC HARNESS CANNOT SAY.
@@ -291,4 +293,35 @@ func TestUpdateDashboard_ANonEmptyGuardedWriteAdvancesTheBaseline(t *testing.T) 
 	assert.ErrorIs(t, err, ErrConflict)
 	assert.Equal(t, "Renamed", readDashboard(t, api, ctx, "dash-a").Name.String,
 		"the refused write was applied anyway")
+}
+
+// Land a second writer after the initial lookup but before the older definition is
+// replaced. Without caller-supplied timestamps it is the guard's own read that matters.
+func TestUpdateDashboardPreservesSettingAddedByInterleavedWriter(t *testing.T) {
+	api, ctx := partialUpdateApiCtx(t)
+	seedDashboards(t, api, ctx, "dash-a")
+	before := readDashboard(t, api, ctx, "dash-a")
+	writerStamp := before.UpdatedAt.Add(time.Second)
+	const withDepth = `{"schemaVersion":3,"canvas":{"depth":"solid"},"widgets":[]}`
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").
+		Register("test:add_depth_after_lookup", func(tx *gorm.DB) {
+			if fired || tx.Statement.Table != "dashboards" {
+				return
+			}
+			fired = true
+			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec(
+				"UPDATE dashboards SET definition = ?, updated_at = ? WHERE id = ?",
+				withDepth, writerStamp, before.ID).Error)
+		}))
+
+	_, err := api.UpdateDashboard(ctx, "dash-a", &DashboardUpdateRequest{
+		Name: util.OptionalStringOf("Renamed"), Definition: util.OptionalStringOf(defV1),
+	}, nil)
+	require.True(t, fired, "the competing writer never ran")
+	require.ErrorIs(t, err, ErrConflict)
+	got := readDashboard(t, api, ctx, "dash-a")
+	assert.Equal(t, before.Name, got.Name)
+	assert.JSONEq(t, withDepth, string(got.Definition))
+	assert.True(t, got.UpdatedAt.Equal(writerStamp))
 }

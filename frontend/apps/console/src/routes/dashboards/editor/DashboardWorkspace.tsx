@@ -121,6 +121,7 @@ import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
 import { updateDashboard, deleteDashboard } from '@/lib/api/dashboards';
+import type { DashboardSetting } from '@/gql/dashboard-management/graphql';
 import { isStaleWrite } from '@devicechain/client';
 import { errMessage } from '@/routes/common';
 import { DashboardCanvas } from './DashboardCanvas';
@@ -900,6 +901,10 @@ export function DashboardWorkspace({
   const save = () => {
     if (numbers.unreadable) return;
     const snapshot = board; // persist exactly what we serialize; later edits stay dirty
+    // Compare the saved board with this history snapshot so undoing a clear withdraws its intent.
+    const clearSettings: DashboardSetting[] = [];
+    if (saved.canvas.depth !== undefined && snapshot.canvas.depth === undefined) clearSettings.push('CANVAS_DEPTH');
+    if (saved.broadcast !== undefined && snapshot.broadcast === undefined) clearSettings.push('BROADCAST');
     setSaveState({ kind: 'saving' });
     // name tracks the (editable) title so a save never orphans the list label. The
     // description is deliberately NOT named: the editor does not own it, and an omitted
@@ -909,6 +914,7 @@ export function DashboardWorkspace({
       name: snapshot.title || null,
       definition: serializeDefinition(snapshot),
       expectedUpdatedAt,
+      ...(clearSettings.length > 0 ? { clearSettings } : {}),
     })
       .then((result) => {
         // The save wrote the current format: neither copy is a conversion any more.

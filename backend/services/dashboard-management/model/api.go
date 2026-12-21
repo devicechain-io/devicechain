@@ -275,7 +275,7 @@ func lockTenantForDashboardCreate(ctx context.Context, tx *gorm.DB) error {
 // When expectedUpdatedAt is non-nil it is an optimistic-concurrency precondition: the
 // save is rejected with ErrConflict if the row's current UpdatedAt no longer matches,
 // i.e. another writer changed it since the caller loaded it.
-func (api *Api) UpdateDashboard(ctx context.Context, token string, request *DashboardUpdateRequest, expectedUpdatedAt *string) (*Dashboard, error) {
+func (api *Api) UpdateDashboard(ctx context.Context, token string, request *DashboardUpdateRequest, expectedUpdatedAt *string, clearSettings ...DashboardSetting) (*Dashboard, error) {
 	if err := api.refuseDeletedTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -331,12 +331,13 @@ func (api *Api) UpdateDashboard(ctx context.Context, token string, request *Dash
 	if err != nil {
 		return nil, err
 	}
+	var replacement datatypes.JSON
 	if request.Definition.Set {
-		def, derr := definitionJSON(rawDefinition)
-		if derr != nil {
-			return nil, derr
+		replacement, err = definitionJSON(rawDefinition)
+		if err != nil {
+			return nil, err
 		}
-		assignments["definition"] = def
+		assignments["definition"] = replacement
 	}
 
 	// 🔴 AN UPDATE THAT NAMES NOTHING WRITES NOTHING — INCLUDING updated_at.
@@ -362,14 +363,21 @@ func (api *Api) UpdateDashboard(ctx context.Context, token string, request *Dash
 		return current, nil
 	}
 
-	// The write. With a precondition it is ATOMIC and guarded: UPDATE ... WHERE
-	// updated_at = <the value just read>, so a concurrent save slipping in between the
-	// read and this write moves updated_at and matches zero rows (RowsAffected == 0)
-	// instead of being silently clobbered. Without one it is unconditional
-	// last-write-wins (backward-compatible; used by non-interactive callers that don't
-	// track a version), and zero rows can then only mean the row was deleted since the
-	// read.
-	if expectedUpdatedAt != nil {
+	if request.Definition.Set {
+		if len(clearSettings) > 0 && expectedUpdatedAt == nil {
+			return nil, ErrDashboardSettingClearRequired
+		}
+		if err := refuseImplicitSettingClear(current.Definition, replacement, clearSettings); err != nil {
+			return nil, err
+		}
+		// Even without a caller-supplied version, replace only the draft we inspected.
+		// Match the definition as well as the timestamp so a write that reused a
+		// timestamp cannot invalidate the setting comparison.
+		db := api.RDB.DB(ctx).Where("definition = ?", current.Definition)
+		if err := rdb.UpdateIfUnmoved(db, current, current.UpdatedAt, assignments, ErrConflict); err != nil {
+			return nil, err
+		}
+	} else if expectedUpdatedAt != nil {
 		if err := rdb.UpdateIfUnmoved(api.RDB.DB(ctx), current, current.UpdatedAt, assignments, ErrConflict); err != nil {
 			return nil, err
 		}

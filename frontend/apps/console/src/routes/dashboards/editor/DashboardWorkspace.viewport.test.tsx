@@ -270,7 +270,7 @@ describe('dashboard settings from a newer editor', () => {
     }],
   };
 
-  function edit(definition = raw) {
+  function edit(definition: unknown = raw) {
     mount(parseDashboardDefinition(definition, { catalog: builtinRegistry.catalog }), builtinRegistry);
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
   }
@@ -322,13 +322,35 @@ describe('dashboard settings from a newer editor', () => {
     expect(JSON.parse(saved.definition!)).toMatchObject({ ...restored, title: 'Restored plant' });
   });
 
+  it('declares an explicit depth clear when Flat is selected', async () => {
+    edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
+    const request = await save();
+    expect(request.clearSettings).toEqual(['CANVAS_DEPTH']);
+    expect(JSON.parse(request.definition!).canvas).not.toHaveProperty('depth');
+  });
+
+  it('omits the clear when undo restores depth before a title edit', async () => {
+    edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
+    fireEvent.click(screen.getByTestId('undo'));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
+    const request = await save();
+    expect(request.clearSettings).toBeUndefined();
+    expect(JSON.parse(request.definition!).canvas.depth).toBe('glass');
+  });
+
   it('keeps explicit widget and broadcast deletions after save', async () => {
     edit();
     act(() => h.changeCanvas?.(deleteWidget(h.canvas!, 'w1'), { action: 'delete', widgetId: 'w1' }));
     fireEvent.click(screen.getByRole('button', { name: 'Broadcast show' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable broadcast in kiosk mode' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply show' }));
-    const saved = JSON.parse((await save()).definition!);
+    const request = await save();
+    expect(request.clearSettings).toEqual(['BROADCAST']);
+    const saved = JSON.parse(request.definition!);
     expect(saved.widgets).toEqual([]);
     expect(saved).not.toHaveProperty('broadcast');
     expect(saved).toMatchObject({ futureBoard: raw.futureBoard, canvas: raw.canvas });

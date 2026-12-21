@@ -29,6 +29,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
   gql: gqlMock,
 }));
 
+import { updateDashboard } from './dashboards';
 import { getLatestMeasurements } from './device-state';
 import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
@@ -88,6 +89,7 @@ const older = Object.fromEntries(AREAS.map((a) => [a, before(a)]));
 
 const renewalPolicy = { x509RenewalEnabled: false, x509RenewalGraceSeconds: 0, x509RetireOnFirstUse: false };
 const ANSWERS: Record<string, unknown> = {
+  updateDashboard: { token: 'board', updatedAt: '2026-12-21T22:00:00Z' },
   provisioningProfilesByToken: [{ token: 'meter-fleet', ...renewalPolicy }],
   setProvisioningProfileRenewal: renewalPolicy,
   devicesByToken: [],
@@ -165,6 +167,46 @@ describe.each([
     const got = await validateDetectionRule('r', '{}', false, [{ key: 'mode', dataType: 'STRING' }]);
     expect(got.ok).toBe(true);
     expect(gqlMock).toHaveBeenCalledTimes(requests);
+  });
+});
+
+describe('dashboard settings during a rolling upgrade', () => {
+  const expectedUpdatedAt = '2026-12-21T21:00:00Z';
+  const input = {
+    name: 'Overview',
+    definition: '{"schemaVersion":3,"canvas":{},"widgets":[]}',
+    expectedUpdatedAt,
+  };
+
+  it.each(['current', 'previous'] as const)('saves an explicit clear against the %s release SDL', async (release) => {
+    const dashboardSDL = release === 'current' ? sdl('dashboard-management') : readFileSync(resolve(process.cwd(),
+      '../../../backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql'), 'utf8');
+    serve({ 'dashboard-management': buildASTSchema(parse(dashboardSDL)) });
+
+    await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH', 'BROADCAST'] }))
+      .resolves.toEqual(ANSWERS.updateDashboard);
+    const variables = { token: 'board', request: { name: input.name, definition: input.definition }, expectedUpdatedAt };
+    expect(gqlMock).toHaveBeenCalledTimes(release === 'current' ? 1 : 2);
+    expect(gqlMock.mock.calls[0][2]).toEqual({ ...variables, clearSettings: ['CANVAS_DEPTH', 'BROADCAST'] });
+    if (release === 'previous') expect(gqlMock.mock.calls[1][2]).toEqual(variables);
+  });
+
+  it('sends a save with no clear directly to the previous release', async () => {
+    const previous = readFileSync(resolve(process.cwd(),
+      '../../../backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql'), 'utf8');
+    serve({ 'dashboard-management': buildASTSchema(parse(previous)) });
+
+    await expect(updateDashboard('board', input)).resolves.toEqual(ANSWERS.updateDashboard);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces the server removal refusal without retrying', async () => {
+    const refusal = new GraphQLRequestError('reload or preserve the fields', 200, [
+      { message: 'reload or preserve the fields', extensions: { code: 'DASHBOARD_SETTING_CLEAR_REQUIRED' } },
+    ]);
+    gqlMock.mockRejectedValueOnce(refusal);
+    await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH'] })).rejects.toBe(refusal);
+    expect(gqlMock).toHaveBeenCalledTimes(1);
   });
 });
 

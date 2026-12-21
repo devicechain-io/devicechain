@@ -21,9 +21,11 @@ import type {
   DashboardQuery,
   DashboardVersionsQuery,
   PublishedDashboardQuery,
+  DashboardSetting,
   DashboardUpdateRequest,
   ScopeAnchorKind,
 } from '@/gql/dashboard-management/graphql';
+import { refusedAsUnserved, unservedArgument } from './rolling-upgrade';
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
@@ -165,12 +167,34 @@ const UPDATE_DASHBOARD = graphql(`
   }
 `);
 
+const UPDATE_DASHBOARD_WITH_CLEAR_SETTINGS = graphql(`
+  mutation UpdateDashboardWithClearSettings(
+    $token: String!
+    $request: DashboardUpdateRequest!
+    $expectedUpdatedAt: String
+    $clearSettings: [DashboardSetting!]
+  ) {
+    updateDashboard(
+      token: $token
+      request: $request
+      expectedUpdatedAt: $expectedUpdatedAt
+      clearSettings: $clearSettings
+    ) {
+      token
+      updatedAt
+    }
+  }
+`);
+
+const CLEAR_SETTINGS_UNSERVED = unservedArgument('Mutation', 'updateDashboard', 'clearSettings');
+
 export async function updateDashboard(
   token: string,
   input: {
     name?: string | null;
     description?: string | null;
     definition?: string;
+    clearSettings?: DashboardSetting[];
     expectedUpdatedAt?: string | null;
   },
 ): Promise<{ token: string; updatedAt: string | null }> {
@@ -181,11 +205,20 @@ export async function updateDashboard(
   if (input.description !== undefined) request.description = input.description;
   if (input.definition !== undefined) request.definition = input.definition;
 
-  const data = await gql('dashboard-management', UPDATE_DASHBOARD, {
-    request,
-    token,
-    expectedUpdatedAt: input.expectedUpdatedAt ?? null,
-  });
+  const variables = { request, token, expectedUpdatedAt: input.expectedUpdatedAt ?? null };
+  if (input.clearSettings?.length) {
+    try {
+      const data = await gql('dashboard-management', UPDATE_DASHBOARD_WITH_CLEAR_SETTINGS, {
+        ...variables,
+        clearSettings: input.clearSettings,
+      });
+      return data.updateDashboard;
+    } catch (err) {
+      // The old schema rejected the entire document before running the mutation.
+      if (!refusedAsUnserved(err, [CLEAR_SETTINGS_UNSERVED])) throw err;
+    }
+  }
+  const data = await gql('dashboard-management', UPDATE_DASHBOARD, variables);
   return data.updateDashboard;
 }
 
