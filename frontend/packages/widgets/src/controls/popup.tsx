@@ -12,12 +12,24 @@ export const popupStyle: CSSProperties = {
   font: 'inherit',
 };
 
-function rootFor(anchor: Element) {
+export function rootFor(anchor: Element) {
   const root = anchor.getRootNode();
   // Keep overlays under the fullscreen element and within the embedding shadow tree.
   if (root instanceof ShadowRoot) return root.fullscreenElement ?? root;
   const { body, fullscreenElement } = anchor.ownerDocument;
   return fullscreenElement && !fullscreenElement.contains(body) ? fullscreenElement : body;
+}
+
+// An overlay portalled out of the board loses the board's theme variables and font; copy them
+// from the element it belongs to.
+export function inheritTheme(anchor: Element, panel: HTMLElement) {
+  const inherited = anchor.ownerDocument.defaultView!.getComputedStyle(anchor);
+  for (const name of ['foreground', 'muted-foreground', 'background', 'card', 'border', 'input', 'primary', 'primary-foreground']) {
+    const value = inherited.getPropertyValue(`--${name}`);
+    if (value) panel.style.setProperty(`--${name}`, value);
+  }
+  panel.style.fontFamily = inherited.fontFamily;
+  panel.style.direction = inherited.direction;
 }
 
 export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
@@ -39,13 +51,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
     const panel = ref.current!;
     const doc = anchor.ownerDocument;
     const view = doc.defaultView!;
-    const inherited = view.getComputedStyle(anchor);
-    for (const name of ['foreground', 'muted-foreground', 'background', 'card', 'border', 'input', 'primary', 'primary-foreground']) {
-      const value = inherited.getPropertyValue(`--${name}`);
-      if (value) panel.style.setProperty(`--${name}`, value);
-    }
-    panel.style.fontFamily = inherited.fontFamily;
-    panel.style.direction = inherited.direction;
+    inheritTheme(anchor, panel);
     const place = () => {
       const rect = anchor.getBoundingClientRect();
       const width = panel.offsetWidth;

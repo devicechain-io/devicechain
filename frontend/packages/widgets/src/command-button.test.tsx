@@ -130,7 +130,7 @@ describe('CommandButton', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /send/i }));
-    expect(send).toHaveBeenCalledWith('therm-1', 'ping', undefined);
+    expect(send).toHaveBeenCalledWith('therm-1', 'ping', undefined, { token: expect.any(String) });
   });
 
   it('offers no control and explains when the viewer lacks command:write', () => {
