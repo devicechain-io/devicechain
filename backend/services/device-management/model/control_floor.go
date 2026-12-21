@@ -11,15 +11,19 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 // ReadControlFloor returns a positive observation of presence or absence on the
 // current primary. This read shares the command evidence cap and timeout.
-func (api *Api) ReadControlFloor(ctx context.Context) (floor control.ClaimFloor, err error) {
+func (api *Api) ReadControlFloor(ctx context.Context) (control.ClaimFloor, error) {
+	return api.readControlFloor(ctx, api.RDB.EvidencePlacementOf(ctx))
+}
+
+func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlacement) (floor control.ClaimFloor, err error) {
 	tenant, ok := core.TenantFromContext(ctx)
-	placement := api.RDB.EvidencePlacementOf(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || placement.Group < 0 {
 		return floor, errors.New("claim floor requires a routed tenant")
 	}
@@ -90,12 +94,15 @@ func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Con
 		}
 		for _, tenant := range tenants {
 			tenantCtx := core.WithTenant(ctx, tenant)
-			floor, err := api.ReadControlFloor(tenantCtx)
+			// The physical store can stay at generation zero while the
+			// published observation follows the tenant's live generation.
+			placement := api.RDB.EvidencePlacementOf(tenantCtx)
+			floor, err := api.readControlFloor(tenantCtx, placement)
 			if err == nil && floor.Group == group && floor.Presence == control.FloorPresent {
 				err = publish(tenantCtx, floor)
 				if err == nil {
 					err = api.commandEvidence.withSlot(func() error {
-						return api.acknowledgeControlFloor(tenantCtx, store, floor)
+						return api.acknowledgeControlFloor(tenantCtx, store, placement, floor)
 					})
 				}
 			}
@@ -105,19 +112,11 @@ func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Con
 	return failed
 }
 
-func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, floor control.ClaimFloor) error {
-	placement := api.RDB.EvidencePlacementOf(ctx)
-	if placement.Group != floor.Group || placement.Generation != floor.Placement {
+func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, placement rdb.EvidencePlacement, floor control.ClaimFloor) error {
+	if placement.Group != floor.Group || api.RDB.EvidencePlacementOf(ctx) != placement {
 		return nil
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		incarnation, err := controljournal.EvidenceIncarnation(tx, floor.Tenant, floor.ObservedAt)
-		if err != nil {
-			return err
-		}
-		if (!incarnation.Epoch.IsZero() || floor.Incarnation != 0) && incarnation.Epoch.UnixMicro() != floor.Incarnation {
-			return nil
-		}
 		var head ControlClaimHead
 		query := tx.Where("generation = ? AND coverage_epoch = ? AND (published_generation < generation OR published_coverage_epoch < coverage_epoch)",
 			floor.Generation, floor.CoverageEpoch)
@@ -125,8 +124,32 @@ func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, floor 
 			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		}
 		res := query.Limit(1).Find(&head)
-		if res.Error != nil || res.RowsAffected == 0 {
+		if res.Error != nil || res.RowsAffected == 0 || head.TenantId != floor.Tenant {
 			return res.Error
+		}
+		// Check the incarnation of the locked head at the original observation
+		// time, but require continuity to still be valid after publication.
+		incarnation, err := controljournal.EvidenceIncarnation(tx, floor.Tenant, floor.ObservedAt)
+		if err != nil {
+			return err
+		}
+		if (!incarnation.Epoch.IsZero() || floor.Incarnation != 0) && incarnation.Epoch.UnixMicro() != floor.Incarnation {
+			return nil
+		}
+		live := placement.Generation
+		if attributeClaimsEnabled {
+			now, err := fleetDBNow(tx)
+			if err != nil {
+				return err
+			}
+			route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, floor.Tenant, floor.Incarnation, placement, now)
+			if err != nil {
+				return err
+			}
+			live = route.Live
+		}
+		if live != floor.Placement || api.RDB.EvidencePlacementOf(ctx) != placement {
+			return nil
 		}
 		return tx.Model(&head).Where("generation = ? AND coverage_epoch = ?", floor.Generation, floor.CoverageEpoch).
 			UpdateColumns(map[string]any{"published_generation": floor.Generation, "published_coverage_epoch": floor.CoverageEpoch}).Error

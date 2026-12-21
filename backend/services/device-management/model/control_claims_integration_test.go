@@ -580,6 +580,37 @@ func TestControlFloorOutboxCoalescesAndRepairsHeldCoverageOnPostgres(t *testing.
 	checkControlFloorOutbox(t, api, ctx, pgGroupHold("arid", 1))
 }
 
+func TestControlFloorAcknowledgesLogicalGenerationOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+	ctx = signedFloorContext(t, ctx, enableLogicalFloors(t))
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	require.Zero(t, placement.Generation)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Create(&ControlClaimHead{Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2}).Error)
+	floor, err := api.ReadControlFloor(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, floor.Placement)
+
+	// Other tenants share this database. Exercise the relay's exact store
+	// and lock without using this tenant's statement for their pending rows.
+	store, err := api.commandEvidence.store(placement.Group, api.RDB.Database)
+	require.NoError(t, err)
+	ack := func() error { return api.acknowledgeControlFloor(ctx, store, placement, floor) }
+	require.NoError(t, db.Transaction(func(locked *gorm.DB) error {
+		require.NoError(t, locked.Clauses(clause.Locking{Strength: "UPDATE"}).First(&ControlClaimHead{}).Error)
+		return ack()
+	}))
+	var head ControlClaimHead
+	require.NoError(t, db.First(&head).Error)
+	require.Zero(t, head.PublishedGeneration)
+	require.Zero(t, head.PublishedCoverageEpoch)
+	require.NoError(t, ack())
+	require.NoError(t, db.First(&head).Error)
+	require.Equal(t, floor.Generation, head.PublishedGeneration)
+	require.Equal(t, floor.CoverageEpoch, head.PublishedCoverageEpoch)
+}
+
 // Claim changes run beside everything else that takes the membership family: attribute writes
 // that move devices in and out of the held groups, single and bulk device creation, access
 // scope registration and teardown, and the sweep. None may deadlock.
