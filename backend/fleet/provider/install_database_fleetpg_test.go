@@ -286,6 +286,33 @@ func TestFleetPGInstallTargets(t *testing.T) {
 	check(f.InstallDatabases, Prepared, "user-management runtime wrong database marker")
 }
 
+// A runtime session that closes while the pending check is running is one
+// the check waits out, the way an activation does: a previous check's own
+// session can outlive its client briefly. One that stays open is refused,
+// as the held-open case in TestFleetPGInstallTargets shows.
+func TestFleetPGPendingWaitsForAClosingRuntimeSession(t *testing.T) {
+	f := newInstallFixture(t)
+	ctx := t.Context()
+	busy := f.login(t, true)
+	runtimeSessions := func() int {
+		var n int
+		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=?", f.Fleet.Database+"_fleet").Row().Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, runtimeSessions())
+	done := make(chan DatabaseReport, 1)
+	go func() { done <- f.VerifyDatabases(ctx, Pending) }()
+	// The check's own runtime session is open. Close the busy one well
+	// inside the check's wait, and well after a check that did not wait
+	// would have counted it.
+	require.Eventually(t, func() bool { return runtimeSessions() == 2 }, 10*time.Second, 10*time.Millisecond)
+	time.Sleep(time.Second)
+	require.NoError(t, busy.Close(ctx))
+	report := <-done
+	require.Empty(t, report.Problems)
+	require.Equal(t, "databases verified", report.State)
+}
+
 // Console trust is replaced only while this check passes, so one object in either
 // database, or one consumed marker, has to refuse it.
 func TestFleetPGPendingRefusesAnyContent(t *testing.T) {
