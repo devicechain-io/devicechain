@@ -151,7 +151,8 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 			_, err := api.UpdateDevice(ctx, token, &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 			return err
 		}},
-		{"a type re-point", `UPDATE %"devices" SET%`, func(api *Api, ctx context.Context, _ string) error {
+		// The re-point locks the type's devices in id order before its bulk update, so it waits there.
+		{"a type re-point", `SELECT %"devices"%FOR NO KEY UPDATE%`, func(api *Api, ctx context.Context, _ string) error {
 			_, err := api.UpdateDeviceType(ctx, "pump", &DeviceTypeUpdateRequest{
 				ProfileToken: dcgraphql.OptionalString{Set: true, Value: strp("other-profile")}})
 			return err
