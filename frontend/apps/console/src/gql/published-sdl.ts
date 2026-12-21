@@ -19,9 +19,9 @@ export interface PublishedSchema {
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'ai-inference/admin': { path: 'published-sdl/ai-inference-admin.graphql?v=9876d13600d0', plane: 'identity' },
-  'command-delivery': { path: 'published-sdl/command-delivery.graphql?v=bba520632d7d', plane: 'tenant' },
+  'command-delivery': { path: 'published-sdl/command-delivery.graphql?v=c3c1e879abd9', plane: 'tenant' },
   'dashboard-management': { path: 'published-sdl/dashboard-management.graphql?v=40ee81e1d66b', plane: 'tenant' },
-  'device-management': { path: 'published-sdl/device-management.graphql?v=d2e308e0b121', plane: 'tenant' },
+  'device-management': { path: 'published-sdl/device-management.graphql?v=d17d26407891', plane: 'tenant' },
   'device-management/admin': { path: 'published-sdl/device-management-admin.graphql?v=9245865a4aad', plane: 'identity' },
   'device-state': { path: 'published-sdl/device-state.graphql?v=0f8c0c258381', plane: 'tenant' },
   'event-management': { path: 'published-sdl/event-management.graphql?v=d899b462eaf7', plane: 'tenant' },
@@ -30,7 +30,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'notification-management': { path: 'published-sdl/notification-management.graphql?v=98f35cf9c16f', plane: 'tenant' },
   'outbound-connectors': { path: 'published-sdl/outbound-connectors.graphql?v=ad62d73fc723', plane: 'tenant' },
   'outbound-connectors/admin': { path: 'published-sdl/outbound-connectors-admin.graphql?v=e6a0ba2db400', plane: 'identity' },
-  'user-management': { path: 'published-sdl/user-management.graphql?v=fc6046e118fd', plane: 'tenant' },
-  'user-management/admin': { path: 'published-sdl/user-management-admin.graphql?v=48cf56d93b37', plane: 'identity' },
+  'user-management': { path: 'published-sdl/user-management.graphql?v=3fdbdd98a622', plane: 'tenant' },
+  'user-management/admin': { path: 'published-sdl/user-management-admin.graphql?v=3b9e0561abaf', plane: 'identity' },
   'user-management/settings': { path: 'published-sdl/user-management-settings.graphql?v=7e63c21edc1d', plane: 'identity' },
 };

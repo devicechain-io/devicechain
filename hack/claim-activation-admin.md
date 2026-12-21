@@ -15,7 +15,8 @@ query Inspect($tenant: String!) {
     prepared active blockers { area code subject }
   }
   tenantControlActivation(tenant: $tenant) {
-    requestId phase epoch revision requestedMode effectiveMode
+    requestId incarnation phase epoch revision revisionProvisional requestedMode effectiveMode
+    blockers { area code subject }
     fenced active deviceAcknowledged commandAcknowledged
   }
 }
@@ -28,7 +29,7 @@ A null activation means there is no durable operation for this tenant. Copy `act
 ```graphql
 mutation Activate($request: ControlActivationRequest!) {
   requestTenantControlEnforcement(request: $request) {
-    requestId phase epoch active fenced blockers { area code subject }
+    requestId incarnation phase epoch active fenced blockers { area code subject }
   }
 }
 ```
@@ -46,7 +47,7 @@ Example variables for a tenant with both revisions at 1
 ```graphql
 mutation Return($request: ControlActivationRequest!) {
   returnTenantControlToShadow(request: $request) {
-    requestId phase epoch revision active fenced
+    requestId incarnation phase epoch revision revisionProvisional active fenced
   }
 }
 ```
@@ -54,6 +55,36 @@ mutation Return($request: ControlActivationRequest!) {
 Use the same variable shape with current revisions, a **new** request ID and the reason for returning. This operation requires no successful readiness check. An inherited SHADOW policy becomes explicit and the request is `COMPLETE` at once. An already explicit SHADOW needs no additional revision.
 
 Repeat the exact mutation with the same operator, request ID, revisions and reason after a lost reply. Reusing the ID for different input fails. `control admission policy revision has changed` means another write landed first. Read the revisions again and send a new request.
+
+## Abort before COMMIT
+
+```graphql
+mutation Abort($request: ControlActivationAbortRequest!) {
+  abortTenantControlActivation(request: $request) {
+    requestId incarnation epoch phase effectiveMode active fenced blockers { area code }
+  }
+}
+```
+
+Save the original request ID, tenant, `incarnation` and `epoch`. Send the two
+positive decimal strings as `expectedIncarnation` and `expectedEpoch` with a new
+audit reason. Retry with the same identity and original values. Never substitute
+a newly observed incarnation. A recreated tenant may have reused the request ID
+and epoch. A QUEUED return has no epoch yet. Its revision is an estimate while
+`revisionProvisional` is true. Inspect the predecessor by retrying its exact
+request. Wait for completion before changing this tenant's placement.
+This build refuses the operation because the owners cannot yet undo a stage.
+Once both support it, ABORTING means the decision is durable and ABORTED means
+both stores confirmed it. A committed epoch can only return through SHADOW.
+Aborting that return can restore ENFORCE. Check effective mode, active and fenced.
+
+`ABORT_READBACK_PENDING` names each owner still owing a signed answer. Restore
+its original store, verify placement and purge floor, and bring up compatible
+writers. Recovery retries automatically in a build with owner delivery enabled.
+For permanent store loss, retiring the entire tenant requires a separate,
+authorized full purge with verified erasure for every store in the purge ledger.
+If verification is impossible, leave the tenant fenced and its token reserved.
+Never mark the store erased by hand or manufacture a receipt.
 
 ## RECOVERY_REQUIRED
 

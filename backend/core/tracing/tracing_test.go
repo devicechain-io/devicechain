@@ -28,16 +28,24 @@ func TestDisabledInstallsNothing(t *testing.T) {
 	otel.SetTracerProvider(tp)
 	t.Cleanup(func() { otel.SetTracerProvider(old) })
 	beforeProp := otel.GetTextMapPropagator()
-	before := runtime.NumGoroutine()
+	before := goroutineStacks()
 	shutdown, err := Setup(context.Background(), config.TracingConfiguration{}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Exporter goroutines from earlier tests can exit during Setup. Track IDs so
+	// a departure cannot hide a new goroutine, even one with the same stack.
+	for id, stack := range goroutineStacks() {
+		if _, existed := before[id]; existed {
+			continue
+		}
+		if strings.Contains(stack, "github.com/devicechain-io/dc-microservice/tracing.") ||
+			strings.Contains(stack, "go.opentelemetry.io/otel/") || strings.Contains(stack, "go.opentelemetry.io/otel.") {
+			t.Errorf("disabled Setup started a goroutine:\n%s", stack)
+		}
+	}
 	if otel.GetTracerProvider() != tp || !reflect.DeepEqual(otel.GetTextMapPropagator(), beforeProp) || Enabled() {
 		t.Fatal("disabled setup modified global tracing state")
-	}
-	if after := runtime.NumGoroutine(); after != before {
-		t.Fatalf("goroutines: before %d after %d", before, after)
 	}
 	if err := shutdown(context.Background()); err != nil {
 		t.Fatal(err)
@@ -46,6 +54,26 @@ func TestDisabledInstallsNothing(t *testing.T) {
 	if span != nil || ctx != context.Background() {
 		t.Fatal("disabled Start must return the original context and no span")
 	}
+}
+
+func goroutineStacks() map[string]string {
+	buf := make([]byte, 4096)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	stacks := make(map[string]string)
+	for stack := range strings.SplitSeq(string(buf), "\n\n") {
+		if header, ok := strings.CutPrefix(stack, "goroutine "); ok {
+			id, _, _ := strings.Cut(header, " ")
+			stacks[id] = stack
+		}
+	}
+	return stacks
 }
 
 func TestDisabledHTTPAddsZeroAllocations(t *testing.T) {

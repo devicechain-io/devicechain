@@ -14,6 +14,7 @@ package userclient
 // services for codes and fails when one is missing here.
 var knownRefusalCodes = map[string]bool{
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJ": true,
+	"ABORT_READBACK_PENDING":                           true,
 	"ACTIVATION_CHECK_UNAVAILABLE":                     true,
 	"ACTIVATION_KEY_MISSING":                           true,
 	"ACTIVATION_KEY_UNREADABLE":                        true,

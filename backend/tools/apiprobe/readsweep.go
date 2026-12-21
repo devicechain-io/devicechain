@@ -575,7 +575,7 @@ var sweepTokenArgs = map[string]string{
 // are different facts, and collapsing them into silence is how a hole becomes invisible.
 // A reader scanning the sweep's output sees each one printed, with its sentence.
 var sweepExemptions = map[string]string{
-	"dashboard-management.dashboardShareLinks": "it lists a dashboard's public share links (Preview) and is refused " +
+	"dashboard-management.dashboardShareLinks": "it lists a dashboard's public share links and is refused " +
 		"unless the deployment lists the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the " +
 		"dashboard-management pods, off by default), so on a drill instance it answers with an error by design, not a " +
 		"row; the drill seeds no link for the same reason (see unprobedCreates), and the door is covered by the " +

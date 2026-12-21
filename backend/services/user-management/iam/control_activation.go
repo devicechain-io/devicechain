@@ -28,6 +28,8 @@ const (
 	ackActivation      = "ACK"
 	releaseActivation  = "RELEASE"
 	completeActivation = "COMPLETE"
+	abortingActivation = "ABORTING"
+	abortedActivation  = "ABORTED"
 	recoveryRequired   = "RECOVERY_REQUIRED"
 )
 
@@ -59,6 +61,8 @@ type ControlStatus struct {
 	Tenant, RequestID, Phase              string
 	Target, Effective                     control.Mode
 	Epoch, Revision                       int64
+	Incarnation                           uint
+	RevisionProvisional                   bool
 	Fenced, DeviceAck, CommandAck, Active bool
 	Blockers                              []cj.ReadinessBlocker
 }
@@ -70,6 +74,7 @@ type Coordinator struct {
 	store      *Store
 	scan       claimreadiness.Scanner
 	owners     claimreadiness.Collect
+	abort      claimreadiness.AbortTransport
 	registered func(context.Context, claimreadiness.Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 	keys       claimreadiness.Keys
 	worker     string
@@ -79,7 +84,7 @@ type Coordinator struct {
 func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.Owners, keys claimreadiness.Keys, worker string) *Coordinator {
 	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced}
 	if owners != nil {
-		c.owners, c.registered = owners.Collect, owners.Registered
+		c.owners, c.registered, c.abort = owners.Collect, owners.Registered, owners.Abort
 	}
 	return c
 }
@@ -169,7 +174,7 @@ func (s *Store) activationPlacement(ctx context.Context, tx *gorm.DB, tenant str
 	if s.db.Microservice == nil {
 		return s.db.EvidencePlacementOf(ctx), nil
 	}
-	table, err := s.Placement(context.WithValue(ctx, snapshotKey{}, tx))
+	table, err := s.placement(context.WithValue(ctx, snapshotKey{}, tx), !InSnapshot(ctx))
 	if err != nil {
 		return rdb.EvidencePlacement{}, err
 	}

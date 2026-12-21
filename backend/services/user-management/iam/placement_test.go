@@ -24,7 +24,7 @@ func newPlacementStore(t *testing.T) (*Store, *gorm.DB) {
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&Tenant{}, &TenantPurge{}, &TenantPurgeStore{},
-		&PartitionConfig{}, &VPartitionAssignment{}, &TenantVPartitionOverride{}))
+		&PartitionConfig{}, &VPartitionAssignment{}, &TenantVPartitionOverride{}, &journalRequest{}))
 	return NewStore(&rdb.RdbManager{Database: db}), db
 }
 

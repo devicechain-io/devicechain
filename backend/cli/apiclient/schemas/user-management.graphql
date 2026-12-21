@@ -1428,7 +1428,7 @@ type Mutation {
     """
     Verify an authenticator code in the caller's own password session and rotate its tokens.
     Requires a tenant access token and its matching console refresh token. Recovery codes
-    are refused without redemption. (Preview: may change in a minor release.)
+    are refused without redemption.
     """
     stepUp(
         """The console session's current refresh token. It is replaced by the one this returns."""

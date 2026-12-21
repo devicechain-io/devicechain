@@ -84,8 +84,7 @@ Elige una frecuencia adecuada al tráfico, los objetivos de recuperación y las 
 | Al revisar capacidad y certificados | Compara crecimiento y retención con la capacidad disponible; revisa las anclas de confianza próximas a caducar y planifica la rotación antes de su vencimiento. | [Dimensionamiento](./sizing.md), [ajustes](./tuning-an-instance.md) y [certificados de dispositivos](./device-certificates.md). |
 | Al revisar accesos y dar de baja tenants | Revisa cuentas de servicio y roles; para el borrado, verifica la finalización y realiza la limpieza que corresponde al operador. | [Cuentas de servicio](../user-guide/service-accounts.md) y [borrado de tenants](./tenant-deletion.md#operator-steps). |
 
-Los comandos de streams y objetos son **Preview**: `dcctl backup inspect --verify`
-comprueba los bytes enumerados y `dcctl restore --plan` solo planifica. Para restaurar
+`dcctl backup`, `dcctl backup inspect --verify` y `dcctl restore --plan` están [cubiertos desde v2.0](./versioning-policy.md#covered-interfaces), incluido el formato legible del manifiesto de copia de streams y objetos. La verificación comprueba los bytes enumerados y la planificación es de solo lectura. Para restaurar
 objetos, ejecuta `dcctl restore <instancia> --from <conjunto-de-copia> --apply --only object-store`.
 La restauración de streams es experimental y no está soportada. Planifica la recuperación de la
 base de datos por separado. Sigue los

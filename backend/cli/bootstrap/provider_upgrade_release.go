@@ -224,7 +224,9 @@ func (r *providerRollout) upgradeCharts(s providerReceipt, request string, pairs
 	if err != nil {
 		return nil, err
 	}
-	r.source.qualifiedSource, r.source.sourceRunning = true, pair.running
+	// Only an earlier release is judged by its qualified pins. The identical
+	// release is this binary's own stamped record, child digests included.
+	r.source.qualifiedSource, r.source.sourceRunning = src.operator.Tag != r.img.operator.Tag, pair.running
 	// The source revision carries the scope of the last completed upgrade,
 	// whether a rotation followed it or not.
 	if n := len(u.Previous); n > 0 {

@@ -7,7 +7,7 @@
   "notEnabled": "Agent actions are not enabled on this instance.",
   "empty": "No proposals match this state.",
   "stepUp": "Approving needs a fresh second factor",
-  "stepUpHelp": "Enter a new code from your authenticator app. Recovery codes cannot be used for step-up. (Preview.)",
+  "stepUpHelp": "Enter a new code from your authenticator app. Recovery codes cannot be used for step-up.",
   "signInAgain": "Sign in again",
   "agentActions": "Agent actions",
   "inEffect": "Agent actions are in effect.",
