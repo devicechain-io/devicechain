@@ -206,7 +206,7 @@ func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
 			gateway := db.Begin()
 			require.NoError(t, gateway.Error)
 			defer gateway.Rollback()
-			gatewayPID := backendPID(t, gateway)
+			gatewayPID := unitBackend(t, gateway)
 			assigned := make(chan error, 1)
 			go func() {
 				err := gateway.Exec(`SELECT id FROM "device-management".devices WHERE id IN (?, ?) ORDER BY id FOR UPDATE`, a, b).Error
@@ -266,7 +266,7 @@ func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
 // seen waiting on a lock before it completes.
 func requireNotLockWaiting(t *testing.T, db, tx *gorm.DB, write func() error, what string) {
 	t.Helper()
-	pid := backendPID(t, tx)
+	pid := unitBackend(t, tx)
 	done := make(chan error, 1)
 	go func() { done <- write() }()
 	deadline := time.Now().Add(30 * time.Second)
@@ -350,7 +350,7 @@ func TestLaterDeviceAgainstLegacyScanPostgres(t *testing.T) {
 			require.NoError(t, old.Error)
 			defer old.Rollback()
 			require.NoError(t, old.Exec(`SELECT id FROM "device-management".devices WHERE id = ? FOR NO KEY UPDATE`, b).Error)
-			oldPID := backendPID(t, old)
+			oldPID := unitBackend(t, old)
 			deadlocks := watchDeadlocks(t, f.api)
 			ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 			defer cancel()
@@ -381,7 +381,11 @@ func TestLaterDeviceAgainstLegacyScanPostgres(t *testing.T) {
 				writerErr := awaitResult(t, ctx, done, kind)
 				t.Fatalf("the writer held A and waited for B: %d deadlock(s) (40P01), v1.18 error %v, writer error %v", deadlocks.Load(), legacyErr, writerErr)
 			}
-			require.ErrorIs(t, <-done, errDevicesBusy, "writer waited on later device B")
+			busy := errDevicesBusy
+			if kind == "type" {
+				busy = errDeviceOfTypeBusy
+			}
+			require.ErrorIs(t, <-done, busy, "writer waited on later device B")
 			var after Device
 			require.NoError(t, db.First(&after, a).Error)
 			require.Nil(t, after.GatewayId)
@@ -409,7 +413,11 @@ func TestTypeRepointFencesLowerIDJoinPostgres(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
 	defer cancel()
-	held, release := parkDeleteRace(t, f.api, ctx, "query", "stamp", lockedDeviceQuery)
+	// Stopped at the join fence, before the stamp.
+	held, release := parkDeleteRace(t, f.api, ctx, "query", "stamp", func(tx *gorm.DB) bool {
+		_, locking := tx.Statement.Clauses["FOR"]
+		return locking && tx.Statement.Table == "device_types"
+	})
 	defer release()
 	done := make(chan error, 1)
 	go func() {
@@ -439,8 +447,9 @@ func TestTypeRepointFencesLowerIDJoinPostgres(t *testing.T) {
 }
 
 // Change the source after discovery but before the writer takes its
-// dependent locks. The retry must run the application guard on the new
-// source. Falling through to the database trigger gives a different code.
+// dependent locks. The write is refused as stale, and the caller's next one
+// must run the application guard on the new source. Falling through to the
+// database trigger gives a different code.
 func TestStaleBindingRechecksProtectedSourcePostgres(t *testing.T) {
 	for _, kind := range []string{"repoint", "retype", "source profile"} {
 		t.Run(kind, func(t *testing.T) {
@@ -456,21 +465,22 @@ func TestStaleBindingRechecksProtectedSourcePostgres(t *testing.T) {
 			defer cancel()
 			reached, resume := parkDeleteRace(t, r.api, ctx, "query", "stale", func(tx *gorm.DB) bool {
 				_, typeRead := tx.Statement.Dest.(*DeviceType)
+				_, many := tx.Statement.Dest.(*[]*DeviceType)
 				_, locking := tx.Statement.Clauses["FOR"]
-				return typeRead && !locking
+				return (typeRead || many && kind == "repoint") && !locking
 			})
 			defer resume()
-			done := make(chan error, 1)
-			go func() {
-				writer := context.WithValue(ctx, deleteRaceRole{}, "stale")
+			write := func(ctx context.Context) error {
 				var err error
 				if kind == "repoint" {
-					_, err = r.api.UpdateDeviceType(writer, other.Token, &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("target-profile")})
+					_, err = r.api.UpdateDeviceType(ctx, other.Token, &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("target-profile")})
 				} else {
-					_, err = r.api.UpdateDevice(writer, d.Token, &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("target")})
+					_, err = r.api.UpdateDevice(ctx, d.Token, &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("target")})
 				}
-				done <- err
-			}()
+				return err
+			}
+			done := make(chan error, 1)
+			go func() { done <- write(context.WithValue(ctx, deleteRaceRole{}, "stale")) }()
 			deleteRacePID(t, ctx, reached)
 			db := r.api.RDB.DB(ctx)
 			if kind == "retype" {
@@ -480,7 +490,12 @@ func TestStaleBindingRechecksProtectedSourcePostgres(t *testing.T) {
 			}
 			protectReviewRig(t, r, DefaultReviewPolicySettings())
 			resume()
-			reviewErrorCode(t, <-done, "BREAK_GLASS_REASON_REQUIRED")
+			stale := ErrDeviceTypeMoved
+			if kind == "repoint" {
+				stale = ErrDeviceTypeProfileMoved
+			}
+			require.ErrorIs(t, <-done, stale)
+			reviewErrorCode(t, write(ctx), "BREAK_GLASS_REASON_REQUIRED")
 			var after Device
 			require.NoError(t, db.First(&after, d.ID).Error)
 			var typ DeviceType

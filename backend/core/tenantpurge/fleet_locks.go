@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -25,13 +26,27 @@ var errFleetPlannerBusy = errors.New("a bulk change of this tenant is being plan
 var (
 	fleetFenceAttempts = 20
 	fleetFenceRetry    = 250 * time.Millisecond
+	// Each deadlock costs at least one deadlock_timeout to find, so these are fewer.
+	sweepConflictAttempts = 5
 )
 
-// sweepRetrying runs one sweep transaction, again while a planner is in the way.
+// sweepRetrying runs one sweep transaction, again while a planner is in the way or while
+// PostgreSQL aborts it for another transaction.
+//
+// The conflict is with a write that was admitted before the tenant was fenced and takes rows in
+// another order than the sweep (a provisioning reset over two profiles, a token recovery behind
+// a gateway). No such write can start once the fence stands, so each retry meets fewer of them.
+// An aborted attempt left nothing behind: every lock, setting and delete of a sweep, its
+// precondition included, is inside the one transaction, and attempt starts its counts anew.
 func sweepRetrying(ctx context.Context, attempt func() error) error {
-	for n := 1; ; n++ {
+	for n, conflicts := 1, 0; ; n++ {
 		err := attempt()
-		if !errors.Is(err, errFleetPlannerBusy) || n >= fleetFenceAttempts {
+		switch {
+		case errors.Is(err, errFleetPlannerBusy) && n < fleetFenceAttempts:
+		case rdb.IsTransactionConflict(err) && conflicts+1 < sweepConflictAttempts && n < fleetFenceAttempts:
+			conflicts++
+			log.Warn().Err(err).Msg("A tenant purge was aborted for a concurrent write; nothing was deleted, trying again.")
+		default:
 			return err
 		}
 		select {

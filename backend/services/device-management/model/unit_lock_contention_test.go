@@ -64,10 +64,16 @@ func TestRepointYieldsOnMembers(t *testing.T) {
 		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "sensor"})
 		require.NoError(t, err)
 	}
-	seen := refuseUnitLock(t, api, "devices")
+	attempts := 0
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:refuse-stamp", func(tx *gorm.DB) {
+		if tx.Statement.Table == "devices" {
+			attempts++
+			tx.AddError(&pgconn.PgError{Code: "55P03"})
+		}
+	}))
 	_, err := api.UpdateDeviceType(ctx, "sensor", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("")})
-	require.ErrorIs(t, err, errDevicesBusy, "parent-held writer must yield, locks %v", *seen)
-	require.Len(t, *seen, withdrawalAttempts)
+	require.ErrorIs(t, err, errDeviceOfTypeBusy)
+	require.Equal(t, withdrawalAttempts, attempts)
 	require.NotNil(t, reloadType(t, api, ctx).ProfileId, "rollback must include the type update")
 }
 
@@ -76,32 +82,39 @@ func TestRepointFreezesMembershipBeforeDeviceScan(t *testing.T) {
 	seedTypeWithProfile(t, api, ctx)
 	_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "member", DeviceTypeToken: "sensor"})
 	require.NoError(t, err)
-	fenced, scanned := false, false
+	fenced, stamped := false, false
 	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:membership", func(tx *gorm.DB) {
 		l, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
-		if !ok {
-			return
-		}
-		switch tx.Statement.Table {
-		case "device_types":
+		if ok && tx.Statement.Table == "device_types" {
 			fenced = l.Strength == "UPDATE" && l.Options == "NOWAIT" && tx.RowsAffected == 1
-		case "devices":
-			scanned = true
-			require.True(t, fenced, "incoming device FK KEY SHARE can still join between scan and stamp")
+		}
+	}))
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:membership", func(tx *gorm.DB) {
+		if tx.Statement.Table == "devices" {
+			stamped = true
+			require.True(t, fenced, "incoming device FK KEY SHARE can still join before the stamp")
 		}
 	}))
 	_, err = api.UpdateDeviceType(ctx, "sensor", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("")})
 	require.NoError(t, err)
-	require.True(t, scanned)
+	require.True(t, stamped)
 }
 
 func TestRetypePinsSourceBeforeDevice(t *testing.T) {
 	f := newProvFixture(t)
 	d := f.device("unit", "one", "dt-a", "")
-	seen := refuseUnitLock(t, f.api, "device_types")
+	pinned := 0
+	require.NoError(t, f.api.RDB.Database.Callback().Query().After("gorm:query").Register("test:source-pin", func(tx *gorm.DB) {
+		l, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if ok && tx.Statement.Table == "device_types" && l.Strength == "SHARE" {
+			pinned++
+		}
+	}))
+	seen := refuseUnitLock(t, f.api, "devices")
 	_, err := f.api.UpdateDevice(f.ctx, d.Token, &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("dt-b")})
-	require.ErrorIs(t, err, errDevicesBusy, "missing nonblocking source type pin: %v", *seen)
+	require.ErrorIs(t, err, errDeviceBusy, "locks %v", *seen)
 	require.Len(t, *seen, withdrawalAttempts)
+	require.Equal(t, withdrawalAttempts, pinned, "every attempt pins the source type before it tries the device")
 	require.Equal(t, d.DeviceTypeId, deviceOf(t, f.api, f.ctx, d.Token).DeviceTypeId)
 }
 
@@ -195,4 +208,46 @@ func TestDeviceProfileDeleteYieldsOnItsDefinitions(t *testing.T) {
 	require.Len(t, *seen, withdrawalAttempts)
 	require.NoError(t, api.RDB.DB(ctx).First(&DeviceProfile{}, profile.ID).Error)
 	require.NoError(t, api.RDB.DB(ctx).First(&CommandDefinition{}, command.ID).Error)
+}
+
+// A writer PostgreSQL aborts on every attempt is told to reload and try again, never handed the
+// database's error, and wrote nothing.
+func TestAbortedWriterIsStale(t *testing.T) {
+	for _, state := range []string{"40P01", "40001"} {
+		for _, op := range []string{"reset", "retype", "repoint"} {
+			t.Run(state+"/"+op, func(t *testing.T) {
+				f := newProvFixture(t)
+				f.profile("issuer", ProvisionAllowNew)
+				res, err := f.register("issuer", "serial", material(18))
+				require.NoError(t, err)
+				_, err = f.api.CreateDeviceProfile(f.ctx, &DeviceProfileCreateRequest{Token: "next"})
+				require.NoError(t, err)
+				table := map[string]string{"reset": "provisioning_profiles", "retype": "devices", "repoint": "device_types"}[op]
+				attempts := 0
+				require.NoError(t, f.api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:abort", func(tx *gorm.DB) {
+					if _, locking := tx.Statement.Clauses["FOR"]; locking && tx.Statement.Table == table {
+						attempts++
+						tx.AddError(&pgconn.PgError{Code: state})
+					}
+				}))
+				switch op {
+				case "reset":
+					_, err = f.api.ResetDeviceProvisioning(f.ctx, res.DeviceToken)
+				case "retype":
+					_, err = f.api.UpdateDevice(f.ctx, res.DeviceToken, &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("dt-b")})
+				case "repoint":
+					_, err = f.api.UpdateDeviceType(f.ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("next")})
+				}
+				var coded interface{ Extensions() map[string]any }
+				require.ErrorAs(t, err, &coded)
+				require.Equal(t, "STALE_WRITE", coded.Extensions()["code"])
+				require.Equal(t, withdrawalAttempts, attempts)
+				var pins, moved int64
+				require.NoError(t, f.api.RDB.DB(f.ctx).Model(&DeviceCredential{}).Count(&pins).Error)
+				require.EqualValues(t, 1, pins)
+				require.NoError(t, f.api.RDB.DB(f.ctx).Model(&DeviceType{}).Where("profile_id IS NOT NULL").Count(&moved).Error)
+				require.Zero(t, moved)
+			})
+		}
+	}
 }

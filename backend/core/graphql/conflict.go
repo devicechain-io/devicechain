@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/credbinding"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -31,6 +32,9 @@ const CodeNotFound = "NOT_FOUND"
 // prose. When the refusal has a reason, it rides extensions.reason beside the code
 // (auth.ForbiddenReason; today only SCOPE_UNSUPPORTED). See answerIntegrity.
 const CodeForbidden = "FORBIDDEN"
+
+// errAborted answers a write PostgreSQL aborted for a concurrent one. See answerIntegrity.
+var errAborted = rdb.NewStaleWriteError("the record")
 
 // answerIntegrity gives every resolver error whose chain holds an integrity refusal its
 // code — CONFLICT for a taken unique value, REFERENCE_VIOLATION for a refused reference
@@ -69,7 +73,11 @@ const CodeForbidden = "FORBIDDEN"
 //     violation) answers CONFLICT. CONFLICT is the one code a client treats as "already
 //     exists, carry on", so it is never served over a chain that also holds a refusal
 //     re-running cannot fix;
-//  4. only when there is none of those, a miss — gorm.ErrRecordNotFound in the chain —
+//  4. a write PostgreSQL aborted for a concurrent one (a deadlock victim, or a serialization
+//     failure) answers STALE_WRITE. The aborted transaction wrote nothing and the same request can
+//     succeed once the other writer is done, which is what that code tells a client. The
+//     message becomes the stale-write sentence, never the database's text;
+//  5. only when there is none of those, a miss — gorm.ErrRecordNotFound in the chain —
 //     answers NOT_FOUND (CodeNotFound). The message is left as the service wrote it.
 //
 // 🔑 THE MISS IS HERE BECAUSE IT IS THE SAME SHAPE OF GAP. Most services report "that record
@@ -104,6 +112,12 @@ func answerIntegrity(errs []*gqlerrors.QueryError) {
 			chosen, _, _ = integrity.Answer(class)
 		} else if conflict.Is(err) {
 			chosen = conflict.Code
+		} else if rdb.IsTransactionConflict(err) {
+			chosen, _ = errAborted.Extensions()["code"].(string)
+			if _, set := qe.Extensions["code"]; !set {
+				log.Warn().Err(err).Msg("a write was aborted for a concurrent one and answered STALE_WRITE")
+				qe.Message = errAborted.Error()
+			}
 		} else if errors.Is(err, gorm.ErrRecordNotFound) {
 			chosen = CodeNotFound
 		}

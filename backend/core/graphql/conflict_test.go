@@ -52,6 +52,7 @@ const conflictSDL = `
 		conflictJoinedWithFK: Boolean!
 		uniqueFragmentJoinedWithFK: Boolean!
 		conflictJoinedWithCheck: Boolean!
+		deadlocked: Boolean!
 		serialization: Boolean!
 		fkProse: Boolean!
 	}
@@ -158,6 +159,10 @@ func (r *conflictRoot) Serialization() (bool, error) {
 	})
 }
 
+func (r *conflictRoot) Deadlocked() (bool, error) {
+	return false, fmt.Errorf("save: %w", &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"})
+}
+
 func (r *conflictRoot) FkProse() (bool, error) {
 	return false, errors.New(`insert or update on table "widgets" violates foreign key constraint "x" (SQLSTATE 23503)`)
 }
@@ -241,16 +246,23 @@ func TestExecReplacesAMessageCarryingOnlyAFragmentOfTheDriverError(t *testing.T)
 	assert.Equal(t, neutralMessage, msg)
 }
 
+// PostgreSQL aborted the write for a concurrent one and wrote nothing. The same call can be
+// repeated, so the client is told that and never sees the database's own text.
+func TestExecAnswersAnAbortedWriteWithStaleWrite(t *testing.T) {
+	s := newConflictSchema(t)
+	for _, field := range []string{"serialization", "deadlocked"} {
+		code, msg := execOne(t, s, `mutation { `+field+` }`)
+		assert.Equal(t, "STALE_WRITE", code, field)
+		assert.Equal(t, "the record was modified by another writer; reload and try again", msg, field)
+	}
+}
+
 // Controls: none of these is an integrity refusal answered by the boundary, and each
 // passes through as it did before.
 func TestExecLeavesWhatIsNotAnIntegrityRefusalAlone(t *testing.T) {
 	s := newConflictSchema(t)
 
-	code, msg := execOne(t, s, `mutation { serialization }`)
-	assert.Nil(t, code, "a serialization failure is not an integrity violation")
-	assert.Equal(t, "save: ERROR: could not serialize access due to concurrent update (SQLSTATE 40001)", msg)
-
-	code, msg = execOne(t, s, `mutation { fkProse }`)
+	code, msg := execOne(t, s, `mutation { fkProse }`)
 	assert.Nil(t, code, "text that reads like a foreign-key violation is not one: the TYPE is matched")
 	assert.Equal(t, `insert or update on table "widgets" violates foreign key constraint "x" (SQLSTATE 23503)`, msg)
 

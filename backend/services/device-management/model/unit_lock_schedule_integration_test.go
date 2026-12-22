@@ -79,7 +79,8 @@ func awaitResult(t *testing.T, ctx context.Context, done <-chan error, what stri
 
 // A v1.18 re-point holds the profile a type or device is bound to NOW and is about to write that
 // row. A writer that read an older binding locked the row first and met the current profile in
-// the database trigger, which closed the cycle. It must take the current profile before the row.
+// the database trigger, which closed the cycle. It must be refused as stale, before the trigger,
+// and the same call must succeed once the caller has reread.
 func TestStaleBindingBesideAV118RepointPostgres(t *testing.T) {
 	for _, kind := range []string{"repoint", "retype"} {
 		t.Run(kind, func(t *testing.T) {
@@ -105,17 +106,17 @@ func TestStaleBindingBesideAV118RepointPostgres(t *testing.T) {
 				return (typeRead || many) && !locking
 			})
 			defer resume()
-			done := make(chan error, 1)
-			go func() {
-				writer := context.WithValue(ctx, deleteRaceRole{}, "stale")
+			write := func(ctx context.Context) error {
 				var err error
 				if kind == "repoint" {
-					_, err = f.api.UpdateDeviceType(writer, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("target")})
+					_, err = f.api.UpdateDeviceType(ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("target")})
 				} else {
-					_, err = f.api.UpdateDevice(writer, "moving", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("dt-b")})
+					_, err = f.api.UpdateDevice(ctx, "moving", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("dt-b")})
 				}
-				done <- err
-			}()
+				return err
+			}
+			done := make(chan error, 1)
+			go func() { done <- write(context.WithValue(ctx, deleteRaceRole{}, "stale")) }()
 			deleteRacePID(t, ctx, reached)
 
 			// The binding changes after the writer read it.
@@ -128,10 +129,11 @@ func TestStaleBindingBesideAV118RepointPostgres(t *testing.T) {
 			old := db.Begin()
 			require.NoError(t, old.Error)
 			defer old.Rollback()
-			oldPID := backendPID(t, old)
+			oldPID := unitBackend(t, old)
 			require.NoError(t, old.Exec(`SELECT id FROM "device-management".device_profiles WHERE id = ? FOR NO KEY UPDATE`, *current).Error)
 			resume()
-			require.True(t, blockedOrDone(t, f.mgr.Database, oldPID, done), "the writer must meet the current profile")
+			// Without the check on the binding it waits here, in the trigger, holding the row.
+			blockedOrDone(t, f.mgr.Database, oldPID, done)
 			if kind == "repoint" {
 				err = old.Exec(`UPDATE "device-management".device_types SET updated_at = now() WHERE id = ?`, d.DeviceTypeId).Error
 			} else {
@@ -140,7 +142,12 @@ func TestStaleBindingBesideAV118RepointPostgres(t *testing.T) {
 			require.False(t, rdb.IsDeadlock(err), "the v1.18 re-point was the deadlock victim: %v", err)
 			require.NoError(t, err)
 			require.NoError(t, old.Commit().Error)
-			require.NoError(t, awaitResult(t, ctx, done, kind))
+			stale := ErrDeviceTypeMoved
+			if kind == "repoint" {
+				stale = ErrDeviceTypeProfileMoved
+			}
+			require.ErrorIs(t, awaitResult(t, ctx, done, kind), stale)
+			require.NoError(t, write(ctx), "the same call after a reread")
 			require.Zero(t, deadlocks.Load(), "a writer that locked the row before its current profile was a deadlock victim")
 
 			var after Device
@@ -164,11 +171,11 @@ func TestUnitTimeoutIsTransactionLocalPostgres(t *testing.T) {
 	held, _ := holdDeviceRow(t, f.api, f.ctx, id)
 	defer held.Rollback()
 	require.NoError(t, f.mgr.DB(f.ctx).Connection(func(conn *gorm.DB) error {
-		pid := backendPID(t, conn)
+		pid := unitBackend(t, conn)
 		show := func() string {
 			var v string
 			require.NoError(t, conn.Raw("SHOW lock_timeout").Scan(&v).Error)
-			require.Equal(t, pid, backendPID(t, conn), "same pooled connection")
+			require.Equal(t, pid, unitBackend(t, conn), "same pooled connection")
 			return v
 		}
 		require.Equal(t, "0", show())
@@ -226,7 +233,7 @@ func TestUnitRetryHonoursCancellationPostgres(t *testing.T) {
 				done <- err
 			}()
 			if at == "wait" {
-				waitBlockedBy(t, f.mgr.Database, backendPID(t, held), "%devices%")
+				waitBlockedBy(t, f.mgr.Database, unitBackend(t, held), "%devices%")
 			} else {
 				awaitSignal(t, refused, "the credential refusal")
 			}

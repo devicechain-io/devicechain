@@ -47,7 +47,7 @@ func TestParentHeldWritersYieldToPurgePostgres(t *testing.T) {
 			func(f *pgFixture, ctx context.Context) error {
 				_, err := f.api.UpdateDeviceType(ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("gone")})
 				return err
-			}, errDevicesBusy},
+			}, errDeviceOfTypeBusy},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newPgFixture(t)
