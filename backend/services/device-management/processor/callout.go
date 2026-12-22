@@ -166,8 +166,9 @@ type CalloutResponder struct {
 
 	// pin, when set, refuses a certificate connect whose request was not signed by a live broker
 	// server. See WithIssuerPin.
-	pin           *IssuerPin
-	renewalBroker *nats.Conn
+	pin               *IssuerPin
+	renewalBroker     *nats.Conn
+	publisherObserver *nats.Conn
 
 	// sessions caps the distinct client-id discriminators one device may connect with, and
 	// connects how often one device may connect; both nil when off. See WithSessionBounds and

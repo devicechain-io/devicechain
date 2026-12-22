@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,9 +159,21 @@ func testCoordinator(s *Store) *Coordinator {
 		return v
 	}, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
 	c.canEnforce = true
+	c.capable = scannedCapabilities(c)
 	c.discovery = newDiscoveryFixture(c, s.db.Database)
 	return c
 }
+
+// scannedCapabilities answers from the scanner the test installs last, for
+// the named areas only.
+func scannedCapabilities(c *Coordinator) cr.Capabilities {
+	return func(ctx context.Context, tenant string, areas ...string) cr.Census {
+		v := c.scan(ctx, tenant, "")
+		v.Blockers = slices.DeleteFunc(v.Blockers, func(b cj.ReadinessBlocker) bool { return !slices.Contains(areas, b.Area) })
+		return v
+	}
+}
+
 func requested(tenant string) ControlRequest {
 	return ControlRequest{Tenant: tenant, Target: control.ModeEnforce, RequestID: "one", Reason: "  fixture  ", Actor: "operator", ExpectedRevision: 1, ExpectedEffectiveRevision: 1}
 }
@@ -888,7 +901,7 @@ func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
 }
 
 func TestActivationTakeoverLosesRouteExclusion(t *testing.T) {
-	for _, steps := range []int{1, 2, 3, 4, 5} {
+	for _, steps := range []int{1, 2} {
 		t.Run(fmt.Sprint(steps), func(t *testing.T) {
 			c, in := placedCoordinatorFixture(t)
 			ctx := t.Context()
@@ -899,23 +912,31 @@ func TestActivationTakeoverLosesRouteExclusion(t *testing.T) {
 			}
 			before, err := c.Status(ctx, in.Tenant)
 			require.NoError(t, err)
-			require.False(t, before.Active)
 			c = testCoordinator(c.store)
 			c.worker = "replacement"
-			c.scan = func(context.Context, string, string) cr.Census {
-				v := cleanCensus()
-				v.Evidence[cj.DeviceManagement].Routes[0].Subject = "device type meter changed to HTTP_PULL"
-				return v
-			}
-			c.owners = func(context.Context, cr.Census, cj.ActivationProof, cr.Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
-				t.Fatal("owner called without a route fence")
-				return cj.ActivationReceipt{}, errActivationFenced
-			}
+			c.scan = withoutRoute(c.scan)
+			OnOwnerCallForTest(c, func() { t.Fatal("owner called without a route fence") })
 			require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
 			after, err := c.Status(ctx, in.Tenant)
 			require.NoError(t, err)
 			require.Equal(t, before.Phase, after.Phase)
 			require.False(t, after.Active)
+			var n int64
+			require.NoError(t, c.store.sys(ctx).Model(&deliveryRecovery{}).Count(&n).Error)
+			require.Zero(t, n)
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		steps   int
+		partial bool
+	}{
+		{"commit", 3, false}, {"partial ACK", 3, true}, {"ACK", 4, false},
+		{"release", 5, false}, {"partial RELEASE", 5, true}, {"completed", 6, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, in := placedCoordinatorFixture(t)
+			checkRestrictedRecovery(t, c, in, tc.steps, tc.partial)
 		})
 	}
 }
