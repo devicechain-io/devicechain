@@ -516,6 +516,14 @@ stage_claims_journal() {
     TestClaimsV20DM{RequiresReadCommitted,HoldPendingStopsOtherPods,HoldCancelRacesCommit,HoldWritersDoNotDeadlock} \
     TestClaimsV20DM{WriteDoesNotSendAnotherHeldKey,HeldKeyWritersDoNotDeadlock,ConfigurationRevisionGuard} \
     TestClaimsV20DM{ConfigurationGuardMigration,ReadinessNamesTheGuard} \
+    TestClaimsV20DM{RouteExclusionPostgres,RouteClosureWaitsForWriterPostgres,RouteClosureWaitsForDeliveryPostgres} \
+    TestClaimsV20DM{RouteWriterReadsAfterTheLockPostgres,RouteFenceDormantPostgres,RouteCancelledDeliveryHoldsTheRoutePostgres} \
+    TestClaimsV20DM{RouteDeletedTypeStaysDeletedPostgres,ProfileNeverOutlivesItsTypePostgres,RouteSettleAgreesWithReadinessPostgres} \
+    TestClaimsV20DM{DefinitionNeverOutlivesItsProfilePostgres,DeletedParentStaysDeletedPostgres,TypeNeverOutlivesItsProfilePostgres} \
+    TestClaimsV20DM{ProfileDeleteWaitIsBoundedPostgres,ReviewNeverOutlivesItsProfilePostgres,OrphanRepairPostgres} \
+    TestClaimsV20DM{TypeRepointsDoNotDeadlockPostgres,StaleRetypeDoesNotDeadlockPostgres,StaleRetypeIsRefusedPostgres} \
+    TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
+    TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
     TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
