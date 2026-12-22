@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -32,7 +34,23 @@ import (
 // revision, which is the source of truth; it logs and counts instead. It must be safe for
 // concurrent use.
 type DeviceDesiredPublisher interface {
-	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision)
+	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision) DesiredPublishResult
+}
+
+// DesiredPublishOutcome describes wire exit, never delivery to the device.
+type DesiredPublishOutcome uint8
+
+const (
+	DesiredPublishUnknown DesiredPublishOutcome = iota
+	DesiredNotSent
+	DesiredSentAndFlushed
+)
+
+// DesiredPublishResult carries the original socket for later clearance of
+// an uncertain write. The zero value has no proof of wire exit.
+type DesiredPublishResult struct {
+	Outcome DesiredPublishOutcome
+	Barrier messaging.PublishBarrier
 }
 
 // Reasons a device's configuration report is refused. They are the label values of the
@@ -92,7 +110,7 @@ const SystemActorDeviceSync = "system:device-sync"
 // delivery hold all defer delivery; the caller decides whether that is logged or returned.
 //
 // A build that closes routes holds DESIRED_CONFIGURATION's shared fence through publication
-// too, so a closure returns only once every delivery that passed it has been handed over.
+// too. The transaction alone cannot rule out a write still in the reconnect buffer.
 //
 // 🔴 THE FENCE MUST OUTLIVE THE PUBLISH. The broker writer ignores its caller's cancellation and
 // keeps only a deadline, so a publish can start after the request that asked for it was
@@ -104,6 +122,18 @@ func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev 
 	if !attributeClaimsEnabled && !routeExclusionEnabled {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
+	}
+	// A refused fence never reached the writer. After entry to the
+	// publisher, require positive evidence even on panic or rollback.
+	result := DesiredPublishResult{Outcome: DesiredNotSent}
+	if routeExclusionEnabled {
+		tenant, ok := core.TenantFromContext(ctx)
+		boot := api.desiredPublishes
+		if !ok || tenant == "" || core.IsSystemContext(ctx) || boot == nil {
+			return errControlDeferred
+		}
+		boot.enter(tenant)
+		defer func() { boot.finish(tenant, result) }()
 	}
 	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
 	defer cancel()
@@ -117,7 +147,13 @@ func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev 
 				return err
 			}
 		}
-		api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
+		result = DesiredPublishResult{}
+		result = api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
+		// publishCtx deliberately ignores the caller's cancellation. Keep
+		// the original barrier even if the detached call returned success.
+		if result.Outcome == DesiredSentAndFlushed && (ctx.Err() != nil || publishCtx.Err() != nil) {
+			result.Outcome = DesiredPublishUnknown
+		}
 		return nil
 	}, fencedTxOptions(db, attributeClaimsEnabled)...)
 }

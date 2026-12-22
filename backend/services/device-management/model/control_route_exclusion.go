@@ -397,8 +397,8 @@ func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 }
 
 // CloseDeviceRoute starts refusing the route for the context's tenant. When it returns, every
-// write that opened the route has committed, and no later one can; a desired configuration
-// that passed the fence has been handed to the broker. A record already closing or closed
+// write that opened the route has committed, and no later one can; a failed desired publish
+// may still be buffered on its original connection. A record already closing or closed
 // under the current binding is returned as it is. One left by an earlier placement or
 // incarnation is restarted at a new generation: the refusal never lapses.
 func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason string) (DeviceRouteExclusion, error) {
@@ -437,8 +437,8 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 // keeps any new one from being written by this release; the operator moves the rest off
 // HTTP_PULL. A pod of the previous release ignores the record and can add one meanwhile, so
 // the count need not fall while one runs; the closure then stays CLOSING, which proves
-// nothing. DESIRED_CONFIGURATION has nothing to count: the closure itself waited for every
-// delivery in flight, through its handoff to the broker.
+// nothing. For DESIRED_CONFIGURATION a pending local handoff vetoes settlement.
+// This is not yet evidence from every publisher boot.
 //
 // A document already handed to the broker may still arrive. Neither this record nor anything
 // else in this service can recall it; activation reports it as earlier deliveries that may
@@ -452,6 +452,11 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 			// A record that no longer matches its digest is no evidence; say so rather than
 			// report a settled closure readiness will refuse.
 			if err := row.verifyClosed(); err != nil {
+				return err
+			}
+		}
+		if route == RouteDesiredConfiguration {
+			if err := api.checkDesiredSettlement(b.tenant); err != nil {
 				return err
 			}
 		}

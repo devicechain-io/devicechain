@@ -485,6 +485,13 @@ spec:
               value: {{ mul (int (get $areaCfg "evidenceSpoolMiB" | default 320)) 1048576 | quote }}
             {{- end }}
             {{- if eq $area "device-management" }}
+            {{- if $owner }}
+            - name: DC_PUBLISHER_OBSERVER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.calloutSecret" $root | quote }}
+                  key: observerPassword
+            {{- end }}
             {{- range $env, $key := dict "DC_CALLOUT_ISSUER_SEED" "issuerSeed" "DC_CALLOUT_XKEY_SEED" "xkeySeed" }}
             - name: {{ $env }}
               valueFrom:
@@ -578,6 +585,9 @@ spec:
             {{- end }}
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
+            {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_PUBLISHER_OBSERVER_PASSWORD" }}
+            {{- fail "extraEnv cannot replace the publisher observer credential" }}
             {{- end }}
             {{- if and (or $owner $issuer) (has (toString (get $e "name")) (list "DC_OWNER_DM_ACCOUNT" "DC_OWNER_CD_ACCOUNT" "DC_OWNER_POD_NAME")) }}
             {{- fail "extraEnv cannot replace an owner enrolment identity" }}

@@ -566,7 +566,15 @@ func TestIntegrationAnalyticsConnectionLimitBinds(t *testing.T) {
 	require.Contains(t, err.Error(), "too many connections")
 
 	// The cap is not a permanent lockout: releasing the connection releases the slot.
+	// Close returns once the client side is closed; the server backend exits, and frees the
+	// slot, a moment later. Wait for that exact backend to be gone, then connect once.
+	pid := int64(held.PgConn().PID())
 	require.NoError(t, held.Close(ctx))
+	require.Eventuallyf(t, func() bool {
+		var live int
+		require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_stat_activity WHERE pid = ?`, pid).Scan(&live).Error)
+		return live == 0
+	}, 10*time.Second, 50*time.Millisecond, "backend %d of the closed connection never exited", pid)
 	again, err := pgx.Connect(ctx, analyticsDSN(t, role))
 	require.NoError(t, err, "the slot was not returned when the connection closed")
 	defer func() { _ = again.Close(ctx) }()

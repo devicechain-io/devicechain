@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -129,6 +130,37 @@ func TestPurgeDeadlockHasNoLastingVictimPostgres(t *testing.T) {
 					}
 				}))
 				t.Cleanup(func() { _ = queries.Remove("test:victim-writer") })
+				// The locking query is not reached by an attempt that finds its device already gone
+				// (the purge can commit before the second attempt begins), so attempts are counted at
+				// a point every one of them passes: a statement in a new transaction. A statement
+				// outside any transaction, such as the lookup before the retry loop, is not an attempt.
+				var txMu sync.Mutex
+				transactions := map[any]bool{}
+				count := func(tx *gorm.DB) {
+					if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); !inTx || tx.Statement.Context.Value(racing{}) == nil {
+						return
+					}
+					txMu.Lock()
+					transactions[tx.Statement.ConnPool] = true
+					txMu.Unlock()
+				}
+				cbs := f.mgr.Database.Callback()
+				for _, c := range []struct {
+					name        string
+					add, remove func(string) error
+				}{
+					{"query", func(n string) error { return cbs.Query().Before("gorm:query").Register(n, count) }, func(n string) error { return cbs.Query().Remove(n) }},
+					{"row", func(n string) error { return cbs.Row().Before("gorm:row").Register(n, count) }, func(n string) error { return cbs.Row().Remove(n) }},
+					{"raw", func(n string) error { return cbs.Raw().Before("gorm:raw").Register(n, count) }, func(n string) error { return cbs.Raw().Remove(n) }},
+					{"create", func(n string) error { return cbs.Create().Before("gorm:create").Register(n, count) }, func(n string) error { return cbs.Create().Remove(n) }},
+					{"update", func(n string) error { return cbs.Update().Before("gorm:update").Register(n, count) }, func(n string) error { return cbs.Update().Remove(n) }},
+					{"delete", func(n string) error { return cbs.Delete().Before("gorm:delete").Register(n, count) }, func(n string) error { return cbs.Delete().Remove(n) }},
+				} {
+					id := "test:victim-attempts-" + c.name
+					require.NoError(t, c.add(id))
+					remove := c.remove
+					t.Cleanup(func() { _ = remove(id) })
+				}
 
 				plan, err := tenantpurge.Classify(system, sys)
 				require.NoError(t, err)
@@ -201,7 +233,10 @@ func TestPurgeDeadlockHasNoLastingVictimPostgres(t *testing.T) {
 					require.NoError(t, writeErr)
 				} else {
 					require.Equal(t, 1, sweeps)
-					require.Greater(t, attempts, 1, "the write starts again")
+					txMu.Lock()
+					started := len(transactions)
+					txMu.Unlock()
+					require.Greater(t, started, 1, "the write starts again")
 					// What it names is gone by then, or it is still held.
 					var refused *InvalidArgumentError
 					require.True(t, answersStaleWrite(writeErr) || errors.As(writeErr, &refused) || errors.Is(writeErr, gorm.ErrRecordNotFound), "got %v", writeErr)

@@ -44,11 +44,20 @@ const gateTenant = "acme"
 // returns the manager with the server's client URL (for the stub's own connection).
 func startGateNats(t *testing.T) (*messaging.NatsManager, string) {
 	t.Helper()
+	manager, srv := startGateNatsServer(t, nil)
+	return manager, srv.ClientURL()
+}
+
+func startGateNatsServer(t *testing.T, trace natsserver.Logger) (*messaging.NatsManager, *natsserver.Server) {
+	t.Helper()
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: dctest.JetStreamStoreDir(t),
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if trace != nil {
+		srv.SetLoggerV2(trace, false, true, false)
 	}
 	go srv.Start()
 	if !srv.ReadyForConnections(10 * time.Second) {
@@ -76,7 +85,7 @@ func startGateNats(t *testing.T) (*messaging.NatsManager, string) {
 		t.Fatalf("start nats manager: %v", err)
 	}
 	t.Cleanup(func() { _ = nmgr.Stop(context.Background()) })
-	return nmgr, srv.ClientURL()
+	return nmgr, srv
 }
 
 // sliceReader hands out its messages in order and then reports the end of the stream.

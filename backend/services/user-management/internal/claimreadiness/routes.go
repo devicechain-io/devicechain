@@ -16,12 +16,20 @@ var excludedRoutes = []struct{ route, owner, area, setting string }{
 	{"MARK_COMMAND_SENT", cj.CommandDelivery, cj.CommandDelivery, "command:claim (markCommandSent)"},
 	{"CONFIRM_COMMAND_DISPATCH", cj.CommandDelivery, cj.CommandDelivery, "command:claim (confirmCommandDispatch)"},
 	{"HTTP_PULL", cj.DeviceManagement, cj.CommandDelivery, "device type commandChannel HTTP_PULL and pullCommands claims"},
-	{"LORAWAN", cj.DeviceManagement, cj.CommandDelivery, "LoRaWAN integration downlink connector"},
-	{"LWM2M", cj.DeviceManagement, cj.CommandDelivery, "LwM2M security.identities tenant binding"},
-	{"SPARKPLUG", cj.DeviceManagement, cj.CommandDelivery, "Sparkplug source commands for the tenant"},
+	{"LORAWAN", cj.CommandDelivery, cj.CommandDelivery, "LoRaWAN integration downlink connector"},
+	{"LWM2M", cj.CommandDelivery, cj.CommandDelivery, "LwM2M security.identities tenant binding"},
+	{"SPARKPLUG", cj.CommandDelivery, cj.CommandDelivery, "Sparkplug source commands for the tenant"},
 	{"OTA", cj.DeviceManagement, "update-management", "update assignments and outstanding download grants"},
 	{"MQTT5", cj.DeviceManagement, "event-sources", "MQTT 5 device sessions and queued downlinks"},
 	{"DESIRED_CONFIGURATION", cj.DeviceManagement, cj.DeviceManagement, "profile configuration and stored desired revisions"},
+}
+
+// Device-management still supplies the operator's inventory counts. Only
+// command-delivery can attest an adapter exclusion. Never accept a positive
+// assertion or an empty report from the former owner as a diagnostic.
+func adapterDiagnostic(owner string, v cj.RouteEvidence) bool {
+	return owner == cj.DeviceManagement && !v.Excluded && v.Subject != "" &&
+		(v.Route == "LORAWAN" || v.Route == "LWM2M" || v.Route == "SPARKPLUG")
 }
 
 func (c Census) RouteBlockers(tenant string) []cj.ReadinessBlocker {
@@ -29,6 +37,13 @@ func (c Census) RouteBlockers(tenant string) []cj.ReadinessBlocker {
 	for _, r := range excludedRoutes {
 		e := c.Evidence[r.owner]
 		subject := r.setting
+		if dm := c.Evidence[cj.DeviceManagement]; tenant != "" && dm.Tenant == tenant {
+			for _, v := range dm.Routes {
+				if v.Route == r.route && adapterDiagnostic(cj.DeviceManagement, v) {
+					subject = v.Subject
+				}
+			}
+		}
 		matches := 0
 		clear := false
 		if tenant != "" && e.Tenant == tenant {
@@ -56,7 +71,7 @@ func (c Census) unrecognizedRoutes() []cj.ReadinessBlocker {
 	var out []cj.ReadinessBlocker
 	for _, owner := range slices.Sorted(maps.Keys(c.Evidence)) {
 		for _, v := range c.Evidence[owner].Routes {
-			known := false
+			known := adapterDiagnostic(owner, v)
 			for _, r := range excludedRoutes {
 				known = known || (r.owner == owner && r.route == v.Route)
 			}

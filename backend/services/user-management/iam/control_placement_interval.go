@@ -72,7 +72,7 @@ func protectInterval(tx *gorm.DB, row journalRequest, place activationPlace) err
 }
 
 // continuous reports whether the request's pinned placement still holds: the plain group and
-// generation comparison, and, where placement is authoritative, an unbroken interval on the same
+// generation comparison, and, where placement is authoritative, a protected, unbroken interval on the same
 // route that began no later than the pin and no later than the request's epoch. Missing history
 // is never continuity.
 func (row journalRequest) continuous(tx *gorm.DB, place activationPlace) (bool, error) {
@@ -83,7 +83,7 @@ func (row journalRequest) continuous(tx *gorm.DB, place activationPlace) (bool, 
 		return true, nil
 	}
 	var n int64
-	err := tx.Model(&controlPlacementInterval{}).Where(`tenant_id = ? AND incarnation = ? AND broken_generation IS NULL
+	err := tx.Model(&controlPlacementInterval{}).Where(`tenant_id = ? AND incarnation = ? AND broken_generation IS NULL AND protected
 		AND vpartition = ? AND shard_group = ? AND from_generation <= ? AND first_epoch <= ?`,
 		row.TenantId, row.Incarnation, place.VPartition, row.PlacementGroup, row.PlacementEpoch, row.Epoch).Count(&n).Error
 	return n == 1, err

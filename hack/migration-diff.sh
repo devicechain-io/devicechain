@@ -573,7 +573,7 @@ stage_claims_journal() {
     TestClaimsV20{PolicyRevisionConstraintsAndOldWriter,UMCrashReplayAndTenantErasure,CoordinatorUsesTheDurableSigner} \
     TestClaimsV20{OldPolicyWriteStopsAnOpenActivation,PolicyEpochGuard,LegacyInstanceInsertWaitsForPrepare} \
     TestClaimsV20{LegacyPolicyIsolation,PolicyEpochBusyMigration,PolicyEpochMigrationPurgeOrder} \
-    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery,DeliveryHoldRecovery,DeliveryDeadlineOnASlowPod}
+    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery,DeliveryHoldRecovery,DeliveryDeadlineOnASlowPod,RestrictedRecovery}
   run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' \
     TestClaimsV20ActivationSigner{FirstKey,Registry,Journal,OldPod}Postgres
 
@@ -602,6 +602,7 @@ stage_claims_journal() {
   claims_fixture_witnesses backend/services/command-delivery
   local cd_witnesses=(
     TestClaimsV20CDConsumeStartBudgetPostgres
+    TestClaimsV20CDExternal{HistoryPostgres,PurgePostgres,RollbackPostgres}
     TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
     TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
     TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}

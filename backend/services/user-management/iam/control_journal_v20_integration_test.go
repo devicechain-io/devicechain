@@ -415,4 +415,33 @@ func TestClaimsV20DeliveryDeadlineOnASlowPod(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, completeActivation, status.Phase)
 	})
+	t.Run("abort", func(t *testing.T) {
+		ctx := t.Context()
+		s, db, key := slowPodStore(t)
+		c := testCoordinator(s)
+		installAbortOwners(c, db)
+		opened, err := c.Request(ctx, requested(key.tenant))
+		require.NoError(t, err)
+		for range 2 {
+			require.NoError(t, c.Resume(ctx))
+		}
+		_, err = c.Abort(ctx, ControlAbort{Tenant: key.tenant, RequestID: opened.RequestID, ExpectedEpoch: opened.Epoch,
+			ExpectedIncarnation: opened.Incarnation, Actor: "second operator", Reason: "cancel change"})
+		require.NoError(t, err)
+		require.NoError(t, c.Resume(ctx), "both readbacks must be in time")
+		var row journalRequest
+		require.NoError(t, db.Take(&row).Error)
+		require.Equal(t, abortedActivation, row.Phase)
+	})
+}
+
+func TestClaimsV20RestrictedRecovery(t *testing.T) {
+	for _, steps := range []int{5, 6} {
+		t.Run(strconv.Itoa(steps), func(t *testing.T) {
+			s, db, key := claimsStore(t, false)
+			_, err := s.EnsurePlacement(t.Context(), 4)
+			require.NoError(t, err)
+			checkRestrictedRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant), steps, steps == 5)
+		})
+	}
 }

@@ -33,6 +33,7 @@ every ID already on `main`.
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
 | 20270413000051 | command-delivery | durable route exclusion records |
 | 20270413000100 | device-management | durable route exclusion records |
+| 20270415000001 | command-delivery | external grant history |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -416,7 +417,7 @@ request retains its own ID, epoch, revision and ACK fields.
 
 ## Command publisher boots
 
-The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Endorsement remains asynchronous. In a stamped deployment with the census enabled, a separate startup challenge over the enrolment TLS channel checks the projected credential, the exact running image and container, and the node UID before and after proof of key possession. Only this check permits a not-yet-ready command pod. It issues no endorsement and uses no registry signing key. The process retries a refusal for 45 seconds within one startup, then exits. The process signs its own start time with the rest, and the companion row keeps it. Two reviews in a row can still read the previous container from the API just after a restart, so the registered container ID can be the wrong one. The start time decides later whether an ended container was this process. Such a process cannot be endorsed under its real container, so the pod needs another restart before it can take part in activation. The node UID comes from the TokenReview, which carries it from Kubernetes 1.30. dcctl refuses the census on an older cluster before it changes anything. The immutable companion row commits with the boot. It disappears with the parent and never backfills an old registration. The release column records the deployed image reference, including a per-area override.
+The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Endorsement remains asynchronous. In a stamped deployment with the census enabled, a separate startup challenge over the enrolment TLS channel checks the projected credential, the exact running image and container, and the node UID before and after proof of key possession. Only this check permits a not-yet-ready command pod. It issues no endorsement and uses no registry signing key. The process retries a refusal for 45 seconds within one startup, then exits. The process signs its own start time with the rest, and the companion row keeps it. The process reads its own full runtime ID from the Linux cgroup leaf. Both reviews must match that ID, even for containers that started in the same second. A private cgroup namespace that hides the leaf or an unrecognised runtime prevents startup in this mode. Qualify runtime visibility before enabling the census. The node UID comes from the TokenReview, which carries it from Kubernetes 1.30. dcctl refuses the census on an older cluster before it changes anything. The immutable companion row commits with the boot. It disappears with the parent and never backfills an old registration. The release column records the deployed image reference, including a per-area override.
 
 PREPARE commits before DRAIN enumerates the registry. Match rows to the live census and require a separate signed HANDOFFS_CLEAR per key, including after a container restart under the same UID. Recheck the set before COMMIT. A later boot cannot win a staged claim because its first UPDATE follows its registration and takes the shared side of the stage lock in the trigger. Post-commit ACK relies on the authorized decision and the continuous stage fence. The v1.18 bridge needs no registration to deliver in SHADOW and independently blocks activation. Before arming, legacy publishers must also have retired.
 
@@ -428,7 +429,7 @@ The operator census is not connected to these operations yet. No timer, purge or
 
 1. The command owner starts a look against the exact registration in the primary database. It returns a unique look ID. No lock spans remote calls. Each attempt has 30 seconds on the database clock. A missing result, including a crash during the attempt, invalidates the pair.
 2. The census must read the registered node and confirm it is reachable and Ready, even when the pod UID is absent. Require a complete pod inventory, unambiguous pod termination, or a restart with a verified different live process key in the current container. Another registration alone cannot identify the live key. Derive the expected ordinals and pod UIDs from the stable dc-nats StatefulSet and its pods. Refuse missing permissions, uncertain membership or unhealthy nodes.
-3. Device-management uses its existing system connection. Match every expected ordinal to a distinct server and read its whole CONNZ list for the exact name `command-delivery/<boot ID>`. Pages overlap by connection ID, because a connection that leaves moves the later ones down and an offset alone can step over one. A missing or partial answer blocks clearance. Submit failures too, so a reconnect or an incomplete look resets the pair.
+3. Device-management uses the census observer's own system connection. Match every expected ordinal to a distinct server and read its whole CONNZ list for the exact name `command-delivery/<boot ID>`. Pages overlap by connection ID, because a connection that leaves moves the later ones down and an offset alone can step over one. A missing or partial answer blocks clearance. Submit failures too, so a reconnect or an incomplete look resets the pair.
 4. Wait at least one minute from the end of the first clean observation before starting the second. Repeat both checks. A change of node UID, broker pod UID or server ID resets the pair, and so does a node lease that was not renewed between the looks. The owner deletes only the locked registration and records both observations and database timestamps together as OBSERVED. A retry after a lost commit response leaves that audit intact.
 
 Every step reads the committed registration under a row lock. A process that lost the answer to its insert adds the same key again and deletes it in one transaction: a review never sees that row, and each side waits for the other. A registration that reads differently from the one on record, for example after a release that describes it differently, restarts the pair. Records of processes that removed their own registration go when the next look starts. A node deleted for good cannot be read, so its boots stay blocked until a ruling says what evidence replaces it.
@@ -521,6 +522,29 @@ does not touch the broker's own claims (sweep, nudge, publish retry, batch
 members), HTTP pull and reclaim, MQTT 5 writes from a queue, or reserved
 handoff. HTTP_PULL and MQTT5 keep their own exclusion requirements below,
 and nothing in this record satisfies them.
+
+**External grant history.** Command-delivery owns the LORAWAN, LWM2M and
+SPARKPLUG exclusions. Device-management still describes configured openers
+for the administrator. Those counts cannot clear a route. All three require
+both command closures above, qualified senders and CLEAN history in the
+same readiness snapshot. The writer census still checks every replica.
+The broker's per-boot drain is independent.
+
+With enforcement compiled off there is no history read or write. With the
+fence enabled, a winning mark by token, confirmation or direct pull
+(including reclaim) records EXPOSED and advances the generation in the
+claim transaction. A terminal response, cancellation or expiry cannot
+recall the grant. If the local capture is unknown, any CLEAN evidence for
+that token in the store becomes UNKNOWN. Missing history is also UNKNOWN.
+
+`control_external_route_history` uses tenant token, placement group and
+epoch, and the completed local erasure epoch from the dispatch capture.
+A later signed activation must bind that floor to the user-management
+tenant row ID. Before anything may initialize CLEAN, user-management must
+guarantee monotonic purge epochs for each token. Only tenant creation with
+proof of qualified writers since the first generation may call
+`initializeCleanHistory`. No production caller exists. A migration or a
+move to a new placement cannot infer CLEAN from current commands.
 
 | Route | Delivery boundary |
 | --- | --- |
@@ -746,11 +770,14 @@ and release. Enforcing owners refuse legacy claims and excluded handoffs
 even if the route is configured later. A route the coordinator does not
 recognize, or one reported by the wrong owner, blocks as `ROUTE_UNRECOGNIZED`.
 
-A return to SHADOW is not unconditional. Once an activation is released, a
-lost exclusion does not stop the return. While the activation is still open it
-does: the coordinator refuses every further step, and the requested return
-waits behind that operation. It starts only when every exclusion is proven
-again, or through a signed ABORT once the owners can apply one (see below).
+Before COMMIT, lost exclusion stops ENFORCE. A queued return waits for
+exclusion to be proved again or for a signed ABORT and both readbacks.
+After COMMIT, loss of exclusion or writer participation fences the tenant
+even if ENFORCE already completed. Only the committed operation can finish
+under [both durable delivery holds](DELIVERY_HOLD.md), with qualified
+writers and its original proof and RELEASE. A queued SHADOW return then
+runs under the same placement fence. Both SHADOW releases and both verified
+lifts are required to clear it.
 
 The MQTT 5 listener asks device-management for the tenant's mode before it
 writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
@@ -798,7 +825,7 @@ Also before enforcement is switched on:
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
 * **Publisher clearance blocker: broker generations before the first look.** The two looks show that a dead publisher has no connection to the servers running now. They do not show which servers ran while it was alive. If a broker pod was replaced before the first look, a message that the publisher handed to the old server has no evidence here. Record the broker's StatefulSet, pod and server identities when a publisher registers, and require either the same servers at clearance or proof that the old one ended and its streams were taken over. Nothing in this build clears a row in production, so no row can be lost to this yet.
-* **Publisher clearance blocker: a dedicated observer login.** The route, gateway and leaf reports are granted to the shared broker system login. device-management uses it for the scan, and event-sources uses the same login, so it can read those reports too while the census is on. Give the scan its own system-account user with only these requests, and remove them from the shared login, before clearance is wired to an operator action.
+* Keep the census unavailable in dcctl until all enablement blockers close. Qualify node clock steps, runtime ID visibility, observer credential removal and broker continuity on the deployment targets. Only the dedicated observer may request route, gateway and leaf reports.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.
