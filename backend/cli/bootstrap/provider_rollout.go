@@ -20,9 +20,9 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/secrets"
-	"github.com/devicechain-io/dc-user-management/identity"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -35,6 +35,9 @@ import (
 var ErrAwaitingEnrollment = errors.New("private rollout ready. Complete provider enroll and separately authorized provider finalize, then repeat install without --temporary-file. For uncertain enrollment, compare provider resolve with the original incarnation and use provider recover if needed")
 
 type providerRollout struct {
+	brokerVersion                string
+	policyHistory, brokerHistory string
+
 	refs                 providerGenerations
 	previous             *providerRollout
 	firstRevision        int
@@ -256,7 +259,16 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 		report = r.adoption(ctx, run.inputs, keys[r.p.Project])
 	}
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
-		return adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
+		err := adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
+		if report.IsolationBroken {
+			return contradicts(err)
+		}
+		return err
+	}
+	// Run after the offline proof, which refuses even our own runtime
+	// sessions. Recheck on resume and before publication, never bootstrap.
+	if r.afterUpgrade() {
+		return r.verifyUpgradedDatabases(ctx, run, key, fp)
 	}
 	// An install in a restored lineage rechecks its databases on every pass, resume included.
 	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) && !r.fence.lifecycle.state.restoredInstall() {
@@ -284,10 +296,7 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	if err != nil {
 		return errCustody
 	}
-	account := identity.ProviderOperator{DB: run.um.db, Store: store, Issuer: p.Issuer, Callback: p.Callback, Client: p.Client, First: p.First, Operator: run.operator, Fingerprint: fp, Cluster: p.ClusterUID, Binding: p.binding()}
-	for _, managed := range p.Managed {
-		account.ManagedKids = append(account.ManagedKids, managed.Kids...)
-	}
+	account, _ := run.operators(store, fp)
 	if r.source != nil {
 		if account.VerifyUpgrade(ctx) != nil {
 			return errCustody
@@ -296,7 +305,7 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	}
 	// Authenticate the retained realm and its cluster before dispatch.
 	// An unfinished restore may still need private enrollment.
-	if account.Resolve(ctx, p.First, final, final, func(string) error { return nil }) != nil {
+	if account.VerifyAccount(ctx, final) != nil {
 		return errors.New("first provider enrollment not verified")
 	}
 	return nil
@@ -308,8 +317,13 @@ func (r *providerRollout) until(ctx context.Context, check func(context.Context)
 		if err := r.guard(ctx); err != nil {
 			return false, err
 		}
-		last = check(ctx)
-		return last == nil, nil
+		e := check(ctx)
+		// Keep the first contradiction. A later poll that did not get as
+		// far does not take it back. Only a complete check does.
+		if !contradicted(last) {
+			last = e
+		}
+		return e == nil, nil
 	})
 	if err != nil && last != nil {
 		return last
@@ -338,7 +352,9 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	if err := r.guard(ctx); err != nil {
 		return err
 	}
-	published := false
+	// published: both routes are already in place. verified: an earlier run also
+	// completed the receipt, so this run published nothing it could take back.
+	published, verified := false, false
 	if r.phase == providerPublishPhase {
 		if _, _, _, err = r.custody(ctx); err != nil {
 			return err
@@ -348,9 +364,16 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 		if err = r.start(ctx); err != nil {
 			return err
 		}
-		complete := r.last.Info.Status == release.StatusDeployed && r.fence.lifecycle.state.Operation.Phase != "withdrawing"
+		phase := r.fence.lifecycle.state.Operation.Phase
+		verified = phase == completedPhase
+		complete := r.last.Info.Status == release.StatusDeployed && phase != "withdrawing" ||
+			phase == completedPhase && r.handingOff() && r.record.Handoff == r.o.Request
 		for i, t := range r.routes {
 			obj, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
+			if verified && e != nil && !apierrors.IsNotFound(e) {
+				// Only a confirmed absence makes a completed publication incomplete.
+				return fmt.Errorf("%s could not be read. dcctl changed neither route. Repeat install", t.name)
+			}
 			if e != nil || r.record.UID[i] == "" || !r.routeOwner(obj, i) {
 				complete = false
 			}
@@ -370,12 +393,25 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 		return err
 	}
 	if published {
-		// A recheck that fails must also close both routes. A mistyped input file was
-		// refused above and leaves them alone: the pods stay pinned to their own inputs.
+		// Close what an unfinished publication opened. A console that an earlier run
+		// completed closes only when this run read something that contradicts the
+		// publication. An absent finalization receipt does. A check that could not
+		// finish, such as a lost database connection from the operator host, must not
+		// sign its users out, so report it instead. Both returns wrap the error, so it
+		// can never pass for the planned enrollment stop.
 		defer func() {
-			if err != nil {
-				err = errors.Join(err, r.withdraw(ctx))
+			if err == nil {
+				return
 			}
+			if verified && !contradicted(err) && !errors.Is(err, ErrAwaitingEnrollment) {
+				err = fmt.Errorf("published console recheck did not finish. Nothing it read contradicts the publication, so dcctl left both routes in place. Fix the cause and repeat install, or close them with provider uninstall: %w", err)
+				return
+			}
+			open := r.withdraw(ctx)
+			if verified && open == nil {
+				err = fmt.Errorf("published console no longer matches its publication, so dcctl closed both routes: %w", err)
+			}
+			err = errors.Join(err, open)
 		}()
 	}
 	if r.proof, err = r.gateway(ctx); err != nil {
@@ -421,13 +457,18 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 }
 
 func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(context.Context) error) (err error) {
+	if r.afterUpgrade() && r.signer == "" {
+		return errCustody
+	}
 	inventory, err := r.snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	r.workload = inventory.digest()
-	if r.phase == providerPublishPhase && r.record.Workload != r.workload {
-		return errors.New("published provider workload changed")
+	r.workload = inventory.publishedDigest()
+	if r.phase == providerPublishPhase {
+		if err := inventory.matchesPublication(r.record.Workload); err != nil {
+			return contradicts(err)
+		}
 	}
 	for _, service := range []providerInventory{inventory.identity, inventory.console} {
 		for _, ep := range service.endpoints {
@@ -471,7 +512,7 @@ func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(conte
 	if err = r.fence.lifecycle.complete(ctx, live); err != nil {
 		return err
 	}
-	if live.Operation.Kind == "rotate" {
+	if live.Operation.Kind == "rotate" || r.handingOff() && r.last.Info.Status == release.StatusPendingUpgrade {
 		return r.markDeployed(ctx)
 	}
 	return nil
@@ -556,7 +597,7 @@ func (r *providerRollout) boundary(ctx context.Context, open int) error {
 			t := r.routes[i]
 			obj, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
 			if e != nil || !r.routeOwner(obj, i) {
-				return fmt.Errorf("%s route ownership or configuration changed", t.name)
+				return refuse(e, fmt.Errorf("%s route ownership or configuration changed", t.name))
 			}
 			if err = r.accepted(obj, i, g); err != nil {
 				return err
@@ -569,6 +610,7 @@ func (r *providerRollout) boundary(ctx context.Context, open int) error {
 type privateInventory struct {
 	console, identity providerInventory
 	inputs            map[string]string
+	historical        map[string]string
 }
 
 func (r *providerRollout) snapshot(ctx context.Context) (privateInventory, error) {
@@ -580,6 +622,7 @@ func (r *providerRollout) snapshot(ctx context.Context) (privateInventory, error
 	s.console, err = r.rollout(ctx, providerService)
 	if err == nil {
 		s.inputs, err = r.inputVersions(ctx)
+		s.historical = map[string]string{"issuer-ca": r.policyHistory, "broker-config": r.brokerHistory}
 	}
 	return s, err
 }
@@ -603,11 +646,16 @@ func (r *providerRollout) unchanged(ctx context.Context, inventory privateInvent
 			return err
 		}
 	}
-	if r.source != nil && (!maps.Equal(inventory.identity.endpoints, now.identity.endpoints) || !maps.Equal(inventory.console.endpoints, now.console.endpoints)) {
+	if r.afterUpgrade() {
+		if err := providerReplicas(ctx, r.c.typed, r.p.Namespace, r.fence.lifecycle.state.Objects); err != nil {
+			return err
+		}
+	}
+	if (r.source != nil || r.afterUpgrade()) && (!maps.Equal(inventory.identity.endpoints, now.identity.endpoints) || !maps.Equal(inventory.console.endpoints, now.console.endpoints)) {
 		return errors.New("provider endpoint replaced after private verification")
 	}
 	if inventory.digest() != now.digest() {
-		return errors.New("provider workload or immutable inputs changed after private verification")
+		return contradicts(errors.New("provider workload or immutable inputs changed after private verification"))
 	}
 	if open == 0 {
 		if err := r.backendTLS(ctx, r.proof); err != nil {
@@ -686,7 +734,7 @@ func (r *providerRollout) publish(ctx context.Context, inventory privateInventor
 	if err = r.unchanged(ctx, inventory, 2); err != nil {
 		return err
 	}
-	if r.fence.lifecycle.state.Operation.Kind == "rotate" {
+	if r.fence.lifecycle.state.Operation.Kind == "rotate" || r.handingOff() {
 		return nil // keep v1.18 fenced until the completion CAS
 	}
 	return r.markDeployed(ctx)

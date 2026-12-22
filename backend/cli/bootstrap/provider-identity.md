@@ -59,8 +59,9 @@ or administrative privileges, and use four unrelated random passwords.
 Do not log SQL bind parameters on the fleet database while installing.
 Require certificate verification. Disable parameter logging for both normal
 and error statements. Before upgrading, verify `log_parameter_max_length = 0`
-and `log_parameter_max_length_on_error = 0` on existing runtime sessions,
-including v1.18 pools. Drain and reconnect any unverified pool and check the
+and `log_parameter_max_length_on_error = 0` on the Fleet owner login and existing runtime sessions,
+including v1.18 pools. Verify that `debug_print_parse`, `debug_print_rewritten`
+and `debug_print_plan` are all `off`. Drain and reconnect any unverified pool and check the
 new sessions before overlap. Disable plan logging (`auto_explain.log_min_duration = -1`
 when loaded), parameter auditing and SQL-logging proxies for provider and
 dcctl connections. Keep those protections in place.
@@ -355,12 +356,13 @@ request's routes, returns to private values and repeats verification.
 Publication stays pending through the final check. The receipt records the
 operation ID and both hostnames before either create. Each acknowledged
 route UID goes into the receipt before the Helm update. dcctl refuses a
-route with a different UID. A copied operation ID and matching spec
-cannot prove a lost acknowledgement. If a route is present without a recorded
-UID, close traffic externally, check the API audit log for the original create
-and have its owner resolve the ambiguity before retrying. Never delete by
-name alone. Withdrawal intent is recorded before either delete. Both preconditions
-protect against replacement or edits after the read.
+route with a different UID. If a crash prevented UID recording, keep traffic
+closed externally. Provider uninstall can recover the UID for withdrawal
+only after checking the expected name, owner, publication attempt and spec.
+If ownership is uncertain, check the named route in the API audit log and
+have its owner resolve the conflict. Finish the original request afterward.
+Withdrawal intent is recorded before either delete. UID and resource version
+preconditions protect against replacement or edits after the read.
 
 Provider Kubernetes writes have a five-second deadline and require a
 15-second reserve on the 60-second renewable Lease. A successor waits a full request window and
@@ -381,11 +383,49 @@ boundary immediately. Verify the old process has stopped before recovering
 the lease and retrying. Inspect both routes and Helm history. Never roll back
 or delete a pending record to force progress. A completed publication is
 rechecked in place. dcctl waits up to a minute for pods that are being
-replaced. A recheck that fails after its local files and serving certificates
-were accepted closes both routes, even when the cause is a lost connection
-from the operator host. Repeat install to publish again.
+replaced. A recheck that then fails has one of two results:
 
-Use provider uninstall to withdraw both routes by recorded UID. Never delete a route by name alone.
+- **It read something that contradicts the publication.** Examples are a
+  serving pod, image, template or endpoint that is not the published one, a
+  wrong BackendTLSPolicy, an enrollment or standing path that answers through
+  the Gateway, another signer or an overlapping route. dcctl closes the routes it
+  owns. Fix the cause and repeat install to publish again.
+- **It could not find out.** Examples are a lost connection, a timeout, a
+  cancelled run, an object the API server would not return, a workload that is
+  not ready, a 5xx answer or a database that does not answer. dcctl leaves both
+  routes in place and reports the cause, because a lost connection from the
+  operator host must not sign users out. This result does not say that the
+  console is sound. Repeat install until the recheck passes, or close the
+  console with provider uninstall. A refused operator file, a wrong adoption
+  key and a change to the first operator's own account are reported this way
+  too.
+
+The recheck stops at the first check that fails, so a later one may not have
+run. dcctl opens the escrow, matches the receipt and Secrets and verifies the
+databases before it takes the cluster lease. **A failure found there leaves the
+routes as they are, whatever it is.** That includes adoption row security that
+is off, an unexpected policy and, after an upgrade, an absent finalization
+receipt. Close the console with provider uninstall in that case, or by hand as
+described below if uninstall stops on the same failure. A missing route makes dcctl close
+its peer and publish both again. A run that fails before the receipt records
+completion tries to close what it published.
+
+Closing is best effort. It needs the API server and the cluster lease, so
+losing either can leave a route open. dcctl reports what it could not close.
+
+Use provider uninstall to withdraw both routes by recorded UID. Uninstall runs
+its own checks first, and a cause such as an unreachable API server or a
+conflicting object can stop it as well. Then close the console by hand:
+
+1. Block both hostnames at the load balancer, firewall or DNS in front of the
+   Gateway. This needs neither dcctl nor the receipt.
+2. Compare the UID of HTTPRoute `devicechain-fleet-issuer` and TLSRoute
+   `devicechain-fleet-console` with the receipt in ConfigMap
+   `fleet-provider-lifecycle`, or with their creation in the API audit log.
+   Never delete a route by name alone.
+3. Delete each route whose UID matches. Leave any other route to its owner.
+4. Fix the cause and repeat the same uninstall request. It accepts routes that
+   are already gone.
 
 Before publishing a new escrow, dcctl flushes and reopens the encrypted
 temporary file. It records the fingerprint in the immutable `fleet-provider-intent`
@@ -582,7 +622,7 @@ For a trust abort restore the issuer certificate and Gateway BackendTLSPolicy
 as needed. Every abort restarts the console, so for every credential the
 external issuer must pass live discovery and JWKS checks with the original CA
 and pins before the abort writes anything. Every abort requires both
-PostgreSQL parameter logging limits set to zero on the fleet runtime login,
+PostgreSQL parameter logging limits set to zero on the Fleet owner and runtime logins,
 and names them when it refuses.
 Under one held lease dcctl first proves, reading only, that nothing switched
 (both runtime logins accept their current passwords, the current adoption key
@@ -591,8 +631,9 @@ while the database excludes every switch by a cooperating dcctl writer: it
 holds, without waiting, the advisory lock a dcctl password change or the
 project row lock a dcctl adoption change holds until it commits, so a dcctl
 change still committing refuses the abort (as lock contention, named apart
-from a changed credential). A signer change serializes on the realm lock the
-signer read waits for. Every later dcctl writer checks the receipt and the
+from a changed credential). A signing abort takes a bounded ROW SHARE lock on
+`provider_realms` before reading the signer and holds it across the decision
+and the second proof. An open signing writer holds EXCLUSIVE and blocks the abort. Every later dcctl writer checks the receipt and the
 lease under its own lock. The hold does not bind a change made without the
 lock (the runtime role can ALTER its own password), and PostgreSQL releases it
 if the hold's session dies, which the hold reports. So after `aborting` the
@@ -684,7 +725,9 @@ Keep access closed until you finish the review. Use `resolve` and `grant` for ap
 
 ### Provider uninstall
 
-Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](https://docs.devicechain.io/deployment/fleet-manager#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim.
+Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](https://docs.devicechain.io/deployment/fleet-manager#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. Allow listing BackendTLSPolicy objects and reading the issuer CA ConfigMap.
+
+After an upgrade, use only the new dcctl for the provider console. Finish any upgrade before uninstall. Any rotation history, including an abort, prevents uninstall and reattachment. Leave the latest Helm revision in `pending-upgrade` while detached. Only dcctl should complete it after verifying the reattached console.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

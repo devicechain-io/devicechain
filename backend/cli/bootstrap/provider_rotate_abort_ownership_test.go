@@ -483,6 +483,18 @@ func TestProviderRotateAbortRecheck(t *testing.T) {
 			require.NoError(t, g.judgeRetired())
 		}
 	})
+	t.Run("signing-hold-spans-both-proofs", func(t *testing.T) {
+		g := newAbortRig(t, "signing")
+		g.drive("draining")
+		rechecked := false
+		g.onProof[4] = func() {
+			require.True(t, g.holding)
+			require.Equal(t, "aborting", g.state().Rotation.Step)
+			rechecked = true
+		}
+		require.NoError(t, g.abort())
+		require.True(t, rechecked)
+	})
 	t.Run("open-at-recheck", func(t *testing.T) {
 		g := newAbortRig(t, "identity-db")
 		g.drive("draining")
@@ -613,6 +625,34 @@ func TestProviderRotateAbortWaitsForDrain(t *testing.T) {
 	require.Positive(t, scaled)
 }
 
+// Exercise the real abort and hold dispatch even on runners without
+// PostgreSQL. The writer passed its last lease check and stays open until
+// the successor returns. Neither snapshot can see the uncommitted signer.
+func TestProviderSigningAbortLateCommit(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.drive("before-commit")
+	ctx, fence := t.Context(), g.f.r.fence
+	require.NoError(t, fence.claim.ReleaseChecked(ctx))
+	require.NoError(t, fence.acquire(ctx, g.o.Context))
+	x := g.aborter()
+	require.NoError(t, x.inspect(ctx))
+	holds := abortHolds{signing: func(context.Context, func(context.Context) error) error {
+		return provider.ErrSwitchLocked
+	}}
+	x.unswitched = func(ctx context.Context, decide func(context.Context) error) error {
+		return x.exclude(ctx, holds, decide)
+	}
+	err := x.held(ctx)
+	g.switched = true // the old transaction commits
+	require.NotContains(t, g.events, "receipt restoring")
+	require.Equal(t, "draining", g.state().Rotation.Step)
+	require.ErrorIs(t, err, errAbortLocked)
+	require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
+	for _, name := range g.staged() {
+		g.requireSecret(name, types.UID(name))
+	}
+}
+
 // The production dispatch: each credential's decision runs inside its own
 // hold, and each hold failure reads as what it is.
 func TestProviderRotateAbortHoldDispatch(t *testing.T) {
@@ -625,6 +665,12 @@ func TestProviderRotateAbortHoldDispatch(t *testing.T) {
 			defer func() { inside = false }()
 			return fn(ctx)
 		},
+		signing: func(ctx context.Context, fn func(context.Context) error) error {
+			got = append(got, "signing")
+			inside = true
+			defer func() { inside = false }()
+			return fn(ctx)
+		},
 		adoption: func(ctx context.Context, fn func(context.Context) error) error {
 			got = append(got, "adoption")
 			inside = true
@@ -632,7 +678,7 @@ func TestProviderRotateAbortHoldDispatch(t *testing.T) {
 			return fn(ctx)
 		},
 	}
-	for credential, want := range map[string]string{"identity-db": "password user-management", "fleet-db": "password fleet", "adoption": "adoption", "signing": "", "trust": ""} {
+	for credential, want := range map[string]string{"identity-db": "password user-management", "fleet-db": "password fleet", "adoption": "adoption", "signing": "signing", "trust": ""} {
 		got = nil
 		x := &rotationRun{o: ProviderRotateOptions{Credential: credential}}
 		decided := false

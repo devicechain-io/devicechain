@@ -45,12 +45,24 @@ type DatabaseReport struct {
 	Problems []string
 	// UnsafeLoggingSetting names a setting selected by the adoption guard.
 	UnsafeLoggingSetting string
+	// IsolationBroken is set only when the database answered and the answer
+	// shows that the adoption tables are not isolated: row security is off, a
+	// policy is not the pinned one, or the runtime login sees rows it must
+	// not. A failed read leaves it false.
+	IsolationBroken bool
 }
 
 func (r *DatabaseReport) check(ok bool, problem string) {
 	if !ok {
 		r.Problems = append(r.Problems, problem)
 	}
+}
+
+// isolation is check for a condition read from the database. Only an answer
+// marks the isolation as broken.
+func (r *DatabaseReport) isolation(err error, ok bool, problem string) {
+	r.check(err == nil && ok, problem)
+	r.IsolationBroken = r.IsolationBroken || err == nil && !ok
 }
 
 // VerifyDatabases inspects all four logins even when another fails. Never
