@@ -3107,14 +3107,20 @@ Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
 sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
 de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos.
+usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
+limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
+externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
+API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
 y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
-elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
+elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
+con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
-Si falta una respuesta de creación, consulta la auditoría de la API y abre
-la solicitud con --confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones
-conservan el Secret anterior. Omite --confirm-origin al reanudar o usar --abort.
+Si hay dudas sobre el origen de un Secret que se retirará en una rotación
+nueva, consulta la auditoría de la API y abre la solicitud con
+--confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones conservan el
+Secret anterior. Omite --confirm-origin al reanudar o usar --abort.
 
 ```
 dcctl fleet-manager provider rotate [flags]
