@@ -16,6 +16,10 @@
 #   hack/check-fleetpg-count.sh --self-test
 set -euo pipefail
 count_only=false
+# The [package, test] pairs of a failed package that have a run event and no result.
+unfinished='def unfinished: [.[] | select(.Action == "fail" and .Test == null) | .Package] as $broken
+	| ([.[] | select(.Action == "run") | [.Package, .Test]] - [.[] | select(.Action == "pass" or .Action == "fail" or .Action == "skip") | [.Package, .Test]])
+	| map(select(.[0] as $p | any($broken[]; . == $p)));'
 
 check() {
 	local prefix="${1:-TestFleetPG}" min="${2:-1}" exact_top="${3:-}" input passed failed skipped top
@@ -33,8 +37,11 @@ check() {
 		echo "FAIL: $failed failing test or package event(s) in the go test output" >&2
 		# The test output went into this pipe, so the CI log gets only what is printed here:
 		# the names, then what each failing test itself printed. Passwords in URLs are masked.
+		# A package that times out or crashes has no fail event for the test it stopped in, and
+		# the stack traces belong to that test: also print each test that started and never ended.
 		printf '%s\n' "$input" | jq -r 'select(.Action == "fail") | "  " + (.Test // ("package " + (.Package // "unknown")))' >&2
-		printf '%s\n' "$input" | jq -rj -s '[.[] | select(.Action == "fail") | [.Package, .Test]] as $failed
+		printf '%s\n' "$input" | jq -r -s "$unfinished"' unfinished[] | "  never finished: " + .[1]' >&2
+		printf '%s\n' "$input" | jq -rj -s "$unfinished"' ([.[] | select(.Action == "fail") | [.Package, .Test]] + unfinished) as $failed
 			| .[] | select(.Action == "output") | [.Package, .Test] as $from | select(any($failed[]; . == $from))
 			| .Output | select(startswith("=== ") | not) | gsub("://[^:/@\\s]+:[^@\\s]+@"; "://***@")' >&2
 		return 1
@@ -90,6 +97,17 @@ self_test() {
 	bad="$(printf '%s\n' "$bad" | check 2>&1 || true)"
 	if ! grep -qF 'the assertion message postgres://***@h/db' <<<"$bad"; then echo "SELF-TEST FAIL: the failing test's output was not printed" >&2; rc=1; fi
 	if grep -q 'hunter2\|passing noise' <<<"$bad"; then echo "SELF-TEST FAIL: a URL password or a passing test's output was printed" >&2; rc=1; fi
+	# A package that timed out: the test it was stuck in is named and its output printed, with
+	# passwords masked, and a finished test's output is not. A run that passed names nobody.
+	bad='{"Action":"run","Package":"x","Test":"TestFleetPGOne"}
+{"Action":"output","Package":"x","Test":"TestFleetPGOne","Output":"passing noise\n"}
+{"Action":"pass","Package":"x","Test":"TestFleetPGOne"}
+{"Action":"run","Package":"x","Test":"TestFleetPGStuck"}
+{"Action":"output","Package":"x","Test":"TestFleetPGStuck","Output":"panic: test timed out postgres://u:hunter2@h/db\n"}
+{"Action":"fail","Package":"x"}'
+	bad="$(printf '%s\n' "$bad" | check 2>&1 || true)"
+	if ! grep -qF 'never finished: TestFleetPGStuck' <<<"$bad" || ! grep -qF 'panic: test timed out postgres://***@h/db' <<<"$bad"; then echo "SELF-TEST FAIL: the test a package timed out in was not shown" >&2; rc=1; fi
+	if grep -q 'hunter2\|passing noise\|never finished: TestFleetPGOne' <<<"$bad"; then echo "SELF-TEST FAIL: a timeout printed a URL password or a finished test" >&2; rc=1; fi
 	# NEGATIVE CONTROL 5: empty and non-JSON input.
 	if printf '' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: empty input was accepted" >&2; rc=1; fi
 	if printf 'build failed\n' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: non-JSON input was accepted" >&2; rc=1; fi

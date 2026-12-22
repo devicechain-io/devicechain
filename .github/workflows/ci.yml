@@ -115,10 +115,11 @@ jobs:
       go_race_legs: ${{ steps.select.outputs.go_race_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       baseline_tag: ${{ steps.baseline.outputs.tag }}
-      # Whether the three `migrations` matrices run: true unless no changed file reaches a package
+      # Whether migration verification runs: true unless no changed file reaches a package
       # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
       # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
+      postgres_scope: ${{ steps.postgres.outputs.scope }}
       # Both fleet-runner legs use this selection. A push to main saves their caches.
       fleet_runner: ${{ steps.select.outputs.fleet_runner }}
       # Whether the tui-windows job runs: true unless the diff reaches nothing in backend/cli that the
@@ -143,6 +144,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+
+      - name: Classify PostgreSQL coverage
+        id: postgres
+        run: |
+          scope="$(python3 -I hack/ci-postgres-scope.py)"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
       - name: Discover services
         id: svc
@@ -1842,14 +1849,16 @@ jobs:
   # (hack/migration-diff.sh snapshot) so the diff shows a human what moved.
   # ---------------------------------------------------------------------------
   #
-  # 🔴 All parts inherit discover's migrations verdict on every event. The three migrations matrices run
+  # 🔴 All parts inherit discover's migrations verdict on every event. The migration matrices run
   # hack/migration-diff.sh verify, which compiles the Go roots in hack/ci-select.py and builds
   # the operand image. discover's `migrations` output is false only
   # when no changed file reaches a package those roots compile, nor deploy/images/timescaledb
-  # (hack/ci-select.py MIGRATION_ROOTS). Anything that runs everything — push, a go.mod, hack/,
-  # .github/, an unknown path, a selection error — runs them. ci-complete accepts the skip only
-  # when discover succeeded and said false. The first step below re-derives the package set with
-  # `go list` and fails if the selection's own graph has stopped covering it.
+  # (hack/ci-select.py MIGRATION_ROOTS). Anything that runs everything — a go.mod, hack/,
+  # .github/, an unknown path, a selection error — selects migration verification. ci-complete
+  # checks the results against the event and plan. The selection-watch step re-derives the package set with
+  # `go list` and fails if the selection's own graph has stopped covering it. A selected PR
+  # into main runs on the pinned PG16 image. The merge group and selected PRs into other
+  # branches also run PG17 and TimescaleDB next.
   migrations:
     name: migrations (PG16, ${{ matrix.part }})
     strategy: &migration-strategy
@@ -1933,6 +1942,7 @@ jobs:
       - id: verify
         name: migration-diff verify (PostgreSQL 16, the image the goldens came from)
         env:
+          MDIFF_EXPECT_PG_MAJOR: '16'
           MDIFF_REPORT_DIR: ${{ runner.temp }}/migration-diff
         run: hack/migration-diff.sh verify "${{ matrix.part }}"
 
@@ -1957,7 +1967,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # The PostgreSQL 17 half of what `migrations` used to run in series runs on its own
   # runner with the operand image and a separate container. Running beside PG16 takes the
-  # PG17 verify (about 12-15 minutes) off the longest path of every pull request. Every step
+  # PG17 verify (about 12-15 minutes) off the longest path of a full migration run. Every step
   # this half ran before it still runs, here; the checks that ran once (the selection watch,
   # the duplicate-index check) still run once, in `migrations`.
   # ---------------------------------------------------------------------------
@@ -1966,7 +1976,9 @@ jobs:
     strategy: *migration-strategy
     outputs: *migration-outputs
     needs: discover
-    if: needs.discover.outputs.migrations == 'true'
+    if: &migration-extra-if >-
+      needs.discover.outputs.migrations == 'true' &&
+      (needs.discover.outputs.postgres_scope == 'full' || needs.discover.outputs.postgres_scope == 'full-pr')
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -1989,12 +2001,9 @@ jobs:
       # schemas are byte-identical today, which is why this can be `verify`
       # against the committed goldens rather than a separate golden set.
       #
-      # It runs on EVERY pull request rather than only when the image directory
-      # changes, and that is the whole point — the failure this catches is a new
-      # migration that is fine on 16 and broken on 17, which lives in
-      # backend/services/**, nowhere near deploy/images/. Catching it at the
-      # cutover instead would mean discovering it as a pile of unrelated PRs to
-      # unpick.
+      # The merge group, nightly, dispatch and selected PRs into non-main bases
+      # exercise this image. That catches changes in backend/services/** that
+      # pass on 16 and fail on 17 even when the image directory is untouched.
       # The main-branch writer binds the archive SHA-256 to the build inputs in
       # the cache key. Check the matched key before handing any bytes to Docker.
       - &pg17-operand-inputs
@@ -2046,6 +2055,7 @@ jobs:
       - id: verify
         name: migration-diff verify (PostgreSQL 17 operand image)
         env:
+          MDIFF_EXPECT_PG_MAJOR: '17'
           MDIFF_IMAGE: operand:ci
           MDIFF_LAUNCH: operand
           MDIFF_CONTAINER: dc-mdiff-operand
@@ -2095,7 +2105,7 @@ jobs:
     strategy: *migration-strategy
     outputs: *migration-outputs
     needs: discover
-    if: needs.discover.outputs.migrations == 'true'
+    if: *migration-extra-if
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -2111,6 +2121,7 @@ jobs:
       - id: verify
         name: migration-diff verify (TimescaleDB 2.30.2, PostgreSQL 16)
         env:
+          MDIFF_EXPECT_PG_MAJOR: '16'
           MDIFF_IMAGE: timescale/timescaledb:latest-pg16@sha256:6f139d56042989bd35f50ba5986e492cd32e35cc6778c50be2659add298dc09f
           MDIFF_CONTAINER: dc-mdiff-next
           MDIFF_REPORT_DIR: ${{ runner.temp }}/migration-diff
@@ -2131,11 +2142,11 @@ jobs:
   # and each replay runner also reports its validated FleetPG test counts.
   migrations-complete:
     needs: [discover, migrations, migrations-pg17, migrations-timescaledb-next]
-    if: needs.discover.outputs.migrations == 'true'
+    if: always() && needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: every database completed every verify part and counted FleetPG tests
+      - name: every planned database completed every verify part and counted FleetPG tests
         working-directory: backend/tools/migrationdiff/verifyplan
         env:
           NEEDS: ${{ toJSON(needs) }}
@@ -5046,8 +5057,8 @@ jobs:
       # answer: `go` may be skipped when discover SUCCEEDED and planned zero Go legs,
       # `integration` when it succeeded and planned zero integration legs,
       # `image-smoke` when it succeeded and planned zero images, `frontend` when it
-      # succeeded and said the diff reaches nothing the frontend reads, and the two
-      # `migrations` jobs when it succeeded and said `migrations` is false. A skip for
+      # succeeded and said the diff reaches nothing the frontend reads. The migration
+      # jobs must match the event and discovery plan exactly. A skip for
       # any other reason (an upstream failed, the run was cancelled, discover failed
       # and so produced no plan) still blocks: the exception reads the plan, never the
       # absence of one. A push to main (a cache warm-up) passes through exactly these
@@ -5064,11 +5075,15 @@ jobs:
       # from ever counting as the check.
       # The results arrive through the environment rather than interpolated into
       # the script, so nothing from the workflow context is ever executed as shell.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: every job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
+          scope="$(python3 -I hack/ci-postgres-scope.py)"
           if ! jq -e 'has("go") and has("go-race") and has("integration") and has("integration-pg17")' <<<"$NEEDS" >/dev/null; then
             echo "::error::the plain Go, race Go, and both integration job results must be reported"
             exit 1
@@ -5081,6 +5096,22 @@ jobs:
             exit 1
           fi
           column -t "$results" || cat "$results"
+          if ! jq -e --arg scope "$scope" '
+            def migrations($pinned; $extra):
+              .migrations.result == $pinned and .["migrations-complete"].result == $pinned and
+              .["migrations-pg17"].result == $extra and .["migrations-timescaledb-next"].result == $extra;
+            .discover.outputs.migrations as $planned
+            | if .discover.result != "success" or .discover.outputs.postgres_scope != $scope then false
+              elif $scope == "cache-warm" then $planned == "false" and migrations("skipped"; "skipped")
+              elif $scope == "full" then $planned == "true" and migrations("success"; "success")
+              elif $planned == "false" then migrations("skipped"; "skipped")
+              elif $planned == "true" then
+                migrations("success"; if $scope == "main-pr" then "skipped" else "success" end)
+              else false end
+          ' <<<"$NEEDS" >/dev/null; then
+            echo "::error::migration results do not match the discovery plan for $GITHUB_EVENT_NAME (see the table above)"
+            exit 1
+          fi
           # skip_ok <job> prints the reason a skipped <job> is intended, or nothing.
           skip_ok() {
             jq -r --arg job "$1" '
@@ -5097,7 +5128,7 @@ jobs:
                      (["sim-traffic","demo-platform","demo-hud","towerpulse-model","harborpulse-model","video-capture"] | index($job)) != null
                 then "discover found only unrelated Markdown or Go files"
                 elif $job == "tui-windows" and $d.outputs.tui_windows == "false" then "the diff reaches nothing the install terminal UI compiles in backend/cli"
-                elif (["migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and $d.outputs.migrations == "false" then "the diff reaches nothing migration-diff.sh compiles"
+                elif (["migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null then "matched the migration results checked above"
                 else empty end' <<<"$NEEDS"
           }
           bad=0
@@ -5125,11 +5156,6 @@ jobs:
           fi
           echo "all $(wc -l < "$results") jobs succeeded or were skipped by the plan"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: >-
-          github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-          needs.discover.outputs.go_race_legs != '[]' ||
-          needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'
       - name: Download integration receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'

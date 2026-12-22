@@ -150,6 +150,9 @@ func TestTheWritebackActsOnTheLettersTheConstructedProcessorWrites(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			dead := &deadRecorder{}
 			p, _ := constructorBuiltProcessor(t, dead, tc.api, tc.delivered)
+			if tc.settles {
+				p.CommandResponsesReader = &oneMessageReader{msg: responseMessage(answer("cmd-1", "nonce"), tc.delivered, nil, nil)}
+			}
 			readAndHandleOne(p, context.Background())
 			if len(dead.msgs) != 1 {
 				t.Fatalf("the writer received %d dead letters, want 1", len(dead.msgs))

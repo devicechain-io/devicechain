@@ -42,6 +42,7 @@ type conn struct {
 	origin            string
 	maxWire           uint32
 	grant             *Grant
+	admitBy           time.Time // when the policy answer that admits this CONNECT ends; zero in a build that asks for none
 	qos1              bool
 	done              chan struct{}
 	once              sync.Once
@@ -192,6 +193,17 @@ func (c *conn) connect() (time.Duration, bool) {
 	if grant == nil || (!grant.Expires.IsZero() && !time.Now().Before(grant.Expires)) {
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
+	if s.downlinkModes != nil {
+		// The grant can have waited here while the tenant's route closed, and the pod that issued it
+		// may predate the route's fence. Ask after authorization, so that an unauthenticated peer
+		// spends no policy question.
+		until, ok := s.downlinkModes.shadow(ctx, grant.Tenant)
+		if !ok {
+			s.Stats.AuthUnavailable.Add(1)
+			return refuse(packets.ConnackServerUnavailable, "")
+		}
+		c.admitBy = until
+	}
 	// A grant without a tenant incarnation (a responder or user-management that predates it)
 	// still opens a QoS 0 session; accept advertises QoS 1 only for a stamped grant.
 	// MQTT No Local compares ClientIDs, including when the same ID reconnects on another replica.
@@ -245,9 +257,18 @@ func (c *conn) connect() (time.Duration, bool) {
 	return time.Duration(keep) * 1500 * time.Millisecond, true
 }
 
+// admissionCurrent reports whether the policy answer that admits this CONNECT still holds.
+func (c *conn) admissionCurrent() bool {
+	return c.admitBy.IsZero() || time.Now().Before(c.admitBy)
+}
+
 func (c *conn) accept(ack *packets.ControlPacket) bool {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	// The write ends with the policy answer. If that ran out during the wait for the write lock, the
+	// deadline has passed and nothing is written.
+	c.writeBy = c.admitBy
+	defer func() { c.writeBy = time.Time{} }()
 	// Check the rollout proof again immediately before writing CONNACK.
 	if c.s.qos1 != nil && c.s.qos1FleetReady() && c.s.qos1.currentSample() != nil && !c.grant.TenantIncarnation.IsZero() {
 		p := ack.Content.(*packets.Connack).Properties

@@ -8,6 +8,8 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"net"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -34,14 +36,19 @@ func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool,
 		if rdb.IsInvalidPassword(err) {
 			return nil, nil
 		}
-		return nil, errRotation
+		return nil, unverified("the login", err)
 	}
 	var report DatabaseReport
-	report.inspect(ctx, conn, d, user, area, false, Prepared)
-	var safe bool
-	if len(report.Problems) > 0 || conn.QueryRow(ctx, `SELECT `+parametersPrivate).Scan(&safe) != nil {
+	report.inspect(ctx, conn, d, user, area+" runtime ", false, Prepared)
+	if len(report.Problems) > 0 {
 		conn.Close(ctx)
-		return nil, errRotation
+		// Every problem is fixed text.
+		return nil, fmt.Errorf("%w: %s", errRotation, report.Problems[0])
+	}
+	var safe bool
+	if err := conn.QueryRow(ctx, `SELECT `+parametersPrivate).Scan(&safe); err != nil {
+		conn.Close(ctx)
+		return nil, unverified("the parameter logging check", err)
 	}
 	if !safe {
 		conn.Close(ctx)
@@ -62,6 +69,24 @@ END $rotate$`
 
 var errRotation = errors.New("provider runtime password state unverified")
 
+var errTimedOut = errors.New("timed out")
+
+// unverified names the step that failed. Of the cause it keeps only a timeout
+// or the server's error code: the text can hold a login or a password verifier.
+func unverified(step string, err error) error {
+	var wait net.Error
+	switch code := rdb.SQLState(err); {
+	case code != "":
+		return fmt.Errorf("%w: %s failed with SQLSTATE %s", errRotation, step, code)
+	case errors.As(err, &wait) && wait.Timeout():
+		return fmt.Errorf("%w: %s %w", errRotation, step, errTimedOut)
+	}
+	return fmt.Errorf("%w: %s failed", errRotation, step)
+}
+
+// The caller's fence may report anything, so its error is not repeated.
+var errNotOffline = fmt.Errorf("%w: the check that the provider's writers are offline failed", errRotation)
+
 // ErrRuntimeSessionsHeld means another session of the runtime role kept
 // ending dcctl's connections, so dcctl could not prove that every session
 // opened with the old password has ended. A role may end its own backends,
@@ -79,8 +104,14 @@ func passwordState(oldOK, newOK bool, oldErr, newErr error) (bool, error) {
 	if errors.Is(oldErr, ErrAdoptionKeyLogging) || errors.Is(newErr, ErrAdoptionKeyLogging) {
 		return false, ErrAdoptionKeyLogging
 	}
-	if oldErr != nil || newErr != nil || oldOK && newOK {
-		return false, errRotation
+	if oldErr != nil {
+		return false, fmt.Errorf("%w, with the current password", oldErr)
+	}
+	if newErr != nil {
+		return false, fmt.Errorf("%w, with the candidate password", newErr)
+	}
+	if oldOK && newOK {
+		return false, fmt.Errorf("%w: the server accepts both the current and the candidate password", errRotation)
 	}
 	if !oldOK && !newOK {
 		return false, ErrRuntimePasswordUnknown
@@ -95,32 +126,32 @@ func endOtherSessions(ctx context.Context, conn *pgx.Conn) error {
 	for range 3 {
 		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
 WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
-			return errRotation
+			return unverified("ending the role's sessions", err)
 		}
 		// Before the count: a backend that finishes starting in between is
 		// no longer unlisted, and the count below sees it.
-		ended, err := endUnlistedSessions(ctx, conn)
+		remains, err := endUnlistedSessions(ctx, conn)
 		if err != nil {
-			return errRotation
+			return unverified("ending the role's logins that are not listed yet", err)
 		}
 		// Activity statistics are a snapshot for the rest of a transaction.
 		if _, err := conn.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
-			return errRotation
+			return unverified("the count of the role's sessions", err)
 		}
 		var left int
-		if conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil {
-			return errRotation
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left); err != nil {
+			return unverified("the count of the role's sessions", err)
 		}
-		if left == 0 && !ended {
+		if left == 0 && !remains {
 			return nil
 		}
 	}
-	return errRotation
+	return fmt.Errorf("%w: a session of the runtime role did not end", errRotation)
 }
 
 // endUnlistedSessions ends the role's backends that have passed
-// authentication but are not in pg_stat_activity yet, and reports whether it
-// found any. A backend is listed only at the end of its startup, and a client
+// authentication but are not in pg_stat_activity yet, and reports whether one
+// may remain. A backend is listed only at the end of its startup, and a client
 // can hold it before that for as long as it likes, for example with
 // post_auth_delay, which any login may set for itself. Such a backend was let
 // in with the old password and would open its session after the rotation.
@@ -129,7 +160,11 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 // everyone. The view does not name the role, so try each such backend: the
 // server refuses the ones that belong to another role or have not
 // authenticated.
-func endUnlistedSessions(ctx context.Context, conn *pgx.Conn) (bool, error) {
+//
+// Backends of every role come and go on a busy server, so one can be gone
+// before its turn. The server answers false for that, and also for a backend
+// that did not end in time. Only the second still holds its locks.
+func endUnlistedSessions(ctx context.Context, conn *pgx.Conn) (remains bool, err error) {
 	rows, err := conn.Query(ctx, `SELECT DISTINCT pid FROM pg_locks WHERE pid IS NOT NULL AND pid <> pg_backend_pid()
 AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE pid IS NOT NULL)`)
 	if err != nil {
@@ -139,16 +174,23 @@ AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE pid IS NOT NULL)`)
 	if err != nil {
 		return false, err
 	}
-	ended := false
 	for _, pid := range pids {
-		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend($1, 5000)`, pid); rdb.IsInsufficientPrivilege(err) {
+		var ended bool
+		if err := conn.QueryRow(ctx, `SELECT pg_terminate_backend($1, 5000)`, pid).Scan(&ended); rdb.IsInsufficientPrivilege(err) {
 			continue
 		} else if err != nil {
 			return false, err
 		}
-		ended = true
+		if ended {
+			continue
+		}
+		var present bool
+		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE pid = $1)`, pid).Scan(&present); err != nil {
+			return false, err
+		}
+		remains = remains || present
 	}
-	return ended, nil
+	return remains, nil
 }
 
 // settleSessions runs once only the candidate works. PostgreSQL reads a
@@ -182,7 +224,7 @@ func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPoo
 				conn = nil
 			}
 			if ctx.Err() != nil {
-				return errRotation
+				return fmt.Errorf("%w: stopped while ending the role's sessions", errRotation)
 			}
 			c, err := d.runtimeLogin(ctx, roots, area, candidate)
 			if c != nil {
@@ -191,12 +233,16 @@ func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPoo
 			}
 			if err == nil {
 				// The candidate itself is refused: the state changed.
-				return errRotation
+				return fmt.Errorf("%w: the server stopped accepting the candidate password", errRotation)
 			}
 			if errors.Is(err, ErrAdoptionKeyLogging) {
 				return err
 			}
 			if budget == 0 {
+				// A login that timed out was not ended by another session.
+				if errors.Is(err, errTimedOut) {
+					return err
+				}
 				return ErrRuntimeSessionsHeld
 			}
 			budget--
@@ -212,7 +258,7 @@ func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPoo
 		}
 	}
 	if secs < 1 {
-		return errRotation
+		return fmt.Errorf("%w: the server's authentication_timeout is not usable", errRotation)
 	}
 	deadline := time.Now().Add(time.Duration(secs)*time.Second + authenticationMargin)
 	for {
@@ -228,16 +274,23 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		}
 		select {
 		case <-ctx.Done():
-			return errRotation
+			return fmt.Errorf("%w: stopped while ending the role's sessions", errRotation)
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	for endOtherSessions(ctx, conn) != nil {
+	for {
+		err := endOtherSessions(ctx, conn)
+		if err == nil || !conn.IsClosed() {
+			return err
+		}
+		if budget == 0 {
+			return ErrRuntimeSessionsHeld
+		}
+		budget--
 		if err := connect(); err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
 // sessionReconnects bounds how often a holder may end dcctl's connection
@@ -258,7 +311,7 @@ const authenticationMargin = 2 * time.Second
 func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, area, candidate string, verifier func(string) (string, error), fence func(context.Context) error) (bool, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca) || candidate == d.RuntimePassword || len(candidate) < 16 || (area != "fleet" && area != "user-management") {
-		return false, errRotation
+		return false, fmt.Errorf("%w: the database CA, the candidate password or the area is not usable", errRotation)
 	}
 	old, e1 := d.runtimeLogin(ctx, roots, area, d.RuntimePassword)
 	if old != nil {
@@ -274,22 +327,22 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 	}
 	if changed {
 		if fence(ctx) != nil {
-			return false, errRotation
+			return false, errNotOffline
 		}
 		if err := d.settleSessions(ctx, roots, area, candidate); err != nil {
-			if errors.Is(err, ErrRuntimeSessionsHeld) || errors.Is(err, ErrAdoptionKeyLogging) {
-				return false, err
-			}
-			return false, errRotation
+			return false, err
 		}
 		return true, nil
 	}
-	if verifier == nil || fence(ctx) != nil {
-		return false, errRotation
+	if verifier == nil {
+		return false, fmt.Errorf("%w: the change did not take effect", errRotation)
+	}
+	if fence(ctx) != nil {
+		return false, errNotOffline
 	}
 	v, err := verifier(candidate)
 	if err != nil {
-		return false, errRotation
+		return false, fmt.Errorf("%w: the candidate password has no verifier", errRotation)
 	}
 	// Bind even the SCRAM verifier. Utility statements cannot take a
 	// parameter directly. The setting lasts only until this transaction ends.
@@ -298,40 +351,49 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 			_, err := tx.Exec(ctx, q)
 			return err
 		}); err != nil {
-			return errRotation
+			return fmt.Errorf("%w: debug logging could not be turned off", errRotation)
 		}
 		// Another session of the role cannot block the change. Ending them
 		// here is best effort: a holder can reconnect until the commit, so
 		// the proof that none remains comes after it, in settleSessions.
 		var exclusive, safe bool
-		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1), `+parametersPrivate,
-			rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&exclusive, &safe) != nil || !exclusive {
-			return errRotation
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1), `+parametersPrivate,
+			rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&exclusive, &safe); err != nil {
+			return unverified("the rotation lock", err)
+		}
+		if !exclusive {
+			return fmt.Errorf("%w: another rotation or abort holds the rotation lock", errRotation)
 		}
 		if !safe {
 			return ErrAdoptionKeyLogging
 		}
 		if fence(ctx) != nil {
-			return errRotation
+			return errNotOffline
 		}
 		if _, err := tx.Exec(ctx, "SELECT set_config('devicechain.rotation',$1,true)", v); err != nil {
-			return errRotation
+			return unverified("the password change", err)
 		}
 		if _, err := tx.Exec(ctx, changeRuntimePassword); err != nil {
-			return errRotation
+			return unverified("the password change", err)
 		}
 		if _, err := tx.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
-			return errRotation
+			return unverified("ending the role's sessions", err)
 		}
-		return fence(ctx)
+		if fence(ctx) != nil {
+			return errNotOffline
+		}
+		return nil
 	})
 	if errors.Is(err, ErrAdoptionKeyLogging) {
 		return false, err
 	}
 	if err != nil {
 		if !old.IsClosed() {
-			return false, errRotation
+			if !errors.Is(err, errRotation) {
+				err = unverified("the commit of the password change", err)
+			}
+			return false, err
 		}
 		return recoverPasswordChange(ctx, func() (bool, error) {
 			return d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
