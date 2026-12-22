@@ -35,6 +35,8 @@ var scopedRefusals = map[string]string{
 	"addArtifactSignature":   `mutation { addArtifactSignature(artifactToken: "fw", signerToken: "s", signature: "x") { token } }`,
 	"cancelUpdate":           `mutation { cancelUpdate(assignmentToken: "a") { token } }`,
 	"abandonUnknownUpdate":   `mutation { abandonUnknownUpdate(assignmentToken: "a", reason: "r") { token } }`,
+	// Only the device-management peer can check eligibility.
+	"otaAssignmentEligibility": `{ otaAssignmentEligibility(artifactToken: "fw") { digest } }`,
 	// A rollout spans a group of devices, most of them outside any one member's scope.
 	"updateRollout":             `{ updateRollout(token: "r") { token } }`,
 	"updateRollouts":            `{ updateRollouts(criteria: {pageNumber: 1, pageSize: 5}) { results { token } } }`,

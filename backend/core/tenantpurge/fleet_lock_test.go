@@ -6,10 +6,12 @@ package tenantpurge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -40,6 +42,32 @@ func TestSweepLocksFleetHeadersBeforeDeletes(t *testing.T) {
 		`SELECT count(*) FROM (SELECT id FROM "device-management"."fleet_operation_lines" WHERE tenant_id = ? ORDER BY id FOR UPDATE) AS locked`,
 		`DELETE FROM "device-management"."fleet_operation_lines" WHERE "tenant_id" = ?`,
 	}, got)
+}
+
+// A sweep PostgreSQL aborted for another transaction starts again, a bounded number of times.
+func TestSweepRetriesAConflictBounded(t *testing.T) {
+	wait := fleetFenceRetry
+	fleetFenceRetry = time.Millisecond
+	defer func() { fleetFenceRetry = wait }()
+	for _, state := range []string{"40P01", "40001"} {
+		conflict := fmt.Errorf("sweep: %w", &pgconn.PgError{Code: state})
+		n := 0
+		require.NoError(t, sweepRetrying(context.Background(), func() error {
+			if n++; n < sweepConflictAttempts {
+				return conflict
+			}
+			return nil
+		}))
+		require.Equal(t, sweepConflictAttempts, n)
+		n = 0
+		require.ErrorIs(t, sweepRetrying(context.Background(), func() error { n++; return conflict }), conflict)
+		require.Equal(t, sweepConflictAttempts, n)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		n = 0
+		require.ErrorIs(t, sweepRetrying(ctx, func() error { n++; return conflict }), context.Canceled)
+		require.Equal(t, 1, n)
+	}
 }
 
 func TestSweepRetriesOnlyAPlannerInTheWay(t *testing.T) {

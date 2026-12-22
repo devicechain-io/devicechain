@@ -79,6 +79,10 @@ func NewControlRecoverySchema() *gormigrate.Migration {
 // CheckControlRecovery pins keys, checks, indexes and column shapes on replay
 // and before an owner attests to the transaction.
 func CheckControlRecovery(tx *gorm.DB) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := checkControlTable(tx, "control_activation_undo", "08e833ae0c2571f52d0239c5ac3996527eb604bb737307139502b1d3e11ab2ba"); err != nil {
 		return err
 	}
@@ -109,7 +113,15 @@ SELECT coalesce(encode(sha256(convert_to(string_agg(v,E'\n' ORDER BY v COLLATE "
 
 func checkControlTable(tx *gorm.DB, table, want string) error {
 	var digest string
-	if err := tx.Raw(recoveryTableCatalog, table).Scan(&digest).Error; err != nil {
+	query := recoveryTableCatalog
+	if table != "control_writer_admission" && table != "control_writer_generations" {
+		var err error
+		query, err = writerTableCatalog(tx, query)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Raw(query, table).Scan(&digest).Error; err != nil {
 		return err
 	}
 	if digest != want {

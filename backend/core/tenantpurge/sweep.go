@@ -178,6 +178,8 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 	idx := plan.index()
 
 	sweep := func(tx *gorm.DB) error {
+		// An attempt that was rolled back deleted nothing, so it counts nothing.
+		res.Rows, res.Tables, res.Redacted = 0, nil, nil
 		if pre != nil {
 			if err := pre(tx); err != nil {
 				return fmt.Errorf("refusing to sweep %q: %w", tenant, err)

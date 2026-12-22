@@ -498,7 +498,9 @@ func TestFleetPGInstallActivation(t *testing.T) {
 	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
 	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
 		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 64").Error)
-		require.Contains(t, verify().Problems, ProblemParameterLogging)
+		report := verify()
+		require.Contains(t, report.Problems, ProblemParameterLogging)
+		require.Equal(t, setting, report.UnsafeLoggingSetting)
 		_, err := f.Fleet.RotateRuntimePassword(ctx, f.CA, "fleet", "unused-candidate-password", nil, nil)
 		require.ErrorIs(t, err, ErrAdoptionKeyLogging)
 		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 0").Error)
@@ -508,7 +510,9 @@ func TestFleetPGInstallActivation(t *testing.T) {
 	// change still has plan logging enabled until it is recycled.
 	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET session_preload_libraries = 'auto_explain'").Error)
 	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET auto_explain.log_min_duration = 0").Error)
-	require.Contains(t, verify().Problems, ProblemParameterLogging)
+	report := verify()
+	require.Contains(t, report.Problems, ProblemParameterLogging)
+	require.Equal(t, "auto_explain.log_min_duration", report.UnsafeLoggingSetting)
 	pooled := f.login(t, true)
 	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET auto_explain.log_min_duration = -1").Error)
 	var safe bool

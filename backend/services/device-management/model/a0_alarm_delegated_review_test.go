@@ -355,6 +355,9 @@ func TestDelegatedAlarmReviewLockOrderAndCommitPoint(t *testing.T) {
 	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("test:review_locks", func(tx *gorm.DB) {
 		if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok {
 			locks = append(locks, tx.Statement.Table+" "+lock.Strength)
+			if lock.Options != "" {
+				locks[len(locks)-1] += " " + lock.Options
+			}
 			if tx.Statement.Table != "delegated_alarm_proposals" {
 				want := "id"
 				if tx.Statement.Table == "alarms" {
@@ -381,7 +384,7 @@ func TestDelegatedAlarmReviewLockOrderAndCommitPoint(t *testing.T) {
 	require.NotEmpty(t, w.armedPools, "must observe the review transaction")
 	require.Empty(t, w.statements, "statements after the final verdict: %v", w.statements)
 	require.Equal(t, []string{
-		"delegated_alarm_proposals UPDATE", "devices SHARE", "entity_relationships SHARE",
+		"delegated_alarm_proposals UPDATE", "devices SHARE", "devices SHARE NOWAIT", "entity_relationships SHARE",
 		"entity_relationship_types SHARE", "alarms UPDATE",
 	}, locks)
 }

@@ -337,9 +337,11 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 ### 提供方清单与纳管规划（预览）{#provider-inventory}
 
-项目范围的车队提供方提供清单和仅观察的纳管计划，其契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`；标准提供方将超过 45 秒的观察结果视为过期。规划纳管时，标准提供方支持记录版本为提供方自身的稳定版本、`v1.14.0`、`v1.15.0` 或 `v1.16.0` 的 Instance。对其他版本规划纳管时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。该预览不提供可执行的操作。
+项目范围的车队提供方支持查询清单和生成仅供观察的纳管计划，其 API 契约位于 `/provider/v1/openapi.yaml`。每个清单项报告 `desiredGeneration`、`ready`、`stale`，存在观察结果时还报告 `observedAt` 和 `observationAgeSeconds`。当所声明的代际没有当前的就绪观察结果时，`ready` 为 `Unknown`。标准提供方将超过 45 秒的观察结果视为过期。此预览功能不提供可执行的操作。
 
-从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[舰队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。预发布镜像提供清单查询，采用计划功能仍不可用。
+规划纳管时，标准提供方支持记录版本与自身构建版本完全一致的 Instance，包括与提供方相同的候选版本。`v1.14.0`、`v1.15.0`、`v1.16.0`、`v1.17.0` 和 `v1.18.0` 早于提供方构建版本时也受支持。对其他版本发起纳管规划请求时，API 返回 HTTP 422，错误代码为 `ReleaseCatalogUnavailable`。如果提供方运行的是候选版本，同一版本系列的其他候选版本及其最终正式版本都会收到此错误。
+
+从 v2.0 开始，预览功能随已签名的 `fleet-provider` 镜像提供。请按照[车队 Chart 安装步骤](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api)启用 HTTPS API。
 
 请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
 

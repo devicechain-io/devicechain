@@ -16,7 +16,7 @@ HACK = Path(__file__).resolve().parent
 def test_regenerate(root, records):
     # Run the real CLI against a two-member workspace. Use the executor's
     # records, replacing only the clock and run identity for exact quantiles.
-    for name in ("ci-go-batch.py", "ci-select.py", "list-workspace-modules.sh"):
+    for name in ("ci-go-batch.py", "ci-select.py", "list-workspace-modules.sh", "claims-fixture-tests.txt"):
         shutil.copyfile(HACK / name, root / "hack" / name)
     first, second = "backend/tools/first", "backend/tools/second"
     (root / "go.work").write_text(f"use ./{first}\nuse ./{second}\n", newline="\n")
@@ -208,8 +208,8 @@ esac
                     GO_TIMING_LEG="", GO_TIMING_CACHE="partial",
                     GITHUB_EVENT_NAME="push", PYTHON=Path(sys.executable).as_posix())
         base["PATH"] = os.pathsep.join((str(root / "bin"), str(Path(bash).parent), os.environ["PATH"]))
-        legs = [dict(module=m, static=True, pkgs="", exclude="", shard="", race_scope="all", race_pkgs="")
-                for m in (first, second)]
+        legs = [dict(module=m, static=True, pkgs="", exclude="", shard="", race_scope="all", race_pkgs="",
+                     claims_fixture=False) for m in (first, second)]
 
         def run(failure="", entries=None, event="push"):
             log.write_text("")
@@ -234,7 +234,7 @@ esac
         test_pr_receipts(root, records)
         for module in (first, second):
             short = module.rsplit("/", 1)[-1]
-            for command in ("gofmt -l .", "go build ./...", "go vet ./...", "go vet -tags integration interop ./...",
+            for command in ("gofmt -l .", "go build ./...", "go vet ./...", "go vet -tags integration interop claimsfixture ./...",
                             "go test -json -count=1 -timeout 20m ./..."):
                 assert short + ": " + command in calls, calls
             for helper in ("go-mod-download.sh " + module, "govulncheck.sh --ci " + module,
@@ -263,6 +263,13 @@ esac
             proc, _, _ = run(entries=[legs[0], queue[1]], event=event)
             assert proc.returncode != 0 and second in proc.stdout, (event, proc.stdout)
         print("ok: queue batch skips race only; a skipped member turns every full-race event red")
+        # A marked leg runs the claims fixture tests even when its race is skipped. The queue does not.
+        for event, marked, runs in (("pull_request", True, 1), ("pull_request", False, 0), ("merge_group", True, 0)):
+            proc, calls, _ = run(entries=[dict(legs[0], race_scope="none", claims_fixture=marked)], event=event)
+            assert proc.returncode == 0 and calls.count("--claims-fixture " + first) == runs, (event, marked, proc.stdout, calls)
+        proc, _, _ = run(entries=[dict(legs[0], claims_fixture=None)], event="pull_request")
+        assert proc.returncode != 0 and "CLAIMS_FIXTURE is" in proc.stdout, proc.stdout
+        print("ok: a marked leg runs the claims fixture tests whatever its race scope")
         reader = dict(legs[0], leg="readers", static=False, pkgs="./reader/", race_scope="changed", race_pkgs="./reader/")
         proc, calls, report = run(entries=[reader], event="pull_request")
         assert proc.returncode == 0 and "go test -json -count=1 -timeout 20m ./reader/" in calls, proc.stdout
@@ -304,7 +311,7 @@ printf 'ok\\texample/bootstrap\\t0.1s\\n'
         inventory = ["TestA", "TestB", "TestC", "TestD", "TestE", "TestNew", "TestSolo", "TestOther"]
         args = root / "temp/args"
         env = dict(base, LEG_PKGS="./bootstrap/", LEG_SKIP_TESTS="TestSolo TestOther",
-                   GO_TIMING_LEG="bootstrap 6/6", DC_RACE_SCOPE="all", GITHUB_EVENT_NAME="workflow_dispatch")
+                   GO_TIMING_LEG="bootstrap 6/6", DC_RACE_SCOPE="all", CLAIMS_FIXTURE="false", GITHUB_EVENT_NAME="workflow_dispatch")
         shards = []
         for i in range(6):
             env.update(LEG_SHARD=f"{i+1}/6", LISTING=" ".join(inventory[i:] + inventory[:i]))

@@ -77,6 +77,10 @@ func NewControlRecoverySchema() *gormigrate.Migration {
 // CheckControlRecovery pins keys, checks, indexes and column shapes on replay
 // and before an owner attests to the transaction.
 func CheckControlRecovery(tx *gorm.DB) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := checkControlTable(tx, "control_activation_undo", "08e833ae0c2571f52d0239c5ac3996527eb604bb737307139502b1d3e11ab2ba"); err != nil {
 		return err
 	}

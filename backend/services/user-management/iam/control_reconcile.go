@@ -209,12 +209,14 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// Before COMMIT a build that can abort lets the drift through: its only
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
+	var held bool
 	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
 		}
-		if held, err := row.deliveryFenced(tx); err != nil || held {
-			return errors.Join(errActivationFenced, err)
+		var err error
+		if held, err = row.deliveryFenced(tx); err != nil {
+			return err
 		}
 		// Prove the route before any owner call: the first one can durably stage at an owner.
 		if ok, err := row.continuous(tx, place); err != nil || !ok {
@@ -223,6 +225,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if held {
+		// This pass can only collect holds. Even a complete pair does
+		// not authorize ordinary delivery or a phase transition.
+		return errors.Join(errActivationFenced, c.resumeHolds(ctx, row, generation))
 	}
 	pre := row.beforeCommit()
 	revision := row.Revision
@@ -410,7 +417,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 }
 
 func (c *Coordinator) advance(ctx context.Context, row journalRequest, generation int64, census cr.Census, restart bool) error {
-	var lifts []liftAnswer
+	var lifts []deliveryAnswer
 	if row.Phase == releaseActivation && row.Target == control.ModeShadow {
 		var err error
 		lifts, err = c.liftDelivery(ctx, row, generation, census)

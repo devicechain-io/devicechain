@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"net"
 	"net/url"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/stretchr/testify/require"
 )
@@ -308,4 +310,51 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE usename = ?", user).Scan(&left).Error)
 		require.Zero(t, left, "a holder session survived the rotation")
 	})
+}
+
+// The rotation binds the new password's verifier and passes it to a nested
+// ALTER ROLE. Neither the server log nor an error may carry it. The verifier
+// here is a canary that migration-diff looks for in the server's output.
+func TestFleetPGRotatePasswordKeepsVerifierPrivate(t *testing.T) {
+	const verifier = "password-verifier-that-must-not-reach-a-log"
+	f := newInstallFixture(t)
+	f.prepare(t)
+	ctx, role := t.Context(), rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
+	for _, setting := range []string{"log_statement = 'all'", "plan_cache_mode = force_custom_plan",
+		"debug_print_parse = on", "debug_print_rewritten = on", "debug_print_plan = on"} {
+		require.NoError(t, f.fleet.Gorm.Exec("ALTER ROLE "+role+" SET "+setting).Error)
+	}
+	rotate := func() (int, error) {
+		calls := 0
+		_, err := f.Fleet.RotateRuntimePassword(ctx, f.CA, "fleet", "candidate-password-0123456789",
+			func(string) (string, error) { return verifier, nil },
+			func(context.Context) error {
+				// The third check follows the change. Failing it rolls back.
+				if calls++; calls == 3 {
+					return context.Canceled
+				}
+				return nil
+			})
+		return calls, err
+	}
+	calls, err := rotate()
+	require.ErrorIs(t, err, errRotation)
+	require.Equal(t, 3, calls, "the password change did not run with debug logging enabled on the role")
+
+	require.NoError(t, f.fleet.Gorm.Exec("ALTER ROLE "+role+" SET default_transaction_read_only = on").Error)
+	calls, err = rotate()
+	require.ErrorIs(t, err, errRotation)
+	require.Equal(t, 2, calls, "the read-only server did not refuse the change")
+
+	// The client receives the same context as the server log.
+	tx, err := f.login(t, true).Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(context.Background())
+	_, err = tx.Exec(ctx, "SELECT set_config('devicechain.rotation',$1,true)", verifier)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, changeRuntimePassword)
+	var refused *pgconn.PgError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "25006", refused.Code)
+	require.NotContains(t, fmt.Sprintf("%+v", *refused), verifier, "the refused change reported the verifier")
 }

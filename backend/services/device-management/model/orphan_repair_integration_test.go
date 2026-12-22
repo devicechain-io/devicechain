@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -267,8 +268,8 @@ func TestClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres(t *testing.T) 
 // The accepted limit of a rolling upgrade: a pod of the previous release writes a deleted profile
 // back after a repair found it gone. The repair then holds the type and its trigger waits for the
 // restored row, while a re-type of the type's device holds that row and waits for the type.
-// PostgreSQL aborts one of the two. The victim must be told to retry, not handed a database
-// error, and must have written nothing.
+// PostgreSQL aborts one of the two. The victim starts again; it either succeeds then, or is told
+// to retry, having written nothing. It is never handed a database error.
 func TestClaimsV20DMLateRestoredProfileVictimIsStalePostgres(t *testing.T) {
 	api, ctx, _ := controlPG(t)
 	sys := api.RDB.DB(core.WithSystemContext(ctx))
@@ -288,8 +289,10 @@ func TestClaimsV20DMLateRestoredProfileVictimIsStalePostgres(t *testing.T) {
 	retypeGo := make(chan struct{})
 	updates, queries := api.RDB.Database.Callback().Update(), api.RDB.Database.Callback().Query()
 	// The repair stops after its guard, before it takes the type.
+	parked := false
 	require.NoError(t, updates.Before("gorm:update").Register("test:dm_late_repair", func(tx *gorm.DB) {
-		if tx.Statement.Context.Value(repairKey{}) != nil && tx.Statement.Table == "device_types" {
+		if !parked && tx.Statement.Context.Value(repairKey{}) != nil && tx.Statement.Table == "device_types" {
+			parked = true
 			close(repairReady)
 			<-repairGo
 		}
@@ -326,15 +329,19 @@ func TestClaimsV20DMLateRestoredProfileVictimIsStalePostgres(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).First(&typeNow, typ.ID).Error)
 	var devNow Device
 	require.NoError(t, api.RDB.DB(ctx).First(&devNow, dev.ID).Error)
+	require.False(t, repairErr != nil && moveErr != nil, "only one is the victim: %v, %v", repairErr, moveErr)
 	if repairErr != nil {
 		require.ErrorIs(t, repairErr, ErrDeviceTypeProfileMoved)
-		require.NoError(t, moveErr, "only one is the victim")
 		require.Equal(t, typ.ProfileId, typeNow.ProfileId, "the victim wrote nothing")
-		require.NotEqual(t, typ.ID, devNow.DeviceTypeId)
 	} else {
-		require.ErrorIs(t, moveErr, errDeviceBusy)
 		require.Nil(t, typeNow.ProfileId)
+	}
+	if moveErr != nil {
+		var stale *rdb.StaleWriteError
+		require.ErrorAs(t, moveErr, &stale)
 		require.Equal(t, typ.ID, devNow.DeviceTypeId, "the victim wrote nothing")
+	} else {
+		require.NotEqual(t, typ.ID, devNow.DeviceTypeId)
 	}
 }
 

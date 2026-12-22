@@ -6,11 +6,15 @@ package product
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/graphql/schemaplane"
+	"github.com/devicechain-io/dc-microservice/userclient"
 	graphql "github.com/graph-gophers/graphql-go"
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 )
@@ -79,6 +83,7 @@ func recordEverything(t *testing.T) []recordedCall {
 		b.Profiles[1].Commands = nil
 		b.Profiles[1].Rules = nil
 		b.Profiles[1].Decoder = Doc(`{"kind":"CEL","envVersion":1,"input":"FRAME"}`)
+		b.Dashboards[0].Name = "metadata only"
 		var keep []Metric
 		for _, m := range b.Profiles[0].Metrics {
 			if m.Token != "m-kwh" {
@@ -138,7 +143,7 @@ var allDocuments = []string{
 	mCreateDeviceType, mUpdateDeviceType, mCreateProfile, mUpdateProfile, mSetConfigDecl, mSetDecoder, mClearDecoder,
 	mPublishProfile, mCreateMetric, mUpdateMetric, mDeleteMetric, mCreateCommand, mUpdateCommand, mDeleteCommand,
 	mCreateRule, mUpdateRule, mDeleteRule, mCreateIntegration, mUpdateIntegration, mCreateConnector, mUpdateConnector,
-	mPublishConnector, mCreateDashboard, mUpdateDashboard, mPublishDashboard, mRotateIntegrationToken,
+	mPublishConnector, mCreateDashboard, mUpdateDashboard, mUpdateDashboardWithClearSettings, mPublishDashboard, mRotateIntegrationToken,
 }
 
 // NEGATIVE CONTROL: the validator must reject a misnamed field and a misnamed input key, and
@@ -163,4 +168,114 @@ func errStrings(errs []*gqlerrors.QueryError) []string {
 		out = append(out, e.Message)
 	}
 	return out
+}
+
+// The previous-release fixture supplies the real old validation behavior. The fake
+// dispatches accepted mutations, including the publish using the saved timestamp.
+func TestProductApplyClearsDashboardSettingsAcrossReleases(t *testing.T) {
+	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "previous-release", "dashboard-management", "schema.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range []string{"current", "v1.18 negotiation", "v1.18 wire refusal"} {
+		t.Run(release, func(t *testing.T) {
+			current := release == "current"
+			schema := servedSchema(t, "dashboard-management")
+			if !current {
+				schema = graphql.MustParseSchema(string(previous), nil)
+			}
+			f, dir := seeded(t)
+			const broadcast = `"broadcast":{"scenes":[{"title":"Live","durationSeconds":12,"transition":"push"}]}`
+			const depth = `"canvas":{"depth":"glass"}`
+			const withSettings = `{` + depth + `,` + broadcast + `,"widgets":[]}`
+			editBundle(t, dir, func(b *Bundle) { b.Dashboards[0].Definition = Doc(withSettings) })
+			apply(t, f, dir, env(defaultEnv))
+
+			for _, desired := range []string{
+				`{"canvas":{},` + broadcast + `,"widgets":[]}`, // remove only Depth
+				`{` + depth + `,"widgets":[]}`,                 // restore Depth and remove Broadcast
+			} {
+				editBundle(t, dir, func(b *Bundle) { b.Dashboards[0].Definition = Doc(desired) })
+				client := &dashboardClearServer{fakeTenant: f, schema: schema, requireIntent: current, wire: release == "v1.18 wire refusal"}
+				applyWith(t, client, dir, env(defaultEnv))
+				wantAttempts := 2
+				if current {
+					wantAttempts = 1
+				}
+				if client.attempts != wantAttempts {
+					t.Fatalf("sent %d dashboard update attempts, want %d", client.attempts, wantAttempts)
+				}
+				if p := plan(t, f, dir, env(defaultEnv)); !p.Empty() {
+					t.Fatalf("dashboard did not converge to %s", desired)
+				}
+			}
+		})
+	}
+}
+
+func TestProductApplyRefusesToPublishAnotherWritersDashboardAfterFallback(t *testing.T) {
+	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "previous-release", "dashboard-management", "schema.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := graphql.MustParseSchema(string(previous), nil)
+	for _, edit := range []struct{ field, value string }{
+		{"definition", `{"title":"Concurrent edit","widgets":[]}`},
+		{"name", "Concurrent rename"},
+		{"description", "Concurrent description"},
+	} {
+		t.Run(edit.field, func(t *testing.T) {
+			f, dir := seeded(t)
+			editBundle(t, dir, func(b *Bundle) {
+				b.Dashboards[0].Definition = Doc(`{"canvas":{},"title":"Bundle edit","widgets":[]}`)
+			})
+			f.afterDashboardUpdate = func(draft map[string]any) {
+				draft[edit.field] = edit.value
+				draft["updatedAt"] = f.stamp()
+			}
+			server := &dashboardClearServer{fakeTenant: f, schema: schema, wire: true}
+			p := planWith(t, server, dir, env(defaultEnv))
+			callStart := len(f.calls)
+			err := p.Apply(context.Background(), io.Discard)
+			if server.attempts != 2 {
+				t.Fatalf("sent %d dashboard update attempts, want initial attempt and fallback", server.attempts)
+			}
+			for _, c := range f.calls[callStart:] {
+				if c.query == mPublishDashboard {
+					t.Errorf("attempted to publish the concurrent dashboard revision")
+				}
+			}
+			if err == nil || !strings.Contains(err.Error(), "draft changed during the save") {
+				t.Fatalf("want a draft conflict, got %v", err)
+			}
+		})
+	}
+}
+
+type dashboardClearServer struct {
+	*fakeTenant
+	schema        *graphql.Schema
+	requireIntent bool
+	wire          bool
+	attempts      int
+}
+
+func (s *dashboardClearServer) Query(ctx context.Context, endpoint, doc string, vars map[string]any, out any) error {
+	if endpoint == ep().Dashboards && strings.Contains(doc, "updateDashboard(") {
+		s.attempts++
+		if errs := s.schema.ValidateWithVariables(doc, vars); len(errs) > 0 {
+			messages := make([]string, 0, len(errs))
+			for _, e := range errs {
+				messages = append(messages, e.Message)
+			}
+			if s.wire {
+				return &userclient.GraphQLError{Messages: messages, Codes: make([]string, len(messages))}
+			}
+			return &userclient.UnsupportedFeatureError{Messages: messages}
+		}
+		if s.requireIntent && !strings.Contains(doc, "clearSettings:[CANVAS_DEPTH,BROADCAST]") {
+			return errors.New("upgraded server refused to remove Depth and Broadcast without explicit intent")
+		}
+	}
+	return s.fakeTenant.Query(ctx, endpoint, doc, vars, out)
 }

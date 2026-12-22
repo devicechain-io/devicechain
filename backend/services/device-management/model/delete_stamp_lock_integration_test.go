@@ -147,7 +147,7 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 		waiting string
 		writer  func(api *Api, ctx context.Context, token string) error
 	}{
-		{"a disable", `UPDATE %"devices" SET%`, func(api *Api, ctx context.Context, token string) error {
+		{"a disable", `SELECT %"devices"%FOR NO KEY UPDATE%`, func(api *Api, ctx context.Context, token string) error {
 			_, err := api.UpdateDevice(ctx, token, &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 			return err
 		}},
@@ -183,7 +183,7 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 			}
 			// And how it holds here: the writer started after the stamp, so the delete had the
 			// row. The disable waited for the delete and found no device to update. The re-point
-			// holds the type by then, so it does not wait for a device: it is refused at once, and
+			// holds the type by then, so it does not wait for a device: it tries again and is refused, and
 			// once the delete has committed the same call moves a type with no devices left.
 			// Neither rosters the token.
 			if tc.name == "a disable" {
