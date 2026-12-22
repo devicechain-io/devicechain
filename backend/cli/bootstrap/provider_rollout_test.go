@@ -45,6 +45,8 @@ type rolloutFixture struct {
 	final, https bool
 	afterProbe   func()
 	afterOpen    func()
+	// checks replaces the simulated database verification.
+	checks func(context.Context, bool) error
 }
 
 func testCondition(name string) map[string]any {
@@ -343,7 +345,7 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 	r.record = publicationRecord{}
 	r.policyCA = ""
 	r.timeout = timeout
-	r.verify = func(_ context.Context, final bool) error {
+	r.verify = func(ctx context.Context, final bool) error {
 		if f.bad == "adoption" {
 			return errors.New("adoption verification refused")
 		}
@@ -352,6 +354,11 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 		}
 		if final && f.bad == "awaiting" {
 			return ErrAwaitingEnrollment
+		}
+		if f.checks != nil {
+			if err := f.checks(ctx, final); err != nil {
+				return err
+			}
 		}
 		f.final = final
 		return nil

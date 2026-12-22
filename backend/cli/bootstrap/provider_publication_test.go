@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/release"
 	apps "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
@@ -101,8 +102,12 @@ func TestProviderReplacementTemplate(t *testing.T) {
 			case "after":
 				f.afterOpen = replace
 			case "deployed":
+				// Refused, but the console an earlier run completed stays up.
 				f.judge("")
 				replace()
+				require.ErrorContains(t, f.run(), "template")
+				require.NoError(t, f.r.exposure(ctx, 2))
+				return
 			case "replicaset":
 				f.afterProbe = func() {
 					sets := f.k.AppsV1().ReplicaSets("fleet")
@@ -251,6 +256,66 @@ func TestProviderRecheckKeepsALiveConsole(t *testing.T) {
 		require.NoError(t, f.runFor(3*time.Second))
 		require.Greater(t, reads, 1)
 		require.Len(t, f.writes, writes)
+	})
+}
+
+// A console an earlier run completed is not this run's to take back. Whatever
+// check fails, both routes stay, nothing is written and the next run passes.
+func TestProviderFailedRecheckKeepsRoutes(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for bad, want := range map[string]string{
+		"adoption": "adoption", "receipt": "finalization", "awaiting": "private rollout ready",
+		"one": "provider-1", "issuer": "issuer endpoint refused", "https": "Gateway HTTPS",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.judge("")
+			writes := len(f.writes)
+			f.bad = bad
+			err := f.run()
+			require.ErrorContains(t, err, want)
+			require.ErrorContains(t, err, "left both routes in place")
+			require.False(t, err == ErrAwaitingEnrollment, "a failure passed for the planned stop")
+			require.Len(t, f.writes, writes)
+			require.NoError(t, f.r.exposure(t.Context(), 2))
+			require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+			f.bad = ""
+			f.judge("")
+			require.Len(t, f.writes, writes)
+		})
+	}
+	t.Run("unreadable route", func(t *testing.T) {
+		f := newRolloutFixture(t, h)
+		f.judge("")
+		writes := len(f.writes)
+		// inspect and start each read the route first. Fail only run's own read.
+		reads := 0
+		f.d.PrependReactor("get", "tlsroutes", func(kt.Action) (bool, runtime.Object, error) {
+			if reads++; reads == 3 {
+				return true, nil, apierrors.NewTooManyRequests("busy", 1)
+			}
+			return false, nil, nil
+		})
+		require.ErrorContains(t, f.run(), "dcctl changed neither route")
+		require.Len(t, f.writes, writes)
+		require.NoError(t, f.r.exposure(t.Context(), 2))
+	})
+	// Helm says deployed, but the run died before the receipt completed. That
+	// publication was never verified, so a failure still closes it.
+	t.Run("unfinished publication", func(t *testing.T) {
+		clean := newRolloutFixture(t, h)
+		clean.judge("")
+		f := newRolloutFixture(t, h)
+		f.cut = len(clean.writes) - 1
+		require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
+		f.cut = 0
+		last, err := f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+		require.NoError(t, err)
+		require.Equal(t, release.StatusDeployed, last.Info.Status)
+		require.NotEqual(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+		f.bad = "receipt"
+		f.judge("finalization")
 	})
 }
 

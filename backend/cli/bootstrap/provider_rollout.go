@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -342,7 +343,9 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	if err := r.guard(ctx); err != nil {
 		return err
 	}
-	published := false
+	// published: both routes are already in place. verified: an earlier run also
+	// completed the receipt, so this run published nothing it could take back.
+	published, verified := false, false
 	if r.phase == providerPublishPhase {
 		if _, _, _, err = r.custody(ctx); err != nil {
 			return err
@@ -353,10 +356,15 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 			return err
 		}
 		phase := r.fence.lifecycle.state.Operation.Phase
+		verified = phase == completedPhase
 		complete := r.last.Info.Status == release.StatusDeployed && phase != "withdrawing" ||
 			phase == completedPhase && r.handingOff() && r.record.Handoff == r.o.Request
 		for i, t := range r.routes {
 			obj, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
+			if verified && e != nil && !apierrors.IsNotFound(e) {
+				// Only a confirmed absence makes a completed publication incomplete.
+				return fmt.Errorf("%s could not be read. dcctl changed neither route. Repeat install", t.name)
+			}
 			if e != nil || r.record.UID[i] == "" || !r.routeOwner(obj, i) {
 				complete = false
 			}
@@ -376,12 +384,19 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 		return err
 	}
 	if published {
-		// A recheck that fails must also close both routes. A mistyped input file was
-		// refused above and leaves them alone: the pods stay pinned to their own inputs.
+		// Close what an unfinished publication opened. A console that an earlier run
+		// completed keeps serving: a failed recheck, such as a lost database connection
+		// from the operator host, must not sign its users out. Report it instead. The
+		// error is wrapped, so it can never pass for the planned enrollment stop.
 		defer func() {
-			if err != nil {
-				err = errors.Join(err, r.withdraw(ctx))
+			if err == nil {
+				return
 			}
+			if verified {
+				err = fmt.Errorf("published console failed its recheck and dcctl left both routes in place. Fix the cause and repeat install, or close them with provider uninstall: %w", err)
+				return
+			}
+			err = errors.Join(err, r.withdraw(ctx))
 		}()
 	}
 	if r.proof, err = r.gateway(ctx); err != nil {

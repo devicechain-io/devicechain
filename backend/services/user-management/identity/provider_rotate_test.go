@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,4 +66,25 @@ func TestProviderSignerBoundedRead(t *testing.T) {
 	require.NoError(t, p.VerifyAccount(context.Background(), false))
 	require.True(t, checked)
 	require.Error(t, p.VerifyAccount(context.Background(), true), "pending enrollment")
+}
+
+// The enrolled check reads the factor through the IAM store, inside the same
+// snapshot as the realm and the account.
+func TestProviderVerifyEnrolledAccount(t *testing.T) {
+	ctx := t.Context()
+	p, m, temporary := realmFixture(t)
+	require.NoError(t, p.Seed(ctx, "install", temporary, false))
+	first, err := m.iam.IdentityByEmail(ctx, p.First)
+	require.NoError(t, err)
+	require.NoError(t, m.iam.SetIdentityEnabled(ctx, first, true))
+	require.NoError(t, p.DB.Where("identity_id = ?", first.ID).Delete(&providerEnrollment{}).Error)
+	require.Error(t, p.VerifyAccount(ctx, true), "no factor")
+
+	now := time.Now()
+	factor := iam.MfaFactor{IdentityID: first.ID, Kind: iam.MfaKindTotp, State: iam.MfaStateActive, SecretName: "seed", ConfirmedAt: &now}
+	require.NoError(t, p.DB.Create(&factor).Error)
+	require.NoError(t, p.VerifyAccount(ctx, true))
+
+	require.NoError(t, p.DB.Model(&factor).Update("state", iam.MfaStatePending).Error)
+	require.Error(t, p.VerifyAccount(ctx, true), "factor not active")
 }

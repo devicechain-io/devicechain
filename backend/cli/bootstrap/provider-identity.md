@@ -383,9 +383,11 @@ boundary immediately. Verify the old process has stopped before recovering
 the lease and retrying. Inspect both routes and Helm history. Never roll back
 or delete a pending record to force progress. A completed publication is
 rechecked in place. dcctl waits up to a minute for pods that are being
-replaced. A recheck that fails after its local files and serving certificates
-were accepted closes both routes, even when the cause is a lost connection
-from the operator host. Repeat install to publish again.
+replaced. A failed recheck reports the cause and leaves both routes in place,
+because a lost connection from the operator host must not sign users out. If
+the console must not keep serving, close it with provider uninstall. Only a
+missing route makes dcctl close its peer and publish both again. A run that
+fails before the receipt records completion still closes what it published.
 
 Use provider uninstall to withdraw both routes by recorded UID. Never delete a route by name alone.
 

@@ -66,7 +66,7 @@ func (p ProviderOperator) transaction(ctx context.Context, write bool, fn func(*
 		return errRealm
 	}
 	ctx = core.WithSystemContext(ctx)
-	work := func(tx *gorm.DB) error {
+	work := func(tx *gorm.DB, manager *rdb.RdbManager) error {
 		for _, row := range []any{&iam.Tenant{}, &iam.Membership{}, &iam.Role{}, &iam.Invitation{}, &iam.IdpConnection{}, &iam.IdentityLink{}, &iam.ServiceAccount{}} {
 			var n int64
 			if err := tx.Unscoped().Model(row).Limit(1).Count(&n).Error; err != nil || n != 0 {
@@ -77,7 +77,7 @@ func (p ProviderOperator) transaction(ctx context.Context, write bool, fn func(*
 		if err := tx.Unscoped().Model(&iam.Identity{}).Where("password_from_invitation = ?", true).Count(&n).Error; err != nil || n != 0 {
 			return errRealm
 		}
-		if err := fn(tx, iam.NewStore(&rdb.RdbManager{Database: tx})); err != nil {
+		if err := fn(tx, iam.NewStore(manager)); err != nil {
 			return err
 		}
 		if p.BeforeCommit != nil {
@@ -88,7 +88,12 @@ func (p ProviderOperator) transaction(ctx context.Context, write bool, fn func(*
 	if !write {
 		// Read-only checks share a bounded snapshot. Only a writer
 		// needs to serialize against the first seed, before any row exists.
-		return rdb.ReadSnapshotDB(ctx, p.DB, rdb.SnapshotOptions{}, work)
+		// The store must read through the manager that owns the snapshot. Any
+		// other manager refuses the snapshot's context.
+		manager := &rdb.RdbManager{Database: p.DB}
+		return manager.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+			return work(tx, manager)
+		})
 	}
 	return p.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
@@ -96,7 +101,7 @@ func (p ProviderOperator) transaction(ctx context.Context, write bool, fn func(*
 				return err
 			}
 		}
-		return work(tx)
+		return work(tx, &rdb.RdbManager{Database: tx})
 	})
 }
 

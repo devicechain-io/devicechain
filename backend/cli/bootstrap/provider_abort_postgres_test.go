@@ -29,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/providerdb"
 	pgx "github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -37,7 +38,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-func upgradeWithDatabases(t *testing.T, target providerPlan, inputs map[string][]byte) (*rolloutFixture, *providerUpgrade) {
+// databaseHarness is an install harness whose plan and operator Secret name real databases.
+func databaseHarness(t *testing.T, target providerPlan, inputs map[string][]byte) *installHarness {
 	t.Helper()
 	h := newInstallHarness(t)
 	if ca := inputs["db-ca.crt"]; len(ca) > 0 {
@@ -56,7 +58,12 @@ func upgradeWithDatabases(t *testing.T, target providerPlan, inputs map[string][
 	operator.Data["plan"] = []byte(h.p.digest())
 	require.NoError(t, h.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), operator, h.p.Namespace))
 	require.NoError(t, h.run(t))
-	f := installedUpgrade(t, h)
+	return h
+}
+
+func upgradeWithDatabases(t *testing.T, target providerPlan, inputs map[string][]byte) (*rolloutFixture, *providerUpgrade) {
+	t.Helper()
+	f := installedUpgrade(t, databaseHarness(t, target, inputs))
 	f.r.o.Operation, f.r.o.TemporaryFile = "upgrade", ""
 	upgrade, err := f.prepare("check-logging", f.r.img, nil, f.upgradeDB)
 	require.NoError(t, err)
@@ -92,6 +99,70 @@ func TestProviderUpgradeOwnerPreflight(t *testing.T) {
 	require.ErrorIs(t, upgrade.inspect(t.Context()), errProviderDB)
 	require.True(t, dialed.Load())
 	require.Empty(t, f.writes)
+}
+
+// Publish through the production database verification: custody, adoption,
+// finalization and the enrolled first operator, all on the real server. Then
+// repeat install on the live console, with a healthy realm and a failing one.
+func TestProviderPublicationPostgres(t *testing.T) {
+	ctx := t.Context()
+	var h *installHarness
+	a := newAbortPostgresUnder(t, "signing", func(a *abortPostgres) (string, string) {
+		// The realm is sealed under the root key of the harness's own escrow.
+		h = databaseHarness(t, a.plan, a.inputs)
+		key, fp, err := providerEscrow(h.o.Escrow, h.o.PassphraseFile, a.plan.binding(), false)
+		require.NoError(t, err)
+		return key, fp
+	})
+	f := newRolloutFixture(t, h)
+	f.checks = func(ctx context.Context, final bool) error {
+		if f.r.phase == providerObserverPhase {
+			// The fixture's pods exist from the start, so the offline proof
+			// cannot hold. TestFleetPGInstallActivation covers it.
+			return nil
+		}
+		return f.r.prepared(ctx, final)
+	}
+
+	db, err := connectAs(t, a.base, a.base.User.Username(), passwordOf(a.base), a.um)
+	require.NoError(t, err)
+	defer db.Close(context.Background())
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		tag, err := db.Exec(ctx, sql, args...)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected(), sql)
+	}
+	schema := rdb.QuoteIdentifier(providerdb.Area)
+
+	require.ErrorContains(t, f.runFor(3*time.Second), "first provider enrollment not verified")
+	require.NoError(t, f.r.exposure(ctx, 0))
+
+	exec("UPDATE "+schema+".iam_identities SET enabled = true WHERE email = $1", a.plan.First)
+	exec("DELETE FROM " + schema + ".provider_enrollments")
+	exec("INSERT INTO "+schema+".iam_mfa_factors (identity_id, kind, state, secret_name, last_step, failed_count, created_at, confirmed_at) SELECT id, $1, $2, 'seed', 0, 0, now(), now() FROM "+schema+".iam_identities WHERE email = $3",
+		iam.MfaKindTotp, iam.MfaStateActive, a.plan.First)
+	um, fleet, err := a.plan.connections(a.inputs)
+	require.NoError(t, err)
+	require.NoError(t, um.connect(ctx))
+	run := &providerRun{p: a.plan, um: um, fleet: fleet, operator: "operator"}
+	accounts, _ := run.operators(nil, a.x.fp)
+	require.NoError(t, accounts.VerifyAccount(ctx, true), "enrolled operator")
+	run.close()
+
+	require.NoError(t, f.runFor(3*time.Second), "publication")
+	require.NoError(t, f.r.exposure(ctx, 2))
+	require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+
+	writes := len(f.writes)
+	require.NoError(t, f.runFor(3*time.Second), "recheck")
+	require.Len(t, f.writes, writes)
+	require.NoError(t, f.r.exposure(ctx, 2))
+
+	exec("UPDATE "+schema+".iam_mfa_factors SET state = $1", iam.MfaStatePending)
+	require.ErrorContains(t, f.runFor(3*time.Second), "first provider enrollment not verified")
+	require.Len(t, f.writes, writes)
+	require.NoError(t, f.r.exposure(ctx, 2))
 }
 
 // Exercise the handoff's actual target-only check with the same migrated
@@ -279,6 +350,12 @@ type abortPostgres struct {
 }
 
 func newAbortPostgres(t *testing.T, credential string) *abortPostgres {
+	return newAbortPostgresUnder(t, credential, func(*abortPostgres) (string, string) { return testRootKey, "fingerprint" })
+}
+
+// custody names the root key that seals the realm and its escrow fingerprint,
+// once the plan and the database passwords are known.
+func newAbortPostgresUnder(t *testing.T, credential string, custody func(*abortPostgres) (key, fingerprint string)) *abortPostgres {
 	super, base := superuserConn(t)
 	ctx := t.Context()
 	suffix := strings.ToLower(rand.Text()[:10])
@@ -332,6 +409,7 @@ func newAbortPostgres(t *testing.T, credential string) *abortPostgres {
 		require.NoError(t, c.Close(ctx))
 	}
 	requireProviderPasswords(t, super, a.um, a.fleet)
+	root, fingerprint := custody(a)
 
 	// Install as dcctl does: migrate both databases through their owners,
 	// seed the realm, prepare and activate the adoption verifier, finalize.
@@ -343,9 +421,9 @@ func newAbortPostgres(t *testing.T, credential string) *abortPostgres {
 		require.NoError(t, d.migrate(ctx, a.plan.Issuer, providerSecrets{}), d.area)
 		require.NoError(t, d.verify(ctx), d.area)
 	}
-	store, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: testRootKey}, um.db)
+	store, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: root}, um.db)
 	require.NoError(t, err)
-	accounts, grants := run.operators(store, "fingerprint")
+	accounts, grants := run.operators(store, fingerprint)
 	require.NoError(t, accounts.Seed(ctx, "install", "temporary-password-0123456789", false))
 	hash, err := providerAdoption(a.inputs["adoption-keys.json"], a.plan.Project)
 	require.NoError(t, err)
@@ -366,7 +444,7 @@ func newAbortPostgres(t *testing.T, credential string) *abortPostgres {
 		r:   &providerRollout{p: a.plan, fence: &providerInstallFence{lifecycle: &providerLifecycle{state: state}}},
 		o:   o,
 		run: &providerRun{o: ProviderOptions{Request: "rotate-abort"}, p: a.plan, operator: "operator", inputs: a.inputs},
-		key: testRootKey, fp: "fingerprint",
+		key: root, fp: fingerprint,
 	}
 	return a
 }
