@@ -115,6 +115,7 @@ type dispatchScan struct {
 	page      []controljournal.DispatchCommandLocator
 	next      int
 	enforcing string
+	cut       bool // The first turn of the page was cut short once already.
 	questions failedTurns
 }
 
@@ -280,11 +281,21 @@ func (api *Api) syncShadowVerdicts(ctx context.Context, group int, scan *dispatc
 				return
 			}
 			tenant := order[scan.next]
+			api.dispatchScanRotation.Begin(group, tenant)
 			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids[tenant], at, nil)
-			if !first && ctx.Err() != nil {
+			// A turn the end of the tick cut short is not done. The first of a tick
+			// is guaranteed progress, so it gets one retry on a fresh tick before
+			// the scan moves on; a second cut moves on, so that a tenant that is
+			// always slow cannot hold up the others.
+			if ctx.Err() != nil && (!first || !scan.cut) {
+				if first && !scan.cut {
+					api.dispatchScanRotation.Undo(group, tenant) // The retry starts with the same question.
+				}
+				scan.cut = scan.cut || first
 				return
 			}
 			first = false
+			scan.cut = false
 			scan.next++
 		}
 		page := scan.page

@@ -38,6 +38,25 @@ func TestScanRotationGivesEveryQuestionTheFirstTurnInEachRound(t *testing.T) {
 	require.Equal(t, []int{0, 1, 2, 0, 1, 2}, starts)
 }
 
+// A turn the tick cut short is served again from the same question and the same page occurrence.
+func TestScanRotationUndoServesTheSameQuestionAgain(t *testing.T) {
+	var r scanRotation
+	names := []string{"a", "b", "c"}
+	require.Equal(t, 0, r.Next(0, "A", names))
+	r.EndCycle(0)
+	r.Begin(0, "A")
+	require.Equal(t, 1, r.Next(0, "A", names))
+	r.Undo(0, "A")
+	r.Undo(0, "A") // Once only.
+	require.Equal(t, 1, r.Next(0, "A", names))
+	r.EndCycle(0)
+	require.Equal(t, 2, r.Next(0, "A", names))
+	// A turn that asked nothing has nothing to take back.
+	r.Begin(0, "A")
+	r.Undo(0, "A")
+	require.Equal(t, 0, r.Next(0, "A", names)) // Same cycle, a second page occurrence.
+}
+
 func TestScanRotationFollowsTheLastNameAcrossPageChanges(t *testing.T) {
 	var r scanRotation
 	require.Zero(t, r.Next(0, "A", []string{"c"}))
@@ -132,13 +151,19 @@ func evidenceScanTick(t *testing.T, api *Api, clock *time.Time, stalled string) 
 		t.Helper()
 		_, _, ok := api.syncControlFloors(context.Background(), 0, &floorCursor)
 		require.True(t, ok)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		endTick = cancel
-		asked = nil
-		api.syncDispatchEvidence(ctx, 0, cursor)
-		*clock = clock.Add(2 * time.Hour)
-		return asked
+		// A first turn the tick cut short is served again on the next tick, so a
+		// visit to a page is up to two ticks; the second starts with the same question.
+		for {
+			ctx, cancel := context.WithCancel(context.Background())
+			endTick = cancel
+			asked = nil
+			api.syncDispatchEvidence(ctx, 0, cursor)
+			cancel()
+			*clock = clock.Add(2 * time.Hour)
+			if !cursor.cut {
+				return asked
+			}
+		}
 	}
 }
 
@@ -153,8 +178,8 @@ func TestDispatchScanRotatesIdenticalPagesIndependently(t *testing.T) {
 	var cursor dispatchScan
 	for cycle, first := range []string{"setColor", "setDim", "setColor"} {
 		for page, cmd := range colors {
-			at := *clock
 			asked := scan(&cursor)
+			at := clock.Add(-2 * time.Hour) // The clock of the last tick of the visit.
 			require.NotEmpty(t, asked)
 			require.Equal(t, first, asked[0], "cycle %d page %d", cycle, page)
 			if first == "setColor" {
@@ -257,6 +282,66 @@ func TestShadowStallResumesInsidePage(t *testing.T) {
 	var v commandControlVerdict
 	require.NoError(t, api.RDB.DB(core.WithTenant(t.Context(), "B")).Where("command_id = ?", healthy[0].ID).Take(&v).Error)
 	require.True(t, clock.Equal(v.ReadAt))
+}
+
+// endsTickOnQuestion cancels the tick at its first n questions, as a read that uses up the pass.
+type endsTickOnQuestion struct {
+	heldClockReader
+	cancel *context.CancelFunc
+	left   *int
+}
+
+func (r endsTickOnQuestion) ReadControlEvidence(ctx context.Context, devices []string, point string, effect ControlEffect) (ControlEvidenceAnswer, error) {
+	if *r.left > 0 {
+		*r.left--
+		(*r.cancel)()
+		return ControlEvidenceAnswer{}, context.DeadlineExceeded
+	}
+	return r.heldClockReader.ReadControlEvidence(ctx, devices, point, effect)
+}
+
+func cutFirstTurns(t *testing.T, cuts int) (*Api, *dispatchScan, func() int64) {
+	api, _, _, _, _, _ := heldDispatchFixture(t, 1)
+	_, _, ok := api.syncControlFloors(t.Context(), 0, &controlFloorScan{})
+	require.True(t, ok)
+	scan := &dispatchScan{}
+	left := cuts
+	var cancel context.CancelFunc
+	api.ControlEvidence = endsTickOnQuestion{api.ControlEvidence.(heldClockReader), &cancel, &left}
+	tick := func() {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
+		api.syncDispatchEvidence(ctx, 0, scan)
+	}
+	tick()
+	stored := func() int64 {
+		var n int64
+		require.NoError(t, api.RDB.DB(core.WithTenant(t.Context(), "A")).Model(&commandControlVerdict{}).Where("command_id < 1000").Count(&n).Error)
+		return n
+	}
+	require.Zero(t, stored(), "a cut turn stores nothing")
+	require.NotNil(t, scan.page, "the cut first turn stays on its page")
+	require.Zero(t, scan.next)
+	tick()
+	return api, scan, stored
+}
+
+// The first turn of a tick that discovery used up is served on the next tick.
+func TestShadowFirstTurnCutOnceIsServedOnRetry(t *testing.T) {
+	_, scan, stored := cutFirstTurns(t, 1)
+	require.EqualValues(t, 1, stored())
+	require.Nil(t, scan.page)
+	require.False(t, scan.cut)
+}
+
+// A second cut moves the scan on, so a tenant that is always slow cannot hold it up.
+func TestShadowFirstTurnCutTwiceMovesOn(t *testing.T) {
+	_, scan, stored := cutFirstTurns(t, 2)
+	require.Zero(t, stored())
+	require.Nil(t, scan.page, "the scan moved on past the tenant")
+	require.False(t, scan.cut)
+	require.Zero(t, scan.upper, "the sweep of this single page ended")
 }
 
 func TestStaleVerdictsDrainDuringFullShadowPage(t *testing.T) {

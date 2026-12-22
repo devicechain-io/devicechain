@@ -103,6 +103,7 @@ func TestShadowBacklogCannotSpendEnforcingVerdictTick(t *testing.T) {
 	shadow.TenantId = "shadow"
 	require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), "shadow")).Create(&shadow).Error)
 	scaleJournal(t, api)
+	api.dispatchBudget = time.Minute // The fake clock below models the budget; a loaded machine must not end the pass early.
 	// Model one page consuming the half-tick budget, without sleeping.
 	now := time.Now()
 	api.dispatchNow = func() time.Time {
