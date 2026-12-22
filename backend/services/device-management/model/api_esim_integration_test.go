@@ -291,11 +291,12 @@ func TestESIMReplacementIntervalPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), fmt.Sprintf("swap-%d", time.Now().UnixNano())), 30*time.Second)
 	defer cancel()
 	a, _ := esimPostgresDevices(t, api, ctx)
-	old := seedCredential(t, api, ctx, a.Token, "old", "old-credential-0123456789abcdefghij", true, nil)
+	seedCredential(t, api, ctx, a.Token, "old", "old-credential-0123456789abcdefghij", true, nil)
 	tx := api.RDB.DB(ctx).Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
-	_, err := rdb.LockPinned[DeviceCredential](tx, old.ID, "UPDATE")
+	// The device is the only row the swap waits for; the report queues behind the swap.
+	_, err := rdb.LockPinned[Device](tx, a.ID, "UPDATE")
 	require.NoError(t, err)
 	start, err := rdb.WallNow(tx, time.Now)
 	require.NoError(t, err)
@@ -587,6 +588,8 @@ func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
 	require.NoError(t, tx.Model(&DeviceCredential{}).Where("id = ?", old.ID).Update("enabled", true).Error)
+	refused, resume := parkUnitRefusal(t, api, "device_credentials")
+	defer resume()
 	type result struct {
 		res *DeviceReplaceResult
 		err error
@@ -596,12 +599,10 @@ func TestESIMReenableRacingTheSwapPostgres(t *testing.T) {
 		res, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", time.Now())
 		done <- result{res, err}
 	}()
-	require.Eventually(t, func() bool {
-		var waiting int
-		return tx.Raw("SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))").
-			Scan(&waiting).Error == nil && waiting != 0
-	}, 10*time.Second, 10*time.Millisecond)
+	// The enable commits between two attempts; the retry must see the credential as enabled.
+	awaitSignal(t, refused, "the swap to yield on the credential")
 	require.NoError(t, tx.Commit().Error)
+	resume()
 	swap := <-done
 	require.NoError(t, swap.err)
 	_, err := api.AuthenticateDeviceConnect(ctx, accessToken("old-credential-"+a.TenantId), time.Now())
