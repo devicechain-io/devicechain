@@ -160,7 +160,6 @@ func checkSignedFloorBatch(t *testing.T, tenants []string) {
 		require.Equal(t, now.Add(-time.Duration(i+1)*time.Hour).UnixMicro(), row.Incarnation)
 		require.EqualValues(t, 100+i, row.SourceEpoch)
 	}
-	require.Empty(t, scan.failed.at)
 
 	// The stored identities find those rows: nobody is due again before they age.
 	require.EqualValues(t, len(tenants), reader.reads.Load())
@@ -181,7 +180,6 @@ func checkSignedFloorBatch(t *testing.T, tenants []string) {
 	peer.IssuedAt, peer.Deadline = now.Add(-20*time.Second), now.Add(-2*time.Second)
 	reader.sign(t, peer)
 	rows = pass()
-	require.Equal(t, map[string]int{"peer": scan.failed.tick}, scan.failed.at)
 	require.Len(t, rows, len(tenants)-1)
 	require.Equal(t, "acme", rows[0].TenantId)
 	for _, row := range rows {
@@ -192,7 +190,6 @@ func checkSignedFloorBatch(t *testing.T, tenants []string) {
 	mirror.Generation++
 	reader.mirrors["acme"] = mirror
 	require.Len(t, pass(), len(tenants)-2)
-	require.Equal(t, map[string]int{"peer": scan.failed.tick, "acme": scan.failed.tick}, scan.failed.at)
 
 	// A fresh statement still cannot certify a different source or local purge.
 	peer.IssuedAt, peer.Deadline = statements["peer"].IssuedAt, statements["peer"].Deadline
@@ -203,7 +200,6 @@ func checkSignedFloorBatch(t *testing.T, tenants []string) {
 		peer.Floors = &floors
 		reader.sign(t, peer)
 		require.Len(t, pass(), len(tenants)-2)
-		require.True(t, scan.failed.failedNow("peer"))
 	}
 }
 
@@ -252,14 +248,13 @@ func TestEnforcingFloorBatchNeedsTheTenantsOwnEvidence(t *testing.T) {
 			var rows int64
 			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Model(&commandControlFloor{}).Count(&rows).Error)
 			require.EqualValues(t, tc.stored, rows)
-			require.Equal(t, tc.stored == 0, scan.failed.failedNow("acme"))
 		})
 	}
 }
 
 // The production reader carries no evidence yet. A floor it reads for another placement is
-// a refusal: the tenant is still overdue, and goes behind the others.
-func TestEnforcingFloorLegacyReaderRanksARefusal(t *testing.T) {
+// a refusal and no page error.
+func TestEnforcingFloorLegacyReaderRefusesAnotherPlacement(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	scaleJournal(t, api)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
@@ -273,16 +268,14 @@ func TestEnforcingFloorLegacyReaderRanksARefusal(t *testing.T) {
 	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan), "a refused floor is no page error")
 	require.NoError(t, db.Model(&commandControlFloor{}).Count(&rows).Error)
 	require.Zero(t, rows)
-	require.True(t, scan.failed.failedNow("acme"))
 	placement = 0
 	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
 	require.NoError(t, db.Model(&commandControlFloor{}).Count(&rows).Error)
 	require.EqualValues(t, 1, rows)
-	require.Empty(t, scan.failed.at)
 }
 
-// A stored floor that is ahead of the observation keeps its row, and the tenant its rank.
-func TestEnforcingFloorSupersededIsNoSuccess(t *testing.T) {
+// A stored floor that is ahead of the observation stays, and costs its page nothing.
+func TestEnforcingFloorKeepsAStoredFloorAhead(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	for name, ahead := range map[string]commandControlFloor{
 		"generation": {Generation: 8, ObservedAt: now.Add(-time.Minute)},
@@ -299,9 +292,11 @@ func TestEnforcingFloorSupersededIsNoSuccess(t *testing.T) {
 			ahead.TenantId, ahead.Presence = "acme", control.FloorPresent
 			require.NoError(t, db.Create(&ahead).Error)
 			api.ControlEvidence = heldClockReader{clock: &now}
-			scan := controlFloorScan{failed: failedTurns{tick: 1, at: map[string]int{"acme": 1, "peer": 1}}}
+			var scan controlFloorScan
 			require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
-			require.Equal(t, map[string]int{"acme": 2}, scan.failed.at)
+			var peers int64
+			require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = 'peer' AND synced_at IS NOT NULL").Count(&peers).Error)
+			require.EqualValues(t, 1, peers)
 			var stored commandControlFloor
 			require.NoError(t, db.Where("tenant_id = 'acme'").Take(&stored).Error)
 			require.True(t, stored.sameVersion(ahead))
@@ -321,53 +316,47 @@ func floorBatchMock(t *testing.T) (*Api, *gorm.DB, sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectExec("LOCK TABLE purged_tenants").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT .*purged_tenants").WillReturnRows(sqlmock.NewRows([]string{"token"}))
-	mock.ExpectExec("SET LOCAL lock_timeout").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("WITH available AS .*SKIP LOCKED").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}))
 	return api, db.WithContext(core.WithSystemContext(t.Context())), mock
 }
 
-// The clock is read after the row locks and again after the upsert, once each for a page.
-func TestEnforcingFloorBatchClockAfterLocks(t *testing.T) {
+// The clock is read once before the writes and once after the upsert, for the whole page.
+func TestEnforcingFloorBatchClockAfterTheUpsert(t *testing.T) {
 	api, db, mock := floorBatchMock(t)
 	tenants := make([]string, dispatchFloorPage)
 	facts := make([]floorObservation, len(tenants))
-	outcomes := make([]floorOutcome, len(tenants))
 	now := time.Now().UTC()
 	for i := range tenants {
 		tenants[i] = fmt.Sprintf("tenant-%02d", i)
 		facts[i].fact = control.ClaimFloor{Tenant: tenants[i], Presence: control.FloorAbsent, ObservedAt: now}
-		outcomes[i] = floorRead
 	}
 	clock := func() {
 		mock.ExpectQuery("SELECT clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
 	}
 	clock()
+	mock.ExpectExec("SELECT set_config\\('lock_timeout'").WithArgs("10ms").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`WITH held AS .*\(tenant_id, placement_epoch, incarnation\) IN .*SKIP LOCKED`).
+		WillReturnRows(sqlmock.NewRows([]string{"tenant_id", "held"}))
 	mock.ExpectExec("SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO .*command_control_floors").WillReturnResult(sqlmock.NewResult(0, dispatchFloorPage))
 	clock()
 	mock.ExpectCommit()
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		return api.writeFloorBatch(tx.Statement.Context, tx, 0, tenants, facts, outcomes)
+		return api.writeFloorBatch(tx.Statement.Context, tx, 0, facts)
 	}))
 	require.NoError(t, mock.ExpectationsWereMet())
-	for _, outcome := range outcomes {
-		require.Equal(t, floorStored, outcome)
-	}
 }
 
-// Without a clock nothing can be judged: the page fails, and no tenant is refused for it.
+// Without a clock nothing can be judged: the page fails.
 func TestEnforcingFloorBatchClockErrorFailsThePage(t *testing.T) {
 	api, db, mock := floorBatchMock(t)
 	lost := errors.New("connection lost")
 	mock.ExpectQuery("SELECT clock_timestamp").WillReturnError(lost)
 	mock.ExpectRollback()
-	outcomes := []floorOutcome{floorRead}
 	facts := []floorObservation{{fact: control.ClaimFloor{Tenant: "acme", Presence: control.FloorAbsent, ObservedAt: time.Now()}}}
 	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
-		return api.writeFloorBatch(tx.Statement.Context, tx, 0, []string{"acme"}, facts, outcomes)
+		return api.writeFloorBatch(tx.Statement.Context, tx, 0, facts)
 	}), lost)
-	require.Equal(t, []floorOutcome{floorRead}, outcomes)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

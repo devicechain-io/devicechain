@@ -126,7 +126,15 @@ it('preserves empty strings, omits unset values and replans edits under a new to
   await click('Create change');
   await screen.findByText('Start change');
   const [first, second] = server.planBulkChange.mock.calls.map(([args]) => args.request);
-  expect(first.kind).toBe('config.set');
+  // Pin the variables before GraphQL coercion, including the absence of otaAssign.
+  // The previous-release exemptions cover only that unused input field.
+  const requests = gql.mock.calls.flatMap(([, , variables]) => variables?.request ? [variables.request] : []);
+  expect(requests).toHaveLength(3);
+  for (const request of requests) {
+    expect(Object.keys(request).sort()).toEqual(['configSet', 'deviceTokens', 'kind', 'name', 'safety', 'token']);
+    expect(request.kind).toBe('config.set');
+  }
+  expect(requests[2]).toStrictEqual(requests[1]);
   expect(first.deviceTokens).toEqual(['meter-1', 'retired']);
   expect(first.configSet).toEqual({ key: 'mode', valueType: 'STRING', value: '' });
   expect(second.configSet).toEqual({ key: 'mode', unset: true });

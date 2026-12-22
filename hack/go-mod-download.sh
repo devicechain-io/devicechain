@@ -104,12 +104,12 @@ tree_state() {
 }
 
 # prefetch resolves and fetches everything build, vet and test compile in DIR, in workspace
-# mode, without touching the tree. The integration and interop tags cover the tagged vet step.
+# mode, without touching the tree. The integration, interop and claimsfixture tags cover the tagged vet step.
 prefetch() {
   local os
-  (cd "$1" && go list -deps -test -tags "integration interop" ./... >/dev/null) || return $?
+  (cd "$1" && go list -deps -test -tags "integration interop claimsfixture" ./... >/dev/null) || return $?
   for os in ${DC_GOMOD_EXTRA_GOOS:-}; do
-    (cd "$1" && GOOS="$os" go list -deps -test -tags "integration interop" ./... >/dev/null) || return $?
+    (cd "$1" && GOOS="$os" go list -deps -test -tags "integration interop claimsfixture" ./... >/dev/null) || return $?
   done
   if [ "${DC_GOMOD_TIDY:-}" = 1 ]; then
     prefetch_tidy "$1" || return $?

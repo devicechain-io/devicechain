@@ -32,7 +32,9 @@ it('pages members beyond the former cutoff and displays the total', async () => 
     fireEvent.click(screen.getByRole('button', { name: /next/i }));
     await screen.findAllByText(`member-${(page - 1) * 50}`);
   }
-  expect(listGroupMembers).toHaveBeenLastCalledWith('group', 'fleet', { pageNumber: 21, pageSize: 50 });
+  // The candidate picker reads its own pages through the same API.
+  const displayedPageReads = listGroupMembers.mock.calls.filter(([, , page]) => page.pageSize === 50);
+  expect(displayedPageReads[displayedPageReads.length - 1]).toEqual(['group', 'fleet', { pageNumber: 21, pageSize: 50 }]);
   expect(screen.queryByText('member-0')).toBeNull();
   expect(screen.getByText(/1001/)).toBeTruthy();
   expect(screen.getByRole('button', { name: /next/i }).hasAttribute('disabled')).toBe(true);

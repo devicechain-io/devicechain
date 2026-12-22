@@ -24,7 +24,7 @@ func TestMigrationDiffHarnessHost(t *testing.T) {
 		{"override", "postgres.example.test", "postgres.example.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), tc.override)
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), tc.override)
 			out, err := cmd.CombinedOutput()
 			// The stub ends verify when it reaches the integration tests.
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 99 {
@@ -77,7 +77,7 @@ func TestReplayPartRequiresLiveSummary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "outputs")
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", tc.part)
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", tc.part)
 			cmd.Env = append(cmd.Environ(), "NO_REPLAY_SUMMARY="+tc.suppress, "REPLAY_STATUS="+tc.status, "GITHUB_OUTPUT="+output)
 			log, err := cmd.CombinedOutput()
 			data, readErr := os.ReadFile(output)
@@ -113,15 +113,22 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
+		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
+		{"missing CD owner fixture witness", "claims-cd-fixture", "missing PostgreSQL 16 pass for TestShadowObservationRestart"},
+		{"empty claims fixture list", "claims-empty", "no unit claims fixture tests are listed for backend/services/command-delivery"},
+		{"unlisted claims fixture test", "claims-unlisted", "> model TestUnlistedFixture"},
+		{"skipped claims owner subtest", "claims-subtest", "--- SKIP: TestShadowObservationBlockers/planted"},
+		{"skipped claims signer subtest", "claims-signer-subtest", "--- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
+		{"missing OTA race pass", "ota-count", "2 top-level TestFleetPGOTA* test(s) passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			output := filepath.Join(dir, "outputs")
 			summary := filepath.Join(dir, "summary")
 			report := filepath.Join(dir, "reports")
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", "replay")
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "replay")
 			cmd.Env = append(cmd.Environ(), "WORKER_FIXTURE="+filepath.ToSlash(dir), "WORKER_PLANT="+tc.plant,
 				"GITHUB_OUTPUT="+filepath.ToSlash(output), "GITHUB_STEP_SUMMARY="+filepath.ToSlash(summary),
 				"MDIFF_REPORT_DIR="+filepath.ToSlash(report))
@@ -130,7 +137,7 @@ func TestReplayWorkers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("clean run failed: %v\n%s", err, log)
 				}
-				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15\n"
+				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15 fleet_ota=3\n"
 				if data, err := os.ReadFile(output); err != nil || string(data) != want {
 					t.Fatalf("completion = %q, %v; want %q", data, err, want)
 				}
@@ -231,6 +238,17 @@ func TestMigrationProgressWritesBeforeThePhaseEnds(t *testing.T) {
 	}
 }
 
+// hostFixtureCommand runs the fixture with these arguments. It goes through a file: Git Bash cuts
+// a -c script of this size short.
+func hostFixtureCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fixture.sh")
+	if err := os.WriteFile(path, []byte(migrationDiffHostFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
+}
+
 const migrationDiffHostFixture = `
 unset MDIFF_HOST
 if [[ -n "$2" ]]; then export MDIFF_HOST="$2"; fi
@@ -252,6 +270,10 @@ if [[ -n "${WORKER_FIXTURE:-}" ]]; then
   MDIFF_IMAGE=fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   timeout() { shift; "$@"; }
   export -f docker timeout
+  if [[ "$WORKER_PLANT" == claims-empty ]]; then
+    export CLAIMS_FIXTURE_MANIFEST="$WORKER_FIXTURE/claims-fixture-tests.txt"
+    grep -v '^backend/services/command-delivery unit ' "$(dirname "$1")/claims-fixture-tests.txt" > "$CLAIMS_FIXTURE_MANIFEST"
+  fi
 fi
 
 go() {
@@ -272,6 +294,16 @@ go() {
     fi
     if [[ -z "${NO_REPLAY_SUMMARY:-}" ]]; then echo "replay   1 migration(s) replay cleanly across 1 area(s); 0 known-bad confirmed still bad; 0 failing"; fi
   fi
+  if [[ "$1" == list && -n "${WORKER_FIXTURE:-}" ]]; then
+    # The tag adds a file to ./model and to nothing else.
+    echo "fixture/config [config_test.go] []"
+    if [[ "$3" == *claimsfixture* ]]; then echo "fixture/model [model_test.go owner_test.go] []"; else echo "fixture/model [model_test.go] []"; fi
+    return
+  fi
+  if [[ "$1" == test && "$*" == *' -list '* && -n "${WORKER_FIXTURE:-}" ]]; then
+    fixture_list "$4"
+    return
+  fi
   if [[ "$1" == test && -n "${WORKER_FIXTURE:-}" ]]; then
     witness_test "$@"
     return
@@ -282,6 +314,26 @@ go() {
     shift
   done
   return 1
+}
+
+# fixture_names <kind pattern>: this module's tests in the real list.
+fixture_names() {
+  awk -v m="${PWD#"$ROOT"/}" -v k="^($1)$" '$1 == m && $2 ~ k { print $3 }' "$ROOT/hack/claims-fixture-tests.txt"
+}
+
+# fixture_list <tags>: go test -list ./model, with the real list's tests when the tag is on.
+fixture_list() {
+  echo TestAlwaysThere
+  if [[ "$1" == *claimsfixture* ]]; then
+    fixture_names 'unit|postgres'
+    if [[ "$WORKER_PLANT" == claims-unlisted ]]; then echo TestUnlistedFixture; fi
+  fi
+  printf 'ok  \tfixture/model\t0.01s\n'
+}
+
+# fixture_passes <planted TestName>: every listed test but the planted one passes.
+fixture_passes() {
+  fixture_names 'unit|postgres' | { grep -vxF -- "$1" || true; } | sed 's/.*/--- PASS: & (0.01s)/'
 }
 
 meet_worker() {
@@ -308,15 +360,30 @@ witness_test() {
         printf '{"Action":"pass","Test":"TestFleetPGBulkChange%d"}\n' "$n"
       done
       ;;
-    *'ClaimsV20CD'*)
-      for suffix in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
-          RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters; do
-        if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
+    *'^TestFleetPGOTA'*)
+      count=3
+      if [[ "$WORKER_PLANT" == ota-count ]]; then count=2; fi
+      for (( n = 1; n <= count; n++ )); do
+        printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
       done
       ;;
+    *'ClaimsV20CD'*)
+      for suffix in ConsumeStartBudgetPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
+          RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres; do
+        echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
+      done
+      # The owner fixture tests exist only under the claimsfixture tag.
+      if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
+        case "$WORKER_PLANT" in
+          claims-cd) fixture_passes TestClaimsV20CDRecoveryPostgres ;;
+          claims-cd-fixture) fixture_passes TestShadowObservationRestart ;;
+          *) fixture_passes none ;;
+        esac
+        if [[ "$WORKER_PLANT" == claims-subtest ]]; then echo "    --- SKIP: TestShadowObservationBlockers/planted (0.00s)"; fi
+      fi
+      ;;
     *'ClaimsV20DM'*)
-      for suffix in V20DMRecoveryPostgres V20DMApplyControlOperationPostgres V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMFirstPrepareContentionAndPurge V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres \
+      for suffix in V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres \
           V20DMRouteExclusionPostgres V20DMRouteClosureWaitsForWriterPostgres V20DMRouteClosureWaitsForDeliveryPostgres \
           V20DMRouteWriterReadsAfterTheLockPostgres V20DMRouteFenceDormantPostgres \
           V20DMRouteCancelledDeliveryHoldsTheRoutePostgres V20DMRouteDeletedTypeStaysDeletedPostgres \
@@ -332,11 +399,17 @@ witness_test() {
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done
       echo "--- PASS: TestAttributeJournalHoldBracketsFleetPostingOnPostgres (0.01s)"
+      if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
+        if [[ "$WORKER_PLANT" == claims-dm-fixture ]]; then fixture_passes TestApplyControlOperation; else fixture_passes none; fi
+      fi
       ;;
     *'^TestClaimsV20ActivationSigner'*)
       for suffix in FirstKey Registry Journal OldPod; do
         if [[ "$WORKER_PLANT" == claims-signer && "$suffix" == OldPod ]]; then continue; fi
         echo "--- PASS: TestClaimsV20ActivationSigner${suffix}Postgres (0.01s)"
+        if [[ "$WORKER_PLANT" == claims-signer-subtest && "$suffix" == OldPod ]]; then
+          echo "    --- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted (0.00s)"
+        fi
       done
       ;;
     *'^TestClaimsV20'*)

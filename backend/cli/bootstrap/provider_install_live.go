@@ -273,9 +273,9 @@ func (r *providerRun) installHeld(ctx context.Context, c providerInstallCluster,
 				return errors.New("another fleet runtime session exists. Stop runtime connections and retry with the same request and escrow")
 			}
 			if report.State == "enabled, proof pending" {
-				return errors.New("provider adoption enabled, proof pending. Retry with the same request and escrow")
+				return adoptionRefusal(report, errors.New("provider adoption enabled, proof pending. Retry with the same request and escrow"))
 			}
-			return errors.New("provider adoption isolation not verified. Keep workloads offline and retry with the same request and escrow")
+			return adoptionRefusal(report, errors.New("provider adoption isolation not verified. Keep workloads offline and retry with the same request and escrow"))
 		}
 	}
 	return fence.check(ctx)
