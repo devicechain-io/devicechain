@@ -56,6 +56,8 @@ ALTER TABLE ONLY "user-management".iam_control_activation_signing_keys
  ADD CONSTRAINT iam_control_activation_signing_keys_pkey PRIMARY KEY (key_id);
 ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
  ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
+ALTER TABLE ONLY "user-management".iam_control_delivery_recovery
+ ADD CONSTRAINT iam_control_delivery_recovery_pkey PRIMARY KEY (tenant_id, incarnation, epoch);
 ALTER TABLE ONLY "user-management".iam_control_placement_intervals
  ADD CONSTRAINT iam_control_placement_intervals_pkey PRIMARY KEY (tenant_id, incarnation, first_epoch);
 ALTER TABLE ONLY "user-management".iam_control_policy_epoch_version
@@ -719,6 +721,40 @@ CREATE TABLE "user-management".iam_control_admission_policy_revisions (
  created_at timestamp with time zone NOT NULL,
  CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((((tenant_id)::text = ''::text) AND ((requested)::text = 'SHADOW'::text)) OR (((tenant_id)::text <> ''::text) AND ((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))))),
  CONSTRAINT iam_control_admission_policy_revisions_revision_check CHECK ((revision > 0))
+);
+CREATE TABLE "user-management".iam_control_delivery_recovery (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ target character varying(16) NOT NULL,
+ revision bigint NOT NULL,
+ placement_group integer NOT NULL,
+ placement_epoch bigint NOT NULL,
+ proof_round bigint NOT NULL,
+ census_hash bytea NOT NULL,
+ device_floor bigint NOT NULL,
+ command_floor bigint NOT NULL,
+ reason character varying(32) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ device_hold_ack bytea,
+ command_hold_ack bytea,
+ CONSTRAINT iam_control_delivery_recovery_census_hash_check CHECK ((octet_length(census_hash) = 32)),
+ CONSTRAINT iam_control_delivery_recovery_command_floor_check CHECK ((command_floor >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_command_hold_ack_check CHECK (((octet_length(command_hold_ack) >= 1) AND (octet_length(command_hold_ack) <= 65536))),
+ CONSTRAINT iam_control_delivery_recovery_created_at_check CHECK (isfinite(created_at)),
+ CONSTRAINT iam_control_delivery_recovery_device_floor_check CHECK ((device_floor >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_device_hold_ack_check CHECK (((octet_length(device_hold_ack) >= 1) AND (octet_length(device_hold_ack) <= 65536))),
+ CONSTRAINT iam_control_delivery_recovery_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT iam_control_delivery_recovery_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT iam_control_delivery_recovery_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT iam_control_delivery_recovery_proof_round_check CHECK ((proof_round > 0)),
+ CONSTRAINT iam_control_delivery_recovery_reason_check CHECK (((reason)::text = ANY ((ARRAY['PARTICIPATION_LOST'::character varying, 'EXCLUSION_LOST'::character varying])::text[]))),
+ CONSTRAINT iam_control_delivery_recovery_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT iam_control_delivery_recovery_revision_check CHECK ((revision > 0)),
+ CONSTRAINT iam_control_delivery_recovery_target_check CHECK (((target)::text = 'ENFORCE'::text)),
+ CONSTRAINT iam_control_delivery_recovery_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
 CREATE TABLE "user-management".iam_control_placement_intervals (
  tenant_id character varying(128) NOT NULL,
