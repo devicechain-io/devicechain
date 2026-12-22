@@ -387,7 +387,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 113 38 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 118 40 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -395,20 +395,84 @@ stage_fleetpg() {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1
   }
-  # TestFleetPGAdoptionKeyBindRefusesLoggedParameters exercises a successful
-  # bind and a denied set_config on a restricted login. Require evidence of
-  # both in this disposable server's output. Never echo the log itself.
-  docker logs "$CONTAINER" 2>&1 | awk '
-    /adoption-key-that-must-not-reach-a-log/ { leaked = 1 }
-    /SELECT pg_catalog[.]set_config.*devicechain[.]adoption_key/ {
-      if (/LOG:.*execute /) executed = 1
-      if (/STATEMENT:/) failed = 1
-    }
-    END { exit (leaked || !executed || !failed) }
-  ' || {
-    echo "adoption key log check failed: leaked canary or missing execution/error evidence" >&2
+  # The suite binds an adoption key on both paths and a password verifier on
+  # the rotation path, all as canaries, with debug and statement logging on.
+  # Never echo the disposable server log.
+  secret_log_self_test || exit 1
+  docker logs "$CONTAINER" 2>&1 | check_secret_log || {
+    echo "secret log check failed: unsafe output or missing bind evidence" >&2
     exit 1
   }
+}
+
+# check_secret_log reads a PostgreSQL server log. It fails when a canary appears, as text or as
+# the byte list a printed plan uses, when a bind is followed by debug output, or when the log
+# does not show that every bind, and both provoked failures, really ran.
+check_secret_log() {
+  awk '
+    function bytes(s,    i, out) {
+      for (i = 1; i <= length(s); i++) out = out " " ascii[substr(s, i, 1)]
+      return out
+    }
+    BEGIN {
+      for (i = 32; i < 127; i++) ascii[sprintf("%c", i)] = i
+      canary[1] = "adoption-key-that-must-not-reach-a-log"
+      canary[2] = "dc71000001234567"
+      canary[3] = "password-verifier-that-must-not-reach-a-log"
+      for (i = 1; i <= 3; i++) encoded[i] = bytes(canary[i])
+    }
+    { for (i = 1; i <= 3; i++) if (index($0, canary[i]) || index($0, encoded[i])) leaked = 1 }
+    /LOG:|ERROR:/ {
+      debug = /LOG: *(parse tree:|rewritten parse tree:|plan:)/
+      denied = /ERROR:.*permission denied for function set_config/
+    }
+    /SELECT (pg_catalog[.])?set_config.*devicechain[.](adoption_key|rotation)/ {
+      if (/LOG:.*execute /) {
+        if (/pg_catalog[.]/) serving = 1
+        else if (/adoption_key/) proof = 1
+        else rotation = 1
+      }
+      if (/STATEMENT:/ && denied && /pg_catalog[.]/) servingFailed = 1
+      if (/STATEMENT:/ && debug) logged = 1
+    }
+    /ERROR:.*runtime password change refused/ { rotationFailed = 1 }
+    END { exit (leaked || logged || !serving || !servingFailed || !proof || !rotation || !rotationFailed) }
+  '
+}
+
+# A check that has never failed proves nothing: feed it a clean log, then plant each defect.
+secret_log_self_test() {
+  local serving proof rotation clean line key="adoption-key-that-must-not-reach-a-log"
+  serving="SELECT pg_catalog.set_config('devicechain.adoption_key', \$1, true)"
+  proof="SELECT set_config('devicechain.adoption_key',\$1,true)"
+  rotation="SELECT set_config('devicechain.rotation',\$1,true)"
+  clean="$(printf '%s\n' \
+    "[1] LOG:  execute a: $serving" \
+    "[1] ERROR:  permission denied for function set_config" \
+    "[1] STATEMENT:  $serving" \
+    "[2] LOG:  execute b: $proof" \
+    "[3] LOG:  execute c: $rotation" \
+    "[3] ERROR:  runtime password change refused")"
+  printf '%s\n' "$clean" | check_secret_log || { echo "secret log self-test: a clean log was refused" >&2; return 1; }
+  while IFS= read -r line; do
+    if printf '%s\n' "$clean" | grep -vF -- "$line" | check_secret_log; then
+      echo "secret log self-test: a log without this evidence passed: $line" >&2
+      return 1
+    fi
+  done <<<"$clean"
+  for line in \
+    "[1] DETAIL:  parameters: \$1 = '$key'" \
+    "[2] DETAIL:  parameters: \$1 = 'dc71000001234567'" \
+    "[3] CONTEXT:  SQL statement \"ALTER ROLE CURRENT_USER PASSWORD 'password-verifier-that-must-not-reach-a-log'\"" \
+    "[1] DETAIL:  :constvalue 42 [ -88 0 0 0$(printf '%s' "$key" | od -An -v -tu1 | tr -s ' \n' ' ')]" \
+    "[2] LOG:  plan:"$'\n'"[2] STATEMENT:  $proof" \
+    "[3] LOG:  parse tree:"$'\n'"[3] STATEMENT:  $rotation"; do
+    if printf '%s\n%s\n' "$clean" "$line" | check_secret_log; then
+      echo "secret log self-test: planted output passed: ${line%%$'\n'*}" >&2
+      return 1
+    fi
+  done
+  echo "ok: the secret log check refuses each planted leak and each missing bind"
 }
 
 stage_bulk_change() {

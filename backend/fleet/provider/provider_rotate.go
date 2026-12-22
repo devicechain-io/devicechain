@@ -20,7 +20,12 @@ import (
 // send the adoption key over it.
 const ProblemParameterLogging = "disable fleet runtime parameter logging on success and error"
 
-const parametersPrivate = `current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0' AND ` + plansDisabled
+const unsafeParameterLoggingSetting = `CASE
+	WHEN current_setting('log_parameter_max_length') <> '0' THEN 'log_parameter_max_length'
+	WHEN current_setting('log_parameter_max_length_on_error') <> '0' THEN 'log_parameter_max_length_on_error'
+	ELSE ` + unsafePlanLoggingSetting + ` END`
+
+const parametersPrivate = `(` + unsafeParameterLoggingSetting + `) = ''`
 
 // Rotation uses the same isolated, password-only connections as installation.
 // Only a server rejection of the password is a successful negative probe.
@@ -46,6 +51,16 @@ func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool,
 	}
 	return conn, nil
 }
+
+// PostgreSQL adds the text of a statement run by EXECUTE to the context of
+// its error, and here that text holds the verifier. A read-only server is
+// enough to cause one. Catch the error before it is reported and raise one
+// that keeps only its code.
+const changeRuntimePassword = `DO $rotate$ BEGIN
+	EXECUTE format('ALTER ROLE CURRENT_USER PASSWORD %L',current_setting('devicechain.rotation'));
+EXCEPTION WHEN OTHERS OR query_canceled THEN
+	RAISE EXCEPTION 'runtime password change refused' USING ERRCODE = SQLSTATE;
+END $rotate$`
 
 var errRotation = errors.New("provider runtime password state unverified")
 
@@ -242,6 +257,12 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 	// Bind even the SCRAM verifier. Utility statements cannot take a
 	// parameter directly. The setting lasts only until this transaction ends.
 	err = pgx.BeginFunc(ctx, old, func(tx pgx.Tx) error {
+		if err := suppressAdoptionDebugLogging(func(q string) error {
+			_, err := tx.Exec(ctx, q)
+			return err
+		}); err != nil {
+			return errRotation
+		}
 		// Another session of the role cannot block the change. Ending them
 		// here is best effort: a holder can reconnect until the commit, so
 		// the proof that none remains comes after it, in settleSessions.
@@ -259,7 +280,7 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		if _, err := tx.Exec(ctx, "SELECT set_config('devicechain.rotation',$1,true)", v); err != nil {
 			return errRotation
 		}
-		if _, err := tx.Exec(ctx, `DO $rotate$ BEGIN EXECUTE format('ALTER ROLE CURRENT_USER PASSWORD %L',current_setting('devicechain.rotation')); END $rotate$`); err != nil {
+		if _, err := tx.Exec(ctx, changeRuntimePassword); err != nil {
 			return errRotation
 		}
 		if _, err := tx.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
