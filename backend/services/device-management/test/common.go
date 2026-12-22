@@ -188,6 +188,10 @@ func (api *MockApi) AuthenticateDeviceConnect(ctx context.Context, presented *mo
 	return args.Get(0).(*model.Device), args.Error(1)
 }
 
+func (api *MockApi) CheckConnectUnit(ctx context.Context, device *model.Device) error {
+	return api.Mock.Called(ctx, device).Error(0)
+}
+
 func (api *MockApi) ConnectReplacement(ctx context.Context, device *model.Device) uint {
 	args := api.Mock.Called()
 	return args.Get(0).(uint)

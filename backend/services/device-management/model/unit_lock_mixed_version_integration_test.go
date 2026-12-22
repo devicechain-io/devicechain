@@ -490,3 +490,100 @@ func parkUnitRefusal(t *testing.T, api *Api, table string) (<-chan struct{}, fun
 	t.Cleanup(func() { resume(); _ = callbacks.Remove(name) })
 	return reached, resume
 }
+
+// A v1.18-shaped registration, rotation and move while a new writer holds
+// the destination. The old pod does not know about replacement_generation.
+func TestCredentialUnitRollingPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	api, ctx := f.api, f.ctx
+	src, dst := esimPostgresDevices(t, api, ctx)
+	db := api.RDB.DB(ctx)
+	const initial = "rolling-initial-0123456789abcdefghij"
+	const rotated = "rolling-rotated-0123456789abcdefghij"
+	require.NoError(t, db.Exec(`INSERT INTO "device-management".device_credentials
+		(tenant_id,token,device_id,credential_type,credential_id,enabled)
+		VALUES (?, 'rolling', ?, 'ACCESS_TOKEN', ?, true)`, f.tenant, src.ID, testTokenDigest(f.tenant, initial)).Error)
+	before, err := api.AuthenticateDeviceConnect(ctx, accessToken(initial), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, src.ID, before.ID)
+
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, AdmitUnit(writer, dst.ID, 0))
+	blocker := unitBackend(t, writer)
+	old := db.Begin()
+	require.NoError(t, old.Error)
+	defer old.Rollback()
+	waiter := unitBackend(t, old)
+	require.NotEqual(t, blocker, waiter)
+	require.NoError(t, old.Exec("SET LOCAL lock_timeout = '2s'").Error)
+	require.NoError(t, old.Exec(`UPDATE "device-management".device_credentials SET credential_id = ? WHERE id = ?`,
+		testTokenDigest(f.tenant, rotated), before.ConnectCredentialID).Error)
+	done := make(chan error, 1)
+	go func() {
+		done <- old.Exec(`UPDATE "device-management".device_credentials SET device_id = ? WHERE id = ?`, dst.ID, before.ConnectCredentialID).Error
+	}()
+	if blockedOrDone(t, db, blocker, done) {
+		require.Equal(t, waiter, deleteRaceWaiter(db, blocker, "%UPDATE%device_credentials%SET device_id%"))
+		err := <-done
+		require.Equal(t, "55P03", rdb.SQLState(err))
+		t.Fatalf("v1.18 move PID %d blocked by owner PID %d: %v", waiter, blocker, err)
+	}
+	require.NoError(t, <-done)
+	require.NoError(t, old.Commit().Error)
+	require.NoError(t, writer.Commit().Error)
+	_, err = api.AuthenticateDeviceConnect(ctx, accessToken(initial), time.Now())
+	require.ErrorIs(t, err, ErrCredentialNotResolved)
+	after, err := api.AuthenticateDeviceConnect(ctx, accessToken(rotated), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, dst.ID, after.ID)
+	got, err := api.UpdateDeviceCredential(ctx, "rolling", &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(src.Token)})
+	require.NoError(t, err)
+	require.Nil(t, got.ReplacementGeneration)
+
+	replacementFixture(t, f)
+	swapped, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: dst.Token}, "operator", time.Now())
+	require.NoError(t, err)
+	checkCredentialUnitMoves(t, api, ctx, src, dst, swapped.Replacement.ID)
+	require.Zero(t, f.count(&PendingSessionKick{}))
+	require.Zero(t, f.count(&PendingRevocationKick{}))
+
+	// Even bypassing the new move path with a legacy UPDATE cannot
+	// authenticate the NULL row at the qualified destination.
+	require.NoError(t, db.Exec(`UPDATE "device-management".device_credentials SET device_id = ? WHERE id = ?`, dst.ID, got.ID).Error)
+	_, err = api.AuthenticateDeviceConnect(ctx, accessToken(rotated), time.Now())
+	require.ErrorIs(t, err, ErrCredentialNotResolved)
+	access, err := api.AuthenticateCommandChannel(ctx, rotated, time.Now())
+	require.NoError(t, err)
+	require.Nil(t, access)
+}
+
+// The unlocked row is only a capture. A change after capture must not
+// acquire a valid stamp from the stale copy, even if the owner is unchanged.
+func TestCredentialUnitMoveChecksLockedRowPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	src, dst := esimPostgresDevices(t, f.api, f.ctx)
+	_, err := f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: dst.Token}, "operator", time.Now())
+	require.NoError(t, err)
+	cred := seedCredential(t, f.api, f.ctx, src.Token, "moving", "moving-credential-"+f.tenant, true, nil)
+	require.NotNil(t, cred.ReplacementGeneration)
+	reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "move", capturedUnit)
+	defer resume()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.api.UpdateDeviceCredential(context.WithValue(f.ctx, deleteRaceRole{}, "move"), cred.Token,
+			&DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(dst.Token)})
+		done <- err
+	}()
+	deleteRacePID(t, f.ctx, reached)
+	db := f.mgr.DB(f.ctx)
+	require.NoError(t, db.Model(cred).UpdateColumn("replacement_generation", nil).Error)
+	resume()
+	require.ErrorIs(t, <-done, unitswap.ErrBlocked)
+	var stored DeviceCredential
+	require.NoError(t, db.Take(&stored, cred.ID).Error)
+	require.Equal(t, src.ID, stored.DeviceId)
+	require.Nil(t, stored.ReplacementGeneration)
+}
