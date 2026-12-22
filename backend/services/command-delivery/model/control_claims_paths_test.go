@@ -298,6 +298,22 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		watched[domain][path.effect] = true
 	}
 	seen := make(map[site][]token.Position)
+	// Command wire rows still to add, named by their entry calls in this scan.
+	pendingRows := map[string]string{
+		"conn.deliver":                      "MQTT 5 immediate write under the current lease",
+		"conn.onDownlinkAck":                "MQTT 5 dequeue rechecks the reusable lease",
+		"HttpEventSource.handleCommandPoll": "HTTP pull and bounded reclaim issue separate attempts",
+		"PullHandoffClient.sendPull":        "HTTP reserved response consumes one grant",
+		"Dispatcher.live":                   "Sparkplug live confirmation and BIRTH pin",
+		"Dispatcher.claimWake":              "Sparkplug wake claims only after a fresh BIRTH",
+		"Client.publishRebirth":             "Sparkplug automatic repair refuses NCMD during a fence",
+		"Api.publishAssignment":             "OTA assignment checks the current incarnation",
+		"Api.PublishSyncAnswer":             "OTA resync may republish the current assignment",
+		"Api.PublishGrant":                  "OTA download grant retry is independent of assignment",
+		"Api.publishCancel":                 "OTA cancel remains available during a fence",
+		"Adapter.enqueueReserved":           "LoRaWAN dormant reservation uses one prepared HTTP request",
+		"Dispatcher.dispatchReserved":       "LwM2M dormant reservation pins the connection",
+	}
 	type matchedPath struct {
 		path     claimsPath
 		position token.Position
@@ -379,8 +395,12 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 				key := site{file, caller, effect}
 				path, ok := expected[key]
 				if !ok {
-					t.Errorf("%s: unreviewed actuation call %s in %s", position, effect, caller)
+					t.Errorf("%s: unreviewed actuation call %s in %s (new command entry points need a conformance row)", position, effect, caller)
 					continue
+				}
+				if pending := pendingRows[caller]; pending != "" {
+					t.Logf("%s: pending command wire row: %s", position, pending)
+					delete(pendingRows, caller)
 				}
 				seen[key] = append(seen[key], position)
 				if len(seen[key]) > 1 && path.exception == nil {
@@ -403,6 +423,9 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for caller := range pendingRows {
+		t.Errorf("pending command wire row %s matched no entry point", caller)
 	}
 	t.Logf("examined %d actuation calls in %d production Go files", examined, files)
 	if examined == 0 || !seenCoAP || !seenEdge {
