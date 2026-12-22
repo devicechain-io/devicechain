@@ -113,20 +113,18 @@ func attributeWriterSources(root string) (map[string][]byte, error) {
 		if err != nil {
 			return err
 		}
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
 		rel, err := filepath.Rel(root, name)
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			return nil
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
 		}
-		if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
-			data, err := os.ReadFile(name)
-			if err != nil {
-				return err
-			}
-			sources[filepath.ToSlash(rel)] = data
-		}
+		sources[filepath.ToSlash(rel)] = data
 		return nil
 	})
 	return sources, err
@@ -158,7 +156,12 @@ func (s *attributeWriterScan) key(id *ast.Ident) any {
 		}
 		return id.Obj
 	}
-	if scope := s.pkg.Scope().Innermost(id.Pos()); scope != nil {
+	scope := s.loader.info.Scopes[s.file]
+	if scope == nil || !scope.Contains(id.Pos()) {
+		// SQL fragment resolution can follow bindings into other files.
+		scope = s.pkg.Scope()
+	}
+	if scope := scope.Innermost(id.Pos()); scope != nil {
 		if _, obj := scope.LookupParent(id.Name, id.Pos()); obj != nil {
 			return obj
 		}
@@ -227,13 +230,16 @@ func (s *attributeWriterScan) imported(id *ast.Ident) *types.Package {
 	if obj, ok := s.key(id).(*types.PkgName); ok {
 		return obj.Imported()
 	}
+	if id.Obj != nil {
+		return nil
+	}
 	for _, imp := range s.file.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
 		name := attributeImportName(p)
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
-		if name == id.Name && id.Obj == nil {
+		if name == id.Name {
 			if pkg := s.loader.packages[p]; pkg != nil {
 				return pkg
 			}
@@ -276,15 +282,15 @@ func (s *attributeWriterScan) typeOf(expr ast.Expr) types.Type {
 	}
 	switch e := expr.(type) {
 	case *ast.Ident:
-		if typ := s.valueTypes[s.key(e)]; typ != nil {
+		key := s.key(e)
+		if typ := s.valueTypes[key]; typ != nil {
 			return typ
 		}
-		if obj, ok := s.key(e).(types.Object); ok {
+		if obj, ok := key.(types.Object); ok {
 			return obj.Type()
 		}
 		if e.Obj != nil {
 			if spec, ok := e.Obj.Decl.(*ast.TypeSpec); ok {
-				key := s.key(e)
 				if spec.Assign.IsValid() {
 					if s.aliases[e.Obj] {
 						s.typeErr = fmt.Errorf("attribute guard: recursive type alias at %s", s.fset.Position(e.Pos()))
@@ -306,7 +312,7 @@ func (s *attributeWriterScan) typeOf(expr ast.Expr) types.Type {
 				return named
 			}
 		}
-		if obj := s.object(e); obj != nil {
+		if obj := types.Universe.Lookup(e.Name); obj != nil {
 			return obj.Type()
 		}
 	case *ast.SelectorExpr:
@@ -592,20 +598,19 @@ func scanAttributeWriters(name string, source []byte) ([]string, error) {
 	}
 	// Existing marker fixtures intentionally omit imports. Authority references
 	// are forbidden regardless of whether the rest of a scratch package resolves.
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, name, source, 0)
+	files, err := parseAttributeWriterFiles(map[string][]byte{name: source})
 	if err != nil {
 		return nil, err
 	}
 	var violations []string
-	for _, decl := range f.Decls {
+	for _, decl := range files.byName[name].Decls {
 		function := "<package>"
 		if fn, ok := decl.(*ast.FuncDecl); ok {
 			function = fn.Name.Name
 		}
 		ast.Inspect(decl, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && attributeRestrictedReference(name, function, id.Name) {
-				violations = append(violations, fset.Position(id.Pos()).String())
+				violations = append(violations, files.fset.Position(id.Pos()).String())
 			}
 			return true
 		})
@@ -613,19 +618,36 @@ func scanAttributeWriters(name string, source []byte) ([]string, error) {
 	if len(violations) > 0 {
 		return violations, nil
 	}
-	return scanAttributeWriterPackages(map[string][]byte{name: source})
+	return files.scan()
 }
 
 func scanAttributeWriterPackages(sources map[string][]byte) ([]string, error) {
-	fset := token.NewFileSet()
-	files := map[string][]*ast.File{}
+	files, err := parseAttributeWriterFiles(sources)
+	if err != nil {
+		return nil, err
+	}
+	return files.scan()
+}
+
+type attributeWriterFiles struct {
+	fset      *token.FileSet
+	byName    map[string]*ast.File
+	byPackage map[string][]*ast.File
+}
+
+func parseAttributeWriterFiles(sources map[string][]byte) (*attributeWriterFiles, error) {
+	parsed := &attributeWriterFiles{
+		fset:      token.NewFileSet(),
+		byName:    make(map[string]*ast.File, len(sources)),
+		byPackage: map[string][]*ast.File{},
+	}
 	names := make([]string, 0, len(sources))
 	for name := range sources {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		f, err := parser.ParseFile(fset, name, sources[name], 0)
+		f, err := parser.ParseFile(parsed.fset, name, sources[name], 0)
 		if err != nil {
 			return nil, err
 		}
@@ -633,8 +655,14 @@ func scanAttributeWriterPackages(sources map[string][]byte) ([]string, error) {
 		if dir := path.Dir(name); dir != "." {
 			pkgPath += "/" + dir
 		}
-		files[pkgPath] = append(files[pkgPath], f)
+		parsed.byName[name] = f
+		parsed.byPackage[pkgPath] = append(parsed.byPackage[pkgPath], f)
 	}
+	return parsed, nil
+}
+
+func (parsed *attributeWriterFiles) scan() ([]string, error) {
+	fset, files := parsed.fset, parsed.byPackage
 	loader, err := newAttributeTypeLoader(fset, files)
 	if err != nil {
 		return nil, err
@@ -815,11 +843,12 @@ func scanAttributeWriterPackages(sources map[string][]byte) ([]string, error) {
 			return // frozen migration: type-checked with its package, never reported
 		}
 		inspect := func(node ast.Node, function string) {
+			allowed := attributeWriterAllowed(file, function)
 			ast.Inspect(node, func(n ast.Node) bool {
 				if id, ok := n.(*ast.Ident); ok && attributeRestrictedReference(file, function, id.Name) {
 					violations = append(violations, fset.Position(id.Pos()).String()+": restricted attribute authority")
 				}
-				if attributeWriterAllowed(file, function) {
+				if allowed {
 					return true
 				}
 				// Pointing a statement at an attribute table by hand (tx.Statement.Table = ...) is a
