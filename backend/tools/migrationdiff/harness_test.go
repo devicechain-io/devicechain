@@ -112,6 +112,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
 		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
 		{"missing CD owner fixture witness", "claims-cd-fixture", "missing PostgreSQL 16 pass for TestShadowObservationRestart"},
@@ -369,7 +370,10 @@ witness_test() {
       ;;
     *'ClaimsV20CD'*)
       for suffix in ConsumeStartBudgetPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
-          RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres; do
+          RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
+          WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterInstallOverlaps \
+          WriterInstallUnderTraffic WriterHistoricalReplay ReadinessNamesTheGuard; do
+        if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done
       # The owner fixture tests exist only under the claimsfixture tag.
@@ -394,7 +398,9 @@ witness_test() {
           V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres \
           V20DMRetypeFromADeletedSourceIsStalePostgres V20DMParentWritersDoNotDeadlockWithPurgePostgres \
           V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres V20DMLateRestoredProfileVictimIsStalePostgres \
-          V20DMRouteMQTT5Postgres V20DMRouteMQTT5DormantPostgres; do
+          V20DMRouteMQTT5Postgres V20DMRouteMQTT5DormantPostgres \
+          V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMWriterSnapshotBeforeInstall \
+          V20DMWriterInstallOverlaps V20DMWriterInstallUnderTraffic V20DMWriterHistoricalReplay; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done

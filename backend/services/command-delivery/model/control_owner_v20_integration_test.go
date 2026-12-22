@@ -889,7 +889,13 @@ func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
 		WHERE c.relnamespace='"command-delivery"'::regnamespace AND NOT t.tgisinternal
 		AND c.relname IN ('commands','command_batches','command_control_verdicts',
 			'command_dispatch_gates','command_dispatch_reservations','control_handoff_receipts') ORDER BY 1`).Scan(&installed).Error)
-	require.ElementsMatch(t, installed, commandGuardTriggers)
+	// The route inventory remains independent of the new statement guards.
+	require.NoError(t, CheckControlWriterAdmission(db))
+	want := append([]string(nil), commandGuardTriggers...)
+	for range 6 {
+		want = append(want, "dc_admit_control_writer")
+	}
+	require.ElementsMatch(t, installed, want)
 	read := func() (controljournal.ReadinessEvidence, error) {
 		// A new journal carries no spacing from the previous read.
 		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)

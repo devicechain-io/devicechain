@@ -31,7 +31,8 @@ import (
 )
 
 func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
-	api := newPostgresApi(t)
+	// This replay drops the projection and its triggers. Keep the shared owner fixture intact.
+	api := newPostgresApiOn(t, "dccdjournalreplay")
 	ctx := core.WithSystemContext(context.Background())
 	db := api.RDB.DB(ctx)
 	migration := NewControlJournalSchema()
