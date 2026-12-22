@@ -332,7 +332,7 @@ witness_test() {
       for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
           PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
           OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts; do
+          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery; do
         if [[ "$WORKER_PLANT" == claims && "$suffix" == UMCrashReplayAndTenantErasure ]]; then continue; fi
         if [[ "$WORKER_PLANT" == claims-policy && "$suffix" == LegacyPolicyIsolation ]]; then continue; fi
         echo "--- PASS: TestClaimsV20$suffix (0.01s)"
