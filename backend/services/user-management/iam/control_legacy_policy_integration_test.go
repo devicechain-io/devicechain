@@ -219,16 +219,18 @@ func TestClaimsV20PolicyEpochBusyMigration(t *testing.T) {
 	require.NoError(t, writer.Error)
 	defer writer.Rollback()
 	require.NoError(t, v118InstancePolicy(writer))
-	// A live v1.18 INSERT holds ROW EXCLUSIVE through all three attempts.
+	// A live v1.18 INSERT holds ROW EXCLUSIVE through the deadline.
 	// Failure must leave the old schema usable and a later boot able to install.
 	m := schema.Migrations[end]
 	result := make(chan error, 1)
-	go func() { result <- m.Migrate(db) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	go func() { result <- m.Migrate(db.WithContext(ctx)) }()
 	require.Eventually(t, func() bool { return policyLockWaiters(writer) > 0 }, 5*time.Second, 10*time.Millisecond)
 	select {
 	case err := <-result:
-		require.True(t, rdb.IsLockNotAvailable(err), "%v", err)
-	case <-time.After(5 * time.Second):
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
 		t.Fatal("migration did not bound the policy lock wait")
 	}
 	require.NoError(t, writer.Commit().Error)

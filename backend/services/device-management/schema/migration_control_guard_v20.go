@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -99,37 +100,55 @@ func requireReadCommittedDefault(tx *gorm.DB) error {
 }
 
 func NewControlGuardV20Schema() *gormigrate.Migration {
-	return ownerMigration("20270405000105", func(tx *gorm.DB) error {
-		if err := requireReadCommittedDefault(tx); err != nil {
-			return err
-		}
-		for _, q := range []string{
-			`LOCK TABLE "device-management".entity_attributes IN SHARE ROW EXCLUSIVE MODE`,
-			`LOCK TABLE "device-management".control_activation_stages, "device-management".control_admission_policies IN SHARE ROW EXCLUSIVE MODE`, ownerLock} {
-			if err := tx.Exec(q).Error; err != nil {
-				return err
-			}
-		}
-		if err := inspectDeviceCatalog(tx, true); err == nil {
+	const id = "20270405000105"
+	verified := ownerMigration(id, func(tx *gorm.DB) error { return inspectDeviceCatalog(tx, true, true) })
+	return &gormigrate.Migration{ID: id, Rollback: verified.Rollback, Migrate: func(db *gorm.DB) error {
+		if db.Dialector.Name() == "sqlite" {
 			return nil
 		}
-		state, err := DeviceGuardV118().Inspect(tx)
-		if err != nil {
+		if err := requireReadCommittedDefault(db); err != nil {
 			return err
 		}
-		if state != controljournal.GuardArmed {
-			return errors.New("expected exact armed DM predecessor or complete successor")
-		}
-		if err := inspectDeviceCatalog(tx, false); err != nil {
+		var policy, guard bool
+		if err := db.Raw(`SELECT EXISTS (SELECT FROM pg_catalog.pg_constraint
+   WHERE conrelid='"device-management".control_admission_policies'::regclass AND conname='control_policy_stamp_v20'),
+   (SELECT prosrc=? FROM pg_catalog.pg_proc WHERE oid='"device-management".dc_require_control_write()'::regprocedure)`, deviceGuardV20Source).Row().Scan(&policy, &guard); err != nil {
 			return err
 		}
-		for _, q := range []string{deviceControlPolicyV20Snapshot{}.ddl(), installGuardV20} {
-			if err := tx.Exec(q).Error; err != nil {
+		if policy {
+			return verified.Migrate(db)
+		}
+		if !guard {
+			state, err := DeviceGuardV118().Inspect(db)
+			if err != nil {
+				return err
+			}
+			if state != controljournal.GuardArmed {
+				return errors.New("expected exact armed DM predecessor or complete successor")
+			}
+		}
+		// A purge reaches stages and policy before attributes. Never hold
+		// attributes while waiting for either. Install the guard first while
+		// the old CHECK still rules out ENFORCE. On restart verify that exact
+		// intermediate catalog before relaxing the policy.
+		if err := inspectDeviceCatalog(db, false, guard); err != nil {
+			return err
+		}
+		ctx := db.Statement.Context
+		if !guard {
+			if err := rdb.AlterBusyTable(ctx, db, writerSchema+"entity_attributes", func(tx *gorm.DB) error {
+				return tx.Exec(installGuardV20).Error
+			}); err != nil {
 				return err
 			}
 		}
-		return inspectDeviceCatalog(tx, true)
-	})
+		return rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive, []string{writerSchema + "control_admission_policies"}, func(tx *gorm.DB) error {
+			if err := tx.Exec(deviceControlPolicyV20Snapshot{}.ddl()).Error; err != nil {
+				return err
+			}
+			return inspectDeviceCatalog(tx, true, true)
+		})
+	}}
 }
 
 // CheckControlGuardV20 is a read-only check for owner ACK and readiness.
@@ -144,7 +163,7 @@ func CheckControlGuardV20(tx *gorm.DB) error {
 	if err := requireReadCommittedDefault(tx); err != nil {
 		return err
 	}
-	if err := inspectDeviceCatalog(tx, true); err != nil {
+	if err := inspectDeviceCatalog(tx, true, true); err != nil {
 		return err
 	}
 	if err := CheckControlHoldIntents(tx); err != nil {
@@ -153,7 +172,7 @@ func CheckControlGuardV20(tx *gorm.DB) error {
 	return CheckControlConfigurationGuard(tx)
 }
 
-func inspectDeviceCatalog(tx *gorm.DB, final bool) error {
+func inspectDeviceCatalog(tx *gorm.DB, policyInstalled, guardInstalled bool) error {
 	tx, _, err := writerCatalogPass(tx)
 	if err != nil {
 		return err
@@ -165,7 +184,7 @@ func inspectDeviceCatalog(tx *gorm.DB, final bool) error {
 		return err
 	}
 	policy := "8ba59a8aee076a14dc9eb22be7c70869774fefb357d06182c3f7d5328310d300"
-	if final {
+	if policyInstalled {
 		policy = "4828102b916c5278a5551af06fd822f868f4faa906837624d4c4c6a709d0147f"
 	}
 	if err := checkControlTable(tx, "control_admission_policies", policy); err != nil {
@@ -205,7 +224,7 @@ func inspectDeviceCatalog(tx *gorm.DB, final bool) error {
 		return errors.New("unexpected attribute trigger set")
 	}
 	for _, want := range expected {
-		if final && want.Trigger == "dc_enforce_control_write" {
+		if guardInstalled && want.Trigger == "dc_enforce_control_write" {
 			want.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(deviceGuardV20Source)))
 		}
 		found := false

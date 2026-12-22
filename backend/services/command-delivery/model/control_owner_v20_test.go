@@ -165,8 +165,8 @@ func TestClaimsV20CDFrozenGuard(t *testing.T) {
 	// qualification require a successor migration.
 	require.Equal(t, "ba5d881078f5695b4984bd145c0357590b119bd89289e55842a873b5c571025c", fmt.Sprintf("%x", sha256.Sum256([]byte(dispatchSourceV20))))
 	require.Equal(t, "796e8f0f58de5d8f4332f2d57a01ea358d0bb7316bf97a615e9ad42ea7b61b07", fmt.Sprintf("%x", sha256.Sum256([]byte(enqueueSourceV20))))
-	require.Contains(t, guardSwapV20, "commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue")
-	require.Contains(t, guardSwapV20, "command_batches ENABLE ALWAYS TRIGGER dc_require_control_batch_enqueue")
+	require.Contains(t, commandGuardSwap, "commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue")
+	require.Contains(t, batchGuardSwap, "command_batches ENABLE ALWAYS TRIGGER dc_require_control_batch_enqueue")
 }
 
 func TestClaimsV20CDDrainLegacySentAndSettlement(t *testing.T) {

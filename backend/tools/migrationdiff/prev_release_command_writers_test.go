@@ -111,6 +111,11 @@ func (commandBatchPrev) TableName() string { return "command-delivery.command_ba
 // pods insert the same rows and the same receipt bytes as before.
 func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant, writer string, campaign bool, wouldRefuse *string, generation int64) (cmdID, batchID uint) {
 	t.Helper()
+	return insertPrevReleaseCommandPaused(t, tx, tenant, writer, campaign, wouldRefuse, generation, nil)
+}
+
+func insertPrevReleaseCommandPaused(t *testing.T, tx *gorm.DB, tenant, writer string, campaign bool, wouldRefuse *string, generation int64, afterBatch func()) (cmdID, batchID uint) {
+	t.Helper()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	class := sql.NullString{String: "MANUAL", Valid: true}
 	batch := &commandBatchPrev{TenantId: tenant, Token: "prev-batch", Name: "reboot", TargetKind: "DEVICES",
@@ -125,6 +130,9 @@ func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant, writer string, 
 	res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(batch)
 	require.NoError(t, res.Error)
 	require.EqualValues(t, 1, res.RowsAffected)
+	if afterBatch != nil {
+		afterBatch()
+	}
 	cmd := &commandPrev{TenantId: tenant, Token: fmt.Sprintf("dcb%d-%06d", batch.ID, 0), DeviceToken: "dev-1", Name: batch.Name,
 		CreatedAt: now, UpdatedAt: now, Status: "QUEUED", QueuedTime: now, BatchId: sql.NullInt64{Int64: int64(batch.ID), Valid: true},
 		BatchToken: sql.NullString{String: batch.Token, Valid: true}, OriginClass: batch.OriginClass,

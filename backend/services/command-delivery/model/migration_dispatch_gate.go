@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -192,26 +193,32 @@ CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_di
 ALTER TABLE "command-delivery".command_dispatch_reservations ENABLE ALWAYS TRIGGER dc_protect_attempt;`
 
 func NewDispatchGateSchema() *gormigrate.Migration {
-	return commandMigrationV20("20270405000110", func(tx *gorm.DB) error {
-		if err := tx.Exec(`LOCK TABLE "command-delivery".commands, "command-delivery".command_control_verdicts,
- "command-delivery".command_batches IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
-			return err
+	const id = "20270405000110"
+	verified := commandMigrationV20(id, inspectHandoffGuard)
+	return &gormigrate.Migration{ID: id, Rollback: verified.Rollback, Migrate: func(db *gorm.DB) error {
+		if db.Dialector.Name() != "postgres" {
+			return nil
 		}
 		var fresh bool
-		if err := tx.Raw(`SELECT to_regclass('"command-delivery".command_dispatch_gates') IS NULL`).Scan(&fresh).Error; err != nil {
+		if err := db.Raw(`SELECT to_regclass('"command-delivery".command_dispatch_gates') IS NULL`).Scan(&fresh).Error; err != nil {
 			return err
 		}
-		if fresh {
-			if err := inspectCommandGuard(tx, true); err != nil {
-				return err
-			}
+		if !fresh {
+			return verified.Migrate(db)
+		}
+		if err := inspectCommandGuard(db, completeGuard); err != nil {
+			return err
+		}
+		// Only the commands branch changes. Publish the new tables, their
+		// protection and the function that uses them in the same transaction.
+		return rdb.AlterBusyTable(db.Statement.Context, db, writerSchema+"commands", func(tx *gorm.DB) error {
 			if err := tx.Exec(gateTables + protectDDL + `CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER AS $control$` + handoffSource() + `$control$`).Error; err != nil {
 				return err
 			}
-		}
-		return inspectHandoffGuard(tx)
-	})
+			return inspectHandoffGuard(tx)
+		})
+	}}
 }
 
 func inspectHandoffGuard(tx *gorm.DB) error {

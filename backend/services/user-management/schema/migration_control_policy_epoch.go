@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -110,7 +111,8 @@ const markPolicyEpochTrigger = `CREATE TRIGGER mark_control_policy_epoch
 	FOR EACH ROW EXECUTE FUNCTION "user-management".mark_control_policy_epoch()`
 
 func NewControlPolicyEpochGuard() *gormigrate.Migration {
-	return journalMigrationV20("20270410000011", func(tx *gorm.DB) error {
+	const id = "20270410000011"
+	fenced := journalMigrationV20(id, func(tx *gorm.DB) error {
 		table := controlPolicyEpochSnapshot{}.TableName()
 		// Requests first: a tenant purge deletes in catalog order, requests
 		// before policy revisions, in one transaction. The other order waits
@@ -118,49 +120,85 @@ func NewControlPolicyEpochGuard() *gormigrate.Migration {
 		if err := tx.Exec("LOCK TABLE iam_control_activation_requests, " + table + " IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 			return err
 		}
-		// The table shape is unchanged from the frozen policy migration.
-		// Accept only the predecessor or a complete installation after a lost marker.
-		const ddl = policyTableV20 + policyModeV20 + "))"
-		before, err := journalMatches(tx, table, ddl)
-		if err != nil {
+		return installPolicyEpoch(tx)
+	})
+	return &gormigrate.Migration{ID: id, Rollback: fenced.Rollback, Migrate: func(db *gorm.DB) error {
+		// A provider's lease check and the entire chain share one transaction.
+		// Preserve its original callback, including the local search path.
+		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() == "sqlite" {
+			return fenced.Migrate(db)
+		}
+		var installed bool
+		if err := db.Raw(`SELECT pg_catalog.to_regclass('"user-management".iam_control_policy_epoch_version') IS NOT NULL`).Row().Scan(&installed); err != nil {
 			return err
 		}
-		if before {
-			for _, stmt := range []string{
-				policyEpochVersionTable,
-				`INSERT INTO iam_control_policy_epoch_version SELECT true
+		if installed {
+			return journalMigrationV20(id, verifyPolicyEpoch).Migrate(db)
+		}
+		// Seed the MVCC witness and publish both ends of the fixed-snapshot
+		// protocol together. Purge takes these locks in catalog order.
+		return rdb.AlterBusyTables(db.Statement.Context, db, rdb.ShareRowExclusive, []string{
+			`"user-management".iam_control_activation_requests`, `"user-management".iam_control_admission_policy_revisions`,
+		}, func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp`).Error; err != nil {
+				return err
+			}
+			return installPolicyEpoch(tx)
+		})
+	}}
+}
+
+const epochPolicyDDL = policyTableV20 + policyModeV20 + "))"
+
+func installPolicyEpoch(tx *gorm.DB) error {
+	table := controlPolicyEpochSnapshot{}.TableName()
+	// The table shape is unchanged from the frozen policy migration.
+	// Accept only the predecessor or a complete installation after a lost marker.
+	before, err := journalMatches(tx, table, epochPolicyDDL)
+	if err != nil {
+		return err
+	}
+	if before {
+		for _, stmt := range []string{
+			policyEpochVersionTable,
+			`INSERT INTO iam_control_policy_epoch_version SELECT true
 					WHERE EXISTS (SELECT FROM iam_control_activation_requests WHERE finished_at IS NULL)`,
-				`CREATE FUNCTION "user-management".mark_control_policy_epoch()
+			`CREATE FUNCTION "user-management".mark_control_policy_epoch()
 					RETURNS trigger LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
 					AS $$` + markPolicyEpochBody + `$$`,
-				markPolicyEpochTrigger,
-				"ALTER TABLE iam_control_activation_requests ENABLE ALWAYS TRIGGER mark_control_policy_epoch",
-				`CREATE FUNCTION "user-management".guard_control_policy_epoch()
+			markPolicyEpochTrigger,
+			"ALTER TABLE iam_control_activation_requests ENABLE ALWAYS TRIGGER mark_control_policy_epoch",
+			`CREATE FUNCTION "user-management".guard_control_policy_epoch()
 					RETURNS trigger LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
 					AS $$` + policyEpochBody + `$$`,
-				policyEpochTrigger,
-				"ALTER TABLE " + table + " ENABLE ALWAYS TRIGGER guard_control_policy_epoch",
-			} {
-				if err := tx.Exec(stmt).Error; err != nil {
-					return err
-				}
+			policyEpochTrigger,
+			"ALTER TABLE " + table + " ENABLE ALWAYS TRIGGER guard_control_policy_epoch",
+		} {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
 			}
 		}
-		if err := verifyJournalTable(tx, table, ddl, policyEpochTrigger); err != nil {
-			return err
-		}
-		if err := verifyJournalTable(tx, policyEpochVersionSnapshot{}.TableName(), policyEpochVersionTable); err != nil {
-			return err
-		}
-		for _, guard := range []struct {
-			table, name, body string
-			mask              int
-		}{
-			{table, "guard_control_policy_epoch", policyEpochBody, 7},
-			{"iam_control_activation_requests", "mark_control_policy_epoch", markPolicyEpochBody, 21},
-		} {
-			var valid bool
-			if err := tx.Raw(`SELECT EXISTS (
+	}
+	return verifyPolicyEpoch(tx)
+}
+
+func verifyPolicyEpoch(tx *gorm.DB) error {
+	table := controlPolicyEpochSnapshot{}.TableName()
+	if err := verifyJournalTable(tx, table, epochPolicyDDL, policyEpochTrigger); err != nil {
+		return err
+	}
+	if err := verifyJournalTable(tx, policyEpochVersionSnapshot{}.TableName(), policyEpochVersionTable); err != nil {
+		return err
+	}
+	for _, guard := range []struct {
+		table, name, body string
+		mask              int
+	}{
+		{table, "guard_control_policy_epoch", policyEpochBody, 7},
+		{"iam_control_activation_requests", "mark_control_policy_epoch", markPolicyEpochBody, 21},
+	} {
+		var valid bool
+		if err := tx.Raw(`SELECT EXISTS (
 				SELECT FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 				JOIN pg_language l ON l.oid = p.prolang
 				WHERE t.tgrelid = ?::regclass
@@ -170,12 +208,11 @@ func NewControlPolicyEpochGuard() *gormigrate.Migration {
 				AND l.lanname = 'plpgsql' AND p.provolatile = 'v' AND NOT p.prosecdef
 				AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND p.prosrc = ?
 			)`, guard.table, guard.name, guard.mask, guard.name+"()", guard.body).Scan(&valid).Error; err != nil {
-				return err
-			}
-			if !valid {
-				return errors.New("unexpected control policy epoch guard: " + guard.name)
-			}
+			return err
 		}
-		return nil
-	})
+		if !valid {
+			return errors.New("unexpected control policy epoch guard: " + guard.name)
+		}
+	}
+	return nil
 }

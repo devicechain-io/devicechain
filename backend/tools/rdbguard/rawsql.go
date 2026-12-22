@@ -98,7 +98,7 @@ type siteScanner struct {
 //     package's constant is flagged: the table it touches is unknown, and "unknown" is
 //     not "safe". Literals, `+` concatenation, fmt.Sprintf and same-package constants
 //     are followed.
-//   - Files named migration_*.go and baseline*.go are skipped. They run once, under the
+//   - The tenant check skips migration_*.go and baseline*.go. They run once, under the
 //     migration system context, from frozen snapshots, and carry most of the DDL in the
 //     tree. The cost is that a runtime query in a file with that name would not be seen.
 //   - Calls whose first argument is a context (`conn.Exec(ctx, sql)`) are pgx and
@@ -167,12 +167,15 @@ func (s *siteScanner) scanFile(fset *token.FileSet, file *ast.File, rel string, 
 	base := path.Base(rel)
 	p := s.facts.pkg(path.Dir(rel))
 	var out []Finding
-	// The column-upsert rule runs BEFORE the migration-file early return: a file named
-	// migration_* or baseline* is exempt from the raw-SQL rule, not from this one.
+	// Migration files are exempt from tenant SQL checks. Check column
+	// upserts and migration locks before that early return.
 	if s.kind == kindRawSQL {
 		out = append(out, s.columnUpsertFindings(fset, file, p)...)
 	}
-	if s.kind == kindRawSQL && (strings.HasPrefix(base, "migration_") || strings.HasPrefix(base, "baseline")) {
+	if s.kind == kindRawSQL && strings.HasPrefix(base, "migration_") {
+		return append(out, s.migrationLocks(fset, file, rel, res)...)
+	}
+	if s.kind == kindRawSQL && strings.HasPrefix(base, "baseline") {
 		return out
 	}
 

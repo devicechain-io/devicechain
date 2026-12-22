@@ -3,6 +3,13 @@
 
 package rdbguard
 
+const (
+	cdMigration   = "backend/services/command-delivery/model/migration_"
+	dmMigration   = "backend/services/device-management/schema/migration_"
+	umMigration   = "backend/services/user-management/schema/migration_"
+	providerFence = "the provider holds the lease check and migration chain in one outer transaction, so the helper cannot own or retry it"
+)
+
 // rawSQLAllowList is the complete set of functions permitted to run raw SQL that names a
 // tenant-scoped table or whose SQL is not statically readable. Every entry is one
 // statement somebody read and judged; see siteEntry for the anchor and the counting rule.
@@ -26,6 +33,33 @@ package rdbguard
 //   - candidates: the automation reconciler's one cross-tenant READ, which returns hints only.
 //   - qualification: read-only, tenant-bound projections of the disposable handoff rig's owner databases.
 var rawSQLAllowList = []siteEntry{
+	// Existing migration lock sites. Pin their counts
+	// so a second statement cannot inherit a reviewed exception.
+	{"backend/core/controljournal/migration_guard_arm_v118.go", "ArmGuardV118", 1, "frozen v1.18.0 trigger callback shared by both owners"},
+	{umMigration + "control_policy_v20.go", "NewControlPolicyV20", 1, providerFence},
+	{umMigration + "control_policy_epoch.go", "NewControlPolicyEpochGuard", 1, providerFence},
+	{dmMigration + "device_credential_prior_unit.go", "NewDeviceCredentialPriorUnitSchema", 1, "row wait in the separate three-attempt backfill"},
+	{dmMigration + "control_writer_admission.go", "<package-level>", 3, "runtime writer and floor functions"},
+	{cdMigration + "control_writer_admission.go", "<package-level>", 3, "runtime writer and floor functions"},
+	{cdMigration + "unit_admission.go", "NewUnitAdmissionSchema", 1, "local timeout for creation of the new gates table"},
+	{"backend/services/update-management/schema/migration_unit_admission.go", "NewUnitAdmissionSchema", 1, "local timeout for creation of the new gates table"},
+	{cdMigration + "control_owner_v20.go", "commandMigrationV20", 1, "existing command catalog transaction timeout"},
+	{cdMigration + "control_owner_v20.go", "NewCommandOwnerV20", 1, "verify both new owner tables together"},
+	{dmMigration + "control_identity_v20.go", "ownerMigration", 1, "existing owner catalog transaction timeout"},
+	{dmMigration + "control_identity_v20.go", "<package-level>", 1, "verify both new owner tables together"},
+	{dmMigration + "control_configuration_guard.go", "NewControlConfigurationGuardSchema", 1, "existing configuration trigger install under ownerMigration"},
+	{"backend/services/update-management/schema/migration_control_issuers.go", "NewIssuerSchema", 2, "create and verify four new tables under one lock, which no released pod writes"},
+	{cdMigration + "control_external_history.go", "NewControlExternalHistorySchema", 1, "create, comment and verify a new table under one lock, which no released pod writes"},
+	{cdMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
+	{dmMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
+	{cdMigration + "control_route_exclusions.go", "NewControlRouteExclusionSchema", 1, "verify the new route exclusion table"},
+	{dmMigration + "control_route_exclusions.go", "NewControlRouteExclusionSchema", 1, "verify the new route exclusion table"},
+	{umMigration + "control_catalog_v20.go", "journalMigrationV20", 1, "existing journal transaction timeout"},
+	{umMigration + "control_catalog_v20.go", "installJournalTable", 1, "stabilize the existing journal on replay"},
+	{umMigration + "control_abort_v20.go", "NewControlAbortV20", 1, "change the receipt constraint under journalMigrationV20"},
+	{umMigration + "control_receipts_v20.go", "NewControlReceiptsV20", 1, "protect the parent during journal FK installation"},
+	{umMigration + "control_placement_intervals.go", "NewControlPlacementIntervals", 1, "capture placement intervals under the existing journal transaction"},
+
 	// --- isolated PostgreSQL writer admission fixtures (integration only) ---
 	{
 		Path: "backend/core/test/writeradmission/postgres.go", Func: "Compatibility", Count: 4,
@@ -94,16 +128,16 @@ var rawSQLAllowList = []siteEntry{
 			"tenant victim, in a disposable database",
 	},
 	{
-		Path: "backend/core/test/writeradmission/replay.go", Func: "HistoricalReplay", Count: 4,
-		Why: "removes and rereads one migration marker, which belongs to no tenant, restores an earlier " +
-			"routine in a rolled-back transaction, and weakens one guard trigger of a disposable " +
-			"database as a control",
+		Path: "backend/core/test/writeradmission/replay.go", Func: "HistoricalReplay", Count: 3,
+		Why: "removes and rereads one migration marker, which belongs to no tenant, " +
+			"and weakens one guard trigger of a disposable database as a control",
 	},
 
 	// --- ddl-catalog: the lock step of a migration ---
 	{
-		Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTable", Count: 2,
-		Why: "LOCK TABLE over a name the calling migration states in code. It reads and writes no row",
+		Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTables", Count: 4,
+		Why: "reads PostgreSQL lock metadata, sets local timeouts and locks tables named in migration code, " +
+			"first to drain vacuum and then in the requested mode. No tenant rows are accessed",
 	},
 
 	// --- qualification ---
