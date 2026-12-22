@@ -89,7 +89,11 @@ const older = Object.fromEntries(AREAS.map((a) => [a, before(a)]));
 
 const renewalPolicy = { x509RenewalEnabled: false, x509RenewalGraceSeconds: 0, x509RetireOnFirstUse: false };
 const ANSWERS: Record<string, unknown> = {
-  updateDashboard: { token: 'board', updatedAt: '2026-12-21T22:00:00Z' },
+  updateDashboard: {
+    token: 'board',
+    updatedAt: '2026-12-21T22:00:00Z',
+    definition: '{"schemaVersion":3,"canvas":{},"widgets":[]}',
+  },
   provisioningProfilesByToken: [{ token: 'meter-fleet', ...renewalPolicy }],
   setProvisioningProfileRenewal: renewalPolicy,
   devicesByToken: [],
@@ -198,6 +202,22 @@ describe('dashboard settings during a rolling upgrade', () => {
 
     await expect(updateDashboard('board', input)).resolves.toEqual(ANSWERS.updateDashboard);
     expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+
+  // ValidateWithVariables from graph-gophers/graphql-go v1.11.1 emits these against
+  // the v1.18.0 dashboard schema. Exercise each diagnostic on its own.
+  it.each([
+    'Unknown argument "clearSettings" on field "Mutation.updateDashboard".',
+    'Unknown type "DashboardSetting".',
+  ])('retries the explicit clear on the Go validator refusal %s', async (message) => {
+    gqlMock.mockRejectedValueOnce(new GraphQLRequestError(message, 200, [{ message }]))
+      .mockResolvedValueOnce({ updateDashboard: ANSWERS.updateDashboard });
+    await expect(updateDashboard('board', { ...input, clearSettings: ['CANVAS_DEPTH'] }))
+      .resolves.toEqual(ANSWERS.updateDashboard);
+    expect(gqlMock).toHaveBeenCalledTimes(2);
+    expect(gqlMock.mock.calls[1][2]).toEqual({
+      token: 'board', request: { name: input.name, definition: input.definition }, expectedUpdatedAt,
+    });
   });
 
   it('surfaces the server removal refusal without retrying', async () => {

@@ -293,6 +293,7 @@ func TestUpdateDashboardRefusesV118TitleEditDroppingSettings(t *testing.T) {
 func TestUpdateDashboardClearSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		stored     string
 		definition string
 		clears     []any
 		version    string
@@ -305,7 +306,7 @@ func TestUpdateDashboardClearSettings(t *testing.T) {
 		},
 		{
 			name:       "explicitly clears depth and preserves broadcast",
-			definition: `{"schemaVersion":3,"canvas":{},"widgets":[],"broadcast":{"scenes":[{"title":"Overview","durationSeconds":12}]}}`,
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[],"broadcast":{"scenes":[{"title":"Overview","durationSeconds":12,"transition":"push"}]}}`,
 			clears:     []any{"CANVAS_DEPTH"}, version: "current",
 		},
 		{
@@ -329,12 +330,33 @@ func TestUpdateDashboardClearSettings(t *testing.T) {
 			clears:     []any{"CANVAS_DEPTH", "BROADCAST"}, version: "stale", wantCode: "STALE_WRITE",
 		},
 		{name: "metadata-only update preserves both settings"},
+		{
+			name:       "legacy empty broadcast and unknown depth are already absent",
+			stored:     `{"schemaVersion":3,"canvas":{"depth":"future"},"broadcast":{},"widgets":[]}`,
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[]}`,
+			version:    "current",
+		},
+		{
+			name:       "invalid scenes are already absent",
+			stored:     `{"schemaVersion":3,"canvas":{},"broadcast":{"scenes":[{"title":"Overview","durationSeconds":12,"transition":"push","widgetIds":null}]},"widgets":[]}`,
+			definition: `{"schemaVersion":3,"canvas":{},"widgets":[]}`,
+			version:    "current",
+		},
+		{
+			name:       "a malformed replacement cannot hide an implicit clear",
+			definition: `{"schemaVersion":3,"canvas":{"depth":false},"broadcast":{"scenes":[]},"widgets":[]}`,
+			version:    "current", wantCode: "DASHBOARD_SETTING_CLEAR_REQUIRED",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, ctx := newWireFixture(t)
 			name := "Original title"
+			stored := tc.stored
+			if stored == "" {
+				stored = wireDefinitionWithSettings
+			}
 			before, err := api.CreateDashboard(ctx, &model.DashboardCreateRequest{
-				Token: "dash-a", Name: &name, Definition: wireDefinitionWithSettings,
+				Token: "dash-a", Name: &name, Definition: stored,
 			})
 			if err != nil {
 				t.Fatal(err)

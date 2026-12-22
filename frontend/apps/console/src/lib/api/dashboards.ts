@@ -153,7 +153,7 @@ export async function createDashboard(opts: {
 //
 // expectedUpdatedAt is an optimistic-concurrency precondition: pass the updatedAt the
 // editor loaded so a save fails (CONFLICT) if another writer changed the dashboard since.
-// It returns the new updatedAt so the caller can advance its baseline for the next save.
+// It returns the saved definition and updatedAt together for the next save.
 const UPDATE_DASHBOARD = graphql(`
   mutation UpdateDashboard(
     $token: String!
@@ -163,6 +163,7 @@ const UPDATE_DASHBOARD = graphql(`
     updateDashboard(token: $token, request: $request, expectedUpdatedAt: $expectedUpdatedAt) {
       token
       updatedAt
+      definition
     }
   }
 `);
@@ -182,11 +183,15 @@ const UPDATE_DASHBOARD_WITH_CLEAR_SETTINGS = graphql(`
     ) {
       token
       updatedAt
+      definition
     }
   }
 `);
 
-const CLEAR_SETTINGS_UNSERVED = unservedArgument('Mutation', 'updateDashboard', 'clearSettings');
+const CLEAR_SETTINGS_UNSERVED = [
+  unservedArgument('Mutation', 'updateDashboard', 'clearSettings'),
+  /Unknown type "DashboardSetting"\./,
+];
 
 export async function updateDashboard(
   token: string,
@@ -197,7 +202,7 @@ export async function updateDashboard(
     clearSettings?: DashboardSetting[];
     expectedUpdatedAt?: string | null;
   },
-): Promise<{ token: string; updatedAt: string | null }> {
+): Promise<{ token: string; updatedAt: string | null; definition: string }> {
   // Built key by key rather than as an object literal: only the fields the caller
   // actually named reach the wire, which is what makes the omitted ones survive.
   const request: DashboardUpdateRequest = {};
@@ -215,7 +220,7 @@ export async function updateDashboard(
       return data.updateDashboard;
     } catch (err) {
       // The old schema rejected the entire document before running the mutation.
-      if (!refusedAsUnserved(err, [CLEAR_SETTINGS_UNSERVED])) throw err;
+      if (!refusedAsUnserved(err, CLEAR_SETTINGS_UNSERVED)) throw err;
     }
   }
   const data = await gql('dashboard-management', UPDATE_DASHBOARD, variables);

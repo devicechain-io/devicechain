@@ -298,30 +298,104 @@ func TestUpdateDashboard_ANonEmptyGuardedWriteAdvancesTheBaseline(t *testing.T) 
 // Land a second writer after the initial lookup but before the older definition is
 // replaced. Without caller-supplied timestamps it is the guard's own read that matters.
 func TestUpdateDashboardPreservesSettingAddedByInterleavedWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		advance time.Duration
+	}{
+		{name: "definition and timestamp", advance: time.Second},
+		{name: "definition only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx := partialUpdateApiCtx(t)
+			seedDashboards(t, api, ctx, "dash-a")
+			before := readDashboard(t, api, ctx, "dash-a")
+			writerStamp := before.UpdatedAt.Add(tc.advance)
+			const withDepth = `{"schemaVersion":3,"canvas":{"depth":"solid"},"widgets":[]}`
+			fired := false
+			require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").
+				Register("test:add_depth_after_lookup", func(tx *gorm.DB) {
+					if fired || tx.Statement.Table != "dashboards" {
+						return
+					}
+					fired = true
+					tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec(
+						"UPDATE dashboards SET definition = ?, updated_at = ? WHERE id = ?",
+						withDepth, writerStamp, before.ID).Error)
+				}))
+
+			_, err := api.UpdateDashboard(ctx, "dash-a", &DashboardUpdateRequest{
+				Name: util.OptionalStringOf("Renamed"), Definition: util.OptionalStringOf(defV1),
+			}, nil)
+			require.True(t, fired, "the competing writer never ran")
+			require.ErrorIs(t, err, ErrConflict)
+			got := readDashboard(t, api, ctx, "dash-a")
+			assert.Equal(t, before.Name, got.Name)
+			assert.JSONEq(t, withDepth, string(got.Definition))
+			assert.True(t, got.UpdatedAt.Equal(writerStamp))
+		})
+	}
+}
+
+func TestUpdateDashboardUnversionedReplacementCommutesWithMetadata(t *testing.T) {
 	api, ctx := partialUpdateApiCtx(t)
 	seedDashboards(t, api, ctx, "dash-a")
 	before := readDashboard(t, api, ctx, "dash-a")
 	writerStamp := before.UpdatedAt.Add(time.Second)
-	const withDepth = `{"schemaVersion":3,"canvas":{"depth":"solid"},"widgets":[]}`
+	const replacement = `{"schemaVersion":3,"canvas":{},"widgets":[]}`
 	fired := false
 	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").
-		Register("test:add_depth_after_lookup", func(tx *gorm.DB) {
+		Register("test:describe_after_lookup", func(tx *gorm.DB) {
 			if fired || tx.Statement.Table != "dashboards" {
 				return
 			}
 			fired = true
 			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec(
-				"UPDATE dashboards SET definition = ?, updated_at = ? WHERE id = ?",
-				withDepth, writerStamp, before.ID).Error)
+				"UPDATE dashboards SET description = ?, updated_at = ? WHERE id = ?",
+				"Concurrent description", writerStamp, before.ID).Error)
 		}))
 
-	_, err := api.UpdateDashboard(ctx, "dash-a", &DashboardUpdateRequest{
-		Name: util.OptionalStringOf("Renamed"), Definition: util.OptionalStringOf(defV1),
+	saved, err := api.UpdateDashboard(ctx, "dash-a", &DashboardUpdateRequest{
+		Definition: util.OptionalStringOf(replacement),
 	}, nil)
 	require.True(t, fired, "the competing writer never ran")
-	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, err)
 	got := readDashboard(t, api, ctx, "dash-a")
-	assert.Equal(t, before.Name, got.Name)
-	assert.JSONEq(t, withDepth, string(got.Definition))
-	assert.True(t, got.UpdatedAt.Equal(writerStamp))
+	assert.JSONEq(t, replacement, string(got.Definition))
+	assert.Equal(t, "Concurrent description", got.Description.String)
+	assert.True(t, got.UpdatedAt.Equal(saved.UpdatedAt))
+}
+
+func TestUpdateDashboardReturnsTheRevisionItWrote(t *testing.T) {
+	api, ctx := partialUpdateApiCtx(t)
+	seedDashboards(t, api, ctx, "dash-a")
+	before := readDashboard(t, api, ctx, "dash-a")
+	first := util.FormatTime(before.UpdatedAt)
+	const glass = `{"schemaVersion":3,"canvas":{"depth":"glass"},"widgets":[]}`
+	const solid = `{"schemaVersion":3,"canvas":{"depth":"solid"},"widgets":[]}`
+	var savedRevision *Dashboard
+	require.NoError(t, api.RDB.Database.Callback().Update().After("gorm:commit_or_rollback_transaction").
+		Register("test:change_depth_after_save", func(tx *gorm.DB) {
+			if savedRevision != nil || tx.Statement.Table != "dashboards" || tx.RowsAffected != 1 {
+				return
+			}
+			// Capture A from storage, then commit B before A can return.
+			savedRevision = readDashboard(t, api, ctx, "dash-a")
+			tx.AddError(api.RDB.Database.Exec(
+				"UPDATE dashboards SET definition = ?, updated_at = ? WHERE id = ?",
+				solid, savedRevision.UpdatedAt.Add(time.Second), before.ID).Error)
+		}))
+
+	saved, err := api.UpdateDashboard(ctx, "dash-a", &DashboardUpdateRequest{
+		Definition: util.OptionalStringOf(glass),
+	}, first)
+	require.NoError(t, err)
+	require.NotNil(t, savedRevision, "the competing writer never ran")
+	require.JSONEq(t, glass, string(saved.Definition))
+	require.True(t, saved.UpdatedAt.Equal(savedRevision.UpdatedAt), "the response timestamp came from a later revision")
+
+	_, err = api.UpdateDashboard(ctx, "dash-a", &DashboardUpdateRequest{
+		Definition: util.OptionalStringOf(defV1),
+	}, util.FormatTime(saved.UpdatedAt), DashboardSettingCanvasDepth)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.JSONEq(t, solid, string(readDashboard(t, api, ctx, "dash-a").Definition))
 }

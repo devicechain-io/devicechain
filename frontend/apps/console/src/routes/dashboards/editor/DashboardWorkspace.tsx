@@ -142,6 +142,15 @@ import '@/i18n/lazy/dashboards';
 const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
 const StateEditor = lazy(() => import('./StateEditor'));
 
+// PostgreSQL's JSONB can reorder object keys in the definition returned by a save.
+function comparableDefinition(definition: string): string {
+  return JSON.stringify(JSON.parse(definition), (_key, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(object).sort().map((key) => [key, object[key]]));
+  });
+}
+
 type SaveState = { kind: 'clean' } | { kind: 'saving' } | { kind: 'error'; message: string };
 
 const PREVIEW_WIDTHS = [390, 768, 960, 1366, 1920, 3840] as const;
@@ -618,14 +627,11 @@ export function DashboardWorkspace({
     dismiss: dismissLink,
     retry: retryLink,
   } = useBoundDevices({ definition: working, resolver, address, enabled: mode === 'view' });
-  const [saved, setSaved] = useState<DashboardDefinition>(loaded);
+  const [{ saved, expectedUpdatedAt }, setBaseline] = useState({ saved: loaded, expectedUpdatedAt: updatedAt });
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'clean' });
   // Selection is owned here (not in the canvas) so the config panel and the canvas
   // stay in sync; leaving edit mode clears it.
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // The optimistic-concurrency baseline: the updatedAt the editor last observed.
-  // Advanced after every save/rollback so a subsequent save doesn't self-conflict.
-  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | null>(updatedAt);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [shareTrigger, setShareTrigger] = useState<HTMLButtonElement | null>(null);
   // A rollback landed on a board saved by a newer release: nothing here may draw or save it.
@@ -901,6 +907,7 @@ export function DashboardWorkspace({
   const save = () => {
     if (numbers.unreadable) return;
     const snapshot = board; // persist exactly what we serialize; later edits stay dirty
+    const definition = serializeDefinition(snapshot);
     // Compare the saved board with this history snapshot so undoing a clear withdraws its intent.
     const clearSettings: DashboardSetting[] = [];
     if (saved.canvas.depth !== undefined && snapshot.canvas.depth === undefined) clearSettings.push('CANVAS_DEPTH');
@@ -912,16 +919,21 @@ export function DashboardWorkspace({
     // precondition — a stale one fails with CONFLICT.
     updateDashboard(token, {
       name: snapshot.title || null,
-      definition: serializeDefinition(snapshot),
+      definition,
       expectedUpdatedAt,
       ...(clearSettings.length > 0 ? { clearSettings } : {}),
     })
       .then((result) => {
-        // The save wrote the current format: neither copy is a conversion any more.
-        setSaved(withoutConversionMark(snapshot));
+        // An older pod can reload a later writer's draft after saving. Only consume its
+        // version if the returned definition is the one this editor actually saved.
+        if (comparableDefinition(result.definition) !== comparableDefinition(definition)) {
+          setSaveState({ kind: 'error', message: t('workspaceConflictMessage') });
+          return;
+        }
+        // Keep the editor's key order for dirty checks. The returned document is equivalent.
+        setBaseline({ saved: withoutConversionMark(snapshot), expectedUpdatedAt: result.updatedAt });
         // In every state the history holds, or an undo would bring the conversion notice back.
         history.rebase(withoutConversionMark);
-        setExpectedUpdatedAt(result.updatedAt); // advance the baseline for the next save
         setSaveState({ kind: 'clean' });
         toast(t('workspaceSaved'));
       })
@@ -990,9 +1002,8 @@ export function DashboardWorkspace({
       // Replaced from outside the editor: the history before it no longer leads here.
       history.reset(def);
       setPasteNotices([]);
-      setSaved(def);
+      setBaseline({ saved: def, expectedUpdatedAt: result.updatedAt });
       setSelectedId(null);
-      setExpectedUpdatedAt(result.updatedAt);
       setSaveState({ kind: 'clean' });
     } catch (err) {
       // The server's draft is now a board this console cannot read. Keeping the editor open on

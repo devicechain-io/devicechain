@@ -43,7 +43,10 @@ vi.mock('@devicechain/client', async (importOriginal) => {
       net.ops.push({ op, variables });
       switch (op) {
         case 'UpdateDashboard':
-          return { updateDashboard: { token: 'plant', updatedAt: '2026-10-11T10:00:00Z' } };
+          return { updateDashboard: {
+            token: 'plant', updatedAt: '2026-10-11T10:00:00Z',
+            definition: (variables?.request as { definition: string }).definition,
+          } };
         case 'PublishDashboard':
           return {
             publishDashboard: { version: { version: 1 }, dashboard: { updatedAt: '2026-10-11T10:00:00Z' } },

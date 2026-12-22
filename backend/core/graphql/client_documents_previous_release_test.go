@@ -55,6 +55,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#UpdateDashboardWithClearSettings": {
+		Probe:  "frontend/apps/console/src/lib/api/dashboards.ts",
+		Symbol: "CLEAR_SETTINGS_UNSERVED",
+		Why:    "An older pod refuses the clearSettings argument or DashboardSetting type before execution. The console retries the same versioned definition replacement using UpdateDashboard, which already permits the requested removal on that release.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "listDevices",

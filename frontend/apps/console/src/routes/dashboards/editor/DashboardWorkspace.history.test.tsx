@@ -46,7 +46,7 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { authorities:
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: (...args: unknown[]) => h.toast(...args) }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => vi.fn(async () => false) }));
 vi.mock('@/lib/api/dashboards', () => ({
-  updateDashboard: vi.fn(async () => ({ updatedAt: '2026-10-15T00:00:00Z' })),
+  updateDashboard: vi.fn(async (token: string, { definition }: { definition: string }) => ({ token, definition, updatedAt: '2026-10-15T00:00:00Z' })),
   deleteDashboard: vi.fn(),
   CONFLICT_MARKER: 'CONFLICT',
 }));

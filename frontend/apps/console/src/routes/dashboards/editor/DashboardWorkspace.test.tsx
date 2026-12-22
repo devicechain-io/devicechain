@@ -116,7 +116,7 @@ afterEach(() => {
 
 it('authors and saves a separate state, and removes its widget actions when deleted', async () => {
   vi.useRealTimers();
-  vi.mocked(updateDashboard).mockResolvedValue({ updatedAt: null } as Awaited<ReturnType<typeof updateDashboard>>);
+  vi.mocked(updateDashboard).mockImplementation(async (token, { definition }) => ({ token, updatedAt: null, definition: definition! }));
   mount();
   fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
   fireEvent.click(screen.getByRole('button', { name: 'States' }));

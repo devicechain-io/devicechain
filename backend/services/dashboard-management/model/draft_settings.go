@@ -6,6 +6,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 
 	"gorm.io/datatypes"
@@ -47,16 +48,50 @@ func (*dashboardSettingClearError) Extensions() map[string]any {
 }
 
 func replaceableSettings(definition datatypes.JSON) map[DashboardSetting]bool {
-	// Exact JSON keys match the editor. A missing, null or non-object canvas has no
-	// depth. The values themselves are opaque, including settings from future editors.
+	// Match the editor's exact keys and its normalization of optional settings.
 	var board, canvas map[string]json.RawMessage
 	_ = json.Unmarshal(definition, &board)
 	_ = json.Unmarshal(board["canvas"], &canvas)
-	present := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
+	var depth string
+	_ = json.Unmarshal(canvas["depth"], &depth)
 	return map[DashboardSetting]bool{
-		DashboardSettingCanvasDepth: present(canvas["depth"]),
-		DashboardSettingBroadcast:   present(board["broadcast"]),
+		DashboardSettingCanvasDepth: depth == "solid" || depth == "glass",
+		DashboardSettingBroadcast:   hasBroadcastShow(board["broadcast"]),
 	}
+}
+
+// Match parseBroadcastShow in frontend/packages/dashboards/src/broadcast.ts.
+// Every scene must parse. Optional show metadata can be ignored by the editor.
+func hasBroadcastShow(raw json.RawMessage) bool {
+	var show map[string]json.RawMessage
+	var scenes []map[string]json.RawMessage
+	if json.Unmarshal(raw, &show) != nil || json.Unmarshal(show["scenes"], &scenes) != nil ||
+		len(scenes) < 1 || len(scenes) > 24 {
+		return false
+	}
+	for _, scene := range scenes {
+		var title *string
+		var duration float64
+		var transition string
+		if json.Unmarshal(scene["title"], &title) != nil || title == nil ||
+			json.Unmarshal(scene["durationSeconds"], &duration) != nil ||
+			duration < 3 || duration > 300 || math.Trunc(duration) != duration ||
+			json.Unmarshal(scene["transition"], &transition) != nil {
+			return false
+		}
+		switch transition {
+		case "push", "pan", "reveal":
+		default:
+			return false
+		}
+		if rawIDs, ok := scene["widgetIds"]; ok {
+			var ids []string
+			if json.Unmarshal(rawIDs, &ids) != nil || len(ids) < 1 || len(ids) > 4 || slices.Contains(ids, "") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func refuseImplicitSettingClear(current, replacement datatypes.JSON, clears []DashboardSetting) error {

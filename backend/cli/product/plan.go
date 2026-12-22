@@ -185,6 +185,8 @@ const (
 	mCreateDashboard = `mutation ProductCreateDashboard($request:DashboardCreateRequest!){createDashboard(request:$request){token updatedAt}}`
 	mUpdateDashboard = `mutation ProductUpdateDashboard($token:String!,$request:DashboardUpdateRequest!,$expectedUpdatedAt:String){` +
 		`updateDashboard(token:$token,request:$request,expectedUpdatedAt:$expectedUpdatedAt){token updatedAt}}`
+	mUpdateDashboardWithClearSettings = `mutation ProductUpdateDashboardWithClearSettings($token:String!,$request:DashboardUpdateRequest!,$expectedUpdatedAt:String){` +
+		`updateDashboard(token:$token,request:$request,expectedUpdatedAt:$expectedUpdatedAt,clearSettings:[CANVAS_DEPTH,BROADCAST]){token updatedAt}}`
 	mPublishDashboard = `mutation ProductPublishDashboard($token:String!,$label:String,$expectedUpdatedAt:String){` +
 		`publishDashboard(token:$token,label:$label,expectedUpdatedAt:$expectedUpdatedAt){version{version}}}`
 )
@@ -476,6 +478,18 @@ func (pl *planner) maybePublish(ctx context.Context, publish func(context.Contex
 	return publish(ctx, updatedAt)
 }
 
+// An old pod can refuse either in schema negotiation or on the mutation itself.
+func dashboardClearSettingsUnserved(err error) bool {
+	const refusal = `Unknown argument "clearSettings" on field "Mutation.updateDashboard".`
+	var unsupported *userclient.UnsupportedFeatureError
+	if errors.As(err, &unsupported) {
+		return len(unsupported.Messages) == 1 && unsupported.Messages[0] == refusal
+	}
+	var response *userclient.GraphQLError
+	return errors.As(err, &response) && len(response.Messages) == 1 && response.Messages[0] == refusal &&
+		!slices.ContainsFunc(response.Codes, func(code string) bool { return code != "" })
+}
+
 func (pl *planner) dashboard(d Dashboard, live *LiveDashboard) {
 	publish := func(ctx context.Context, updatedAt string) error {
 		if pl.o.NoPublish {
@@ -512,7 +526,17 @@ func (pl *planner) dashboard(d Dashboard, live *LiveDashboard) {
 					} `json:"updateDashboard"`
 				}
 				vars := map[string]any{"token": d.Token, "request": changed, "expectedUpdatedAt": live.UpdatedAt}
-				if err := pl.c.Query(ctx, pl.ep.Dashboards, mUpdateDashboard, vars, &out); err != nil {
+				doc := mUpdateDashboard
+				if _, replacesDefinition := changed["definition"]; replacesDefinition {
+					// The bundle owns the entire definition. Authorize either omission
+					// in this versioned replacement, including when only one is absent.
+					doc = mUpdateDashboardWithClearSettings
+				}
+				err := pl.c.Query(ctx, pl.ep.Dashboards, doc, vars, &out)
+				if doc == mUpdateDashboardWithClearSettings && dashboardClearSettingsUnserved(err) {
+					err = pl.c.Query(ctx, pl.ep.Dashboards, mUpdateDashboard, vars, &out)
+				}
+				if err != nil {
 					return err
 				}
 				return publish(ctx, deref(out.D.UpdatedAt))

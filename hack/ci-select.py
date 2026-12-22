@@ -184,7 +184,10 @@ READERS = [
     ], [], "internal/installjson/docs_fields_test.go: the event stream page's field names, every locale"),
     ("backend/cli", "attr", ["backend/services/device-management/graphql/**"], [], "attr/documents_test.go:38"),
     ("backend/cli", "bulkchange", ["backend/services/device-management/graphql/**"], [], "bulkchange/documents_test.go:16"),
-    ("backend/cli", "product", [SDL], [], "product/documents_test.go:32"),
+    ("backend/cli", "product", [
+        SDL,
+        "backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql",
+    ], [], "product/documents_test.go: served schemas and dashboard clear retry"),
     # internal/apitest/capabilities.go:44-48 serves the real SDL from every service's graphql dir; the cmd and
     # sim tests (cmd/product_rotate_test.go, sim/*_test.go) call it through their fixtures.
     ("backend/cli", "internal/apitest", [SDL], [], "internal/apitest/capabilities_test.go"),

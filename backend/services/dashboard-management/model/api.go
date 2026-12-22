@@ -302,14 +302,6 @@ func (api *Api) UpdateDashboard(ctx context.Context, token string, request *Dash
 	// TestUpdateDashboard_AMalformedRequestIsRefusedAsMalformedNotAsAConflict — without
 	// which moving the compare above these folds passes the whole suite.
 	//
-	// 🔴 THE FOLDS WRITE INTO assignments AND NOT INTO `current`, WHICH IS WHAT MAKES
-	// "the empty path returns the row AS READ" TRUE BY CONSTRUCTION. An earlier version
-	// assigned each folded value onto `current` as well and then never read it back — the
-	// non-empty path returns the reload, and the empty path is reached only when no fold
-	// ran. Dead stores are not merely untidy here: they mean a `return current, nil` added
-	// to the write path later would hand the caller values that were never written, and
-	// nothing about it would look wrong.
-	//
 	// The map holds exactly the columns the request NAMED, which is what makes this a
 	// partial update at the SQL level and not merely at the caller's: a column nobody
 	// mentioned is not in the statement at all, so it cannot be written from a stale read.
@@ -363,6 +355,9 @@ func (api *Api) UpdateDashboard(ctx context.Context, token string, request *Dash
 		return current, nil
 	}
 
+	// RETURNING ties the baseline to this write. A separate read after commit can
+	// observe a subsequent writer's revision before this mutation responds.
+	db := api.RDB.DB(ctx).Clauses(clause.Returning{})
 	if request.Definition.Set {
 		if len(clearSettings) > 0 && expectedUpdatedAt == nil {
 			return nil, ErrDashboardSettingClearRequired
@@ -370,29 +365,27 @@ func (api *Api) UpdateDashboard(ctx context.Context, token string, request *Dash
 		if err := refuseImplicitSettingClear(current.Definition, replacement, clearSettings); err != nil {
 			return nil, err
 		}
-		// Even without a caller-supplied version, replace only the draft we inspected.
-		// Match the definition as well as the timestamp so a write that reused a
-		// timestamp cannot invalidate the setting comparison.
-		db := api.RDB.DB(ctx).Where("definition = ?", current.Definition)
+		// For an unversioned save only the inspected definition must still match.
+		// Apply this predicate even with a version to cover a reused timestamp.
+		db = db.Where("definition = ?", current.Definition)
+	}
+	if expectedUpdatedAt != nil {
 		if err := rdb.UpdateIfUnmoved(db, current, current.UpdatedAt, assignments, ErrConflict); err != nil {
 			return nil, err
 		}
-	} else if expectedUpdatedAt != nil {
-		if err := rdb.UpdateIfUnmoved(api.RDB.DB(ctx), current, current.UpdatedAt, assignments, ErrConflict); err != nil {
-			return nil, err
+	} else if err := rdb.UpdateLoaded(db, current, current.UpdatedAt, assignments); err != nil {
+		if request.Definition.Set && errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrConflict
 		}
-	} else {
-		// The version is moved past the one just read, as the guarded write does.
-		res := rdb.AdvancingFrom(api.RDB.DB(ctx), current.UpdatedAt).Model(current).Where("id = ?", current.ID).Updates(assignments)
-		if res.Error != nil {
-			return nil, res.Error
-		}
-		if res.RowsAffected == 0 {
-			return nil, gorm.ErrRecordNotFound
-		}
+		return nil, err
 	}
 
-	return api.reloadDraft(ctx, token, current.ID)
+	// Preserve the missing-row refusal if another writer deleted this dashboard.
+	// Read only its identity here. The response still comes entirely from RETURNING.
+	if err := api.RDB.DB(ctx).Select("id").Where("id = ? AND token = ?", current.ID, token).First(&Dashboard{}).Error; err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
 // ErrNotPublished is returned by PublishedDashboard when the dashboard exists but has

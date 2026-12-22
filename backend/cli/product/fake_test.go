@@ -465,7 +465,7 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 		d["updatedAt"] = f.stamp()
 		f.dashboards[t] = d
 		return map[string]any{"createDashboard": map[string]any{"token": t, "updatedAt": d["updatedAt"]}}, nil
-	case "ProductUpdateDashboard":
+	case "ProductUpdateDashboard", "ProductUpdateDashboardWithClearSettings":
 		d := f.dashboards[tok]
 		if d == nil {
 			return nil, fmt.Errorf("fake: no dashboard %q", tok)
