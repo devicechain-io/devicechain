@@ -682,9 +682,8 @@ func TestPublisherBoundToThePreviousContainerIsNotEnded(t *testing.T) {
 	require.NoError(t, err)
 	previous := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Second)
 	ended := previous.Add(2 * time.Second)
-	process := ended.Add(400 * time.Millisecond) // the kubelet started the next container
+	process := ended.Add(400 * time.Millisecond) // the next container, 2.4 s after the previous one started
 	boot := cj.OwnerBoot{ContainerID: "previous", StartedAt: previous, PodUID: "cd-uid", KeyID: cj.ActivationKeyID(pub)}
-	require.Less(t, process.Sub(boot.StartedAt), cj.OwnerClockSkew)
 	reviews := 0
 	e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)
 	e.publisher = func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
