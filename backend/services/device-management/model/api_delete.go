@@ -85,22 +85,42 @@ func (api *Api) hardDeleteByToken(ctx context.Context, model interface{}, token 
 }
 
 // hardDeleteKeyedByToken keeps each removed row's key and label in the journal.
+// Pin the live and historical rows together before any attempt takes locks.
 func hardDeleteKeyedByToken[T any](ctx context.Context, api *Api, token string) (bool, error) {
+	db := api.RDB.DB(ctx)
+	var ids []uint
+	if err := db.Unscoped().Model(new(T)).Where("token = ?", token).Pluck("id", &ids).Error; err != nil {
+		return false, err
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
 	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		var rows []T
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).Find(&rows).Error; err != nil {
-			return err
-		}
-		for i := range rows {
-			result := tx.Unscoped().Where("token = ?", token).Delete(&rows[i])
-			if result.Error != nil {
-				return result.Error
+	err := retryUnitWrite(ctx, false, func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			deleted = false
+			rows, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]T, error) {
+				var rows []T
+				err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
+					Where("token = ? AND id IN ?", token, batch).Find(&rows).Error
+				return rows, err
+			})
+			if err != nil {
+				return err
 			}
-			deleted = deleted || result.RowsAffected > 0
-		}
-		return nil
+			for i := range rows {
+				result := tx.Unscoped().Where("token = ?", token).Delete(&rows[i])
+				if result.Error != nil {
+					return result.Error
+				}
+				deleted = deleted || result.RowsAffected > 0
+			}
+			return nil
+		})
 	})
+	if errors.Is(err, errDevicesBusy) {
+		return false, rdb.NewStaleWriteError("definition")
+	}
 	if err != nil {
 		return false, err
 	}
@@ -153,15 +173,18 @@ func (api *Api) countReferencing(ctx context.Context, refModel interface{}, colu
 // those of the devices that tracked the entity, in ONE statement, as the transaction's
 // last — never by the cascade itself, which would take outbox rows and then go on to
 // take more (queueOwnershipOnTx). Returns false (no error) when the token names no
-// entity.
+// entity. A caller that already resolved the entity passes its ID.
 func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model interface{},
-	token string, cascade func(tx *gorm.DB, id uint) ([]uint, error)) (bool, error) {
-	id, err := api.ResolveEntityToken(ctx, string(etype), token)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
+	token string, id uint, cascade func(tx *gorm.DB, id uint) ([]uint, error)) (bool, error) {
+	var err error
+	if id == 0 {
+		id, err = api.ResolveEntityToken(ctx, string(etype), token)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return false, nil
+			}
+			return false, err
 		}
-		return false, err
 	}
 	var trackingSources ownershipQueued
 	var deletedTenant string
@@ -283,11 +306,15 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			alarmEvents = append(alarmEvents, event)
 		}
 		deleteRow := tx.Unscoped().Where("token = ?", token)
-		if etype == entity.TypeDevice {
+		if etype != entity.TypeAsset {
 			deleteRow = deleteRow.Where("id = ? AND tenant_id = ?", id, tenant)
 		}
-		if err := deleteRow.Delete(model).Error; err != nil {
-			return err
+		result := deleteRow.Delete(model)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return errEntityGoneBeforeDelete
 		}
 		// Commit the deletion fact with the delete; ownership queueing must stay last.
 		if err := queueEntityDeletedOnTx(tx, tenant, etype, id, token, deletedTime, alarmEvents); err != nil {
@@ -297,15 +324,19 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		return err
 	}
 	run := func() error { return api.runAttributeEntityTx(ctx, string(etype), "delete", deleteTx) }
-	if etype == entity.TypeDevice {
-		// Retry below token resolution, keeping the original device ID.
+	switch etype {
+	case entity.TypeDevice, entity.TypeArea, entity.TypeCustomer, entity.TypeGroup:
+		// Retry below token resolution, keeping the original entity ID.
 		err = retryUnitWrite(ctx, false, run)
-	} else {
+	default:
 		err = run()
 	}
 	if errors.Is(err, errEntityGoneBeforeDelete) {
 		// A concurrent delete of the same entity committed first: this one deleted nothing.
 		return false, nil
+	}
+	if etype != entity.TypeDevice && errors.Is(err, errDevicesBusy) {
+		return false, rdb.NewStaleWriteError(string(etype))
 	}
 	if err != nil {
 		return false, err
@@ -411,16 +442,26 @@ func deleteParentType[T any](ctx context.Context, api *Api,
 // type while both releases run (ACTIVATION_CONTRACT.md gives the query that finds one).
 func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error) {
 	db := api.RDB.DB(ctx)
-	deleted := false
-	err := db.Transaction(func(tx *gorm.DB) error {
-		var locked []DeviceType
-		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
-			return err
+	var target DeviceType
+	if err := db.Select("id").Where("token = ?", token).Take(&target).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
 		}
-		if len(locked) == 0 {
+		return false, err
+	}
+	deleted := false
+	err := unitTransaction(db, func(tx *gorm.DB) error {
+		deleted = false
+		dt, err := rdb.LockPinned[DeviceType](tx, target.ID, "NO KEY UPDATE")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
-		dt := locked[0]
+		if err != nil {
+			return err
+		}
+		if dt.Token != token {
+			return rdb.NewStaleWriteError("device type")
+		}
 		n, err := countReferencingOnTx(tx, &Device{}, "device_type_id", dt.ID)
 		if err != nil {
 			return err
@@ -456,6 +497,9 @@ func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error
 		deleted = result.RowsAffected > 0
 		return nil
 	}, readCommittedTx(db)...)
+	if errors.Is(err, errDevicesBusy) {
+		return false, rdb.NewStaleWriteError("device type")
+	}
 	if err != nil {
 		return false, err
 	}
@@ -732,7 +776,7 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 	// kickTenant is the tenant the device's row names, read inside the transaction: a system
 	// context carries no tenant of its own, and the kick must name the one that owns the device.
 	kickTenant := ""
-	deleted, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, token,
+	deleted, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, token, 0,
 		func(tx *gorm.DB, id uint) ([]uint, error) {
 			// The gateway refusal and row lock precede shared cleanup in deleteEdgeEntity.
 			credentials = credentials[:0]
@@ -1024,7 +1068,7 @@ func (api *Api) DeleteAssetType(ctx context.Context, token string) (bool, error)
 
 // DeleteAsset deletes an asset and its relationship edges.
 func (api *Api) DeleteAsset(ctx context.Context, token string) (bool, error) {
-	return api.deleteEdgeEntity(ctx, entity.TypeAsset, &Asset{}, token, nil)
+	return api.deleteEdgeEntity(ctx, entity.TypeAsset, &Asset{}, token, 0, nil)
 }
 
 // --- Areas ---------------------------------------------------------------------
@@ -1037,7 +1081,7 @@ func (api *Api) DeleteAreaType(ctx context.Context, token string) (bool, error) 
 
 // DeleteArea deletes an area and its relationship edges.
 func (api *Api) DeleteArea(ctx context.Context, token string) (bool, error) {
-	return api.deleteEdgeEntity(ctx, entity.TypeArea, &Area{}, token, nil)
+	return api.deleteEdgeEntity(ctx, entity.TypeArea, &Area{}, token, 0, nil)
 }
 
 // --- Customers -----------------------------------------------------------------
@@ -1051,7 +1095,7 @@ func (api *Api) DeleteCustomerType(ctx context.Context, token string) (bool, err
 // DeleteCustomer deletes a customer and its relationship edges, and retires its token: no
 // other customer in the tenant may take it (see ErrCustomerTokenRetired).
 func (api *Api) DeleteCustomer(ctx context.Context, token string) (bool, error) {
-	return api.deleteEdgeEntity(ctx, entity.TypeCustomer, &Customer{}, token,
+	return api.deleteEdgeEntity(ctx, entity.TypeCustomer, &Customer{}, token, 0,
 		func(tx *gorm.DB, _ uint) ([]uint, error) { return nil, retireCustomerToken(tx, token) })
 }
 
