@@ -365,6 +365,16 @@ stage_migration_tests() {
   # added tomorrow should run tomorrow.
   echo "==> Running the tenant-purge drill"
   DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m ./...
+
+  # Use the same psql protocol and verdict as the stamped overlap, on temp tables.
+  local names output
+  names="$(read_witnesses upgrade-overlap)" || return 1
+  output="$(python3 "$ROOT/hack/lib/upgrade-overlap.py" TestUpgradeOverlapPostgres "$CONTAINER")" || {
+    printf '%s\n' "$output"
+    return 1
+  }
+  printf '%s\n' "$output"
+  require_witness_passes "$output" "$names" "upgrade overlap PostgreSQL" || return 1
 }
 
 stage_guest() {
