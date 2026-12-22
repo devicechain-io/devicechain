@@ -80,6 +80,7 @@ func (f *StoreForwarder) Start() {
 }
 
 // Stop cancels the reader and its outstanding recovery and waits up to ctx.
+// A message already handed over still gets one bounded publish attempt.
 // An unacknowledged final delivery has no successor.
 func (f *StoreForwarder) Stop(ctx context.Context) {
 	if f.cancel == nil {
@@ -147,10 +148,11 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 		// A store report must return here even for a brief reconnect inside WriteToDevice.
 		out = out.WithOrigin(msg.Origin())
 	}
-	if ctx.Err() != nil {
-		return
-	}
-	publish := func(parent context.Context, held bool) error {
+	// Like every publish, this one ignores cancellation and keeps its own
+	// budget. Fetch can hand over a last delivery after shutdown began, and
+	// skipping it would lose the message.
+	// ackBy is set for a held report only: when its acknowledgement window ends.
+	publish := func(parent context.Context, ackBy time.Time) error {
 		attempt := parent
 		cancel := func() {}
 		if report {
@@ -161,10 +163,8 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 		if err != nil {
 			return err
 		}
-		if held {
-			if present, _ := f.reportPresent(parent, msg); !present {
-				return nil // already published, never retry on an uncertain ack subject
-			}
+		if !ackBy.IsZero() && !f.provenPresent(parent, msg, ackBy) {
+			return nil // already published, never retry on an uncertain ack subject
 		}
 		if err := msg.Ack(); err != nil {
 			log.Warn().Err(err).Str("stream", f.suffix).Uint64("storeSeq", msg.StreamSeq).
@@ -184,8 +184,8 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 	}
 	// Retry only a proven pre-send refusal. In particular, a failed
 	// check AFTER a PubAck must never cause a second publish.
-	send := func(held bool) bool {
-		err := publish(tenantCtx, held)
+	send := func(ackBy time.Time) bool {
+		err := publish(tenantCtx, ackBy)
 		if err == nil || ctx.Err() != nil {
 			return true
 		}
@@ -203,7 +203,7 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 			Msg("A message store copy was not forwarded; leaving it unacked.")
 		return true
 	}
-	if send(false) {
+	if send(time.Time{}) {
 		return
 	}
 	if !final {
@@ -229,16 +229,16 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 // usual five-second publish budget, including any reconnect and source
 // checks. If this attempt fails the report is lost, as on the buffered
 // path when the buffer fails to deliver. There is no sixth delivery.
-func (f *StoreForwarder) forwardSecondFinal(ctx context.Context, msg messaging.Message, publish func(context.Context, bool) error) {
+func (f *StoreForwarder) forwardSecondFinal(ctx context.Context, msg messaging.Message, publish func(context.Context, time.Time) error) {
 	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := publish(attempt, false)
+	err := publish(attempt, time.Time{})
 	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
 		if err = f.reader.WaitForReportLink(attempt); err == nil {
 			var present bool
 			present, err = f.reportPresent(attempt, msg)
 			if present {
-				err = publish(attempt, true)
+				err = publish(attempt, time.Now().Add(f.ackWindow()))
 			}
 		}
 	}
@@ -254,14 +254,15 @@ func (f *StoreForwarder) forwardSecondFinal(ctx context.Context, msg messaging.M
 	}
 }
 
-func (f *StoreForwarder) resumeReport(ctx context.Context, msg messaging.Message, send func(bool) bool, ready chan struct{}) {
+func (f *StoreForwarder) resumeReport(ctx context.Context, msg messaging.Message, send func(time.Time) bool, ready chan struct{}) {
 	final := ready != nil
 	start := time.Now()
+	renewed := start
 	for ctx.Err() == nil {
 		wait, cancel := context.WithTimeout(ctx, f.progressEvery)
 		err := f.reader.WaitForReportLink(wait)
 		cancel()
-		if ctx.Err() != nil || errors.Is(err, nats.ErrConnectionClosed) {
+		if err != nil && ctx.Err() != nil || errors.Is(err, nats.ErrConnectionClosed) {
 			return
 		}
 		if err == nil && ready != nil {
@@ -287,6 +288,7 @@ func (f *StoreForwarder) resumeReport(ctx context.Context, msg messaging.Message
 			return
 		}
 		if err != nil {
+			renewed = time.Now()
 			if err := msg.InProgress(); err != nil {
 				log.Warn().Err(err).Uint64("storeSeq", msg.StreamSeq).Msg("Could not extend a held report's acknowledgement window")
 				if !final {
@@ -295,16 +297,49 @@ func (f *StoreForwarder) resumeReport(ctx context.Context, msg messaging.Message
 			}
 			continue
 		}
-		if send(true) {
+		if final {
+			renewed = time.Now() // no redelivery to race
+		}
+		if send(renewed.Add(f.ackWindow())) {
 			return
+		}
+	}
+}
+
+// ackWindow is the durable's AckWait: progress is due three times in each.
+func (f *StoreForwarder) ackWindow() time.Duration { return 3 * f.progressEvery }
+
+// provenPresent settles a report that was just published. A failed lookup is
+// repeated until ackBy, since a redelivery after the dedup window would append
+// the report again. Shutdown allows one more lookup.
+func (f *StoreForwarder) provenPresent(ctx context.Context, msg messaging.Message, ackBy time.Time) bool {
+	ctx, cancel := context.WithDeadline(ctx, ackBy)
+	defer cancel()
+	for {
+		present, err := f.reportPresent(ctx, msg)
+		if err == nil {
+			return present
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(min(f.progressEvery, time.Second)):
 		}
 	}
 }
 
 // The check-to-send gap remains bounded by the publish deadline, short
 // beside the purge hold. Never acknowledge on an inconclusive lookup.
+// Like a publish, a lookup keeps the caller's deadline and ignores cancellation,
+// so shutdown does not abandon a report between its lookup and its publish.
 func (f *StoreForwarder) reportPresent(ctx context.Context, msg messaging.Message) (bool, error) {
-	check, cancel := context.WithTimeout(ctx, f.progressEvery)
+	until := time.Now().Add(min(f.progressEvery, 5*time.Second))
+	if d, ok := ctx.Deadline(); ok && d.Before(until) {
+		until = d
+	}
+	check, cancel := context.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()
 	present, err := f.reader.ReportPresent(check, msg)
 	if err != nil {
@@ -318,5 +353,5 @@ func (f *StoreForwarder) reportPresent(ctx context.Context, msg messaging.Messag
 		log.Info().Str("reason", ReportSourceGone).Uint64("storeSeq", msg.StreamSeq).
 			Msg("Dropping a held report no longer in the MQTT store without acknowledging a possibly reused sequence")
 	}
-	return present && ctx.Err() == nil, nil
+	return present, nil
 }

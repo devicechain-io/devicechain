@@ -763,3 +763,121 @@ func TestOverlappingFinalReportsReleaseReader(t *testing.T) {
 		})
 	}
 }
+
+// Fetch can hand over a message after Stop has cancelled the loop.
+type lateReportReader struct {
+	recoveringReportReader
+	msg messaging.Message
+}
+
+func (r *lateReportReader) ReadMessage(ctx context.Context) (messaging.Message, error) {
+	<-ctx.Done()
+	return r.msg, nil
+}
+
+func TestLastDeliveryHandedOverDuringShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix string
+		down         bool
+	}{
+		{"response", streams.CommandResponses, false},
+		{"report", streams.DeviceReports, false},
+		{"report with the link down", streams.DeviceReports, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				msg, ack := holdtest.Msg(messaging.DeviceScopedSubject(e2eInstance, e2eTenant, tc.suffix, "dev-1"),
+					[]byte("last"), messaging.MaxDeliver)
+				r := &lateReportReader{msg: msg}
+				if tc.down {
+					r.link = time.Now().Add(time.Hour)
+				}
+				w := &recoveringReportWriter{reader: &r.recoveringReportReader, sent: make(chan string, 2)}
+				f := NewStoreForwarder(nil, tc.suffix, r, w)
+				f.Start()
+				synctest.Wait()
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				f.Stop(ctx)
+				require.NoError(t, ctx.Err(), "Stop ran out its deadline")
+				if tc.down {
+					require.Zero(t, time.Since(start), "shutdown waited for a link that is down")
+					require.Empty(t, w.sent)
+					require.Zero(t, ack.Acked.Load())
+					return
+				}
+				require.Len(t, w.sent, 1, "shutdown skipped a last delivery")
+				require.EqualValues(t, 1, ack.Acked.Load())
+			})
+		})
+	}
+}
+
+// The link is back and the source check is in flight when shutdown begins.
+func TestFinalReportRecoveredDuringShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &recoveringReportReader{in: make(chan messaging.Message, 1), link: time.Now().Add(time.Second)}
+		r.secondCheck = func(ctx context.Context) (bool, error) {
+			select {
+			case <-time.After(2 * time.Second):
+				return true, nil
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		w := &recoveringReportWriter{reader: r, sent: make(chan string, 2)}
+		f := NewStoreForwarder(nil, streams.DeviceReports, r, w)
+		msg, ack := holdtest.Msg(messaging.DeviceScopedSubject(e2eInstance, e2eTenant, streams.DeviceReports, "dev-1"),
+			[]byte("second"), messaging.MaxDeliver)
+		r.in <- msg
+		f.Start()
+		time.Sleep(2 * time.Second) // sleep-ok: synctest clock, one second into the source check
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		f.Stop(ctx)
+		require.NoError(t, ctx.Err(), "Stop ran out its deadline")
+		require.Len(t, w.sent, 1, "shutdown abandoned a last delivery with the link up")
+		require.EqualValues(t, 1, ack.Acked.Load())
+	})
+}
+
+// The stream has the report, but the lookup that permits its ack fails.
+func TestPublishedReportRetriesLookupBeforeAck(t *testing.T) {
+	const failing = 15 * time.Second
+	for _, tc := range []struct {
+		name    string
+		recover time.Duration
+		present bool
+		acked   int32
+		took    time.Duration
+	}{
+		{"recovers", failing, true, 1, failing},
+		{"purged", failing, false, 0, failing},
+		{"never recovers", 2 * messaging.AckWait, true, 0, messaging.AckWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &recoveringReportReader{link: time.Now().Add(time.Second)}
+				w := &recoveringReportWriter{reader: r, sent: make(chan string, 4)}
+				r.secondCheck = func(context.Context) (bool, error) {
+					switch {
+					case len(w.sent) == 0:
+						return true, nil
+					case time.Since(r.link) < tc.recover:
+						return false, context.DeadlineExceeded
+					}
+					return tc.present, nil
+				}
+				f := NewStoreForwarder(nil, streams.DeviceReports, r, w)
+				msg, ack := holdtest.Msg(messaging.DeviceScopedSubject(e2eInstance, e2eTenant, streams.DeviceReports, "dev-1"),
+					[]byte("second"), 1)
+				start := time.Now()
+				f.forward(t.Context(), msg)
+				require.Len(t, w.sent, 1, "published again")
+				require.Equal(t, tc.acked, ack.Acked.Load())
+				require.InDelta(t, tc.took.Seconds(), time.Since(start).Seconds(), 1.5)
+			})
+		})
+	}
+}

@@ -1603,15 +1603,10 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 			// publish, and counting it would put a zero-latency sample into the fastest
 			// bucket.
 			start := time.Now()
-			if w.suffix == streams.DeviceReports && msgs[i].Origin().Stream == MqttMessageStore {
-				// The store still owns this message. Shutdown can interrupt
-				// the link wait and leave it for the next reader.
-				stop := context.AfterFunc(ctx, cancel)
-				err = w.publishOne(pctx, nm, barrier, true)
-				stop()
-			} else {
-				err = w.publishOne(pctx, nm, barrier, false)
-			}
+			// A store report never waits for the link here, so shutdown has
+			// nothing to interrupt but the PubAck of a possible last delivery.
+			storeReport := w.suffix == streams.DeviceReports && msgs[i].Origin().Stream == MqttMessageStore
+			err = w.publishOne(pctx, nm, barrier, storeReport)
 			w.nmgr.metrics.observePublish(w.nmgr.publishMetricSuffix(subject, w.suffix), publishModeSync, time.Since(start))
 			if err == nil {
 				// Subject, headers and data, as sent (wireSize: nats.Msg.Size, counted

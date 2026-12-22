@@ -125,18 +125,22 @@ func (s *MqttStoreReader) Close() {
 func (s *MqttStoreReader) Durable() string { return s.durable }
 
 // WaitForReportLink waits for the same dedicated connection the report writer uses.
-// The forwarder checks the source after this wait, even on the first dial.
+// The forwarder checks the source after this wait, even on the first dial. A link
+// that has never connected marks the service not live once reports have waited for
+// the outage limit. The report stays held meanwhile, for the next pod to forward.
 func (s *MqttStoreReader) WaitForReportLink(ctx context.Context) error {
 	link, err := s.nmgr.devicePublisher()
 	if err != nil {
 		return err
 	}
+	s.nmgr.checkReportWait(link)
 	select {
 	case <-link.ready:
 		return waitForConnected(ctx, link.nc, publishWait)
 	case <-link.stop:
 		return nats.ErrConnectionClosed
 	case <-ctx.Done():
+		s.nmgr.checkReportWait(link)
 		return ctx.Err()
 	}
 }

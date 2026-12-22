@@ -36,6 +36,7 @@ func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 			manager, writer, proxy, sweeper := publisherBehindProxy(t, tc.area, tc.suffix)
 			ms := manager.Microservice
 			conn := DevicePublishBarrier(writer).conn
+			require.NotNil(t, conn, "%s does not publish on the device connection", tc.suffix)
 			js, err := sweeper.JetStream()
 			require.NoError(t, err)
 			stream := StreamName(ms.InstanceId, tc.suffix)

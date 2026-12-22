@@ -38,6 +38,8 @@ type deviceLink struct {
 	nc         *nats.Conn
 	js         nats.JetStreamContext
 	requested  atomic.Bool
+	// reportWait is when a store report first waited for a link that has never connected.
+	reportWait atomic.Pointer[time.Time]
 }
 
 func (l *deviceLink) connectedOnce() bool {
@@ -49,6 +51,21 @@ func (l *deviceLink) connectedOnce() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// checkReportWait gives a link that has never connected the outage limit of an
+// established one, from the first report that waited for it. Redelivery must not
+// restart the clock. Only the report forwarder calls this: its reader stops
+// behind the report, while the other publishers fail or retry each message.
+func (nmgr *NatsManager) checkReportWait(link *deviceLink) {
+	if link.connectedOnce() || link.requested.Load() {
+		return
+	}
+	now := time.Now()
+	link.reportWait.CompareAndSwap(nil, &now)
+	if nmgr.outage.remaining(*link.reportWait.Load()) <= 0 {
+		nmgr.Microservice.MarkNotLive(errors.New("NATS outage limit reached: the device connection was never established, so device reports cannot be forwarded"))
 	}
 }
 
