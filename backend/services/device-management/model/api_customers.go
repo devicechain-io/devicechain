@@ -204,7 +204,8 @@ func (api *Api) CreateCustomer(ctx context.Context, request *CustomerCreateReque
 		MetadataEntity: rdb.MetadataEntity{
 			Metadata: metadataJSON,
 		},
-		CustomerType: matches[0],
+		CustomerTypeId: matches[0].ID,
+		CustomerType:   matches[0],
 	}
 	// The token is issued and the customer written in ONE transaction, so a token is in
 	// the ledger exactly when a customer was created at it. The ledger's primary key is
@@ -214,7 +215,9 @@ func (api *Api) CreateCustomer(ctx context.Context, request *CustomerCreateReque
 		if err := tx.Create(&IssuedCustomerToken{Token: request.Token}).Error; err != nil {
 			return err
 		}
-		if err := tx.Create(created).Error; err != nil {
+		// Never the association: the parent was read before this write, and saving it back would
+		// insert it again if it was deleted meanwhile.
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 			return err
 		}
 		change, err = api.enrollNewEntitiesOnTx(ctx, tx, "customer", []uint{created.ID})

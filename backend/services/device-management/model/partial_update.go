@@ -71,7 +71,9 @@ func resolveRequiredTypeRef(field dcgraphql.OptionalString, currentToken string,
 
 // resolveProfileRef is resolveRequiredTypeRef plus the database hop, for the three
 // profile-scoped definition families — metric, command and detection rule — that all
-// hang off DeviceProfile through a NOT NULL FK.
+// hang off DeviceProfile through a NOT NULL device_profile_id. That column is a required id,
+// not a foreign key: no constraint stops it naming a profile that is gone, which is why every
+// write that assigns it locks the profile first (lockDeviceProfileForReference).
 //
 // It returns the profile to re-parent onto, or nil for "the caller did not ask to
 // move it". Both the decision and the hop happen BEFORE any field is folded, so an
@@ -79,7 +81,7 @@ func resolveRequiredTypeRef(field dcgraphql.OptionalString, currentToken string,
 // half-applied the first attempt.
 //
 // The nil `current` guard is the one in the callers of resolveRequiredTypeRef made
-// reusable: a dangling FK preloads as nil, and passing "" makes the token comparison
+// reusable: a dangling reference preloads as nil, and passing "" makes the token comparison
 // fail rather than dereferencing nothing, so a dangling reference is repaired by
 // naming a valid token instead of being compared against nothing and silently kept.
 func (api *Api) resolveProfileRef(ctx context.Context, field dcgraphql.OptionalString,

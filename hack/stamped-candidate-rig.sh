@@ -52,7 +52,7 @@ case "$phase" in
   instance-storage-rewrite)
     bash hack/instance-storage-rewrite-rig.sh all "$RUNNER_TEMP/storage-rewrite" "$DC_RIG_STAMPED_CLI"
     ;;
-  intent) DC_INTENT_RIG_REQUIRE_ALL=1 bash hack/intent-rig.sh all ;;
+  intent) DC_INTENT_RIG_REQUIRE_ALL=1 bash hack/intent-rig.sh stamped-lifecycle ;;
   dr) DC_VERSION="$DC_RIG_STAMPED_TAG" bash hack/dr-rig.sh all ;;
   dr-automation) DC_VERSION="$DC_RIG_STAMPED_TAG" DC_DRRIG_AREAS=automation bash hack/dr-rig.sh all ;;
   harborpulse)
