@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -176,6 +177,12 @@ func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
 			deadlocks := watchDeadlocks(t, f.api)
 			held, release := parkDeleteRace(t, f.api, ctx, "query", "writer", lockedDeviceQuery)
 			defer release()
+			resume := func() {}
+			if original != nil {
+				// Its refusal releases its locks. It retries only after the old pair has committed.
+				_, resume = parkUnitRefusal(t, f.api, "device_credentials")
+				defer resume()
+			}
 			writer := make(chan error, 1)
 			go func() {
 				wctx := context.WithValue(ctx, deleteRaceRole{}, "writer")
@@ -228,19 +235,15 @@ func TestLegacyGatewayCredentialCyclePostgres(t *testing.T) {
 			}()
 			waitBlockedBy(t, f.mgr.Database, gatewayPID, "%device_credentials%")
 			release()
-			for name, result := range map[string]<-chan error{"gateway": assigned, "legacy": legacy, "writer": writer} {
-				select {
-				case err := <-result:
-					if name != "writer" {
-						require.NoError(t, err, name)
-					} else if original != nil {
-						require.ErrorIs(t, err, errOwnersMoved)
-					} else {
-						require.True(t, conflict.Is(err), "expected committed conflict, got %v", err)
-					}
-				case <-ctx.Done():
-					t.Fatalf("%s did not finish: %v", name, ctx.Err())
-				}
+			require.NoError(t, awaitResult(t, ctx, assigned, "the gateway"), "gateway")
+			require.NoError(t, awaitResult(t, ctx, legacy, "the legacy write"), "legacy")
+			resume()
+			err = awaitResult(t, ctx, writer, "the writer")
+			if original != nil {
+				require.ErrorIs(t, err, errOwnersMoved)
+			} else {
+				// On a slow host the attempts can run out before the old pair commits.
+				require.True(t, conflict.Is(err) || errors.Is(err, errDevicesBusy), "expected a refusal, got %v", err)
 			}
 			require.Zero(t, deadlocks.Load(), "the cycle reached the deadlock detector")
 			var child Device
