@@ -388,8 +388,7 @@ replaced. A recheck that then fails has one of two results:
 - **It read something that contradicts the publication.** Examples are a
   serving pod, image, template or endpoint that is not the published one, a
   wrong BackendTLSPolicy, an enrollment or standing path that answers through
-  the Gateway, another signer, an overlapping route, an absent finalization
-  receipt, or adoption row security that is off. dcctl closes the routes it
+  the Gateway, another signer or an overlapping route. dcctl closes the routes it
   owns. Fix the cause and repeat install to publish again.
 - **It could not find out.** Examples are a lost connection, a timeout, a
   cancelled run, an object the API server would not return, a workload that is
@@ -401,8 +400,13 @@ replaced. A recheck that then fails has one of two results:
   key and a change to the first operator's own account are reported this way
   too.
 
-Checks that run before the recheck, such as opening the escrow or matching the
-receipt, refuse without touching the routes. A missing route makes dcctl close
+The recheck stops at the first check that fails, so a later one may not have
+run. dcctl opens the escrow, matches the receipt and Secrets and verifies the
+databases before it takes the cluster lease. **A failure found there leaves the
+routes as they are, whatever it is.** That includes adoption row security that
+is off, an unexpected policy and, after an upgrade, an absent finalization
+receipt. Close the console with provider uninstall in that case, or by hand as
+described below if uninstall stops on the same failure. A missing route makes dcctl close
 its peer and publish both again. A run that fails before the receipt records
 completion tries to close what it published.
 

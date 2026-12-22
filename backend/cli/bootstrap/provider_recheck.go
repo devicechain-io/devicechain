@@ -23,11 +23,6 @@ type contradiction struct{ error }
 
 func (e *contradiction) Unwrap() error { return e.error }
 
-// unread marks a check whose object could not be read at all.
-type unread struct{ error }
-
-func (e *unread) Unwrap() error { return e.error }
-
 func contradicts(err error) error {
 	if err == nil {
 		return nil
@@ -40,28 +35,20 @@ func contradicted(err error) bool {
 	return errors.As(err, &c)
 }
 
-func unreadable(err error) bool {
-	var u *unread
-	return errors.As(err, &u)
-}
-
 // refuse returns refusal for a check that combined a Kubernetes read with
 // what it expected to find. NotFound is an answer. Any other read error is
 // not.
 func refuse(read, refusal error) error {
 	if read != nil && !apierrors.IsNotFound(read) {
-		return &unread{refusal}
+		return refusal
 	}
 	return contradicts(refusal)
 }
 
 // refuseAs replaces the text of err and keeps its class.
 func refuseAs(err, refusal error) error {
-	switch {
-	case contradicted(err):
+	if contradicted(err) {
 		return contradicts(refusal)
-	case unreadable(err):
-		return &unread{refusal}
 	}
 	return refusal
 }
@@ -80,6 +67,15 @@ func refuseHTTP(err, refusal error) error {
 // hop does not describe the console behind it.
 func refuseStatus(code int, refusal error) error {
 	if code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout {
+		return refusal
+	}
+	return contradicts(refusal)
+}
+
+// refuseBody classifies a response body. Without a Content-Length, a cut
+// connection reads as the end of a shorter body, not as an error.
+func refuseBody(cut bool, refusal error) error {
+	if cut {
 		return refusal
 	}
 	return contradicts(refusal)

@@ -174,6 +174,20 @@ func TestProviderRecheck(t *testing.T) {
 			})
 			return nil
 		}},
+		{"foreign pod behind an unready broker", "ownership", func(f *rolloutFixture) func() {
+			api := f.k.AppsV1().StatefulSets("fleet")
+			b, err := api.Get(f.t.Context(), brokerService, metav1.GetOptions{})
+			require.NoError(f.t, err)
+			b.Status.ReadyReplicas = 0
+			_, err = api.Update(f.t.Context(), b, metav1.UpdateOptions{})
+			require.NoError(f.t, err)
+			f.editPod("provider-1", foreign)
+			return nil
+		}},
+		{"wildcard route on this Gateway", "wildcard route", func(f *rolloutFixture) func() {
+			f.wildcardRoute("fleet")
+			return nil
+		}},
 		{"finalization absent", "private rollout ready", func(f *rolloutFixture) func() {
 			f.bad = "awaiting"
 			return nil
@@ -209,6 +223,14 @@ func TestProviderRecheck(t *testing.T) {
 			f.serve(0, oidcPaths[0], 200, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Length", "100")
 				_, _ = io.WriteString(w, "{")
+			})
+			return func() { f.serving = nil }
+		}},
+		{"cut response without a length", "Gateway HTTPS", func(f *rolloutFixture) func() {
+			f.serve(0, oidcPaths[0], 200, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Connection", "close")
+				w.(http.Flusher).Flush() // no Content-Length can follow
+				_, _ = io.WriteString(w, `{"issuer":"https://login`)
 			})
 			return func() { f.serving = nil }
 		}},
@@ -274,31 +296,93 @@ func TestProviderRecheck(t *testing.T) {
 	}
 }
 
-// A poll ends on its last answer. A read that failed is not an answer, so it
-// must not hide what the poll had already found. A later real answer does.
+// Another namespace may have a Gateway of the same name. A route without
+// hostnames on that one says nothing about this console.
+func TestProviderForeignGatewayRoute(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	f.wildcardRoute("other")
+	f.judge("")
+}
+
+// wildcardRoute adds a route without hostnames to the Gateway named like the
+// provider's in the given namespace. Its own namespace is another one.
+func (f *rolloutFixture) wildcardRoute(gateway string) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]any{"name": "wildcard", "namespace": "other"},
+		"spec":     map[string]any{"parentRefs": []any{map[string]any{"name": providerGateway, "namespace": gateway}}},
+	}}
+	if gateway == "other" {
+		// The route's own namespace is the default.
+		unstructured.RemoveNestedField(obj.Object["spec"].(map[string]any)["parentRefs"].([]any)[0].(map[string]any), "namespace")
+	}
+	require.NoError(f.t, f.d.Tracker().Create(httpRouteGVR, obj, "other"))
+}
+
+// A peer with a trusted certificate that is not the published one is judged
+// in the handshake, even if it then never answers.
+func TestProviderWrongLeafWithoutAnswer(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	f.serve(1, "/auth/session", 204, func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() })
+	ask := func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		return f.serving(ctx)
+	}
+	err := ask()
+	require.Error(t, err)
+	require.False(t, contradicted(err), "the published certificate, and no answer")
+	f.r.certs[1].leaf = []byte("another leaf")
+	require.True(t, contradicted(ask()))
+}
+
+// Once a poll has read drift, a later poll that stops earlier must not turn
+// it into an inconclusive timeout. A complete check that passes does.
 func TestProviderPollKeepsContradiction(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
 	f := newRolloutFixture(t, h)
 	f.r.timeout = 1500 * time.Millisecond
-	drift, busy := contradicts(errors.New("drift")), &unread{errors.New("busy")}
-	for name, tc := range map[string]struct {
-		later error
-		want  bool
-	}{"read failed": {busy, true}, "settling": {errors.New("not ready"), false}} {
-		t.Run(name, func(t *testing.T) {
-			calls := 0
-			err := f.r.until(t.Context(), func(context.Context) error {
-				if calls++; calls == 1 {
-					return drift
-				}
-				return tc.later
-			})
-			require.Error(t, err)
-			require.Greater(t, calls, 1)
-			require.Equal(t, tc.want, contradicted(err), "%v", err)
+	poll := func(later error) (int, error) {
+		calls := 0
+		err := f.r.until(t.Context(), func(context.Context) error {
+			if calls++; calls == 1 {
+				return contradicts(errors.New("drift"))
+			}
+			return later
 		})
+		return calls, err
 	}
+	calls, err := poll(errors.New("broker not ready"))
+	require.Greater(t, calls, 1)
+	require.True(t, contradicted(err), "%v", err)
+	require.ErrorContains(t, err, "drift")
+	_, err = poll(nil)
+	require.NoError(t, err)
+}
+
+// Install verifies the databases before it takes the cluster lease. A
+// failure there leaves the routes as they are, as the guides say.
+func TestProviderFailureBeforeLease(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.judge("")
+	held := f.r.fence
+	defer func() { f.r.fence = held }()
+	require.NoError(t, held.claim.ReleaseChecked(t.Context()))
+	f.r.fence = &providerInstallFence{k: f.k, uid: f.r.p.ClusterUID}
+	f.r.verify = func(context.Context, bool) error { return contradicts(errors.New("isolation broken")) }
+	writes := len(f.writes)
+	require.ErrorContains(t, f.r.deploy(t.Context(), io.Discard, providerInstallSteps{}), "isolation broken")
+	require.Len(t, f.writes, writes)
+	require.NoError(t, f.r.exposure(t.Context(), 2))
 }
 
 func TestProviderRefusalClass(t *testing.T) {
@@ -311,7 +395,6 @@ func TestProviderRefusalClass(t *testing.T) {
 	for _, read := range []error{context.Canceled, context.DeadlineExceeded, errors.New("connection refused"), apierrors.NewForbidden(v1.Resource("pods"), "x", refusal), apierrors.NewUnauthorized("x")} {
 		err := refuse(read, refusal)
 		require.False(t, contradicted(err), "%v", read)
-		require.True(t, unreadable(err), "%v", read)
 		require.ErrorIs(t, err, refusal)
 	}
 	for code, want := range map[int]bool{200: true, 302: true, 401: true, 403: true, 404: true, 408: false, 429: false, 500: false, 502: false, 503: false, 504: false} {

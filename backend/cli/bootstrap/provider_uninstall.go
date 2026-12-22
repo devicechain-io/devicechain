@@ -200,7 +200,7 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 	apps := k.AppsV1()
 	sets, err := apps.ReplicaSets(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || sets.Continue != "" {
-		return &unread{errOldProvider}
+		return errOldProvider
 	}
 	allowed := map[types.UID]string{}
 	for i := range sets.Items {
@@ -226,7 +226,7 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 	}
 	pods, err := k.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || pods.Continue != "" {
-		return &unread{errOldProvider}
+		return errOldProvider
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]

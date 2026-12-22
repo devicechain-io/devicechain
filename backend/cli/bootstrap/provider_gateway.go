@@ -206,7 +206,7 @@ func (r *providerRollout) backendTLS(ctx context.Context, g gatewayProof) error 
 	refusal := errors.New("fleet-issuer BackendTLSPolicy must verify the identity Service with the issuer hostname and --builtin-ca")
 	policies, err := r.c.dyn.Resource(gatewayGVR.GroupVersion().WithResource("backendtlspolicies")).Namespace(r.p.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil || policies.GetContinue() != "" {
-		return &unread{refusal}
+		return refusal
 	}
 	found, accepted := false, true
 	for _, obj := range policies.Items {
@@ -314,7 +314,7 @@ func (r *providerRollout) exposure(ctx context.Context, open int) error {
 func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK bool) error {
 	services, err := r.c.typed.CoreV1().Services(r.p.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil || services.Continue != "" {
-		return &unread{errors.New("Service exposure inventory incomplete")}
+		return errors.New("Service exposure inventory incomplete")
 	}
 	for i := range services.Items {
 		svc := &services.Items[i]
@@ -337,7 +337,7 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 	}
 	ings, err := r.c.typed.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
 	if err != nil || ings.Continue != "" {
-		return &unread{errors.New("Ingress exposure inventory incomplete")}
+		return errors.New("Ingress exposure inventory incomplete")
 	}
 	for _, ing := range ings.Items {
 		if ing.Namespace == r.p.Namespace && ing.Spec.DefaultBackend != nil {
@@ -359,13 +359,16 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 		}
 	}
 	seen := [2]bool{}
+	gw := new(unstructured.Unstructured)
+	gw.SetName(providerGateway)
+	gw.SetNamespace(r.p.Namespace)
 	for _, gvr := range []schema.GroupVersionResource{httpRouteGVR, tlsRouteGVR, gatewayGVR.GroupVersion().WithResource("grpcroutes"), {Group: gatewayGVR.Group, Version: "v1alpha2", Resource: "tcproutes"}} {
 		routes, err := r.c.dyn.Resource(gvr).List(ctx, metav1.ListOptions{})
 		if apierrors.IsNotFound(err) && gvr != tlsRouteGVR && gvr != httpRouteGVR {
 			continue
 		}
 		if err != nil || routes.GetContinue() != "" {
-			return &unread{fmt.Errorf("%s exposure inventory incomplete", gvr.Resource)}
+			return fmt.Errorf("%s exposure inventory incomplete", gvr.Resource)
 		}
 		for j := range routes.Items {
 			obj := &routes.Items[j]
@@ -386,7 +389,8 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 				parents, _, _ := unstructured.NestedSlice(obj.Object, "spec", "parentRefs")
 				for _, v := range parents {
 					parent, _ := v.(map[string]any)
-					if len(hosts) == 0 && parent["name"] == providerGateway {
+					// Another namespace can have a Gateway of the same name.
+					if len(hosts) == 0 && routeParentIsGateway(map[string]any{"parentRef": parent}, obj.GetNamespace(), gw) {
 						return contradicts(fmt.Errorf("wildcard route %s", obj.GetName()))
 					}
 				}
@@ -422,7 +426,7 @@ func (r *providerRollout) serviceAliases(ctx context.Context, services []v1.Serv
 	k, ns := r.c.typed, r.p.Namespace
 	pods, err := k.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || pods.Continue != "" {
-		return &unread{errors.New("provider pod exposure inventory incomplete")}
+		return errors.New("provider pod exposure inventory incomplete")
 	}
 	ips := map[string]string{}
 	for _, pod := range pods.Items {
@@ -441,7 +445,7 @@ func (r *providerRollout) serviceAliases(ctx context.Context, services []v1.Serv
 	}
 	endpoints, err := k.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || endpoints.Continue != "" {
-		return &unread{errors.New("EndpointSlice exposure inventory incomplete")}
+		return errors.New("EndpointSlice exposure inventory incomplete")
 	}
 	for _, s := range endpoints.Items {
 		for _, ep := range s.Endpoints {

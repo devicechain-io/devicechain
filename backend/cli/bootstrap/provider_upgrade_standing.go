@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -54,7 +55,7 @@ func (r *providerRollout) upgradeStanding(ctx context.Context, port int) error {
 		return fail
 	}
 	if string(reply) != "registered" {
-		return contradicts(fail)
+		return refuseBody(strings.HasPrefix("registered", string(reply)), fail)
 	}
 	return nil
 }

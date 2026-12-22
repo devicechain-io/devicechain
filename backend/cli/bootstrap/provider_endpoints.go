@@ -86,7 +86,7 @@ func (r *providerRollout) rollout(ctx context.Context, name string) (providerInv
 	opts := metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + name}
 	sets, err := k.AppsV1().ReplicaSets(ns).List(ctx, opts)
 	if err != nil || sets.Continue != "" {
-		return inventory, &unread{fail}
+		return inventory, fail
 	}
 	template, err := r.verifiedTemplate(dep)
 	if err != nil {
@@ -113,7 +113,7 @@ func (r *providerRollout) rollout(ctx context.Context, name string) (providerInv
 	}
 	pods, err := k.CoreV1().Pods(ns).List(ctx, opts)
 	if err != nil || pods.Continue != "" {
-		return inventory, &unread{fail}
+		return inventory, fail
 	}
 	inventory.endpoints = map[types.UID]providerEndpoint{}
 	for i := range pods.Items {
@@ -220,7 +220,7 @@ func (r *providerRollout) endpointSlices(ctx context.Context, name string, inven
 	fail := fmt.Errorf("%s EndpointSlice membership incomplete or stale", name)
 	list, err := r.c.typed.DiscoveryV1().EndpointSlices(r.p.Namespace).List(ctx, metav1.ListOptions{LabelSelector: discovery.LabelServiceName + "=" + name})
 	if err != nil || list.Continue != "" {
-		return &unread{fail}
+		return fail
 	}
 	var waiting firstFailure
 	seen := map[types.UID]bool{}
@@ -283,7 +283,7 @@ func (r *providerRollout) unknownTarget(ctx context.Context, ref *v1.ObjectRefer
 		return fail
 	}
 	if err != nil {
-		return &unread{fail}
+		return fail
 	}
 	if pod.Status.PodIP != "" && slices.ContainsFunc(addresses, func(a string) bool { return a != pod.Status.PodIP }) {
 		return contradicts(fail)
@@ -302,18 +302,26 @@ func (r *providerRollout) brokerReady(ctx context.Context) error {
 	}
 	return nil
 }
+
+// ready looks at every workload before it reports one that is not ready, so
+// that a restarting broker cannot hide a foreign console pod.
 func (r *providerRollout) ready(ctx context.Context, console bool) error {
-	if err := r.brokerReady(ctx); err != nil {
-		return err
-	}
-	if _, err := r.rollout(ctx, identityService); err != nil {
-		return err
+	var waiting firstFailure
+	checks := []func() error{
+		func() error { return r.brokerReady(ctx) },
+		func() error { _, err := r.rollout(ctx, identityService); return err },
 	}
 	if console {
-		_, err := r.rollout(ctx, providerService)
-		return err
+		checks = append(checks, func() error { _, err := r.rollout(ctx, providerService); return err })
 	}
-	return nil
+	for _, check := range checks {
+		err := check()
+		if contradicted(err) {
+			return err
+		}
+		waiting.note(err)
+	}
+	return waiting.err
 }
 
 func (r *providerRollout) probeEndpoint(ctx context.Context, ep providerEndpoint) error {

@@ -175,7 +175,8 @@ func TestProviderPublicationPostgres(t *testing.T) {
 	_, err = a.super.Exec(ctx, "ALTER DATABASE "+rdb.QuoteIdentifier(a.fleet)+" ALLOW_CONNECTIONS true")
 	require.NoError(t, err)
 
-	// Row security read as off does.
+	// Row security read as off does. Install would already have stopped
+	// before the lease. This is the recheck behind it.
 	owner, err := connectAs(t, a.base, a.base.User.Username(), passwordOf(a.base), a.fleet)
 	require.NoError(t, err)
 	_, err = owner.Exec(ctx, "ALTER TABLE fleet.provider_adoptions DISABLE ROW LEVEL SECURITY")

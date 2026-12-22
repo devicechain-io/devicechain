@@ -90,7 +90,15 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 	cert := r.certs[i]
 	tr := httptransport.New()
 	tr.DisableKeepAlives = true
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cert.roots}
+	// Judge the pinned leaf in the handshake, so that a peer which then never
+	// answers is still reported as the wrong one.
+	pin := func(state tls.ConnectionState) error {
+		if len(state.VerifiedChains) == 0 || !bytes.Equal(state.PeerCertificates[0].Raw, cert.leaf) {
+			return contradicts(fmt.Errorf("%s presented another certificate", t.section))
+		}
+		return nil
+	}
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cert.roots, VerifyConnection: pin}
 	client := http.Client{Timeout: 8 * time.Second, Transport: httptransport.PresentHost(tr, t.origin.Host), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	failure := fmt.Errorf("%s Gateway HTTPS %s expected %d", t.section, path, status)
 	method := http.MethodGet
@@ -109,9 +117,6 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 		return refuseHTTP(err, failure)
 	}
 	defer resp.Body.Close()
-	if resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 || !bytes.Equal(resp.TLS.PeerCertificates[0].Raw, cert.leaf) {
-		return contradicts(failure)
-	}
 	if resp.StatusCode != status {
 		return refuseStatus(resp.StatusCode, failure)
 	}
@@ -123,8 +128,8 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 		if err != nil {
 			return failure
 		}
-		if strings.TrimSpace(string(body)) != "404 page not found" {
-			return contradicts(failure)
+		if text := strings.TrimSpace(string(body)); text != "404 page not found" {
+			return refuseBody(strings.HasPrefix("404 page not found", text), failure)
 		}
 	}
 	if r.signer != "" && status == 204 && resp.Header.Get("X-Fleet-Builtin-Signer") != r.signer {
@@ -136,13 +141,12 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 			JWKS   string `json:"jwks_uri"`
 			Keys   []json.RawMessage
 		}
-		// A connection cut in the body is not a wrong document.
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
 		if err != nil {
 			return failure
 		}
-		if json.NewDecoder(bytes.NewReader(body)).Decode(&doc) != nil {
-			return contradicts(failure)
+		if err := json.NewDecoder(bytes.NewReader(body)).Decode(&doc); err != nil {
+			return refuseBody(errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF), failure)
 		}
 		if path == oidcPaths[0] && (doc.Issuer != r.p.Issuer || doc.JWKS != r.p.Issuer+oidcPaths[1]) || path == oidcPaths[1] && !matchesProviderSigner(doc.Keys, r.signer) {
 			return contradicts(failure)

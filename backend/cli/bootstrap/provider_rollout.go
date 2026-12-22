@@ -260,7 +260,7 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 	}
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
 		err := adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
-		if report.RowSecurityOff {
+		if report.IsolationBroken {
 			return contradicts(err)
 		}
 		return err
@@ -318,9 +318,9 @@ func (r *providerRollout) until(ctx context.Context, check func(context.Context)
 			return false, err
 		}
 		e := check(ctx)
-		// A later read that never happened does not take back what an
-		// earlier one found.
-		if e == nil || !contradicted(last) || !unreadable(e) && ctx.Err() == nil {
+		// Keep the first contradiction. A later poll that did not get as
+		// far does not take it back. Only a complete check does.
+		if !contradicted(last) {
 			last = e
 		}
 		return e == nil, nil
