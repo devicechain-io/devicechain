@@ -187,7 +187,7 @@
 # Requires: kind, kubectl, docker, jq, curl, go and ko (ko builds the sink image).
 # A batch can take about 50 minutes: the verifier waits for a complete watch, continues through
 # 02:00 the following night and then watches the once-per-run rollout (up to six more minutes).
-# Every run (42 at S7) is four batches of 12.
+# All 48 runs fit in four default batches of 12, or 12 stamped batches of four.
 
 set -euo pipefail
 

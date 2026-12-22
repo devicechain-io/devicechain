@@ -12,14 +12,26 @@ import (
 	"testing"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 )
 
+func TestShadowBrokerNeverUsesRenewalLogin(t *testing.T) {
+	f := newX509FixtureWith(t, fixtureOpts{brokerPodUID: "uid"})
+	_, err := f.resp.ObserveShadowBoot(t.Context(), cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "boot"}, LookID: "attempt"}, map[string]string{"dc-nats-0": "uid"})
+	require.ErrorContains(t, err, "observer")
+}
+
 func TestShadowBrokerReal(t *testing.T) {
 	f := newX509FixtureWith(t, fixtureOpts{brokerPodUID: "uid"})
+	observer, err := nats.Connect(f.srv.ClientURL(), nats.UserInfo(natsauth.ObserverUser, "observe"),
+		nats.CustomInboxPrefix(messaging.InboxPrefix(natsauth.ObserverUser)))
+	require.NoError(t, err)
+	defer observer.Close()
+	f.resp.WithPublisherObserver(observer)
 	conn, err := nats.Connect(f.srv.ClientURL(), nats.UserInfo(natsauth.ServiceUser, f.creds.ServicePassword), nats.Name("command-delivery/boot-long"))
 	require.NoError(t, err)
 	defer conn.Close()

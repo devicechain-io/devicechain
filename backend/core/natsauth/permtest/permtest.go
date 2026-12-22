@@ -85,6 +85,13 @@ func WithOpenUser() Option {
 // what a service finds when nobody has created its streams (the drifted-broker case).
 func WithoutReconcile() Option { return func(s *settings) { s.bare = true } }
 
+// WithPublisherObserver renders the census login alongside the existing SYS login.
+func WithPublisherObserver() Option {
+	return func(s *settings) {
+		s.users[natsauth.SystemAccount][natsauth.ObserverUser] = natsauth.PublisherCensusPermissions()
+	}
+}
+
 // WithShardGroupPermissions adds the generated grants for cfg. Configure the
 // broker administrator and service managers with the same shard-group layout.
 func WithShardGroupPermissions(cfg *config.NatsShardGroupsConfiguration) Option {

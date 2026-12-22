@@ -267,16 +267,19 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 	if len(areas) == 0 {
 		return nil
 	}
+	return awaitCredentialRollouts(ctx, typed, st, append([]string{"user-management"}, areas...),
+		"the new mint credential of "+strings.Join(areas, ", "), deadline)
+}
+
+func awaitCredentialRollouts(ctx context.Context, typed kubernetes.Interface, st *State, pending []string, change string, deadline time.Time) error {
 	ns := InstanceNamespace(st.Instance)
-	pending := append([]string{"user-management"}, areas...)
 	for {
 		var still []string
 		var why []string
 		for _, name := range pending {
 			d, err := typed.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
-				return fmt.Errorf("reading Deployment %s/%s to confirm it rolled onto the new mint credential of %s: %w",
-					ns, name, strings.Join(areas, ", "), err)
+				return fmt.Errorf("reading Deployment %s/%s to confirm %s: %w", ns, name, change, err)
 			}
 			if reason := rolloutUnfinished(d); reason != "" {
 				still = append(still, name)
@@ -289,9 +292,8 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 		pending = still
 		wait := time.Until(deadline)
 		if wait <= 0 {
-			return fmt.Errorf("the release succeeded, but the Deployments that mount the new mint credential of %s "+
-				"did not finish rolling onto it in time, so the area may still be refused its service token:\n  %s",
-				strings.Join(areas, ", "), strings.Join(why, "\n  "))
+			return fmt.Errorf("the release succeeded, but the Deployments affected by %s did not finish rolling in time:\n  %s",
+				change, strings.Join(why, "\n  "))
 		}
 		if wait > areaMintRolloutPoll {
 			wait = areaMintRolloutPoll

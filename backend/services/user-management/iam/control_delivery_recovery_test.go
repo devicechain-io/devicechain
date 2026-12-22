@@ -231,6 +231,23 @@ func TestReleasedContinuityFencesRestoredEnforce(t *testing.T) {
 	status, err := c.Status(ctx, in.Tenant)
 	require.NoError(t, err)
 	require.Equal(t, queued, status)
+
+	// The held release precedes the cancelled return. Its immutable
+	// binding is from epoch 1, but promotion must allocate epoch 3.
+	f = installAbortOwners(c, f.db)
+	c.scan = withoutRoute(f.census)
+	var holds []string
+	f.hold = func(op cj.DeliveryOperation) error {
+		require.EqualValues(t, 1, op.Held.Epoch)
+		holds = append(holds, op.Boot.Area)
+		return nil
+	}
+	require.NoError(t, c.Resume(ctx))
+	require.Len(t, holds, 2)
+	promoted, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, promoted.Phase)
+	require.EqualValues(t, 3, promoted.Epoch)
 }
 
 // Rotation retires the old key for live traffic, retaining it for the journal.
@@ -377,8 +394,6 @@ func TestDeliveryHoldRefusals(t *testing.T) {
 					v.Blockers = []cj.ReadinessBlocker{{Area: dm, Code: "LIVE_OLD_WRITER"}}
 				case "old protocol":
 					e.WriterProtocol = 2
-				case "unarmed":
-					e.Guard = cj.GuardDormant
 				}
 				v.Evidence[dm] = e
 				return v
@@ -388,6 +403,9 @@ func TestDeliveryHoldRefusals(t *testing.T) {
 				calls = append(calls, op.Boot.Area)
 				if op.Boot.Area == dm {
 					switch fault {
+					case "unarmed":
+						// The owner's own transaction checks its guard.
+						return cj.ErrOwnerProof
 					case "stale boot":
 						f.boot++
 					case "lease lost":
@@ -403,10 +421,10 @@ func TestDeliveryHoldRefusals(t *testing.T) {
 			require.NoError(t, f.db.Take(&after).Error)
 			require.Nil(t, after.DeviceHoldAck)
 			switch fault {
-			case "missing owner", "old replica", "old protocol", "unarmed":
+			case "missing owner", "old replica", "old protocol":
 				require.Equal(t, []string{cd}, calls)
 				require.NotEmpty(t, after.CommandHoldAck)
-			case "stale boot", "replaced key", "wrong request", "forged":
+			case "unarmed", "stale boot", "replaced key", "wrong request", "forged":
 				require.Contains(t, calls, dm)
 				require.NotEmpty(t, after.CommandHoldAck)
 			case "lease lost", "changed binding":
@@ -418,4 +436,277 @@ func TestDeliveryHoldRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withoutRoute(scan cr.Scanner) cr.Scanner {
+	return func(ctx context.Context, tenant, revision string) cr.Census {
+		v := scan(ctx, tenant, revision)
+		v.Evidence[cj.DeviceManagement].Routes[0].Excluded = false
+		return v
+	}
+}
+
+func checkRestrictedRecovery(t *testing.T, c *Coordinator, in ControlRequest, steps int, partial bool) {
+	t.Helper()
+	ctx := t.Context()
+	db := c.store.sys(ctx)
+	f := installAbortOwners(c, db)
+	const dm, cd = cj.DeviceManagement, cj.CommandDelivery
+	f.floors[dm], f.floors[cd] = 17, 41
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	for range steps {
+		require.NoError(t, c.Resume(ctx))
+	}
+	collect := c.owners
+	if partial {
+		c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+			if w.Owner == cd {
+				return cj.ActivationReceipt{}, errAbortCrash
+			}
+			return collect(ctx, v, p, w, d)
+		}
+		require.ErrorContains(t, c.Resume(ctx), errAbortCrash.Error())
+		ExpireLeaseForTest(t, c.store)
+	}
+	var original journalRequest
+	require.NoError(t, db.Take(&original).Error)
+	set, hash, err := c.proofs(db, original)
+	require.NoError(t, err)
+	release := set[storeProof(cj.UserManagement, cj.ReceiptRelease)].Evidence
+	if partial {
+		kind := cj.ReceiptAck
+		if steps == 5 {
+			kind = cj.ReceiptReleased
+		}
+		require.True(t, set.has(dm, kind) && !set.has(cd, kind))
+	}
+
+	c = testCoordinator(NewStore(c.store.db))
+	c.worker, c.discovery, c.scan = "replacement", f, withoutRoute(f.census)
+	f.coordinator = c
+	f.boot++
+	require.NotEqual(t, hash, c.scan(ctx, in.Tenant, "2").Hash())
+	var holds []string
+	f.hold = func(op cj.DeliveryOperation) error {
+		holds = append(holds, op.Boot.Area)
+		require.Equal(t, set[storeProof(op.Boot.Area, cj.ReceiptStaged)].ActivationBinding, op.Held)
+		return nil
+	}
+	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		var saved deliveryRecovery
+		require.NoError(t, db.Take(&saved).Error)
+		require.NotEmpty(t, saved.DeviceHoldAck)
+		require.NotEmpty(t, saved.CommandHoldAck)
+		if p.Target == control.ModeEnforce {
+			require.Equal(t, original.proof(hash), p)
+			require.Contains(t, []cj.ReceiptKind{cj.ReceiptAck, cj.ReceiptReleased}, w.Kind)
+			require.False(t, set.has(w.Owner, w.Kind))
+			if w.Kind == cj.ReceiptReleased && release != nil {
+				require.Equal(t, release, d.Evidence)
+			}
+		}
+		return collect(ctx, v, p, w, d)
+	}
+	if steps < 6 {
+		require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
+	} else {
+		_, err = c.ReleasedContinuity(ctx, in.Tenant)
+		require.ErrorIs(t, err, errActivationFenced)
+	}
+	require.Empty(t, holds)
+	back := in
+	back.RequestID, back.Target, back.Reason = "back", control.ModeShadow, "recover delivery"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	status, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", status.Phase)
+	for range max(1, 6-steps) {
+		require.NoError(t, c.Resume(ctx))
+		status, err = c.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		require.True(t, status.Fenced && !status.Active)
+		_, err = c.ReleasedContinuity(ctx, in.Tenant)
+		require.ErrorIs(t, err, errActivationFenced)
+	}
+	require.Equal(t, []string{dm, cd}, holds)
+	var rows []journalRequest
+	require.NoError(t, db.Order("epoch").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, completeActivation, rows[0].Phase)
+	require.Equal(t, prepareActivation, rows[1].Phase)
+	require.Equal(t, back.RequestID, rows[1].RequestID)
+	require.Equal(t, back.Reason, rows[1].Reason)
+	require.Equal(t, original.PlacementEpoch, rows[1].PlacementEpoch)
+	final, frozen, err := c.proofs(db, rows[0])
+	require.NoError(t, err)
+	require.Equal(t, original.proof(hash), rows[0].proof(frozen))
+	require.False(t, final.has(cj.UserManagement, cj.ReceiptAbort))
+	if release != nil {
+		require.Equal(t, release, final[storeProof(cj.UserManagement, cj.ReceiptRelease)].Evidence)
+	}
+	for range 5 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	require.Empty(t, f.lifts)
+	f.fail = "forged " + cd
+	require.Error(t, c.Resume(ctx))
+	require.Len(t, f.lifts, 2)
+	status, err = c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, releaseActivation, status.Phase)
+	require.True(t, status.Fenced && !status.Active)
+	var interval controlPlacementInterval
+	require.NoError(t, db.Take(&interval).Error)
+	require.True(t, interval.Protected)
+	f.fail = ""
+	ExpireLeaseForTest(t, c.store)
+	require.NoError(t, c.Resume(ctx))
+	require.Len(t, f.lifts, 4)
+	status, err = c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, completeActivation, status.Phase)
+	require.False(t, status.Fenced || status.Active)
+	require.Equal(t, control.ModeShadow, status.Effective)
+	if db.Dialector.Name() == "postgres" {
+		require.NoError(t, db.Take(&interval).Error)
+		require.False(t, interval.Protected)
+	}
+	require.NoError(t, c.Resume(ctx))
+	require.Len(t, holds, 2)
+}
+
+func TestRestrictedRecoveryRefusals(t *testing.T) {
+	for _, fault := range []string{"missing hold", "wrong hold", "missing commit", "old writer", "unarmed", "wrong tenant", "lost interval"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := t.Context()
+			c, f, _ := abortFixture(t, 3)
+			c.scan = withoutRoute(f.census)
+			require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
+			OnOwnerCallForTest(c, func() { t.Fatal("advanced without both holds and qualified writers") })
+			f.hold = func(op cj.DeliveryOperation) error { return nil }
+			f.missing = cj.CommandDelivery
+			require.Error(t, c.Resume(ctx))
+			ExpireLeaseForTest(t, c.store)
+			f.missing = ""
+			var d deliveryRecovery
+			require.NoError(t, f.db.Take(&d).Error)
+			require.NotEmpty(t, d.DeviceHoldAck)
+			require.Nil(t, d.CommandHoldAck)
+			switch fault {
+			case "missing hold":
+				f.fail = "lost " + cj.CommandDelivery
+			case "wrong hold":
+				require.NoError(t, f.db.Model(&d).UpdateColumn("command_hold_ack", d.DeviceHoldAck).Error)
+			case "missing commit":
+				require.NoError(t, f.db.Where("step = ?", commitActivation).Delete(&activationEvent{}).Error)
+			case "lost interval":
+				require.NoError(t, f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", d.TenantId).UpdateColumn("protected", false).Error)
+			default:
+				c.scan = func(ctx context.Context, tenant, revision string) cr.Census {
+					v := withoutRoute(f.census)(ctx, tenant, revision)
+					e := v.Evidence[cj.DeviceManagement]
+					switch fault {
+					case "old writer":
+						e.WriterProtocol = 2
+					case "unarmed":
+						e.Guard = cj.GuardDormant
+					case "wrong tenant":
+						e.Tenant = "peer"
+					}
+					v.Evidence[cj.DeviceManagement] = e
+					return v
+				}
+			}
+			require.Error(t, c.Resume(ctx))
+			var r journalRequest
+			require.NoError(t, f.db.Take(&r).Error)
+			require.Equal(t, commitActivation, r.Phase)
+		})
+	}
+}
+
+func TestCompletedRecoveryWaitsForAuditedReturn(t *testing.T) {
+	ctx := t.Context()
+	c, f, in := abortFixture(t, 6)
+	c.scan = withoutRoute(f.census)
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.True(t, status.Fenced && !status.Active)
+	var calls []string
+	f.hold = func(op cj.DeliveryOperation) error {
+		calls = append(calls, op.Boot.Area)
+		return nil
+	}
+	f.missing = cj.CommandDelivery
+	require.Error(t, c.Resume(ctx))
+	require.Equal(t, []string{cj.DeviceManagement}, calls)
+	f.missing = ""
+	require.NoError(t, c.Resume(ctx))
+	require.Equal(t, []string{cj.DeviceManagement, cj.CommandDelivery}, calls)
+	var rows []journalRequest
+	require.NoError(t, f.db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, completeActivation, rows[0].Phase)
+	require.Nil(t, rows[0].LeaseUntil)
+	c.scan = f.census
+	_, err = c.ReleasedContinuity(ctx, in.Tenant)
+	require.ErrorIs(t, err, errActivationFenced)
+	back := requested(in.Tenant)
+	back.Target, back.RequestID = control.ModeShadow, "late"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	_, err = c.Request(ctx, back)
+	require.NoError(t, err)
+	f.missing = cj.DeviceManagement
+	require.Error(t, c.Resume(ctx))
+	status, err = c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", status.Phase)
+	f.missing = ""
+	interval := f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", in.Tenant)
+	require.NoError(t, interval.UpdateColumn("protected", false).Error)
+	require.Error(t, c.Resume(ctx))
+	status, err = c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", status.Phase)
+	require.NoError(t, interval.UpdateColumn("protected", true).Error)
+	require.NoError(t, c.Resume(ctx))
+	status, err = c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, status.Phase)
+	require.Len(t, calls, 2)
+}
+
+func TestHeldCompletionRollsBackWithPromotion(t *testing.T) {
+	ctx := t.Context()
+	c, f, in := abortFixture(t, 5)
+	c.scan = withoutRoute(f.census)
+	f.hold = func(cj.DeliveryOperation) error { return nil }
+	back := requested(in.Tenant)
+	back.RequestID, back.Target = "back", control.ModeShadow
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	queued, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", queued.Phase)
+	// Fail the last write of promotion, after inserting the successor.
+	require.NoError(t, f.db.Exec(`CREATE TRIGGER stop_promotion BEFORE INSERT ON iam_control_activation_events
+		WHEN NEW.epoch = 2 BEGIN SELECT RAISE(ABORT, 'promotion interrupted'); END`).Error)
+	require.ErrorContains(t, c.Resume(ctx), "promotion interrupted")
+	var rows []journalRequest
+	require.NoError(t, f.db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, releaseActivation, rows[0].Phase)
+	require.Nil(t, rows[0].FinishedAt)
+	set, _, err := c.proofs(f.db, rows[0])
+	require.NoError(t, err)
+	require.True(t, set.complete(releaseActivation, cr.Census{}))
+
+	require.NoError(t, f.db.Exec("DROP TRIGGER stop_promotion").Error)
+	ExpireLeaseForTest(t, c.store)
+	OnOwnerCallForTest(c, func() { t.Fatal("repeated a durable RELEASED") })
+	require.NoError(t, c.Resume(ctx))
+	status, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, status.Phase)
+	require.EqualValues(t, 2, status.Epoch)
 }

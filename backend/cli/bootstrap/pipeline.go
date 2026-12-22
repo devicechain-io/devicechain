@@ -85,6 +85,8 @@ type State struct {
 	RecoveryHold     bool
 	recoveryPassword string
 	recoveryHash     string
+	observerPassword string
+	observerHash     string
 
 	// ClusterUID identifies the CLUSTER this instance is being built on — the
 	// kube-system namespace's UID, which survives a rebuild under the same context
@@ -110,7 +112,9 @@ type State struct {
 	releaseImagePins map[string]releasemanifest.Artifact
 	// The writer census's release catalogue (claimReadinessCatalogue), set with
 	// releaseImagePins and empty exactly when they are.
-	releaseCatalogue string
+	releaseCatalogue    string
+	livePublisherCensus bool
+	livePublisherOwners bool
 	// The Helm release's last deployed revision, read beside the latest one so a failed
 	// revision cannot hide the digest pins still running (see carriedPinSource).
 	deployedReleaseValues map[string]interface{}

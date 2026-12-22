@@ -70,7 +70,7 @@ func TestOwnerEnrolmentIsOffWithoutTheCensusAndItsCatalogue(t *testing.T) {
 			if (strings.TrimSpace(files[ownerTemplate]) != "") != on {
 				t.Fatalf("owner objects rendered: %s", files[ownerTemplate])
 			}
-			for _, mark := range []string{"DC_OWNER_", "owner-enrolment", "8444", "-owner-"} {
+			for _, mark := range []string{"DC_OWNER_", "DC_PUBLISHER_OBSERVER_PASSWORD", "owner-enrolment", "8444", "-owner-"} {
 				found := false
 				for file, body := range files {
 					found = found || (!strings.HasSuffix(file, "NOTES.txt") && strings.Contains(body, mark))
@@ -168,13 +168,24 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 		owner, issuer := area == "device-management" || area == "command-delivery", area == "user-management"
 		c := pod.Containers[0]
 		env := map[string]string{}
+		observer := false
 		for _, e := range c.Env {
+			if e.Name == "DC_PUBLISHER_OBSERVER_PASSWORD" {
+				if observer || area != "device-management" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
+					e.ValueFrom.SecretKeyRef.Name != "dci-devicechain-callout" || e.ValueFrom.SecretKeyRef.Key != "observerPassword" {
+					t.Fatalf("unexpected observer credential for %s", area)
+				}
+				observer = true
+			}
 			if strings.HasPrefix(e.Name, "DC_OWNER_") {
 				env[e.Name] = e.Value
 				if e.ValueFrom != nil && e.ValueFrom.FieldRef != nil {
 					env[e.Name] = e.ValueFrom.FieldRef.FieldPath
 				}
 			}
+		}
+		if observer != (area == "device-management") {
+			t.Errorf("observer login projected into %s: %v", area, observer)
 		}
 		want := map[string]string{}
 		if owner {
