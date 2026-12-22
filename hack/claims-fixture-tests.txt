@@ -6,6 +6,8 @@
 # `postgres` ones, on each PostgreSQL major (hack/migration-diff.sh). Both runs require each name to
 # pass and compare this list with what the tag compiles; hack/lib/claims-fixture.sh is the reader.
 backend/services/device-management unit TestApplyControlOperation
+backend/services/device-management unit TestApplyControlOperationRequiresAuthenticatedOperation
+backend/services/device-management unit TestApplyControlOperationRefusesAnOpenedOperationPastItsDeadline
 backend/services/device-management unit TestOwnerLostReleasedAnswer
 backend/services/device-management unit TestOwnerAckReadsTheCommitBack
 backend/services/device-management unit TestClaimsV20DMAbortRecovery
@@ -18,6 +20,8 @@ backend/services/device-management postgres TestClaimsV20DMApplyControlOperation
 backend/services/device-management postgres TestClaimsV20DMFirstPrepareContentionAndPurge
 backend/services/device-management postgres TestClaimsV20DMRecoveryPostgres
 backend/services/command-delivery unit TestClaimsV20CDApplyControlOperation
+backend/services/command-delivery unit TestApplyControlOperationRequiresAuthenticatedOperation
+backend/services/command-delivery unit TestApplyControlOperationRefusesAnOpenedOperationPastItsDeadline
 backend/services/command-delivery unit TestClaimsV20CDOwnerReadsBack
 backend/services/command-delivery unit TestClaimsV20CDAbortRecovery
 backend/services/command-delivery unit TestClaimsV20CDAbortFailsClosed
