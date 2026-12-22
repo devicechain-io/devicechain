@@ -100,10 +100,12 @@ func TestEnforcingFloorRotationPassesALostPage(t *testing.T) {
 		last := fmt.Sprintf("tenant-%03d", n-1)
 		// The first page alone needs more than one pass for its reads.
 		api, db, _, had := rotationFixture(t, n, 15*time.Millisecond, func(string) bool { return true })
-		lost := 0
+		// Without its transaction SQLite would commit the row-by-row retries on their own, so
+		// everything that a pass writes after the loss is lost too.
+		lost, broken := 0, false
 		require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:lose", func(tx *gorm.DB) {
-			if rows, ok := tx.Statement.ReflectValue.Interface().([]commandControlFloor); ok && rows[0].TenantId == "tenant-000" {
-				lost++
+			if rows, ok := tx.Statement.ReflectValue.Interface().([]commandControlFloor); ok && (broken || rows[0].TenantId == "tenant-000") {
+				lost, broken = lost+1, true
 				_, _ = tx.Statement.ConnPool.ExecContext(context.Background(), "ROLLBACK")
 				_ = tx.AddError(errors.New("connection lost"))
 			}
@@ -111,9 +113,12 @@ func TestEnforcingFloorRotationPassesALostPage(t *testing.T) {
 		var scan controlFloorScan
 		require.Error(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
 		require.NotContains(t, had(), last, "one pass was enough for everybody")
+		var stored int64
+		require.NoError(t, db.Model(&commandControlFloor{}).Count(&stored).Error)
+		require.Zero(t, stored, "the page was not lost")
+		broken = false
 		_ = api.syncEnforcingFloors(t.Context(), 0, &scan) // Its end cuts the reads of the next round short.
 		require.NotZero(t, lost)
-		var stored int64
 		require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = ?", last).Count(&stored).Error)
 		require.EqualValues(t, 1, stored)
 	})
