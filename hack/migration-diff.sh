@@ -646,6 +646,11 @@ stage_claims_journal() {
   run_claims_tests backend/services/ai-inference ./inference integration '^TestResolveProviderCredentialPairPG$' \
     TestResolveProviderCredentialPairPG
 
+  echo "==> Checking notification channel credentials on PostgreSQL $claims_major"
+  claims_witnesses notification-channel-pair
+  DC_IT_PGPASSWORD="$PASSWORD" run_claims_tests backend/services/notification-management ./model integration '^TestChannelPair' \
+    "${witness_names[@]}"
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   claims_witnesses claims-journal
   run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' "${witness_names[@]}"

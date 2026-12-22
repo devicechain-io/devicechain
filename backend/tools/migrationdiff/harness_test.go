@@ -537,6 +537,9 @@ witness_test() {
     *'^TestResolveProviderCredentialPairPG'*)
       echo "--- PASS: TestResolveProviderCredentialPairPG (0.01s)"
       ;;
+    *'^TestChannelPair'*)
+      witness_passes notification-channel-pair ""
+      ;;
     *) return 99 ;;
   esac
 }

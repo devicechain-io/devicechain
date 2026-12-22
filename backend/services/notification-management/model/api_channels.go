@@ -5,12 +5,14 @@ package model
 
 import (
 	"context"
+	"errors"
 
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credbinding"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -57,30 +59,13 @@ func (api *Api) CreateNotificationChannel(ctx context.Context,
 		Config:         configJSON,
 		Enabled:        request.Enabled,
 	}
-	result := api.RDB.DB(ctx).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
-	}
-	// Seal the delivery secret under the channel's handle. The row is written first so
-	// its immutable ID (the secret's stable key) exists; the secret is a separate write
-	// to the store (same DB, not one transaction). A create that named no secret does not
-	// reach the store at all — there is nothing to seal and nothing to remove, and going
-	// there anyway would put a fresh channel's success at the mercy of a store it never
-	// used.
-	if request.Secret == nil {
-		return created, nil
-	}
-	if err := api.applyChannelSecret(ctx, created.ID, request.Secret); err != nil {
-		// The row committed but sealing the secret failed. Roll the row back (best
-		// effort) so the create is atomic from the caller's view — otherwise a retry
-		// would collide on the now-existing token. A cleanup failure is logged, not
-		// masked; the original secret error is what the caller needs.
-		if delErr := api.RDB.DB(ctx).Unscoped().Delete(created).Error; delErr != nil {
-			log.Warn().Err(delErr).Str("token", request.Token).
-				Msg("Failed to roll back channel row after secret write failure; channel may exist without a " +
-					"secret, and if its config declares bearer or header auth it will refuse to deliver until a " +
-					"secret is set")
+	// The immutable ID names the secret. Publish neither until both writes succeed.
+	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(created).Error; err != nil || request.Secret == nil {
+			return err
 		}
+		return api.applyChannelSecret(ctx, tx, created.ID, request.Secret)
+	}); err != nil {
 		return nil, err
 	}
 	return created, nil
@@ -101,14 +86,26 @@ func (api *Api) CreateNotificationChannel(ctx context.Context,
 // half-applied edit is a channel in a state no caller asked for.
 func (api *Api) UpdateNotificationChannel(ctx context.Context, token string,
 	request *NotificationChannelUpdateRequest) (*NotificationChannel, error) {
-	matches, err := api.NotificationChannelsByToken(ctx, []string{token})
+	var result *NotificationChannel
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		result, err = api.updateChannel(ctx, tx, token, request)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(matches) == 0 {
-		return nil, gorm.ErrRecordNotFound
+	return result, nil
+}
+
+func (api *Api) updateChannel(ctx context.Context, tx *gorm.DB, token string,
+	request *NotificationChannelUpdateRequest) (*NotificationChannel, error) {
+	// Lock on the first lookup, including secret-only edits. Fold omitted fields
+	// and check the credential only after any earlier writer has committed.
+	updated := &NotificationChannel{}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).First(updated).Error; err != nil {
+		return nil, err
 	}
-	updated := matches[0]
 
 	// channelType is a NOT NULL vocabulary column: absent keeps it, a value sets it, and
 	// an explicit null is REFUSED rather than folded to "" — which would be a channel
@@ -145,13 +142,14 @@ func (api *Api) UpdateNotificationChannel(ctx context.Context, token string,
 	if err != nil {
 		return nil, err
 	}
-	beforeBinding := channelBinding(token, updated.ChannelType, dcgraphql.MetadataStr(updated.Config))
-	afterBinding := channelBinding(token, channelType, config)
-	bindingChanged := len(beforeBinding.Diff(afterBinding)) != 0
 	if request.ChannelType.Set || request.Config.Set {
+		beforeBinding := channelBinding(token, updated.ChannelType, dcgraphql.MetadataStr(updated.Config))
+		afterBinding := channelBinding(token, channelType, config)
 		if err := credbinding.Guard("notification channel", token,
 			beforeBinding, afterBinding, request.Secret.Set,
-			func() (bool, error) { return api.channelHasSecretAfter(ctx, updated.ID, dcgraphql.OptionalString{}) }); err != nil {
+			func() (bool, error) {
+				return api.channelHasSecretAfter(ctx, tx, updated.ID, dcgraphql.OptionalString{})
+			}); err != nil {
 			return nil, err
 		}
 	}
@@ -161,16 +159,9 @@ func (api *Api) UpdateNotificationChannel(ctx context.Context, token string,
 	// a channel saved before `auth` was required must still go through, because refusing
 	// `enabled: false` on a broken channel would refuse the one edit that stops it failing
 	// every alarm. Enabling one is judged, because that is the moment it would start to.
-	//
-	// 🔴 THIS IS THE SAVE-TIME HALF, NOT THE GUARANTEE. The secret write below runs after the
-	// row is saved for an unchanged binding, and outside its transaction. Two concurrent
-	// updates can each read a store the other is about to change, so a channel can still end up declaring bearer
-	// with no secret. Delivery re-checks the same rule (httpsink.Send) and refuses such a
-	// channel terminally; this check exists so the caller hears about the mistake now, from
-	// the request that made it, rather than from a page that never arrived.
 	if (channelType == ChannelTypeWebhook || IsNativeChannelType(channelType)) && (request.ChannelType.Set || request.Config.Set ||
 		request.Secret.Set || (request.Enabled.Set && enabled)) {
-		hasSecret, err := api.channelHasSecretAfter(ctx, updated.ID, request.Secret)
+		hasSecret, err := api.channelHasSecretAfter(ctx, tx, updated.ID, request.Secret)
 		if err != nil {
 			return nil, err
 		}
@@ -201,45 +192,17 @@ func (api *Api) UpdateNotificationChannel(ctx context.Context, token string,
 	if len(assignments) == 0 && !request.Secret.Set {
 		return updated, nil
 	}
-	if bindingChanged && request.Secret.Set {
-		// When the destination moves, change the secret first so a store failure
-		// cannot leave the new destination using the old destination's credential.
-		if err := api.applyChannelSecret(ctx, updated.ID, request.Secret.Value); err != nil {
-			return nil, err
-		}
-	}
-	// Effective inputs above are needed for credential validation, but omitted
-	// columns may already have changed since the read and must never be assigned.
 	if len(assignments) > 0 {
-		if err := api.RDB.DB(ctx).Model(updated).Omit(clause.Associations).Updates(assignments).Error; err != nil {
+		if err := tx.Model(updated).Omit(clause.Associations).Updates(assignments).Error; err != nil {
 			return nil, err
 		}
 	}
-	// The secret is the one field whose three states do not map onto a column, because it
-	// is not one: it lives in the envelope-encrypted store, keyed by the channel's
-	// immutable id. applyChannelSecret owns the fold; it is reached only when the caller
-	// mentioned the field, which is what "omitted preserves" means for a value that
-	// cannot be read back to re-send. When the request moved the destination it was
-	// already applied above, before the row; otherwise it is applied here, after it.
-	//
-	// 🔴 THIS WRITE IS OUTSIDE THE ROW'S TRANSACTION, AND THE UPDATE PATH HAS NO
-	// COMPENSATION WHERE THE CREATE PATH DOES. A store failure here leaves the row already
-	// saved and the secret not rotated, and returns the error — so the caller is told the
-	// update failed while part of it stands. Create handles the same split by rolling its
-	// row back (see the Unscoped().Delete above); update cannot, because there is no
-	// earlier state to roll back TO that is any more correct than what is now stored.
-	//
-	// It is left as it is deliberately rather than overlooked, and only for an update that
-	// keeps the destination: the fields are already what the caller asked for, so a retry
-	// sends the same request and only the secret write is repeated, and Put/Delete are
-	// both idempotent. An update that moves the destination does not get here with a
-	// secret, because then the old credential would stay bound to the new destination.
-	if request.Secret.Set && !bindingChanged {
-		if err := api.applyChannelSecret(ctx, updated.ID, request.Secret.Value); err != nil {
+	if request.Secret.Set {
+		if err := api.applyChannelSecret(ctx, tx, updated.ID, request.Secret.Value); err != nil {
 			return nil, err
 		}
 	}
-	reloaded, err := api.NotificationChannelsById(ctx, []uint{updated.ID})
+	reloaded, err := rdb.FindByIds[NotificationChannel](tx, []uint{updated.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -358,21 +321,25 @@ func ErrChannelTokenTaken(token, newToken string) error {
 // request.Secret.Set, so a nil at that point is an explicit null the caller sent. Preserve
 // is expressed by NOT CALLING THIS — which is what keeps the function from being given a
 // meaning it does not implement.
-func (api *Api) applyChannelSecret(ctx context.Context, id uint, secret *string) error {
+func (api *Api) applyChannelSecret(ctx context.Context, tx *gorm.DB, id uint, secret *string) error {
 	ref, err := ChannelSecretRef(ctx, id)
 	if err != nil {
 		return err
 	}
-	if secret == nil || *secret == "" {
-		return api.Secrets.Delete(ctx, ref)
+	store, err := secrets.BindTx(api.Secrets, tx)
+	if err != nil {
+		return err
 	}
-	return api.Secrets.Put(ctx, ref, []byte(*secret))
+	if secret == nil || *secret == "" {
+		return store.Delete(ctx, ref)
+	}
+	return store.Put(ctx, ref, []byte(*secret))
 }
 
 // channelHasSecretAfter answers "will this channel hold a secret once this update lands":
 // the request's value when it names the field (null or "" clears, as applyChannelSecret
 // does), otherwise the store.
-func (api *Api) channelHasSecretAfter(ctx context.Context, id uint, requested dcgraphql.OptionalString) (bool, error) {
+func (api *Api) channelHasSecretAfter(ctx context.Context, tx *gorm.DB, id uint, requested dcgraphql.OptionalString) (bool, error) {
 	if requested.Set {
 		return requested.Value != nil && *requested.Value != "", nil
 	}
@@ -380,7 +347,46 @@ func (api *Api) channelHasSecretAfter(ctx context.Context, id uint, requested dc
 	if err != nil {
 		return false, err
 	}
-	return api.Secrets.Exists(ctx, ref)
+	store, err := secrets.BindTx(api.Secrets, tx)
+	if err != nil {
+		return false, err
+	}
+	return store.Exists(ctx, ref)
+}
+
+// ResolveDeliveryChannel reads the current destination and credential by immutable
+// ID. A missing or disabled channel is no longer a route. The snapshot ends before
+// the first adapter attempt, and all retries use the same pair.
+func (api *Api) ResolveDeliveryChannel(ctx context.Context, planned *NotificationChannel) (*NotificationChannel, []byte, error) {
+	ref, err := ChannelSecretRef(ctx, planned.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var current *NotificationChannel
+	var value []byte
+	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
+		var ch NotificationChannel
+		if err := tx.Where("id = ? AND enabled = ?", planned.ID, true).Take(&ch).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		current = &ch
+		store, err := secrets.BindTx(api.Secrets, tx)
+		if err != nil {
+			return err
+		}
+		value, err = store.Resolve(ctx, ref)
+		if errors.Is(err, secrets.ErrSecretNotFound) {
+			return nil // The adapter validates whether this channel needs a credential.
+		}
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return current, value, nil
 }
 
 // NotificationChannelsById loads channels by numeric id.
