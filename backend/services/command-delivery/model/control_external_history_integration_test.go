@@ -53,8 +53,8 @@ func TestClaimsV20CDExternalHistoryPostgres(t *testing.T) {
 	require.NoError(t, sys.Exec("DROP TABLE control_external_route_history").Error)
 	busy := sys.Begin()
 	defer busy.Rollback()
-	require.NoError(t, busy.Exec("LOCK TABLE commands, command_batches, purged_tenants, control_route_exclusions IN ROW EXCLUSIVE MODE")
-	// Writers hold ROW EXCLUSIVE all day. The migration reads these tables' catalog and must not wait on them..Error)
+	require.NoError(t, busy.Exec("LOCK TABLE commands, command_batches, purged_tenants, control_route_exclusions IN ROW EXCLUSIVE MODE").Error)
+	// Writers hold ROW EXCLUSIVE all day. The migration reads these tables' catalog and must not wait on them.
 	for range 2 {
 		require.NoError(t, NewControlExternalHistorySchema().Migrate(sys))
 	}
