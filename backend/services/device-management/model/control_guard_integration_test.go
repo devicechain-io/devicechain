@@ -543,7 +543,13 @@ func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
 	const revisions = `"device-management".device_configuration_revisions`
 	var installed []string
 	require.NoError(t, db.Raw(`SELECT tgname FROM pg_catalog.pg_trigger WHERE tgrelid IN ('`+table+`'::regclass, '`+revisions+`'::regclass) AND NOT tgisinternal`).Scan(&installed).Error)
-	require.ElementsMatch(t, installed, deviceGuardTriggers)
+	// The route inventory remains independent of the new statement guards.
+	require.NoError(t, schema.CheckControlWriterAdmission(db))
+	want := append([]string(nil), deviceGuardTriggers...)
+	for range 2 {
+		want = append(want, "dc_admit_control_writer")
+	}
+	require.ElementsMatch(t, installed, want)
 	for _, tc := range []struct{ plant, restore, want string }{
 		{"", "", controljournal.GuardArmed},
 		{`ALTER TRIGGER dc_enforce_control_write ON ` + table + ` RENAME TO renamed`,

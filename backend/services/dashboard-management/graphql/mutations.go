@@ -36,13 +36,18 @@ func (r *SchemaResolver) UpdateDashboard(ctx context.Context, args struct {
 	Token             string
 	Request           model.DashboardUpdateRequest
 	ExpectedUpdatedAt *string
+	ClearSettings     *[]model.DashboardSetting
 }) (*DashboardResolver, error) {
 	if err := auth.Authorize(ctx, auth.DashboardWrite); err != nil {
 		return nil, err
 	}
 
 	api := r.GetApi(ctx)
-	updated, err := api.UpdateDashboard(ctx, args.Token, &args.Request, args.ExpectedUpdatedAt)
+	var clears []model.DashboardSetting
+	if args.ClearSettings != nil {
+		clears = *args.ClearSettings
+	}
+	updated, err := api.UpdateDashboard(ctx, args.Token, &args.Request, args.ExpectedUpdatedAt, clears...)
 	if err != nil {
 		return nil, err
 	}

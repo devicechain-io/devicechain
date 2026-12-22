@@ -594,6 +594,8 @@ stage_claims_journal() {
     TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
     TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
     TestClaimsV20DM{RouteMQTT5Postgres,RouteMQTT5DormantPostgres} \
+    TestClaimsV20DMWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall} \
+    TestClaimsV20DMWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay} \
     TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
@@ -602,6 +604,9 @@ stage_claims_journal() {
     TestClaimsV20CDConsumeStartBudgetPostgres
     TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
     TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
+    TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}
+    TestClaimsV20CDWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay}
+    TestClaimsV20CDReadinessNamesTheGuard
     "${fixture_witnesses[@]}"
   )
   # Bounds the memory this package's build takes beside the replay.

@@ -32,7 +32,8 @@ WHERE c.relnamespace='"command-delivery"'::regnamespace
   AND c.relname IN ('control_activation_identities','control_activation_releases','control_activation_stages','control_admission_policies')
   AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
   AND NOT c.relispartition AND NOT c.relhasrules AND NOT c.relhassubclass
-  AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)`
+  AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal
+    AND (tgname <> 'dc_admit_control_writer' OR to_regclass('"command-delivery".control_writer_admission') IS NULL))`
 
 var ownerShapesV20 = map[string]string{
 	"control_activation_identities": "45e5f73be21b1ff6940732e5661158a30b627735419f80bda6248ded33f44923",
@@ -40,6 +41,9 @@ var ownerShapesV20 = map[string]string{
 }
 
 func verifyCommandShapes(tx *gorm.DB, want map[string]string) error {
+	if _, err := writerTableCatalog(tx, ""); err != nil {
+		return err
+	}
 	var rows []struct{ Name, Digest string }
 	if err := tx.Raw(commandShapesV20).Scan(&rows).Error; err != nil {
 		return err
@@ -66,6 +70,7 @@ const commandTriggersV20 = `WITH actual AS (
   FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
   JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_language l ON l.oid=p.prolang
   WHERE c.relnamespace='"command-delivery"'::regnamespace
+    AND (t.tgname <> 'dc_admit_control_writer' OR to_regclass('"command-delivery".control_writer_admission') IS NULL)
     AND c.relname IN ('commands','command_batches','command_control_verdicts')
 )
 SELECT coalesce((SELECT bool_and(valid) FROM actual),false)
@@ -84,6 +89,10 @@ SELECT coalesce((SELECT bool_and(valid) FROM actual),false)
   AND coalesce(current_setting('devicechain.attr_purge_tenant',true),'')=''`
 
 func inspectCommandGuard(tx *gorm.DB, final bool) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
 	if err := verifyCommandShapes(tx, ownerShapesV20); err != nil {
 		return err
 	}
