@@ -12,7 +12,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -128,7 +127,7 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 //
 // It does hold its startup transaction's locks, which pg_locks shows to
 // everyone. The view does not name the role, so try each such backend: the
-// server refuses (42501) the ones that belong to another role or have not
+// server refuses the ones that belong to another role or have not
 // authenticated.
 func endUnlistedSessions(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	rows, err := conn.Query(ctx, `SELECT DISTINCT pid FROM pg_locks WHERE pid IS NOT NULL AND pid <> pg_backend_pid()
@@ -142,8 +141,7 @@ AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE pid IS NOT NULL)`)
 	}
 	ended := false
 	for _, pid := range pids {
-		var refused *pgconn.PgError
-		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend($1, 5000)`, pid); errors.As(err, &refused) && refused.Code == "42501" {
+		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend($1, 5000)`, pid); rdb.IsInsufficientPrivilege(err) {
 			continue
 		} else if err != nil {
 			return false, err

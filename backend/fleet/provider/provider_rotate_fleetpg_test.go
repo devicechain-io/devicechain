@@ -249,10 +249,16 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 			if started {
 				return nil
 			}
-			// The candidate logs in only once the change has committed.
+			// The candidate logs in only once the change has committed. Only
+			// a refused password means it has not. The rotation calls this
+			// once after the commit, so another error must not pass for that.
 			c, err := f.Fleet.connect(ctx, roots, user, candidate)
-			if err != nil {
+			if rdb.IsInvalidPassword(err) {
 				return nil
+			}
+			if err != nil {
+				t.Errorf("the probe for the commit could not connect: %v", err)
+				return err
 			}
 			c.Close(ctx)
 			started = true
@@ -270,29 +276,34 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 		require.False(t, stalled.alive(), "a session opened with the old password after the change survived the rotation")
 	})
 
-	// A client may ask its own backend to pause after authentication
-	// (post_auth_delay). PostgreSQL has accepted the old password by then,
-	// but pg_stat_activity does not list the backend until the pause ends,
-	// long after authentication_timeout. It must not open a session later.
-	t.Run("a login paused after authentication does not survive", func(t *testing.T) {
+	// PostgreSQL accepts the old password, but the backend is then held
+	// before pg_stat_activity lists it. A client can do that to its own login
+	// with post_auth_delay. Any signal to the backend ends that pause early,
+	// so hold the login on a catalog lock instead: one that asks for another
+	// client encoding reads pg_conversion before it is listed.
+	t.Run("a login held after authentication does not survive", func(t *testing.T) {
 		t.Parallel()
 		f, _, user := setup(t)
-		paused := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword,
-			map[string]string{"post_auth_delay": "100"})
-		result := make(chan bool, 1)
-		go func() { result <- paused.finish() && paused.alive() }()
-		// The backend holds a lock on its database only once it has passed
-		// authentication, so this waits for the state the case is about.
-		var pid int64
-		require.Eventually(t, func() bool {
-			return f.fleet.Gorm.Raw(`SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.objid
-WHERE l.locktype = 'object' AND l.classid = 'pg_database'::regclass AND d.datname = ?
-AND l.pid NOT IN (SELECT pid FROM pg_stat_activity)`, f.Fleet.Database).Scan(&pid).Error == nil && pid != 0
-		}, 10*time.Second, 50*time.Millisecond, "no backend is paused after authentication, so this case proves nothing")
+		lock := f.fleet.Gorm.Begin()
+		require.NoError(t, lock.Error)
+		defer lock.Rollback()
+		require.NoError(t, lock.Exec("LOCK TABLE pg_catalog.pg_conversion IN ACCESS EXCLUSIVE MODE").Error)
+		held := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword, map[string]string{"client_encoding": "LATIN1"})
+		opened := make(chan bool, 1)
+		go func() { opened <- held.finish() }()
+		waiting := func() (n int64) {
+			require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_locks WHERE relation = 'pg_conversion'::regclass AND NOT granted
+AND pid NOT IN (SELECT pid FROM pg_stat_activity)`).Scan(&n).Error)
+			return n
+		}
+		for end := time.Now().Add(10 * time.Second); waiting() != 1; time.Sleep(20 * time.Millisecond) {
+			require.True(t, time.Now().Before(end), "no unlisted login waits for the lock, so this case proves nothing")
+		}
 		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
 		require.NoError(t, err)
 		require.True(t, changed)
-		require.False(t, <-result, "a login accepted with the old password before the change opened a session after the rotation")
+		require.NoError(t, lock.Rollback().Error)
+		require.False(t, <-opened && held.alive(), "a login let in with the old password before the change opened a session after the rotation")
 	})
 
 	// A holder with a session from before the commit keeps ending every
