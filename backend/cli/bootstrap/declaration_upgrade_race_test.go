@@ -10,13 +10,43 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
+
+func TestUpgradeDeclarationRefusesLeaseLostDuringRead(t *testing.T) {
+	const holder = "upgrade"
+	base := atVersion(t, "localhost:5000", "v1.18.0")
+	base.ResourceVersion = "10"
+	before, err := instanceToUnstructured(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dyn := declarationClient(before)
+	kube := fake.NewClientset(heldLease(testClaimNS, holder, base.Name, time.Now(), "1"))
+	st := upgradingFrom(base, base.Spec.ImageRegistry, "v1.19.0")
+	st.Claim = testClaim(kube, testClaimNS, holder)
+
+	// The lease changes hands during the declaration GET, while resourceVersion stays put.
+	dyn.PrependReactor("get", "instances", func(clienttesting.Action) (bool, runtime.Object, error) {
+		stealLease(t, kube, testClaimNS, "successor")
+		return false, nil, nil
+	})
+	err = recordUpgradedVersion(t.Context(), dyn, base.Name, st)
+	var verbs []string
+	for _, a := range dyn.Actions() {
+		verbs = append(verbs, a.GetVerb())
+	}
+	if !slices.Equal(verbs, []string{"get"}) || !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("upgrade actions = %v, error = %v; want only a GET and a lost-lease error", verbs, err)
+	}
+}
 
 func TestUpgradeDeclarationRacesWithConcurrentWrites(t *testing.T) {
 	const instance, oldImage, newImage = "prod", "v1.15.0", "v1.16.0"
