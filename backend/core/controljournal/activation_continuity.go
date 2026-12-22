@@ -49,8 +49,12 @@ func (s Continuity) Encode() ([]byte, error) {
 }
 
 func openContinuity(raw []byte, live KeyLookup, now time.Time) (Continuity, error) {
+	return verifyContinuity(PurposeContinuity, raw, live, now)
+}
+
+func verifyContinuity(purpose ActivationPurpose, raw []byte, live KeyLookup, now time.Time) (Continuity, error) {
 	var s Continuity
-	data, err := VerifyActivationEvidence(PurposeContinuity, raw, live)
+	data, err := VerifyActivationEvidence(purpose, raw, live)
 	if err != nil || decodeOwner(data, &s) != nil || !now.Before(s.Deadline) || s.IssuedAt.After(now.Add(OwnerClockSkew)) {
 		return Continuity{}, ErrOwnerProof
 	}
@@ -66,6 +70,7 @@ type placementKey struct{}
 type placementCheck struct {
 	boot      OwnerBoot
 	discovery bool
+	released  bool
 	instance  string
 	mirror    PlacementMirror
 	live      KeyLookup
@@ -107,7 +112,11 @@ type EvidenceRoute struct {
 }
 
 func (check placementCheck) resolve(physical rdb.EvidencePlacement, now time.Time) (Continuity, error) {
-	s, err := openContinuity(check.evidence, check.live, now)
+	purpose := PurposeContinuity
+	if check.released {
+		purpose = PurposeReleasedContinuity
+	}
+	s, err := verifyContinuity(purpose, check.evidence, check.live, now)
 	if err != nil || check.mirror == nil || s.Instance != check.instance || !physical.Known || physical.Group != 0 || s.PlacementGroup != 0 ||
 		physical.Generation != 0 && physical.Generation != s.Generation {
 		return Continuity{}, ErrOwnerProof
@@ -220,7 +229,11 @@ func (p *OwnerProcess) AnswerFloor(ctx context.Context, area string, raw []byte,
 	if err != nil {
 		return nil, err
 	}
-	check := p.WithPlacement(ctx, boot, mirror, q.Continuity).Value(placementKey{}).(placementCheck)
+	ctx, err = p.OwnerContext(ctx, boot, mirror, q.Continuity, s.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	check := ctx.Value(placementKey{}).(placementCheck)
 	check.discovery = true
 	inc, at, err := read(context.WithValue(ctx, placementKey{}, check), s, q.Abort)
 	if err != nil {

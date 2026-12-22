@@ -98,8 +98,12 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
 | `placement-continuity` | user-management | protected interval, original proof, instance, route, current generation and optional floor pair |
+| `released-continuity` | user-management | the same proof and both floors, issued only after verifying the durable RELEASE and both RELEASED receipts in the placement snapshot |
 | `floor-challenge` | user-management | fresh nonce, exact boot, signed continuity and any pending ABORT |
 | `floor-response` | an owner's per-boot key | digest of the exact challenge, database time, primary floor, absence of erasure, catalog and undo checks |
+| `identify`, `renew` | user-management | workload, nonce and deadline, with process key and released continuity required for renewal |
+| `identified`, `renewed` | owner's process key | exact challenge digest, endorsement and protocol |
+| `registered` | command-delivery process key | exact WRITERS_IDLE digest, signed receipt and complete ordered boot list |
 
 user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
 
@@ -147,7 +151,44 @@ A RELEASED request carries user-management's stored RELEASE evidence, and the ow
 
 **A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
 
-No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
+The owner transport is compiled off. No listener, mirror task or outbound RPC
+runs in this build. Existing enrolment on 8444 and publisher registration
+continue independently. Ship the required chart changes with the first
+change that starts the transport.
+
+POST binary evidence to `/internal/claims/v2/{identify,floor,operation,delivery,renew}`
+or CD's `/registered` over TLS 1.3. Each call uses one direct connection,
+a 3-second budget and a 65,536-byte limit each way. Verify the serving
+key against the live endorsement and independently observed workload.
+Only identify can discover the key ID. A successful response still needs
+a fresh census and verification under the journal lock. CD brackets the
+registry scan with authenticated stage readbacks. Compare every signed
+row with the census before using it for clearance. Never drop old rows.
+
+Each enabled owner watches placement independently of stream sharding.
+An unsharded primary can report physical generation zero. The validated
+mirror must still agree with signed continuity for the tenant's current
+home route. Missing evidence blocks protected work. Only user-management
+can establish uninterrupted placement history. An endpoint comparison
+alone cannot detect a move away and back. The owner accepts renewals only
+under `released-continuity`. An open lease can sign `placement-continuity`
+with the same ENFORCE target and floors but cannot authorize delivery.
+The command sender bounds its final start by the remaining lifetime on
+the database clock, measured from before the query on a monotonic clock.
+
+### Owner transport enablement blockers
+
+| Boundary | Work still required before enforcement |
+| --- | --- |
+| Placement watch | Command-delivery has no placement read grant. Missing access leaves the mirror unknown and blocks protected work. Ship the grant and catalogue declaration with the first running watch. Limit consumer creation and deletion to that service's own consumer name. Verify on a real broker that it cannot disturb another watch, write a key, purge or delete data, including through response permissions and transitional logins. |
+| Deferred chart work | Ship the owner listener port, ingress and Kubernetes access with transport activation. Device-management ingress must keep the unauthenticated profiler closed. Preserve reachability for command-delivery's profiler configured through `extraEnv` and for its actual TCP 8080 listener when `service.port` differs. Keep public `service.port: 8445` working and preserve upgrades under Helm logins that may lack permission to grant named ServiceAccount `get`. Qualify traffic in both directions on an enforcing CNI, including extra ports and overlapping policies. |
+| Shutdown | Bound transport shutdown so a timeout leaves time for owner enrolment and the rest of both owners' teardown, including command-delivery's publisher retirement. Continue cleanup on transport errors. |
+| Peer identity | Any reachable peer can handshake. Authenticate requests separately with the enrolled issuer, derive tenant scope from signed evidence and refuse system or conflicting scope. Verify the full workload tuple independently across account recreation, pod IP reuse, container restart and key turnover. Only identify may omit the process key. |
+| Replay and clocks | A nonce binds the reply but is not consumed. Match outstanding requests and reverify under lock. Qualify same-boot retries, signer rotation and clock steps. A rollback can revive signed evidence and a slow host can refuse a full-lifetime challenge. Exercise expiry through real lock waits and paused sends. |
+| Coordinator | Wire authenticated discovery, both owner adapters, collection, resume and periodic renewal to qualified boots. Verify hold and lift over the wire, including independent recovery with one peer absent. Refuse non-home placement before queuing a new return while preserving recovery of existing epochs. |
+| Inventory and admission | Bound the registry scan before serialization. Reconcile every signed row with the live census, companion runtime pin and historical publishers, including replacement and retirement. A CD inventory cannot clear DM's outstanding desired publishes or other publisher boots. Protocol 3 is also reported by builds with `CanEnforce=false`. Require the positive writer admission described below. |
+| Effect boundaries | Revalidate DM's cached activation at the write after later locks, preserving unit-generation lock order. Qualify CD verdict and reservation waits against expiry. Separate DM claim-seal settlement (`delivery=false`) from live renewal and review CD's historical exemption for Seal and Reopen. |
+| Placement after return | A released SHADOW identity can strand writes when physical generation advances or is zero. Readiness may use the physical floor instead of the pin. Bind observation routing to durable release identity beyond the effective policy and qualify every delivery and refresh path. Non-home stores still need per-shard purge and migration guarantees. |
 
 ## Cancel an uncommitted epoch
 
@@ -282,8 +323,10 @@ renews continuity under the open request lease. Only verified lift answers
 from both live owners allow COMPLETE and release of the placement fence.
 See [delivery holds](DELIVERY_HOLD.md) for retry and interval rules.
 
-There is no production transport or mirror hookup in this build, and the
-writer admission gate is installed at floor 0, where it refuses no protocol. The compiled-off path issues no challenge or statement.
+Both owners construct the transport and attach its mirror. With enforcement
+compiled off they start neither the listener nor the watch. The coordinator
+has no production owner adapters and issues no challenge or statement.
+The writer admission gate is installed at floor 0, where it refuses no protocol.
 Placement generation is separate from the route exclusion evidence below.
 
 ### Decision and delivery
@@ -881,10 +924,9 @@ Also before enforcement is switched on:
 * Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
 * Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
-* Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
-* Wire authenticated discovery, independent placement mirrors and renewal on every delivery and refresh path. Qualify the complete inventory through replacement and retirement before enabling. A non-home database still needs per-shard purge and migration guarantees.
+* Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Require the coordinator checks in the [owner transport table](#owner-transport-enablement-blockers) before allowing an abort.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
-* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
+* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the coordinator has production owner adapters.
 * **Publisher clearance blocker: broker generations before the first look.** The two looks show that a dead publisher has no connection to the servers running now. They do not show which servers ran while it was alive. If a broker pod was replaced before the first look, a message that the publisher handed to the old server has no evidence here. Record the broker's StatefulSet, pod and server identities when a publisher registers, and require either the same servers at clearance or proof that the old one ended and its streams were taken over. Nothing in this build clears a row in production, so no row can be lost to this yet.
 * Keep the census unavailable in dcctl until all enablement blockers close. Qualify node clock steps, runtime ID visibility, observer credential removal and broker continuity on the deployment targets. Only the dedicated observer may request route, gateway and leaf reports.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
