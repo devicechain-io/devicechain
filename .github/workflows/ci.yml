@@ -895,7 +895,7 @@ jobs:
         env:
           # The windows vet step below loads files the linux listing skips (x/sys/windows
           # and friends), so prefetch that package set too or the vet step downloads it bare.
-          DC_GOMOD_EXTRA_GOOS: ${{ matrix.entry.module == 'backend/cli' && 'windows' || '' }}
+          DC_GOMOD_EXTRA_GOOS: ${{ contains(fromJSON('["backend/cli", "backend/services/device-management", "backend/services/command-delivery"]'), matrix.entry.module) && 'windows' || '' }}
           # The tidy step at the end resolves the module ALONE and loads the tests of its
           # dependencies, every OS and every tag: a different, larger set than the build's,
           # and the step where both observed proxy stream resets landed. Prefetch it too.
@@ -1112,7 +1112,8 @@ jobs:
       # real-TimescaleDB write-path tests) and the `interop` suite (Leshan) both live
       # behind tags for good reasons: they need a server this job does not have. The
       # `claimsfixture` suite (the claims owner qualification fixture, kept out of every
-      # production build) runs in migration-diff verify; it is vetted here with the others.
+      # production build) runs in migration-diff verify, and its unit tests in the race step
+      # too (hack/claims-fixture-tests.txt); it is vetted here with the others.
       #
       # Vetting them RUNS nothing and needs no server; it only keeps them compiling
       # against the code they test. That is the cheap half of the guarantee, and it is
@@ -1133,8 +1134,11 @@ jobs:
       # backend/k8s is not here: the operator is built only for Linux. Its controllers
       # test package imports envtest and so does not build on Windows either, two
       # platform-neutral tests in it included.
+      # device-management and command-delivery are here for their claims owner tests: those
+      # compile only under claimsfixture, and they are developed on Windows as well.
+      # hack/go-ci-batch.sh repeats this list for a module that is moved into a batch.
       - name: go vet (windows)
-        if: matrix.entry.module == 'backend/cli' && matrix.entry.static
+        if: contains(fromJSON('["backend/cli", "backend/services/device-management", "backend/services/command-delivery"]'), matrix.entry.module) && matrix.entry.static
         working-directory: ${{ matrix.entry.module }}
         env:
           GOOS: windows

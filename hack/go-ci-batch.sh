@@ -51,6 +51,10 @@ while IFS= read -r entry; do
   GO_TIMING_LEG="$(jq -r '.leg // ""' <<<"$entry")"
   GO_TIMING_RACE_SCOPE="$(jq -r .race_scope <<<"$entry")"
   DC_GOMOD_EXTRA_GOOS=""
+  # The modules of ci.yml's `go vet (windows)` step.
+  case "$module" in
+    backend/cli | backend/services/device-management | backend/services/command-delivery) DC_GOMOD_EXTRA_GOOS=windows ;;
+  esac
   DC_GOMOD_TIDY=""
   if [ "$static" = true ]; then DC_GOMOD_TIDY=1; fi
   check "go mod download" bash "$root/hack/go-mod-download.sh" "$module"
@@ -63,6 +67,9 @@ while IFS= read -r entry; do
     check "go vet" bash "$root/hack/go-ci-time.sh" "$module" vet
     check "workspace sum" bash "$root/hack/check-go-work-sum.sh" --module "$module"
     check "go vet (build-tagged suites)" go vet -tags "integration interop claimsfixture" ./...
+    if [ -n "$DC_GOMOD_EXTRA_GOOS" ]; then
+      check "go vet (windows)" env GOOS="$DC_GOMOD_EXTRA_GOOS" go vet -tags "integration interop claimsfixture" ./...
+    fi
     check govulncheck bash "$root/hack/govulncheck.sh" --ci "$module"
   fi
   if [ -s "$dir/leg-args" ]; then
