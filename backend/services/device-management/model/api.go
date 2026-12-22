@@ -121,6 +121,8 @@ type Api struct {
 	refusedRepairs refusedRepairs
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.
 	controlClaimSweepCursor fleetExpiryCursor
+	// controlFloorRelayCursor is where the next floor relay pass resumes in each store.
+	controlFloorRelayCursor controlFloorRelayCursor
 	// controlObs counts what control admission would have said about committed effects
 	// (api_control_observation.go). It records and refuses nothing.
 	controlObs controlObserver

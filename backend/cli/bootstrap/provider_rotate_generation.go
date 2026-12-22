@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +40,9 @@ type providerRotation struct {
 	// an abort treats every staged Secret as unacknowledged. An earlier build
 	// refuses a receipt that carries it.
 	Marked bool `json:",omitempty"`
+	// Retain is the opening decision for unproven Secrets. Both operator
+	// answers leave the object in place. Only a create reply proves origin.
+	Retain []string `json:",omitempty"`
 }
 
 // stagedKeys names the Secrets this open rotation stages: its replacements
@@ -117,7 +122,12 @@ func (s providerReceipt) outputNames() map[string]string {
 	for _, base := range s.outputs() {
 		outputs[s.Generations.name(base)] = s.Generations.request(base, s.installID())
 		if rot := s.Rotation; rot != nil && s.Operation.Phase != completedPhase {
-			outputs[rot.From.name(base)] = rot.From.request(base, s.installID())
+			name := rot.From.name(base)
+			// A retained Secret, once released, is no output.
+			if key := "Secret/" + name; slices.Contains(rot.Retain, key) && s.Objects[key] == "" {
+				continue
+			}
+			outputs[name] = rot.From.request(base, s.installID())
 		}
 	}
 	return outputs
@@ -248,7 +258,52 @@ func (s providerReceipt) nextRotation(o ProviderRotateOptions, tag, kid string, 
 	for _, name := range o.replacements() {
 		s.Generations[name] = o.Request
 	}
-	return s, nil
+	return s, s.provenance(o)
+}
+
+var errProvenance = errors.New("provider rotation refused: the receipt records no create reply for the Secret this rotation would retire, so dcctl cannot prove it created it")
+
+// An operator can acknowledge an unproven origin to proceed, but cannot
+// authorize deletion. Keep that decision local to this rotation so even
+// an incorrect answer followed by an abort never changes Created.
+func (s *providerReceipt) provenance(o ProviderRotateOptions) error {
+	retiring := map[string]bool{}
+	var missing []string
+	for _, base := range o.replacements() {
+		name := s.Rotation.From.name(base)
+		key := "Secret/" + name
+		retiring[name] = true
+		uid := s.Objects[key]
+		origin := o.Origins[name]
+		switch {
+		case uid == "":
+			// Absent, as an omitted input may be: nothing to retire.
+			if origin != "" {
+				return fmt.Errorf("--confirm-origin names %s, which this receipt does not record", name)
+			}
+		case s.Created[key] == uid:
+			if origin == "foreign" {
+				return fmt.Errorf("--confirm-origin %s=foreign contradicts the create reply recorded for %s", name, key)
+			}
+		case origin == "dcctl" || origin == "foreign":
+			s.Rotation.Retain = append(s.Rotation.Retain, key)
+		default:
+			missing = append(missing, name)
+		}
+	}
+	for name, origin := range o.Origins {
+		if !retiring[name] {
+			return fmt.Errorf("--confirm-origin names %s, which this rotation does not retire", name)
+		}
+		if origin != "dcctl" && origin != "foreign" {
+			return fmt.Errorf("--confirm-origin %s=%s: the origin must be dcctl or foreign", name, origin)
+		}
+	}
+	if len(missing) != 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("%w: %s. Nothing was changed. Find each creator in the Kubernetes API audit log, then repeat with --confirm-origin NAME=dcctl or NAME=foreign. Both answers retain the Secret. Omit --confirm-origin once the rotation opens", errProvenance, strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // Exactly one private-to-private revision changes Secret references. Its
@@ -265,24 +320,25 @@ func (r *providerRollout) drainedDeployment(live *unstructured.Unstructured, key
 	switch {
 	case rot == nil:
 		return false
-	case rot.Step == "draining", rot.Step == "switching", undoing(rot.Step):
+	case rot.Step == "draining", rot.Step == "switching", rot.Step == "proving", rot.Step == "retiring", rot.Step == "retired", undoing(rot.Step):
 	default:
 		return false
 	}
-	old := r
-	if r.rotationTransition() {
-		old = r.previous
+	// During an interrupted switch either template can already have
+	// been drained. Once proving starts only the new one is admissible.
+	matches := func(render *providerRollout) bool {
+		want := render.phases[providerPrivatePhase].objects[key].DeepCopy()
+		if unstructured.SetNestedField(want.Object, int64(0), "spec", "replicas") != nil {
+			return false
+		}
+		// Ownership strips the injected pin. Reconciliation sees the raw object.
+		if containsDesired(live.Object, want.Object) {
+			return true
+		}
+		copy := live.DeepCopy()
+		return removeServingPin(copy) && containsDesired(copy.Object, want.Object)
 	}
-	want := old.phases[providerPrivatePhase].objects[key].DeepCopy()
-	if unstructured.SetNestedField(want.Object, int64(0), "spec", "replicas") != nil {
-		return false
-	}
-	// Ownership strips the injected pin. Reconciliation sees the raw object.
-	if containsDesired(live.Object, want.Object) {
-		return true
-	}
-	copy := live.DeepCopy()
-	return removeServingPin(copy) && containsDesired(copy.Object, want.Object)
+	return matches(r) || r.rotationTransition() && rot.Step == "switching" && matches(r.previous)
 }
 
 func matchesProviderSigner(keys []json.RawMessage, expected string) bool {

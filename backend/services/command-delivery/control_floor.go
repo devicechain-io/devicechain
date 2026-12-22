@@ -30,16 +30,11 @@ func startControlFloorFacts(ctx context.Context, reader messaging.MessageReader)
 				msg.Ack()
 				return true
 			}
-			place := Api.RDB.EvidencePlacementOf(tenantCtx)
-			if place.Group != fact.Group || place.Generation != fact.Placement {
-				msg.Ack()
-				return true
-			}
 			budget, stop := context.WithTimeout(tenantCtx, 250*time.Millisecond)
 			defer stop()
 			// The corrective pass owns recovery after a lost fact or a
 			// bounded number of redeliveries.
-			if err := Api.ObserveControlFloor(budget, fact); err == nil {
+			if Api.SettleControlFloor(budget, fact) {
 				msg.Ack()
 			}
 			return true

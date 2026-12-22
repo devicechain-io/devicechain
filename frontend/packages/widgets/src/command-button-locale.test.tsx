@@ -68,7 +68,7 @@ describe('command form locale', () => {
     const pending = screen.getByRole('button', { name: 'Enviando…' }) as HTMLButtonElement;
     expect(pending.disabled).toBe(true);
     expect(pending.getAttribute('aria-busy')).toBe('true');
-    expect(sendCommand).toHaveBeenCalledExactlyOnceWith('therm-1', 'reboot', JSON.stringify({ delaySeconds: 5, force: true }));
+    expect(sendCommand).toHaveBeenCalledExactlyOnceWith('therm-1', 'reboot', JSON.stringify({ delaySeconds: 5, force: true }), { token: expect.any(String) });
 
     await act(async () => { reject(new Error('private transport details')); });
     expect(screen.getByRole('alert').textContent).toBe('No se pudo enviar el comando. Inténtalo de nuevo.');

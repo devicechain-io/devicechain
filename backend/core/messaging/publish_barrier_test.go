@@ -85,15 +85,18 @@ func TestBrokerNameFollowsBoot(t *testing.T) {
 	addr, ca := startLivenessBroker(t, false)
 	m := managerAt(t, addr, ca)
 	ms := m.Microservice
+	t.Setenv("DC_OWNER_POD_NAME", "publisher")
 	ms.BrokerBootID = "process-key"
 	for range 2 {
 		require.NoError(t, m.ExecuteInitialize(t.Context()))
 		conn := m.Conn()
 		t.Cleanup(m.closeConn)
 		require.Equal(t, ms.FunctionalArea+"/process-key", conn.Opts.Name)
+		require.True(t, conn.Opts.IgnoreDiscoveredServers)
 		require.NoError(t, conn.ForceReconnect())
 		require.Eventually(t, func() bool { return conn.IsConnected() && conn.Stats().Reconnects > 0 }, 10*time.Second, 5*time.Millisecond)
 		require.Equal(t, ms.FunctionalArea+"/process-key", conn.Opts.Name)
+		require.True(t, conn.Opts.IgnoreDiscoveredServers)
 		m.closeConn()
 		// A replacement keeps the process-owned metrics registry.
 		m = &NatsManager{Microservice: ms, metrics: m.metrics}

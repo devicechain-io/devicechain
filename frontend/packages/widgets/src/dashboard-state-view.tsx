@@ -57,6 +57,7 @@ export default function DashboardStateView({ Layout, ...props }: DashboardRender
   return <Layout
     {...props}
     key={withStateStack('', stack ?? []).toString()}
+    commandBoard={definition}
     definition={resolved.widgets === definition.widgets ? definition : { ...definition, slots, widgets: resolved.widgets }}
     bindings={bindings}
     select={select && ((target) => { if (target.slot !== slot) select(target); })}

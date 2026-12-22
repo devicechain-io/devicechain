@@ -34,6 +34,13 @@ acknowledge, command send — render without their controls. That is the whole
 opt-in: a viewer that never passes `actions` cannot write, regardless of what the
 board contains.
 
+A command whose reply was lost keeps its submission token for a retry, per widget, while the board view and
+sign-in stay the same. If you reuse one renderer and one set of `actions` callbacks across boards or
+users, pass `commandScope` (any string that identifies the board and the signed-in context) and
+change it when either changes; pending command reviews and held tokens then end with it. It is optional,
+but without it a renderer that keeps the same definition and callbacks across an account switch cannot tell the
+context changed, and a new definition object for the same board starts its retry tokens afresh.
+
 A templated board takes its slot bindings on the renderer, not the hub:
 `<DashboardRenderer bindings={bindings} … />`. Keep one hub for the board
 (`useDashboardHub(resolver, authorities)` from `@devicechain/widget-sdk` builds and disposes it); a new

@@ -1,10 +1,13 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
 import { colors } from './base';
+
+// Portals keep the modal's React context even when their DOM is outside the dialog.
+export const ModalPopups = createContext<Set<HTMLElement> | null>(null);
 
 export const popupStyle: CSSProperties = {
   boxSizing: 'border-box', color: colors.foreground, background: colors.card,
@@ -12,12 +15,24 @@ export const popupStyle: CSSProperties = {
   font: 'inherit',
 };
 
-function rootFor(anchor: Element) {
+export function rootFor(anchor: Element) {
   const root = anchor.getRootNode();
   // Keep overlays under the fullscreen element and within the embedding shadow tree.
   if (root instanceof ShadowRoot) return root.fullscreenElement ?? root;
   const { body, fullscreenElement } = anchor.ownerDocument;
   return fullscreenElement && !fullscreenElement.contains(body) ? fullscreenElement : body;
+}
+
+// An overlay portalled out of the board loses the board's theme variables and font; copy them
+// from the element it belongs to.
+export function inheritTheme(anchor: Element, panel: HTMLElement) {
+  const inherited = anchor.ownerDocument.defaultView!.getComputedStyle(anchor);
+  for (const name of ['foreground', 'muted-foreground', 'background', 'card', 'border', 'input', 'primary', 'primary-foreground']) {
+    const value = inherited.getPropertyValue(`--${name}`);
+    if (value) panel.style.setProperty(`--${name}`, value);
+  }
+  panel.style.fontFamily = inherited.fontFamily;
+  panel.style.direction = inherited.direction;
 }
 
 export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
@@ -29,6 +44,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
 }) {
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = popupRef ?? ownRef;
+  const modalPopups = useContext(ModalPopups);
   // Move the portal host across fullscreen changes so an open form keeps its state.
   const [host] = useState(() => {
     const node = anchor.ownerDocument.createElement('div');
@@ -37,15 +53,10 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
   });
   useLayoutEffect(() => {
     const panel = ref.current!;
+    modalPopups?.add(panel);
     const doc = anchor.ownerDocument;
     const view = doc.defaultView!;
-    const inherited = view.getComputedStyle(anchor);
-    for (const name of ['foreground', 'muted-foreground', 'background', 'card', 'border', 'input', 'primary', 'primary-foreground']) {
-      const value = inherited.getPropertyValue(`--${name}`);
-      if (value) panel.style.setProperty(`--${name}`, value);
-    }
-    panel.style.fontFamily = inherited.fontFamily;
-    panel.style.direction = inherited.direction;
+    inheritTheme(anchor, panel);
     const place = () => {
       const rect = anchor.getBoundingClientRect();
       const width = panel.offsetWidth;
@@ -84,6 +95,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
     tree.addEventListener('scroll', place, true);
     view.addEventListener('scroll', place, true);
     return () => {
+      modalPopups?.delete(panel);
       observer?.disconnect();
       doc.removeEventListener('fullscreenchange', syncRoot);
       tree.removeEventListener('scroll', place, true);
@@ -91,7 +103,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
       view.removeEventListener('resize', place);
       host.remove();
     };
-  }, [anchor, host, ref, tooltip]);
+  }, [anchor, host, modalPopups, ref, tooltip]);
 
   return createPortal(<div ref={ref} style={{
     ...popupStyle, position: 'fixed', inset: 'auto', margin: 0, zIndex: tooltip ? 1100 : 1000,
