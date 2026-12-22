@@ -250,7 +250,7 @@ func TestPublisherContainer(t *testing.T) {
 
 func TestPublisherExchange(t *testing.T) {
 	t.Setenv("DC_OWNER_POD_NAME", "")
-	for _, fault := range []string{"", "wrong pod", "process start", "stale status", "identical stale reads", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
+	for _, fault := range []string{"", "pinned", "pin missing", "pin unexpected", "pin unexpected at bind", "pin malformed", "pin changed", "wrong pod", "process start", "stale status", "identical stale reads", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
 		t.Run(fault, func(t *testing.T) {
 			p := NewOwner(nil, CommandDelivery)
 			p.hello.PodName, p.hello.PodUID, p.instance = "writer", "uid", "acme"
@@ -259,7 +259,16 @@ func TestPublisherExchange(t *testing.T) {
 			started := b.StartedAt.Add(time.Millisecond).Truncate(time.Microsecond)
 			c := PublisherChallenge{Nonce: "fresh", Boot: b, NodeName: "node", NodeUID: "uid", ProcessStartedAt: started}
 			host := "dc-nats.ns"
+			requireBrokers := fault == "pinned" || fault == "pin missing" || fault == "pin malformed" || fault == "pin changed"
 			switch fault {
+			case "pinned", "pin unexpected", "pin changed":
+				raw, err := ownerBytes(BrokerGeneration{StatefulSetUID: "set", Generation: 1, Revision: "rev", Ordinals: []BrokerOrdinal{
+					{PodUID: "uid", ContainerID: "container", ServerID: "nats", ContainerStartedAt: b.StartedAt},
+				}})
+				require.NoError(t, err)
+				c.Brokers = BrokerPin(raw)
+			case "pin malformed":
+				c.Brokers = "{}"
 			case "process start":
 				c.ProcessStartedAt = started.Add(time.Second)
 			case "identical stale reads":
@@ -306,6 +315,12 @@ func TestPublisherExchange(t *testing.T) {
 						w.WriteHeader(403)
 						return
 					}
+					if fault == "pin changed" {
+						result.Brokers = ""
+					}
+					if fault == "pin unexpected at bind" {
+						result.Brokers = "{}"
+					}
 					if fault == "changed" {
 						result.NodeUID = "new"
 					}
@@ -314,15 +329,18 @@ func TestPublisherExchange(t *testing.T) {
 				_, _ = w.Write(raw)
 			}))
 			defer srv.Close()
-			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, b.ContainerID, started.Add(time.Nanosecond))
-			if fault != "" {
+			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, b.ContainerID, started.Add(time.Nanosecond), requireBrokers)
+			if fault != "" && fault != "pinned" {
 				require.Error(t, err)
+				if fault == "pin unexpected" || fault == "pin unexpected at bind" {
+					require.ErrorIs(t, err, errExchange)
+				}
 				require.Empty(t, pin)
 				require.Empty(t, p.boot)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, PublisherIdentity{NodeUID: "uid", ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: started}, pin)
+			require.Equal(t, PublisherIdentity{NodeUID: "uid", ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: started, Brokers: c.Brokers}, pin)
 			require.Equal(t, b, p.boot)
 			_, err = p.Endorsement(time.Now())
 			require.Error(t, err)

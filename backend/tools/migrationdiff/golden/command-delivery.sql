@@ -73,6 +73,8 @@ ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce);
 ALTER TABLE ONLY "command-delivery".command_shadow_boots
  ADD CONSTRAINT command_shadow_boots_pkey PRIMARY KEY (boot_id);
+ALTER TABLE ONLY "command-delivery".command_shadow_brokers
+ ADD CONSTRAINT command_shadow_brokers_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_observations
  ADD CONSTRAINT command_shadow_observations_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_publishers
@@ -187,6 +189,21 @@ BEGIN
  END IF;
  RETURN NULL;
 END
+$$;
+CREATE FUNCTION "command-delivery".dc_pin_brokers() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'immutable broker generation';
+ END IF;
+ IF NOT EXISTS (SELECT FROM "command-delivery".command_shadow_boots b
+ JOIN "command-delivery".command_shadow_publishers p USING (boot_id, pod_uid)
+ WHERE b.boot_id = NEW.boot_id AND b.xmin = pg_current_xact_id()::xid AND p.xmin = pg_current_xact_id()::xid) THEN
+ RAISE EXCEPTION 'broker generation requires fresh registration';
+ END IF;
+ RETURN NEW;
+END;
 $$;
 CREATE FUNCTION "command-delivery".dc_preserve_writer_floor() RETURNS trigger
  LANGUAGE plpgsql
@@ -931,6 +948,13 @@ CREATE TABLE "command-delivery".command_shadow_boots (
  CONSTRAINT shadow_instance_only CHECK ((tenant_id IS NULL)),
  CONSTRAINT shadow_process_key CHECK ((process_key_id = boot_id))
 );
+CREATE TABLE "command-delivery".command_shadow_brokers (
+ boot_id text NOT NULL,
+ generation text NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT command_shadow_brokers_generation_check CHECK ((generation <> ''::text)),
+ CONSTRAINT command_shadow_brokers_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "command-delivery".command_shadow_observations (
  boot_id text NOT NULL,
  registration text NOT NULL,
@@ -1303,8 +1327,10 @@ CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUN
 CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "command-delivery".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
+CREATE TRIGGER dc_keep_brokers BEFORE TRUNCATE ON "command-delivery".command_shadow_brokers FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_pin_brokers();
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "command-delivery".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_preserve_writer_floor();
+CREATE TRIGGER dc_pin_brokers BEFORE INSERT OR DELETE OR UPDATE ON "command-delivery".command_shadow_brokers FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_pin_brokers();
 CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "command-delivery".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_preserve_writer_floor();
 CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_dispatch_reservations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();

@@ -6,6 +6,7 @@ package controljournal
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -14,6 +15,7 @@ type PublisherIdentity struct {
 	ContainerID        string
 	ContainerStartedAt time.Time
 	ProcessStartedAt   time.Time
+	Brokers            BrokerPin `gorm:"-" json:",omitempty"`
 }
 
 func (p PublisherIdentity) Complete() bool {
@@ -25,6 +27,64 @@ func (p PublisherIdentity) Complete() bool {
 // Kubernetes drops fractional seconds, so an equal time is inconclusive.
 func (p PublisherIdentity) Ended(finished time.Time) bool {
 	return p.Complete() && finished.After(p.ProcessStartedAt)
+}
+
+// BrokerPin is the canonical generation as signed and stored. Keep it
+// comparable so both the second review and the publisher compare every byte.
+// Empty means legacy. No later census can fill it in.
+type BrokerPin string
+
+type BrokerGeneration struct {
+	StatefulSetUID string
+	Generation     int64
+	Revision       string
+	Ordinals       []BrokerOrdinal // index i is dc-nats-i
+}
+
+type BrokerOrdinal struct {
+	PodUID, ContainerID, ServerID string
+	ContainerStartedAt            time.Time
+}
+
+func (g BrokerGeneration) valid() bool {
+	if g.StatefulSetUID == "" || g.Generation < 1 || g.Revision == "" || len(g.Ordinals) == 0 {
+		return false
+	}
+	pods, containers, servers := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, o := range g.Ordinals {
+		if o.PodUID == "" || pods[o.PodUID] || o.ContainerID == "" || containers[o.ContainerID] ||
+			o.ServerID == "" || servers[o.ServerID] || o.ContainerStartedAt.IsZero() || o.ContainerStartedAt.Location() != time.UTC {
+			return false
+		}
+		pods[o.PodUID], containers[o.ContainerID], servers[o.ServerID] = true, true, true
+	}
+	return true
+}
+
+// Pin joins the independently observed Kubernetes and NATS identities.
+// A starting publisher can already be connected to the broker.
+func (o ShadowBrokerObservation) Pin(l ShadowLook, g BrokerGeneration) (BrokerPin, error) {
+	if !o.directFor(l, len(g.Ordinals)) {
+		return "", ErrOwnerProof
+	}
+	g.Ordinals = slices.Clone(g.Ordinals)
+	for i, member := range g.Ordinals {
+		s := o.Servers[fmt.Sprintf("dc-nats-%d", i)]
+		if s.PodUID != member.PodUID || s.Connections < 0 {
+			return "", ErrOwnerProof
+		}
+		g.Ordinals[i].ServerID = s.ID
+	}
+	if !g.valid() {
+		return "", ErrOwnerProof
+	}
+	raw, err := ownerBytes(g)
+	return BrokerPin(raw), err
+}
+
+func (p BrokerPin) Valid() bool {
+	var g BrokerGeneration
+	return decodeOwner([]byte(p), &g) == nil && g.valid()
 }
 
 // ShadowLook is issued by the command owner before each fresh census.
@@ -70,10 +130,14 @@ type ShadowCensusObservation struct {
 	Broker         ShadowBrokerObservation
 }
 
+func (o ShadowBrokerObservation) directFor(l ShadowLook, replicas int) bool {
+	return o.Direct && o.BootID == l.BootID && o.LookID == l.LookID && l.BootID != "" && l.LookID != "" && replicas > 0 && len(o.Servers) == replicas
+}
+
 // Check compares the independently observed Kubernetes ordinals with DM's complete
 // direct-server scan. Zero values from older observers cannot assert absence.
 func (o ShadowBrokerObservation) Check(l ShadowLook, pods map[string]string) error {
-	if !o.Direct || o.BootID != l.BootID || o.LookID != l.LookID || l.BootID == "" || l.LookID == "" || len(pods) == 0 || len(o.Servers) != len(pods) {
+	if !o.directFor(l, len(pods)) {
 		return errors.New("restore replies from every expected direct broker and repeat the census")
 	}
 	seen, ids := map[string]bool{}, map[string]bool{}
