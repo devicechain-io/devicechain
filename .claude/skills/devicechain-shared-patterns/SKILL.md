@@ -40,6 +40,7 @@ How to choose:
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
+| hold a PostgreSQL session advisory lock across a job | `rdb.RdbManager.WithAdvisoryLock`, `rdb.RdbManager.SingletonPass`, `rdb.RdbManager.SingletonPassSession`, `rdb.RdbManager.TryAdvisoryLock`, `rdb.RdbManager.TryAdvisoryLockSession` | `backend/core/rdb` |
 | hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
@@ -213,6 +214,14 @@ How to choose:
 - **Example:** backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
 - **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 - **Tags:** keyset pagination, cursor, lookahead, live window
+
+### hold a PostgreSQL session advisory lock across a job
+
+- **Use:** `rdb.RdbManager.WithAdvisoryLock`, `rdb.RdbManager.SingletonPass`, `rdb.RdbManager.SingletonPassSession`, `rdb.RdbManager.TryAdvisoryLock`, `rdb.RdbManager.TryAdvisoryLockSession` (`backend/core/rdb`)
+- **Replaces:** borrowing a connection and issuing session lock SQL without confirming release before pool reuse
+- **Example:** backend/services/device-management/model/api_attribute_orphans.go api.RDB.TryAdvisoryLock(ctx, attributeOrphanSweepLockKey, fn)
+- **Not for:** transaction locks. WithAdvisoryLock waits at startup and reports lock loss. Periodic passes skip contention. Use the Session variant when the work must stop with the lock connection. Prefer SingletonPass for named jobs and keep existing keys during upgrades.
+- **Tags:** postgres, advisory lock, singleton, periodic pass
 
 ### lock a row you read earlier, and refuse if it was replaced meanwhile
 

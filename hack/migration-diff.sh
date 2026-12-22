@@ -399,8 +399,11 @@ stage_guest() {
   case "$rdb_major" in
     ''|*[!0-9]*) echo "could not read the server version from $CONTAINER (got '$rdb_major')" >&2; exit 1 ;;
   esac
+  # The lock cleanup's witness must PASS on every major, not skip.
+  local names
+  names="$(read_witnesses guest-pg)" || return 1
+  require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $rdb_major" || return 1
   if [ "$rdb_major" -ge 170000 ]; then
-    local names
     names="$(read_witnesses guest-pg17)" || return 1
     require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $rdb_major" || return 1
   fi
@@ -627,6 +630,11 @@ stage_claims_journal() {
   run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' "${witness_names[@]}"
   claims_witnesses claims-signer
   run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' "${witness_names[@]}"
+
+  echo "==> Running device-management's attribute orphan sweep on PostgreSQL $claims_major"
+  claims_witnesses attribute-orphan-sweep
+  run_claims_tests backend/services/device-management ./model integration '^TestAttributeOrphanSweep.*Postgres$' \
+    "${witness_names[@]}"
 
   echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
   claims_witnesses claims-device-management

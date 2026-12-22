@@ -354,24 +354,76 @@ func TestAdvisorySweepRefusesForeignWaiterAndCancelsSameRoleWaiter(t *testing.T)
 	require.NoError(t, doneWithin(t, build, "concurrent index build").err)
 }
 
-func TestAdvisoryAcquireTimeoutEndsPostgresSession(t *testing.T) {
-	ctx := concurrentIndexContext(t)
+// Shadow one lock function on just the caller's connection. The observer
+// still sees the real locks, even after a statement error on the caller.
+func advisoryFault(t *testing.T, ctx context.Context, function string) (*gorm.DB, *gorm.DB, int64) {
+	t.Helper()
 	db, observer := advisoryPool(t), advisoryPool(t)
 	key := AdvisoryLockKey(fmt.Sprintf("%s/%d", t.Name(), time.Now().UnixNano()))
 	area := fmt.Sprintf("advisory_%d", time.Now().UnixNano())
 	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE SCHEMA %q`, area)).Error)
 	t.Cleanup(func() { require.NoError(t, observer.Exec(fmt.Sprintf(`DROP SCHEMA %q CASCADE`, area)).Error) })
-	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE FUNCTION %q.pg_try_advisory_lock(bigint) RETURNS boolean
- LANGUAGE plpgsql AS $$ BEGIN
-   PERFORM pg_catalog.pg_try_advisory_lock($1);
-   PERFORM pg_sleep(15);
-   RETURN true;
- END; $$`, area)).Error)
+	require.NoError(t, observer.Exec(fmt.Sprintf(`CREATE FUNCTION %q.%s`, area, function)).Error)
 	pool, err := db.DB()
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	_, err = pool.ExecContext(ctx, fmt.Sprintf(`SET search_path = %q, pg_catalog`, area))
 	require.NoError(t, err)
+	return db, observer, key
+}
+
+func TestTryAdvisoryLockDiscardsUncertainSessionPostgres(t *testing.T) {
+	for _, tc := range []struct {
+		name, function string
+		acquireFailed  bool
+		workErr        error
+	}{
+		{"acquire error after grant", `pg_try_advisory_lock(bigint) RETURNS boolean
+ LANGUAGE plpgsql AS $$ BEGIN
+   PERFORM pg_catalog.pg_try_advisory_lock($1);
+   RAISE EXCEPTION 'lost grant reply';
+ END; $$`, true, nil},
+		{"unlock error", `pg_advisory_unlock(bigint) RETURNS boolean
+ LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'unlock refused'; END; $$`, false, errors.New("pass failed")},
+		{"unlock false", `pg_advisory_unlock(bigint) RETURNS boolean
+ LANGUAGE sql AS $$ SELECT false $$`, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := advisoryContext(t)
+			db, observer, key := advisoryFault(t, ctx, tc.function)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			called := false
+			ran, err := (&RdbManager{Database: db}).TryAdvisoryLock(ctx, key, func() error {
+				called = true
+				require.EqualValues(t, 1, advisoryRows(t, observer, key, true))
+				return tc.workErr
+			})
+			require.Equal(t, !tc.acquireFailed, called)
+			require.Equal(t, called, ran)
+			if tc.acquireFailed {
+				require.ErrorContains(t, err, "lost grant reply")
+			} else {
+				require.Equal(t, tc.workErr, err, "cleanup changed the pass result")
+			}
+			// Closing a connection need not wait for PostgreSQL to finish teardown.
+			advisoryWait(t, observer, key, true, 0)
+			require.Zero(t, pool.Stats().OpenConnections, "uncertain session returned to pool")
+			ran, err = (&RdbManager{Database: observer}).TryAdvisoryLock(ctx, key, func() error { return nil })
+			require.NoError(t, err)
+			require.True(t, ran)
+		})
+	}
+}
+
+func TestAdvisoryAcquireTimeoutEndsPostgresSession(t *testing.T) {
+	ctx := concurrentIndexContext(t)
+	db, observer, key := advisoryFault(t, ctx, `pg_try_advisory_lock(bigint) RETURNS boolean
+ LANGUAGE plpgsql AS $$ BEGIN
+   PERFORM pg_catalog.pg_try_advisory_lock($1);
+   PERFORM pg_sleep(15);
+   RETURN true;
+ END; $$`)
 
 	started := time.Now()
 	waiter := advisoryRun(t, func() advisoryResult {

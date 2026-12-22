@@ -113,6 +113,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
+		{"missing orphan sweep witness", "orphan-sweep", "missing PostgreSQL 16 pass for TestAttributeOrphanSweepRunsOnOneReplicaPostgres"},
 		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
@@ -396,6 +397,10 @@ witness_test() {
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
       done
+      ;;
+    *'^TestAttributeOrphanSweep'*)
+      if [[ "$WORKER_PLANT" == orphan-sweep ]]; then omit=TestAttributeOrphanSweepRunsOnOneReplicaPostgres; fi
+      witness_passes attribute-orphan-sweep "$omit"
       ;;
     *'^TestClaimsV20OTA'*)
       for suffix in CloseAndStart Replacement PurgeAndReuse StaleIssuer Migration Quiescence Dormant Admission; do
