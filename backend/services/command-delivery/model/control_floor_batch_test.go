@@ -333,7 +333,7 @@ func TestEnforcingFloorBatchClockAfterTheUpsert(t *testing.T) {
 		mock.ExpectQuery("SELECT clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
 	}
 	clock()
-	mock.ExpectExec("SET LOCAL lock_timeout = '10ms'").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("SELECT set_config\\('lock_timeout'").WithArgs("10ms").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`WITH held AS .*\(tenant_id, placement_epoch, incarnation\) IN .*SKIP LOCKED`).
 		WillReturnRows(sqlmock.NewRows([]string{"tenant_id", "held"}))
 	mock.ExpectExec("SAVEPOINT").WillReturnResult(sqlmock.NewResult(0, 0))

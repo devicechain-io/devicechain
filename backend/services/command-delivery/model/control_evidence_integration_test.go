@@ -915,6 +915,35 @@ func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 	require.Zero(t, stored, "the first %d inserts are still uncommitted", blocked)
 }
 
+// 30 first inserts that all wait need more time than a pass has. A healthy first insert after
+// them is still stored: it is not always behind them, and the pass stops waiting in time to
+// commit it.
+func TestPostgresWaitingInsertsCannotStarveATenant(t *testing.T) {
+	const n = 31
+	api, _, db := floorReplicas(t, "dcdispatchfloorwait", n)
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	healthy := fmt.Sprintf("floor-%03d", n)
+	broker := db.Begin()
+	require.NoError(t, broker.Error)
+	defer broker.Rollback()
+	require.NoError(t, broker.Exec(`INSERT INTO command_control_floors
+		(tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
+		SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() FROM control_admission_policies WHERE tenant_id < ?`, healthy).Error)
+	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) {})
+	var scan controlFloorScan
+	var stored []string
+	// Each pass reaches the healthy tenant with a chance of about one half.
+	for pass := 0; pass < 40 && len(stored) == 0; pass++ {
+		ctx, stop := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		_ = api.syncEnforcingFloors(ctx, 0, &scan)
+		stop()
+		require.NoError(t, db.Model(&commandControlFloor{}).Pluck("tenant_id", &stored).Error)
+	}
+	require.Equal(t, []string{healthy}, stored)
+}
+
 // A floor that another replica has claimed is left to it, and is due again once released.
 func TestPostgresFloorClaimBelongsToOneReplica(t *testing.T) {
 	api := newPostgresApiOn(t, "dcdispatchfloorclaim")
