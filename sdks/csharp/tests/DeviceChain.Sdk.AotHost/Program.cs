@@ -146,7 +146,7 @@ public static class Program
         var fix = new LocationFix(33.74912345, -84.38812345) { Elevation = 320.53, Heading = 271.53 };
 
         await publisher.EmitLocationAsync(
-            "sensor-001", "cred-1", fix, new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero))
+            "sensor-001", "cred-1", fix, DateTimeOffset.UtcNow.AddMinutes(-1))
             .ConfigureAwait(false);
 
         var body = Encoding.UTF8.GetString(carrier.LastBody ?? Array.Empty<byte>());
