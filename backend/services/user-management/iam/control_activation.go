@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -267,7 +268,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	}
 	errCheckWriters := errors.New("check writers outside the policy lock")
 	var writers *claimreadiness.Census
-	var unrecorded bool
+	var unrecorded, lossRecorded bool
 	var recovery []cj.ReadinessBlocker
 	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		// Another writer may have won this ID during preflight.
@@ -276,7 +277,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			return err
 		}
 		var last journalRequest
-		if err := tx.Where("tenant_id = ? AND incarnation = ?", in.Tenant, key.incarnation).Order("epoch DESC").Limit(1).Find(&last).Error; err != nil {
+		if err := tx.Where("tenant_id = ? AND incarnation = ?", in.Tenant, key.incarnation).Order("epoch DESC").Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&last).Error; err != nil {
 			return err
 		}
 		open := last.Epoch != 0 && last.FinishedAt == nil
@@ -285,8 +286,30 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			recovery = last.recoveryBlockers(p)
 		}
 		if in.Target == control.ModeShadow && c.armed() && needsOwners {
+			source := last
+			if last.Phase == abortedActivation && p.Requested == control.ModeEnforce {
+				source, err = governingActivation(tx, in.Tenant, key.incarnation)
+				if err != nil {
+					return err
+				}
+			}
+			held, err := source.deliveryFenced(tx)
+			if err != nil {
+				return err
+			}
+			if held {
+				return last.queueReturn(tx, in, p, hash[:], true)
+			}
 			if writers == nil {
 				return errCheckWriters
+			}
+			if source.committedEnforce() {
+				if reason := deliveryLoss(*writers, in.Tenant); reason != "" {
+					// Commit the fence independently. A stale caller or
+					// competing return must not roll back an observed loss.
+					lossRecorded = true
+					return c.recordDeliveryLoss(tx, source, reason)
+				}
 			}
 			if len(writers.RecoveryBlockers()) != 0 {
 				return errActivationFenced
@@ -380,10 +403,13 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	}
 	err = c.store.advanceActivation(ctx, key, record)
 	if errors.Is(err, errCheckWriters) {
-		// A return needs all writers. A local no-op needs only current
+		// Execution needs all writers. A local no-op needs only current
 		// issuers to reserve its ID. Recheck the entire decision under lock.
 		scan := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
 		writers = &scan
+		err = c.store.advanceActivation(ctx, key, record)
+	}
+	if err == nil && lossRecorded {
 		err = c.store.advanceActivation(ctx, key, record)
 	}
 	if errors.Is(err, errOwnersNeeded) {
