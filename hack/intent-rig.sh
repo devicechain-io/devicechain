@@ -5,10 +5,10 @@
 # The intent-area LIFECYCLE rig: the automation area is enabled, enabled again, disabled, disabled
 # again, enabled again over its kept data, and brought back after a restore, on a real instance,
 # and every claim about that is judged by the platform's own state (Secrets, the database role, pods,
-# the mint endpoint's counters, the stored rows), with twenty-seven planted defects (N1-N25), each of which must
+# the mint endpoint's counters, the stored rows), with planted defects (N1-N26), each of which must
 # turn its judge red. Since v1.12 it also judges the intent itself: a published intent is evaluated in SHADOW
 # by the reconciler, what it records is what the rig planted, nothing is actuated, retiring it leaves the
-# devices alone (S6), and a disabled area evaluates nothing (S7).
+# devices alone (S6), a disabled area evaluates nothing (S7), and review quorum leaves the intent in SHADOW (S8).
 #
 # STATUS. The judges, the tables binding stages to controls, the verdict and the per-expectation control
 # marks are proven by `selftest` (no cluster). The cluster stages were first run on dc-drill-vm on
@@ -41,6 +41,9 @@
 #                                controls went red, all recorded at the CURRENT commit (a mark from another
 #                                commit is stale and refused); prints the table
 #   hack/intent-rig.sh all       up, run, control, verdict
+#   hack/intent-rig.sh stamped-lifecycle
+#                               the existing S1–S7 stamped candidate gate, bounded by its CI job;
+#                               requires activation to be closed. The full manual verdict requires S8.
 #   hack/intent-rig.sh down      destroy the instance and delete the cluster and dcctl's state for it
 #   hack/intent-rig.sh selftest  NO cluster, no Docker, no Go: each judge is fed a recorded pass and a
 #                                recorded fail (and the empty evidence, which is never a pass), and the
@@ -141,6 +144,14 @@
 #                         N22 a refused device-management mutation still counts as a write attempt
 #                         N23 a configuration change creates a revision
 #                         N24 a direct broker publish moves the desired stream without a device-management write
+#   S8  promotion review  a fresh tenant opts in. A published intent observes 101 devices for a real 24 hours.
+#                         Two different people sign in with TOTP and vote on the exact evidence. Quorum and
+#                         renewal leave the intent in SHADOW with zero device effects. Installation rotation
+#                         expires the live receipt; renewed opt-in does not restore it. A new receipt is revoked.
+#                         N26 a duplicate vote is planted in the stored receipt and a person makes a real
+#                         configuration write after quorum. Each must turn its clean judge red.
+#                         Each walk waits at least 24 hours. Only the first receipt's expiry is moved to open
+#                         the renewal window; observation timestamps and the server clocks are untouched.
 #
 # WHAT IS NOT YET BUILT WHEN THIS RIG LANDED. The rig is written against the contracts in the build
 # plan, not against code that has merged:
@@ -168,6 +179,7 @@
 #   v1.12   S6 and S7 are built, AWAITING_STAGES is empty and DC_INTENT_RIG_REQUIRE_ALL defaults to 1: run
 #           `all`; it passes only when all eleven stages pass and every expectation of every control
 #           went red ("11 stages passed ... 0 skipped"). A skip of any stage is a failure.
+#   S8 adds a twelfth required stage. For S8 the live rig also needs Python 3.8 or newer.
 #
 # ISOLATION. The cluster has its own kubeconfig under .run/intent-rig and every kubectl, kind and dcctl
 # call names it; this rig never changes another kubeconfig's current context, never touches the shared
@@ -215,7 +227,8 @@ fail() {
 # The tables that bind stages to planted defects. They are data, so `selftest` can check them.
 # ---------------------------------------------------------------------------
 
-STAGES=(S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7)
+LIFECYCLE_STAGES=(S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7)
+STAGES=("${LIFECYCLE_STAGES[@]}" S8)
 # Stages that wait on slices that have not merged; they skip by name, and only while this list names them.
 # EMPTY since v1.12 built S6 and S7: a skip of any stage is then refused by the verdict.
 AWAITING_STAGES=()
@@ -232,6 +245,7 @@ declare -A STAGE_CONTROLS=(
   [S5b]="N8 N8b"
   [S6]="N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25"
   [S7]="N13 N21"
+  [S8]="N26"
 )
 
 # The judge(s) that must go red for each planted defect. More than one means each of them must.
@@ -263,6 +277,7 @@ declare -A CONTROL_JUDGES=(
   [N23]="j_count_eq"
   [N24]="j_count_eq"
   [N25]="j_same"
+  [N26]="j_same j_approved_shadow"
 )
 
 # The expectations of each control, one mark each (control-<N>-<key>). `verdict` requires ALL of a control's
@@ -296,13 +311,14 @@ declare -A CONTROL_EXPECT=(
   [N23]="revision"
   [N24]="publication"
   [N25]="write"
+  [N26]="vote write"
 )
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
 JUDGES=(
   j_rc j_rc_nonzero j_text_has j_same j_differs j_secret_ok j_secret_absent j_role_login j_login_works j_count_eq
   j_count_ge j_no_volume j_http j_counter_delta j_pods_ready j_pods_unready j_pods_unstarted j_token
-  j_marks_current j_verdict
+  j_marks_current j_verdict j_approved_shadow
 )
 
 # ---------------------------------------------------------------------------
@@ -638,8 +654,8 @@ selftest_judges() {
   st_fail "HEAD empty" j_marks_current "" $'stage-S1 abc1234567'
 
   # the verdict: a control counts only when EVERY expectation went red
-  local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" all_reds first_reds
-  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25 N13 N21)"
+  local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7 S8" all_reds first_reds
+  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25 N13 N21 N26)"
   first_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b)"
   st_pass "everything passed, every expectation red" j_verdict "$all_stages" "$all_reds" "" 1
   st_pass "everything passed, without REQUIRE_ALL" j_verdict "$all_stages" "$all_reds" "" 0
@@ -651,13 +667,15 @@ selftest_judges() {
   # skip without REQUIRE_ALL and may not with it.
   local saved_awaiting=("${AWAITING_STAGES[@]}")
   AWAITING_STAGES=(S7)
-  st_pass "an awaiting stage skipped by name" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b S6" "${all_reds/ N13:window N21:resume/}" "S7" 0
-  st_fail "an awaiting stage skipped under REQUIRE_ALL" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b S6" "${all_reds/ N13:window N21:resume/}" "S7" 1
+  st_pass "an awaiting stage skipped by name" j_verdict "${all_stages/ S7/}" "${all_reds/ N13:window N21:resume/}" "S7" 0
+  st_fail "an awaiting stage skipped under REQUIRE_ALL" j_verdict "${all_stages/ S7/}" "${all_reds/ N13:window N21:resume/}" "S7" 1
   AWAITING_STAGES=("${saved_awaiting[@]}")
   st_fail "S6 went red on all but one of N16's expectations" j_verdict "$all_stages" "${all_reds/N16:journal/}" "" 1
   st_fail "S7's resume control never ran" j_verdict "$all_stages" "${all_reds/N21:resume/}" "" 1
-  st_fail "a stage that is not awaiting was skipped" j_verdict "S1 S2 S3b S3c S4 S4b S5a S5b S6 S7" "$all_reds" "S3" 0
-  st_fail "a stage did not pass" j_verdict "S1 S2 S3b S3c S4 S4b S5a S5b S6 S7" "$all_reds" "" 0
+  st_fail "a stage that is not awaiting was skipped" j_verdict "${all_stages/ S3 / }" "$all_reds" "S3" 0
+  st_fail "the approval stage did not pass" j_verdict "${all_stages/ S8/}" "$all_reds" "" 0
+  st_fail "the unauthorized-vote control never ran" j_verdict "$all_stages" "${all_reds/N26:vote/}" "" 1
+  st_fail "the post-quorum write control never ran" j_verdict "$all_stages" "${all_reds/N26:write/}" "" 1
   st_fail "a control never ran (N5)" j_verdict "$all_stages" "${all_reds/N5:actions/}" "" 0
   st_fail "N8 went red on all but its last expectation" j_verdict "$all_stages" "${all_reds/N8:r4b/}" "" 0
   st_fail "N14 went red on one of its two forms" j_verdict "$all_stages" "${all_reds/N14:survive/}" "" 0
@@ -803,7 +821,7 @@ selftest_helpers() {
 # The tables must be consistent: no control without a stage, no stage control without a judge, no judge
 # without a recorded pass AND a recorded fail.
 selftest_tables() {
-  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24 N25" n s j seen="" fns found
+  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24 N25 N26" n s j seen="" fns found
   for s in "${STAGES[@]}"; do
     [[ -v "STAGE_CONTROLS[$s]" ]] || fail "selftest: stage $s has no STAGE_CONTROLS entry"
     seen+=" ${STAGE_CONTROLS[$s]}"
@@ -878,8 +896,43 @@ selftest_admin_login() (
   [[ "$requests" == 1 ]] || fail "selftest: adm retried a 401"
 )
 
+# The same judge reads S8 and N26. The three channel deltas are mutation attempts,
+# configuration revisions and desired-stream publications, in that order.
+j_approved_shadow() {
+  j_same 'approval, lifecycle and current plan' 'APPROVED SHADOW true' "$1" || return 1
+  j_same 'bulk operations and lines' 'bulkChanges=0 lines=0 intentInitiated=0' "$2" || return 1
+  j_count_eq 'commands' "$3" 0 || return 1
+  j_same 'desired attribute heads' "$4" "$5" || return 1
+  j_same 'mutation attempts, configuration revisions and desired publications' '0 0 0' "$6"
+}
+
+TestApprovedIntentRemainsInShadow() {
+  local state='APPROVED SHADOW true' bulk='bulkChanges=0 lines=0 intentInitiated=0' head=0123456789abcdef
+  if [[ " ${STAGES[*]} " != *" S8 "* || " ${AWAITING_STAGES[*]} " == *" S8 "* ]]; then
+    printf '%s\n' '--- FAIL: TestApprovedIntentRemainsInShadow' \
+      '    required S8 evidence is missing: the verdict can pass without checking SHADOW and zero effects after quorum' >&2
+    return 1
+  fi
+  st_pass TestApprovedIntentRemainsInShadow j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 0'
+  st_fail 'S8 missing approval' j_approved_shadow '' "$bulk" 0 "$head" "$head" '0 0 0'
+  st_fail 'S8 left SHADOW' j_approved_shadow 'APPROVED ACTIVE true' "$bulk" 0 "$head" "$head" '0 0 0'
+  st_fail 'S8 active plan' j_approved_shadow 'APPROVED SHADOW false' "$bulk" 0 "$head" "$head" '0 0 0'
+  st_fail 'S8 operation' j_approved_shadow "$state" 'bulkChanges=1 lines=0 intentInitiated=0' 0 "$head" "$head" '0 0 0'
+  st_fail 'S8 line' j_approved_shadow "$state" 'bulkChanges=0 lines=1 intentInitiated=0' 0 "$head" "$head" '0 0 0'
+  st_fail 'S8 command' j_approved_shadow "$state" "$bulk" 1 "$head" "$head" '0 0 0'
+  st_fail 'S8 desired head' j_approved_shadow "$state" "$bulk" 0 "$head" fedcba9876543210 '0 0 0'
+  st_fail 'S8 absent heads' j_approved_shadow "$state" "$bulk" 0 '' '' '0 0 0'
+  st_fail 'S8 mutation attempt' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '1 0 0'
+  st_fail 'S8 revision' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 1 0'
+  st_fail 'S8 publication' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 1'
+  st_fail 'S8 absent channels' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" ''
+  [[ " ${LIFECYCLE_STAGES[*]} " != *" S8 "* ]] || fail 'stamped lifecycle coverage must fit its CI job'
+  printf '%s\n' '--- PASS: TestApprovedIntentRemainsInShadow'
+}
+
 cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
+  TestApprovedIntentRemainsInShadow
   selftest_judges
   selftest_helpers
   selftest_scrub
@@ -1772,7 +1825,7 @@ window_s=$((3 * interval_s + 20))
 # the password is saved before the identity is made, and the member first holds tenant-admin only to author
 # its own role.
 make_owner() {
-  local t="$1" email="intent-rig-owner@$1.test" pw ident tok mf="$state_dir/owner-$1"
+  local t="$1" authorities="${2:-$owner_authorities}" email="intent-rig-owner@$1.test" pw ident tok mf="$state_dir/owner-$1"
   [[ ! -f "$state_dir/owner-$t.done" ]] || return 0
   admin_login
   if [[ -s "$mf" ]]; then
@@ -1793,7 +1846,7 @@ make_owner() {
     "$(jq -n --arg i "$ident" --arg t "$t" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
   [[ -n "$tok" && "$tok" != null ]] || fail "could not enter tenant $t as its owner"
   gql_idem "$um/graphql" "$tok" 'mutation($r:TenantRoleCreateRequest!){createTenantRole(request:$r){token}}' \
-    "$(jq -n --arg t "$owner_role" --argjson a "$owner_authorities" '{r:{token:$t,name:"Intent rig owner",authorities:$a}}')" ||
+    "$(jq -n --arg t "$owner_role" --argjson a "$authorities" '{r:{token:$t,name:"Intent rig owner",authorities:$a}}')" ||
     fail "could not create the owner role in $t"
   adm 'mutation($e:String!,$t:String!,$r:[String!]!){setMembershipRoles(email:$e,tenant:$t,roleTokens:$r){email}}' \
     "$(jq -n --arg e "$email" --arg t "$t" --arg r "$owner_role" '{e:$e,t:$t,r:[$r]}')" >/dev/null ||
@@ -2017,8 +2070,8 @@ judge_channels() {
 # --- the intent ---------------------------------------------------------------------------------------
 
 intent_spec() { # <group>
-  jq -cn --arg g "$1" --arg k "$pin_key" --arg v "$pin_value" --argjson i "$interval_s" \
-    '{target:{groupToken:$g,groupVersion:1},point:{configKey:$k},value:{valueType:"LONG",value:$v},class:"SCHEDULE",ceiling:{maxDevices:100},reconcile:{minIntervalSeconds:$i,maxLinesPerReconcile:50,maxActuationsPerDevicePerDay:4,manualDwellSeconds:3600}}'
+  jq -cn --arg g "$1" --arg k "$pin_key" --arg v "$pin_value" --argjson i "$interval_s" --argjson ceiling "${2:-100}" \
+    '{target:{groupToken:$g,groupVersion:1},point:{configKey:$k},value:{valueType:"LONG",value:$v},class:"SCHEDULE",ceiling:{maxDevices:$ceiling},reconcile:{minIntervalSeconds:$i,maxLinesPerReconcile:50,maxActuationsPerDevicePerDay:4,manualDwellSeconds:3600}}'
 }
 
 # publish_intent <token> <group>: create and publish as the owner; prints nothing, fails loudly.
@@ -2026,7 +2079,7 @@ publish_intent() {
   local digest life
   enter_owner "$tenant_a"
   digest="$(aq 'mutation($r:IntentCreateRequest!){createIntent(request:$r){draftDigest}}' \
-    "$(jq -n --arg t "$1" --arg s "$(intent_spec "$2")" '{r:{token:$t,name:"Intent rig shadow",spec:$s}}')" | jq -r '.createIntent.draftDigest // empty')" ||
+    "$(jq -n --arg t "$1" --arg s "$(intent_spec "$2" "${3:-100}")" '{r:{token:$t,name:"Intent rig shadow",spec:$s}}')" | jq -r '.createIntent.draftDigest // empty')" ||
     fail "createIntent $1"
   [[ -n "$digest" ]] || fail "createIntent $1 returned no draft digest"
   life="$(aq 'mutation($t:String!,$d:String!){publishIntent(token:$t,draftDigest:$d){lifecycle}}' \
@@ -2459,6 +2512,9 @@ s7_disabled_does_not_tick() {
 mode=clean
 draft_before=""
 
+# shellcheck source=lib/intent-review-rig.sh
+. "$repo_root/hack/lib/intent-review-rig.sh"
+
 prepare_session() {
   need kubectl; need jq; need curl; need openssl; need sha256sum
   [[ -x "$dcctl" ]] || fail "no dcctl at $dcctl: run 'up' first"
@@ -2489,6 +2545,7 @@ cmd_run() {
   if want S5b; then s5b_secrets_lost; fi
   if want S6; then s6_shadow_and_retire; fi
   if want S7; then s7_disabled_does_not_tick; fi
+  if want S8; then s8_promotion_review; fi
   say "RUN COMPLETE: every clean judge was green. 'control' must now show each one can fail, then 'verdict'."
 }
 
@@ -2518,6 +2575,7 @@ cmd_control() {
   ensure_enabled
   if want S6; then s6_shadow_and_retire; fi
   if want S7; then s7_disabled_does_not_tick; fi
+  if want S8; then s8_promotion_review; fi
   say "CONTROL COMPLETE: every planted defect turned its judge red."
 }
 
@@ -2609,5 +2667,19 @@ all)
   cmd_control
   cmd_verdict
   ;;
-*) fail "usage: $0 up|run|control|verdict|all|down|selftest" ;;
+stamped-lifecycle)
+  [[ -n "${DC_RIG_STAMPED_TAG:-}" && -z "$only_stages" ]] || fail 'stamped-lifecycle requires a stamped candidate and the entire lifecycle walk'
+  # The candidate job predates S8 and cannot stay up for a genuine 24-hour window. Keep
+  # its S1–S7 gate intact and explicitly limit its verdict to the activation-closed build.
+  STAGES=("${LIFECYCLE_STAGES[@]}")
+  cmd_up
+  cmd_run
+  enter "$tenant_a"
+  green 'activation is closed on the stamped candidate' j_same 'activation served' 'false' \
+    "$(aq '{intentActuationPolicy{activationServed}}' | jq -r '.intentActuationPolicy.activationServed')"
+  cmd_control
+  say 'STAMPED LIFECYCLE VERDICT (S1–S7). The full manual verdict also requires S8 and N26.'
+  cmd_verdict
+  ;;
+*) fail "usage: $0 up|run|control|verdict|all|stamped-lifecycle|down|selftest" ;;
 esac
