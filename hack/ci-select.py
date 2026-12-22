@@ -986,9 +986,9 @@ MIGRATION_ROOTS = [
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
 # real-Postgres suite runs in replay-fleet outside MIGRATION_ROOTS. That suite exercises core/approval through
 # fleet/commitpoint, and fleet/provider's chart-login test applies the grants in the fleet chart
-# README. hack/** (migration-diff.sh,
-# check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
-# go.mod/go.sum already run everything, so they need no row here.
+# README. hack/** (migration-diff.sh, witnesses/*.txt, check-duplicate-indexes.sh,
+# docker-pull.sh, go-mod-download.sh), .github/**, go.work and every go.mod/go.sum already
+# run everything, so they need no row here.
 MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**",
                     "deploy/helm/devicechain-fleet/README.md"]
 
@@ -2179,6 +2179,9 @@ def self_test():
                 expect(mig("deploy/helm/devicechain-fleet/README.md"), "the fleet chart README holds the grants the fleet Postgres suite applies")
                 expect(mig("backend/fleet/provider/postgres_test.go"), "a fleet package change selects the matrices, including replay-fleet")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
+                witnesses = select(ws, ["hack/witnesses/claims-journal.txt"], g)
+                expect(witnesses.full and witnesses.migrations,
+                       "a PostgreSQL witness list alone selects the same jobs as migration-diff.sh")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.
                 expect(not mig("backend/core/deep/d.go"), "a non-root's test import does NOT run them")
