@@ -6,11 +6,13 @@ package iam
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func lostParticipation(context.Context, string, string) cr.Census {
@@ -52,7 +54,11 @@ func checkPostCommitRecovery(t *testing.T, c *Coordinator, in ControlRequest) {
 	require.Nil(t, decision.DeviceHoldAck)
 	require.Nil(t, decision.CommandHoldAck)
 
-	ExpireLeaseForTest(t, c.store)
+	// The decision released the lease, so a replacement need not wait.
+	var released journalRequest
+	require.NoError(t, db.Take(&released).Error)
+	require.Empty(t, released.LeaseOwner)
+	require.Nil(t, released.LeaseUntil)
 	c = testCoordinator(NewStore(c.store.db))
 	c.worker = "replacement"
 	c.scan = lostParticipation
@@ -99,6 +105,41 @@ func checkPostCommitRecovery(t *testing.T, c *Coordinator, in ControlRequest) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, p.Revision)
 	require.Equal(t, control.ModeEnforce, p.Requested)
+}
+
+// A return can find the loss while a worker is still collecting. Recording the
+// decision takes that worker's live lease away.
+func TestDeliveryRecoveryRevokesTheLease(t *testing.T) {
+	c, in := placedCoordinatorFixture(t)
+	ctx := t.Context()
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	for range 3 {
+		require.NoError(t, c.Resume(ctx))
+	}
+	db := c.store.sys(ctx)
+	var row journalRequest
+	require.NoError(t, db.Take(&row).Error)
+	generation, err := claimJournalLease(db, row.key(), c.worker, 0, time.Minute)
+	require.NoError(t, err)
+	leased := func() error {
+		return c.withLeasedRequest(ctx, row, generation, func(*gorm.DB, ControlAdmissionPolicyRevision, time.Time) error { return nil })
+	}
+	require.NoError(t, leased())
+
+	other := testCoordinator(NewStore(c.store.db))
+	other.worker, other.scan = "other", lostParticipation
+	back := in
+	back.Target, back.RequestID = control.ModeShadow, "return"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	queued, err := other.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", queued.Phase)
+
+	require.ErrorIs(t, leased(), gorm.ErrRecordNotFound)
+	require.NoError(t, db.Take(&row).Error)
+	require.Empty(t, row.LeaseOwner)
+	require.Nil(t, row.LeaseUntil)
 }
 
 func TestCompletedDeliveryRecovery(t *testing.T) {

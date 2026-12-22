@@ -347,8 +347,8 @@ func TestOwnerStateNeedsRecoveryInThisBuild(t *testing.T) {
 			state.prepare(t, armed)
 			ctx := t.Context()
 			db := armed.store.sys(ctx)
-			rows := func() (out [5]int64) {
-				for i, model := range []any{&journalRequest{}, &journalReceipt{}, &activationEvent{}, &pendingReturn{}, &ControlAdmissionPolicyRevision{}} {
+			rows := func() (out [6]int64) {
+				for i, model := range []any{&journalRequest{}, &journalReceipt{}, &activationEvent{}, &pendingReturn{}, &ControlAdmissionPolicyRevision{}, &deliveryRecovery{}} {
 					require.NoError(t, db.Model(model).Count(&out[i]).Error)
 				}
 				return out
@@ -1168,6 +1168,37 @@ func TestRecoveryRefusesOldWriters(t *testing.T) {
 			c = testCoordinator(c.store)
 			require.Error(t, c.Resume(ctx))
 			status, err = c.Request(ctx, back)
+			require.NoError(t, err)
+			require.Equal(t, queued, status)
+
+			// The overlap can also start after ENFORCE completed. The return
+			// itself must then find the loss: nothing has fenced the release.
+			c, in = placedCoordinatorFixture(t)
+			_, err = c.Request(ctx, in)
+			require.NoError(t, err)
+			for range 6 {
+				require.NoError(t, c.Resume(ctx))
+			}
+			db := c.store.sys(ctx)
+			var decisions int64
+			require.NoError(t, db.Model(&deliveryRecovery{}).Count(&decisions).Error)
+			require.Zero(t, decisions)
+			c.scan = overlap
+			queued, err = c.Request(ctx, back)
+			require.NoError(t, err)
+			require.Equal(t, "QUEUED", queued.Phase)
+			require.True(t, queued.Fenced)
+			require.Contains(t, queued.Blockers, deliveryRecoveryBlocker)
+			var epochs []journalRequest
+			require.NoError(t, db.Find(&epochs).Error)
+			require.Len(t, epochs, 1, "an unfenced return opened its own epoch")
+			require.Equal(t, completeActivation, epochs[0].Phase)
+			var decision deliveryRecovery
+			require.NoError(t, db.Take(&decision).Error)
+			require.Equal(t, epochs[0].Epoch, decision.Epoch)
+			// The fence outlives the overlap and the process.
+			c = testCoordinator(NewStore(c.store.db))
+			status, err = c.Status(ctx, in.Tenant)
 			require.NoError(t, err)
 			require.Equal(t, queued, status)
 
