@@ -459,13 +459,14 @@ func heldPullPage(t *testing.T, size int, includeFree bool) (*Api, context.Conte
 	require.NoError(t, db.Order("id").Find(&commands).Error)
 	// Paging past 2*MaxPullBatch held claims is slow under -race. Give the
 	// evidence production's lifetimes rather than the fixture's: verdicts live
-	// for the full dispatchVerdictFreshness the dispatch worker grants, and the
+	// for the dispatchVerdictFreshness the dispatch worker grants (ten times over, so a
+	// paging pull on a loaded runner cannot outlast the verdict it is about to use), and the
 	// floor is restamped just before the pull, as its own worker would.
 	api.ControlEvidence = readerFunc(func(_ context.Context, devices []string) (ControlEvidenceAnswer, error) {
 		decisions := make(map[string]control.Decision)
 		for _, device := range devices {
 			at := time.Now().UTC()
-			v := commandControlVerdict{ReadAt: at, RefreshAfter: at.Add(dispatchVerdictFreshness), Generation: 7, CoverageEpoch: 4,
+			v := commandControlVerdict{ReadAt: at, RefreshAfter: at.Add(10 * dispatchVerdictFreshness), Generation: 7, CoverageEpoch: 4,
 				Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
 			stampReadinessDecision(&v)
 			decisions[device] = v.Decision
