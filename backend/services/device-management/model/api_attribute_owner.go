@@ -127,7 +127,7 @@ func (api *Api) scopedAttributeWrite(tx *gorm.DB, kind, scope string, id uint) (
 	if err := tx.Select("id").First(&Device{}, id).Error; err != nil {
 		return nil, err
 	}
-	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+	active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +475,7 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 		if state != nil && state.caller != nil {
 			active = *state.activation
 		} else {
-			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+			active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return nil, err
 			}

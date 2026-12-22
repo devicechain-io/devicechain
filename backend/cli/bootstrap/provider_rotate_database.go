@@ -63,7 +63,11 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		if errors.Is(err, provider.ErrAdoptionKeyLogging) || errors.Is(err, provider.ErrRuntimePasswordUnknown) || errors.Is(err, provider.ErrRuntimeSessionsHeld) {
 			return err
 		}
-		if err != nil || !x.acceptsPassword(switched, apply) {
+		if err != nil {
+			// The rotation names the failed step in text without a secret.
+			return errors.Join(err, errRotateDB)
+		}
+		if !x.acceptsPassword(switched, apply) {
 			return errRotateDB
 		}
 		if switched {

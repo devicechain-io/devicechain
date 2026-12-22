@@ -220,7 +220,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		var active control.Activation
 		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
 			var err error
-			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+			active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return err
 			}

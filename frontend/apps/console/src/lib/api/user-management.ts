@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the user-management service (ADR-008 RBAC).
-import { gql, resolveAuthToken } from '@devicechain/client';
+import { gql, requestLogout, resolveAuthToken } from '@devicechain/client';
 import { graphql } from '@/gql/user-management';
 import type {
   LoginMutation,
@@ -273,25 +273,8 @@ const LOGOUT = graphql(`
   }
 `);
 
-export async function logout(token: string): Promise<string | null> {
-  const data = await gql('user-management', LOGOUT, { token }, { anonymous: true });
-  if (!data.logout) throw new Error('The server did not confirm the sign-out');
-  return providerSignOutTarget(data.logout.providerSignOutUrl ?? null);
-}
-
-/**
- * The provider sign-out address the server answered, if it is one a browser may be sent
- * to: an absolute http(s) URL. Anything else (a `javascript:` URL, a relative path) is
- * dropped rather than navigated to, so a malformed answer degrades to signing out here only.
- */
-export function providerSignOutTarget(raw: string | null): string | null {
-  if (!raw) return null;
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
-  } catch {
-    return null;
-  }
+export function logout(tokens: readonly string[]): Promise<string | null> {
+  return requestLogout(LOGOUT, tokens);
 }
 
 // ── Current tenant (authenticated) ──────────────────────────────────────

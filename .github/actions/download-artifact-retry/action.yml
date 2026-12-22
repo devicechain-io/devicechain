@@ -1,0 +1,18 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Download one artifact with a visibility retry
+description: Retry when the pinned downloader cannot yet see the named artifact.
+inputs:
+  bundle:
+    description: Entry point of the pinned actions/download-artifact checkout
+    required: true
+  name:
+    description: Exact artifact name
+    required: true
+  path:
+    description: Download directory
+    required: true
+runs:
+  using: node24
+  main: download.mjs

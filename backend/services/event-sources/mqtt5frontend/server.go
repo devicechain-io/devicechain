@@ -80,7 +80,7 @@ type Server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
-	// nil in a build that cannot enforce: no downlink then waits for a policy answer.
+	// nil in a build that cannot enforce: no downlink or CONNECT then waits for a policy answer.
 	downlinkModes      *downlinkModes
 	downlinkAckTimeout time.Duration // downlinkAckTimeout; a test shortens it
 
@@ -445,11 +445,12 @@ func (s *Server) Close() {
 
 // register makes c the owner of its client id, taking the session over from an older connection on
 // this replica (0x8E). It returns the CONNACK reason: success, 0x88 when the replica cannot admit
-// (closing, not serving, or no compatible authorization responder), or 0x97 when a suffix,
-// tenant or tracking quota is spent.
+// (closing, not serving, no compatible authorization responder, or a policy answer that has run
+// out), or 0x97 when a suffix, tenant or tracking quota is spent.
 func (s *Server) register(c *conn, clientID string) byte {
 	s.mu.Lock()
-	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil || (s.nc != nil && !s.routeReadyLocked()) {
+	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil ||
+		(s.nc != nil && !s.routeReadyLocked()) || !c.admissionCurrent() {
 		s.mu.Unlock()
 		return packets.ConnackServerUnavailable
 	}

@@ -84,6 +84,10 @@ func (c *CalloutResponder) ServeStampedFrontend(seed, frontendPublic string, loo
 // confirm it costs no CONNECT: it is logged and the doors stay up. Tests set it.
 var policyRouteRequired = control.Enforced
 
+// sessionExclusionRequired is whether a CONNECT must pass the tenant's control policy and MQTT5
+// route (CheckMQTT5Session) before it is granted. Tests set it.
+var sessionExclusionRequired = control.Enforced
+
 // policyRouteFault stands in for a broker that will not confirm the policy route. Tests only.
 var policyRouteFault func() error
 
@@ -445,7 +449,7 @@ func (c *CalloutResponder) authorizeFrontendGrant(ctx context.Context, in messag
 		}
 	}
 	checkToken := func(ctx context.Context, token string) error {
-		if control.Enforced {
+		if sessionExclusionRequired {
 			gate, ok := tokenStatus.(frontendPolicy)
 			if !ok || gate.CheckMQTT5Session(ctx) != nil {
 				return errors.New("MQTT 5 session exclusion unavailable")

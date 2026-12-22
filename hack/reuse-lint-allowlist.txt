@@ -506,7 +506,7 @@ unbounded-in-list backend/services/device-management/model/api_alarm_suppression
 unbounded-in-list backend/services/device-management/model/api_alarm_suppression_read.go Api.AlarmSuppressionWindowsSearch 1
 unbounded-in-list backend/services/device-management/model/api_asset_hierarchy.go Api.clearAssetParentOn 1
 unbounded-in-list backend/services/device-management/model/api_attribute_control_version.go attributeControlVersion.readScopes 3
-unbounded-in-list backend/services/device-management/model/api_attribute_orphans.go deleteAttributeOrphanBatch 2
+unbounded-in-list backend/services/device-management/model/api_attribute_orphans.go Api.deleteAttributeOrphanBatch 2
 unbounded-in-list backend/services/device-management/model/api_control_claims.go Api.SweepExpiredControlClaims 1
 unbounded-in-list backend/services/device-management/model/api_control_coverage.go Api.ControlClaimScopeStates 1
 unbounded-in-list backend/services/device-management/model/api_control_coverage.go controlCoverageForHead 2

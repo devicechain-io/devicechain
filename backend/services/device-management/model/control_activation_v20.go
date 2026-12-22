@@ -133,7 +133,11 @@ func (api *Api) AnswerControlOperation(ctx context.Context, process *controljour
 		return nil, errControlDeferred
 	}
 	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) {
-		return api.ApplyControlOperation(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.TenantId)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return api.ApplyControlOperation(bound, op)
 	})
 }
 
@@ -142,7 +146,11 @@ func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.Owne
 		return nil, errControlDeferred
 	}
 	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) {
-		return api.applyDelivery(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.Binding().TenantId)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return api.applyDelivery(bound, op)
 	})
 }
 

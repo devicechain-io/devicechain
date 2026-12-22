@@ -434,7 +434,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 119 40 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 123 41 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -605,7 +605,6 @@ stage_claims_journal() {
   # test would otherwise leave a successful empty run, and refuse any skip, subtests included.
   claims_major=16
   if [ "$LAUNCH" = operand ]; then claims_major=17; fi
-
   # The owner tests exist only under the claimsfixture tag. Their names, unit and PostgreSQL, come
   # from the list hack/go-race.sh also uses, which must be exactly what the tag compiles.
   # shellcheck source=hack/lib/claims-fixture.sh
@@ -622,6 +621,12 @@ stage_claims_journal() {
   run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
   claims_witnesses replacement-preflight
   run_claims_tests backend/services/device-management . integration '^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres$' "${witness_names[@]}"
+
+  echo "==> Checking AI provider credential pairing on PostgreSQL $claims_major"
+  run_claims_tests backend/services/ai-inference ./model integration '^TestProviderCreateHidesRowUntilKeyCommitPG$' \
+    TestProviderCreateHidesRowUntilKeyCommitPG
+  run_claims_tests backend/services/ai-inference ./inference integration '^TestResolveProviderCredentialPairPG$' \
+    TestResolveProviderCredentialPairPG
 
   echo "==> Checking notification channel credentials on PostgreSQL $claims_major"
   claims_witnesses notification-channel-pair

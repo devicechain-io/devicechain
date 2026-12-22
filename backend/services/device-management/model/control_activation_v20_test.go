@@ -71,7 +71,7 @@ func activationForTest(e *postEnv) (control.Activation, error) {
 	var active control.Activation
 	err := e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		active, err = attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
+		active, err = e.api.attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
 		return err
 	})
 	return active, err
@@ -166,7 +166,7 @@ func TestOwnerRefusesACallersTransaction(t *testing.T) {
 func TestCleanupRequiresCurrentPlacement(t *testing.T) {
 	e := claimsPost(t)
 	run := func(route rdb.EvidencePlacement) error {
-		return e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error { return markAttributeCleanup(tx, route) })
+		return e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error { return e.api.markAttributeCleanup(tx, route) })
 	}
 	require.NoError(t, run(e.api.RDB.EvidencePlacementOf(e.ctx)))
 	for name, route := range map[string]rdb.EvidencePlacement{
