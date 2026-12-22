@@ -44,6 +44,9 @@ func countQueries(t *testing.T, api *Api) *stmtCounter {
 	t.Helper()
 	c := &stmtCounter{}
 	record := func(tx *gorm.DB) {
+		if tx.DryRun {
+			return
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.sql = append(c.sql, tx.Statement.SQL.String())

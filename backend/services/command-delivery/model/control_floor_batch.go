@@ -68,7 +68,7 @@ func (api *Api) syncEnforcingFloors(ctx context.Context, group int, scan *contro
 		return err
 	}
 	var passErr error
-	first := true
+	pass := tenantPass{after: &scan.enforcing}
 	for page := range slices.Chunk(due, dispatchFloorPage) {
 		if err := readCtx.Err(); err != nil {
 			return errors.Join(passErr, err)
@@ -99,13 +99,7 @@ func (api *Api) syncEnforcingFloors(ctx context.Context, group int, scan *contro
 		} else if err != nil && tenants == nil && readCtx.Err() != nil {
 			over = 0 // The pass ended before the page's first read.
 		}
-		if first {
-			over = max(over, 1)
-		}
-		first = false
-		if over > 0 {
-			scan.enforcing = page[over-1]
-		}
+		pass.advance(page, over)
 		// Let later pages use the remaining budget.
 		passErr = errors.Join(passErr, err)
 	}

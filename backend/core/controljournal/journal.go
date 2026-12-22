@@ -573,8 +573,22 @@ type DispatchCommandLocator struct {
 
 func (DispatchCommandLocator) TableName() string { return "commands" }
 
-// DispatchCommandLocators discovers active commands and commands missing a legacy enqueue receipt.
-func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after uint, limit int, active []string) ([]DispatchCommandLocator, error) {
+// DispatchCommandUpperID freezes the end of one shard sweep. The system
+// query reads only the high key, including terminal and deleted commands,
+// so the primary key suffices even when no command needs work.
+func (j *Journal) DispatchCommandUpperID(ctx context.Context, group int) (uint, error) {
+	db := j.evidenceStore(core.WithSystemContext(ctx), group)
+	if db == nil {
+		return 0, ErrStoreUnavailable
+	}
+	var upper uint
+	err := db.Model(&DispatchCommandLocator{}).Select("COALESCE(MAX(id), 0)").Scan(&upper).Error
+	return upper, err
+}
+
+// DispatchCommandLocators discovers active commands and commands missing a legacy enqueue receipt
+// in the half-open range (after, through].
+func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after, through uint, limit int, active []string) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
@@ -584,27 +598,45 @@ func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after 
 			StageCommandEnqueue)
 	var page []DispatchCommandLocator
 	err := db.Select("id", "tenant_id").
-		Where("deleted_at IS NULL AND id > ?", after).
+		Where("deleted_at IS NULL AND id > ? AND id <= ?", after, through).
 		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
 		Order("id").Limit(limit).Find(&page).Error
 	return page, err
 }
 
-// EnforcingDispatchLocators takes one bounded snapshot per tick. Rank before
-// limiting so one campaign cannot fill the page ahead of another tenant's
-// first command. Missing verdicts come first, then the earliest expiry. A verdict
+// EnforcingDispatchLocators takes one bounded snapshot per tick. Rotate
+// tenants after the shard cursor within each rank BEFORE limiting, so even
+// a full page of stalled tenants cannot hide the next tenant. Within each
+// tenant missing verdicts come first, then the earliest expiry. A verdict
 // for another dispatch state, placement, incarnation, activation or floor counts as
 // missing, and one that lasts beyond keep is left out. So is a tenant whose floor was
 // never synced: the worker cannot ask about it yet.
 // These are scheduling hints only. The tenant worker rechecks the full key,
 // effect, activation and floor before reusing any stored decision.
-func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit int, active []string, keep time.Time) ([]DispatchCommandLocator, error) {
+func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group int, after string, limit int, active []string, keep time.Time) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
 	}
+	// No tenant can contribute more than limit rows. Keep its earliest
+	// expiries with a bounded top-N sort before computing the round ranks.
+	// SQLite lacks LATERAL, so tests there rank the equivalent full set.
+	join := "JOIN due d ON d.tenant_id = t.tenant_id"
+	args := []any{control.ModeEnforce, active, keep, control.ModeEnforce, after, limit, after, limit}
+	if db.Dialector.Name() == "postgres" {
+		join = `CROSS JOIN LATERAL (
+			SELECT tenant_id, id, refresh_after FROM due WHERE tenant_id = t.tenant_id
+			ORDER BY refresh_after NULLS FIRST, id LIMIT ?
+		) d`
+		args = append(args, limit)
+	}
 	var page []DispatchCommandLocator
-	err := db.Raw(`SELECT c.tenant_id, c.id FROM control_admission_policies p
+	// Seek twice on the policy key instead of sorting the whole shard by
+	// tenant_id <= after. The second range fills only the remaining slots.
+	// A scalar probe stops at the first due command via the tenant/status
+	// index. Limit tenants before ranking their commands, in one snapshot.
+	err := db.Raw(`WITH due AS NOT MATERIALIZED (
+		SELECT c.tenant_id, c.id, v.refresh_after FROM control_admission_policies p
 		JOIN commands c ON c.tenant_id = p.tenant_id
 		LEFT JOIN control_activation_identities i ON i.tenant_id = p.tenant_id
 		JOIN command_control_floors f ON f.tenant_id = p.tenant_id AND f.synced_at IS NOT NULL
@@ -616,8 +648,18 @@ func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group, limit in
 			AND v.generation = f.generation AND v.coverage_epoch = f.coverage_epoch AND v.source_epoch = f.source_epoch
 		WHERE p.effective = ? AND c.deleted_at IS NULL AND c.status IN ?
 			AND (v.refresh_after IS NULL OR v.refresh_after <= ?)
-		ORDER BY row_number() OVER (PARTITION BY c.tenant_id ORDER BY v.refresh_after NULLS FIRST, c.id),
-			v.refresh_after NULLS FIRST, c.id LIMIT ?`, control.ModeEnforce, active, keep, limit).Scan(&page).Error
+	), eligible AS NOT MATERIALIZED (
+		SELECT p.tenant_id FROM control_admission_policies p WHERE p.effective = ?
+			AND (SELECT 1 FROM due WHERE tenant_id = p.tenant_id LIMIT 1) = 1
+	), ahead AS MATERIALIZED (
+		SELECT tenant_id FROM eligible WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?
+	), wrapped AS (
+		SELECT tenant_id FROM eligible WHERE tenant_id <= ? ORDER BY tenant_id LIMIT (? - (SELECT count(*) FROM ahead))
+	)
+	SELECT d.tenant_id, d.id FROM (SELECT tenant_id FROM ahead UNION ALL SELECT tenant_id FROM wrapped) t
+	`+join+`
+	ORDER BY row_number() OVER (PARTITION BY d.tenant_id ORDER BY d.refresh_after NULLS FIRST, d.id),
+		d.tenant_id <= ?, d.tenant_id LIMIT ?`, append(args, after, limit)...).Scan(&page).Error
 	return page, err
 }
 
@@ -628,14 +670,20 @@ type dispatchVerdictTenant struct {
 func (dispatchVerdictTenant) TableName() string { return "command_control_verdicts" }
 
 // StaleDispatchVerdictTenants returns the owning tenant once per row in the bounded expiry page.
-func (j *Journal) StaleDispatchVerdictTenants(ctx context.Context, group int, cutoff time.Time, limit int) ([]string, error) {
+// Skip locked rows here too, so even a whole page of locked tenants cannot hide the next one.
+// These locks end with the statement. The tenant-scoped delete must lock and check expiry again.
+func (j *Journal) StaleDispatchVerdictTenants(ctx context.Context, group int, cutoff time.Time, limit int, skip []string) ([]string, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
 	}
 	var tenants []string
-	err := db.Model(&dispatchVerdictTenant{}).Where("refresh_after < ?", cutoff).
-		Order("refresh_after").Limit(limit).Pluck("tenant_id", &tenants).Error
+	query := db.Model(&dispatchVerdictTenant{}).Where("refresh_after < ?", cutoff)
+	if len(skip) != 0 {
+		query = query.Where("tenant_id NOT IN ?", skip)
+	}
+	err := query.Order("refresh_after").Limit(limit).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Pluck("tenant_id", &tenants).Error
 	return tenants, err
 }
 
