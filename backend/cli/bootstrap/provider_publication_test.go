@@ -51,7 +51,9 @@ func TestProviderSliceCompleteness(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.Create(ctx, second, metav1.CreateOptions{})
 	require.NoError(t, err)
-	check := func() error { return f.r.endpointSlices(ctx, providerService, &inv) }
+	check := func() error {
+		return f.r.endpointSlices(ctx, providerService, &inv, func(*v1.Pod) error { return nil })
+	}
 	require.NoError(t, check())
 	yes := true
 	second.Endpoints[0].Conditions.Terminating = &yes
@@ -102,12 +104,9 @@ func TestProviderReplacementTemplate(t *testing.T) {
 			case "after":
 				f.afterOpen = replace
 			case "deployed":
-				// Refused, but the console an earlier run completed stays up.
+				// A serving pod that is not the published one closes the console.
 				f.judge("")
 				replace()
-				require.ErrorContains(t, f.run(), "template")
-				require.NoError(t, f.r.exposure(ctx, 2))
-				return
 			case "replicaset":
 				f.afterProbe = func() {
 					sets := f.k.AppsV1().ReplicaSets("fleet")
@@ -259,32 +258,11 @@ func TestProviderRecheckKeepsALiveConsole(t *testing.T) {
 	})
 }
 
-// A console an earlier run completed is not this run's to take back. Whatever
-// check fails, both routes stay, nothing is written and the next run passes.
-func TestProviderFailedRecheckKeepsRoutes(t *testing.T) {
+// Stopping short of a completed receipt, or of reading a route at all, are the
+// two edges of the rule in TestProviderRecheck.
+func TestProviderRecheckEdges(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
-	for bad, want := range map[string]string{
-		"adoption": "adoption", "receipt": "finalization", "awaiting": "private rollout ready",
-		"one": "provider-1", "issuer": "issuer endpoint refused", "https": "Gateway HTTPS",
-	} {
-		t.Run(bad, func(t *testing.T) {
-			f := newRolloutFixture(t, h)
-			f.judge("")
-			writes := len(f.writes)
-			f.bad = bad
-			err := f.run()
-			require.ErrorContains(t, err, want)
-			require.ErrorContains(t, err, "left both routes in place")
-			require.False(t, err == ErrAwaitingEnrollment, "a failure passed for the planned stop")
-			require.Len(t, f.writes, writes)
-			require.NoError(t, f.r.exposure(t.Context(), 2))
-			require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
-			f.bad = ""
-			f.judge("")
-			require.Len(t, f.writes, writes)
-		})
-	}
 	t.Run("unreadable route", func(t *testing.T) {
 		f := newRolloutFixture(t, h)
 		f.judge("")

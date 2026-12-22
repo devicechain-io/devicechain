@@ -353,6 +353,26 @@ func TestProviderUninstallWithdrawalBeforePreflight(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err), "issuer still public")
 }
 
+// The guide tells an operator to delete a verified route by hand when dcctl
+// cannot close it. The uninstall that follows must accept that.
+func TestProviderUninstallAfterManualClosure(t *testing.T) {
+	for name, closed := range map[string][]int{"issuer": {0}, "console": {1}, "both": {0, 1}} {
+		t.Run(name, func(t *testing.T) {
+			f := publishedForRemoval(t)
+			for _, i := range closed {
+				target := f.r.routes[i]
+				require.NoError(t, f.d.Tracker().Delete(target.gvr, "fleet", target.name))
+			}
+			require.NoError(t, f.remove())
+			for _, target := range f.r.routes {
+				_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+				require.True(t, apierrors.IsNotFound(err), target.name)
+			}
+			require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+		})
+	}
+}
+
 func TestProviderUninstallUnacknowledgedRoute(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))

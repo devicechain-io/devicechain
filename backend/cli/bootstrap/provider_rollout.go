@@ -259,7 +259,11 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 		report = r.adoption(ctx, run.inputs, keys[r.p.Project])
 	}
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
-		return adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
+		err := adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
+		if report.RowSecurityOff {
+			return contradicts(err)
+		}
+		return err
 	}
 	// Run after the offline proof, which refuses even our own runtime
 	// sessions. Recheck on resume and before publication, never bootstrap.
@@ -313,8 +317,13 @@ func (r *providerRollout) until(ctx context.Context, check func(context.Context)
 		if err := r.guard(ctx); err != nil {
 			return false, err
 		}
-		last = check(ctx)
-		return last == nil, nil
+		e := check(ctx)
+		// A later read that never happened does not take back what an
+		// earlier one found.
+		if e == nil || !contradicted(last) || !unreadable(e) && ctx.Err() == nil {
+			last = e
+		}
+		return e == nil, nil
 	})
 	if err != nil && last != nil {
 		return last
@@ -385,18 +394,24 @@ func (r *providerRollout) run(ctx context.Context) (err error) {
 	}
 	if published {
 		// Close what an unfinished publication opened. A console that an earlier run
-		// completed keeps serving: a failed recheck, such as a lost database connection
-		// from the operator host, must not sign its users out. Report it instead. The
-		// error is wrapped, so it can never pass for the planned enrollment stop.
+		// completed closes only when this run read something that contradicts the
+		// publication. An absent finalization receipt does. A check that could not
+		// finish, such as a lost database connection from the operator host, must not
+		// sign its users out, so report it instead. Both returns wrap the error, so it
+		// can never pass for the planned enrollment stop.
 		defer func() {
 			if err == nil {
 				return
 			}
-			if verified {
-				err = fmt.Errorf("published console failed its recheck and dcctl left both routes in place. Fix the cause and repeat install, or close them with provider uninstall: %w", err)
+			if verified && !contradicted(err) && !errors.Is(err, ErrAwaitingEnrollment) {
+				err = fmt.Errorf("published console recheck did not finish. Nothing it read contradicts the publication, so dcctl left both routes in place. Fix the cause and repeat install, or close them with provider uninstall: %w", err)
 				return
 			}
-			err = errors.Join(err, r.withdraw(ctx))
+			open := r.withdraw(ctx)
+			if verified && open == nil {
+				err = fmt.Errorf("published console no longer matches its publication, so dcctl closed both routes: %w", err)
+			}
+			err = errors.Join(err, open)
 		}()
 	}
 	if r.proof, err = r.gateway(ctx); err != nil {
@@ -452,7 +467,7 @@ func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(conte
 	r.workload = inventory.publishedDigest()
 	if r.phase == providerPublishPhase {
 		if err := inventory.matchesPublication(r.record.Workload); err != nil {
-			return err
+			return contradicts(err)
 		}
 	}
 	for _, service := range []providerInventory{inventory.identity, inventory.console} {
@@ -582,7 +597,7 @@ func (r *providerRollout) boundary(ctx context.Context, open int) error {
 			t := r.routes[i]
 			obj, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
 			if e != nil || !r.routeOwner(obj, i) {
-				return fmt.Errorf("%s route ownership or configuration changed", t.name)
+				return refuse(e, fmt.Errorf("%s route ownership or configuration changed", t.name))
 			}
 			if err = r.accepted(obj, i, g); err != nil {
 				return err
@@ -640,7 +655,7 @@ func (r *providerRollout) unchanged(ctx context.Context, inventory privateInvent
 		return errors.New("provider endpoint replaced after private verification")
 	}
 	if inventory.digest() != now.digest() {
-		return errors.New("provider workload or immutable inputs changed after private verification")
+		return contradicts(errors.New("provider workload or immutable inputs changed after private verification"))
 	}
 	if open == 0 {
 		if err := r.backendTLS(ctx, r.proof); err != nil {

@@ -47,6 +47,10 @@ type rolloutFixture struct {
 	afterOpen    func()
 	// checks replaces the simulated database verification.
 	checks func(context.Context, bool) error
+	// serving replaces the simulated Gateway requests of a published console.
+	serving func(context.Context) error
+	// ctx is the context of the next run. The default is the test's.
+	ctx context.Context
 }
 
 func testCondition(name string) map[string]any {
@@ -376,6 +380,11 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 			if f.bad == "https" {
 				return errors.New("Gateway HTTPS failed")
 			}
+			if f.serving != nil {
+				if err := f.serving(ctx); err != nil {
+					return err
+				}
+			}
 			f.https = true
 		}
 		return nil
@@ -413,15 +422,19 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 		}
 		return nil
 	}
-	if err := r.inspect(f.t.Context()); err != nil {
+	ctx := f.ctx
+	if ctx == nil {
+		ctx = f.t.Context()
+	}
+	if err := r.inspect(ctx); err != nil {
 		return err
 	}
 	if r.phase == providerObserverPhase {
-		if err := r.exposure(f.t.Context(), 0); err != nil {
+		if err := r.exposure(ctx, 0); err != nil {
 			return err
 		}
 	}
-	return r.run(f.t.Context())
+	return r.run(ctx)
 }
 
 func (f *rolloutFixture) judge(want string) {

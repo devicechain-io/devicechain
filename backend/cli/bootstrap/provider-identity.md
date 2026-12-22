@@ -383,13 +383,45 @@ boundary immediately. Verify the old process has stopped before recovering
 the lease and retrying. Inspect both routes and Helm history. Never roll back
 or delete a pending record to force progress. A completed publication is
 rechecked in place. dcctl waits up to a minute for pods that are being
-replaced. A failed recheck reports the cause and leaves both routes in place,
-because a lost connection from the operator host must not sign users out. If
-the console must not keep serving, close it with provider uninstall. Only a
-missing route makes dcctl close its peer and publish both again. A run that
-fails before the receipt records completion still closes what it published.
+replaced. A recheck that then fails has one of two results:
 
-Use provider uninstall to withdraw both routes by recorded UID. Never delete a route by name alone.
+- **It read something that contradicts the publication.** Examples are a
+  serving pod, image, template or endpoint that is not the published one, a
+  wrong BackendTLSPolicy, an enrollment or standing path that answers through
+  the Gateway, another signer, an overlapping route, an absent finalization
+  receipt, or adoption row security that is off. dcctl closes the routes it
+  owns. Fix the cause and repeat install to publish again.
+- **It could not find out.** Examples are a lost connection, a timeout, a
+  cancelled run, an object the API server would not return, a workload that is
+  not ready, a 5xx answer or a database that does not answer. dcctl leaves both
+  routes in place and reports the cause, because a lost connection from the
+  operator host must not sign users out. This result does not say that the
+  console is sound. Repeat install until the recheck passes, or close the
+  console with provider uninstall. A refused operator file, a wrong adoption
+  key and a change to the first operator's own account are reported this way
+  too.
+
+Checks that run before the recheck, such as opening the escrow or matching the
+receipt, refuse without touching the routes. A missing route makes dcctl close
+its peer and publish both again. A run that fails before the receipt records
+completion tries to close what it published.
+
+Closing is best effort. It needs the API server and the cluster lease, so
+losing either can leave a route open. dcctl reports what it could not close.
+
+Use provider uninstall to withdraw both routes by recorded UID. Uninstall runs
+its own checks first, and a cause such as an unreachable API server or a
+conflicting object can stop it as well. Then close the console by hand:
+
+1. Block both hostnames at the load balancer, firewall or DNS in front of the
+   Gateway. This needs neither dcctl nor the receipt.
+2. Compare the UID of HTTPRoute `devicechain-fleet-issuer` and TLSRoute
+   `devicechain-fleet-console` with the receipt in ConfigMap
+   `fleet-provider-lifecycle`, or with their creation in the API audit log.
+   Never delete a route by name alone.
+3. Delete each route whose UID matches. Leave any other route to its owner.
+4. Fix the cause and repeat the same uninstall request. It accepts routes that
+   are already gone.
 
 Before publishing a new escrow, dcctl flushes and reopens the encrypted
 temporary file. It records the fingerprint in the immutable `fleet-provider-intent`

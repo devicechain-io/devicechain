@@ -24,13 +24,13 @@ func (r *providerRollout) upgradeStanding(ctx context.Context, port int) error {
 	s, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil || s.Immutable == nil || !*s.Immutable || s.DeletionTimestamp != nil || len(s.Data["credential"]) == 0 ||
 		string(s.UID)+"/"+s.ResourceVersion != r.versions[name] {
-		return fail
+		return refuse(err, fail)
 	}
 	cert := r.certs[0]
 	c := newEnrollmentClient(r.routes[0].origin, cert.roots, port)
 	c.http.Transport.(*http.Transport).TLSClientConfig.VerifyConnection = func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 || !bytes.Equal(state.PeerCertificates[0].Raw, cert.leaf) {
-			return fail
+			return contradicts(fail)
 		}
 		return nil
 	}
@@ -43,12 +43,18 @@ func (r *providerRollout) upgradeStanding(ctx context.Context, port int) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fail
+		return refuseHTTP(err, fail)
 	}
 	defer resp.Body.Close()
 	reply, err := io.ReadAll(io.LimitReader(resp.Body, 32))
-	if err != nil || resp.StatusCode != http.StatusOK || string(reply) != "registered" {
+	if resp.StatusCode != http.StatusOK {
+		return refuseStatus(resp.StatusCode, fail)
+	}
+	if err != nil {
 		return fail
+	}
+	if string(reply) != "registered" {
+		return contradicts(fail)
 	}
 	return nil
 }

@@ -65,6 +65,11 @@ func (p ProviderOperator) transaction(ctx context.Context, write bool, fn func(*
 	if !p.valid() {
 		return errRealm
 	}
+	// An IAM snapshot in the context carries another manager's transaction,
+	// and every store read would follow it there instead of this realm.
+	if iam.InSnapshot(ctx) {
+		return iam.ErrOutsideSnapshot
+	}
 	ctx = core.WithSystemContext(ctx)
 	work := func(tx *gorm.DB, manager *rdb.RdbManager) error {
 		for _, row := range []any{&iam.Tenant{}, &iam.Membership{}, &iam.Role{}, &iam.Invitation{}, &iam.IdpConnection{}, &iam.IdentityLink{}, &iam.ServiceAccount{}} {

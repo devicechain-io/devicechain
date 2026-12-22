@@ -83,7 +83,7 @@ func (r *providerRollout) secretVersions(ctx context.Context) (map[string]string
 		name = r.refs.name(name)
 		obj, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil || obj.Immutable == nil || !*obj.Immutable || obj.UID == "" || obj.ResourceVersion == "" || obj.DeletionTimestamp != nil {
-			return nil, providerSecretError(name)
+			return nil, refuse(err, providerSecretError(name))
 		}
 		versions[name] = string(obj.UID) + "/" + obj.ResourceVersion
 	}
@@ -96,13 +96,16 @@ func (r *providerRollout) inputVersions(ctx context.Context) (map[string]string,
 		return nil, err
 	}
 	if !maps.Equal(versions, r.versions) {
-		return nil, fmt.Errorf("provider Secret versions changed")
+		return nil, contradicts(fmt.Errorf("provider Secret versions changed"))
 	}
 	cm, err := r.c.typed.CoreV1().ConfigMaps(r.p.Namespace).Get(ctx, brokerService, metav1.GetOptions{})
 	want := r.phases[providerPrivatePhase].objects["ConfigMap/"+brokerService]
 	data, _, _ := unstructured.NestedStringMap(want.Object, "data")
-	if err != nil || r.policyCA == "" || !r.owned(cm) || cm.Immutable == nil || !*cm.Immutable || !maps.Equal(cm.Data, data) || len(cm.BinaryData) != 0 {
+	if r.policyCA == "" {
 		return nil, fmt.Errorf("immutable %s ConfigMap unverified", brokerService)
+	}
+	if err != nil || !r.owned(cm) || cm.Immutable == nil || !*cm.Immutable || !maps.Equal(cm.Data, data) || len(cm.BinaryData) != 0 {
+		return nil, refuse(err, fmt.Errorf("immutable %s ConfigMap unverified", brokerService))
 	}
 	if r.brokerVersion != "" && r.brokerVersion != cm.ResourceVersion {
 		return nil, fmt.Errorf("provider immutable inputs changed during verification (broker ConfigMap changed)")

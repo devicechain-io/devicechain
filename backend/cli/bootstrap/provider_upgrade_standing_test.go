@@ -129,10 +129,15 @@ func TestProviderUpgradeStanding(t *testing.T) {
 	require.NoError(t, f.r.upgradeStanding(ctx, port))
 	err = f.r.upgradeStanding(ctx, port)
 	require.Error(t, err)
+	require.True(t, contradicted(err))
 	require.NotContains(t, err.Error(), providerDryRunCanary)
 	f.r.certs[0].leaf = []byte("unexpected")
-	require.Error(t, f.r.upgradeStanding(ctx, port))
+	require.True(t, contradicted(f.r.upgradeStanding(ctx, port)))
 	require.Equal(t, int32(2), calls.Load())
+	s.Close()
+	err = f.r.upgradeStanding(ctx, port)
+	require.Error(t, err)
+	require.False(t, contradicted(err), "a lost connection is not an answer")
 }
 
 // The standing check sends exactly the registered client and callback

@@ -68,6 +68,7 @@ func (r *DatabaseReport) checkPolicies(ctx context.Context, q rowQuerier) []stri
 		r.check(err == nil && owned, table+" wrong owner")
 		r.check(err == nil && shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
 		if !enabled {
+			r.RowSecurityOff = r.RowSecurityOff || err == nil
 			disabled = append(disabled, table)
 		}
 	}

@@ -29,7 +29,7 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 	s.Revision = revision
 	helm, err := api.Get(ctx, helmReleaseSecretName(s.Release, revision), metav1.GetOptions{})
 	if err != nil || helm.UID == "" || helm.DeletionTimestamp != nil || helm.Type != "helm.sh/release.v1" {
-		return s, errRevision
+		return s, refuse(err, errRevision)
 	}
 	s.RevisionUID = helm.UID
 	s.EscrowFingerprint = ""
@@ -40,11 +40,11 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 			continue
 		}
 		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable || len(obj.OwnerReferences) != 0 {
-			return s, ownershipError(key)
+			return s, refuse(err, ownershipError(key))
 		}
 		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: request}).annotations() {
 			if obj.Annotations[k] != v {
-				return s, ownershipError(key)
+				return s, contradicts(ownershipError(key))
 			}
 		}
 		if name == "fleet-provider-intent" {
@@ -140,7 +140,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		if e != nil || wanted == nil || !r.owned(live) || live.GroupVersionKind() != wanted.GroupVersionKind() {
-			return s, ownershipError(key)
+			return s, refuse(e, ownershipError(key))
 		}
 		if r.uninstalling() && live.GetKind() == "StatefulSet" {
 			if err := retainBroker(live); err != nil {
@@ -152,13 +152,13 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		// verified against the current inputs before serving.
 		if live.GetKind() == "Deployment" {
 			if !removeServingPin(live) {
-				return s, ownershipError(key)
+				return s, contradicts(ownershipError(key))
 			}
 		}
 		if !containsDesired(live.Object, wanted.Object) && !r.drainedDeployment(live, key) {
 			prev := r.previousObject(key)
 			if !pending || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object) {
-				return s, ownershipError(key)
+				return s, contradicts(ownershipError(key))
 			}
 		}
 		s.Objects[key] = live.GetUID()
@@ -174,7 +174,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		if e != nil || r.phase != providerPublishPhase {
-			return s, fmt.Errorf("foreign route: %w", ownershipError(key))
+			return s, refuse(e, fmt.Errorf("foreign route: %w", ownershipError(key)))
 		}
 		// Pending publication and withdrawal are reconciled directly from
 		// Helm. In particular, a lost POST reply cannot populate Objects.
@@ -182,7 +182,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		if !r.routeOwner(live, i) || r.record.UID[i] == "" {
-			return s, ambiguousRoute(key)
+			return s, contradicts(ambiguousRoute(key))
 		}
 		s.Objects[key] = live.GetUID()
 	}
@@ -203,7 +203,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		}
 	}
 	if e != nil || pvc.UID == "" || pvc.DeletionTimestamp != nil || pvc.Labels["app.kubernetes.io/name"] != brokerService || s.Objects["StatefulSet/"+brokerService] == "" {
-		return s, ownershipError(key)
+		return s, refuse(e, ownershipError(key))
 	}
 	pod, e := r.c.typed.CoreV1().Pods(s.Namespace).Get(ctx, brokerService+"-0", metav1.GetOptions{})
 	if e == nil {
@@ -216,8 +216,9 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 				}
 			}
 		}
+		return s, contradicts(ownershipError(key))
 	}
-	return s, ownershipError(key)
+	return s, ownershipError(key) // the broker pod is absent or unreadable
 }
 
 func (r *providerRollout) inspect(ctx context.Context) error {

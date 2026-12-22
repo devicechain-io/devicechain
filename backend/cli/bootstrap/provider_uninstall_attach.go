@@ -33,8 +33,10 @@ func (r *providerRollout) verifyUpgradedDatabases(ctx context.Context, run *prov
 		return errCustody
 	}
 	accounts, grants := run.operators(store, fp)
-	if done, err := grants.Completed(ctx); err != nil || !done {
+	if done, err := grants.Completed(ctx); err != nil {
 		return errCustody
+	} else if !done {
+		return contradicts(errCustody) // read, and absent
 	}
 	kid, switched, err := accounts.ProviderSigner(ctx, r.o.Request, r.signer, false, false)
 	if err != nil || switched || kid == "" {

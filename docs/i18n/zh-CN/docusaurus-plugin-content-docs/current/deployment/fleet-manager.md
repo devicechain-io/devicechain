@@ -163,6 +163,10 @@ dcctl 撤下两条路由，验证网关已关闭访问，移除提供商工作�
 
 如果创建路由后立即发生崩溃，卸载时会先核对路由名称、所有权和发布信息，再关闭路由。如果 dcctl 无法验证，请先查看 API 审计日志，再删除提示中指定的路由。继续操作前请完成中断的请求。
 
+对已发布的控制台再次运行 `provider install` 时，dcctl 会重新检查。如果读取到与发布记录相矛盾的内容，例如未经验证的 Pod 或端点、错误的 BackendTLSPolicy 或其他签名密钥，dcctl 会关闭归其所有的路由。请排除原因后重新运行安装。如果因连接中断、超时、对象无法读取或数据库无响应而无法完成检查，两条路由会保持开放，dcctl 会报告原因。此时控制台处于未验证状态。请重复安装直到检查通过，或卸载提供方。
+
+关闭路由需要访问 API 服务器并持有集群租约。如果 dcctl 报告无法关闭路由，或者卸载自身的检查也失败，请在网关前面的负载均衡器、防火墙或 DNS 上阻断两个主机名。将 HTTPRoute `devicechain-fleet-issuer` 和 TLSRoute `devicechain-fleet-console` 的 UID 与 `fleet-provider-lifecycle` 或 API 审计日志核对，仅删除 UID 一致的路由。然后排除原因，并重复同一个卸载请求。
+
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
   --plan provider.json --request attach-1 --escrow /vault/provider.escrow \

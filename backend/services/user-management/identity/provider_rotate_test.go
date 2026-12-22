@@ -88,3 +88,31 @@ func TestProviderVerifyEnrolledAccount(t *testing.T) {
 	require.NoError(t, p.DB.Model(&factor).Update("state", iam.MfaStatePending).Error)
 	require.Error(t, p.VerifyAccount(ctx, true), "factor not active")
 }
+
+// A caller can hold an IAM snapshot of another service database, where the
+// same numeric identity does have an active factor. The check must refuse
+// that context rather than take the factor from there.
+func TestProviderVerifyRefusesForeignSnapshot(t *testing.T) {
+	ctx := t.Context()
+	enroll := func(state string) (ProviderOperator, *Manager) {
+		p, m, temporary := realmFixture(t)
+		require.NoError(t, p.Seed(ctx, "install", temporary, false))
+		first, err := m.iam.IdentityByEmail(ctx, p.First)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, first.ID, "both databases use the same identity ID")
+		require.NoError(t, m.iam.SetIdentityEnabled(ctx, first, true))
+		require.NoError(t, p.DB.Where("identity_id = ?", first.ID).Delete(&providerEnrollment{}).Error)
+		now := time.Now()
+		require.NoError(t, p.DB.Create(&iam.MfaFactor{IdentityID: first.ID, Kind: iam.MfaKindTotp, State: state, SecretName: "seed", ConfirmedAt: &now}).Error)
+		return p, m
+	}
+	realm, _ := enroll(iam.MfaStatePending)
+	_, other := enroll(iam.MfaStateActive)
+	require.Error(t, realm.VerifyAccount(ctx, true), "the realm's own factor is pending")
+	require.NoError(t, other.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
+		require.ErrorIs(t, realm.VerifyAccount(ctx, true), iam.ErrOutsideSnapshot)
+		require.ErrorIs(t, realm.VerifyUpgrade(ctx), iam.ErrOutsideSnapshot)
+		return nil
+	}))
+	require.NoError(t, realm.VerifyUpgrade(ctx), "the same check outside the snapshot")
+}

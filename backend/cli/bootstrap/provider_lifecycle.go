@@ -442,7 +442,7 @@ func (l *providerLifecycle) record(ctx context.Context, key string, uid types.UI
 
 func (l *providerLifecycle) complete(ctx context.Context, live providerReceipt) error {
 	if err := l.compare(live); err != nil {
-		return err
+		return contradicts(err)
 	}
 	if live.Operation.Kind == "upgrade" {
 		live.Version = live.Operation.Upgrade.To

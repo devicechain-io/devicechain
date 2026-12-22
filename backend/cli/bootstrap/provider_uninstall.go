@@ -200,33 +200,33 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 	apps := k.AppsV1()
 	sets, err := apps.ReplicaSets(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || sets.Continue != "" {
-		return errOldProvider
+		return &unread{errOldProvider}
 	}
 	allowed := map[types.UID]string{}
 	for i := range sets.Items {
 		rs := &sets.Items[i]
 		owner := fenceWorkloadController(rs, "Deployment")
 		if owner == nil || owner.UID == "" || rs.UID == "" {
-			return errOldProvider
+			return contradicts(errOldProvider)
 		}
 		switch owner.Name {
 		case "devicechain-fleet-manager":
 			dep, e := apps.Deployments(ns).Get(ctx, owner.Name, metav1.GetOptions{})
 			if e != nil || dep.UID != owner.UID {
-				return errOldProvider
+				return refuse(e, errOldProvider)
 			}
 		case providerService, identityService:
 			if owners["Deployment/"+owner.Name] != owner.UID {
-				return errOldProvider
+				return contradicts(errOldProvider)
 			}
 		default:
-			return errOldProvider
+			return contradicts(errOldProvider)
 		}
 		allowed[rs.UID] = owner.Name
 	}
 	pods, err := k.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || pods.Continue != "" {
-		return errOldProvider
+		return &unread{errOldProvider}
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
@@ -235,10 +235,13 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 		}
 		owner := fenceWorkloadController(pod, "ReplicaSet")
 		if owner == nil || allowed[owner.UID] == "" {
-			return errOldProvider
+			return contradicts(errOldProvider)
 		}
 		if name := allowed[owner.UID]; name != "devicechain-fleet-manager" && (pod.DeletionTimestamp != nil || pod.Labels["app.kubernetes.io/name"] != name) {
-			return errOldProvider
+			if pod.DeletionTimestamp != nil {
+				return errOldProvider // ours, and still stopping
+			}
+			return contradicts(errOldProvider)
 		}
 	}
 	return nil
@@ -334,7 +337,9 @@ func (r *providerRollout) checkUninstall(ctx context.Context) error {
 				}
 			}
 		}
-		return r.exposure(ctx, 2)
+		// The operator may have closed a route by hand when a recheck or this
+		// command could not. An absent route is what uninstall is here for.
+		return r.exposureOf(ctx, 2, true)
 	}
 	if r.phase == providerObserverPhase {
 		if err = providerGone(ctx, r.c.typed, r.p.Namespace); err != nil {

@@ -177,6 +177,10 @@ If an older publication fails the workload check after **only metadata** changed
 
 If a route was created just before a crash, uninstall checks its name, ownership and publication details before closing it. If dcctl cannot verify it, check the named route in the API audit log before deleting it. Finish the interrupted request before continuing.
 
+Repeating `provider install` on a published console rechecks it. If dcctl reads something that contradicts the publication, such as a pod or endpoint it did not verify, a wrong BackendTLSPolicy or another signer, it closes the routes it owns. Fix the cause and repeat the install. If a check cannot finish because of a lost connection, a timeout, an unreadable object or a database that does not answer, both routes stay open and dcctl reports the cause. The console is then unverified. Repeat the install until it passes, or uninstall the provider.
+
+Closing routes needs the API server and the cluster lease. If dcctl reports that it could not close them, or the uninstall checks fail too, block both hostnames at the load balancer, firewall or DNS in front of the Gateway. Compare the UIDs of HTTPRoute `devicechain-fleet-issuer` and TLSRoute `devicechain-fleet-console` with `fleet-provider-lifecycle` or the API audit log, and delete only the routes that match. Then fix the cause and repeat the same uninstall request.
+
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
   --plan provider.json --request attach-1 --escrow /vault/provider.escrow \

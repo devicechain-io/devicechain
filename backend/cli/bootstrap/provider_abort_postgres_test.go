@@ -159,10 +159,30 @@ func TestProviderPublicationPostgres(t *testing.T) {
 	require.Len(t, f.writes, writes)
 	require.NoError(t, f.r.exposure(ctx, 2))
 
+	// The first operator's present account is not part of the publication.
 	exec("UPDATE "+schema+".iam_mfa_factors SET state = $1", iam.MfaStatePending)
 	require.ErrorContains(t, f.runFor(3*time.Second), "first provider enrollment not verified")
 	require.Len(t, f.writes, writes)
 	require.NoError(t, f.r.exposure(ctx, 2))
+	exec("UPDATE "+schema+".iam_mfa_factors SET state = $1", iam.MfaStateActive)
+
+	// A database that does not answer proves nothing.
+	_, err = a.super.Exec(ctx, "ALTER DATABASE "+rdb.QuoteIdentifier(a.fleet)+" ALLOW_CONNECTIONS false")
+	require.NoError(t, err)
+	require.ErrorContains(t, f.runFor(3*time.Second), "left both routes in place")
+	require.Len(t, f.writes, writes)
+	require.NoError(t, f.r.exposure(ctx, 2))
+	_, err = a.super.Exec(ctx, "ALTER DATABASE "+rdb.QuoteIdentifier(a.fleet)+" ALLOW_CONNECTIONS true")
+	require.NoError(t, err)
+
+	// Row security read as off does.
+	owner, err := connectAs(t, a.base, a.base.User.Username(), passwordOf(a.base), a.fleet)
+	require.NoError(t, err)
+	_, err = owner.Exec(ctx, "ALTER TABLE fleet.provider_adoptions DISABLE ROW LEVEL SECURITY")
+	require.NoError(t, err)
+	require.NoError(t, owner.Close(ctx))
+	require.ErrorContains(t, f.runFor(3*time.Second), "row security is partially enabled")
+	require.NoError(t, f.r.exposure(ctx, 0))
 }
 
 // Exercise the handoff's actual target-only check with the same migrated

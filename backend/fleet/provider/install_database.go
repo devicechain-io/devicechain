@@ -45,6 +45,9 @@ type DatabaseReport struct {
 	Problems []string
 	// UnsafeLoggingSetting names a setting selected by the adoption guard.
 	UnsafeLoggingSetting string
+	// RowSecurityOff is set only when an adoption table was read and its row
+	// security was off. A failed read leaves it false.
+	RowSecurityOff bool
 }
 
 func (r *DatabaseReport) check(ok bool, problem string) {

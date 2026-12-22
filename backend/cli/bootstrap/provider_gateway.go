@@ -93,17 +93,20 @@ func (r *providerRollout) gateway(ctx context.Context) (gatewayProof, error) {
 	var proof gatewayProof
 	gw, err := r.c.dyn.Resource(gatewayGVR).Namespace(r.p.Namespace).Get(ctx, providerGateway, metav1.GetOptions{})
 	if err != nil || gw.GetDeletionTimestamp() != nil || gw.GetUID() == "" || gw.GetGeneration() < 1 {
-		return proof, errors.New("fleet-login-gateway absent or terminating")
+		return proof, refuse(err, errors.New("fleet-login-gateway absent or terminating"))
 	}
 	proof.uid, proof.generation = string(gw.GetUID()), gw.GetGeneration()
+	// Read both listeners before judging any status. One that is not
+	// programmed must not hide one that was changed.
+	var waiting firstFailure
 	conds, _, _ := unstructured.NestedSlice(gw.Object, "status", "conditions")
 	if !conditionCurrentTrue(conds, "Programmed", proof.generation) {
-		return proof, errors.New("fleet-login-gateway Programmed false or stale")
+		waiting.note(errors.New("fleet-login-gateway Programmed false or stale"))
 	}
 	class, _, _ := unstructured.NestedString(gw.Object, "spec", "gatewayClassName")
 	gc, err := r.c.dyn.Resource(gatewayClassGVR).Get(ctx, class, metav1.GetOptions{})
 	if err != nil || gc.GetDeletionTimestamp() != nil {
-		return proof, errors.New("GatewayClass unavailable")
+		return proof, refuse(err, errors.New("GatewayClass unavailable"))
 	}
 	proof.controller, _, _ = unstructured.NestedString(gc.Object, "spec", "controllerName")
 	if proof.controller == "" {
@@ -128,18 +131,18 @@ func (r *providerRollout) gateway(ctx context.Context) (gatewayProof, error) {
 			}
 			tlsMode, _, _ := unstructured.NestedString(l, "tls", "mode")
 			if l["hostname"] != t.origin.Hostname() || !fleetListenerMatchesOrigin(l, t.origin) {
-				return proof, fmt.Errorf("%s listener hostname or port mismatch", t.section)
+				return proof, contradicts(fmt.Errorf("%s listener hostname or port mismatch", t.section))
 			}
 			if i == 0 {
 				refs, _, _ := unstructured.NestedSlice(l, "tls", "certificateRefs")
 				if len(refs) != 1 || !localGatewayRef(refs[0], "", "Secret", "fleet-identity-tls", r.p.Namespace) {
-					return proof, errors.New("fleet-issuer listener requires only the local fleet-identity-tls Secret")
+					return proof, contradicts(errors.New("fleet-issuer listener requires only the local fleet-identity-tls Secret"))
 				}
 			}
 			ok = l["protocol"] == protocol && tlsMode == mode && listenerAllows(l, ns, t.kind)
 		}
 		if !ok {
-			return proof, fmt.Errorf("%s listener TLS mode or route admission refused", t.section)
+			return proof, contradicts(fmt.Errorf("%s listener TLS mode or route admission refused", t.section))
 		}
 		ok = false
 		for _, entry := range statuses {
@@ -150,15 +153,18 @@ func (r *providerRollout) gateway(ctx context.Context) (gatewayProof, error) {
 			conds, _, _ = unstructured.NestedSlice(l, "conditions")
 			for _, condition := range []string{"Accepted", "ResolvedRefs", "Programmed"} {
 				if !conditionCurrentTrue(conds, condition, proof.generation) {
-					return proof, fmt.Errorf("%s listener %s false or stale", t.section, condition)
+					waiting.note(fmt.Errorf("%s listener %s false or stale", t.section, condition))
 				}
 			}
 			kinds, _, _ := unstructured.NestedSlice(l, "supportedKinds")
 			ok = slices.ContainsFunc(kinds, func(v any) bool { return routeKind(v, t.kind) })
 		}
 		if !ok {
-			return proof, fmt.Errorf("%s listener missing %s support", t.section, t.kind)
+			waiting.note(fmt.Errorf("%s listener missing %s support", t.section, t.kind))
 		}
+	}
+	if waiting.err != nil {
+		return proof, waiting.err
 	}
 	addresses, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
 	for _, entry := range addresses {
@@ -200,9 +206,9 @@ func (r *providerRollout) backendTLS(ctx context.Context, g gatewayProof) error 
 	refusal := errors.New("fleet-issuer BackendTLSPolicy must verify the identity Service with the issuer hostname and --builtin-ca")
 	policies, err := r.c.dyn.Resource(gatewayGVR.GroupVersion().WithResource("backendtlspolicies")).Namespace(r.p.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil || policies.GetContinue() != "" {
-		return refusal
+		return &unread{refusal}
 	}
-	found := false
+	found, accepted := false, true
 	for _, obj := range policies.Items {
 		refs, _, _ := unstructured.NestedSlice(obj.Object, "spec", "targetRefs")
 		for _, v := range refs {
@@ -211,27 +217,32 @@ func (r *providerRollout) backendTLS(ctx context.Context, g gatewayProof) error 
 				continue
 			}
 			if found || ref["group"] != "" || ref["sectionName"] != nil || obj.GetDeletionTimestamp() != nil || obj.GetGeneration() < 1 {
-				return refusal
+				return contradicts(refusal)
 			}
+			found = true
 			validation, _, _ := unstructured.NestedMap(obj.Object, "spec", "validation")
 			ca, _, _ := unstructured.NestedSlice(validation, "caCertificateRefs")
 			if len(ca) != 1 || len(validation) != 2 || validation["hostname"] != r.routes[0].origin.Hostname() {
-				return refusal
+				return contradicts(refusal)
 			}
 			cert, _ := ca[0].(map[string]any)
 			name, _ := cert["name"].(string)
 			if cert["kind"] != "ConfigMap" || cert["group"] != "" || name == "" {
-				return refusal
+				return contradicts(refusal)
 			}
 			cm, err := r.c.typed.CoreV1().ConfigMaps(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 			if err != nil || cm.Immutable == nil || !*cm.Immutable || cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || !bytes.Equal([]byte(cm.Data["ca.crt"]), r.trust["builtin.crt"]) {
-				return refusal
+				return refuse(err, refusal)
 			}
 			version := name + "/" + string(cm.UID) + "/" + cm.ResourceVersion
 			if r.policyCA != "" && r.policyCA != version {
-				return refusal
+				if strings.HasPrefix(r.policyCA, name+"/"+string(cm.UID)+"/") {
+					return refusal // the same immutable CA with edited metadata
+				}
+				return contradicts(refusal)
 			}
 			r.policyCA, r.policyHistory = version, cm.Annotations[publishedVersion]
+			attached := false
 			ancestors, _, _ := unstructured.NestedSlice(obj.Object, "status", "ancestors")
 			for _, a := range ancestors {
 				parent, _ := a.(map[string]any)
@@ -243,15 +254,17 @@ func (r *providerRollout) backendTLS(ctx context.Context, g gatewayProof) error 
 					continue
 				}
 				if parent["controllerName"] == g.controller && conditionCurrentTrue(conds, "Accepted", obj.GetGeneration()) {
-					found = true
+					attached = true
 				}
 			}
-			if !found {
-				return refusal
-			}
+			// Go on, because a second policy would be a contradiction.
+			accepted = accepted && attached
 		}
 	}
 	if !found {
+		return contradicts(refusal)
+	}
+	if !accepted {
 		return refusal
 	}
 	return nil
@@ -301,21 +314,21 @@ func (r *providerRollout) exposure(ctx context.Context, open int) error {
 func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK bool) error {
 	services, err := r.c.typed.CoreV1().Services(r.p.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil || services.Continue != "" {
-		return errors.New("Service exposure inventory incomplete")
+		return &unread{errors.New("Service exposure inventory incomplete")}
 	}
 	for i := range services.Items {
 		svc := &services.Items[i]
 		// The provider namespace is dedicated. A second external Service
 		// can select an injected label or bypass selectors with manual endpoints.
 		if svc.Spec.Type == v1.ServiceTypeLoadBalancer || svc.Spec.Type == v1.ServiceTypeNodePort || len(svc.Spec.ExternalIPs) != 0 || len(svc.Status.LoadBalancer.Ingress) != 0 {
-			return fmt.Errorf("direct Service exposure through %s", svc.Name)
+			return contradicts(fmt.Errorf("direct Service exposure through %s", svc.Name))
 		}
 		for _, target := range []string{providerService, identityService, brokerService} {
 			if svc.Name != target && svc.Spec.Selector["app.kubernetes.io/name"] != target {
 				continue
 			}
 			if svc.Name != target || !r.owned(svc) || svc.Spec.Type != v1.ServiceTypeClusterIP || len(svc.Spec.ExternalIPs) != 0 || svc.Spec.ExternalName != "" || len(svc.Status.LoadBalancer.Ingress) != 0 || svc.Spec.PublishNotReadyAddresses || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].NodePort != 0 || len(svc.Spec.Selector) != 1 || svc.Spec.Selector["app.kubernetes.io/name"] != target {
-				return fmt.Errorf("alternate or foreign Service %s exposes %s", svc.Name, target)
+				return contradicts(fmt.Errorf("alternate or foreign Service %s exposes %s", svc.Name, target))
 			}
 		}
 	}
@@ -324,21 +337,21 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 	}
 	ings, err := r.c.typed.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
 	if err != nil || ings.Continue != "" {
-		return errors.New("Ingress exposure inventory incomplete")
+		return &unread{errors.New("Ingress exposure inventory incomplete")}
 	}
 	for _, ing := range ings.Items {
 		if ing.Namespace == r.p.Namespace && ing.Spec.DefaultBackend != nil {
-			return fmt.Errorf("alternate Ingress %s", ing.Name)
+			return contradicts(fmt.Errorf("alternate Ingress %s", ing.Name))
 		}
 		for _, rule := range ing.Spec.Rules {
 			for _, t := range r.routes {
 				if overlaps(rule.Host, t.origin.Hostname()) {
-					return fmt.Errorf("overlapping Ingress %s", ing.Name)
+					return contradicts(fmt.Errorf("overlapping Ingress %s", ing.Name))
 				}
 				if ing.Namespace == r.p.Namespace && rule.HTTP != nil {
 					for _, path := range rule.HTTP.Paths {
 						if path.Backend.Service != nil && path.Backend.Service.Name == t.service {
-							return fmt.Errorf("alternate Ingress %s", ing.Name)
+							return contradicts(fmt.Errorf("alternate Ingress %s", ing.Name))
 						}
 					}
 				}
@@ -352,7 +365,7 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 			continue
 		}
 		if err != nil || routes.GetContinue() != "" {
-			return fmt.Errorf("%s exposure inventory incomplete", gvr.Resource)
+			return &unread{fmt.Errorf("%s exposure inventory incomplete", gvr.Resource)}
 		}
 		for j := range routes.Items {
 			obj := &routes.Items[j]
@@ -360,21 +373,21 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 			for i, t := range r.routes {
 				if gvr == t.gvr && obj.GetName() == t.name && obj.GetNamespace() == r.p.Namespace {
 					if i >= open || !r.routeOwner(obj, i) {
-						return fmt.Errorf("foreign or unexpected route %s", t.name)
+						return contradicts(fmt.Errorf("foreign or unexpected route %s", t.name))
 					}
 					seen[i] = true
 					continue
 				}
 				for _, h := range hosts {
 					if overlaps(h, t.origin.Hostname()) {
-						return fmt.Errorf("overlapping route %s", obj.GetName())
+						return contradicts(fmt.Errorf("overlapping route %s", obj.GetName()))
 					}
 				}
 				parents, _, _ := unstructured.NestedSlice(obj.Object, "spec", "parentRefs")
 				for _, v := range parents {
 					parent, _ := v.(map[string]any)
 					if len(hosts) == 0 && parent["name"] == providerGateway {
-						return fmt.Errorf("wildcard route %s", obj.GetName())
+						return contradicts(fmt.Errorf("wildcard route %s", obj.GetName()))
 					}
 				}
 				rules, _, _ := unstructured.NestedSlice(obj.Object, "spec", "rules")
@@ -388,7 +401,7 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 							ns = obj.GetNamespace()
 						}
 						if ns == r.p.Namespace && (ref["name"] == t.service || ref["name"] == brokerService) {
-							return fmt.Errorf("alternate backend route %s", obj.GetName())
+							return contradicts(fmt.Errorf("alternate backend route %s", obj.GetName()))
 						}
 					}
 				}
@@ -397,7 +410,7 @@ func (r *providerRollout) exposureOf(ctx context.Context, open int, absentOK boo
 	}
 	for i := 0; i < open; i++ {
 		if !seen[i] && !absentOK && !(r.uninstalling() && r.fence.lifecycle.state.Operation.Phase == "withdrawing") {
-			return fmt.Errorf("missing route %s", r.routes[i].name)
+			return contradicts(fmt.Errorf("missing route %s", r.routes[i].name))
 		}
 	}
 	return nil
@@ -409,7 +422,7 @@ func (r *providerRollout) serviceAliases(ctx context.Context, services []v1.Serv
 	k, ns := r.c.typed, r.p.Namespace
 	pods, err := k.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || pods.Continue != "" {
-		return errors.New("provider pod exposure inventory incomplete")
+		return &unread{errors.New("provider pod exposure inventory incomplete")}
 	}
 	ips := map[string]string{}
 	for _, pod := range pods.Items {
@@ -422,19 +435,19 @@ func (r *providerRollout) serviceAliases(ctx context.Context, services []v1.Serv
 		}
 		for _, svc := range services {
 			if svc.Name != name && len(svc.Spec.Selector) > 0 && labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(pod.Labels)) {
-				return fmt.Errorf("alternate Service %s selects %s", svc.Name, name)
+				return contradicts(fmt.Errorf("alternate Service %s selects %s", svc.Name, name))
 			}
 		}
 	}
 	endpoints, err := k.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{})
 	if err != nil || endpoints.Continue != "" {
-		return errors.New("EndpointSlice exposure inventory incomplete")
+		return &unread{errors.New("EndpointSlice exposure inventory incomplete")}
 	}
 	for _, s := range endpoints.Items {
 		for _, ep := range s.Endpoints {
 			for _, address := range ep.Addresses {
 				if target := ips[address]; target != "" && s.Labels["kubernetes.io/service-name"] != target {
-					return fmt.Errorf("alternate EndpointSlice %s exposes %s", s.Name, target)
+					return contradicts(fmt.Errorf("alternate EndpointSlice %s exposes %s", s.Name, target))
 				}
 			}
 		}

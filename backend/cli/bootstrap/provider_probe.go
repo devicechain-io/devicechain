@@ -40,18 +40,23 @@ func (r *providerRollout) certificates(ctx context.Context) error {
 		}
 		secret, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil || secret.Immutable == nil || !*secret.Immutable || secret.DeletionTimestamp != nil || secret.UID == "" || secret.ResourceVersion == "" {
-			return providerSecretError(name)
+			return refuse(err, providerSecretError(name))
+		}
+		version := string(secret.UID) + "/" + secret.ResourceVersion
+		prev := r.certs[i]
+		if prev.version != "" && prev.version != version {
+			return contradicts(fmt.Errorf("%s changed during rollout", name))
 		}
 		pair, err := tls.X509KeyPair(secret.Data["tls.crt"], secret.Data["tls.key"])
 		if err != nil {
-			return fmt.Errorf("%s key pair invalid", name)
+			return contradicts(fmt.Errorf("%s key pair invalid", name))
 		}
 		leaf, err := x509.ParseCertificate(pair.Certificate[0])
 		if err != nil || leaf.VerifyHostname(t.origin.Hostname()) != nil {
-			return fmt.Errorf("%s hostname mismatch", name)
+			return contradicts(fmt.Errorf("%s hostname mismatch", name))
 		}
 		if time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) {
-			return fmt.Errorf("%s certificate outside validity period", name)
+			return contradicts(fmt.Errorf("%s certificate outside validity period", name))
 		}
 		roots := x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(raw) {
@@ -68,9 +73,8 @@ func (r *providerRollout) certificates(ctx context.Context) error {
 		if _, err := leaf.Verify(x509.VerifyOptions{DNSName: t.origin.Hostname(), Roots: roots, Intermediates: chain}); err != nil {
 			return fmt.Errorf("%s chain untrusted by %s", name, flag)
 		}
-		version := string(secret.UID) + "/" + secret.ResourceVersion
-		prev := r.certs[i]
-		if prev.version != "" && (prev.version != version || !bytes.Equal(prev.leaf, leaf.Raw) || !prev.roots.Equal(roots)) {
+		// The Secret is the same one, so the operator's CA file changed.
+		if prev.version != "" && (!bytes.Equal(prev.leaf, leaf.Raw) || !prev.roots.Equal(roots)) {
 			return fmt.Errorf("%s changed during rollout", name)
 		}
 		r.certs[i] = servingCertificate{version, leaf.Raw, roots}
@@ -102,23 +106,29 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 		if closed && i == 1 && errors.Is(err, io.EOF) && ctx.Err() == nil {
 			return nil
 		}
-		return failure
+		return refuseHTTP(err, failure)
 	}
 	defer resp.Body.Close()
-	if resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 || !bytes.Equal(resp.TLS.PeerCertificates[0].Raw, cert.leaf) || resp.StatusCode != status || resp.Header.Get("Set-Cookie") != "" && status == 404 {
-		return failure
+	if resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 || !bytes.Equal(resp.TLS.PeerCertificates[0].Raw, cert.leaf) {
+		return contradicts(failure)
+	}
+	if resp.StatusCode != status {
+		return refuseStatus(resp.StatusCode, failure)
 	}
 	if status == 404 {
-		if resp.Header.Get("X-Fleet-External") != "" || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
-			return failure
+		if resp.Header.Get("Set-Cookie") != "" || resp.Header.Get("X-Fleet-External") != "" || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
+			return contradicts(failure)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 128))
-		if err != nil || strings.TrimSpace(string(body)) != "404 page not found" {
+		if err != nil {
 			return failure
+		}
+		if strings.TrimSpace(string(body)) != "404 page not found" {
+			return contradicts(failure)
 		}
 	}
 	if r.signer != "" && status == 204 && resp.Header.Get("X-Fleet-Builtin-Signer") != r.signer {
-		return failure
+		return contradicts(failure)
 	}
 	if status == 200 {
 		var doc struct {
@@ -126,11 +136,16 @@ func (r *providerRollout) request(ctx context.Context, i int, addr, path string,
 			JWKS   string `json:"jwks_uri"`
 			Keys   []json.RawMessage
 		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&doc) != nil {
+		// A connection cut in the body is not a wrong document.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+		if err != nil {
 			return failure
 		}
+		if json.NewDecoder(bytes.NewReader(body)).Decode(&doc) != nil {
+			return contradicts(failure)
+		}
 		if path == oidcPaths[0] && (doc.Issuer != r.p.Issuer || doc.JWKS != r.p.Issuer+oidcPaths[1]) || path == oidcPaths[1] && !matchesProviderSigner(doc.Keys, r.signer) {
-			return failure
+			return contradicts(failure)
 		}
 	}
 	return nil
