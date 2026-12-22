@@ -58,7 +58,13 @@ Revoke PUBLIC database privileges including TEMP, grant no role memberships
 or administrative privileges, and use four unrelated random passwords.
 Do not log SQL bind parameters on the fleet database while installing.
 Require certificate verification. Disable parameter logging for both normal
-and error statements. Set these initial database comments, replacing the
+and error statements. Before upgrading, verify `log_parameter_max_length = 0`
+and `log_parameter_max_length_on_error = 0` on existing runtime sessions,
+including v1.18 pools. Drain and reconnect any unverified pool and check the
+new sessions before overlap. Disable plan logging (`auto_explain.log_min_duration = -1`
+when loaded), parameter auditing and SQL-logging proxies for provider and
+dcctl connections. Keep those protections in place.
+Set these initial database comments, replacing the
 placeholders with the exact issuer and the Realm digest returned by plan.
 
 - Identity uses `pending:devicechain-provider-identity:v1:<issuer>`.
@@ -239,7 +245,10 @@ Give the installer permission to get, create and update the
 `fleet-provider-reservation` ConfigMap. Restrict writes to lifecycle operators.
 Both live in the observer namespace. Keep both with the installation. The
 reservation pins the receipt UID, so a missing or replaced receipt stops
-installation. Do not recreate either by hand.
+installation. The backlink does not authenticate the contents. Anyone with
+write access to the lifecycle receipt can alter creation records. Restrict
+that access as carefully as Secret deletion and audit all writes. Do not
+recreate either ConfigMap by hand.
 
 The receipt identifies the cluster and namespace by UID, both database
 destinations, project, Realm, escrow fingerprint, Helm release and revision.
@@ -279,10 +288,22 @@ For a Helm-managed provider (`provider.enabled` with no dcctl receipt),
 keep using [`helm upgrade` with your provider values file](https://docs.devicechain.io/deployment/fleet-manager#rerun).
 dcctl cannot adopt, upgrade or uninstall that provider.
 
-Use v2.0 dcctl for a dcctl-managed console. A v1.18 uninstall can remove
-the workloads and Helm history of a deployed provider. It leaves both
-PostgreSQL databases, the signing keys, provider Secrets and both routes
-in place. Close traffic immediately if that happens. Do not reinstall over
+Use v2.0 dcctl for a dcctl-managed console. Rotation keeps the latest Helm
+revision pending from before the opening receipt write through completion.
+Repeat the same request if interrupted at either boundary, even after a lost
+Helm update reply. After completion this reconciles Helm status only. It does
+not verify availability. Missing routes are reported and left closed. Helm
+and the receipt must agree on both UIDs and every surviving route must match.
+To restore service before upgrading, schedule a new rotation with a fresh ID
+and current inputs. It withdraws remaining routes, runs the private workload
+and input checks and republishes both routes.
+
+Stop v1.18 automation before starting, since an uninstall may already have
+passed its pending check. A v1.18 uninstall can remove the workloads and Helm
+history of a deployed provider. Both PostgreSQL databases, the signing keys,
+provider Secrets and both routes survive. The published console TLSRoute
+has `helm.sh/resource-policy: keep` and the issuer HTTPRoute is outside Helm.
+Close traffic immediately if that happens. Do not reinstall over
 this state. Reconcile the inventory and backups before manual retirement.
 
 ### Upgrading the console
@@ -557,6 +578,12 @@ receipt. Never roll back to a previous Helm revision.
 
 Until a credential has switched, `--abort` with the same request, plan and
 escrow, the current CA and pin files and no candidate undoes the rotation.
+For a trust abort restore the issuer certificate and Gateway BackendTLSPolicy
+as needed. Every abort restarts the console, so for every credential the
+external issuer must pass live discovery and JWKS checks with the original CA
+and pins before the abort writes anything. Every abort requires both
+PostgreSQL parameter logging limits set to zero on the fleet runtime login,
+and names them when it refuses.
 Under one held lease dcctl first proves, reading only, that nothing switched
 (both runtime logins accept their current passwords, the current adoption key
 verifies, the signer has no record of the request). It then records `aborting`
@@ -590,7 +617,14 @@ re-staging is found again by the next run. The abort then records
 longer matches the restored one (an input Secret recreated with a new UID) and
 waits out any drain under way until the old pods have exited, reconciles the
 workloads and republishes with the original signer, completing as `aborted`.
-Completion drops `Rotation.Marked` with `Unacknowledged`.
+The receipt stores UIDs from create replies in `Created`. Recovered UIDs and
+operator answers never enter it. A new rotation names any unproven Secrets before its first write.
+Check the API audit log by UID, then open with `--confirm-origin NAME=dcctl`
+or `NAME=foreign`. Both answers put the Secret in `Rotation.Retain` for this
+request only. Omit the flag on resume and abort. Retirement releases retained
+Secrets without deleting them. Independently verify ownership and consumers
+before manual cleanup. A legacy open rotation lacking both a reply and a
+retention decision stops at retirement with the deletion intent pending.
 A signing rotation interrupted between ending browser sessions and replacing
 the signer leaves those sessions ended. The request stays used.
 Compromised rotations and rotations whose switch is recorded are refused. A

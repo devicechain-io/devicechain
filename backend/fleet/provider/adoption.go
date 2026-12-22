@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -61,7 +62,37 @@ type issuedPlan struct {
 	ConsumedAt                                                 *time.Time
 }
 
+// ErrAdoptionKeyLogging also protects the verifier used for password rotation.
+var ErrAdoptionKeyLogging = errors.New("runtime login may log bind parameters: set log_parameter_max_length and log_parameter_max_length_on_error to 0 and disable plan logging (auto_explain.log_min_duration = -1)")
+
+// auto_explain can log parameters independently of core logging. Require
+// the module to be absent or plan logging disabled on this connection.
+// Other plan loggers, auditing and proxies need operational controls.
+const plansDisabled = `COALESCE(current_setting('auto_explain.log_min_duration', true), '-1') = '-1'`
+
+// Suppress core error parameters locally. The runtime role cannot change
+// successful-statement logging, so check it before binding in the same tx.
 func (s *PostgresStore) bindAdoptionProject(tx *gorm.DB, project string) error {
+	if err := tx.Exec("SET LOCAL log_parameter_max_length_on_error = 0").Error; err != nil {
+		return err
+	}
+	var safe bool
+	if err := tx.Raw(`SELECT ` + plansDisabled + ` AND (current_setting('log_parameter_max_length')::integer = 0 OR (
+		current_setting('log_statement') IN ('none', 'ddl') AND
+		current_setting('log_min_duration_statement') = '-1' AND
+		current_setting('log_min_duration_sample') = '-1' AND
+		current_setting('log_transaction_sample_rate')::numeric = 0))`).Scan(&safe).Error; err != nil {
+		return err
+	}
+	if !safe {
+		return ErrAdoptionKeyLogging
+	}
+	return s.setAdoptionKey(tx, project)
+}
+
+// setAdoptionKey binds the project's key for the rest of the transaction.
+// Only bindAdoptionProject calls it, after its logging guard.
+func (s *PostgresStore) setAdoptionKey(tx *gorm.DB, project string) error {
 	return tx.Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", s.adoptionKeys[project]).Error
 }
 

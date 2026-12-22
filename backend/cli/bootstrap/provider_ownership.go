@@ -103,16 +103,21 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		rel.Info = &info
 		prior, e := r.identify(rel)
 		withdrawing := prior == providerPublishPhase && r.phase == providerPrivatePhase
-		rotating := r.rotationTransition() && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
+		rotating := r.rotationTransition() && prior == providerPrivatePhase && (pending || priorStatus != release.StatusPendingUpgrade)
+		publishingRotation := pending && s.Operation.Kind == "rotate" && r.phase == providerPublishPhase && prior == providerPrivatePhase
 		removing := r.uninstalling() && r.phase == providerObserverPhase && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
-		if e != nil || !rotating && !withdrawing && !removing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
+		if e != nil || !rotating && !publishingRotation && !withdrawing && !removing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
 			return s, errRevision
 		}
 	}
 	if l.state.Operation.Phase == "withdrawing" && r.phase == providerPublishPhase {
 		s.Operation.Phase = "withdrawing"
 	}
-	if l.state.Operation.Phase == completedPhase && (pending || r.phase != providerPublishPhase && !r.uninstalling() && l.state.Operation.Kind != "restore") {
+	// Only the matching rotate command can resume a pending guard
+	// adjacent to a complete receipt. A missing route can be reported only
+	// when Helm and the receipt agree on both acknowledged UIDs.
+	guarded := r.phase == providerPublishPhase && r.o.Operation == "rotate" && r.record.Rotation != ""
+	if l.state.Operation.Phase == completedPhase && (pending && !guarded || r.phase != providerPublishPhase && !r.uninstalling() && l.state.Operation.Kind != "restore") {
 		return s, errRevision
 	}
 	for key, obj := range r.phases[providerPrivatePhase].objects {
@@ -153,6 +158,10 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 	}
 	for i, t := range r.routes {
 		key := t.kind + "/" + t.name
+		if l.state.Operation.Phase == completedPhase && r.o.Operation == "rotate" &&
+			(r.record.UID[i] == "" || r.record.UID[i] != l.state.Objects[key]) {
+			return s, ownershipError(key)
+		}
 		live, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
 		if apierrors.IsNotFound(e) {
 			continue
@@ -162,7 +171,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		}
 		// Pending publication and withdrawal are reconciled directly from
 		// Helm. In particular, a lost POST reply cannot populate Objects.
-		if pending || s.Operation.Phase == "withdrawing" {
+		if pending && (!guarded || r.record.UID[i] == "") || s.Operation.Phase == "withdrawing" {
 			continue
 		}
 		if !r.routeOwner(live, i) || r.record.UID[i] == "" {

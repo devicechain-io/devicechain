@@ -15,6 +15,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// ProblemParameterLogging is the report problem for a fleet runtime login
+// whose bind parameters PostgreSQL could log. The adoption proof refuses to
+// send the adoption key over it.
+const ProblemParameterLogging = "disable fleet runtime parameter logging on success and error"
+
+const parametersPrivate = `current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0' AND ` + plansDisabled
+
 // Rotation uses the same isolated, password-only connections as installation.
 // Only a server rejection of the password is a successful negative probe.
 func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool, area, password string) (*pgx.Conn, error) {
@@ -29,9 +36,13 @@ func (d InstallDatabase) runtimeLogin(ctx context.Context, roots *x509.CertPool,
 	var report DatabaseReport
 	report.inspect(ctx, conn, d, user, area, false, Prepared)
 	var safe bool
-	if len(report.Problems) > 0 || conn.QueryRow(ctx, `SELECT current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`).Scan(&safe) != nil || !safe {
+	if len(report.Problems) > 0 || conn.QueryRow(ctx, `SELECT `+parametersPrivate).Scan(&safe) != nil {
 		conn.Close(ctx)
 		return nil, errRotation
+	}
+	if !safe {
+		conn.Close(ctx)
+		return nil, ErrAdoptionKeyLogging
 	}
 	return conn, nil
 }
@@ -52,6 +63,9 @@ var ErrRuntimeSessionsHeld = errors.New("another session of the runtime role kee
 var ErrRuntimePasswordUnknown = errors.New("the database refuses both the current and the candidate runtime password. A database administrator must set the runtime role's password to the candidate and end the role's sessions, then retry with the same request")
 
 func passwordState(oldOK, newOK bool, oldErr, newErr error) (bool, error) {
+	if errors.Is(oldErr, ErrAdoptionKeyLogging) || errors.Is(newErr, ErrAdoptionKeyLogging) {
+		return false, ErrAdoptionKeyLogging
+	}
 	if oldErr != nil || newErr != nil || oldOK && newOK {
 		return false, errRotation
 	}
@@ -126,6 +140,9 @@ func (d InstallDatabase) settleSessions(ctx context.Context, roots *x509.CertPoo
 			if err == nil {
 				// The candidate itself is refused: the state changed.
 				return errRotation
+			}
+			if errors.Is(err, ErrAdoptionKeyLogging) {
+				return err
 			}
 			if budget == 0 {
 				return ErrRuntimeSessionsHeld
@@ -208,7 +225,7 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 			return false, errRotation
 		}
 		if err := d.settleSessions(ctx, roots, area, candidate); err != nil {
-			if errors.Is(err, ErrRuntimeSessionsHeld) {
+			if errors.Is(err, ErrRuntimeSessionsHeld) || errors.Is(err, ErrAdoptionKeyLogging) {
 				return false, err
 			}
 			return false, errRotation
@@ -228,10 +245,15 @@ func (d InstallDatabase) RotateRuntimePassword(ctx context.Context, ca []byte, a
 		// Another session of the role cannot block the change. Ending them
 		// here is best effort: a holder can reconnect until the commit, so
 		// the proof that none remains comes after it, in settleSessions.
-		var exclusive bool
-		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1) AND
- current_setting('log_parameter_max_length')='0' AND current_setting('log_parameter_max_length_on_error')='0'`,
-			rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&exclusive) != nil || !exclusive || fence(ctx) != nil {
+		var exclusive, safe bool
+		if tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1), `+parametersPrivate,
+			rdb.AdvisoryLockKey("fleet.provider.password."+area)).Scan(&exclusive, &safe) != nil || !exclusive {
+			return errRotation
+		}
+		if !safe {
+			return ErrAdoptionKeyLogging
+		}
+		if fence(ctx) != nil {
 			return errRotation
 		}
 		if _, err := tx.Exec(ctx, "SELECT set_config('devicechain.rotation',$1,true)", v); err != nil {
@@ -246,6 +268,9 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		}
 		return fence(ctx)
 	})
+	if errors.Is(err, ErrAdoptionKeyLogging) {
+		return false, err
+	}
 	if err != nil {
 		if !old.IsClosed() {
 			return false, errRotation
@@ -257,7 +282,7 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		if e == nil && changed {
 			return true, nil
 		}
-		if errors.Is(e, ErrRuntimePasswordUnknown) {
+		if errors.Is(e, ErrRuntimePasswordUnknown) || errors.Is(e, ErrAdoptionKeyLogging) {
 			return false, e
 		}
 		// Either the change rolled back with our session or the settling
