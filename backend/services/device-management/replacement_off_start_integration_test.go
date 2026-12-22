@@ -99,8 +99,9 @@ func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
 	Microservice.MicroserviceConfigurationRaw = []byte(`{}`)
 
 	// The chain itself creates the tables, so it runs before they are held.
-	// This session is also the one that holds them.
-	holder := rdb.NewRdbManager(Microservice, core.NewNoOpLifecycleCallbacks(), schema.Migrations,
+	// This session is also the one that holds them. It has a Microservice of its
+	// own, because a manager registers metrics the start registers again.
+	holder := rdb.NewRdbManager(&core.Microservice{InstanceId: instance, FunctionalArea: "device-management"}, core.NewNoOpLifecycleCallbacks(), schema.Migrations,
 		Microservice.InstanceConfiguration.Persistence.Rdb, mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: 2})
 	require.NoError(t, holder.ExecuteInitialize(t.Context()))
 	pool, err := holder.Database.DB()
@@ -109,10 +110,12 @@ func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
 	hold, err := pool.Begin()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = hold.Rollback() })
+	// The service's own session limits would end an idle transaction, and with it
+	// the lock, before a blocked start reached its deadline.
+	_, err = hold.Exec("SET LOCAL idle_in_transaction_session_timeout = 0")
+	require.NoError(t, err)
 	_, err = hold.Exec(`LOCK TABLE "device-management".unit_replacements, "device-management".device_replacements IN ACCESS EXCLUSIVE MODE`)
 	require.NoError(t, err)
-	// The start under test owns the registry from here.
-	Microservice.UseMetricsRegistry(prometheus.NewRegistry())
 
 	dctest.UseEphemeralTCPPort(t, &service.ProbesPort)
 	dctest.UseEphemeralTCPPort(t, &shareReaderPort)
@@ -130,8 +133,16 @@ func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
 		require.NoError(t, started.Close())
 	}()
 
-	var waiting int
-	require.NoError(t, pool.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted
-		AND relation IN ('"device-management".unit_replacements'::regclass, '"device-management".device_replacements'::regclass)`).Scan(&waiting))
-	require.Zero(t, waiting, "something the start launched is reading a replacement table")
+	// The first pass of every background task is immediate, so a few seconds
+	// cover what the start launched.
+	waiting := func() (n int) {
+		require.NoError(t, pool.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE NOT granted
+			AND relation IN ('"device-management".unit_replacements'::regclass, '"device-management".device_replacements'::regclass)`).Scan(&n))
+		return n
+	}
+	_, err = hold.Exec("SELECT 1")
+	require.NoError(t, err, "the tables were not held for the whole start")
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		require.Zero(t, waiting(), "something the start launched is reading a replacement table")
+	}
 }
