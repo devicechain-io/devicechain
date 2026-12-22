@@ -741,9 +741,9 @@ var rawSQLAllowList = []siteEntry{
 			"tenant and returns no row content; the tables are constants quoted by Table.quoted",
 	},
 	{
-		Path: "backend/core/attrprotocol/attrprotocol.go", Func: "RegisterPurge", Count: 3,
-		Why: "the purge locks the bound tenant's devices in id order, alarms in token order, then cycle " +
-			"owners in alarm id order before deleting children. All three queries discard the ids and run " +
+		Path: "backend/core/attrprotocol/attrprotocol.go", Func: "RegisterPurge", Count: 5,
+		Why: "the purge locks the bound tenant's alarm proposals and devices in id order, alarms in token " +
+			"order, then cycle owners in alarm id order before deleting children. All five queries discard the ids and run " +
 			"under the purge's system context",
 	},
 

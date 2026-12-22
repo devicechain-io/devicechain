@@ -312,6 +312,18 @@ var tableSweepExemptions = map[string]string{
 		"and stamping a hand-made alarm would assert the row rather than the path that writes it. The window " +
 		"itself is seeded (alarm-suppression-window); the stamp's transaction, reads and withholding are " +
 		"proved by device-management's model and Postgres tests.",
+	"device-management.alarm_cycle_owners": "the companion of one alarm row, holding its current cycle. " +
+		"Triggers on alarms are its only writer, and the reading raises no alarm (see " +
+		"device-management.alarms). TestAlarmCyclesPreserveSameTimestampReraises and " +
+		"TestAlarmCyclesResumeUnderLiveWriter cover it on Postgres, and migrationdiff's purge drill seeds it.",
+	"device-management.alarm_cycles": "the history of alarm cycles, written by the same triggers when an " +
+		"alarm is raised. The reading raises none (see device-management.alarms). " +
+		"TestAlarmCyclesPreserveSameTimestampReraises, TestAlarmCyclesInterruptedCutoverAndReplay and " +
+		"TestAlarmCyclesRetentionAndLateACK cover it on Postgres, and migrationdiff's purge drill seeds it.",
+	"device-management.alarm_cycle_milestones": "the acknowledge and clear of one alarm cycle, written by " +
+		"the same triggers. The reading raises no alarm to acknowledge or clear (see " +
+		"device-management.alarms). TestAlarmCyclesPreserveSameTimestampReraises and " +
+		"TestAlarmCyclesACKDuringExpiry cover it on Postgres, and migrationdiff's purge drill seeds it.",
 	"device-management.alarm_dispositions": "an operator's label on one alarm cycle, written by " +
 		"setAlarmDisposition on an alarm that exists. The reading raises no alarm " +
 		"(see device-management.alarms), so there is nothing to label, and labelling a hand-made " +

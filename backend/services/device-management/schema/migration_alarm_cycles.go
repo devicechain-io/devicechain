@@ -88,7 +88,7 @@ func NewAlarmCyclesSchema() *gormigrate.Migration {
 			return err
 		}
 		if !linked {
-			if err := withAlarmDDL(db, nil, `ALTER TABLE "device-management".alarm_cycle_owners
+			if err := withAlarmDDL(db, refuseBusyAlarmOwners, `ALTER TABLE "device-management".alarm_cycle_owners
 				ADD CONSTRAINT fk_alarm_cycle_owner_alarm FOREIGN KEY (tenant_id, live_alarm_id)
 				REFERENCES "device-management".alarms(tenant_id, id) NOT VALID`); err != nil {
 				return err
@@ -100,8 +100,7 @@ func NewAlarmCyclesSchema() *gormigrate.Migration {
 
 // withAlarmDDL runs prepare and ddl while alarms is locked against writers. The capture
 // step otherwise touches only tables that it creates itself. The FK step also locks the
-// owners table, which live triggers write, but only after they have locked alarms, so
-// none of them can hold it here. Maintenance can, and takes no lock on alarms after it.
+// owners table, see refuseBusyAlarmOwners.
 func withAlarmDDL(db *gorm.DB, prepare func(*gorm.DB) error, ddl string) error {
 	ctx, cancel := context.WithTimeout(db.Statement.Context, alarmCycleLockBudget)
 	defer cancel()
@@ -113,6 +112,13 @@ func withAlarmDDL(db *gorm.DB, prepare func(*gorm.DB) error, ddl string) error {
 		}
 		return tx.Exec(ddl).Error
 	})
+}
+
+// refuseBusyAlarmOwners takes the owners lock of the FK step without waiting. A tenant
+// purge deletes owners before alarms, so waiting for it here, with alarms already locked,
+// would deadlock. The refusal releases alarms, and AlterBusyTable tries again.
+func refuseBusyAlarmOwners(tx *gorm.DB) error {
+	return tx.Exec(`LOCK TABLE "device-management".alarm_cycle_owners IN SHARE ROW EXCLUSIVE MODE NOWAIT`).Error
 }
 
 func createAlarmCycleTables(tx *gorm.DB) error {

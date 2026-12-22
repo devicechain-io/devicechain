@@ -8,13 +8,17 @@ package model
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
@@ -430,4 +434,173 @@ func TestAlarmCyclesBoundDeletedAlarmAndReportBacklog(t *testing.T) {
 	var owners int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".alarm_cycle_owners`).Scan(&owners).Error)
 	require.Zero(t, owners)
+}
+
+// An approval holds its proposal, then takes devices or alarms. The purge must wait for the
+// proposal before it holds any of those, or the two close a cycle. The sweep retries after a
+// deadlock, so count them rather than look at the result alone.
+func TestAlarmCyclesPurgeWaitsForApproval(t *testing.T) {
+	overlap := func(t *testing.T, api *Api, tenant string, proposal any, approve func() error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		sys := core.WithSystemContext(ctx)
+		db := api.RDB.Database
+		plan, err := tenantpurge.Classify(sys, db)
+		require.NoError(t, err)
+		attrprotocol.RegisterPurge(plan)
+		held, resume := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:proposal-held", func(tx *gorm.DB) {
+			if tx.Error == nil && reflect.TypeOf(tx.Statement.Model) == reflect.TypeOf(proposal) &&
+				strings.Contains(tx.Statement.SQL.String(), "FOR UPDATE") {
+				once.Do(func() {
+					close(held)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+					}
+				})
+			}
+		}))
+		var deadlocks atomic.Int32
+		watch := func(tx *gorm.DB) {
+			if rdb.IsDeadlock(tx.Error) {
+				deadlocks.Add(1)
+			}
+		}
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:watch", watch))
+		require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:watch", watch))
+		approval := make(chan error, 1)
+		go func() { approval <- approve() }()
+		select {
+		case <-held:
+		case err := <-approval:
+			t.Fatalf("the approval never locked its proposal: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		sweep := make(chan error, 1)
+		go func() {
+			_, err := tenantpurge.Sweep(sys, db, plan, tenant, time.Now(), nil)
+			sweep <- err
+		}()
+		waitForBlockedBackend(t, db.WithContext(sys))
+		close(resume)
+		approvalErr, sweepErr := <-approval, <-sweep
+		require.NoError(t, approvalErr, "purge returned %v", sweepErr)
+		require.NoError(t, sweepErr)
+		require.Zero(t, deadlocks.Load())
+	}
+
+	t.Run("agent", func(t *testing.T) {
+		api, ctx := newPostgresIntegrationApi(t)
+		api.KillFeed = NewKillFeed(0, nil)
+		api.KillFeed.Beat(api.KillFeed.Now())
+		api.AgentDecider = &fixedExecutionDecider{fakeDecider: fakeDecider{act: approveOne(), exec: execApprove(1, "boss")}}
+		alarmOutboxSeed(t, api, ctx, "a1")
+		out, err := api.ProposeAlarmAction(ctx, rigAgent, AlarmProposalRequest{
+			Action: AlarmProposalAck, AlarmTokens: []string{"a1"}, RequestId: "purged"})
+		require.NoError(t, err)
+		overlap(t, api, tenantOf(ctx), &AgentProposal{}, func() error {
+			_, err := api.ApproveAgentProposal(ctx, approver("boss", time.Now()), out.Proposal.Token, out.Digest)
+			return err
+		})
+	})
+	t.Run("delegated", func(t *testing.T) {
+		r, proposer := newDelegatedAlarmPGRig(t)
+		grant := &r.api.DelegatedAlarmAuthority.(*delegatedAlarmAuthorityStub).grant
+		grant.ProposerProof = submissionProof
+		grant.Review.Authorities = []string{string(auth.AlarmDelegatedAckReview)}
+		r.api.DelegatedAlarmReviewAuthority = reviewAuthorityFunc(func(context.Context, *DelegatedAlarmProposal) error { return nil })
+		ctx := auth.WithClaims(r.operator, &auth.Claims{
+			Tenant: r.tenant, TokenType: auth.TokenTypeAccess, Username: "reviewer", SessionID: "review-login",
+			ScopeAnchors: []string{"customer:acme"},
+			Authorities:  []string{string(auth.AlarmDelegatedAckReview), string(auth.AlarmRead)},
+		})
+		r.raiseWithToken(t, "acme-pump", "hot", "hot", time.Now().UTC().Truncate(time.Microsecond))
+		req := DelegatedAlarmACKRequest{Customer: "acme", AlarmTokens: []string{"hot"}}
+		preview, err := r.api.PreviewDelegatedAlarmACK(proposer, req)
+		require.NoError(t, err)
+		row, err := r.api.SubmitDelegatedAlarmACK(proposer, req, "purged", preview.Digest)
+		require.NoError(t, err)
+		overlap(t, r.api, r.tenant, &DelegatedAlarmProposal{}, func() error {
+			_, err := r.api.ApproveDelegatedAlarmACK(ctx, "acme", row.Token, row.Digest)
+			return err
+		})
+	})
+}
+
+// The foreign key step holds alarms when it comes to the owners table. A purge that has
+// deleted owners and still has to delete alarms must not find the step waiting there.
+func TestAlarmCyclesForeignKeyYieldsToPurge(t *testing.T) {
+	api := NewApi(postgresRdbManagerWithMigrations(t, fmt.Sprintf("dcfkpurge%d", time.Now().UnixNano()), schema.Migrations))
+	api.suppressAlarmEventKickForTest = true
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	sys := core.WithSystemContext(ctx)
+	db := api.RDB.Database
+	alarmOutboxSeed(t, api, core.WithTenant(ctx, "victim"), "open")
+	// Back to the state of an upgrade that stopped just before the last step.
+	require.NoError(t, db.WithContext(sys).Exec(`ALTER TABLE "device-management".alarm_cycle_owners
+		DROP CONSTRAINT fk_alarm_cycle_owner_alarm`).Error)
+	plan, err := tenantpurge.Classify(sys, db)
+	require.NoError(t, err)
+	attrprotocol.RegisterPurge(plan)
+
+	ownersGone, resume := make(chan struct{}), make(chan struct{})
+	var refused, deadlocks atomic.Int32
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:late-attempt", func(tx *gorm.DB) {
+		q := tx.Statement.SQL.String()
+		if strings.HasPrefix(q, `LOCK TABLE "device-management".alarm_cycle_owners`) ||
+			strings.Contains(q, "ADD CONSTRAINT fk_alarm_cycle_owner_alarm") {
+			// AlterBusyTable allows this wait late in its budget, longer than deadlock_timeout.
+			_ = tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("SET LOCAL lock_timeout = '8s'").Error)
+		}
+	}))
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:watch", func(tx *gorm.DB) {
+		q := tx.Statement.SQL.String()
+		if rdb.IsDeadlock(tx.Error) {
+			deadlocks.Add(1)
+		}
+		if rdb.IsLockNotAvailable(tx.Error) && strings.HasPrefix(q, `LOCK TABLE "device-management".alarm_cycle_owners`) {
+			refused.Add(1)
+		}
+		if strings.HasPrefix(q, `DELETE FROM "device-management"."alarm_cycle_owners"`) {
+			close(ownersGone)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		}
+	}))
+	sweep, migrated := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := tenantpurge.Sweep(sys, db, plan, "victim", time.Now(), nil)
+		sweep <- err
+	}()
+	select {
+	case <-ownersGone:
+	case err := <-sweep:
+		t.Fatalf("the purge did not delete the owners: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() { migrated <- schema.NewAlarmCyclesSchema().Migrate(db.WithContext(sys)) }()
+	// Let the purge go on once the step was refused or, without the refusal, waits.
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := db.WithContext(sys).Raw(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting).Error
+		return err == nil && (refused.Load() > 0 || waiting > 0)
+	}, 30*time.Second, 20*time.Millisecond)
+	close(resume)
+	require.NoError(t, <-sweep)
+	require.NoError(t, <-migrated)
+	require.Zero(t, deadlocks.Load())
+	require.Positive(t, refused.Load())
+	var linked bool
+	require.NoError(t, db.WithContext(sys).Raw(`SELECT convalidated FROM pg_constraint
+		WHERE conname = 'fk_alarm_cycle_owner_alarm'`).Scan(&linked).Error)
+	require.True(t, linked)
 }

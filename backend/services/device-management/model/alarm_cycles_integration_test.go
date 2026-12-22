@@ -236,6 +236,39 @@ func TestAlarmCyclesUpgradeReplayAndTenantPurge(t *testing.T) {
 	check("other")
 }
 
+// One transaction can end a cycle and start the next, and a delayed raise can carry a time
+// before the first one. Identity, not time, separates the two.
+func TestAlarmCyclesClearAndReraiseInOneTransaction(t *testing.T) {
+	api, ctx, _ := ownershipPgRig(t, 1)
+	api.suppressAlarmEventKickForTest = true
+	a := alarmOutboxSeed(t, api, ctx, "backward")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(a).Updates(map[string]any{"state": "CLEARED", "cleared_time": tsec(20)}).Error; err != nil {
+			return err
+		}
+		return tx.Model(a).Updates(map[string]any{"state": "ACTIVE", "raised_time": tsec(5), "cleared_time": nil}).Error
+	}))
+	var got []struct {
+		RaisedAt  time.Time
+		ClearedAt *time.Time
+		Live      bool
+	}
+	require.NoError(t, db.Raw(`SELECT c.raised_at, m.occurred_at AS cleared_at, c.cycle_id = o.current_cycle_id AS live
+		FROM "device-management".alarm_cycles c
+		JOIN "device-management".alarm_cycle_owners o ON o.tenant_id = c.tenant_id AND o.alarm_id = c.alarm_id
+		LEFT JOIN "device-management".alarm_cycle_milestones m ON m.tenant_id = c.tenant_id AND m.cycle_id = c.cycle_id
+		WHERE c.tenant_id = ? AND c.alarm_id = ? ORDER BY c.raised_at DESC`, tenantOf(ctx), a.ID).Scan(&got).Error)
+	require.Len(t, got, 2)
+	require.True(t, got[0].RaisedAt.Equal(tsec(10)))
+	require.NotNil(t, got[0].ClearedAt)
+	require.True(t, got[0].ClearedAt.Equal(tsec(20)))
+	require.False(t, got[0].Live)
+	require.True(t, got[1].RaisedAt.Equal(tsec(5)))
+	require.Nil(t, got[1].ClearedAt)
+	require.True(t, got[1].Live)
+}
+
 // Stop on the first concurrent build. This is the first instant a legacy
 // writer can observe the cutover, even when startup never reaches the ledger.
 func TestAlarmCyclesInterruptedCutoverAndReplay(t *testing.T) {
