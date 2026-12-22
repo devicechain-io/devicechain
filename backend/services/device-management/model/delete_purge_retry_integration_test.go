@@ -27,7 +27,7 @@ import (
 // The sweep takes devices, attributes and facet refs before the rows that these deletes
 // already hold. In the same-table case we force two valid scan orders over the same two
 // definitions, one historical and one live. PostgreSQL chooses the victim in each schedule.
-func TestDeletesRetryAgainstPurgePostgres(t *testing.T) {
+func TestClaimsV20DMDeletesRetryAgainstPurgePostgres(t *testing.T) {
 	type deleteFunc func(*Api, context.Context, string) (bool, error)
 	for _, c := range []struct {
 		name, table string
@@ -258,7 +258,7 @@ func TestDeletesRetryAgainstPurgePostgres(t *testing.T) {
 // Hold the ownership queue row so the timeout occurs after the delete has written both
 // its journal and its deletion outbox. Release it after the first timeout or keep it
 // held through exhaustion.
-func TestAreaDeleteRetriesLateLockTimeoutPostgres(t *testing.T) {
+func TestClaimsV20DMAreaDeleteRetriesLateLockTimeoutPostgres(t *testing.T) {
 	for _, retryCommits := range []bool{true, false} {
 		t.Run(fmt.Sprintf("commit=%t", retryCommits), func(t *testing.T) {
 			f := newPgFixture(t)
