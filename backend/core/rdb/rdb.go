@@ -20,6 +20,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// startupLockBudget is what a starting pod may spend on waiting for migration locks. It
+// has room for two of AlterBusyTable's longest waits on one table.
+const startupLockBudget = 75 * time.Second
+
 // Manages lifecycle of relational database interactions.
 type RdbManager struct {
 	Microservice       *core.Microservice
@@ -314,7 +318,7 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 	if rdb.applyGrantsTo == "" && rdb.BeforeMigrationCommit == nil {
 		budget := rdb.MigrationBudget
 		if budget == 0 {
-			budget = 75 * time.Second
+			budget = startupLockBudget
 		}
 		ctx = WithMigrationLockBudget(ctx, budget)
 	}

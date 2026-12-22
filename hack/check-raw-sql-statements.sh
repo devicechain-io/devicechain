@@ -29,7 +29,7 @@
 #   - The tenant check skips migration_*.go / baseline*.go (they run once, under the migration
 #     system context, from frozen snapshots); a runtime query in a file with that name would not
 #     be seen. _test.go, testdata, _legacy, vendor and .claude are skipped as for bare-table.
-#     A separate rule checks post-v1.18.0 migration strings for manual LOCK TABLE and lock_timeout
+#     A separate rule checks post-v1.18.0 migration strings for manual table locks and lock_timeout
 #     settings. It can see literal SQL and concatenations, not SQL constructed at runtime.
 #   - backend/tools (maintainer-only, not shipped) and backend/k8s are not scanned.
 #   - calls whose first argument is a context (`conn.Exec(ctx, sql)`) are pgx / graphql executors,

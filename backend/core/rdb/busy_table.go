@@ -44,9 +44,16 @@ const (
 // busyTableProbe reads who stands in the way of SHARE ROW EXCLUSIVE. Vacuum's
 // mode is left out: AlterBusyTable handles it with a lock that writers do not feel.
 // A prepared transaction has no end in sight, so it counts as stuck at any age.
+//
+// A transaction that began while the last attempt held writers back is as old as the end
+// of that attempt. The wait was the installer's doing, and counting it would make every
+// writer look stuck after a long wait, which costs the next one its turn. The parameters
+// are the seconds since that attempt queued and since it let go (-1 without one), and the
+// age limit. Seconds, because the two clocks need not agree.
 const busyTableProbe = `SELECT count(*) > 0 AS busy,
- coalesce(bool_or(l.pid IS NULL OR a.xact_start < clock_timestamp() - ? * interval '1 second'), false) AS stuck
- FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+ coalesce(bool_or(l.pid IS NULL OR CASE WHEN a.age <= CAST(? AS float8) THEN least(a.age, CAST(? AS float8)) ELSE a.age END > CAST(? AS float8)), false) AS stuck
+ FROM pg_catalog.pg_locks l LEFT JOIN (SELECT pid, CAST(extract(epoch FROM clock_timestamp() - xact_start) AS float8) AS age
+  FROM pg_catalog.pg_stat_activity) a ON a.pid = l.pid
  WHERE l.locktype = 'relation' AND l.granted AND l.relation = CAST(? AS pg_catalog.regclass)
  AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
  AND l.mode IN (`
@@ -174,6 +181,7 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 		}
 	}
 	var last error
+	var heldFrom, heldTo time.Time
 	// The deadline can also land in the middle of a statement, whose own error does not
 	// say which table was busy.
 	expired := func(err error) error {
@@ -186,9 +194,13 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 			wait = max(wait, 2*busyTableGentleWait)
 		}
 		var busy, stuck bool
+		began, ended := -1.0, -1.0
+		if !heldFrom.IsZero() {
+			began, ended = time.Since(heldFrom).Seconds(), time.Since(heldTo).Seconds()
+		}
 		for _, name := range tables {
 			var holders struct{ Busy, Stuck bool }
-			if err := probes.Raw(probe, longHolder.Seconds(), name).Scan(&holders).Error; err != nil {
+			if err := probes.Raw(probe, began, ended, longHolder.Seconds(), name).Scan(&holders).Error; err != nil {
 				if ctx.Err() != nil {
 					return expired(err)
 				}
@@ -259,6 +271,9 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 				callbackConflict = IsLockNotAvailable(err) || IsDeadlock(err)
 				return err
 			})
+			if !queued.IsZero() {
+				heldFrom, heldTo = queued, time.Now()
+			}
 			if callbackConflict {
 				// Transaction has rolled back. Charge the failed callback
 				// even if the next probe expires.

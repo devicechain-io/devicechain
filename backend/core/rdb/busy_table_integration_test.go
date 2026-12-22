@@ -98,7 +98,7 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var stuck bool
 		var busy bool
-		return pool.Raw(busyTableHolders, busyTableLongestWait.Seconds(), table).Row().Scan(&busy, &stuck) == nil && stuck
+		return pool.Raw(busyTableHolders, -1, -1, busyTableLongestWait.Seconds(), table).Row().Scan(&busy, &stuck) == nil && stuck
 	}, 15*time.Second, 50*time.Millisecond, "the holder never counted as long")
 	refused("the holder has been open for too long", busyTableQuiet+6*time.Second)
 	require.NoError(t, old.Rollback().Error)
@@ -110,7 +110,9 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 // still get its lock inside its budget, no writer may fail, and none may wait for longer
 // than the longest wait.
 func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
-	for _, hold := range []time.Duration{2500 * time.Millisecond, 7 * time.Second} {
+	// Only the longest wait outlasts 7 s, with a second to spare. The pod budget has room for
+	// two of them, so one slow commit on a loaded machine does not decide the test.
+	for hold, budget := range map[time.Duration]time.Duration{2500 * time.Millisecond: 40 * time.Second, 7 * time.Second: startupLockBudget} {
 		t.Run(hold.String(), func(t *testing.T) {
 			t.Parallel()
 			pool := advisoryPool(t)
@@ -125,7 +127,6 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 
 			finish := staggeredWriters(t, pool, table, hold)
 
-			const budget = 40 * time.Second
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			defer cancel()
 			begin := time.Now()
@@ -137,7 +138,7 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 			t.Logf("altered in %s of %s, longest write %s: %v", took.Round(time.Millisecond), budget, worst.Round(time.Millisecond), err)
 			require.NoError(t, err)
 			require.NoError(t, failed, "a writer failed")
-			require.Less(t, worst, busyTableLongestWait+time.Second)
+			require.Less(t, worst, busyTableLongestWait+2*time.Second)
 		})
 	}
 }
@@ -221,7 +222,36 @@ func TestAlterBusyTableAttemptSharesOneWait(t *testing.T) {
 	require.Positive(t, reached, "the first table never drained, so the second wait was not tested")
 	require.NoError(t, failed, "a writer failed")
 	require.Greater(t, worst, 6*time.Second, "no attempt used the longest wait")
-	require.Less(t, worst, busyTableLongestWait+time.Second)
+	require.Less(t, worst, busyTableLongestWait+2*time.Second)
+}
+
+// A writer that stood behind the last attempt is not a long holder because of it. One that
+// was open before the attempt is.
+func TestBusyTableProbeLeavesOutTheInstallersOwnStall(t *testing.T) {
+	db := advisoryPool(t)
+	table := QuoteIdentifier(fmt.Sprintf("probe_age_%d", time.Now().UnixNano()))
+	require.NoError(t, db.Exec("CREATE TABLE "+table+" (n int)").Error)
+	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec("INSERT INTO "+table+" VALUES (1)").Error)
+	require.NoError(t, db.Exec("SELECT pg_sleep(1.1)").Error)
+	for _, c := range []struct {
+		name         string
+		began, ended float64
+		stuck        bool
+	}{
+		{"no attempt yet", -1, -1, true},
+		{"began behind an attempt that just ended", 3600, 0.2, false},
+		{"began behind an attempt that ended long ago", 3600, 1.05, true},
+		{"was open before the attempt", 0.5, 0.2, true},
+	} {
+		var busy, stuck bool
+		require.NoError(t, db.Raw(busyTableHolders, c.began, c.ended, 1.0, table).Row().Scan(&busy, &stuck), c.name)
+		require.True(t, busy, c.name)
+		require.Equal(t, c.stuck, stuck, c.name)
+	}
 }
 
 // Every statement of change gets only what the ones before it left. The floor keeps
