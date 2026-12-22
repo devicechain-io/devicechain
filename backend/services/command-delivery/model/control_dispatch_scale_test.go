@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -42,6 +43,12 @@ func scaleCommands(t *testing.T, api *Api, tenant string, n int, status CommandS
 }
 
 func TestEnforcingFloorsFitOneTick(t *testing.T) {
+	// Measure how many pages the worker visits with instantaneous reads.
+	// Real CPU contention must not spend the priority or general scan deadlines.
+	synctest.Test(t, checkEnforcingFloorsFitOneTick)
+}
+
+func checkEnforcingFloorsFitOneTick(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	now := time.Now().UTC()

@@ -116,7 +116,7 @@ func TestPublishBarrierIgnoresALaterSocket(t *testing.T) {
 	conn, err := nats.Connect("nats://"+link.Addr().String(), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	writer := &natsWriter{nmgr: &NatsManager{nc: conn}}
+	writer := &natsWriter{device: &deviceLink{nc: conn}}
 	clear := func(b PublishBarrier) bool {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -146,14 +146,14 @@ func TestPublishBarrierIgnoresALaterSocket(t *testing.T) {
 	require.False(t, clear(held))
 }
 
-// beforePing runs a step after the barrier has checked the socket and before its PING is
-// sent: the client reads the context's deadline first, and only then takes its lock.
-type beforePing struct {
+// beforeDeadline lets a test change the connection just before an operation reads
+// its deadline and sends its request.
+type beforeDeadline struct {
 	context.Context
 	step func()
 }
 
-func (c beforePing) Deadline() (time.Time, bool) {
+func (c beforeDeadline) Deadline() (time.Time, bool) {
 	c.step()
 	return c.Context.Deadline()
 }
@@ -164,7 +164,7 @@ func TestPublishBarrierRefusesASocketReplacedDuringTheRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	t.Cleanup(link.hold()) // The old socket never delivers while the test runs.
-	barrier := DevicePublishBarrier(&natsWriter{nmgr: &NatsManager{nc: conn}})
+	barrier := DevicePublishBarrier(&natsWriter{device: &deviceLink{nc: conn}})
 	require.NoError(t, conn.Publish("late", []byte("command")))
 	require.Eventually(t, func() bool { n, err := conn.Buffered(); return err == nil && n == 0 }, 5*time.Second, time.Millisecond)
 
@@ -172,7 +172,7 @@ func TestPublishBarrierRefusesASocketReplacedDuringTheRoundTrip(t *testing.T) {
 	defer cancel()
 	var replaced sync.Once
 	var checked bool
-	require.False(t, barrier.Clear(beforePing{ctx, func() {
+	require.False(t, barrier.Clear(beforeDeadline{ctx, func() {
 		replaced.Do(func() {
 			checked = barrier.sameSocket()
 			link.pass()
@@ -194,7 +194,7 @@ func TestPublishBarrierCoversTheReconnectBuffer(t *testing.T) {
 	srv.Shutdown()
 	srv.WaitForShutdown()
 	require.Eventually(t, conn.IsReconnecting, 5*time.Second, time.Millisecond)
-	barrier := DevicePublishBarrier(&natsWriter{nmgr: &NatsManager{nc: conn}})
+	barrier := DevicePublishBarrier(&natsWriter{device: &deviceLink{nc: conn}})
 	require.NoError(t, conn.Publish("buffered", nil))
 	require.False(t, barrier.Clear(t.Context()), "still in the buffer")
 	startBrokerOnPort(t, port)

@@ -225,9 +225,10 @@ var claimsPaths = []claimsPath{
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
 		&claimsException{1, "Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."}},
 	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", nil},
+	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "request.send", "claimer.ClaimDispatch", nil},
 	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Enqueue", "", nil},
-	// Every network-server client now builds a preparedEnqueue and sends through it: Enqueue after
-	// the adapter's claim, or the reservation path's Consume callback in lpwan/reservation.go.
+	// The fenced adapter sends the prepared request directly. The off build
+	// uses Enqueue after its claim. Draft reservations send only in Consume.
 	{claimsOC + "lpwan/chirpstack.go", "ChirpStack.Enqueue", "request.send", "", nil},
 	{claimsOC + "lpwan/tts.go", "TTS.Enqueue", "request.send", "", nil},
 	{claimsOC + "lpwan/webhook.go", "Webhook.Enqueue", "request.send", "", nil},

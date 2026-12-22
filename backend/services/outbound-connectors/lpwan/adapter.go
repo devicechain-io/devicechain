@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -169,6 +170,8 @@ type Adapter struct {
 	// The draft reservation path requires the authenticated CD client and
 	// proofs. New keeps the shipped SHADOW adapter on the existing claimer.
 	reservations *reservationDispatch
+	// Set by the build. Tests can exercise the enforcing path per adapter.
+	fenceCommands bool
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -205,7 +208,8 @@ func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, c
 		opts.ResponseBackoff = 200 * time.Millisecond
 	}
 	return &Adapter{reader: reader, responses: responses, claimer: claimer, links: links, devices: devices,
-		sender: sender, metrics: metrics, opts: opts, inFlight: tenantflight.New(opts.Workers), ctx: context.Background()}
+		fenceCommands: control.Enforced,
+		sender:        sender, metrics: metrics, opts: opts, inFlight: tenantflight.New(opts.Workers), ctx: context.Background()}
 }
 
 func (a *Adapter) count(result string) {
@@ -459,7 +463,31 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		return
 	}
 
+	// Class A and C have the same boundary. The server may transmit on
+	// receipt. Finish rendering (including the correlation ID) and remove
+	// HTTP replays before acquiring the one grant for this request.
+	var request preparedEnqueue
+	if a.fenceCommands {
+		preparer, ok := a.sender.(enqueuePreparer)
+		if !ok || j.nonce == "" {
+			a.count(ResultClaimFailed)
+			return
+		}
+		request, err = preparer.prepareEnqueue(ctx, target, ident, params, j.expires)
+		if err != nil {
+			a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, "", err)
+			return
+		}
+		if err := request.restrictToOneRequest(); err != nil {
+			a.count(ResultClaimFailed)
+			return
+		}
+	}
+
 	nonce, won, err := a.claimer.ClaimDispatch(ctx, tenant, j.token, j.nonce)
+	if a.fenceCommands && err == nil && won && (nonce == "" || nonce == j.nonce) {
+		err = errors.New("lpwan: confirmation did not rotate the dispatch nonce")
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			a.count(ResultClaimFailed)
@@ -492,7 +520,15 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		sendCtx, c2 = context.WithDeadline(sendCtx, j.expires)
 		defer c2()
 	}
-	queueID, err := a.sender.Enqueue(sendCtx, target, ident, params, j.expires)
+	var queueID string
+	if a.fenceCommands {
+		// CD has already recorded exposure in the confirmation transaction.
+		// Neither a successful HTTP response nor losing the pending row can
+		// discharge it. Never retry the request under this confirmation.
+		queueID, err = request.send(sendCtx, true, j.expires)
+	} else {
+		queueID, err = a.sender.Enqueue(sendCtx, target, ident, params, j.expires)
+	}
 	cancel()
 	a.finishEnqueue(ctx, msg, j, params, integration, pendEUI, deviceRef, queueID, err)
 }

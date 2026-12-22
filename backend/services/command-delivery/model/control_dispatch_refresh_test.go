@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -54,6 +55,7 @@ func heldDispatchFixture(t *testing.T, n int) (*Api, []*Command, []dispatchFloor
 	api := newBatchTestApi(t)
 	pool, err := api.RDB.Database.DB()
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	pool.SetMaxOpenConns(1)
 	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
 	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{},
@@ -99,12 +101,12 @@ func TestAStandingHoldIsRefusedAtEveryDispatchBetweenWorkerTicks(t *testing.T) {
 // TestAStandingHoldIsRefusedAcrossAMultiPageScan: more active commands than one locator page
 // must not stretch the revisit beyond the verdict's freshness.
 func TestAStandingHoldIsRefusedAcrossAMultiPageScan(t *testing.T) {
-	pages := 3
-	if raceEnabled {
-		pages = 2 // Three take most of a tick's real second under the race detector.
-	}
-	api, commands, keys, clock, latency, _ := heldDispatchFixture(t, (pages-1)*dispatchFloorPage+3)
-	requireHeldTicks(t, api, commands, keys, clock, latency)
+	// Keep the worker's context deadlines on simulated time too. SQLite work
+	// under -race must not consume the tick while the dispatch clock stands still.
+	synctest.Test(t, func(t *testing.T) {
+		api, commands, keys, clock, latency, _ := heldDispatchFixture(t, 2*dispatchFloorPage+3)
+		requireHeldTicks(t, api, commands, keys, clock, latency)
+	})
 }
 
 func requireHeldTicks(t *testing.T, api *Api, commands []*Command, keys []dispatchFloorKey, clock *time.Time, latency *time.Duration) {

@@ -37,7 +37,7 @@ func TestTenSecondPublishOutage(t *testing.T) {
 	require.GreaterOrEqual(t, publishHoldLimit, time.Hour)
 	require.Less(t, publishHoldLimit, time.Hour+time.Minute)
 	b, m := publishingBroker(t, outagePolicy{})
-	w, err := m.NewWriter(streams.DeviceCommands)
+	w, err := m.NewWriter(streams.InboundEvents)
 	require.NoError(t, err)
 	ordered := newOrdered(t, m, 2)
 	defer ordered.Close()
@@ -45,7 +45,7 @@ func TestTenSecondPublishOutage(t *testing.T) {
 	until := time.After(10 * time.Second)
 	results := make(chan error, 2)
 	msg := Message{Value: []byte("during")}
-	go func() { results <- w.WriteToDevice(orderedCtx(), "pump", msg) }()
+	go func() { results <- w.WriteMessages(orderedCtx(), msg) }()
 	ordered.Publish(orderedCtx(), msg, func(err error) { results <- err })
 	for range 2 {
 		select {
@@ -61,7 +61,7 @@ func TestTenSecondPublishOutage(t *testing.T) {
 	require.NoError(t, m.nc.ForceReconnect())
 	waitFor(t, "recovery", m.nc.IsConnected)
 	for _, subject := range []string{
-		DeviceScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.DeviceCommands, "pump"),
+		ScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.InboundEvents),
 		ScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.ResolvedEvents),
 	} {
 		ack, err := m.js.Publish(subject, []byte("after"))

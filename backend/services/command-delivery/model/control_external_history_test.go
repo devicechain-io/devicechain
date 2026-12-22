@@ -19,7 +19,7 @@ func historyFixture(t *testing.T, fence bool) (*Api, context.Context, *gorm.DB, 
 	api := newTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}))
+	require.NoError(t, db.AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
 	if fence {
 		require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	}
@@ -39,10 +39,14 @@ func closeForHistory(t *testing.T, db *gorm.DB, routes ...string) {
 	}
 }
 
+func adapterEvidence(key dispatchTenantEpoch, qualified bool) controljournal.ReadinessEvidence {
+	return controljournal.ReadinessEvidence{Tenant: key.tenant, CanEnforce: qualified, WriterProtocol: controljournal.WriterProtocol,
+		Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}
+}
+
 func checkAdapters(t *testing.T, db *gorm.DB, key dispatchTenantEpoch, qualified, excluded bool) {
 	t.Helper()
-	out := controljournal.ReadinessEvidence{Tenant: key.tenant, CanEnforce: qualified, WriterProtocol: controljournal.WriterProtocol,
-		Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}
+	out := adapterEvidence(key, qualified)
 	require.NoError(t, commandRouteEvidence(db, &out, key))
 	for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
 		require.Contains(t, out.Routes, controljournal.RouteEvidence{Route: route, Excluded: excluded})
