@@ -14,6 +14,8 @@ import (
 )
 
 func TestMigrationDiffHarnessHost(t *testing.T) {
+	// The schema job can run this suite while verifying PostgreSQL 17.
+	t.Setenv("MDIFF_EXPECT_PG_MAJOR", "17")
 	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +94,70 @@ func TestReplayPartRequiresLiveSummary(t *testing.T) {
 			if reached := strings.Contains(string(log), "Starting verify stage "+tc.nextStage); reached != wantNext {
 				t.Errorf("unexpected next stage for %s:\n%s", tc.part, log)
 			}
+		})
+	}
+}
+
+func TestSchemaRequiresLiveTests(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"clean", ""},
+		{"purge", "missing tenant-purge drill pass"},
+		{"guest", "missing core/rdb guest pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "schema")
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd.Env = append(cmd.Environ(), "SCHEMA_FIXTURE="+tc.name, "GITHUB_OUTPUT="+output)
+			out, err := cmd.CombinedOutput()
+			receipt, readErr := os.ReadFile(output)
+			if tc.want == "" {
+				if err != nil || readErr != nil || !strings.Contains(string(receipt), "schema=goldens coverage migration_tests guest rollout_fence instance_logins") {
+					t.Fatalf("clean schema fixture: exit %v, receipt %q (%v)\n%s", err, receipt, readErr, out)
+				}
+				return
+			}
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), tc.want) || !os.IsNotExist(readErr) {
+				t.Fatalf("schema fixture: exit %v, want %q and no receipt (got %q, %v)\n%s", err, tc.want, receipt, readErr, out)
+			}
+		})
+	}
+}
+
+func TestMigrationVerifyRequiresPlannedPostgresMajor(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, version, want string }{
+		{"pg17 job on pg17", "170003", ""},
+		{"pg17 job on pg16", "160015", "migration verify expected PostgreSQL 17, but the server reports PostgreSQL 16"},
+		{"unreadable server version", "", "could not read PostgreSQL server_version_num"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "schema")
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd.Env = append(cmd.Environ(), "MDIFF_EXPECT_PG_MAJOR=17", "SERVER_VERSION_FIXTURE="+tc.version,
+				"GITHUB_OUTPUT="+filepath.ToSlash(output))
+			log, err := cmd.CombinedOutput()
+			if tc.want == "" {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 99 ||
+					!strings.Contains(string(log), "Starting verify stage migration_tests") {
+					t.Fatalf("matching server did not reach the test fixture: %v\n%s", err, log)
+				}
+				return
+			}
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 ||
+				!strings.Contains(string(log), tc.want) || strings.Contains(string(log), "Starting verify stage") {
+				t.Fatalf("expected server assertion before running any stage: %v\n%s", err, log)
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatalf("wrong server published a receipt: %v", err)
+			}
+			t.Logf("%s", log)
 		})
 	}
 }
@@ -250,7 +316,9 @@ func hostFixtureCommand(t *testing.T, args ...string) *exec.Cmd {
 	if err := os.WriteFile(path, []byte(migrationDiffHostFixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
+	cmd.Env = append(cmd.Environ(), "MDIFF_EXPECT_PG_MAJOR=16")
+	return cmd
 }
 
 const migrationDiffHostFixture = `
@@ -262,7 +330,8 @@ if [[ -z "${WORKER_FIXTURE:-}" ]]; then unset GITHUB_STEP_SUMMARY MDIFF_REPORT_D
 
 docker() {
   case "$1" in
-    pull|run|rm|exec) return 0 ;;
+    pull|run|rm) return 0 ;;
+    exec) if [[ "$*" == *'SHOW server_version_num'* ]]; then printf '%s\n' "${SERVER_VERSION_FIXTURE-160000}"; fi ;;
     port) printf '127.0.0.1:49153\n' ;;
     *) return 1 ;;
   esac
@@ -283,6 +352,22 @@ fi
 go() {
   if [[ "$2" == ./verifyplan ]]; then command go "$@"; return; fi
   local status=0
+  if [[ -n "${SCHEMA_FIXTURE:-}" && "$1" == test ]]; then
+    case "${!#}" in
+      ./...)
+        if [[ "$SCHEMA_FIXTURE" != purge ]]; then echo '--- PASS: TestPurgeDrillErasesOneTenantAndLeavesTheOther (0.01s)'; fi
+        return 0 ;;
+      ./rdb/...)
+        if [[ "$SCHEMA_FIXTURE" != guest ]]; then
+          printf '%s\n' '--- PASS: TestAGuestConnectsToADatabaseItDoesNotOwn (0.01s)' \
+            '--- PASS: TestARealMissingDatabaseSurvivesEveryLayerAsOne (0.01s)'
+        fi
+        return 0 ;;
+      ./rolloutfence) witness_passes rollout-fence ""; return ;;
+      ./schema) witness_passes rollout-fence-migration ""; return ;;
+      ./bootstrap) witness_passes instance-logins ""; return ;;
+    esac
+  fi
   if [[ "$*" == *"-mode replay "* ]]; then
     status="${REPLAY_STATUS:-0}"
     if [[ -n "${WORKER_FIXTURE:-}" ]]; then
@@ -458,13 +543,15 @@ witness_passes() {
   local names name
   names="$(read_witnesses "$1")" || return
   while IFS= read -r name; do
-    if [[ "$name" != "$2" ]]; then printf -- '--- PASS: %s (0.01s)
-' "$name"; fi
+    if [[ "$name" == "$2" ]]; then continue; fi
+    if [[ "$name" == */* ]]; then printf '    '; fi
+    printf -- '--- PASS: %s (0.01s)\n' "$name"
   done <<<"$names"
 }
 
 python3() {
   if [[ -n "${WORKER_FIXTURE:-}" ]]; then return 0; fi
+  if [[ -n "${SCHEMA_FIXTURE:-}" && "$1" == */upgrade-overlap.py ]]; then witness_passes upgrade-overlap ""; return; fi
   return 99
 }
 
