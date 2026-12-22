@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -154,7 +155,12 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 					}
 				}
 			})
-			time.Sleep(hold)
+			overlap := int(math.Ceil(hold.Seconds()))
+			require.Eventually(t, func() bool {
+				var n int
+				return pool.Raw("SELECT count(*) FROM pg_locks WHERE relation = CAST(? AS regclass) AND mode = 'RowExclusiveLock' AND granted", table).
+					Scan(&n).Error == nil && n >= overlap
+			}, 20*time.Second, 20*time.Millisecond, "%d transactions never held the table together", overlap)
 
 			const budget = 40 * time.Second
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
