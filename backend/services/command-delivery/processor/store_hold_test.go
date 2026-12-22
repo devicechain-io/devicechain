@@ -169,7 +169,7 @@ type outageDisposition struct {
 	calls    atomic.Int32
 }
 
-func (d *outageDisposition) MarkResponseLost(context.Context, string) (bool, error) {
+func (d *outageDisposition) MarkResponseLost(context.Context, model.LostResponse) (bool, error) {
 	if d.calls.Add(1) <= d.failures {
 		return false, d.err
 	}

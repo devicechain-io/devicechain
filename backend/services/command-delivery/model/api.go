@@ -1189,13 +1189,8 @@ func nonceAnswerableStatusStrings() []string {
 // complement of neither of them, and a shared helper would silently move this set on the
 // day a state is added for one of the other questions.
 //
-// 🔴 MarkResponse NO LONGER USES IT, AND THE REASON IS NOT THAT THE SET WAS WRONG. A device's
-// answer now names the dispatch it received, and that evidence admits the two live states
-// this list excludes (see nonceAnswerableStatusStrings). What is left here is the from-set
-// for the one writer that has NO such evidence: MarkResponseLost, which acts on a dead letter
-// recording that an answer was lost, and a letter carries no nonce. Widening this to match
-// its wider sibling would let a lost answer stamp FAILED on a command the sweep has since
-// re-queued — the case the positive set was introduced to close.
+// MarkResponseLost stays narrower than MarkResponse even with a matching
+// nonce. Losing an answer must never retire live QUEUED or HELD work.
 func answerableStatusStrings() []string {
 	return []string{CommandSent.String(), CommandParked.String()}
 }
@@ -1715,6 +1710,11 @@ func (api *Api) MarkUndeliverable(ctx context.Context, id uint, reason string) (
 const ResponseLostReason = "the device answered this command and the platform could not " +
 	"record the answer; the outcome it reported is not recoverable"
 
+// LostResponse identifies the original answer preserved in a dead letter.
+type LostResponse struct {
+	Token, Responder, DispatchNonce string
+}
+
 // MarkResponseLost drives a command to FAILED because the device's answer to it was
 // dead-lettered, reporting whether THIS call performed the transition.
 //
@@ -1740,15 +1740,22 @@ const ResponseLostReason = "the device answered this command and the platform co
 // (ReleaseClaim) or HELD: that is a live command the platform still intends to deliver,
 // and it must not be failed on the strength of an answer to an earlier dispatch.
 //
-// Keyed by token rather than id because the token is what the dead letter carries — it is
-// the client-facing key the response envelope names — and the write is confined to one
-// tenant by the scope callbacks, which is what makes that token unambiguous.
-func (api *Api) MarkResponseLost(ctx context.Context, token string) (bool, error) {
-	if strings.TrimSpace(token) == "" {
-		return false, errors.New("cannot record a lost response without a command token")
+// Match the original subject and dispatch in the UPDATE. Reading today's nonce
+// by token would give a delayed letter authority over a replacement command.
+func (api *Api) MarkResponseLost(ctx context.Context, lost LostResponse) (bool, error) {
+	if strings.TrimSpace(lost.Token) == "" || strings.TrimSpace(lost.Responder) == "" {
+		return false, errors.New("cannot record a lost response without command and device tokens")
+	}
+	if _, ok := core.TenantFromContext(ctx); !ok {
+		return false, core.ErrNoTenant
+	}
+	// Even a command older than the letter can have been dispatched again.
+	if lost.DispatchNonce == "" {
+		return false, nil
 	}
 	res := api.RDB.DB(ctx).Model(&Command{}).
-		Where("token = ? AND status IN ?", token, answerableStatusStrings()).
+		Where("token = ? AND device_token = ? AND dispatch_nonce = ? AND status IN ?",
+			lost.Token, lost.Responder, lost.DispatchNonce, answerableStatusStrings()).
 		Updates(terminalUpdate(CommandFailed, OutcomeUnknown, map[string]any{
 			"error": sql.NullString{String: ResponseLostReason, Valid: true},
 		}))

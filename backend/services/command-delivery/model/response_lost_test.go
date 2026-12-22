@@ -8,7 +8,33 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
 )
+
+// Give the letter a matching dispatch even when the status should veto it.
+func seedLostResponse(t *testing.T, api *Api, ctx context.Context, token string, status CommandStatus) LostResponse {
+	t.Helper()
+	id, nonce := claimed(t, api, ctx, token)
+	if status != CommandSent {
+		require.NoError(t, forceStatus(api, ctx, id, status))
+	}
+	return LostResponse{Token: token, Responder: "d", DispatchNonce: nonce}
+}
+
+func TestMarkResponseLostRequiresTheDeviceAndDispatch(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(t.Context(), "A")
+	current := seedLostResponse(t, api, ctx, "same", CommandSent)
+	for _, lost := range []LostResponse{
+		{Token: "same", Responder: "other", DispatchNonce: current.DispatchNonce},
+		{Token: "same", Responder: "d", DispatchNonce: "old"},
+		{Token: "same", Responder: "d"},
+	} {
+		settled, err := api.MarkResponseLost(ctx, lost)
+		require.NoError(t, err)
+		require.False(t, settled, "%+v", lost)
+	}
+}
 
 // The gap this closes: a command whose response was dead-lettered stays SENT with no
 // writer left to move it. The write-back has to reach a TERMINAL state, and it has to be
@@ -17,9 +43,9 @@ import (
 func TestMarkResponseLostSettlesASentCommand(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "A")
-	seedWithStatus(t, api, ctx, "cmd-sent", CommandSent)
+	lost := seedLostResponse(t, api, ctx, "cmd-sent", CommandSent)
 
-	settled, err := api.MarkResponseLost(ctx, "cmd-sent")
+	settled, err := api.MarkResponseLost(ctx, lost)
 	if err != nil {
 		t.Fatalf("MarkResponseLost: %v", err)
 	}
@@ -50,9 +76,9 @@ func TestMarkResponseLostSettlesASentCommand(t *testing.T) {
 func TestMarkResponseLostSettlesAParkedCommand(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "A")
-	seedWithStatus(t, api, ctx, "cmd-parked", CommandParked)
+	lost := seedLostResponse(t, api, ctx, "cmd-parked", CommandParked)
 
-	settled, err := api.MarkResponseLost(ctx, "cmd-parked")
+	settled, err := api.MarkResponseLost(ctx, lost)
 	if err != nil {
 		t.Fatalf("MarkResponseLost: %v", err)
 	}
@@ -75,8 +101,8 @@ func TestMarkResponseLostNeverClobbersARealTerminal(t *testing.T) {
 		CommandSuccessful, CommandFailed, CommandTimeout, CommandExpired, CommandCancelled,
 	} {
 		token := "cmd-" + status.String()
-		seedWithStatus(t, api, ctx, token, status)
-		settled, err := api.MarkResponseLost(ctx, token)
+		lost := seedLostResponse(t, api, ctx, token, status)
+		settled, err := api.MarkResponseLost(ctx, lost)
 		if err != nil {
 			t.Fatalf("MarkResponseLost on %s: %v", status, err)
 		}
@@ -104,8 +130,8 @@ func TestMarkResponseLostDeclinesACommandBackInFlight(t *testing.T) {
 
 	for _, status := range []CommandStatus{CommandQueued, CommandHeld} {
 		token := "cmd-live-" + status.String()
-		seedWithStatus(t, api, ctx, token, status)
-		settled, err := api.MarkResponseLost(ctx, token)
+		lost := seedLostResponse(t, api, ctx, token, status)
+		settled, err := api.MarkResponseLost(ctx, lost)
 		if err != nil {
 			t.Fatalf("MarkResponseLost on %s: %v", status, err)
 		}
@@ -124,10 +150,11 @@ func TestMarkResponseLostCannotReachAnotherTenantsCommand(t *testing.T) {
 	api := newTestApi(t)
 	ctxA := core.WithTenant(context.Background(), "A")
 	ctxB := core.WithTenant(context.Background(), "B")
-	seedWithStatus(t, api, ctxA, "shared-token", CommandSent)
-	seedWithStatus(t, api, ctxB, "shared-token", CommandSent)
+	lost := seedLostResponse(t, api, ctxA, "shared-token", CommandSent)
+	id := seedWithStatus(t, api, ctxB, "shared-token", CommandSent)
+	require.NoError(t, api.RDB.DB(ctxB).Model(&Command{}).Where("id = ?", id).Update("dispatch_nonce", lost.DispatchNonce).Error)
 
-	settled, err := api.MarkResponseLost(ctxA, "shared-token")
+	settled, err := api.MarkResponseLost(ctxA, lost)
 	if err != nil {
 		t.Fatalf("MarkResponseLost: %v", err)
 	}
@@ -145,7 +172,7 @@ func TestMarkResponseLostCannotReachAnotherTenantsCommand(t *testing.T) {
 func TestMarkResponseLostRefusesAnEmptyToken(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "A")
-	if _, err := api.MarkResponseLost(ctx, "   "); err == nil {
+	if _, err := api.MarkResponseLost(ctx, LostResponse{Token: "   ", Responder: "d"}); err == nil {
 		t.Fatal("MarkResponseLost accepted a blank command token")
 	}
 }
@@ -153,7 +180,7 @@ func TestMarkResponseLostRefusesAnEmptyToken(t *testing.T) {
 // Fail-closed: no tenant in context is a refusal, not an unscoped write.
 func TestMarkResponseLostRefusesWithNoTenant(t *testing.T) {
 	api := newTestApi(t)
-	if _, err := api.MarkResponseLost(context.Background(), "cmd-x"); err == nil {
+	if _, err := api.MarkResponseLost(context.Background(), LostResponse{Token: "cmd-x", Responder: "d"}); err == nil {
 		t.Fatal("MarkResponseLost ran with no tenant in context")
 	}
 }
