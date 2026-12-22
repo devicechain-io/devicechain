@@ -64,6 +64,39 @@ run "upgrade_off_keeps_shared_app_grant" {
   }
 }
 
+run "publisher_observer_only_with_credential" {
+  command = plan
+
+  variables {
+    observer_password_bcrypt = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+    service_users = jsonencode({
+      APP = { dc-broker-admin-g1 = { publish = { allow = ["$JS.API.>"] } } }
+      SYS = { dc_observer = { publish = { allow = ["report"] }, subscribe = { allow = ["_INBOX_dc_observer.>"] } } }
+    })
+  }
+
+  assert {
+    condition = (
+      one(local.auth_merge_content.accounts.SYS.users).user == "dc_observer" &&
+      one(local.auth_merge_content.accounts.SYS.users).permissions.publish.allow == ["report"] &&
+      one(local.auth_merge_content.accounts.SYS.users).permissions.subscribe.allow == ["_INBOX_dc_observer.>"] &&
+      one(local.auth_merge_content.accounts.SYS.users).allowed_connection_types == ["STANDARD"] &&
+      contains(local.auth_merge_content.authorization.auth_callout.auth_users, "dc_observer")
+    )
+    error_message = "The observer must use its own restricted SYS login and bypass the device callout."
+  }
+}
+
+run "reject_unrestricted_observer" {
+  command = plan
+
+  variables {
+    observer_password_bcrypt = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+  }
+
+  expect_failures = [helm_release.nats]
+}
+
 run "preview_uses_separate_accounts" {
   command = plan
 

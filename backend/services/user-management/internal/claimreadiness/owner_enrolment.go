@@ -147,12 +147,17 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 // endorsement, use the activation registry, or relax the normal ready check.
 func (e *enrolment) startPublisher(ctx context.Context, token string, h cj.PublisherHello) (cj.PublisherChallenge, error) {
 	q := h.OwnerHello
-	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
+	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ContainerID == "" || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
 		return cj.PublisherChallenge{}, errReview
 	}
 	c, _, err := e.publisher(ctx, token, q)
 	if err != nil {
 		return cj.PublisherChallenge{}, err
+	}
+	// This ID comes from the executing process. An identical stale review
+	// at bind time cannot repair a mismatch here.
+	if c.Boot.ContainerID != h.ContainerID {
+		return cj.PublisherChallenge{}, errReview
 	}
 	c.ProcessStartedAt = h.ProcessStartedAt
 	_, err = e.remember(q, token, c.Boot, &c)

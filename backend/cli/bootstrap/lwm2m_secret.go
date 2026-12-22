@@ -106,7 +106,7 @@ func syncLwm2mIdentitiesSecret(ctx context.Context, typed kubernetes.Interface, 
 	}
 	var post postReleaseStep
 	if keep != nil && len(secretValues(s)) > len(keep) {
-		post = prunePostStep(typed, owner, s, keep, rerun)
+		post = prunePostStep(typed, owner, s, keep, rerun+", with the same file")
 	}
 	return lwm2mCredentialsStamp(st.InstanceUID, s), post, nil
 }

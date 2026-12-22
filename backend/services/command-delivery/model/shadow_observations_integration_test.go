@@ -174,9 +174,10 @@ func TestClaimsV20CDClearanceMeetsTheUndo(t *testing.T) {
 	}
 }
 
-// The first install adds a foreign key to a table that pods without it keep writing. An open
-// insert from one of them holds it off, a tenant purge that began before the install is not
-// disturbed, and a writer that never ends leaves nothing behind for the retry to trip over.
+// This witness models a pre-companion registry writer with synthetic SQL and runs
+// the current purge. Published v1.18 never registered a boot. Its image overlap
+// needs separate qualification. An open insert delays the foreign key, a purge
+// can finish, and a lock timeout must leave a clean retry.
 func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 	ctx := core.WithSystemContext(t.Context())
 	api := newPostgresApiOn(t, "dcpublisherinstall")
