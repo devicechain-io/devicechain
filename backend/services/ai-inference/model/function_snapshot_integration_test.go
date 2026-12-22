@@ -15,6 +15,10 @@ func TestResolveModelNeverCombinesRevokedGrantWithLaterAssignmentPG(t *testing.T
 	checkResolutionSnapshot(t, newPostgresTestApi(t))
 }
 
+func TestProviderCreateHidesRowUntilKeyCommitPG(t *testing.T) {
+	checkProviderCreateHidesRowUntilKeyCommit(t, newPostgresTestApi)
+}
+
 func TestConcurrentGrantAndRevokeAreIdempotentPG(t *testing.T) {
 	checkConcurrentGrantAndRevoke(t, newPostgresTestApi)
 }
