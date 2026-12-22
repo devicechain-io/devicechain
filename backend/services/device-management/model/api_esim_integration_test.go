@@ -757,8 +757,8 @@ func TestESIMPriorUnitMigrationPostgres(t *testing.T) {
 	require.False(t, marks()["old"])
 }
 
-// The replacement is read by the credential's primary key and the device_id index, so a
-// connect's cost does not grow with the journal.
+// Explain the actual credential lookup against populated history and operation
+// tables. A never-replaced device must not scan either one on a miss.
 func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 	// Bulk historical journal rows precede the replacement veto.
 	chain := schema.Migrations
@@ -778,24 +778,57 @@ func TestConnectReadsTheReplacementByIndexPostgres(t *testing.T) {
 	never.DeviceId = b.ID
 	never.Token = "never"
 	never.CredentialType = string(CredentialAccessToken)
-	never.CredentialId = "never-credential-0123456789abcdefghij"
+	const bearer = "never-credential-0123456789abcdefghij"
+	never.CredentialId = testTokenDigest("connect-plan", bearer)
+	never.Enabled = true
 	require.NoError(t, api.RDB.DB(ctx).Omit("ReplacementGeneration").Create(&never).Error)
-	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
+	sys := core.WithSystemContext(t.Context())
+	db := mgr.Database.WithContext(sys)
 	require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (tenant_id, token, device_type_id, created_at, updated_at)
 		SELECT tenant_id, 'bulk-' || n, device_type_id, now(), now() FROM "device-management".devices, generate_series(1, 20000) n WHERE id = ?`, a.ID).Error)
 	require.NoError(t, db.Exec(`INSERT INTO "device-management".device_replacements
 		(tenant_id, device_id, occurred_time, retired_credential_tokens, new_credential_token, new_credential_type)
 		SELECT tenant_id, id, now(), '[]', 'x', 'ACCESS_TOKEN' FROM "device-management".devices WHERE token LIKE 'bulk-%'`).Error)
-	require.NoError(t, db.Exec(`ANALYZE`).Error)
-	column, err := connectReplacementColumn(mgr.Database)
+	oldPool, err := db.DB()
 	require.NoError(t, err)
-	var plan []string
-	require.NoError(t, db.Raw(`EXPLAIN (ANALYZE, BUFFERS) SELECT `+column+` FROM "device-management".device_credentials
-		AS device_credentials WHERE id = ? AND tenant_id = ? AND device_id = ? AND deleted_at IS NULL`,
-		never.ID, never.TenantId, never.DeviceId).Scan(&plan).Error)
-	text := strings.Join(plan, "\n")
+	require.NoError(t, oldPool.Close())
+	mgr.Migrations = schema.Migrations
+	require.NoError(t, mgr.ExecuteInitialize(t.Context()))
+	db = mgr.Database.WithContext(sys)
+	require.NoError(t, db.Exec(`INSERT INTO "device-management".unit_replacements
+		(tenant_id, operation, device_id, expected, actor, prepared_at, generation)
+		SELECT tenant_id, 'op-' || id, device_id, 0, 'operator', now(), id FROM "device-management".device_replacements`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "device-management".device_credentials
+		(tenant_id, token, device_id, credential_type, credential_id, enabled)
+		SELECT tenant_id, 'cred-' || id, device_id, 'ACCESS_TOKEN', 'id-' || id, true FROM "device-management".device_replacements`).Error)
+	require.NoError(t, db.Exec(`ANALYZE`).Error)
+
+	api.Replacement = testBoundary{}
+	var statements []string
+	record := func(tx *gorm.DB) {
+		if tx.DryRun {
+			return
+		}
+		statements = append(statements, tx.Dialector.Explain(tx.Statement.SQL.String(), tx.Statement.Vars...))
+	}
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:connect-plan", record))
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("test:report-plan", record))
+	d, err := api.AuthenticateDeviceConnect(ctx, accessToken(bearer), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, b.ID, d.ID)
+	require.Zero(t, api.ConnectReplacement(ctx, d))
+	require.Len(t, statements, 3)
+	var plans []string
+	for _, statement := range statements {
+		var plan []string
+		require.NoError(t, db.Raw("EXPLAIN (ANALYZE, BUFFERS) "+statement).Scan(&plan).Error)
+		plans = append(plans, plan...)
+	}
+	text := strings.Join(plans, "\n")
 	t.Log("\n" + text)
-	require.Contains(t, text, "idx_device-management_device_replacements_device_id")
+	for _, index := range []string{"idx_device_credential_lookup", "idx_device-management_device_replacements_device_id", "uix_unit_expected"} {
+		require.Contains(t, text, index)
+	}
 	require.NotContains(t, text, "device_replacements_pkey")
-	require.NotContains(t, text, "Seq Scan on device_replacements")
+	require.NotContains(t, text, "Seq Scan")
 }

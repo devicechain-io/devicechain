@@ -205,7 +205,10 @@ func TestAnchorOperationsInterleaveWithoutDeadlockOnPostgres(t *testing.T) {
 	var bad atomic.Int64
 	var mu sync.Mutex
 	var problems []string
-	check := func(op string, err error) {
+	check := func(op string, run func() error) {
+		// A busy or stale refusal rolled back and wrote nothing: tried again, as a client would.
+		// Anything else, and running out of tries, is judged below.
+		err := retryWhileBusy(run)
 		if err == nil || errors.Is(err, ErrEntityInUse) || errors.Is(err, gorm.ErrRecordNotFound) ||
 			errors.Is(err, ErrSessionsNotEnded) || conflict.Is(err) {
 			return
@@ -224,20 +227,21 @@ func TestAnchorOperationsInterleaveWithoutDeadlockOnPostgres(t *testing.T) {
 		for i := seed; time.Now().Before(deadline); i++ {
 			switch i % 6 {
 			case 0, 1:
-				_, err := f.x509Credential(fmt.Sprintf("c-%d-%d", seed, i), fmt.Sprintf("dev-%d", i%devices), ca, "maker", fmt.Sprintf("SN-%d-%d", seed, i))
-				check("create credential", err)
+				check("create credential", func() error {
+					_, err := f.x509Credential(fmt.Sprintf("c-%d-%d", seed, i), fmt.Sprintf("dev-%d", i%devices), ca, "maker", fmt.Sprintf("SN-%d-%d", seed, i))
+					return err
+				})
 			case 2:
-				_, err := f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", setEnabled(false))
-				check("disable", err)
+				check("disable", func() error { _, err := f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", setEnabled(false)); return err })
 			case 3:
-				_, err := f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", setEnabled(true))
-				check("enable", err)
+				check("enable", func() error { _, err := f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", setEnabled(true)); return err })
 			case 4:
-				_, err := f.api.DeleteDeviceTrustAnchor(f.ctx, "maker")
-				check("delete", err)
+				check("delete", func() error { _, err := f.api.DeleteDeviceTrustAnchor(f.ctx, "maker"); return err })
 			case 5:
-				_, err := f.api.DeleteDeviceCredential(f.ctx, fmt.Sprintf("c-%d-%d", seed, i-5))
-				check("delete credential", err)
+				check("delete credential", func() error {
+					_, err := f.api.DeleteDeviceCredential(f.ctx, fmt.Sprintf("c-%d-%d", seed, i-5))
+					return err
+				})
 			}
 		}
 	}
@@ -422,12 +426,14 @@ func TestTheCertificateCredentialLimitHoldsUnderRacesOnPostgres(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, err := f.x509Credential(fmt.Sprintf("c-%d", i), "target", ca, "maker", fmt.Sprintf("SN-%d", i))
+			err := retryWhileBusy(func() error {
+				_, err := f.x509Credential(fmt.Sprintf("c-%d", i), "target", ca, "maker", fmt.Sprintf("SN-%d", i))
+				return err
+			})
 			if err == nil {
 				ok.Add(1)
 			} else {
-				var busy *DeviceBusyError
-				assert.True(t, isInvalidRefusal(err) || errors.As(err, &busy), "unexpected failure %v", err)
+				assert.True(t, isInvalidRefusal(err), "want the over-the-limit refusal once busy is retried away, got %v", err)
 			}
 		}(i)
 	}
@@ -461,13 +467,16 @@ func TestTheCertificateCredentialLimitHoldsUnderRacesOnPostgres(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if _, err := f.x509Credential("l-new", "last", ca, "maker", "SL-new"); err == nil {
+		if err := retryWhileBusy(func() error {
+			_, err := f.x509Credential("l-new", "last", ca, "maker", "SL-new")
+			return err
+		}); err == nil {
 			wins.Add(1)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if move("s-1", "last") == nil {
+		if retryWhileBusy(func() error { return move("s-1", "last") }) == nil {
 			wins.Add(1)
 		}
 	}()

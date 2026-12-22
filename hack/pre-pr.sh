@@ -75,6 +75,7 @@ mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend
 served-codes|go (backend/core): userclient lists every served refusal code|go|^backend/(core|services)/.*\.go$
 apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
 tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^backend/(core|services|fleet)/.*\.go$|^backend/tools/migrationdiff/
+rdbguard-golden|go (backend/tools/rdbguard): its tests read the frozen golden schemas|go|^backend/tools/rdbguard/|^backend/tools/migrationdiff/golden/
 f6s-build|migrations: bulk-change tagged build and vet|go python3|^backend/(core|services/device-management)/|^hack/(f6s-pg-controls\.py|migration-diff\.sh)$|^go\.work$
 docsgql|docs: GraphQL examples + sdldesc coverage; go (backend/tools/docsgql)|go|\.(graphql|graphqls)$|^docs/|^backend/tools/docsgql/|^backend/.*decoder.*\.go$
 published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphql|graphqls)$|^frontend/apps/console/(scripts/published-sdl\.mjs|public/published-sdl/)
@@ -356,6 +357,8 @@ run_tenant_purge() {
   (cd backend/core && go test -count=1 -timeout 15m ./tenantpurge/...)
   (cd backend/tools/migrationdiff && go test -count=1 -timeout 15m ./...)
 }
+
+run_rdbguard_golden() { (cd backend/tools/rdbguard && go test -count=1 -timeout 15m ./...); }
 
 run_f6s_build() {
   python3 hack/f6s-pg-controls.py --self-test
@@ -996,6 +999,16 @@ Planted by hack/pre-pr.sh --self-test.'
     echo "self-test: BAD  a services Go file does not select core-repo-scanners"; bad=1
   else
     echo "self-test: ok   selection: a docs page skips the Go scanners, a Go file selects them"
+  fi
+
+  # A golden schema is read by rdbguard's own tests, which no script of theirs runs.
+  re="$(check_regex rdbguard-golden)"
+  if ! grep -Eq -- "$re" <<<"backend/tools/migrationdiff/golden/update-management.sql"; then
+    echo "self-test: BAD  a golden schema does not select rdbguard-golden"; bad=1
+  elif grep -Eq -- "$re" <<<"docs/docs/intro.md"; then
+    echo "self-test: BAD  a docs page selects rdbguard-golden"; bad=1
+  else
+    echo "self-test: ok   selection: a golden schema selects the rdbguard tests"
   fi
 
   [ "$bad" = 0 ] || { echo "self-test FAILED"; return 1; }

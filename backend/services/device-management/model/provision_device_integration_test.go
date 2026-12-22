@@ -621,7 +621,10 @@ func TestProvisionMixedOperationsOnOneProfileNeverDeadlock(t *testing.T) {
 	var bad atomic.Int64
 	var mu sync.Mutex
 	var problems []string
-	check := func(op string, err error) {
+	check := func(op string, run func() error) {
+		// A busy or stale refusal rolled back and wrote nothing: tried again, as a client would.
+		// Anything else, and running out of tries, is judged below.
+		err := retryWhileBusy(run)
 		if err == nil {
 			return
 		}
@@ -642,21 +645,17 @@ func TestProvisionMixedOperationsOnOneProfileNeverDeadlock(t *testing.T) {
 			ext := fmt.Sprintf("SN-%d", i%devices)
 			switch i % 5 {
 			case 0, 1:
-				_, err := f.register("pp-1", ext, material(i%devices))
-				check("register", err)
+				check("register", func() error { _, err := f.register("pp-1", ext, material(i%devices)); return err })
 			case 2:
-				_, err := f.api.RevokeProvisionedDevices(f.ctx, "pp-1")
-				check("revoke", err)
+				check("revoke", func() error { _, err := f.api.RevokeProvisionedDevices(f.ctx, "pp-1"); return err })
 			case 3:
 				tok := core.DeriveDeviceToken(ext, "pv-")
 				if i%2 == 0 {
 					tok = fmt.Sprintf("d-%d", i%devices)
 				}
-				_, err := f.api.ResetDeviceProvisioning(f.ctx, tok)
-				check("reset", err)
+				check("reset", func() error { _, err := f.api.ResetDeviceProvisioning(f.ctx, tok); return err })
 			case 4:
-				_, err := f.api.DeleteProvisioningProfile(f.ctx, "pp-1")
-				check("delete", err)
+				check("delete", func() error { _, err := f.api.DeleteProvisioningProfile(f.ctx, "pp-1"); return err })
 			}
 		}
 	}

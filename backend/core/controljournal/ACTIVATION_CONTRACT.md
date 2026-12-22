@@ -34,6 +34,7 @@ every ID already on `main`.
 | 20270413000051 | command-delivery | durable route exclusion records |
 | 20270413000100 | device-management | durable route exclusion records |
 | 20270415000001 | command-delivery | external grant history |
+| 20270415000001 | update-management | issuer boot registry, fences, idle receipts and work tickets (supersedes the 2D reservation above) |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -647,6 +648,23 @@ move to a new placement cannot infer CLEAN from current commands.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+### LwM2M and Sparkplug: enablement blockers
+
+The LwM2M and Sparkplug adapters carry their route fences, compiled off. With
+enforcement off they behave as before. These conditions hold the routes
+closed to enforcement, and each needs its own qualification first.
+
+| Priority | Route and adversarial schedule | Required activation condition |
+| --- | --- | --- |
+| P0 | **Both: outstanding grant.** Pause after the last successful confirmation or mark, expire the row, settle the closure, resume the sender. The old grant remains usable. | Require both closures, continuously qualified senders and a positively established CLEAN history pinned through activation. Exposure recording has no production CLEAN initializer yet. |
+| P0 | **LwM2M: unknown outcome and takeover.** A physical write succeeds but its response is lost, the stranded pass parks it, and another leader wins a fresh grant on an open route. NON stops local retransmission, not this second actuation. | Distinguish a definitive no-send from possible exposure, durably. Never re-arm an indeterminate physical operation automatically. |
+| P0 | **Sparkplug: live, BIRTH and operator rebirth.** Production has no reservation client when enforcement is on, and command-delivery rejects adapter reservations at reserve and begin. | Qualify tenant-aware legacy SHADOW delivery through command-delivery's two fenced claims, keeping denial for excluded tenants. Prove startup and peer delivery in an enforcing build. |
+| P0 | **Sparkplug: automatic rebirth.** A missed BIRTH, a sequence gap or an unknown alias loses telemetry. A reconnect loses command addressing, a failed registration cannot recover, and a missed death can leave a node falsely online. Gap detection leaves `rebirthPending` set after a refusal, so a duplicate NBIRTH can reset state. | Grant one authenticated, short-lived, closure-serialized repair NCMD per tenant, incarnation, source, boot, group and node, bound to the exact `Node Control/Rebirth=true` payload at QoS 0 without retain. Account for exposure, reject replay and restore the pending state on a definitive refusal. |
+| P0 | **LwM2M: blockwise.** The session-wide switch breaks large Block2 reads and Observe notifications, can leave Block1 registrations incomplete, and removes segmentation for writes and executes up to 8 KiB. | Keep registration and telemetry reassembly. Isolate command exchanges and authorize each outbound block or continuation, bound to the same session, request, block number and payload. Reject unsupported sizes before sending. |
+| P1 | **LwM2M: sleeping wake and multi-GET.** A closure after the mark or between GETs correctly stops the next operation. A lost confirmation or a session change after rotation can strand an unsent command, and later commands can overtake it. | Restore known-unsent claims using the latest confirmed nonce, keep ordering, and reconcile ambiguous confirmations without replaying an uncertain operation. |
+| P1 | **LwM2M: old nonce, restart and standby.** Stale and echoed nonces are rejected and a replacement must claim again. A former leader paused after its final confirmation still passes its local connection check. Registration harvest issues its own GETs and retries. | Qualify overlapping leaders and retired sessions. Classify automatic harvest as permitted telemetry, or fence its GETs separately. |
+| P1 | **Sparkplug: old nonce, unknown publish and recovery.** KV restoration settles without resending and a refused begin blocks publication. The legacy claimer accepts a non-empty echoed nonce, and takeover tests stop the original leader first. | Require fresh nonce rotation and qualify a simultaneous predecessor and replacement, an indeterminate publication, session replacement and closure after the grant, against the real command-delivery service. |
+
 **Device-management's routes have a durable record.**
 `control_route_exclusions` holds one row per tenant and route, keyed by
 generation and bound to placement group, placement epoch and erasure epoch.
@@ -918,3 +936,17 @@ Also before enforcement is switched on:
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.
+
+## OTA issuer fence: storage in place, enablement blockers
+
+update-management ships the issuer fence storage (registry, fences, receipts, work tickets) with
+enforcement compiled off. Nothing serving calls it, and a startup test pins that startup writes no
+issuer row. These items must close before enforcement is switched on. None of them can occur while
+it is off.
+
+| Blocker | What goes wrong | Needed |
+| --- | --- | --- |
+| Purge and reuse erase proof of live work | A purge deletes the fence, receipts and tickets of a tenant. A holder that took a ticket before the purge can still mint, publish or stream after the tenant is reused, while the reused tenant reaches QUIESCED with zero tickets. After a backward clock step a later purge can carry a lower wall-clock epoch than an earlier one, and the completed-floor lookup then picks the older, higher epoch. | A non-reusable incarnation supplied by the owner protocol, and external work joined or revoked before a purge forgets it. |
+| Restart loses the monotonic witness | The drain wait needs the process-local monotonic clock as well as the database clock. A restart of the witness holder loses it, and a fresh observation starts a full wait. The monotonic part cannot be serialized (a stored `time.Time` falls back to wall time). The ten-second allowance also assumes bounded minting and redemption clocks. | Qualify takeover and restart with a real clock step, and bound the allowance. |
+| 6d2 and 6d3 (admission and tickets) | The existing tables carry basic admission and tickets. Direct writes, receipts and rollout effects are not yet guarded in their own write transactions. Publication after commit, sync publication and grant or mint delivery have no reservation. Downloads need admission before headers (HEAD and Range included) and cancellation and join until the stream ends. A work row has no durable placement epoch, no recoverable effect identity or outcome, and `finish` is not idempotent after a lost reply. | A guard in every effect transaction, a fresh reservation for each post-commit effect, and additional storage (or a proven external source) for recovery. |
+| 7d (owner protocol) | There is no authenticated boot enrolment or retirement, no complete shard and legacy coverage, no signed decision and readback evidence, and no active-fence record that lets an authorized ABORT or SHADOW return preserve history. The binding rejects a different operation, admission counts every historical fence row, a replacement after COMMITTED blocks RELEASE and readback while `close` refuses to refresh it, and the owner protocol has no OTA boot, floor or required phase receipt. | Durable enrolment and retirement, signed evidence, and an active-fence record. |
