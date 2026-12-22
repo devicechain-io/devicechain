@@ -16,22 +16,54 @@ import (
 	"gorm.io/gorm"
 )
 
-// Read the protected interval under the same locks as the transition.
-// Release every lock before using the signing registry or calling a peer.
-func (c *Coordinator) continuity(ctx context.Context, row journalRequest, lease int64, proof cj.ActivationProof, floors *cj.ErasureFloors) ([]byte, error) {
-	if !c.armed() || proof.ActivationBinding != row.proof(nil).ActivationBinding || proof.ProofRound != row.ProofRound {
-		return nil, errActivationFenced
+// Only the local signature may run under admission locks. Prepare the key
+// before entering the transaction and never expose evidence on rollback.
+type continuitySignature = func([]byte) ([]byte, error)
+type signPayload func([]byte, error) error
+
+type continuityIssuer interface {
+	WithContinuitySigner(*gorm.DB, func(continuitySignature) error) error
+}
+
+func (c *Coordinator) issueContinuity(ctx context.Context, locked func(signPayload) error) ([]byte, error) {
+	issuer, ok := c.keys.(continuityIssuer)
+	if !ok {
+		return nil, errOwnersNeeded
 	}
-	var payload []byte
-	err := c.withLeasedPlacement(ctx, row, lease, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, now time.Time, place activationPlace) error {
-		var err error
-		payload, err = c.continuityPayload(tx, place, proof, floors, now)
-		return err
+	var signed []byte
+	err := issuer.WithContinuitySigner(c.store.sys(ctx), func(sign continuitySignature) error {
+		return locked(func(payload []byte, err error) error {
+			if err != nil {
+				return err
+			}
+			signed, err = sign(payload)
+			return err
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return c.keys.Sign(ctx, cj.PurposeContinuity, payload)
+	return signed, nil
+}
+
+func (c *Coordinator) continuity(ctx context.Context, row journalRequest, lease int64, proof cj.ActivationProof, floors *cj.ErasureFloors) ([]byte, error) {
+	if !c.armed() || proof.ActivationBinding != row.proof(nil).ActivationBinding || proof.ProofRound != row.ProofRound {
+		return nil, errActivationFenced
+	}
+	return c.issueContinuity(ctx, func(sign signPayload) error {
+		return c.withLeasedPlacement(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time, place activationPlace) error {
+			// Loss revokes the old lease. A fresh lease can only finish the
+			// frozen decision after both owners have acknowledged their holds.
+			if held, err := row.deliveryFenced(tx); err != nil {
+				return err
+			} else if held {
+				if err := c.requireHolds(tx, row, p); err != nil {
+					return err
+				}
+			}
+			return sign(c.continuityPayload(tx, place, proof, floors, now))
+		})
+	})
 }
 
 func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proof cj.ActivationProof, floors *cj.ErasureFloors, now time.Time) ([]byte, error) {
@@ -49,14 +81,12 @@ func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proo
 }
 
 // ReleasedContinuity renews delivery evidence outside the lease protocol.
-// Use the same snapshot as status, including any intervening ABORTED returns.
-// No caller can supply either a route or a floor.
+// Qualify outside the transaction. Recheck status, including any ABORTED
+// returns, under the tenant, policy and placement locks used by fenceRelease.
 func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]byte, error) {
 	if !c.armed() || InSnapshot(ctx) {
 		return nil, errOwnersNeeded
 	}
-	// Qualify outside the snapshot. Recheck that exact release and the
-	// durable fence in the snapshot that supplies the route and floors.
 	qualified, err := c.Status(ctx, tenant)
 	if err != nil {
 		return nil, err
@@ -64,40 +94,34 @@ func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]
 	if qualified == nil || !qualified.Active {
 		return nil, errActivationFenced
 	}
-	var payload []byte
-	err = c.store.ReadSnapshot(ctx, func(ctx context.Context) error {
-		var row journalRequest
-		status, err := c.storedStatus(ctx, journalKey{tenant: tenant}, &row)
-		if err != nil {
-			return err
-		}
-		if status == nil || !status.Active || status.Incarnation != qualified.Incarnation || status.Epoch != qualified.Epoch {
-			return errActivationFenced
-		}
-		db := c.store.sys(ctx)
-		set, hash, err := c.proofs(db, row)
-		if err != nil {
-			return err
-		}
-		floors, err := cr.PinnedFloors(db, c.keys, set[storeProof(cj.UserManagement, cj.ReceiptCensus)])
-		if err != nil {
-			return err
-		}
-		place, err := c.store.activationPlacement(ctx, db, tenant)
-		if err != nil {
-			return err
-		}
-		now, err := rdb.WallNow(db, time.Now)
-		if err != nil {
-			return err
-		}
-		payload, err = c.continuityPayload(db, place, row.proof(hash), &floors, now)
-		return err
+	ctx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
+	defer cancel()
+	key := journalKey{tenant: tenant, incarnation: qualified.Incarnation}
+	return c.issueContinuity(ctx, func(sign signPayload) error {
+		return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, place activationPlace) error {
+			var row journalRequest
+			status, err := c.storedStatus(context.WithValue(ctx, snapshotKey{}, tx), key, &row)
+			if err != nil {
+				return err
+			}
+			if status == nil || !status.Active || status.Epoch != qualified.Epoch {
+				return errActivationFenced
+			}
+			set, hash, err := c.proofs(tx, row)
+			if err != nil {
+				return err
+			}
+			floors, err := cr.PinnedFloors(tx, c.keys, set[storeProof(cj.UserManagement, cj.ReceiptCensus)])
+			if err != nil {
+				return err
+			}
+			now, err := rdb.WallNow(tx, time.Now)
+			if err != nil {
+				return err
+			}
+			return sign(c.continuityPayload(tx, place, row.proof(hash), &floors, now))
+		})
 	})
-	if err != nil {
-		return nil, err
-	}
-	return c.keys.Sign(ctx, cj.PurposeContinuity, payload)
 }
 
 // A request to an owner expires with the continuity it carries, which was

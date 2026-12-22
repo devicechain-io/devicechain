@@ -104,6 +104,23 @@ func (s *ActivationSigner) Sign(ctx context.Context, purpose controljournal.Acti
 	return evidence, nil
 }
 
+// WithContinuitySigner closes the key snapshot before issue takes any
+// admission locks. As with Sign, rotation retains the verification key.
+// The callback may use the in-memory signer only until it returns.
+func (s *ActivationSigner) WithContinuitySigner(db *gorm.DB, issue func(func([]byte) ([]byte, error)) error) error {
+	var key ed25519.PrivateKey
+	defer func() { zero(key) }()
+	if err := s.read(db, func(current ed25519.PrivateKey) error {
+		key = append(key, current...)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return issue(func(payload []byte) ([]byte, error) {
+		return controljournal.SignActivationEvidence(controljournal.PurposeContinuity, key, payload)
+	})
+}
+
 // read opens the active key in one read-only snapshot. The key is zeroed after use.
 func (s *ActivationSigner) read(db *gorm.DB, use func(ed25519.PrivateKey) error) error {
 	opts := rdb.SnapshotOptions{LockTimeout: activationKeyLockWait}
