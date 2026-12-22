@@ -205,7 +205,7 @@ func (a *Authenticator) refresh(ctx context.Context, f *authFlight, key, tenant,
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	defer close(f.done)
-	if a.flights[key] != f {
+	if !flightIsCurrent(a.flights, key, f) {
 		// Forget already recorded why this flight was detached.
 		return
 	}

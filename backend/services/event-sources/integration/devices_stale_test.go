@@ -8,8 +8,10 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -130,7 +132,7 @@ func TestAForgottenDeviceIsNotServedStale(t *testing.T) {
 	d := NewDevices(f, DeviceConfig{Now: c.now})
 	_, err := resolveStale(t, d)
 	require.NoError(t, err)
-	d.Forget("acme", "cs")
+	d.Forget("acme", "cs", "tok")
 	c.advance(DefaultPositiveTTL + time.Minute)
 	f.resolve = func(string, string) (Resolution, error) { return Resolution{}, errors.New("connection refused") }
 	_, err = resolveStale(t, d)
@@ -197,23 +199,103 @@ func TestAFlightThatCrossesAForgetDoesNotRefillTheCache(t *testing.T) {
 		<-release
 		return Resolution{Outcome: Resolved, DeviceToken: "dev-" + value}, nil
 	}
-	done := make(chan error)
+	done := make(chan struct{})
+	var got Lookup
+	var lookupErr error
 	go func() {
-		got, err := resolveStale(t, d)
-		if err == nil && got.Outcome != Resolved {
-			err = errors.New("the flight's own caller did not get its answer")
-		}
-		done <- err
+		got, lookupErr = resolveStale(t, d)
+		close(done)
 	}()
 	<-entered
-	d.Forget("acme", "cs")
+	d.Forget("acme", "cs", "tok")
 	close(release)
-	require.NoError(t, <-done)
+	<-done
+	assert.ErrorIs(t, lookupErr, errLookupInvalidated, "the detached device lookup answered its caller")
+	assert.Zero(t, got)
 
 	c.advance(DefaultPositiveTTL + time.Minute)
 	f.resolve = func(string, string) (Resolution, error) { return Resolution{}, errors.New("connection refused") }
 	_, err := resolveStale(t, d)
 	require.Error(t, err, "the answer of a flight from before the Forget was stored and served stale")
+}
+
+func TestDetachedDeviceLookupLeavesReplacementAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		resolution Resolution
+		err        error
+	}{
+		{name: "refusal", resolution: Resolution{Outcome: Unauthenticated}},
+		{name: "backend error", err: errors.New("device-management unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeBackend()
+				d := NewDevices(f, DeviceConfig{})
+				gate := make(chan struct{})
+				release := sync.OnceFunc(func() { close(gate) })
+				defer release()
+				f.resolve = func(string, string) (Resolution, error) {
+					<-gate
+					return tc.resolution, tc.err
+				}
+				var detached Lookup
+				var lookupErr error
+				go func() { detached, lookupErr = resolveStale(t, d) }()
+				synctest.Wait()
+				d.Forget("acme", "cs", "tok")
+
+				f.resolve = func(string, string) (Resolution, error) {
+					return Resolution{Outcome: Resolved, DeviceToken: "replacement"}, nil
+				}
+				// A new request with the same key and bearer must finish independently.
+				var replacement Lookup
+				var replacementErr error
+				go func() { replacement, replacementErr = resolveStale(t, d) }()
+				synctest.Wait()
+				require.NoError(t, replacementErr)
+				require.Equal(t, "replacement", replacement.DeviceToken)
+				require.False(t, replacement.Cached)
+
+				release()
+				synctest.Wait()
+				assert.ErrorIs(t, lookupErr, errLookupInvalidated)
+				assert.Zero(t, detached)
+				got, err := resolveStale(t, d)
+				require.NoError(t, err)
+				require.True(t, got.Cached, "the detached refusal deleted the replacement")
+				require.Equal(t, replacement.Resolution, got.Resolution)
+			})
+		})
+	}
+}
+
+func TestDeviceForgetPreservesOtherIntegrationFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeBackend()
+		gate := make(chan struct{})
+		f.resolve = func(string, string) (Resolution, error) {
+			<-gate
+			return Resolution{Outcome: Resolved, DeviceToken: "backup"}, nil
+		}
+		d := NewDevices(f, DeviceConfig{})
+		lookup := func() (Lookup, error) {
+			return d.Resolve(t.Context(), "acme", "cs-backup", "tok", "lorawan.deveui", staleEUI)
+		}
+		var got Lookup
+		var err error
+		go func() { got, err = lookup() }()
+		synctest.Wait()
+		d.Forget("acme", "cs", "tok")
+		close(gate)
+		synctest.Wait()
+		require.NoError(t, err)
+		require.Equal(t, "backup", got.DeviceToken)
+		got, err = lookup()
+		require.NoError(t, err)
+		require.True(t, got.Cached)
+		require.EqualValues(t, 1, f.resolveCalls.Load())
+	})
 }
 
 // 🔴 A FLIGHT IS ONE BEARER'S QUESTION. A caller holding a token device-management rejects must
@@ -279,10 +361,14 @@ func TestAnEntryRefreshedDuringAFailedLookupIsNotStale(t *testing.T) {
 	require.NoError(t, err)
 	c.advance(DefaultPositiveTTL + time.Minute)
 	f.resolve = func(string, string) (Resolution, error) {
-		// Another bearer's request refreshes the entry while this one is failing.
-		f.resolve = nil
-		_, err := d.Resolve(context.Background(), "acme", "cs", "other", "lorawan.deveui", staleEUI)
-		require.NoError(t, err)
+		// Simulate a refresh landing before the failed caller rereads its entry.
+		// A recursive Resolve with this credential would join the same flight.
+		d.mu.Lock()
+		for key, entry := range d.entries {
+			entry.at = c.now()
+			d.entries[key] = entry
+		}
+		d.mu.Unlock()
 		return Resolution{}, errors.New("connection refused")
 	}
 	got, err := resolveStale(t, d)
