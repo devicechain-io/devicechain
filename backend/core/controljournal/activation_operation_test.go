@@ -526,10 +526,12 @@ func TestAbortRequiresItsOwnPurposeBeforeApply(t *testing.T) {
 // Only an operation that Answer opened, with every field as signed, is authenticated. A change
 // that keeps the request valid and its continuity intact is the case the seal exists for.
 func TestOnlyAnOpenedOperationIsAuthenticated(t *testing.T) {
-	require.False(t, OwnerOperation{}.Authenticated())
 	f := newOperationFixture(t)
-	require.True(t, f.op.Valid())
-	require.False(t, f.op.Authenticated(), "never opened")
+	t.Run("never opened", func(t *testing.T) {
+		require.False(t, OwnerOperation{}.Authenticated())
+		require.True(t, f.op.Valid())
+		require.False(t, f.op.Authenticated())
+	})
 
 	floor := int64(0)
 	cases := map[string]struct {
