@@ -135,6 +135,7 @@ func (l *stalledLogin) finish() bool {
 // heldLogin is a login the server has accepted but does not list yet.
 type heldLogin struct {
 	*stalledLogin
+	pid int32
 	// release lets the login go on and reports whether it opened a session
 	// that answers. The server sends its acceptance even to a login it ends.
 	release func() bool
@@ -157,17 +158,80 @@ func holdUnlistedLogin(t *testing.T, f installFixture, user, password string) he
 	h := heldLogin{stalledLogin: startStalledLogin(t, f.fleet.DSN, f.Identity.Database, user, password, map[string]string{"client_encoding": "LATIN1"})}
 	opened := make(chan bool, 1)
 	go func() { opened <- h.finish() }()
-	var waiting int64
-	for end := time.Now().Add(10 * time.Second); waiting != 1; time.Sleep(20 * time.Millisecond) {
+	var pids []int32
+	for end := time.Now().Add(10 * time.Second); len(pids) != 1; time.Sleep(20 * time.Millisecond) {
 		require.True(t, time.Now().Before(end), "no unlisted login waits for the lock, so this case proves nothing")
-		require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_locks WHERE relation = 'pg_conversion'::regclass AND NOT granted
-AND database = (SELECT oid FROM pg_database WHERE datname = ?) AND pid NOT IN (SELECT pid FROM pg_stat_activity)`, f.Identity.Database).Scan(&waiting).Error)
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT pid FROM pg_locks WHERE relation = 'pg_conversion'::regclass AND NOT granted
+AND database = (SELECT oid FROM pg_database WHERE datname = ?) AND pid NOT IN (SELECT pid FROM pg_stat_activity)`, f.Identity.Database).Scan(&pids).Error)
 	}
+	h.pid = pids[0]
 	h.release = func() bool {
 		require.NoError(t, lock.Rollback().Error)
 		return <-opened && h.alive()
 	}
 	return h
+}
+
+// queryHook runs before each statement of a connection.
+type queryHook func(sql string)
+
+func (h queryHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	h(d.SQL)
+	return ctx
+}
+func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The proof that no session of the role remains must hold on a busy server,
+// where logins of other roles come and go, and must not take a login that
+// refuses to end for one that is gone.
+func TestFleetPGRotateProofOfNoSession(t *testing.T) {
+	t.Parallel()
+	f := newInstallFixture(t)
+	user := rdb.AreaRoleName(f.Fleet.Database, "fleet")
+	connect := func(t *testing.T, hook queryHook) *pgx.Conn {
+		cfg, err := pgx.ParseConfig(f.fleet.DSN)
+		require.NoError(t, err)
+		cfg.User, cfg.Password, cfg.Tracer = user, f.Fleet.RuntimePassword, hook
+		c, err := pgx.ConnectConfig(t.Context(), cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { c.Close(context.Background()) })
+		return c
+	}
+
+	t.Run("a login of another role that ends meanwhile", func(t *testing.T) {
+		var held *heldLogin
+		vanished := 0
+		conn := connect(t, func(sql string) {
+			switch {
+			case strings.Contains(sql, "FROM pg_locks WHERE pid IS NOT NULL"):
+				h := holdUnlistedLogin(t, f, f.Identity.Database, f.Identity.OwnerPassword)
+				held = &h
+			case strings.Contains(sql, "pg_terminate_backend($1") && held != nil:
+				var ended bool
+				require.NoError(t, f.fleet.Gorm.Raw("SELECT pg_terminate_backend(?, 5000)", held.pid).Scan(&ended).Error)
+				require.True(t, ended)
+				require.False(t, held.release())
+				held = nil
+				vanished++
+			}
+		})
+		require.NoError(t, endOtherSessions(t.Context(), conn))
+		require.NotZero(t, vanished, "no login ended before its termination, so this case proves nothing")
+	})
+
+	t.Run("a login that does not end", func(t *testing.T) {
+		held := holdUnlistedLogin(t, f, user, f.Fleet.RuntimePassword)
+		signal := func(name string) error {
+			return f.fleet.Gorm.Exec(fmt.Sprintf("COPY (SELECT 1) TO PROGRAM 'kill -%s %d'", name, held.pid)).Error
+		}
+		conn := connect(t, func(string) {})
+		require.NoError(t, signal("STOP"))
+		t.Cleanup(func() { _ = signal("CONT") })
+		require.ErrorIs(t, endOtherSessions(t.Context(), conn), errRotation)
+		require.NoError(t, signal("CONT"))
+		require.NoError(t, endOtherSessions(t.Context(), conn))
+		require.False(t, held.release(), "the login opened a session after the proof")
+	})
 }
 
 // A holder of the leaked runtime password must neither block the rotation
@@ -374,6 +438,18 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		var left int64
 		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE usename = ?", user).Scan(&left).Error)
 		require.Zero(t, left, "a holder session survived the rotation")
+	})
+
+	// Nobody ends dcctl's connections here, so the refusal must not say so.
+	t.Run("a server that does not answer dcctl's logins", func(t *testing.T) {
+		t.Parallel()
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer l.Close()
+		d := InstallDatabase{Host: "127.0.0.1", Port: uint16(l.Addr().(*net.TCPAddr).Port), Database: "silent"}
+		err = d.settleSessions(t.Context(), x509.NewCertPool(), "fleet", candidate)
+		require.ErrorIs(t, err, errTimedOut)
+		require.NotErrorIs(t, err, ErrRuntimeSessionsHeld)
 	})
 }
 
