@@ -185,6 +185,7 @@ func TestExternalHistoryFailureRollsBackClaim(t *testing.T) {
 }
 
 func TestExternalHistoryDormantQueryCount(t *testing.T) {
+	require.False(t, routeExclusionEnabled, "shipped claim path")
 	api, ctx, db, key := historyFixture(t, true)
 	enableRouteExclusion(t, false)
 	enqueueFor(t, api, ctx, "mark", "pump")
@@ -257,4 +258,57 @@ BEGIN SELECT RAISE(ABORT, 'planted history failure'); END`).Error)
 	// attempt stays committed and exposed, and is offered again after the ack wait.
 	require.Error(t, err)
 	require.Empty(t, pulled)
+}
+
+// Real CD policy lookup, without the test reservation participant. A v1.18
+// SENT envelope and a PARKED row with a retained nonce can coexist in both
+// tenants. Only the SHADOW tenant can win either legacy claim.
+func TestSparkplugTenantClaims(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	enableRouteExclusion(t, true)
+	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&externalRouteHistory{}))
+	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
+	for _, tenant := range []string{"acme", "shadow"} {
+		ctx := gateCtx(tenant)
+		active, err := api.BrokerDispatchEnforced(ctx)
+		require.NoError(t, err)
+		require.Equal(t, tenant == "acme", active)
+		for _, wake := range []bool{false, true} {
+			token, status := "live", CommandSent
+			if wake {
+				token, status = "wake", CommandParked
+			}
+			cmd := &Command{DeviceToken: "pump", Name: "sparkplug.write", Status: status.String()}
+			cmd.Token = token
+			cmd.DispatchNonce.String, cmd.DispatchNonce.Valid = "v118", true
+			require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error)
+			prior := "v118"
+			if wake {
+				mark, won, err := api.MarkSentByToken(ctx, token)
+				if active {
+					require.ErrorIs(t, err, errControlDeferred)
+					require.False(t, won)
+					continue
+				}
+				require.NoError(t, err)
+				require.True(t, won)
+				require.NotEqual(t, prior, mark)
+				prior = mark
+			}
+			next, won, err := api.ConfirmDispatch(ctx, token, prior)
+			if active {
+				require.ErrorIs(t, err, errControlDeferred)
+				require.False(t, won)
+				continue
+			}
+			require.NoError(t, err)
+			require.True(t, won)
+			require.NotEmpty(t, next)
+			require.NotEqual(t, prior, next)
+			require.Equal(t, next, commandRow(t, api, ctx, token).DispatchNonce.String)
+			_, won, err = api.ConfirmDispatch(ctx, token, prior)
+			require.NoError(t, err)
+			require.False(t, won)
+		}
+	}
 }
