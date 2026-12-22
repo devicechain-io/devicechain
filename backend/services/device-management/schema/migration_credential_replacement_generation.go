@@ -22,7 +22,7 @@ func (credentialGenerationSnapshot) ddl() string {
 // Leave old rows and old-writer inserts unclassified. Even a disabled
 // credential can predate the current unit, so a backfill here is unsafe.
 func NewCredentialReplacementGenerationSchema() *gormigrate.Migration {
-	return ownerMigration("20270412000036", func(tx *gorm.DB) error {
+	return ownerMigration("20270414000001", func(tx *gorm.DB) error {
 		return tx.Exec(credentialGenerationSnapshot{}.ddl()).Error
 	})
 }
