@@ -54,6 +54,10 @@ type RdbManager struct {
 	// DefaultChainWait.
 	ChainWait time.Duration
 
+	// MigrationBudget overrides the table lock wait budget for an owner chain run
+	// separately before rollout. An earlier caller deadline always wins.
+	MigrationBudget time.Duration
+
 	// applyGrantsTo is the runtime role RunMigrate brings to RuntimeGrants inside the migration
 	// lock. Empty on every other path, so an ordinary owner-mode start grants nothing.
 	applyGrantsTo string
@@ -303,6 +307,16 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 		return rdb.initializeVerifyOnly(ctx)
 	default:
 		return fmt.Errorf("%s: unknown relational mode %v", rdb.Microservice.FunctionalArea, rdb.Mode)
+	}
+
+	// Serving pods share 150 s with configuration, tracing and up to
+	// 60 s of NATS startup. Grant jobs supply their own lock budget.
+	if rdb.applyGrantsTo == "" && rdb.BeforeMigrationCommit == nil {
+		budget := rdb.MigrationBudget
+		if budget == 0 {
+			budget = 75 * time.Second
+		}
+		ctx = WithMigrationLockBudget(ctx, budget)
 	}
 
 	// Make sure database exists before interacting with it.

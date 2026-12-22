@@ -567,6 +567,17 @@ stage_claims_journal() {
   # shellcheck source=hack/lib/claims-fixture.sh
   . "$ROOT/hack/lib/claims-fixture.sh"
 
+  echo "==> Checking guard installation under live writes on PostgreSQL $claims_major"
+  run_claims_tests backend/tools/migrationdiff . integration '^TestMigrationLock' \
+    TestMigrationLock{BatchOrder,DevicePurge,Resumes,Successor,ContinuousWriters}
+  run_claims_tests backend/tools/migrationdiff . integration '^TestUpgrade(UnderOldWriters|CredentialReaders|LostCommit|PriorUnit)' \
+    TestUpgrade{UnderOldWriters,CredentialReaders,LostCommit,PriorUnitEveryCommit,PriorUnitBackfill}
+  run_claims_tests backend/core ./rdb integration '^Test(AlterBusyTable(AlarmCyclePurge|CallbackRollback)|AlterBusyTables(ReleasesBeforeRetry|ShareOnlyLockTime)|MigrationStartupOneDeadlinePostgres)$' \
+    TestAlterBusyTable{AlarmCyclePurge,CallbackRollback} TestAlterBusyTables{ReleasesBeforeRetry,ShareOnlyLockTime} TestMigrationStartupOneDeadlinePostgres
+  run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' TestProviderRuntimePostgres
+  run_claims_tests backend/services/device-management . integration '^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres$' \
+    TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' \
     TestClaimsV20{RequestReplayAndConflict,OneOpenOperationAndLeaseTakeover,ReceiptBindingAndDecisionUniqueness} \

@@ -4,10 +4,8 @@
 package schema
 
 import (
-	"context"
 	"database/sql"
 	"errors"
-	"math/rand/v2"
 	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
@@ -15,39 +13,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
-
-// Lock waits and run time of one DDL step, and how many times a step that lost its lock wait
-// (55P03) or a deadlock (40P01) is tried again. Tests shorten them.
-var (
-	promotionLockTimeout      = "500ms"
-	promotionStatementTimeout = "10s"
-	promotionDDLAttempts      = 5
-)
-
-// inBoundedTransaction runs step in its own transaction with short lock and statement
-// timeouts, retrying the whole transaction when it loses the lock wait.
-func inBoundedTransaction(db *gorm.DB, step func(*gorm.DB) error) error {
-	ctx, cancel := context.WithTimeout(db.Statement.Context, 60*time.Second)
-	defer cancel()
-	for n := 1; ; n++ {
-		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			for _, q := range []string{"SET LOCAL lock_timeout = '" + promotionLockTimeout + "'", "SET LOCAL statement_timeout = '" + promotionStatementTimeout + "'"} {
-				if err := tx.Exec(q).Error; err != nil {
-					return err
-				}
-			}
-			return step(tx)
-		})
-		if err == nil || n >= promotionDDLAttempts || (!rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err)) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)):
-		}
-	}
-}
 
 const IntentPromotionSchemaID = "20270405000121"
 
@@ -119,7 +84,7 @@ func NewIntentPromotionSchema() *gormigrate.Migration {
 			// privilege must fail the edit, never skip invalidation. A default
 			// privilege can give another role (a report reader) a grant at
 			// creation, so a grant to somebody else does not count.
-			return inBoundedTransaction(db, func(tx *gorm.DB) error {
+			return rdb.AlterBusyTable(db.Statement.Context, db, `"automation".intents`, func(tx *gorm.DB) error {
 				if err := tx.Exec(`CREATE OR REPLACE FUNCTION invalidate_intent_draft_authors() RETURNS trigger LANGUAGE plpgsql AS $$
 				DECLARE attribution regclass := format('%I.intent_authorship', TG_TABLE_SCHEMA)::regclass;
 				BEGIN

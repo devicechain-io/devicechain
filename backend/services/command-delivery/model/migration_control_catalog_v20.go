@@ -88,7 +88,7 @@ SELECT coalesce((SELECT bool_and(valid) FROM actual),false)
   AND coalesce(current_setting('devicechain.control_write',true),'')=''
   AND coalesce(current_setting('devicechain.attr_purge_tenant',true),'')=''`
 
-func inspectCommandGuard(tx *gorm.DB, final bool) error {
+func inspectCommandGuard(tx *gorm.DB, step commandGuardStep) error {
 	tx, _, err := writerCatalogPass(tx)
 	if err != nil {
 		return err
@@ -102,15 +102,22 @@ func inspectCommandGuard(tx *gorm.DB, final bool) error {
 	}
 	policy := "7aedd13f5d5b38b6069cc3bda9c0f0f433f7f90f837700040e08686babbf780f"
 	enqueue := 0
-	if final {
+	if step == completeGuard {
 		policy = "50a52780702d066ec8c1b488bd5a9d3498037274a5969f4f9a2426e5ae918d7e"
-		enqueue = 1
+	}
+	if step >= dispatchGuard {
 		for i, trigger := range triggers {
 			if trigger.Function == "dc_require_dispatch_control_v2" {
 				triggers[i].SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(dispatchSourceV20)))
 			}
 		}
+	}
+	if step >= batchGuard {
+		enqueue = 1
 		for table, name := range map[string]string{"commands": "dc_require_control_enqueue", "command_batches": "dc_require_control_batch_enqueue"} {
+			if step == batchGuard && table == "commands" {
+				continue
+			}
 			triggers = append(triggers, controljournal.BridgeTrigger{
 				GuardTrigger: controljournal.GuardTrigger{Table: table, Trigger: name, EventMask: 4},
 				Enabled:      "A", Function: "dc_require_control_enqueue", SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(enqueueSourceV20))),

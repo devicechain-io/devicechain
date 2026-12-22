@@ -26,11 +26,11 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		require.NoError(t, tx.Exec("PREPARE old_boot AS SELECT * FROM command_shadow_boots; EXECUTE old_boot").Error)
 		require.NoError(t, NewShadowObservationsSchema().Migrate(tx))
-		require.NoError(t, NewShadowPublishersSchema().Migrate(tx))
+		require.NoError(t, installShadowPublishers(tx))
 		require.NoError(t, tx.Exec("EXECUTE old_boot; DEALLOCATE old_boot").Error)
 		require.NoError(t, tx.SavePoint("pin_drift").Error)
 		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_publishers DROP CONSTRAINT shadow_publisher_instance").Error)
-		require.ErrorContains(t, NewShadowPublishersSchema().Migrate(tx), "unexpected command shadow publisher storage")
+		require.ErrorContains(t, installShadowPublishers(tx), "unexpected command shadow publisher storage")
 		require.NoError(t, tx.RollbackTo("pin_drift").Error)
 		require.NoError(t, tx.SavePoint("before_drift").Error)
 		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_observations DROP CONSTRAINT shadow_observation_instance").Error)
@@ -215,8 +215,10 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 	// A writer that outlasts every attempt. The refusal must leave no table.
 	stuck, _ := begin()
 	require.NoError(t, oldInsert(stuck, "stuck"))
-	err := NewShadowPublishersSchema().Migrate(session())
-	require.True(t, rdb.IsLockNotAvailable(err), "got %v", err)
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	err := NewShadowPublishersSchema().Migrate(session().WithContext(short))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, installed(), "a refused install left its table")
 	require.NoError(t, stuck.Rollback().Error)
 
@@ -263,7 +265,7 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 	// The other order: an old pod inserts while the install holds the table.
 	uninstall()
 	install, installPID := begin()
-	require.NoError(t, NewShadowPublishersSchema().Migrate(install))
+	require.NoError(t, installShadowPublishers(install))
 	go func() { done <- oldInsert(session(), "during") }()
 	blockedBy(installPID, "the insert did not wait for the install")
 	require.NoError(t, install.Commit().Error)

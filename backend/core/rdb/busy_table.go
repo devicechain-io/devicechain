@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -39,27 +40,42 @@ const (
 	busyTableLongHolder = 5 * time.Second
 )
 
-// busyTableHolders reads who stands in the way of SHARE ROW EXCLUSIVE. Vacuum's
+// busyTableProbe reads who stands in the way of SHARE ROW EXCLUSIVE. Vacuum's
 // mode is left out: AlterBusyTable handles it with a lock that writers do not feel.
 // A prepared transaction has no end in sight, so it counts as stuck at any age.
-const busyTableHolders = `SELECT count(*) > 0 AS busy,
+const busyTableProbe = `SELECT count(*) > 0 AS busy,
  coalesce(bool_or(l.pid IS NULL OR a.xact_start < clock_timestamp() - ? * interval '1 second'), false) AS stuck
  FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
  WHERE l.locktype = 'relation' AND l.granted AND l.relation = CAST(? AS pg_catalog.regclass)
  AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
- AND l.mode IN ('RowExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')`
+ AND l.mode IN (`
 
-// errBusyTableLate ends an attempt whose wait would no longer fit in the budget.
-var errBusyTableLate = errors.New("too little time is left to wait for the table's lock")
+const busyTableConflicts = `'RowExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')`
+
+const busyTableHolders = busyTableProbe + busyTableConflicts
+
+// A lock attempt that ran out of time or no longer fits after the vacuum wait.
+var errBusyTableLate = errors.New("out of time for this lock attempt")
+
+type migrationLockKey struct{}
+
+// WithMigrationLockBudget gives one serial migration chain a cumulative
+// allowance for probing, failed lock attempts and backing off. The parent context still
+// cancels all work on shutdown or loss of the migration advisory lock.
+func WithMigrationLockBudget(ctx context.Context, budget time.Duration) context.Context {
+	return context.WithValue(ctx, migrationLockKey{}, &budget)
+}
 
 // AlterBusyTable runs change in a transaction that holds table in SHARE ROW
 // EXCLUSIVE mode, the level CREATE TRIGGER takes, while other sessions keep writing
-// the table. ctx bounds the whole of it.
+// the table. A successful change and its commit spend no lock budget.
+// An explicit caller deadline still bounds the entire operation.
 //
-// change must lock no other table that live transactions write. The transaction then
-// holds nothing that a waiting writer needs, so it cannot deadlock, whatever order the
-// writers use their tables in. A migration with several tables calls it once per
-// table, commits each, and skips the finished ones when it runs again.
+// change must be safe to repeat. Use only tx and leave no external side effects.
+// A lock timeout or deadlock in change rolls back the whole transaction and
+// charges the failed attempt before retrying. Prefer one table per commit.
+// For an atomic change, name all busy tables in AlterBusyTables when possible.
+// An implicit lock (e.g. the other end of a foreign key) can still deadlock.
 //
 // It first looks for a moment without writers and takes the lock then, which stalls
 // nobody. Under constant overlapping writes there is no such moment, so after
@@ -73,20 +89,74 @@ var errBusyTableLate = errors.New("too little time is left to wait for the table
 // writer gets in, so given 33 s or more it gets its lock from any set of writers whose
 // transactions each finish within 8 s and do not wait for one another. The price is that
 // in the extreme case one write stalls for up to 8 s, once per table, where the upgrade
-// would otherwise fail. A writer with a shorter lock_timeout of its own fails with
-// lock_not_available instead. No wait starts that could outlast the
-// budget. Without a deadline on ctx there is no second half, and the wait stays at 1 s.
+// would otherwise fail. This bounds a queue attempt only. Additional locks in
+// change, DDL and commit can extend the stall. A writer with a shorter lock_timeout
+// of its own fails with lock_not_available instead. Without a budget or deadline
+// the wait stays at 1 s.
+//
+// This progress guarantee is for a single table. AlterBusyTables shares
+// each wait across all its tables. Independently busy tables can take
+// longer in total than the last step even when each would fit alone.
 //
 // It refuses a caller's open transaction, which would keep every lock it took until
 // that transaction ends. Each wait in the queue is logged with the table and its limit.
 //
 // table is a quoted, schema-qualified name from the caller's code, never input.
 func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(tx *gorm.DB) error) error {
+	return AlterBusyTables(ctx, db, ShareRowExclusive, []string{table}, change)
+}
+
+// BusyTableMode is the strongest lock the DDL needs.
+type BusyTableMode string
+
+const (
+	ShareRowExclusive BusyTableMode = "SHARE ROW EXCLUSIVE"
+	AccessExclusive   BusyTableMode = "ACCESS EXCLUSIVE"
+)
+
+func busyTableLock(mode BusyTableMode, tables []string) (string, error) {
+	if len(tables) == 0 || (mode != ShareRowExclusive && mode != AccessExclusive) {
+		return "", errors.New("missing busy tables or unsupported lock mode")
+	}
+	return fmt.Sprintf("LOCK TABLE %s IN %s MODE", strings.Join(tables, ", "), mode), nil
+}
+
+// AlterBusyTables uses AlterBusyTable's waiting ladder for an atomic change to
+// several tables, or for DDL that must also drain readers.
+// Supply quoted, schema-qualified constants in the order live writers acquire
+// them. Use separate AlterBusyTable calls whenever a partial install is safe.
+// One LOCK statement bounds the whole queue wait. A retry starts only after
+// rollback has released every lock, including the vacuum locks.
+func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, tables []string, change func(*gorm.DB) error) error {
+	lock, err := busyTableLock(mode, tables)
+	if err != nil {
+		return err
+	}
+	table := strings.Join(tables, ", ")
+	probe := busyTableHolders
+	if mode == AccessExclusive {
+		probe = busyTableProbe + "'AccessShareLock','RowShareLock'," + busyTableConflicts
+	}
 	if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open {
 		return fmt.Errorf("altering %s between its writers needs a transaction of its own, not the caller's", table)
 	}
+	// Begin and commit on the caller's context. A deadline on BeginTx
+	// would let database/sql roll back a change after it had its locks.
 	db = db.WithContext(ctx)
 	start, wait := time.Now(), busyTableFirstWait
+	var acquired time.Time
+	if remaining, ok := ctx.Value(migrationLockKey{}).(*time.Duration); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *remaining)
+		defer func() {
+			cancel()
+			if acquired.IsZero() {
+				acquired = time.Now()
+			}
+			*remaining -= acquired.Sub(start)
+		}()
+	}
+	probes := db.WithContext(ctx)
 	fits := func(time.Duration) bool { return true }
 	gentle := time.Duration(math.MaxInt64)
 	if end, ok := ctx.Deadline(); ok {
@@ -108,44 +178,93 @@ func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(
 			longest, longHolder = busyTableLongestWait, busyTableLongestWait
 			wait = max(wait, 2*busyTableGentleWait)
 		}
-		var holders struct{ Busy, Stuck bool }
-		if err := db.Raw(busyTableHolders, longHolder.Seconds(), table).Scan(&holders).Error; err != nil {
-			if ctx.Err() != nil {
-				return expired(err)
+		var busy, stuck bool
+		for _, name := range tables {
+			var holders struct{ Busy, Stuck bool }
+			if err := probes.Raw(probe, longHolder.Seconds(), name).Scan(&holders).Error; err != nil {
+				if ctx.Err() != nil {
+					return expired(err)
+				}
+				return errors.Join(err, last)
 			}
-			return errors.Join(err, last)
+			busy, stuck = busy || holders.Busy, stuck || holders.Stuck
 		}
 		pause := 5*time.Millisecond + rand.N(5*time.Millisecond)
-		queue := holders.Busy && !holders.Stuck && time.Since(start) > busyTableQuiet && fits(wait)
-		if !holders.Busy || queue {
+		queue := busy && !stuck && time.Since(start) > busyTableQuiet && fits(wait)
+		if !busy || queue {
 			limit := busyTableFree
 			if queue {
-				limit, pause = wait, min(4*wait, busyTableLongestPause)
+				limit = wait
 				log.Warn().Str("table", table).Str("wait", wait.String()).Bool("escalated", wait > busyTableGentleWait).
-					Msg("Table is written without a pause; queueing for its lock. New writes to it wait meanwhile.")
-				wait = min(2*wait, longest)
+					Msg("Queueing for a busy table lock. Conflicting reads or writes will wait.")
 			}
+			var callbackConflict bool
 			err := db.Transaction(func(tx *gorm.DB) error {
 				// Autovacuum gives way to a waiter only after deadlock_timeout. Wait for it
 				// with its own mode, which does not stand in the way of a writer.
-				if err := tx.Exec("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '10s'; LOCK TABLE " +
+				locking := tx.WithContext(ctx)
+				if err := locking.Exec("SET LOCAL lock_timeout = '5s'; LOCK TABLE " +
 					table + " IN SHARE UPDATE EXCLUSIVE MODE").Error; err != nil {
 					return err
 				}
 				if queue && !fits(limit) {
 					return errBusyTableLate
 				}
-				if err := tx.Exec(fmt.Sprintf("SET LOCAL lock_timeout = %d; LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE",
-					limit.Milliseconds(), table)).Error; err != nil {
+				// lock_timeout applies per relation. Bound their sum too, without
+				// treating a canceled statement in change itself as a retry.
+				if len(tables) > 1 {
+					if err := locking.Exec(fmt.Sprintf("SET LOCAL statement_timeout = %d", limit.Milliseconds())).Error; err != nil {
+						return err
+					}
+				}
+				if err := locking.Exec(fmt.Sprintf("SET LOCAL lock_timeout = %d; ", limit.Milliseconds()) + lock).Error; err != nil {
+					if len(tables) > 1 && IsStatementCanceled(err) {
+						return errors.Join(errBusyTableLate, err)
+					}
 					return err
 				}
-				return change(tx)
+				// A quiet primary table says nothing about the other end of
+				// an FK. Give implicit locks this step's wait, capped by the
+				// remaining balance. PostgreSQL interprets zero as unlimited.
+				step := wait
+				if end, ok := ctx.Deadline(); ok {
+					step = min(step, time.Until(end))
+				}
+				if step < time.Millisecond {
+					return errBusyTableLate
+				}
+				settings := fmt.Sprintf("SET LOCAL lock_timeout = %d", step.Milliseconds())
+				if len(tables) > 1 {
+					settings += "; SET LOCAL statement_timeout = DEFAULT"
+				}
+				if err := locking.Exec(settings).Error; err != nil {
+					return err
+				}
+				acquired = time.Now()
+				err := change(tx)
+				callbackConflict = IsLockNotAvailable(err) || IsDeadlock(err)
+				return err
 			})
+			if callbackConflict {
+				// Transaction has rolled back. Charge the failed callback
+				// even if the next probe expires.
+				acquired = time.Time{}
+			}
+			if !acquired.IsZero() {
+				if err != nil && db.Statement.Context.Err() != nil {
+					return expired(err)
+				}
+				return err
+			}
 			if err != nil && ctx.Err() != nil {
 				return expired(err)
 			}
 			if err == nil || !(IsLockNotAvailable(err) || IsDeadlock(err) || errors.Is(err, errBusyTableLate)) {
 				return err
+			}
+			if queue || callbackConflict {
+				pause = min(4*wait, busyTableLongestPause)
+				wait = min(2*wait, longest)
 			}
 			last = err
 		}

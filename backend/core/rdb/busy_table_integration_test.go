@@ -178,3 +178,154 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 		})
 	}
 }
+
+// While the last relation is busy, every failed attempt must give the
+// first one back before sleeping. This also pins the writer order.
+func TestAlterBusyTablesReleasesBeforeRetry(t *testing.T) {
+	db := advisoryPool(t)
+	area := QuoteIdentifier(fmt.Sprintf("busy_pair_%d", time.Now().UnixNano()))
+	first, second := area+".z", area+".a"
+	require.NoError(t, db.Exec("CREATE SCHEMA "+area+"; CREATE TABLE "+first+" (n int); CREATE TABLE "+second+" (n int)").Error)
+	t.Cleanup(func() { db.Exec("DROP SCHEMA " + area + " CASCADE") })
+	writer := db.Begin()
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec("INSERT INTO "+second+" VALUES (1)").Error)
+	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- AlterBusyTables(ctx, db, ShareRowExclusive, []string{first, second}, func(tx *gorm.DB) error {
+			return tx.Exec("INSERT INTO " + first + " VALUES (2)").Error
+		})
+	}()
+	require.Eventually(t, func() bool {
+		var queued bool
+		return db.Raw(`SELECT EXISTS (SELECT FROM pg_locks h JOIN pg_locks w USING(pid,database,mode)
+   WHERE h.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+   AND h.relation=?::regclass AND w.relation=?::regclass AND h.granted AND NOT w.granted AND h.mode='ShareRowExclusiveLock')`, first, second).Row().Scan(&queued) == nil && queued
+	}, 6*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool {
+		var released bool
+		return db.Raw(`SELECT NOT EXISTS(SELECT FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
+   AND relation=?::regclass)`, first).Row().Scan(&released) == nil && released
+	}, time.Second, 5*time.Millisecond)
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, <-done)
+	var n int
+	require.NoError(t, db.Raw("SELECT n FROM "+first).Row().Scan(&n))
+	require.Equal(t, 2, n)
+}
+
+// Both entry points draw from one balance. Neither a slow change nor
+// time between calls can exhaust it. A blocked relation can.
+func TestAlterBusyTablesShareOnlyLockTime(t *testing.T) {
+	db := advisoryPool(t)
+	area := QuoteIdentifier(fmt.Sprintf("budget_%d", time.Now().UnixNano()))
+	table := area + ".items"
+	require.NoError(t, db.Exec("CREATE SCHEMA "+area+"; CREATE TABLE "+table+" (n int)").Error)
+	t.Cleanup(func() { db.Exec("DROP SCHEMA " + area + " CASCADE") })
+	ctx := WithMigrationLockBudget(t.Context(), time.Second)
+	require.NoError(t, AlterBusyTable(ctx, db, table, func(tx *gorm.DB) error {
+		return tx.Exec("SELECT pg_sleep(1.2)").Error
+	}))
+	require.NoError(t, AlterBusyTable(ctx, db, table, func(*gorm.DB) error { return nil }))
+	held := db.Begin()
+	defer held.Rollback()
+	require.NoError(t, held.Exec("SELECT * FROM "+table).Error)
+	change := func(tx *gorm.DB) error { return tx.Exec("INSERT INTO " + table + " VALUES (1)").Error }
+	require.ErrorIs(t, AlterBusyTables(ctx, db, AccessExclusive, []string{table}, change), context.DeadlineExceeded)
+	require.NoError(t, held.Rollback().Error)
+	require.ErrorIs(t, AlterBusyTable(ctx, db, table, change), context.DeadlineExceeded)
+}
+
+// The alarm-cycle FK cutover protects alarms first. A tenant purge can
+// already be deleting owners and still need to delete alarms.
+func TestAlterBusyTableAlarmCyclePurge(t *testing.T) {
+	db := advisoryPool(t)
+	area := QuoteIdentifier(fmt.Sprintf("alarm_purge_%d", time.Now().UnixNano()))
+	alarms, owners := area+".alarms", area+".alarm_cycle_owners"
+	require.NoError(t, db.Exec("CREATE SCHEMA "+area+"; CREATE TABLE "+alarms+
+		" (tenant_id varchar, id bigint, PRIMARY KEY (tenant_id,id)); CREATE TABLE "+owners+
+		" (tenant_id varchar, live_alarm_id bigint)").Error)
+	t.Cleanup(func() { db.Exec("DROP SCHEMA " + area + " CASCADE") })
+	purge := db.Begin()
+	defer purge.Rollback()
+	require.NoError(t, purge.Exec("DELETE FROM "+owners+" WHERE tenant_id='old'").Error)
+
+	ctx, cancel := context.WithTimeout(WithMigrationLockBudget(t.Context(), 75*time.Second), 45*time.Second)
+	defer cancel()
+	first := make(chan error, 1)
+	done := make(chan error, 1)
+	var waits []int
+	go func() {
+		done <- AlterBusyTable(ctx, db, alarms, func(tx *gorm.DB) error {
+			var ms int
+			if err := tx.Raw("SELECT setting::int FROM pg_settings WHERE name='lock_timeout'").Row().Scan(&ms); err != nil {
+				return err
+			}
+			waits = append(waits, ms)
+			err := tx.Exec("ALTER TABLE " + owners +
+				" ADD CONSTRAINT fk_alarm_cycle_owner_alarm FOREIGN KEY (tenant_id, live_alarm_id) REFERENCES " +
+				alarms + "(tenant_id, id) NOT VALID").Error
+			if len(waits) == 1 {
+				first <- err
+			}
+			return err
+		})
+	}()
+	select {
+	case err := <-first:
+		require.True(t, IsLockNotAvailable(err), "expected owner lock timeout, got %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("FK never timed out behind purge")
+	}
+	require.NoError(t, purge.Exec("DELETE FROM "+alarms+" WHERE tenant_id='old'").Error)
+	require.NoError(t, purge.Commit().Error)
+	require.NoError(t, <-done, "FK must retry after the purge commits")
+	require.GreaterOrEqual(t, len(waits), 2)
+	require.Equal(t, int(busyTableFirstWait.Milliseconds()), waits[0])
+	require.Greater(t, waits[1], waits[0])
+	require.NoError(t, db.Exec("ALTER TABLE "+owners+" VALIDATE CONSTRAINT fk_alarm_cycle_owner_alarm").Error)
+}
+
+// Inject the server's deadlock code after a write. Only the successful
+// attempt may persist, and a different SQLSTATE must escape immediately.
+func TestAlterBusyTableCallbackRollback(t *testing.T) {
+	db := advisoryPool(t)
+	table := QuoteIdentifier(fmt.Sprintf("callback_%d", time.Now().UnixNano()))
+	require.NoError(t, db.Exec("CREATE TABLE "+table+" (n int)").Error)
+	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
+	attempts := 0
+	err := AlterBusyTable(WithMigrationLockBudget(t.Context(), 3*time.Second), db, table, func(tx *gorm.DB) error {
+		attempts++
+		if err := tx.Exec("INSERT INTO "+table+" VALUES (?)", attempts).Error; err != nil {
+			return err
+		}
+		if attempts == 1 {
+			return tx.Exec("DO $$ BEGIN RAISE deadlock_detected; END $$").Error
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	var rows []int
+	require.NoError(t, db.Raw("SELECT n FROM "+table).Scan(&rows).Error)
+	require.Equal(t, []int{2}, rows)
+
+	attempts = 0
+	ctx := WithMigrationLockBudget(t.Context(), time.Second)
+	err = AlterBusyTable(ctx, db, table, func(tx *gorm.DB) error {
+		attempts++
+		return tx.Exec("DO $$ BEGIN RAISE check_violation; END $$").Error
+	})
+	require.Equal(t, "23514", SQLState(err))
+	require.Equal(t, 1, attempts)
+
+	// A failed callback consumes the balance, even if it was the last
+	// attempt. The next caller must not get the time back.
+	err = AlterBusyTable(ctx, db, table, func(tx *gorm.DB) error {
+		return tx.Exec("DO $$ BEGIN RAISE lock_not_available; END $$").Error
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, IsLockNotAvailable(err))
+	require.ErrorIs(t, AlterBusyTable(ctx, db, table, func(*gorm.DB) error { return nil }), context.DeadlineExceeded)
+}

@@ -112,6 +112,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
 		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
@@ -354,6 +355,30 @@ meet_worker() {
 witness_test() {
   local n suffix count=15
   case "$*" in
+    *'^TestMigrationLock'*)
+      for suffix in BatchOrder DevicePurge Resumes Successor ContinuousWriters; do
+        if [[ "$WORKER_PLANT" == guard-traffic && "$suffix" == ContinuousWriters ]]; then continue; fi
+        echo "--- PASS: TestMigrationLock$suffix (0.01s)"
+      done
+      ;;
+    *'^TestUpgrade(UnderOldWriters'*)
+      for suffix in UnderOldWriters CredentialReaders LostCommit PriorUnitEveryCommit PriorUnitBackfill; do
+        echo "--- PASS: TestUpgrade$suffix (0.01s)"
+      done
+      ;;
+    *'^Test(AlterBusyTable'*)
+      echo "--- PASS: TestAlterBusyTableAlarmCyclePurge (0.01s)"
+      echo "--- PASS: TestAlterBusyTableCallbackRollback (0.01s)"
+      echo "--- PASS: TestAlterBusyTablesShareOnlyLockTime (0.01s)"
+      echo "--- PASS: TestAlterBusyTablesReleasesBeforeRetry (0.01s)"
+      echo "--- PASS: TestMigrationStartupOneDeadlinePostgres (0.01s)"
+      ;;
+    *'^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres'*)
+      echo "--- PASS: TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres (0.01s)"
+      ;;
+    *'^TestProviderRuntimePostgres'*)
+      echo "--- PASS: TestProviderRuntimePostgres (0.01s)"
+      ;;
     *'^TestFleetPGBulkChange'*)
       meet_worker witnesses replay >&2 || return
       if [[ "$WORKER_PLANT" == count ]]; then count=14; fi

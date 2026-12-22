@@ -17,7 +17,6 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/stretchr/testify/require"
 )
@@ -59,9 +58,22 @@ func TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres(t *testing.T) {
 
 	cfg, err := mscfg.AreaBoundInstanceConfiguration(migrate, "device-management", mscfg.PurposeMigrate)
 	require.NoError(t, err)
-	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb,
-		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: 2})
+	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
+	require.Equal(t, 240*time.Second, mgr.MigrationBudget)
 	require.NoError(t, mgr.ExecuteInitialize(t.Context()))
 	t.Cleanup(func() { _ = mgr.ExecuteTerminate(context.Background()) })
-	require.NoError(t, schema.CheckUnitVeto(mgr.Database.WithContext(t.Context())))
+	// A Job can lose the ledger insert after the guard committed. Repeat
+	// the real two-connection hook while an old transaction is still writing.
+	db := mgr.Database.WithContext(t.Context())
+	res := db.Exec(`DELETE FROM "device-management".device_management_migrations WHERE id='20270405000105'`)
+	require.NoError(t, res.Error)
+	require.EqualValues(t, 1, res.RowsAffected)
+	writer := db.Begin()
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec(`DELETE FROM "device-management".entity_attributes WHERE tenant_id='victim'`).Error)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, applyReplacementPreflight(ctx, ms, migrate))
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, schema.CheckUnitVeto(db))
 }

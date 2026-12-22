@@ -579,3 +579,32 @@ func (p Pair[K, V]) exec(tx DB, q string) error { return tx.Exec(q).Error }`
 		}
 	}
 }
+
+func TestMigrationLocks(t *testing.T) {
+	const dir = "backend/services/device-management/schema/"
+	root := fixture(t, map[string]string{
+		dir + "migration_old.go": `package schema
+const id = "20270315120000"
+const old = "LOCK TABLE items IN SHARE MODE"`,
+		dir + "migration_new.go": `package schema
+const next = "20270315120001"
+func install(db DB) {
+	db.Exec("lOcK " + "TABLE items IN SHARE MODE")
+	db.Exec("SET LOCAL lock_timeout = '25ms'")
+	db.Exec("SELECT set_config('lock_timeout','10',true)")
+}`,
+		dir + "migration_safe.go": `package schema
+const last = "20270315120002"
+// LOCK TABLE belongs in the helper.
+func installSafe(db DB) { rdb.AlterBusyTable(ctx, db, "items", change) }`,
+	})
+	res, err := rawSQLScan(nil, root)
+	if err != nil || len(res.Findings) != 3 {
+		t.Fatalf("want three manual locks refused, got %v, %v", res.Findings, err)
+	}
+	for _, f := range res.Findings {
+		if filepath.Base(f.Pos.Filename) != "migration_new.go" || !strings.Contains(f.Message, "AlterBusyTable") {
+			t.Fatalf("unexpected finding %v", f)
+		}
+	}
+}
