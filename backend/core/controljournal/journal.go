@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package controljournal stores shadow observations in the effect owner's database.
+//
+// Pattern: hold off a tenant purge until a transaction that read the incarnation commits
+// Use: LockCaptureFence
+// Replaces: checking the purge fence without a lock, or waiting behind a running purge
+// Example: backend/services/device-management/model/control_floor.go acknowledgeControlFloor
+// Not for: refusing writes to a purged tenant; the write path already checks its fence
+// Tags: tenant purge, fence, incarnation, lock, NOWAIT
 package controljournal
 
 import (

@@ -24,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -611,6 +612,27 @@ func TestControlFloorAcknowledgesLogicalGenerationOnPostgres(t *testing.T) {
 	require.NoError(t, db.First(&head).Error)
 	require.Equal(t, floor.Generation, head.PublishedGeneration)
 	require.Equal(t, floor.CoverageEpoch, head.PublishedCoverageEpoch)
+}
+
+// The floor is read from the store of the captured placement, not from wherever the tenant
+// is routed by the time of the read.
+func TestControlFloorReadsTheCapturedStoreOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+	require.NoError(t, api.RDB.DB(ctx).Create(&ControlClaimHead{Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2}).Error)
+	captured := api.RDB.EvidencePlacementOf(ctx)
+	moved := partition.NewTable(1)
+	moved.Groups[0], moved.Generation = 1, 1
+	router := partition.NewRouter("i")
+	require.NoError(t, router.Update(moved))
+	require.NoError(t, api.RDB.EnableSharding(router, map[int]*gorm.DB{1: sqlitetest.OpenMemory(t, nil)}))
+	require.Equal(t, 1, api.RDB.EvidencePlacementOf(ctx).Group)
+
+	floor, err := api.readControlFloor(ctx, captured)
+	require.ErrorContains(t, err, "placement or version is unavailable", "the moved route refuses the floor afterwards")
+	require.Equal(t, control.FloorPresent, floor.Presence)
+	require.EqualValues(t, 3, floor.Generation)
+	require.Equal(t, captured.Group, floor.Group)
 }
 
 // floorAckPG publishes one floor at a logical generation and returns its acknowledgement.

@@ -70,7 +70,7 @@ func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlac
 
 const controlFloorRelayPage = 64
 
-// controlFloorRelayCursor is the last tenant that a relay pass tried in each store. It lives
+// controlFloorRelayCursor is the last tenant that has had its turn in each store. It lives
 // in memory: a restarted replica begins again, which costs at most one round.
 type controlFloorRelayCursor struct {
 	sync.Mutex
@@ -93,7 +93,8 @@ func (c *controlFloorRelayCursor) advance(group int, tenant string) {
 }
 
 // pendingControlFloors names at most one page of tenants with an unpublished head: those
-// after the cursor first, then from the beginning.
+// after the cursor first, then from the beginning. If only the second read fails, it still
+// names the tenants of the first beside the error.
 func pendingControlFloors(db *gorm.DB, after string) ([]string, error) {
 	page := func(where string, limit int) (tenants []string, err error) {
 		err = db.Model(&ControlClaimHead{}).
@@ -106,18 +107,24 @@ func pendingControlFloors(db *gorm.DB, after string) ([]string, error) {
 		return tenants, err
 	}
 	wrapped, err := page("tenant_id <= ?", controlFloorRelayPage-len(tenants))
-	return append(tenants, wrapped...), err
+	if err != nil {
+		return tenants, err
+	}
+	return append(tenants, wrapped...), nil
 }
 
 // RelayControlFloors publishes pending committed generations. Concurrent relays
 // can publish the same generation. Acknowledging it cannot clear a later one.
 //
-// Each pass resumes after the last tenant that was tried, whatever came of it. Tenants
-// that stay pending therefore cannot keep a later one from its turn.
+// Each pass resumes after the last tenant that had its turn, whatever came of it. Tenants
+// that stay pending therefore cannot keep a later one from its turn. A tenant that the
+// pass deadline interrupts keeps its turn and is the first of a later pass. Only the first
+// tenant of a pass has the whole deadline, so its turn is over even then.
 func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Context, control.ClaimFloor) error) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	var failed error
+	first := true
 	for group, base := range api.RDB.EvidenceStores() {
 		store := base
 		if base.Dialector.Name() == "postgres" {
@@ -133,15 +140,11 @@ func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Con
 			tenants, err = pendingControlFloors(store.WithContext(core.WithSystemContext(ctx)), api.controlFloorRelayCursor.at(group))
 			return err
 		})
-		if err != nil {
-			failed = errors.Join(failed, err)
-			continue
-		}
+		failed = errors.Join(failed, err)
 		for _, tenant := range tenants {
 			if ctx.Err() != nil {
 				return errors.Join(failed, ctx.Err())
 			}
-			api.controlFloorRelayCursor.advance(group, tenant)
 			tenantCtx := core.WithTenant(ctx, tenant)
 			// The physical store can stay at generation zero while the
 			// published observation follows the tenant's live generation.
@@ -156,6 +159,11 @@ func (api *Api) RelayControlFloors(ctx context.Context, publish func(context.Con
 				}
 			}
 			failed = errors.Join(failed, err)
+			if err != nil && ctx.Err() != nil && !first {
+				return failed
+			}
+			first = false
+			api.controlFloorRelayCursor.advance(group, tenant)
 		}
 	}
 	return failed

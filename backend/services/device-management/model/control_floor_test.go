@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,6 +237,89 @@ func TestControlFloorRelayPassesAPendingPage(t *testing.T) {
 	require.EqualValues(t, controlFloorRelayPage, pending, "the first page is still pending")
 	// The next round begins again at the front.
 	require.Equal(t, []string{"tenant-00"}, relay("tenant-00"))
+}
+
+// pendingFloors gives each tenant an unpublished head.
+func pendingFloors(t *testing.T, api *Api, ctx context.Context, tenants ...string) {
+	t.Helper()
+	for _, tenant := range tenants {
+		require.NoError(t, api.RDB.DB(core.WithTenant(ctx, tenant)).Create(&ControlClaimHead{
+			Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2,
+		}).Error)
+	}
+}
+
+// A slow failure in front of a healthy tenant leaves it too little of every pass. It must
+// get a pass of its own instead of the same short remainder each time.
+func TestControlFloorRelayKeepsAnInterruptedTurn(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	brokerDown := errors.New("broker is unavailable")
+	pendingFloors(t, api, ctx, "a")
+	require.ErrorIs(t, api.RelayControlFloors(ctx, func(context.Context, control.ClaimFloor) error {
+		return brokerDown
+	}), brokerDown)
+	pendingFloors(t, api, ctx, "b")
+	var order, sent []string
+	publish := func(ctx context.Context, floor control.ClaimFloor) error {
+		order = append(order, floor.Tenant)
+		deadline, _ := ctx.Deadline()
+		work, err := 200*time.Millisecond, error(nil)
+		if floor.Tenant == "b" {
+			work, err = time.Until(deadline)-50*time.Millisecond, brokerDown
+		}
+		select {
+		case <-time.After(work):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if err == nil {
+			sent = append(sent, floor.Tenant)
+		}
+		return err
+	}
+	require.ErrorIs(t, api.RelayControlFloors(ctx, publish), brokerDown)
+	require.Equal(t, "b", order[0], "the pass must begin behind the tenant that failed before")
+	require.Empty(t, sent)
+	require.Error(t, api.RelayControlFloors(ctx, publish))
+	require.Equal(t, []string{"a"}, sent)
+}
+
+// The first tenant of a pass gives up its turn even if it used the whole deadline.
+func TestControlFloorRelayPassesASlowFirstTenant(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	pendingFloors(t, api, ctx, "a", "b")
+	var sent []string
+	publish := func(ctx context.Context, floor control.ClaimFloor) error {
+		if floor.Tenant == "a" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		sent = append(sent, floor.Tenant)
+		return nil
+	}
+	require.ErrorIs(t, api.RelayControlFloors(ctx, publish), context.DeadlineExceeded)
+	require.Empty(t, sent)
+	require.ErrorIs(t, api.RelayControlFloors(ctx, publish), context.DeadlineExceeded)
+	require.Equal(t, []string{"b"}, sent)
+}
+
+func TestControlFloorRelayUsesItsPageWhenTheWrapFails(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	pendingFloors(t, api, ctx, "a", "c")
+	api.controlFloorRelayCursor.advance(0, "b")
+	unavailable := errors.New("wrap query failed")
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("test:floor_wrap", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "tenant_id <= ") {
+			_ = tx.AddError(unavailable)
+		}
+	}))
+	var sent []string
+	require.ErrorIs(t, api.RelayControlFloors(ctx, func(_ context.Context, floor control.ClaimFloor) error {
+		sent = append(sent, floor.Tenant)
+		return nil
+	}), unavailable)
+	require.Equal(t, []string{"c"}, sent)
+	require.Equal(t, "c", api.controlFloorRelayCursor.at(0))
 }
 
 func TestControlFloorOutboxCoalescesAndRepairsHeldCoverage(t *testing.T) {
