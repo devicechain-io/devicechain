@@ -452,10 +452,10 @@ func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(conte
 		if err = r.publish(ctx, inventory); err != nil {
 			return err
 		}
-		// A route can disappear between marking Helm deployed and
+		// A route can disappear between the publication proof and
 		// collecting the final inventory. Close its peer on failure.
 		defer func() {
-			if err != nil {
+			if err != nil && r.fence.lifecycle.state.Operation.Phase != completedPhase {
 				err = errors.Join(err, r.withdraw(ctx))
 			}
 		}()
@@ -464,7 +464,13 @@ func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(conte
 	if err != nil {
 		return err
 	}
-	return r.fence.lifecycle.complete(ctx, live)
+	if err = r.fence.lifecycle.complete(ctx, live); err != nil {
+		return err
+	}
+	if live.Operation.Kind == "rotate" {
+		return r.markDeployed(ctx)
+	}
+	return nil
 }
 
 func (r *providerRollout) stage(ctx context.Context) error {
@@ -675,6 +681,9 @@ func (r *providerRollout) publish(ctx context.Context, inventory privateInventor
 	}
 	if err = r.unchanged(ctx, inventory, 2); err != nil {
 		return err
+	}
+	if r.fence.lifecycle.state.Operation.Kind == "rotate" {
+		return nil // keep v1.18 fenced until the completion CAS
 	}
 	return r.markDeployed(ctx)
 }

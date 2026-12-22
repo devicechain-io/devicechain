@@ -148,8 +148,10 @@ func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssue
 		zlog.Warn().Err(err).Msg("Claims owner TLS listener unavailable")
 		return nil
 	}
-	check, review := inClusterReview(instance, censusMount)
-	return serveOwners(ctx, listener, cj.OwnerMount, newEnrolment(issuer, check, review))
+	check, review, publisher := inClusterReview(instance, censusMount)
+	handler := newEnrolment(issuer, check, review)
+	handler.publisher = publisher
+	return serveOwners(ctx, listener, cj.OwnerMount, handler)
 }
 
 func serveOwners(ctx context.Context, listener net.Listener, mount string, handler http.Handler) *OwnerServer {

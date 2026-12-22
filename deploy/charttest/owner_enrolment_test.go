@@ -98,7 +98,8 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 	}
 	clusterRoles := decodeKind[rbacv1.ClusterRole](t, files[ownerTemplate], "ClusterRole")
 	if len(clusterRoles) != 1 || clusterRoles[0].Name != role || !reflect.DeepEqual(clusterRoles[0].Rules,
-		[]rbacv1.PolicyRule{{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}}}) {
+		[]rbacv1.PolicyRule{{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"}},
+			{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get"}}}) {
 		t.Fatalf("cluster role: %+v", clusterRoles)
 	}
 	bindings := decodeKind[rbacv1.ClusterRoleBinding](t, files[ownerTemplate], "ClusterRoleBinding")
@@ -106,8 +107,19 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 		!reflect.DeepEqual(bindings[0].Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: reviewer, Namespace: namespace}}) {
 		t.Fatalf("cluster role binding: %+v", bindings)
 	}
+	leases := decodeKind[rbacv1.Role](t, files[ownerTemplate], "Role")
+	if len(leases) != 1 || leases[0].Namespace != "kube-node-lease" || leases[0].Name != role || !reflect.DeepEqual(leases[0].Rules,
+		[]rbacv1.PolicyRule{{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: []string{"get"}}}) {
+		t.Fatalf("node lease role: %+v", leases)
+	}
+	leaseBindings := decodeKind[rbacv1.RoleBinding](t, files[ownerTemplate], "RoleBinding")
+	if len(leaseBindings) != 1 || leaseBindings[0].Namespace != "kube-node-lease" || leaseBindings[0].RoleRef.Kind != "Role" || leaseBindings[0].RoleRef.Name != role ||
+		!reflect.DeepEqual(leaseBindings[0].Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: reviewer, Namespace: namespace}}) {
+		t.Fatalf("node lease binding: %+v", leaseBindings)
+	}
 	roles := decodeKind[rbacv1.Role](t, files["devicechain/templates/claim-readiness-census.yaml"], "Role")
-	if len(roles) != 1 || !reflect.DeepEqual(roles[0].Rules, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "get"}}}) {
+	if len(roles) != 1 || roles[0].Namespace != namespace || roles[0].Name != reviewer || !reflect.DeepEqual(roles[0].Rules, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "get"}},
+		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, ResourceNames: []string{"dc-nats"}, Verbs: []string{"get"}}}) {
 		t.Fatalf("census role: %+v", roles)
 	}
 
