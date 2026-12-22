@@ -21,7 +21,7 @@ import (
 // fenceAuth grants every CONNECT for the tenant its client ID names. granted runs once the grant
 // exists and before the listener has it, which is where a paused CONNECT waits.
 type fenceAuth struct {
-	granted func()
+	granted atomic.Pointer[func()]
 	closed  atomic.Pointer[string] // the tenant whose route is closed
 	grants  atomic.Int64
 	modes   atomic.Int64
@@ -33,11 +33,13 @@ func (a *fenceAuth) Authorize(_ context.Context, _ string, _ []byte, clientID st
 		return nil, err
 	}
 	a.grants.Add(1)
-	if a.granted != nil {
-		a.granted()
+	if granted := a.granted.Load(); granted != nil {
+		(*granted)()
 	}
 	return &Grant{Tenant: parts.Tenant, SuffixLimit: 5, Expires: time.Now().Add(time.Hour)}, nil
 }
+
+func (a *fenceAuth) onGrant(f func()) { a.granted.Store(&f) }
 
 func (a *fenceAuth) DownlinkMode(_ context.Context, tenant string) (control.Mode, error) {
 	a.modes.Add(1)
@@ -82,14 +84,14 @@ func TestConnectGrantReleasedAfterClosureOpensNoSession(t *testing.T) {
 	auth := &fenceAuth{}
 	s, addr := fenceListener(t, auth, true)
 	tenant := qos1Tenant
-	auth.granted = func() { auth.closed.Store(&tenant) }
+	auth.onGrant(func() { auth.closed.Store(&tenant) })
 	qos1ConnectDevice(t, addr, qos1Tenant, "sensor", packets.ConnackServerUnavailable, 0)
 	require.EqualValues(t, 1, auth.grants.Load(), "premise: device-management granted the CONNECT")
 	require.Nil(t, fenceSession(t, s, "sensor"))
 	require.Zero(t, s.Stats.Connects.Load())
 	qos1ConnectDevice(t, addr, "peer", "sensor", packets.ConnackSuccess, 0)
 
-	auth.granted = nil
+	auth.granted.Store(nil)
 	auth.closed.Store(nil)
 	qos1ConnectDevice(t, addr, qos1Tenant, "sensor", packets.ConnackSuccess, 0)
 	require.NotNil(t, fenceSession(t, s, "sensor"), "the control: an open route admits the same CONNECT")
@@ -104,12 +106,12 @@ func TestConnectAnswerRunsOutBeforeRegistration(t *testing.T) {
 	before := fenceSession(t, s, "sensor")
 	require.NotNil(t, before)
 
-	auth.granted = func() {
+	auth.onGrant(func() {
 		until := time.Now().Add(time.Second)
 		answerUntil(s, until)
 		s.mu.Lock()
 		time.AfterFunc(time.Until(until)+20*time.Millisecond, s.mu.Unlock)
-	}
+	})
 	asked := auth.modes.Load()
 	qos1ConnectDevice(t, addr, qos1Tenant, "sensor", packets.ConnackServerUnavailable, 0)
 	require.Equal(t, asked, auth.modes.Load(), "premise: the CONNECT held the answer that ran out")
@@ -122,7 +124,7 @@ func TestConnectAnswerRunsOutBeforeConnack(t *testing.T) {
 	auth := &fenceAuth{}
 	s, addr := fenceListener(t, auth, true)
 	registered := make(chan bool, 1)
-	auth.granted = func() {
+	auth.onGrant(func() {
 		until := time.Now().Add(time.Second)
 		answerUntil(s, until)
 		s.mu.Lock()
@@ -134,7 +136,7 @@ func TestConnectAnswerRunsOutBeforeConnack(t *testing.T) {
 				c.wmu.Unlock()
 			})
 		}
-	}
+	})
 	socket, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	require.NoError(t, err)
 	defer socket.Close()
