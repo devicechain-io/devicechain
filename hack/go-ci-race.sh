@@ -40,11 +40,11 @@ case "$DC_RACE_SCOPE" in
 esac
 # ci-select marks the leg that also runs the unit tests only the claimsfixture tag compiles. They
 # run whatever the race scope is: no other step of this job sees them. The queue runs them in its
-# migrations jobs.
-case "$GITHUB_EVENT_NAME/${CLAIMS_FIXTURE:-false}" in
+# migrations jobs. A leg without the mark is refused: a lost one would drop those tests in silence.
+case "$GITHUB_EVENT_NAME/${CLAIMS_FIXTURE:-}" in
   merge_group/true | */false) fixture=false ;;
   */true) fixture=true ;;
-  *) echo "::error::CLAIMS_FIXTURE is '$CLAIMS_FIXTURE', not true or false"; exit 1 ;;
+  *) echo "::error::CLAIMS_FIXTURE is '${CLAIMS_FIXTURE:-}', not true or false"; exit 1 ;;
 esac
 # A named partition needs the same exact-name check on both runners.
 named=false

@@ -77,7 +77,7 @@ while IFS= read -r entry; do
     export DC_RACE_SCOPE RACE_PKGS CLAIMS_FIXTURE
     DC_RACE_SCOPE="$GO_TIMING_RACE_SCOPE"
     RACE_PKGS="$(jq -r .race_pkgs <<<"$entry")"
-    CLAIMS_FIXTURE="$(jq -r '.claims_fixture // false' <<<"$entry")"
+    CLAIMS_FIXTURE="$(jq -r '.claims_fixture | tostring' <<<"$entry")"
     check "race detector" bash "$root/hack/go-ci-race.sh" "$module" "$dir/leg-args" "$dir"
   else
     echo "::error::$module: no resolved test arguments; refusing to pass untested"
