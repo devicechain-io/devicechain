@@ -39,20 +39,10 @@ func instanceRuntimeDocument(doc []byte) ([]byte, error) {
 	if _, err := checkFailedReplayDocumentMap(cfg, true); err != nil {
 		return nil, err
 	}
-	for name, value := range cfg {
-		if !strings.EqualFold(name, "infrastructure") {
-			continue
-		}
-		infra, _ := value.(map[string]interface{})
-		for name, value := range infra {
-			if !strings.EqualFold(name, "secrets") {
-				continue
-			}
-			secrets, _ := value.(map[string]interface{})
-			for key := range secrets {
-				if strings.EqualFold(key, "rootKey") {
-					delete(secrets, key)
-				}
+	for _, secrets := range foldedConfigMaps(cfg, "infrastructure", "secrets") {
+		for key := range secrets {
+			if strings.EqualFold(key, "rootKey") {
+				delete(secrets, key)
 			}
 		}
 	}

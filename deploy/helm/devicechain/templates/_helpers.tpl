@@ -1407,10 +1407,16 @@ Check each spelling: lower folds the Kelvin sign (U+212A) to k, and the long s (
 lower leaves alone, is folded to s first. */}}
 {{- define "devicechain.configRootKeys" -}}
 {{- $keys := list -}}
-{{- range $infrastructure, $infra := . -}}
+{{- range $infrastructure, $infra := .config -}}
   {{- if eq (lower (replace "\u017f" "s" $infrastructure)) "infrastructure" -}}
+    {{- if not (kindIs "map" $infra) -}}
+      {{- fail (printf "%s: infrastructure must be a JSON object" $.where) -}}
+    {{- end -}}
     {{- range $secrets, $entries := $infra -}}
       {{- if eq (lower (replace "\u017f" "s" $secrets)) "secrets" -}}
+        {{- if not (kindIs "map" $entries) -}}
+          {{- fail (printf "%s: infrastructure.secrets must be a JSON object" $.where) -}}
+        {{- end -}}
         {{- range $key, $value := $entries -}}
           {{- if eq (lower (replace "\u017f" "s" $key)) "rootkey" -}}
             {{- $keys = append $keys $value -}}
@@ -1421,6 +1427,27 @@ lower leaves alone, is folded to s first. */}}
   {{- end -}}
 {{- end -}}
 {{- $keys | toJson -}}
+{{- end -}}
+
+{{/* Run on valid JSON. fromJson keeps only the last value of a repeated member.
+Walk the original string tokens and braces to match dcctl's duplicate-member check.
+Decode each member name so an escaped spelling counts as the same name. */}}
+{{- define "devicechain.refuseRepeatedConfigKeys" -}}
+{{- $objects := list -}}
+{{- range $token := regexFindAll `"(?:[^"\\]|\\.)*"[ \t\r\n]*:?|\{|\}` .document -1 -}}
+  {{- if eq $token "{" -}}
+    {{- $objects = append $objects (dict) -}}
+  {{- else if eq $token "}" -}}
+    {{- $objects = initial $objects -}}
+  {{- else if hasSuffix ":" $token -}}
+    {{- $key := printf "[%s]" (trimSuffix ":" $token) | fromJsonArray | first -}}
+    {{- $object := last $objects -}}
+    {{- if hasKey $object $key -}}
+      {{- fail (printf "%s has a repeated JSON member. Remove the duplicate key and keep the deployed key unchanged." $.where) -}}
+    {{- end -}}
+    {{- $_ := set $object $key true -}}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "devicechain.validateRootKeyExtraEnv" -}}
