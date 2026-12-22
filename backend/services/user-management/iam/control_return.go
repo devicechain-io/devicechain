@@ -6,7 +6,6 @@ package iam
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"time"
@@ -168,8 +167,10 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 		}
 		answers = append(answers, a)
 	}
-	fresh := c.census(ctx, row.TenantId, row.Revision)
-	if len(fresh.RecoveryBlockers()) != 0 {
+	// This pass has already read both stores, and an owner refuses a second
+	// read within its spacing. Each owner checked its store with the lift.
+	fresh := c.capable(ctx, row.TenantId, cj.DeviceManagement, cj.CommandDelivery)
+	if !fresh.Capable(row.TenantId, cj.DeviceManagement, cj.CommandDelivery) {
 		return nil, errActivationFenced
 	}
 	for _, a := range answers {
@@ -182,18 +183,11 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 	return answers, nil
 }
 
-// The request expires with the continuity it carries, which was dated by the
-// database. This pod's clock may be slow enough to send an expired request.
 func (c *Coordinator) sendDelivery(ctx context.Context, op cj.DeliveryOperation) (deliveryAnswer, error) {
-	signed, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeContinuity, op.Continuity)
-	if err != nil {
+	var err error
+	if op.Deadline, err = c.continuityDeadline(ctx, op.Continuity); err != nil {
 		return deliveryAnswer{}, err
 	}
-	var statement cj.Continuity
-	if err := json.Unmarshal(signed, &statement); err != nil {
-		return deliveryAnswer{}, err
-	}
-	op.Deadline = statement.Deadline
 	raw, err := op.Encode()
 	if err != nil {
 		return deliveryAnswer{}, err

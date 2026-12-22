@@ -7532,7 +7532,7 @@ type Query {
         """Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
-    """Preview. The tenant's outstanding control hold, with details limited to your scope."""
+    """Preview. The tenant's outstanding control hold, with details limited to your scope. Returns null in this build, which creates no pending holds."""
     pendingControlHold: PendingControlHold
     """Service-only command admission evidence with freshness and bounded read failure codes."""
     commandControlEvidence(
@@ -9203,7 +9203,7 @@ type Mutation {
         """The hold to place."""
         request: ControlHoldPlaceRequest!
     ): ControlClaim!
-    """Preview. Cancel a pending hold in your scope. Requires a direct sign-in and control:hold."""
+    """Preview. Cancel a pending hold in your scope. Requires a direct sign-in and control:hold. Cancellation is unavailable in this build."""
     cancelPendingControlHold(
         """Preview. The pending request UUID."""
         reference: String!
@@ -9967,12 +9967,9 @@ type Mutation {
         request: DeviceESIMSeedRequest!
     ): Boolean!
     """
-    Binds a new physical unit to an existing logical device identity: it retires every credential
-    the outgoing unit could authenticate with, mints one for the incoming unit and writes an append-
-    only replacement record, all in one transaction. The device's history, alarms, relationships,
-    group membership and command vocabulary carry forward because none of them are touched. The new
-    credential's secret material is readable only in this response. The outgoing unit's eSIM
-    inventory is cleared. Requires device:write.
+    Requests a hardware swap for an existing logical device identity. This build refuses new swaps
+    before preparation because the service integrations for replacement are unavailable. Replacement
+    records from completed swaps remain readable. Requires device:write.
     """
     replaceDevice(
         """The surviving device and the credential for the incoming unit."""

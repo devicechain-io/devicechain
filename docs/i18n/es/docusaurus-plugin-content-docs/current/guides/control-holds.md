@@ -4,7 +4,7 @@ title: Retenciones de control
 
 # Retenciones de control
 
-Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las operaciones originales de registro de retenciones están cubiertas por la [política de versiones](../deployment/versioning-policy.md#preview-interfaces) desde v1.13. Las retenciones pendientes y la aplicación efectiva siguen en vista previa.
+Una retención de control es la reclamación registrada de una persona sobre un dispositivo, o sobre una versión publicada de un grupo dinámico de dispositivos: *esta persona retiene estos puntos, por este motivo, hasta este momento*. Las operaciones originales de registro de retenciones están cubiertas por la [política de versiones](../deployment/versioning-policy.md#preview-interfaces) desde v1.13. El esquema GraphQL incluye campos en vista previa para las retenciones pendientes. Esta versión registra las retenciones de inmediato y no crea retenciones pendientes.
 
 :::warning Una retención registra. En esta versión no rechaza nada.
 
@@ -156,6 +156,6 @@ El registro guarda por separado la decisión de control y el resultado real de l
 
 ## Comprobar la preparación del inquilino {#control-readiness}
 
-Con un token de identidad de administrador de instancia que tenga `tenant:read`, consulta `tenantControlAdmissionReadiness(tenant: ...)` en el endpoint GraphQL de administración. Usa `effectiveMode` y `blockers` para inspeccionar el estado actual. El resultado de preparación nunca activa el cumplimiento. El cumplimiento está desactivado, por lo que las retenciones se registran de inmediato. Los campos de retenciones pendientes en vista previa aparecen en el esquema, pero todavía no se crean retenciones pendientes. Espera a que termine la actualización de user-management antes de interpretar un resultado transitorio `DATABASE_GUARD_MISSING`.
+Con un token de identidad de administrador de instancia que tenga `tenant:read`, consulta `tenantControlAdmissionReadiness(tenant: ...)` en el endpoint GraphQL de administración. Usa `effectiveMode` y `blockers` para inspeccionar el estado actual. El resultado de preparación nunca activa la aplicación de las retenciones. En esta versión, la aplicación sigue desactivada. Espera a que termine la actualización de user-management antes de interpretar un resultado transitorio `DATABASE_GUARD_MISSING`.
 
 El inventario de escritores permanece desactivado en las instalaciones compatibles. `dcctl` rechaza tanto `true` como `false` para `claimReadinessCensus.enabled` en los archivos de `--values`. Omite la clave. Sin el inventario, la comprobación de preparación no puede descartar la presencia de escritores antiguos. Una retención en SHADOW no bloquea operaciones.

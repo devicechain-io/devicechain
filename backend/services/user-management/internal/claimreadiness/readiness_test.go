@@ -81,7 +81,7 @@ func TestDeviceManagementWriterBlockersStayWithTheirPods(t *testing.T) {
 					require.NoError(t, err)
 					return json.Unmarshal(data, out)
 				})
-				full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
+				full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers, false)
 				require.Equal(t, []controljournal.ReadinessBlocker{
 					{Area: area, Code: tc.wantCode, Subject: dm},
 					{Area: area, Code: "WRITER_UNVERIFIED", Subject: cd},
@@ -222,7 +222,7 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 			check := func(position string, writers []Writer, wantUID string) {
 				t.Run(position, func(t *testing.T) {
 					full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.CommandDelivery,
-						config.ServiceEndpoint{Port: 8080}, writers)
+						config.ServiceEndpoint{Port: 8080}, writers, false)
 					require.Equal(t, []controljournal.ReadinessBlocker{{
 						Area: controljournal.CommandDelivery, Code: tc.code, Subject: candidate.Name,
 					}}, blockers)
@@ -279,7 +279,7 @@ func TestTerminalPodRequiresUnambiguousWriterDeparture(t *testing.T) {
 			old.Metadata.Name, old.Metadata.UID = "old", "old-uid"
 			require.NoError(t, json.Unmarshal([]byte(tc.status), &old.Status))
 			writers := classifyPods("acme", "", "", nil, []pod{current, old})[area]
-			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
+			full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers, false)
 			require.NotNil(t, full)
 			require.Equal(t, current.Metadata.UID, full.WriterUID)
 			if tc.gone {
@@ -404,4 +404,51 @@ func TestBindBoots(t *testing.T) {
 			require.Empty(t, c.Boots)
 		})
 	}
+}
+
+func TestCapabilitiesAskOnlyTheNamedArea(t *testing.T) {
+	const dm, cd, um = controljournal.DeviceManagement, controljournal.CommandDelivery, controljournal.UserManagement
+	writer := func(name, ip string) []Writer {
+		return []Writer{{Name: name, UID: name, IP: ip, ExpectedArea: true, Trusted: true}}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(map[string][]Writer, *controljournal.ReadinessEvidence)
+		want bool
+	}{
+		{"healthy", func(map[string][]Writer, *controljournal.ReadinessEvidence) {}, true},
+		{"peer missing", func(w map[string][]Writer, _ *controljournal.ReadinessEvidence) { delete(w, cd) }, true},
+		{"missing", func(w map[string][]Writer, _ *controljournal.ReadinessEvidence) { delete(w, dm) }, false},
+		{"unattested replica", func(w map[string][]Writer, _ *controljournal.ReadinessEvidence) {
+			w[dm] = append(w[dm], Writer{Name: "x", UID: "x", IP: "127.0.0.9", ExpectedArea: true})
+		}, false},
+		{"unattested issuer", func(w map[string][]Writer, _ *controljournal.ReadinessEvidence) { w[um][0].Trusted = false }, false},
+		{"old writer", func(_ map[string][]Writer, e *controljournal.ReadinessEvidence) { e.WriterProtocol = 2 }, false},
+		{"cannot enforce", func(_ map[string][]Writer, e *controljournal.ReadinessEvidence) { e.CanEnforce = false }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writers := map[string][]Writer{dm: writer("dm", "127.0.0.1"), cd: writer("cd", "127.0.0.2"), um: writer("um", "127.0.0.3")}
+			evidence := controljournal.ReadinessEvidence{Tenant: "acme", WriterProtocol: controljournal.WriterProtocol, CanEnforce: true}
+			tc.edit(writers, &evidence)
+			peer := queryFunc(func(_ context.Context, url, _, _ string, vars map[string]any, out any) error {
+				require.NotContains(t, url, "127.0.0.2")
+				require.Equal(t, true, vars["probe"], "a store read")
+				e := evidence
+				e.WriterUID = "dm"
+				if strings.Contains(url, "127.0.0.9") {
+					e.WriterUID = "x"
+				}
+				data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
+				require.NoError(t, err)
+				return json.Unmarshal(data, out)
+			})
+			at := config.ServiceEndpoint{Port: 8080}
+			ask := NewCapabilities(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) { return writers, nil }, at, at)
+			require.Equal(t, tc.want, ask(t.Context(), "acme", dm).Capable("acme", dm))
+		})
+	}
+	at := config.ServiceEndpoint{Port: 8080}
+	down := NewCapabilities(nil, nil, func(context.Context) (map[string][]Writer, error) { return nil, context.DeadlineExceeded }, at, at)
+	require.False(t, down(t.Context(), "acme", dm).Capable("acme", dm))
+	require.False(t, Census{}.Capable("acme"))
 }
