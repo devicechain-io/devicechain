@@ -70,6 +70,7 @@ func TestEnforcingFloorRotationReachesEveryTenant(t *testing.T) {
 		waited := make(map[string]int)
 		longest, served := 0, 0
 		for range ticks {
+			began := time.Now()
 			_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
 			time.Sleep(dispatchFloorInterval)
 			turns := had()
@@ -85,7 +86,7 @@ func TestEnforcingFloorRotationReachesEveryTenant(t *testing.T) {
 				served++
 				var floor commandControlFloor
 				require.NoError(t, db.Where("tenant_id = ?", last).Take(&floor).Error)
-				require.Less(t, time.Since(floor.ObservedAt), 2*dispatchFloorInterval, "the healthy tenant's turn stored nothing")
+				require.False(t, floor.ObservedAt.Before(began), "the healthy tenant's turn stored nothing")
 			}
 		}
 		require.LessOrEqual(t, longest, bound)

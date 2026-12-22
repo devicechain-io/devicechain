@@ -253,13 +253,8 @@ var rawSQLAllowList = []siteEntry{
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
-		Why: "ranks the enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
+		Why: "orders the overdue enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
 			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
-	},
-	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
-		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
-			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
 	},
 
 	// --- tenant-write ---
