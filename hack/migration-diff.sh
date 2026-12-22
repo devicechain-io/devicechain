@@ -603,6 +603,7 @@ TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictim
   claims_fixture_witnesses backend/services/command-delivery
   local cd_witnesses=(
     TestClaimsV20CDConsumeStartBudgetPostgres
+    TestClaimsV20CDExternal{HistoryPostgres,PurgePostgres,RollbackPostgres}
     TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
     TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
     TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}
