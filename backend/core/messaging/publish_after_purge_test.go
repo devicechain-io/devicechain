@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -26,6 +27,8 @@ import (
 func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 	for _, tc := range []struct{ area, suffix string }{
 		{"command-delivery", streams.DeviceCommands},
+		{"device-management", streams.DeviceDesired},
+		{"update-management", streams.DeviceDesired},
 	} {
 		t.Run(tc.area, func(t *testing.T) {
 			const tenant, device = "acme", "pump"
@@ -148,6 +151,49 @@ func TestCredentialEvictionSurvivesShortDisconnect(t *testing.T) {
 	require.Equal(t, []CacheEviction{{Tenant: "acme", Keys: []string{"42"}}}, evicted.waitFor(t, 1))
 }
 
+func TestDeviceOutcomesWaitForBrokerRestart(t *testing.T) {
+	b, m := publishingBroker(t, outagePolicy{})
+	writers := map[string]MessageWriter{}
+	for _, suffix := range []string{streams.DeviceDesired, streams.CommandResponses} {
+		w, err := m.NewWriter(suffix)
+		require.NoError(t, err)
+		if suffix == streams.CommandResponses {
+			require.Nil(t, w.(*natsWriter).device)
+		} else {
+			conn := awaitDeviceConn(t, w)
+			require.Same(t, m.device.nc, conn)
+		}
+		writers[suffix] = w
+	}
+	b.clients = append(b.clients, m.device.nc)
+	b.down(t)
+	results := make(chan error, len(writers))
+	for suffix, w := range writers {
+		go func() {
+			results <- w.WriteToDevice(orderedCtx(), "pump", Message{Value: []byte(suffix)})
+		}()
+	}
+	// Outlast all three quick attempts of a downlink adapter.
+	select {
+	case err := <-results:
+		t.Fatalf("outcome returned before the broker restarted: %v", err)
+	case <-time.After(time.Second):
+	}
+	b.up(t)
+	for range writers {
+		require.NoError(t, <-results)
+	}
+	for suffix := range writers {
+		stream := StreamName(m.Microservice.InstanceId, suffix)
+		info, err := m.js.StreamInfo(stream)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, info.State.Msgs)
+		msg, err := m.js.GetMsg(stream, 1)
+		require.NoError(t, err)
+		require.Equal(t, suffix, string(msg.Data))
+	}
+}
+
 // No callout responder runs. Only a static APP login in auth_users can
 // connect. Two slots leave room for exactly the main and device connections.
 func TestDevicePublisherUsesServiceLoginAndTLS(t *testing.T) {
@@ -236,11 +282,163 @@ func TestDeviceConnectionOwners(t *testing.T) {
 			owners = append(owners, s.Writers...)
 		}
 	}
-	require.ElementsMatch(t, []string{"command-delivery"}, owners)
+	require.ElementsMatch(t, []string{"command-delivery", "device-management", "update-management"}, owners)
 	m, _, _, _ := publisherBehindProxy(t, "event-sources", streams.CommandResponses)
 	_, err := m.NewWriter(streams.InboundEvents)
 	require.NoError(t, err)
 	require.Nil(t, m.device)
 	_, w, _, _ := publisherBehindProxy(t, "command-delivery", streams.DeviceCommands)
 	require.Negative(t, awaitDeviceConn(t, w).Opts.ReconnectBufSize)
+}
+
+func TestDesiredCancelWaitsBehindAssignment(t *testing.T) {
+	m, assignment, proxy, observer := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	cancel, err := m.NewWriter(streams.DeviceDesired)
+	require.NoError(t, err)
+	conn := awaitDeviceConn(t, assignment)
+	stream := StreamName(m.Microservice.InstanceId, streams.DeviceDesired)
+	// Answer the requests ourselves to hold the first PubAck after recovery.
+	require.NoError(t, m.js.DeleteStream(stream))
+	sub, err := observer.SubscribeSync(StreamSubject(m.Microservice.InstanceId, streams.DeviceDesired))
+	require.NoError(t, err)
+	require.NoError(t, observer.Flush())
+	proxy.cut()
+	require.Eventually(t, conn.IsReconnecting, time.Second, time.Millisecond)
+	done := make(chan error, 2)
+	go func() {
+		barrier, refused, err := WriteTracked(orderedCtx(), assignment, "pump", Message{Value: []byte("assign")})
+		if err == nil && (refused || barrier != DevicePublishBarrier(assignment)) {
+			err = fmt.Errorf("assignment did not capture the sending socket after reconnect")
+		}
+		done <- err
+	}()
+	proxy.open()
+	first, err := sub.NextMsg(4 * time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "assign", string(first.Data))
+	go func() { done <- cancel.WriteToDevice(orderedCtx(), "pump", Message{Value: []byte("cancel")}) }()
+	early, err := sub.NextMsg(250 * time.Millisecond)
+	require.ErrorIs(t, err, nats.ErrTimeout, "cancel reached the wire before the assignment PubAck: %v", early)
+	// A second device can complete while pump still has no PubAck.
+	other := make(chan error, 1)
+	go func() { other <- cancel.WriteToDevice(orderedCtx(), "fan", Message{Value: []byte("fan")}) }()
+	fan, err := sub.NextMsg(time.Second)
+	require.NoError(t, err, "a different device waited for pump")
+	require.Equal(t, "fan", string(fan.Data))
+	require.NoError(t, fan.Respond([]byte(fmt.Sprintf(`{"stream":%q,"seq":3}`, stream))))
+	require.NoError(t, <-other)
+	require.NoError(t, first.Respond([]byte(fmt.Sprintf(`{"stream":%q,"seq":1}`, stream))))
+	second, err := sub.NextMsg(time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "cancel", string(second.Data))
+	require.NoError(t, second.Respond([]byte(fmt.Sprintf(`{"stream":%q,"seq":2}`, stream))))
+	for range 2 {
+		require.NoError(t, <-done)
+	}
+}
+
+func TestDesiredQueuePreservesSendBudget(t *testing.T) {
+	m, w, _, observer := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	awaitDeviceConn(t, w)
+	stream := StreamName(m.Microservice.InstanceId, streams.DeviceDesired)
+	require.NoError(t, m.js.DeleteStream(stream))
+	subject := DeviceScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.DeviceDesired, "pump")
+	sub, err := observer.SubscribeSync(subject)
+	require.NoError(t, err)
+	require.NoError(t, observer.Flush())
+	done := make(chan error, 3)
+	for i, body := range []string{"first", "second", "third"} {
+		go func() { done <- w.WriteToDevice(orderedCtx(), "pump", Message{Value: []byte(body)}) }()
+		require.Eventually(t, func() bool {
+			m.device.desiredMu.Lock()
+			defer m.device.desiredMu.Unlock()
+			turn := m.device.desired[subject]
+			return turn != nil && turn.users == i+1
+		}, time.Second, time.Millisecond)
+	}
+	ctx, cancel := context.WithCancel(orderedCtx())
+	cancel()
+	require.ErrorIs(t, w.WriteToDevice(ctx, "pump", Message{}), context.Canceled)
+	for i, body := range []string{"first", "second", "third"} {
+		msg, err := sub.NextMsg(time.Second)
+		require.NoErrorf(t, err, "%s push never sent", body)
+		require.Equal(t, body, string(msg.Data))
+		if i < 2 {
+			// Both waits together are shorter than the queue ceiling.
+			_, err := sub.NextMsg(2 * time.Second)
+			require.ErrorIs(t, err, nats.ErrTimeout)
+		}
+		require.NoError(t, msg.Respond([]byte(fmt.Sprintf(`{"stream":%q,"seq":%d}`, stream, i+1))))
+	}
+	for range 3 {
+		require.NoError(t, <-done)
+	}
+	require.Empty(t, m.device.desired)
+}
+
+// Answer synchronous requests on the synctest clock, respecting the actual
+// request deadline so spending the send budget in the queue fails the test.
+func (j *latencyJetStream) PublishMsg(_ *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	ctx := opts[0].(nats.ContextOpt)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(j.latency):
+		return &nats.PubAck{Stream: "desired"}, nil
+	}
+}
+
+func TestDesiredContentionBoundsSerialConsumers(t *testing.T) {
+	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	const ack = 4 * time.Second
+	m.device.js = &latencyJetStream{latency: ack}
+	synctest.Test(t, func(t *testing.T) {
+		const components = 8
+		start := time.Now()
+		// A concurrent assignment puts the second consumer behind two
+		// PubAcks. Two serial loops alone would never exhaust a turn wait.
+		assignment := make(chan error, 1)
+		go func() { assignment <- w.WriteToDevice(orderedCtx(), "pump", Message{}) }()
+		synctest.Wait()
+
+		// The sync and enable readers each offer all eight components
+		// before fetching the next tenant's message.
+		handled := make(chan time.Duration, 2)
+		for _, name := range []string{"sync", "enable"} {
+			reader := &scriptedReader{steps: []step{{msg: Message{Subject: orderedTenant}}, {msg: Message{Subject: "other"}}}}
+			go RunConsumer(t.Context(), reader, core.NewReadPacer(nil, name), func(msg Message) bool {
+				ctx := core.WithTenant(t.Context(), msg.Subject)
+				if msg.Subject == "other" {
+					handled <- time.Since(start)
+					return true
+				}
+				for i := range components {
+					joined := time.Now()
+					barrier, refused, err := WriteTracked(ctx, w, "pump", Message{Value: []byte(fmt.Sprintf("%s-%d", name, i))})
+					if elapsed := time.Since(joined); elapsed > ack+5*time.Second {
+						t.Errorf("%s component %d took %v, exceeded main plus five seconds", name, i, elapsed)
+					}
+					if err != nil || refused || barrier != DevicePublishBarrier(w) {
+						t.Errorf("%s component %d lost its send or socket proof: refused=%v err=%v", name, i, refused, err)
+					}
+				}
+				return true
+			})
+			synctest.Wait()
+		}
+		time.Sleep(5 * time.Second) // sleep-ok: reach the bypass on the synctest clock
+		synctest.Wait()
+		subject := DeviceScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.DeviceDesired, "pump")
+		turn := m.device.desired[subject]
+		require.NotNil(t, turn)
+		if turn.users != 1 {
+			t.Errorf("after five seconds the second consumer still waits behind the holder (%d users)", turn.users)
+		}
+		require.False(t, turn.sem.TryAcquire(1), "bypass released the sync reader's turn")
+		require.NoError(t, <-assignment)
+		first, last := <-handled, <-handled
+		require.Less(t, first, last, "the other tenant must pass before both offers finish")
+		require.LessOrEqual(t, last, components*(ack+5*time.Second))
+		require.Empty(t, m.device.desired)
+	})
 }

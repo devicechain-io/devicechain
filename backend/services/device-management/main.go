@@ -45,6 +45,7 @@ import (
 )
 
 var (
+	ownerTransport           *controljournal.OwnerTransport
 	ownerProcess             *controljournal.OwnerProcess
 	usageInventory           *core.PeriodicTask
 	membershipEnrollmentOnce sync.Once
@@ -1522,6 +1523,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			Api.OwnerTransport = ownerTransport
+			Api.PlacementMirror = ownerTransport.Mirror
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
@@ -1898,12 +1902,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 
 	// Both kick transports must be installed before the first pass can run.
-	return SessionKickDrain.Start(ctx)
+	if err := SessionKickDrain.Start(ctx); err != nil {
+		return err
+	}
+	ownerTransport.Start(ctx, NatsManager)
+	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	if err := ownerProcess.Stop(ctx); err != nil {
+	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
 		return err
 	}
 	if usageInventory != nil {

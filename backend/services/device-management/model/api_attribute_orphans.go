@@ -274,7 +274,7 @@ func (api *Api) SweepDeviceAttributeOrphans(ctx context.Context) error {
 					return err
 				}
 				var err error
-				removed, err = deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), table)
+				removed, err = api.deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), table)
 				return err
 			}, attributeActivationTx(db, attributeClaimsEnabled && table == "entity_attributes")...)
 			if err != nil {
@@ -297,7 +297,7 @@ func markAttributeOrphanSweep(tx *gorm.DB) error {
 	return attrprotocol.Mark(tx)
 }
 
-func deleteAttributeOrphanBatch(tx *gorm.DB, route rdb.EvidencePlacement, table string) (int64, error) {
+func (api *Api) deleteAttributeOrphanBatch(tx *gorm.DB, route rdb.EvidencePlacement, table string) (int64, error) {
 	var result *gorm.DB
 	switch table {
 	case "entity_attributes":
@@ -318,7 +318,7 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, route rdb.EvidencePlacement, table 
 		if len(ids) == 0 {
 			return 0, nil
 		}
-		if err := markAttributeCleanup(tx, route); err != nil {
+		if err := api.markAttributeCleanup(tx, route); err != nil {
 			return 0, err
 		}
 		// Selection and deletion share the marked transaction. Recheck the owner at deletion

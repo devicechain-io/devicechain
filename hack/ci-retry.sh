@@ -29,10 +29,11 @@ transient() {
   local text
   text="$(sed -E 's#[@/]sha256:[0-9a-f]{64}##g' "$@")"
   if grep -Eiq "$fatal" <<<"$text"; then return 1; fi
-  grep -Eiq "$network" "$@"
+  grep -Eiq "${CI_RETRY_TRANSIENT:-$network}" "$@"
 }
 
 # CI_RETRY_STREAM=1 streams stdout live instead of holding it until an attempt succeeds.
+# CI_RETRY_TRANSIENT replaces the transport regex while retaining the verification veto above.
 # CI_RETRY_NEVER is a regex that makes a failure final whenever the output matches it.
 # CI_RETRY_ONLY_ERRORS narrows the verdict further for a command that does more than download
 # (tofu apply): retry only when the output has at least one line starting "Error:" and EVERY such line

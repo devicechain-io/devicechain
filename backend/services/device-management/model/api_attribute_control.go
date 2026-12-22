@@ -52,11 +52,11 @@ func attributeActivationTx(db *gorm.DB, readsActivation bool) []*sql.TxOptions {
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
-func attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
+func (api *Api) attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
 	if !attributeClaimsEnabled {
 		return control.Activation{}, nil
 	}
-	return readAttributeActivation(tx, route, true)
+	return api.readAttributeActivation(tx, route, true)
 }
 
 // A previously issued revision can be replayed without reading claim or
@@ -97,7 +97,7 @@ func lockAttributeActivation(tx *gorm.DB, delivery bool) (*gorm.DB, string, erro
 // calls it directly: a dormant writer must not wait on a policy read. Claim mutation rounds pass
 // delivery=false: they must still be able to settle their dispatch seals while a delivery hold
 // stands, but they cannot issue a configuration delivery.
-func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
+func (api *Api) readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
 	var active control.Activation
 	db, tenant, err := lockAttributeActivation(tx, delivery)
 	if err != nil {
@@ -138,7 +138,15 @@ func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery 
 		if err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
-		if _, err := controljournal.CheckPlacement(db.Statement.Context, controljournal.DeviceManagement, i.binding(), route, now, false); err != nil {
+		if control.Enforced && policy.Effective == control.ModeEnforce {
+			bound, err := api.OwnerTransport.Released(db.Statement.Context)
+			if err != nil {
+				return active, errControlDeferred
+			}
+			if _, err = controljournal.RequirePlacement(bound, controljournal.DeviceManagement, i.binding(), route, now); err != nil {
+				return active, errControlDeferred
+			}
+		} else if _, err := controljournal.CheckPlacement(db.Statement.Context, controljournal.DeviceManagement, i.binding(), route, now, false); err != nil {
 			return active, errControlDeferred
 		}
 		epoch, err := controlEpoch(db, tenant, now)
@@ -264,8 +272,8 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 // Both must respect a prepared transition and use the current tenant stamp,
 // and both pass the caller's current placement: a cleanup on a stale placement
 // is deferred exactly like a configuration write.
-func markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
-	active, err := attributeActivation(tx, route)
+func (api *Api) markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
+	active, err := api.attributeActivation(tx, route)
 	if err != nil || active.Mode != control.ModeEnforce {
 		return err
 	}
@@ -628,7 +636,7 @@ func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
 	db := api.RDB.DB(ctx)
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+		active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 		return err
 	}, attributeActivationTx(db, true)...)
 	return err == nil && active.Verified && active.Mode == control.ModeEnforce, err

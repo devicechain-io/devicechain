@@ -86,6 +86,7 @@ backend/core/messaging/mqtt_failclosed_test.go:TestASharedBrokerIsRefusedAtOnceN
 backend/core/messaging/mqtt_store_backoff_test.go:TestAnUnreadableStoreLiftsTheBackoff # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/ordered_deadline_test.go:TestOrderedPublishCeilingIsFiveSeconds # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/ordered_deadline_test.go:TestOrderedPublishObeysCallerDeadline # grandfathered: bounded-wait/deadline behaviour
+backend/core/messaging/publish_after_purge_test.go:TestDesiredContentionBoundsSerialConsumers # runs in synctest: the clock is fake, so no wall-clock time is measured
 backend/core/messaging/publish_deadline_test.go:TestEachMessageInABatchGetsItsOwnCeiling # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_deadline_test.go:TestLongerCallerDeadlineIsCappedAtTheCeiling # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_deadline_test.go:TestPublishObeysCallerDeadline # grandfathered: bounded-wait/deadline behaviour

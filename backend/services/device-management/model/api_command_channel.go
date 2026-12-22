@@ -15,7 +15,7 @@ import (
 // requireShadowRoute checks the durable owner under its shared stage
 // lock. A caller changing a setting keeps the lock through commit.
 func (api *Api) requireShadowRoute(tx *gorm.DB) error {
-	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+	active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 	if err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 		}
 		// The delivery hold is checked only by a build that can enforce: a dormant build never
 		// writes one, and its policy read must not depend on the hold's table.
-		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
+		active, err := api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
 		if active.Verified {
 			mode = active.Mode
 		}

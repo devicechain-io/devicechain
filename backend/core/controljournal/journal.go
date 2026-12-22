@@ -15,6 +15,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -604,63 +605,164 @@ func (j *Journal) DispatchCommandLocators(ctx context.Context, group int, after,
 	return page, err
 }
 
-// EnforcingDispatchLocators takes one bounded snapshot per tick. Rotate
-// tenants after the shard cursor within each rank BEFORE limiting, so even
-// a full page of stalled tenants cannot hide the next tenant. Within each
-// tenant missing verdicts come first, then the earliest expiry. A verdict
-// for another dispatch state, placement, incarnation, activation or floor counts as
-// missing, and one that lasts beyond keep is left out. So is a tenant whose floor was
-// never synced: the worker cannot ask about it yet.
-// These are scheduling hints only. The tenant worker rechecks the full key,
-// effect, activation and floor before reusing any stored decision.
-func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group int, after string, limit int, active []string, keep time.Time) ([]DispatchCommandLocator, error) {
+// DispatchVerdictCursor belongs to one replica's shard worker. The token
+// range is only a scheduling hint. It never authorizes a read or a write.
+type DispatchVerdictCursor struct {
+	Turn          int                  // Commands that fit in the worker's first turn.
+	EmptyThrough  string               // Resume here when the whole tenant page had no work.
+	positions     map[string][2]string // tenant -> (exclusive lower, inclusive upper)
+	next          map[uint][2]string
+	seen, wrapped map[string]bool
+}
+
+// Advance consumes only a turn the worker reached, never a later page
+// that happened to fit in discovery. A failed turn also yields its place.
+func (c *DispatchVerdictCursor) Advance(tenant string, id uint) {
+	if pos, ok := c.next[id]; ok {
+		if pos[0] == pos[1] {
+			delete(c.positions, tenant)
+		} else {
+			c.positions[tenant] = pos
+		}
+	}
+}
+
+// EnforcingDispatchLocators rotates tenants before LIMIT. Share the command
+// budget among them BEFORE probing verdicts, including for an entirely fresh
+// campaign. The tenant worker rechecks the full key, effect, activation and floor.
+// Callers inspecting just the first page can omit the continuation.
+func (j *Journal) EnforcingDispatchLocators(ctx context.Context, group int, after string, limit int, active []string, keep time.Time, continuation ...*DispatchVerdictCursor) ([]DispatchCommandLocator, error) {
 	db := j.evidenceStore(core.WithSystemContext(ctx), group)
 	if db == nil {
 		return nil, ErrStoreUnavailable
 	}
-	// No tenant can contribute more than limit rows. Keep its earliest
-	// expiries with a bounded top-N sort before computing the round ranks.
-	// SQLite lacks LATERAL, so tests there rank the equivalent full set.
-	join := "JOIN due d ON d.tenant_id = t.tenant_id"
-	args := []any{control.ModeEnforce, active, keep, control.ModeEnforce, after, limit, after, limit}
-	if db.Dialector.Name() == "postgres" {
-		join = `CROSS JOIN LATERAL (
-			SELECT tenant_id, id, refresh_after FROM due WHERE tenant_id = t.tenant_id
-			ORDER BY refresh_after NULLS FIRST, id LIMIT ?
-		) d`
-		args = append(args, limit)
+	cursor := &DispatchVerdictCursor{Turn: limit}
+	if len(continuation) != 0 {
+		cursor = continuation[0]
 	}
-	var page []DispatchCommandLocator
-	// Seek twice on the policy key instead of sorting the whole shard by
-	// tenant_id <= after. The second range fills only the remaining slots.
-	// A scalar probe stops at the first due command via the tenant/status
-	// index. Limit tenants before ranking their commands, in one snapshot.
-	err := db.Raw(`WITH due AS NOT MATERIALIZED (
-		SELECT c.tenant_id, c.id, v.refresh_after FROM control_admission_policies p
-		JOIN commands c ON c.tenant_id = p.tenant_id
+	args := []any{control.ModeEnforce, active, after, limit, after, limit}
+	// SQLite fixtures lack LATERAL. Rank all their active commands.
+	source := `SELECT t.*, c.id, c.status, c.dispatch_nonce, c.token, '' AS upper_token, false AS rotating
+		FROM tenants t JOIN commands c ON c.tenant_id = t.tenant_id AND c.deleted_at IS NULL`
+	filter := "WHERE due"
+	if db.Dialector.Name() == "postgres" {
+		// Seek on the live (tenant_id, token) unique index. Freeze the high
+		// key for a sweep. Limit even terminal rows before filtering, so a
+		// sparse campaign cannot turn a short page into a full scan.
+		positions, err := json.Marshal(cursor.positions)
+		if err != nil {
+			return nil, err
+		}
+		filter = "" // Include non-due rows to advance even an entirely fresh window.
+		source = `WITH bounds AS MATERIALIZED (
+			SELECT t.*, pos->>0 AS lower_token, COALESCE(pos->>1,
+				(SELECT max(token) FROM commands WHERE tenant_id = t.tenant_id AND deleted_at IS NULL)) AS upper_token
+			FROM tenants t CROSS JOIN LATERAL (SELECT ?::jsonb -> t.tenant_id AS pos) s
+		) SELECT b.*, c.id, c.status, c.dispatch_nonce, c.token,
+			b.lower_token IS NOT NULL OR count(*) OVER w > ? OR max(c.token) OVER w < b.upper_token AS rotating
+		FROM bounds b LEFT JOIN LATERAL (
+			SELECT id, status, dispatch_nonce, token FROM commands
+			WHERE tenant_id = b.tenant_id AND deleted_at IS NULL
+				AND token >= COALESCE(b.lower_token, '') AND token IS DISTINCT FROM b.lower_token
+				AND token <= b.upper_token
+			ORDER BY token LIMIT (SELECT ?::bigint / NULLIF(count(*), 0) FROM tenants)
+		) c ON true WINDOW w AS (PARTITION BY b.tenant_id)`
+		args = append(args, string(positions), cursor.Turn, limit)
+	}
+
+	// Only the small windows that fit a turn can use expiry order. A
+	// rotating window must advance in key order even when a missing prefix
+	// would otherwise always outrank an expiring verdict at the tail.
+	var rows []struct {
+		TenantId, Token, UpperToken string
+		ID                          uint
+		Rotating, Due, Wrapped      bool
+	}
+	err := db.Raw(`WITH eligible AS NOT MATERIALIZED (
+		SELECT p.tenant_id, p.activation_epoch, p.revision, f.placement_epoch, f.incarnation,
+			f.generation, f.coverage_epoch, f.source_epoch FROM control_admission_policies p
 		LEFT JOIN control_activation_identities i ON i.tenant_id = p.tenant_id
 		JOIN command_control_floors f ON f.tenant_id = p.tenant_id AND f.synced_at IS NOT NULL
 			AND f.placement_epoch = COALESCE(i.placement_epoch, 0) AND f.incarnation = COALESCE(i.erasure_epoch, 0)
-		LEFT JOIN command_control_verdicts v ON v.tenant_id = c.tenant_id AND v.command_id = c.id
-			AND v.placement_epoch = f.placement_epoch AND v.incarnation = f.incarnation
-			AND v.activation_epoch = p.activation_epoch AND v.policy_revision = p.revision
-			AND v.status = c.status AND v.dispatch_nonce IS NOT DISTINCT FROM c.dispatch_nonce
-			AND v.generation = f.generation AND v.coverage_epoch = f.coverage_epoch AND v.source_epoch = f.source_epoch
-		WHERE p.effective = ? AND c.deleted_at IS NULL AND c.status IN ?
-			AND (v.refresh_after IS NULL OR v.refresh_after <= ?)
-	), eligible AS NOT MATERIALIZED (
-		SELECT p.tenant_id FROM control_admission_policies p WHERE p.effective = ?
-			AND (SELECT 1 FROM due WHERE tenant_id = p.tenant_id LIMIT 1) = 1
+		WHERE p.effective = ? AND (SELECT 1 FROM commands WHERE tenant_id = p.tenant_id
+			AND deleted_at IS NULL AND status IN ? LIMIT 1) = 1
 	), ahead AS MATERIALIZED (
-		SELECT tenant_id FROM eligible WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?
+		SELECT * FROM eligible WHERE tenant_id > ? ORDER BY tenant_id LIMIT ?
 	), wrapped AS (
-		SELECT tenant_id FROM eligible WHERE tenant_id <= ? ORDER BY tenant_id LIMIT (? - (SELECT count(*) FROM ahead))
+		SELECT * FROM eligible WHERE tenant_id <= ? ORDER BY tenant_id LIMIT (? - (SELECT count(*) FROM ahead))
+	), tenants AS MATERIALIZED (
+		SELECT * FROM ahead UNION ALL SELECT * FROM wrapped
+	), candidates AS (`+source+`), observed AS MATERIALIZED (
+		SELECT c.*, (SELECT v.refresh_after FROM command_control_verdicts v
+			WHERE v.tenant_id = c.tenant_id AND v.command_id = c.id
+			AND v.placement_epoch = c.placement_epoch AND v.incarnation = c.incarnation
+			AND v.activation_epoch = c.activation_epoch AND v.policy_revision = c.revision
+			AND v.status = c.status AND v.dispatch_nonce IS NOT DISTINCT FROM c.dispatch_nonce
+			AND v.generation = c.generation AND v.coverage_epoch = c.coverage_epoch AND v.source_epoch = c.source_epoch
+		) AS refresh_after FROM candidates c
+	), ranked AS (
+		SELECT *, status IN ? AND (refresh_after IS NULL OR refresh_after <= ?) AS due FROM observed
 	)
-	SELECT d.tenant_id, d.id FROM (SELECT tenant_id FROM ahead UNION ALL SELECT tenant_id FROM wrapped) t
-	`+join+`
-	ORDER BY row_number() OVER (PARTITION BY d.tenant_id ORDER BY d.refresh_after NULLS FIRST, d.id),
-		d.tenant_id <= ?, d.tenant_id LIMIT ?`, append(args, after, limit)...).Scan(&page).Error
-	return page, err
+	SELECT tenant_id, id, token, upper_token, rotating, due, tenant_id <= ? AS wrapped FROM ranked `+filter+`
+	ORDER BY row_number() OVER (PARTITION BY tenant_id ORDER BY
+		CASE WHEN rotating THEN token END, refresh_after NULLS FIRST, id),
+		wrapped, tenant_id LIMIT ?`, append(args, active, keep, after, limit)...).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if cursor.positions == nil {
+		cursor.positions = make(map[string][2]string)
+		cursor.seen = make(map[string]bool)
+	}
+	// Retire positions of tenants that disappeared. Only the worker's
+	// consumed prefix can complete a sweep. Keep the part of the next
+	// sweep already seen on the page that crossed the shard boundary.
+	if cursor.wrapped[after] {
+		for tenant := range cursor.positions {
+			if !cursor.seen[tenant] {
+				delete(cursor.positions, tenant)
+			}
+		}
+		cursor.seen = cursor.wrapped
+	}
+	if len(rows) == 0 {
+		clear(cursor.positions)
+		clear(cursor.seen)
+	}
+	cursor.wrapped = make(map[string]bool)
+	cursor.next = make(map[uint][2]string)
+	cursor.EmptyThrough = after
+	// Fresh and terminal rows have already had their turn. Consume the
+	// leading ones now and attach later ones to the preceding due command.
+	last := make(map[string]uint)
+	var page []DispatchCommandLocator
+	for _, row := range rows {
+		tenant := row.TenantId
+		if _, seen := last[tenant]; !seen {
+			cursor.EmptyThrough = tenant
+			last[tenant] = 0
+			cursor.seen[tenant] = true
+			if row.Wrapped {
+				cursor.wrapped[tenant] = true
+			}
+		}
+		if row.ID == 0 { // The saved range was emptied between ticks.
+			delete(cursor.positions, tenant)
+			continue
+		}
+		if row.Due {
+			page = append(page, DispatchCommandLocator{TenantId: tenant, ID: row.ID})
+			last[tenant] = row.ID
+		}
+		if row.Rotating {
+			id := last[tenant]
+			cursor.next[id] = [2]string{row.Token, row.UpperToken}
+			if id == 0 {
+				cursor.Advance(tenant, id)
+			}
+		}
+	}
+	return page, nil
 }
 
 type dispatchVerdictTenant struct {
