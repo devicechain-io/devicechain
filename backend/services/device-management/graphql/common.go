@@ -26,3 +26,8 @@ func (r *SearchResultsPaginationResolver) PageEnd() *int32 {
 func (r *SearchResultsPaginationResolver) TotalRecords() *int32 {
 	return &r.M.TotalRecords
 }
+
+// HasMore is set by cursor reads (the lookahead row); page-number reads leave it null.
+func (r *SearchResultsPaginationResolver) HasMore() *bool {
+	return r.M.HasMore
+}

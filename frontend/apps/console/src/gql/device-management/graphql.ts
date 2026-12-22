@@ -84,7 +84,7 @@ export type AlarmSearchCriteria = {
   originatorToken?: string | null | undefined;
   /** Entity type of the originator, for example device. Required when originatorToken is set. */
   originatorType?: string | null | undefined;
-  /** Page to return, starting at 1. Values below 1 are read as 1. */
+  /** Page to return when after is omitted, starting at 1. Values below 1 are read as 1. */
   pageNumber: number;
   /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */
   pageSize: number;
