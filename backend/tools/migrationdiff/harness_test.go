@@ -421,6 +421,12 @@ witness_test() {
       if [[ "$WORKER_PLANT" == storage ]]; then omit=TestFleetExecutionV2PostgresOldPurgePlannerRace; fi
       witness_passes protocol-storage "$omit"
       ;;
+    *'^TestProviderCreateHidesRowUntilKeyCommitPG'*)
+      echo "--- PASS: TestProviderCreateHidesRowUntilKeyCommitPG (0.01s)"
+      ;;
+    *'^TestResolveProviderCredentialPairPG'*)
+      echo "--- PASS: TestResolveProviderCredentialPairPG (0.01s)"
+      ;;
     *) return 99 ;;
   esac
 }

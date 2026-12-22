@@ -17,6 +17,12 @@ import (
 	"gorm.io/gorm"
 )
 
+// Exercise the PostgreSQL isolation choice over SQLite WAL. ReadSnapshot
+// deliberately leaves the real SQLite driver at its default isolation.
+type resolutionPostgres struct{ gorm.Dialector }
+
+func (resolutionPostgres) Name() string { return "postgres" }
+
 // SQLite WAL gives readers a snapshot even at default isolation. Record the
 // requested isolation too, since Postgres defaults to a snapshot per statement.
 type resolutionPool struct {
@@ -38,6 +44,7 @@ func TestResolveModelNeverCombinesRevokedGrantWithLaterAssignment(t *testing.T) 
 	api := newTestApiOn(t, db)
 	raw, err := db.DB()
 	require.NoError(t, err)
+	db.Dialector = resolutionPostgres{db.Dialector}
 	pool := &resolutionPool{DB: raw}
 	db.ConnPool, db.Statement.ConnPool = pool, pool
 	checkResolutionSnapshot(t, api)

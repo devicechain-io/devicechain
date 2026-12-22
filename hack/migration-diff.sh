@@ -600,6 +600,12 @@ stage_claims_journal() {
   # shellcheck source=hack/lib/claims-fixture.sh
   . "$ROOT/hack/lib/claims-fixture.sh"
 
+  echo "==> Checking AI provider credential pairing on PostgreSQL $claims_major"
+  run_claims_tests backend/services/ai-inference ./model integration '^TestProviderCreateHidesRowUntilKeyCommitPG$' \
+    TestProviderCreateHidesRowUntilKeyCommitPG
+  run_claims_tests backend/services/ai-inference ./inference integration '^TestResolveProviderCredentialPairPG$' \
+    TestResolveProviderCredentialPairPG
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   claims_witnesses claims-journal
   run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' "${witness_names[@]}"
