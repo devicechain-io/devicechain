@@ -213,15 +213,15 @@ func TestAlterBusyTableSurvivesOneSlowSpell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), startupLockBudget)
 	defer cancel()
 	var watcher sync.WaitGroup
-	defer watcher.Wait()
+	longWaits := map[time.Time]bool{}
 	watcher.Go(func() {
 		for ctx.Err() == nil {
-			var waiting bool
-			if pool.WithContext(ctx).Raw("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE ?)",
-				fmt.Sprintf("SET LOCAL lock_timeout = %d; LOCK TABLE %s %%", busyTableLongestWait.Milliseconds(), table)).Row().Scan(&waiting) == nil && waiting {
+			var since []time.Time
+			if pool.WithContext(ctx).Raw("SELECT query_start FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE ?",
+				fmt.Sprintf("SET LOCAL lock_timeout = %d; LOCK TABLE %s %%", busyTableLongestWait.Milliseconds(), table)).Scan(&since).Error == nil && len(since) == 1 {
+				longWaits[since[0]] = true
 				now := time.Now()
-				spell.Store(&now)
-				return
+				spell.CompareAndSwap(nil, &now)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -230,14 +230,14 @@ func TestAlterBusyTableSurvivesOneSlowSpell(t *testing.T) {
 	err = AlterBusyTable(ctx, pool, table, func(tx *gorm.DB) error {
 		return tx.Exec("ALTER TABLE " + table + " SET (fillfactor = 90)").Error
 	})
-	took := time.Since(begin)
+	t.Logf("done after %s of %s", time.Since(begin).Round(time.Millisecond), startupLockBudget)
 	cancel()
+	watcher.Wait()
 	worst, failed := finish()
-	t.Logf("altered in %s of %s, longest write %s: %v", took.Round(time.Millisecond), startupLockBudget, worst.Round(time.Millisecond), err)
+	t.Logf("%d long waits, longest write %s: %v", len(longWaits), worst.Round(time.Millisecond), err)
 	require.NoError(t, err)
 	require.NoError(t, failed, "a writer failed")
-	require.NotNil(t, spell.Load(), "no attempt used the longest wait")
-	require.Greater(t, took-spell.Load().Sub(begin), busyTableLongestWait, "the first long wait succeeded, so the slow spell did not happen")
+	require.Len(t, longWaits, 2, "the slow spell must fail exactly one long wait")
 	require.Less(t, worst, busyTableLongestWait+2*time.Second)
 }
 
