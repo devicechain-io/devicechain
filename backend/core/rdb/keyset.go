@@ -11,7 +11,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"gorm.io/gorm"
 )
@@ -25,6 +27,7 @@ type KeysetPage struct {
 	Filters      any
 	PageSize     int32
 	IncludeTotal bool
+	Empty        bool // filters resolved to no rows; still validate any continuation
 }
 
 type keysetCursor[K any] struct {
@@ -50,7 +53,14 @@ func FindKeysetPage[T, K any](ctx context.Context, manager *RdbManager, mdl Sort
 	if !ok || tenant == "" {
 		return nil, pag, nil, errors.New("keyset paging requires a tenant")
 	}
-	digest, err := filterDigest(page.Filters)
+	scope, scoped := auth.ScopeFromContext(ctx)
+	anchors := scope.Anchors()
+	slices.Sort(anchors)
+	digest, err := filterDigest(struct {
+		Filters any
+		Scoped  bool
+		Anchors []string
+	}{page.Filters, scoped, slices.Compact(anchors)})
 	if err != nil {
 		return nil, pag, nil, err
 	}
@@ -61,6 +71,12 @@ func FindKeysetPage[T, K any](ctx context.Context, manager *RdbManager, mdl Sort
 			return nil, pag, nil, err
 		}
 		cursor = decoded
+	}
+
+	if page.Empty {
+		more := false
+		pag.PageStart, pag.HasMore = 1, &more
+		return []T{}, pag, nil, nil
 	}
 
 	base := manager.DB(ctx)
@@ -96,6 +112,8 @@ func FindKeysetPage[T, K any](ctx context.Context, manager *RdbManager, mdl Sort
 	return rows, pag, &next, nil
 }
 
+// Cursors are unsigned. An altered boundary only repositions the read within
+// the rows the caller's current authorization already permits.
 func decodeKeysetCursor[K any](after string, expected keysetCursor[K]) (keysetCursor[K], error) {
 	var decoded keysetCursor[K]
 	if len(after) > 2048 {

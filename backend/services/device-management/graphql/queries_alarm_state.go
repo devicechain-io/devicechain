@@ -8,6 +8,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-device-management/model"
 )
@@ -124,6 +125,7 @@ func (r *SchemaResolver) Alarms(ctx context.Context, args struct {
 
 	api := r.GetApi(ctx)
 	args.Criteria.After = args.After
+	args.Criteria.SkipCursorTotal = !gql.HasSelectedField(ctx, "pagination.totalRecords")
 	found, err := api.Alarms(ctx, args.Criteria)
 	if err != nil {
 		return nil, err

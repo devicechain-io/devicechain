@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const alarmCursorDoc = `query($criteria: AlarmSearchCriteria!, $after: String!) {
@@ -42,12 +44,13 @@ func readAlarmCursor(t *testing.T, ctx context.Context, schema *gql.Schema, crit
 			EndCursor  *string
 			Pagination struct {
 				TotalRecords int
-				HasMore      bool
+				HasMore      *bool
 			}
 		}
 	}
 	require.NoError(t, json.Unmarshal(resp.Data, &data))
-	out := alarmCursorRead{EndCursor: data.Alarms.EndCursor, HasMore: data.Alarms.Pagination.HasMore, Total: data.Alarms.Pagination.TotalRecords}
+	require.NotNil(t, data.Alarms.Pagination.HasMore, "cursor-mode hasMore must be a JSON boolean")
+	out := alarmCursorRead{EndCursor: data.Alarms.EndCursor, HasMore: *data.Alarms.Pagination.HasMore, Total: data.Alarms.Pagination.TotalRecords}
 	for _, row := range data.Alarms.Results {
 		out.Tokens = append(out.Tokens, row.Token)
 	}
@@ -148,6 +151,91 @@ func TestAlarmCursorRefusesAnotherTenantOrFilter(t *testing.T) {
 	}
 	// The same filters still continue: a refusal is about the binding, not the cursor.
 	require.Equal(t, []string{"alarm-01"}, readAlarmCursor(t, ctx, schema, with(map[string]any{"pageNumber": int32(1)}), *first.EndCursor).Tokens)
+}
+
+func TestAlarmCursorUnknownFilterIsEmptyAndStillValidates(t *testing.T) {
+	ctx, schema, api, _ := alarmCursorSetup(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.Device{}))
+	first := readAlarmCursor(t, ctx, schema, alarmCursorCriteria, "")
+	require.NotNil(t, first.EndCursor)
+	for name, facet := range map[string]map[string]any{
+		"originator":  {"originatorType": "device", "originatorToken": "unknown"},
+		"device type": {"deviceType": "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			criteria := maps.Clone(alarmCursorCriteria)
+			maps.Copy(criteria, facet)
+			variables := map[string]any{"criteria": criteria, "after": ""}
+			t.Run("empty page", func(t *testing.T) {
+				resp := schema.Exec(ctx, alarmCursorDoc, "", variables)
+				require.Empty(t, resp.Errors)
+				require.JSONEq(t, `{"alarms":{"results":[],"endCursor":null,"pagination":{"totalRecords":0,"hasMore":false}}}`, string(resp.Data))
+			})
+			for _, after := range []string{*first.EndCursor, strings.Repeat("A", 4096)} {
+				variables["after"] = after
+				resp := schema.Exec(ctx, alarmCursorDoc, "", variables)
+				require.NotEmpty(t, resp.Errors)
+				require.Contains(t, resp.Errors[0].Message, "invalid after cursor")
+			}
+		})
+	}
+}
+
+func TestAlarmCursorBindsEffectiveScope(t *testing.T) {
+	ctx, schema, _, _ := alarmCursorSetup(t)
+	first := readAlarmCursor(t, ctx, schema, alarmCursorCriteria, "")
+	require.NotNil(t, first.EndCursor)
+	// An empty effective scope still differs from tenant-wide access and can be exercised
+	// on SQLite without the Postgres alarm anchor-array operator.
+	scoped := auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.AlarmRead)}, ScopeAnchors: []string{}})
+	resp := schema.Exec(scoped, alarmCursorDoc, "", map[string]any{"criteria": alarmCursorCriteria, "after": *first.EndCursor})
+	require.NotEmpty(t, resp.Errors)
+	require.Contains(t, resp.Errors[0].Message, "invalid after cursor")
+}
+
+func TestAlarmCursorBindsOriginatorIncarnation(t *testing.T) {
+	ctx, schema, api, _ := alarmCursorSetup(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.Device{}, &model.DeviceESIM{}))
+	device := &model.Device{}
+	device.Token = "pump"
+	require.NoError(t, db.Create(device).Error)
+	require.NoError(t, db.Model(&model.Alarm{}).Where("originator_id = ?", 1).Update("originator_id", device.ID).Error)
+	criteria := maps.Clone(alarmCursorCriteria)
+	criteria["originatorType"], criteria["originatorToken"] = "device", device.Token
+	first := readAlarmCursor(t, ctx, schema, criteria, "")
+	require.NotNil(t, first.EndCursor)
+	require.Equal(t, []string{"alarm-01"}, readAlarmCursor(t, ctx, schema, criteria, *first.EndCursor).Tokens)
+
+	require.NoError(t, db.Delete(device).Error)
+	recreated := &model.Device{}
+	recreated.Token = device.Token
+	require.NoError(t, db.Create(recreated).Error)
+	require.NotEqual(t, device.ID, recreated.ID)
+	resp := schema.Exec(ctx, alarmCursorDoc, "", map[string]any{"criteria": criteria, "after": *first.EndCursor})
+	require.NotEmpty(t, resp.Errors)
+	require.Contains(t, resp.Errors[0].Message, "invalid after cursor")
+}
+
+func TestAlarmCursorCountsOnlyWhenTotalSelected(t *testing.T) {
+	ctx, schema, api, _ := alarmCursorSetup(t)
+	counts := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:count_alarms", func(db *gorm.DB) {
+		if _, ok := db.Statement.Dest.(*int64); ok && db.Statement.Table == "alarms" {
+			counts++
+		}
+	}))
+	vars := map[string]any{"criteria": alarmCursorCriteria, "after": ""}
+	doc := strings.Replace(alarmCursorDoc, "totalRecords ", "", 1)
+	resp := schema.Exec(ctx, doc, "", vars)
+	require.Empty(t, resp.Errors)
+	require.Zero(t, counts, "a cursor page without totalRecords must skip COUNT")
+	doc = strings.Replace(alarmCursorDoc, "totalRecords hasMore", "hasMore ...Totals", 1) +
+		"fragment Totals on SearchResultsPagination { matching: totalRecords }"
+	resp = schema.Exec(ctx, doc, "", vars)
+	require.Empty(t, resp.Errors)
+	require.Contains(t, string(resp.Data), `"matching":3`)
+	require.Equal(t, 1, counts)
 }
 
 // Without after the read is the page-number read, unchanged: no end cursor, no hasMore.

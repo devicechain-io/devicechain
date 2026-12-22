@@ -2572,7 +2572,7 @@ originatorToken restrict to one entity.
 input AlarmSearchCriteria {
     """True selects current cycles raised under suppression; false selects cycles without a stamp. Omit for either."""
     raisedDuringSuppression: Boolean
-    """Page to return, starting at 1. Values below 1 are read as 1."""
+    """Page to return when after is omitted, starting at 1. Values below 1 are read as 1."""
     pageNumber: Int!
     """Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
     pageSize: Int!
@@ -8329,15 +8329,13 @@ type Query {
         """The facets the listed alarms must match, and the page to return."""
         criteria: AlarmSearchCriteria!
         """
-        Omit for page-number paging (unchanged). Pass an empty string to start cursor paging
-        at pageNumber 1, then pass endCursor from the previous page with the same filters; a
-        cursor from another tenant, another query or other filters is refused. Cursor pages
-        ignore pageNumber and continue strictly after the saved (raised time, ID) in descending
-        order, so the continuation survives inserts and a boundary alarm that is cleared or
-        raised again. A live read is not a snapshot: an alarm raised again after its page was read is
-        not listed a second time, and one raised again before its page is reached moves to the
-        newest end, past the cursor, and is missed. Pagination positions are relative to the cursor page, and
-        hasMore says whether to continue.
+        Omit to use pageNumber. Pass an empty string for the first cursor page, then pass
+        the previous page's endCursor. Cursor paging ignores pageNumber and requires the same
+        tenant, customer scope, filters and originator incarnation. Results continue strictly
+        after the saved (raised time, ID) in descending order. This is a live read, not a
+        snapshot: an alarm re-raised between requests may be missed or repeated. Positions
+        are relative to the cursor page. hasMore is false on an empty page and says whether
+        to continue. Selecting totalRecords counts all matching alarms.
         """
         after: String
     ): AlarmSearchResults!

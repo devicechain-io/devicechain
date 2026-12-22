@@ -93,6 +93,13 @@ function checkScope(deviceToken: string, { startTime, endTime }: RangeWindow): v
   }
 }
 
+// Keep the first offset page's newest timestamp as the inclusive ceiling for the walk.
+// Keep the server's timestamp precision so ties at that ceiling still match.
+function offsetCeiling(value: string | null | undefined): string {
+  if (!value || !Number.isFinite(Date.parse(value))) throw new Error('Incident page has an invalid timestamp');
+  return value;
+}
+
 export async function readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
   checkScope(deviceToken, window);
   const criteria = {
@@ -106,14 +113,16 @@ export async function readAlarmCycles(deviceToken: string, window: RangeWindow):
   }, async () => {
     const rows: AlarmRow[] = [];
     let total = 0;
+    let endTime = criteria.endTime;
     for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
-      const { alarms: { results, pagination } } = await readAlarmPage({ ...criteria, pageNumber });
+      const { alarms: { results, pagination } } = await readAlarmPage({ ...criteria, pageNumber, endTime });
       if (!Number.isInteger(pagination.totalRecords) || pagination.totalRecords < results.length) {
         throw new Error('Alarm page has invalid pagination');
       }
       rows.push(...results);
       total = pagination.totalRecords;
       if (results.length < PAGE_SIZE || pageNumber * PAGE_SIZE >= total) break;
+      if (pageNumber === 1) endTime = offsetCeiling(results[0]?.raisedTime);
     }
     const unique = alarmCycles(deviceToken, rows);
     return { rows: unique, truncated: total > unique.length };
@@ -126,7 +135,9 @@ function alarmCycles(deviceToken: string, results: AlarmRow[]): AlarmRow[] {
     if (row.originatorType !== 'device' || row.originatorToken !== deviceToken || !Number.isFinite(Date.parse(row.raisedTime ?? ''))) {
       throw new Error('Alarm page has an invalid cycle');
     }
-    if (!rows.has(row.token)) rows.set(row.token, row);
+    // Pages are read sequentially. A later observation of the same alarm is its
+    // newer version, even when the event that re-raised it has an earlier time.
+    rows.set(row.token, row);
   }
   return [...rows.values()];
 }
@@ -141,13 +152,15 @@ export async function readPresenceTransitions(deviceToken: string, window: Range
     return stateChangeEvents;
   }), async () => {
     const rows: StateChangeRow[] = [];
+    let endTime = criteria.endTime;
     for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
       const { stateChangeEvents: { results, pagination } } = await gql('event-management', STATE_CHANGE_EVENTS, {
-        criteria: { ...criteria, pageNumber },
+        criteria: { ...criteria, pageNumber, endTime },
       });
       if (typeof pagination.hasMore !== 'boolean') throw new Error('Transition page has invalid pagination');
       rows.push(...results);
       if (!pagination.hasMore) return { rows, truncated: false };
+      if (pageNumber === 1) endTime = offsetCeiling(results[0]?.occurredTime);
     }
     return { rows, truncated: true };
   }, (err) => matchesSchemaRefusal(err, PRESENCE_CURSOR_REFUSAL));

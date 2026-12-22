@@ -760,7 +760,7 @@ func (api *Api) StateChangeEvents(ctx context.Context, criteria EventSearchCrite
 	} else {
 		rows, pag, next, err = rdb.FindKeysetPage(ctx, api.RDB, &StateChangeEvent{}, filters, rdb.KeysetPage{
 			After: *criteria.After, Feed: "stateChangeEvents", PageSize: criteria.PageSize,
-			Filters:      stateChangeCursorFilters(criteria),
+			Filters:      stateChangeCursorFilters(criteria, incarnation),
 			IncludeTotal: criteria.IncludeTotal == nil || *criteria.IncludeTotal,
 		}, func(row StateChangeEvent) stateChangePageKey {
 			return stateChangePageKey{row.OccurredTime.UTC(), row.EventId, row.State, row.SessionId}
@@ -781,7 +781,8 @@ func (api *Api) StateChangeEvents(ctx context.Context, criteria EventSearchCrite
 
 // stateChangeCursorFilters is every facet that selects transitions, normalized
 // (instants as UTC, event types sorted, nothing that pages or counts).
-func stateChangeCursorFilters(c EventSearchCriteria) any {
+// The receipt floor identifies the resolved incarnation of a recreated token.
+func stateChangeCursorFilters(c EventSearchCriteria, incarnation incarnationBound) any {
 	utc := func(t *time.Time) *time.Time {
 		if t == nil {
 			return nil
@@ -796,10 +797,11 @@ func stateChangeCursorFilters(c EventSearchCriteria) any {
 	sort.Strings(types)
 	return struct {
 		Device                  *string
+		IncarnationStart        time.Time
 		Types                   []string
 		Start, End              *time.Time
 		AnchorType, AnchorToken *string
-	}{c.DeviceToken, types, utc(c.StartTime), utc(c.EndTime), c.AnchorType, c.AnchorToken}
+	}{c.DeviceToken, incarnation.deleted.UTC(), types, utc(c.StartTime), utc(c.EndTime), c.AnchorType, c.AnchorToken}
 }
 
 // The event ID belongs to the parent. State and session complete the same

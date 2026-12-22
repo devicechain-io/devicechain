@@ -264,7 +264,10 @@ input EventSearchCriteria {
     An empty count-free page has pageEnd = pageStart - 1 and hasMore false.
     """
     includeTotal: Boolean
-    """Page to return, starting at 1; values below 1 are treated as 1."""
+    """
+    Page to return in page-number mode, starting at 1. Values below 1 are treated as 1.
+    stateChangeEvents ignores this value when after is supplied.
+    """
     pageNumber: Int!
     """Results per page. Values below 1 become 100; values above 1000 are capped at 1000."""
     pageSize: Int!
@@ -873,13 +876,13 @@ type Query {
         """Filters and page to return."""
         criteria: EventSearchCriteria!
         """
-        Omit for page-number paging (unchanged). Pass an empty string to start cursor paging at
-        pageNumber 1, then pass endCursor from the previous page with the same filters; a cursor
-        from another tenant, another query or other filters is refused. Cursor pages ignore
-        pageNumber and continue strictly after the saved (occurred time, event ID, state, session
-        ID) in descending order, so inserts between pages never shift a page. pageStart/pageEnd
-        describe this page (1..returned count), totalRecords still counts all matching
-        transitions unless includeTotal is false, and hasMore says whether to continue.
+        Omit to use pageNumber. Pass an empty string for the first cursor page, then pass
+        the previous page's endCursor. Cursor paging ignores pageNumber and requires the same
+        tenant, customer scope, filters and device incarnation. Results continue strictly after
+        the saved (occurred time, event ID, state, session ID) in descending order, so inserts
+        between pages do not shift the saved position. pageStart/pageEnd describe this page
+        (1..returned count). Selecting totalRecords counts all matching transitions unless
+        includeTotal is false. hasMore says whether to continue.
         """
         after: String
     ): StateChangeEventSearchResults!

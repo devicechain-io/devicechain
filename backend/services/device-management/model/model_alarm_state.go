@@ -159,8 +159,8 @@ type AlarmSearchCriteria struct {
 	// OVERLAPS the range: raised at or before EndTime, and still active or cleared at or after
 	// StartTime. An alarm raised before StartTime that was still active during the range counts,
 	// which is what a chart drawing alarms as spans over a time axis needs. The span is the alarm's
-	// CURRENT cycle: a re-raise reuses the row and moves raised_time forward, so an earlier cycle
-	// of the same alarm is not a row and no range finds it. A value that is not RFC 3339 is an error.
+	// CURRENT cycle: a re-raise reuses the row and sets raised_time to the new event time, so a prior
+	// cycle of the same alarm is no longer a row. A value that is not RFC 3339 is an error.
 	StartTime *string
 	EndTime   *string
 	// Anchor restricts to alarms stamped with this customer, area or asset: where the device
@@ -168,6 +168,8 @@ type AlarmSearchCriteria struct {
 	// tenant the result is also limited to its own scope (see ResolveAlarmAnchor).
 	Anchor *AlarmAnchor
 	After  *string // nil uses page numbers; an empty string starts a cursor walk
+	// SkipCursorTotal omits the count when the caller does not select totalRecords.
+	SkipCursorTotal bool
 }
 
 // Criteria for counting alarms by their originating device's type. The facets are the alarm
