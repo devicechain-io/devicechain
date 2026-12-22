@@ -140,7 +140,9 @@ v2.0.0 没有符合条件的更早版本。dcctl 会在写入前拒绝未知构�
 
 ## 卸载和重新连接提供商 {#provider-uninstall}
 
-对于由 dcctl 发布的安装，使用对应的 v2.0 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。
+升级后，请仅使用新版 dcctl 管理提供商控制台。
+
+对于由 dcctl 发布的安装，使用对应的 v2.0 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。还需允许列出命名空间中的 BackendTLSPolicy 对象，并读取策略引用的签发方 CA ConfigMap。
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
@@ -153,7 +155,17 @@ dcctl 撤下两条路由，验证网关已关闭访问，移除提供商工作�
 
 重新连接同一身份域时，沿用原计划和文件，使用新请求并省略注册密码，使用 `--dry-run` 时同样省略。每个请求只能使用一次：dcctl 会拒绝任何已执行过的请求，包括之前的卸载或重新连接请求。dcctl 验证保留的状态，在私有环境部署并检查各端点后再发布。每次重新连接都使用新的浏览器密钥和原消息代理卷上的新会话目录。请先检查剩余空间。用户需要重新登录。
 
-在此版本中，只能卸载未升级过且未轮换过任何凭据的安装。对于其他安装，dcctl 会在做出任何更改之前拒绝。同样，重新连接或离线恢复之后也会拒绝升级和轮换。
+通过 dcctl 升级后，请等待控制台重新发布，然后使用与已安装版本匹配的 dcctl。如果升级中断，请用原请求完成升级。有任何轮换记录（包括已中止的轮换）时，dcctl 会拒绝卸载和重新连接。重新连接或离线恢复后仍无法升级或轮换。
+
+保持旧版 dcctl 自动化任务处于停止状态。从卸载的首次写入到重新连接完成，Helm 始终显示 `pending-upgrade`，包括仅运行观察者的阶段。这会阻止在此期间用 v1.18 启动的卸载，但无法阻止已经通过状态检查的卸载。请保留该修订版。
+
+如果仅更改了签发方 CA 或消息代理的不可变 ConfigMap 的**元数据**就导致旧发布记录的工作负载校验失败，请核对 UID，并从备份或 Kubernetes 审计记录中找出发布时的 `resourceVersion`。将每个受影响的 ConfigMap 的 `devicechain.io/published-resource-version` 注解设为各自的原始值，然后重试。如果无法查到原始版本，请卸载提供商后重新安装。卸载时无需这些版本即可关闭路由并按已记录的 UID 删除对象。升级仍需验证原始摘要。
+
+如果创建路由后立即发生崩溃，卸载时会先核对路由名称、所有权和发布信息，再关闭路由。如果 dcctl 无法验证，请先查看 API 审计日志，再删除提示中指定的路由。继续操作前请完成中断的请求。
+
+对已发布的控制台再次运行 `provider install` 时，dcctl 会重新检查。如果读取到与发布记录相矛盾的内容，例如未经验证的 Pod 或端点、错误的 BackendTLSPolicy 或其他签名密钥，dcctl 会关闭归其所有的路由。请排除原因后重新运行安装。如果因连接中断、超时、对象无法读取或数据库无响应而无法完成检查，两条路由会保持开放，dcctl 会报告原因。此时控制台处于未验证状态。请重复安装直到检查通过，或卸载提供方。dcctl 在获取集群租约之前会检查托管文件、状态记录、Secret 和数据库。在此阶段发现的故障不会改变路由，即使纳管隔离已失效也是如此。请使用 `provider uninstall` 关闭路由。
+
+关闭路由需要访问 API 服务器并持有集群租约。如果 dcctl 报告无法关闭路由，或者卸载自身的检查也失败，请在网关前面的负载均衡器、防火墙或 DNS 上阻断两个主机名。将 HTTPRoute `devicechain-fleet-issuer` 和 TLSRoute `devicechain-fleet-console` 的 UID 与 `fleet-provider-lifecycle` 或 API 审计日志核对，仅删除 UID 一致的路由。然后排除原因，并重复同一个卸载请求。
 
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \

@@ -104,6 +104,8 @@ ALTER TABLE ONLY "command-delivery".control_budget_scopes
  ADD CONSTRAINT control_budget_scopes_pkey PRIMARY KEY (tenant_id, scope);
 ALTER TABLE ONLY "command-delivery".control_delivery_holds
  ADD CONSTRAINT control_delivery_holds_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "command-delivery".control_external_route_history
+ ADD CONSTRAINT control_external_route_history_pkey PRIMARY KEY (tenant_id, placement_group, placement_epoch, erasure_epoch);
 ALTER TABLE ONLY "command-delivery".control_handoff_receipts
  ADD CONSTRAINT control_handoff_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id, phase);
 ALTER TABLE ONLY "command-delivery".control_route_exclusions
@@ -130,6 +132,7 @@ ALTER TABLE ONLY "command-delivery".unit_admission_gates
  ADD CONSTRAINT unit_admission_gates_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "command-delivery".usage_command_coverage
  ADD CONSTRAINT usage_command_coverage_pkey PRIMARY KEY (singleton);
+COMMENT ON TABLE "command-delivery".control_external_route_history IS 'Missing history is UNKNOWN. CLEAN requires monotonic purge epochs per tenant token in user-management and qualified writers since creation.';
 CREATE FUNCTION "command-delivery".count_usage_commands() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1149,6 +1152,20 @@ CREATE TABLE "command-delivery".control_delivery_holds (
  CONSTRAINT control_delivery_holds_epoch_check CHECK ((epoch > 0)),
  CONSTRAINT control_delivery_holds_incarnation_check CHECK ((incarnation > 0)),
  CONSTRAINT control_delivery_holds_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
+CREATE TABLE "command-delivery".control_external_route_history (
+ tenant_id character varying(128) NOT NULL,
+ placement_group bigint NOT NULL,
+ placement_epoch bigint NOT NULL,
+ erasure_epoch bigint NOT NULL,
+ state character varying(16) NOT NULL,
+ generation bigint NOT NULL,
+ CONSTRAINT control_external_route_history_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT control_external_route_history_generation_check CHECK ((generation > 0)),
+ CONSTRAINT control_external_route_history_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT control_external_route_history_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT control_external_route_history_state_check CHECK (((state)::text = ANY ((ARRAY['UNKNOWN'::character varying, 'CLEAN'::character varying, 'EXPOSED'::character varying])::text[]))),
+ CONSTRAINT control_external_route_history_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
 CREATE TABLE "command-delivery".control_handoff_receipts (
  tenant_id character varying(128) NOT NULL,

@@ -35,6 +35,47 @@ func (s privateInventory) digest() string {
 		s.console.deployment, s.console.service, s.console.template, s.inputs})
 }
 
+// A ConfigMap is immutable by UID, but annotations can change its
+// resourceVersion. Keep the full versions in digest for the duration
+// of a proof. Only the durable publication omits those two versions.
+func (s privateInventory) publishedDigest() string {
+	s.inputs = maps.Clone(s.inputs)
+	for _, key := range []string{"issuer-ca", "broker-config"} {
+		value := s.inputs[key]
+		s.inputs[key] = value[:strings.LastIndexByte(value, '/')]
+	}
+	return "v2/" + s.digest()
+}
+
+const publishedVersion = "devicechain.io/published-resource-version"
+
+// Older notes hashed both resourceVersions. Allow an operator to supply
+// those exact versions from an audit record. A hint can never authorize a
+// different UID, template, input, or publication hash.
+func (s privateInventory) matchesPublication(want string) error {
+	if strings.HasPrefix(want, "v2/") {
+		if want == s.publishedDigest() {
+			return nil
+		}
+	} else {
+		if want == s.digest() {
+			return nil
+		}
+		s.inputs = maps.Clone(s.inputs)
+		for key, rv := range s.historical {
+			if rv != "" && !strings.Contains(rv, "/") {
+				value := s.inputs[key]
+				s.inputs[key] = value[:strings.LastIndexByte(value, '/')+1] + rv
+			}
+		}
+		if want == s.digest() {
+			return nil
+		}
+		return fmt.Errorf("published provider workload changed. For metadata-only ConfigMap edits, recover the original versions with the %s annotation. If the versions are unknown, uninstall and install again", publishedVersion)
+	}
+	return fmt.Errorf("published provider workload changed")
+}
+
 func (r *providerRollout) secretVersions(ctx context.Context) (map[string]string, error) {
 	versions := map[string]string{}
 	for _, name := range []string{"fleet-identity-db", providerRoot, "fleet-identity-tls", "fleet-identity-broker", "fleet-identity-broker-tls",
@@ -42,7 +83,7 @@ func (r *providerRollout) secretVersions(ctx context.Context) (map[string]string
 		name = r.refs.name(name)
 		obj, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil || obj.Immutable == nil || !*obj.Immutable || obj.UID == "" || obj.ResourceVersion == "" || obj.DeletionTimestamp != nil {
-			return nil, providerSecretError(name)
+			return nil, refuse(err, providerSecretError(name))
 		}
 		versions[name] = string(obj.UID) + "/" + obj.ResourceVersion
 	}
@@ -55,14 +96,21 @@ func (r *providerRollout) inputVersions(ctx context.Context) (map[string]string,
 		return nil, err
 	}
 	if !maps.Equal(versions, r.versions) {
-		return nil, fmt.Errorf("provider Secret versions changed")
+		return nil, contradicts(fmt.Errorf("provider Secret versions changed"))
 	}
 	cm, err := r.c.typed.CoreV1().ConfigMaps(r.p.Namespace).Get(ctx, brokerService, metav1.GetOptions{})
 	want := r.phases[providerPrivatePhase].objects["ConfigMap/"+brokerService]
 	data, _, _ := unstructured.NestedStringMap(want.Object, "data")
-	if err != nil || !r.owned(cm) || cm.Immutable == nil || !*cm.Immutable || !maps.Equal(cm.Data, data) || len(cm.BinaryData) != 0 {
+	if r.policyCA == "" {
 		return nil, fmt.Errorf("immutable %s ConfigMap unverified", brokerService)
 	}
+	if err != nil || !r.owned(cm) || cm.Immutable == nil || !*cm.Immutable || !maps.Equal(cm.Data, data) || len(cm.BinaryData) != 0 {
+		return nil, refuse(err, fmt.Errorf("immutable %s ConfigMap unverified", brokerService))
+	}
+	if r.brokerVersion != "" && r.brokerVersion != cm.ResourceVersion {
+		return nil, fmt.Errorf("provider immutable inputs changed during verification (broker ConfigMap changed)")
+	}
+	r.brokerVersion, r.brokerHistory = cm.ResourceVersion, cm.Annotations[publishedVersion]
 	versions["broker-config"] = string(cm.UID) + "/" + cm.ResourceVersion
 	versions["issuer-ca"] = r.policyCA
 	return versions, nil

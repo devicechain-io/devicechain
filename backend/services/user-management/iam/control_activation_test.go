@@ -121,10 +121,11 @@ func cleanCensus() cr.Census {
 			cj.UserManagement:   {{Name: "um", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{
-				{Route: "HTTP_PULL", Excluded: true}, {Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
+				{Route: "HTTP_PULL", Excluded: true},
 				{Route: "MQTT5", Excluded: true}, {Route: "OTA", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
 			cj.CommandDelivery: {Tenant: "acme", Routes: []cj.RouteEvidence{
+				{Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
 				{Route: "MARK_COMMAND_SENT", Excluded: true}, {Route: "CONFIRM_COMMAND_DISPATCH", Excluded: true},
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},
 		Blockers: []cj.ReadinessBlocker{},

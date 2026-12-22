@@ -35,6 +35,7 @@ backend/cli/bootstrap/instances.go
 backend/cli/bootstrap/kube.go
 backend/cli/bootstrap/kubesecrets.go
 backend/cli/bootstrap/objectstorewiring_test.go
+backend/cli/bootstrap/provider_upgrade_handoff_test.go
 backend/cli/bootstrap/size_docs_test.go
 backend/cli/bootstrap/sizing_test.go
 backend/cli/bootstrap/sparkplug_test.go
