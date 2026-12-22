@@ -172,13 +172,18 @@ func (x *rotationRun) acceptsState(changed, apply bool) bool {
 	return false
 }
 
-// errParameterLogging names the one adoption-proof refusal an operator can
-// act on directly. The proof never sends the key over such a login.
-var errParameterLogging = fmt.Errorf("%w. Keep the fleet runtime login out of parameter auditing and SQL-logging proxies, then retry", provider.ErrAdoptionKeyLogging)
+// The adoption proof never sends a key over a login with unsafe logging.
+var errParameterLogging = fmt.Errorf("%w. Keep the fleet owner and runtime logins out of parameter auditing and SQL-logging proxies, then retry", provider.ErrAdoptionKeyLogging)
 
-// adoptionRefusal surfaces the parameter-logging problem by itself, and
-// keeps every other adoption-proof problem behind the caller's refusal.
+// Surface only known states. Never print arbitrary database diagnostics.
 func adoptionRefusal(report provider.DatabaseReport, refused error) error {
+	if slices.Contains(report.Problems, provider.ProblemAdoptionKey) {
+		refused = errors.Join(errors.New("project adoption key mismatch. Check the project and original adoption key"), refused)
+	}
+	switch report.State {
+	case "disabled", "partially enabled":
+		refused = errors.Join(fmt.Errorf("Fleet adoption row security is %s. Check activation on both adoption tables before retrying", report.State), refused)
+	}
 	if !slices.Contains(report.Problems, provider.ProblemParameterLogging) {
 		return refused
 	}

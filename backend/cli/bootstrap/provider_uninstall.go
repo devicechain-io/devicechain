@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -82,21 +83,62 @@ func (r *providerRollout) origin() string {
 
 func (r *providerRollout) uninstalling() bool { return r.o.Operation == "uninstall" }
 
-// A completed receipt may change hands only at these three boundaries.
+var errRotationHandoff = errors.New("provider uninstall and reattachment after a rotation, including an aborted rotation, are unsupported")
+
+// Even an abort followed by an upgrade leaves InstallRequest and the
+// spent rotation requests, although it may have no generation overrides.
+func (s providerReceipt) hasRotation() bool {
+	return s.Operation.Kind == "rotate" || s.Rotation != nil || s.InstallRequest != "" || len(s.Generations) != 0 || len(s.UsedRequests) != 0
+}
+
+// A consistency check on the public history across operation changes.
+// The reservation, lease and receipt CAS still establish ownership.
+func (s providerReceipt) handoffDigest() string {
+	return providerHash([]any{s.Origin, s.Version, s.Lineage, s.Retired, s.PreviousSession, s.Session, s.Operation.Kind, s.Operation.Request})
+}
+
+func (s providerReceipt) validHandoff() bool {
+	if s.Handoff == "" {
+		return s.PreviousSession == 0 && (s.Lineage == nil || s.Operation.Kind == "rotate")
+	}
+	l, op := s.Lineage, s.Operation
+	if l == nil || s.hasRotation() || s.Origin == "" || s.BackupPair != "" || s.ReservationUID == "" || s.EscrowFingerprint == "" ||
+		!validUpgradeHistory(s.Origin, l.Request, l.Observer, l.Previous) || len(s.Retired) == 0 || s.Retired[0] != l.Request ||
+		op.Request == s.Origin || slices.Contains(l.Previous, op.Request) || s.Handoff != s.handoffDigest() {
+		return false
+	}
+	if op.Phase == completedPhase && (op.Pending != "" || op.NextPhase != "" || op.Withdrawal != nil) {
+		return false
+	}
+	switch op.Kind {
+	case "install":
+		return s.Session > 0 && s.PreviousSession >= 0 && s.PreviousSession < s.Session && len(s.Retired)%2 == 0
+	case "uninstall":
+		return s.PreviousSession == 0 && len(s.Retired)%2 == 1 && (s.Session == 0) == (len(s.Retired) == 1) && op.Phase != "identity"
+	}
+	return false
+}
+
+// A completed receipt may change hands only at these boundaries.
 // Preserve the old request for immutable stamps and key derivation. Every
 // request the lineage has completed stays spent, so a stale retry of an
 // earlier uninstall or reattachment cannot act on a later one's console.
 // The one exception is a restore, whose own request publishes it.
 func (s *providerReceipt) advance(next providerOperation) bool {
 	old := s.Operation
-	if old.Phase != completedPhase || old.Pending != "" || old.Withdrawal != nil || old.Target != next.Target || s.ReservationUID == "" || s.EscrowFingerprint == "" {
+	if s.hasRotation() || old.Phase != completedPhase || old.Pending != "" || old.NextPhase != "" || old.Withdrawal != nil || old.Target != next.Target || s.ReservationUID == "" || s.EscrowFingerprint == "" {
 		return false
 	}
 	fresh := !s.usedRequest(next.Request) && !slices.Contains(s.Retired, next.Request)
 	switch {
-	case old.Kind == "install" && next.Kind == "uninstall" && fresh:
+	case (old.Kind == "install" || old.Kind == "upgrade") && s.validUpgrade() && next.Kind == "uninstall" && fresh:
 		next.Phase = "publishing"
+		s.Lineage = s.lastUpgrade()
+		s.PreviousSession = 0
 	case old.Kind == "uninstall" && next.Kind == "install" && fresh:
+		if s.Lineage != nil {
+			s.PreviousSession = s.Session
+		}
 		s.Session = s.Revision
 	case old.Kind == "restore" && next.Kind == "install" && next.Request == old.Request && s.BackupPair != "":
 	default:
@@ -107,6 +149,9 @@ func (s *providerReceipt) advance(next providerOperation) bool {
 		s.Retired = append(slices.Clone(s.Retired), old.Request)
 	}
 	s.Operation = next
+	if s.Lineage != nil {
+		s.Handoff = s.handoffDigest()
+	}
 	return true
 }
 
@@ -162,20 +207,20 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 		rs := &sets.Items[i]
 		owner := fenceWorkloadController(rs, "Deployment")
 		if owner == nil || owner.UID == "" || rs.UID == "" {
-			return errOldProvider
+			return contradicts(errOldProvider)
 		}
 		switch owner.Name {
 		case "devicechain-fleet-manager":
 			dep, e := apps.Deployments(ns).Get(ctx, owner.Name, metav1.GetOptions{})
 			if e != nil || dep.UID != owner.UID {
-				return errOldProvider
+				return refuse(e, errOldProvider)
 			}
 		case providerService, identityService:
 			if owners["Deployment/"+owner.Name] != owner.UID {
-				return errOldProvider
+				return contradicts(errOldProvider)
 			}
 		default:
-			return errOldProvider
+			return contradicts(errOldProvider)
 		}
 		allowed[rs.UID] = owner.Name
 	}
@@ -190,10 +235,13 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 		}
 		owner := fenceWorkloadController(pod, "ReplicaSet")
 		if owner == nil || allowed[owner.UID] == "" {
-			return errOldProvider
+			return contradicts(errOldProvider)
 		}
 		if name := allowed[owner.UID]; name != "devicechain-fleet-manager" && (pod.DeletionTimestamp != nil || pod.Labels["app.kubernetes.io/name"] != name) {
-			return errOldProvider
+			if pod.DeletionTimestamp != nil {
+				return errOldProvider // ours, and still stopping
+			}
+			return contradicts(errOldProvider)
 		}
 	}
 	return nil
@@ -276,11 +324,22 @@ func (r *providerRollout) checkUninstall(ctx context.Context) error {
 			if r.versions, err = r.secretVersions(ctx); err != nil {
 				return err
 			}
-			if err = r.ready(ctx, true); err != nil {
+			if err = r.backendTLS(ctx, g); err != nil {
 				return err
 			}
+			// Legacy hashes include unrecoverable ConfigMap metadata. Closing
+			// routes needs no historical hash. Inventory and deletePrivate
+			// still require each recorded UID and a fresh delete precondition.
+			digest, decodeErr := hex.DecodeString(r.record.Workload)
+			if decodeErr != nil || len(digest) != 32 {
+				if err = r.publishedWorkload(ctx, r.record.Workload); err != nil {
+					return err
+				}
+			}
 		}
-		return r.exposure(ctx, 2)
+		// The operator may have closed a route by hand when a recheck or this
+		// command could not. An absent route is what uninstall is here for.
+		return r.exposureOf(ctx, 2, true)
 	}
 	if r.phase == providerObserverPhase {
 		if err = providerGone(ctx, r.c.typed, r.p.Namespace); err != nil {

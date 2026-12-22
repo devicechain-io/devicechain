@@ -12,6 +12,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 )
@@ -46,7 +47,11 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	if uninstall && o.Operation == "uninstall" && s.Operation.Request == o.Request && (s.Operation.Phase != "withdrawing" || s.Operation.Withdrawal == nil) {
 		return nil
 	}
-	if s.Operation.Kind != "install" && !uninstall || s.Operation.Request != o.Request || uninstall && o.Operation != "uninstall" {
+	// An uninstall can close a publication interrupted between the route
+	// POST and its acknowledgement. It cannot take over the open request.
+	w := s.Operation.Withdrawal
+	rescue := o.Operation == "uninstall" && !uninstall && w != nil && (s.Operation.Phase == "withdrawing" || w.UID[0] == "" || w.UID[1] == "")
+	if !rescue && (s.Operation.Kind != "install" && !uninstall || s.Operation.Request != o.Request || uninstall != (o.Operation == "uninstall")) {
 		return s.conflict()
 	}
 	if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || s.Operation.Target == "" {
@@ -59,7 +64,26 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f.claim.cancelWorkOnLoss(cancel)
-	err := l.closePublication(work, c.dyn, s.Operation.Withdrawal)
+	if rescue {
+		// Only withdrawal may use a discovered UID. Persist it with the
+		// withdrawal intent before deleting, never as a published object.
+		recovered := *w
+		routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
+		for i, route := range routes {
+			if w.UID[i] != "" {
+				continue
+			}
+			obj, err := c.dyn.Resource(route.gvr).Namespace(s.Namespace).Get(work, route.name, metav1.GetOptions{})
+			if err == nil && s.ownsWithdrawalRoute(obj, route, w) {
+				recovered.UID[i] = obj.GetUID()
+			}
+		}
+		w = &recovered
+	}
+	err := l.closePublication(work, c.dyn, w)
+	if rescue {
+		err = errors.Join(err, s.conflict())
+	}
 	if releaseErr := f.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
@@ -105,6 +129,12 @@ func (l *providerLifecycle) withdrawOperation(ctx context.Context, dyn dynamic.I
 	return closing.withdrawRoutes(ctx, dyn)
 }
 
+func (s providerReceipt) ownsWithdrawalRoute(obj *unstructured.Unstructured, t routeTarget, w *providerWithdrawal) bool {
+	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.installID()
+	return providerOwned(obj, s.Namespace, scope) && obj.GetAnnotations()[operationKey] == w.Operation &&
+		obj.GetAnnotations()[attemptKey] == fmt.Sprint(s.Revision) && t.matches(obj, s.Namespace)
+}
+
 func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Interface) error {
 	s := l.state
 	w := s.Operation.Withdrawal
@@ -112,7 +142,6 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 		return errReceipt
 	}
 	routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
-	scope := "dcctl-provider/" + s.Operation.Target + "/" + s.installID()
 	var problems []error
 	for _, i := range []int{1, 0} {
 		t := routes[i]
@@ -122,9 +151,8 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 		if apierrors.IsNotFound(err) {
 			continue
 		}
-		if err != nil || w.UID[i] == "" || obj.GetUID() != w.UID[i] || !providerOwned(obj, s.Namespace, scope) ||
-			obj.GetAnnotations()[operationKey] != w.Operation || obj.GetAnnotations()[attemptKey] != fmt.Sprint(s.Revision) || !t.matches(obj, s.Namespace) {
-			problems = append(problems, ambiguousRoute(key))
+		if err != nil || w.UID[i] == "" || obj.GetUID() != w.UID[i] || !s.ownsWithdrawalRoute(obj, t, w) {
+			problems = append(problems, fmt.Errorf("%w. After verifying ownership, delete %s in namespace %s", ambiguousRoute(key), key, s.Namespace))
 			continue
 		}
 		if err = l.f.check(ctx); err != nil {

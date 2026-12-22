@@ -23,9 +23,8 @@ type providerUpgradeReceipt struct {
 	Migrated          int
 }
 
-// A rotation keeps the record of the upgrade before it: the request whose
-// scope stamps the release, the observer image that upgrade kept, and the
-// upgrade requests before it.
+// A rotation or detach keeps the last upgrade's release scope, observer
+// image and earlier requests independently of the new operation.
 type providerUpgradeLineage struct {
 	Request  string
 	Observer fleetImage
@@ -33,7 +32,7 @@ type providerUpgradeLineage struct {
 }
 
 // The last completed upgrade, from the operation itself or carried through
-// rotations. Nil when the install was never upgraded.
+// later operations. Nil when the install was never upgraded.
 func (s providerReceipt) lastUpgrade() *providerUpgradeLineage {
 	if u := s.Operation.Upgrade; s.Operation.Kind == "upgrade" && u != nil {
 		if s.Operation.Phase != completedPhase {
@@ -86,18 +85,46 @@ func (s providerReceipt) validUpgrade() bool {
 	if op.Kind != "upgrade" {
 		return u == nil
 	}
-	if u == nil || !fleetNamespaceRE.MatchString(u.Install) || u.Install == op.Request ||
+	if u == nil || s.retainedLineage() || !fleetNamespaceRE.MatchString(u.Install) ||
+		!validUpgradeHistory(u.Install, op.Request, u.Observer, u.Previous) ||
 		u.Base < 2 || s.Revision < u.Base || u.Migrated < 0 || u.Migrated > 2 ||
-		s.Revision > u.Base && u.Migrated != 2 || slices.Contains(u.Previous, op.Request) {
+		s.Revision > u.Base && u.Migrated != 2 {
+		return false
+	}
+	from, ok := parseRelease(u.From)
+	to, valid := parseRelease(u.To)
+	if !ok || !valid || from.compare(to) > 0 {
 		return false
 	}
 	switch op.Phase {
 	case completedPhase:
-		return s.Version == u.To && u.Migrated == 2 && s.Revision > u.Base && op.Withdrawal == nil
+		return s.Version == u.To && u.Migrated == 2 && s.Revision >= u.Base+2 && op.Withdrawal == nil && op.Pending == "" && op.NextPhase == ""
 	case "withdrawing", "publishing", "private":
 		return s.Version == u.From && (s.Revision != u.Base || op.Phase == "withdrawing")
 	}
 	return false
+}
+
+func validUpgradeHistory(install, request string, observer fleetImage, previous []string) bool {
+	if _, ok := parseRelease(observer.Tag); !ok || observer.Registry == "" || !imageDigestRE.MatchString(observer.Digest) ||
+		!fleetNamespaceRE.MatchString(request) || request == install {
+		return false
+	}
+	for i, id := range previous {
+		if !fleetNamespaceRE.MatchString(id) || id == install || id == request || slices.Contains(previous[:i], id) {
+			return false
+		}
+	}
+	return true
+}
+
+// Reconstruct a completed upgrade without enabling the two-release
+// reconciliation or migration paths of an upgrade in progress.
+func (r *providerRollout) inheritUpgrade(last *providerUpgradeLineage) {
+	r.upgradeRequest = last.Request
+	if last.Observer != r.img.operator {
+		r.img.observer = last.Observer
+	}
 }
 
 func (s providerReceipt) acceptUpgrade(want providerOperation, version string) error {

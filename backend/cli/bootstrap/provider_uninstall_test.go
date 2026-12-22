@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
@@ -35,10 +36,17 @@ func publishedForRemoval(t *testing.T) *rolloutFixture {
 	require.NoError(t, h.run(t))
 	f := newRolloutFixture(t, h)
 	f.judge("")
+	f.removalController()
+	return f
+}
+
+func (f *rolloutFixture) removalController() {
+	t := f.t
 	f.writes = nil
 	r := f.r
 	r.o.Operation, r.o.Request, r.o.TemporaryFile = "uninstall", "remove-1", ""
 	r.verify = func(ctx context.Context, final bool) error {
+		f.final = final
 		run, key, _, err := r.custody(ctx)
 		if err != nil {
 			return err
@@ -93,7 +101,19 @@ func publishedForRemoval(t *testing.T) *rolloutFixture {
 		}
 		return true, nil, nil
 	})
-	return f
+}
+
+func (f *rolloutFixture) sessionController() {
+	r := f.r
+	f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		sec := a.(kt.CreateAction).GetObject().(*v1.Secret)
+		if sec.Name != r.img.browser() {
+			return false, nil, nil
+		}
+		sec.UID = types.UID(sec.Name)
+		sec.Namespace, sec.ResourceVersion = "fleet", "1"
+		return true, sec, f.k.Tracker().Add(sec)
+	})
 }
 
 func (f *rolloutFixture) remove() error {
@@ -115,7 +135,7 @@ func TestProviderUninstallRetainAndReattach(t *testing.T) {
 		require.Contains(t, out.String(), item)
 	}
 	require.True(t, observerRelease(r.last, r.p.Namespace))
-	require.Equal(t, release.StatusDeployed, r.last.Info.Status)
+	require.Equal(t, release.StatusPendingUpgrade, r.last.Info.Status)
 	require.Equal(t, completedPhase, r.fence.lifecycle.state.Operation.Phase)
 	require.Len(t, r.fence.lifecycle.state.Objects, len(providerOutputs)+1)
 	f.writes = nil
@@ -127,15 +147,7 @@ func TestProviderUninstallRetainAndReattach(t *testing.T) {
 	require.NotEqual(t, "fleet-browser", r.img.browser())
 	require.Contains(t, r.phases[providerPrivatePhase].manifest, r.img.browser())
 	require.Contains(t, r.phases[providerIdentityPhase].manifest, "/data/session-")
-	f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
-		sec := a.(kt.CreateAction).GetObject().(*v1.Secret)
-		if sec.Name != r.img.browser() {
-			return false, nil, nil
-		}
-		sec.UID = types.UID(sec.Name)
-		sec.Namespace, sec.ResourceVersion = "fleet", "1"
-		return true, sec, f.k.Tracker().Add(sec)
-	})
+	f.sessionController()
 	require.NoError(t, r.attach(ctx))
 	api := f.k.CoreV1().Secrets("fleet")
 	old, err := api.Get(ctx, "fleet-browser", metav1.GetOptions{})
@@ -332,12 +344,68 @@ func TestProviderUninstallWithdrawalBeforePreflight(t *testing.T) {
 	}
 	// Another request neither closes nor takes over the recorded withdrawal.
 	require.ErrorContains(t, retry(), "open provider uninstall request remove-1")
+	o.Request = "remove-1"
+	require.ErrorContains(t, o.recoverPublication(ctx, f.r.c), "open provider uninstall request remove-1")
 	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
 	require.NoError(t, err)
-	o.Request = "remove-1"
 	require.Error(t, retry())
 	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
 	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+}
+
+// The guide tells an operator to delete a verified route by hand when dcctl
+// cannot close it. The uninstall that follows must accept that.
+func TestProviderUninstallAfterManualClosure(t *testing.T) {
+	for name, closed := range map[string][]int{"issuer": {0}, "console": {1}, "both": {0, 1}} {
+		t.Run(name, func(t *testing.T) {
+			f := publishedForRemoval(t)
+			for _, i := range closed {
+				target := f.r.routes[i]
+				require.NoError(t, f.d.Tracker().Delete(target.gvr, "fleet", target.name))
+			}
+			require.NoError(t, f.remove())
+			for _, target := range f.r.routes {
+				_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+				require.True(t, apierrors.IsNotFound(err), target.name)
+			}
+			require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
+		})
+	}
+}
+
+func TestProviderUninstallUnacknowledgedRoute(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, foreign := range []bool{false, true} {
+		t.Run(fmt.Sprintf("foreign=%t", foreign), func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.bad = "interrupt" // TLSRoute exists, but its UID has no acknowledgement.
+			require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
+			require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+			require.Empty(t, f.r.fence.lifecycle.state.Operation.Withdrawal.UID[1])
+			if foreign {
+				obj, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+				require.NoError(t, err)
+				obj.(*unstructured.Unstructured).SetLabels(nil)
+				require.NoError(t, f.d.Tracker().Update(tlsRouteGVR, obj, "fleet"))
+			}
+			o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: "remove-1"}}
+			var err error
+			synctest.Test(t, func(t *testing.T) {
+				err = uninstallProvider(t.Context(), o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
+			})
+			require.ErrorContains(t, err, "open provider install request "+h.o.Request)
+			_, e := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
+			require.True(t, apierrors.IsNotFound(e))
+			_, e = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+			if foreign {
+				require.NoError(t, e)
+				require.ErrorContains(t, err, "delete TLSRoute/"+consoleRoute+" in namespace fleet")
+			} else {
+				require.True(t, apierrors.IsNotFound(e), "%v", err)
+			}
+		})
+	}
 }
 
 func TestSessionBrowserKeyIgnoresRotationGenerations(t *testing.T) {
