@@ -213,6 +213,9 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
 		}
+		if held, err := row.deliveryFenced(tx); err != nil || held {
+			return errors.Join(errActivationFenced, err)
+		}
 		// Prove the route before any owner call: the first one can durably stage at an owner.
 		if ok, err := row.continuous(tx, place); err != nil || !ok {
 			return errors.Join(errActivationFenced, err)
@@ -238,6 +241,17 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.resumeAbort(ctx, row, generation, census, set)
 	}
 	census := c.census(ctx, row.TenantId, revision)
+	if row.committedEnforce() {
+		if reason := deliveryLoss(census, row.TenantId); reason != "" {
+			err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, _ time.Time) error {
+				return c.recordDeliveryLoss(tx, row, reason)
+			})
+			if err != nil {
+				return err
+			}
+			return errActivationFenced
+		}
+	}
 	// A takeover, SHADOW return and post-COMMIT release all need current
 	// writers, even with a key and every receipt already on disk. An abort
 	// already decided is not held to this: it qualifies only the area still
@@ -267,12 +281,6 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.advance(ctx, row, generation, census, true)
 	}
 	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
-		return errActivationFenced
-	}
-	// After COMMIT the ordinary SHADOW readiness checks no longer
-	// apply. Still require every exclusion before ACK or release, including
-	// a takeover with a partially acknowledged or released round.
-	if !pre && row.Target == control.ModeEnforce && len(census.RouteBlockers(row.TenantId)) != 0 {
 		return errActivationFenced
 	}
 	// Pin both observations in one durable CENSUS before asking even the
@@ -359,6 +367,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 					return errActivationFenced
 				}
 				release = &decision
+			}
+			// A concurrent return may have fenced this epoch since the
+			// previous owner answered. Never dispatch the next operation.
+			if held, err := row.deliveryFenced(db); err != nil || held {
+				return errors.Join(errActivationFenced, err)
 			}
 			receipt, err = c.owners(ctx, census, proof, need, release)
 			if err != nil {

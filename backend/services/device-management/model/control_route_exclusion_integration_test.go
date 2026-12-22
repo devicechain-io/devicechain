@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -114,7 +115,7 @@ func TestClaimsV20DMRouteExclusionPostgres(t *testing.T) {
  VALUES (?, 'HTTP_PULL', 'CLOSED', 1, 0, 0, 0, now(), now(), sha256('x'), 'ops', 'well formed')`, bad).Error, "the control: a complete row is accepted")
 	require.NoError(t, sys.Exec(`DELETE FROM "device-management".control_route_exclusions WHERE tenant_id = ?`, bad).Error)
 
-	for _, route := range []string{RouteOTA, RouteMQTT5, RouteLwM2M, RouteSparkplug, RouteLoRaWAN, "MARK_COMMAND_SENT"} {
+	for _, route := range []string{RouteOTA, RouteLwM2M, RouteSparkplug, RouteLoRaWAN, "MARK_COMMAND_SENT"} {
 		_, err := api.CloseDeviceRoute(ctx, route, "ops", "retire")
 		require.ErrorIs(t, err, ErrDeviceRouteNotClosable, route)
 	}
@@ -435,10 +436,12 @@ func TestClaimsV20DMRouteWriterReadsAfterTheLockPostgres(t *testing.T) {
 // succeeds while maintenance holds ACCESS EXCLUSIVE on it, and no closure can be written. The
 // same lock with the fence engaged refuses the write within its bound, with a clear error.
 func TestClaimsV20DMRouteFenceDormantPostgres(t *testing.T) {
-	api, ctx, _, sys, publisher := routeExclusionPG(t)
+	api, ctx, tenant, sys, publisher := routeExclusionPG(t)
 	maintenance := sys.Begin()
 	defer maintenance.Rollback()
 	require.NoError(t, maintenance.Exec(`LOCK TABLE "device-management".control_route_exclusions IN ACCESS EXCLUSIVE MODE`).Error)
+	// The MQTT5 route's own key too: a dormant answer must not wait on it either.
+	require.NoError(t, lockRoute(maintenance, tenant, RouteMQTT5, true))
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -459,8 +462,13 @@ func TestClaimsV20DMRouteFenceDormantPostgres(t *testing.T) {
 	require.Equal(t, "d-arid", <-publisher.sent)
 	_, err = api.CreateIntegration(bounded, &IntegrationCreateRequest{Token: "dormant", Type: string(IntegrationChirpStackV4), Enabled: true, DeviceTypeTokens: []string{"sensor"}})
 	require.NoError(t, err)
+	mode, err := api.DownlinkMode(bounded)
+	require.NoError(t, err, "a dormant MQTT 5 answer does not wait on the route's table or lock")
+	require.Equal(t, control.ModeShadow, mode)
 
 	enableRouteExclusion(t, true)
+	_, err = api.DownlinkMode(bounded)
+	require.ErrorIs(t, err, ErrDeviceRouteBusy, "the control: the engaged answer takes the fence")
 	require.ErrorIs(t, pullType(api, bounded, "engaged-pull"), ErrDeviceRouteBusy, "the control: the engaged fence reads the table, and its own bound ends the wait before the context does")
 	require.ErrorIs(t, api.sendDesiredConfiguration(bounded, "d-arid", &DeviceConfigurationRevision{Revision: 1}), ErrDeviceRouteBusy)
 	_, err = api.UpdateDeviceType(bounded, "dormant-pull", &DeviceTypeUpdateRequest{CommandChannel: dcgraphql.OptionalString{Set: true}})
