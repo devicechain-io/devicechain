@@ -159,9 +159,10 @@ type AbortTransport interface {
 // Owners is the still-unwired owner transport. Registered reads CD's
 // registry under a WRITERS_IDLE read-back of the supplied proof.
 type Owners struct {
-	Abort      AbortTransport
-	Collect    Collect
-	Registered func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
+	Capabilities Capabilities
+	Abort        AbortTransport
+	Collect      Collect
+	Registered   func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 }
 
 // BindBoots reconciles the staged registry with the independently live
@@ -220,21 +221,7 @@ func (c Census) RecoveryBlockers() []cj.ReadinessBlocker {
 	if issuers := c.IssuerBlockers(); len(issuers) != 0 {
 		return issuers
 	}
-	return c.recoveryBlockers("")
-}
-
-// QualifiesHold applies the recovery checks independently to one store. A
-// missing peer cannot veto a hold. Issuer and unscoped failures still apply.
-func (c Census) QualifiesHold(tenant, area string) bool {
-	return c.HasOwnerInventory(area) && c.Evidence[area].Tenant == tenant &&
-		len(c.IssuerBlockers()) == 0 && len(c.recoveryBlockers(area)) == 0
-}
-
-func (c Census) recoveryBlockers(only string) []cj.ReadinessBlocker {
 	for _, b := range c.Blockers {
-		if only != "" && b.Area != only && (b.Area == cj.DeviceManagement || b.Area == cj.CommandDelivery) {
-			continue
-		}
 		switch b.Code {
 		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE":
 			continue
@@ -242,20 +229,31 @@ func (c Census) recoveryBlockers(only string) []cj.ReadinessBlocker {
 			return []cj.ReadinessBlocker{b}
 		}
 	}
-	areas := []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery}
-	if only != "" {
-		areas = []string{cj.UserManagement, only}
-	}
-	if c.Blockers == nil || c.writerHash(areas...) == nil {
+	if c.Blockers == nil || c.Hash() == nil {
 		return []cj.ReadinessBlocker{{Area: cj.UserManagement, Code: "READINESS_EVIDENCE_UNAVAILABLE"}}
 	}
-	for _, area := range areas[1:] {
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
 		e := c.Evidence[area]
 		if e.Guard != cj.GuardArmed || e.WriterBlocker(area) != "" {
 			return []cj.ReadinessBlocker{{Area: area, Code: "WRITER_UNVERIFIED"}}
 		}
 	}
 	return nil
+}
+
+// Capable reports whether every writer of the named areas, and of
+// user-management, can take part in recovery. It reads a Capabilities answer.
+func (c Census) Capable(tenant string, areas ...string) bool {
+	if len(areas) == 0 || len(c.Blockers) != 0 || len(c.IssuerBlockers()) != 0 ||
+		c.writerHash(append([]string{cj.UserManagement}, areas...)...) == nil {
+		return false
+	}
+	for _, area := range areas {
+		if e := c.Evidence[area]; e.Tenant != tenant || e.WriterBlocker(area) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // IssuerBlockers proves that every user-management pod runs this release. The first
