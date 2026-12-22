@@ -110,7 +110,12 @@ func (rc *RosterConsumer) handle(ctx context.Context, msg messaging.Message) {
 		ctx2 = ctx
 	}
 	if err := rc.Hold.RunCtx(ctx2, msgctx, []messaging.Message{msg}, func(c context.Context) error {
-		return rc.Api.DeviceRosterChanged(c, ev.DeviceToken, ev.Enabled)
+		if ev.Enabled {
+			return withSyncProgress(msg, func() error {
+				return rc.Api.DeviceRosterChanged(c, ev.DeviceToken, true)
+			})
+		}
+		return rc.Api.DeviceRosterChanged(c, ev.DeviceToken, false)
 	}); err != nil {
 		rc.retryOrDrop(msgctx, msg, ev.DeviceToken, err)
 		return

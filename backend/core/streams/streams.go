@@ -948,7 +948,7 @@ var All = []Stream{
 	// because volume follows state CHANGES, not telemetry samples.
 	// Window: device-management and update-management publish it with no Nats-Msg-Id.
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
-	{Suffix: DeviceDesired, DeviceReconnect: BufferOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the current desired state is held in the database and sent to a device again on its next sync", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management", "update-management"}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
+	{Suffix: DeviceDesired, DeviceReconnect: RefuseOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the current desired state is held in the database and sent to a device again on its next sync", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management", "update-management"}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
 		Why: "desired-state downlink per device - one message per state change"},
 
 	// PER-DEVICE, DEVICE -> PLATFORM: progress and status reports. The device token in the

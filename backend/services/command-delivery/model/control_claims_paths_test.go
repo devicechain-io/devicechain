@@ -85,7 +85,8 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "sendDesiredConfiguration", "", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "PublishDesiredConfiguration", "",
 		&claimsException{2, "One dormant fast path and one verified SHADOW delivery under the owner lock."}},
-	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteToDevice", "", nil},
+	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
+	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
 	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
 	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", nil},
@@ -150,7 +151,7 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.publishResponse", "WriteToDevice", "", &claimsException{1, "Returns a device result."}},
 	{claimsDL + "wire.go", "PublishResponseContext", "WriteToDevice", "", &claimsException{1, "Returns a device result."}},
 	// Broker publish and HTTP pull/re-pull.
-	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteToDevice", "CheckDispatchHandoff", nil},
+	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "WriteTracked", "CheckDispatchHandoff", nil},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "MarkSent", "EnterShadowSend", nil},
 	{claimsCD + "model/api.go", "Api.MarkSent", "applyDispatch", "", nil},
 	// pullCommands appends only what its claim callback won; each caller supplies a callback that
@@ -610,7 +611,7 @@ func claimsEffect(call claimsCall, watched map[string]bool) string {
 		return qualified
 	}
 	switch name {
-	case "WriteToDevice", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject":
+	case "WriteToDevice", "WriteTracked", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject":
 		return name
 	case "NewReader", "NewWriter":
 		if len(call.Args) > 0 {

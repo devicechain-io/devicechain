@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -251,6 +252,56 @@ func TestRefusedCommandKeepsItsPlaceAcrossReconnect(t *testing.T) {
 			require.Equal(t, []string{"first", "second"}, got)
 		})
 	}
+}
+
+// The first send can start before the device link has ever connected. If its
+// acknowledgement is then lost, the socket that carried it must be able to
+// clear the veto. Otherwise SHADOW drain stays blocked until the pod restarts.
+func TestShadowFirstSendBeforeLinkConnectsCanClear(t *testing.T) {
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: dctest.JetStreamStoreDir(t)})
+	require.NoError(t, err)
+	go srv.Start()
+	t.Cleanup(srv.Shutdown)
+	require.True(t, srv.ReadyForConnections(10*time.Second))
+	proxy := dctest.StartTCPProxy(t, srv.Addr().String())
+	const instance = "late-link"
+	manager := killManager(t, instance, "127.0.0.1", uint32(srv.Addr().(*net.TCPAddr).Port))
+	t.Cleanup(func() { _ = manager.Stop(context.Background()) })
+	_, port, err := net.SplitHostPort(proxy.Addr())
+	require.NoError(t, err)
+	n, err := strconv.ParseUint(port, 10, 16)
+	require.NoError(t, err)
+	manager.Microservice.InstanceConfiguration.Infrastructure.Nats.Port = uint32(n)
+
+	api := realApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec("CREATE TABLE command_dispatch_gates (tenant_id text, state text)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE command_dispatch_reservations (tenant_id text, state text)").Error)
+	cmd, err := api.CreateCommand(ctx, &model.CommandCreateRequest{Token: "first", DeviceToken: "dev-one", Name: "reboot"})
+	require.NoError(t, err)
+
+	// CONNECT and PING are each held, so the handshake finishes after the
+	// send has begun and within the two-second dial timeout.
+	proxy.Hold(400 * time.Millisecond)
+	writer, err := manager.NewWriter(streams.DeviceCommands)
+	require.NoError(t, err)
+	// Receive the request ourselves and never acknowledge it.
+	js, err := manager.Conn().JetStream()
+	require.NoError(t, err)
+	require.NoError(t, js.DeleteStream(messaging.StreamName(instance, streams.DeviceCommands)))
+	sub, err := manager.Conn().SubscribeSync(messaging.DeviceScopedSubject(instance, "acme", streams.DeviceCommands, cmd.DeviceToken))
+	require.NoError(t, err)
+	require.NoError(t, manager.Conn().Flush())
+	require.Nil(t, messaging.DeviceConnForTesting(t, writer), "the link connected before the send began")
+	require.ErrorIs(t, procWith(api, writer).deliverCommand(ctx, cmd, pathSweep, routingOf(true, "mqtt1")), nats.ErrTimeout)
+	_, err = sub.NextMsg(5 * time.Second)
+	require.NoError(t, err, "the command never reached the wire")
+
+	proxy.Release()
+	require.NoError(t, db.Create(&controljournal.ActivationStage{TenantId: "acme", PreparedEpoch: 18, PreparedRevision: 4}).Error)
+	require.Eventually(t, func() bool { return api.StopShadowSends(ctx) == nil }, 10*time.Second, 50*time.Millisecond,
+		"the socket that carried the first send can never clear")
 }
 
 // Admission comes before the claim: a closed sender must leave the command queued.

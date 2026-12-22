@@ -54,35 +54,37 @@ func TestDesiredPublishClassificationAndFailureCounter(t *testing.T) {
 	writer.AssertExpectations(t)
 }
 
-// The real writer asks for its deadline inside WriteToDevice. Replace the
-// socket at that point, before the caller can observe the write's result.
-type reconnectOnDeadline struct {
-	context.Context
-	once      sync.Once
-	reconnect func()
+func desiredConn(t *testing.T, writer messaging.MessageWriter) *nats.Conn {
+	t.Helper()
+	require.Eventually(t, func() bool { return messaging.DeviceConnForTesting(t, writer) != nil }, 5*time.Second, time.Millisecond)
+	return messaging.DeviceConnForTesting(t, writer)
 }
 
-func (c *reconnectOnDeadline) Deadline() (time.Time, bool) {
-	c.once.Do(c.reconnect)
-	return c.Context.Deadline()
-}
-
+// Hold the PubAck so the socket changes strictly after the request.
 func TestDesiredBarrierCapturedBeforePublish(t *testing.T) {
 	manager, _ := startGateNats(t)
 	writer, err := manager.NewWriter(streams.DeviceDesired)
 	require.NoError(t, err)
 	p := NewDesiredConfigurationWriter(writer, nil)
 	p.track = true
-	conn := manager.Conn()
+	conn := desiredConn(t, writer)
+	js, err := manager.Conn().JetStream()
+	require.NoError(t, err)
+	require.NoError(t, js.DeleteStream(messaging.StreamName("gate", streams.DeviceDesired)))
+	sub, err := manager.Conn().SubscribeSync(messaging.StreamSubject("gate", streams.DeviceDesired))
+	require.NoError(t, err)
+	require.NoError(t, manager.Conn().Flush())
 	ctx, cancel := context.WithCancel(core.WithTenant(t.Context(), gateTenant))
 	defer cancel()
 	before := messaging.DevicePublishBarrier(writer)
-	write := &reconnectOnDeadline{Context: ctx, reconnect: func() {
-		cancel()
-		require.NoError(t, conn.ForceReconnect())
-		require.Eventually(t, func() bool { return conn.IsConnected() && before.Unprovable() }, 10*time.Second, time.Millisecond)
-	}}
-	result := p.PublishDesiredConfiguration(write, "dev", desiredRevision())
+	done := make(chan model.DesiredPublishResult, 1)
+	go func() { done <- p.PublishDesiredConfiguration(ctx, "dev", desiredRevision()) }()
+	_, err = sub.NextMsg(3 * time.Second)
+	require.NoError(t, err)
+	cancel()
+	require.NoError(t, conn.ForceReconnect())
+	require.Eventually(t, func() bool { return conn.IsConnected() && before.Unprovable() }, 10*time.Second, time.Millisecond)
+	result := <-done
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.Equal(t, model.DesiredPublishUnknown, result.Outcome)
 	require.True(t, before == result.Barrier, "the returning socket did not own the original attempt")
@@ -129,7 +131,7 @@ func isolatedDesiredWriter(t *testing.T, srv *natsserver.Server) (*nats.Conn, me
 	t.Cleanup(func() { _ = manager.Stop(context.Background()) })
 	writer, err := manager.NewWriter(streams.DeviceDesired)
 	require.NoError(t, err)
-	return manager.Conn(), writer
+	return desiredConn(t, writer), writer
 }
 
 func TestDesiredPublishOffNoExtraRPCOrFlush(t *testing.T) {
@@ -153,13 +155,13 @@ func TestDesiredPublishOffNoExtraRPCOrFlush(t *testing.T) {
 	require.Equal(t, 0.0, testutil.ToFloat64(failures), "cancellation did not fail the acknowledged write")
 	expired, stop := context.WithTimeout(ctx, 0)
 	defer stop()
-	require.Equal(t, model.DesiredPublishUnknown, p.PublishDesiredConfiguration(expired, "dev", desiredRevision()).Outcome)
+	require.Equal(t, model.DesiredNotSent, p.PublishDesiredConfiguration(expired, "dev", desiredRevision()).Outcome)
 	require.Equal(t, 1.0, testutil.ToFloat64(failures), "writer deadline still counted")
 	require.EqualValues(t, 2, conn.Stats().OutMsgs-before, "only the two original publishes")
 	require.Equal(t, baseline, wire.pings.Load(), "no flush on either path")
 }
 
-// A write the real writer refuses is unknown, and the socket captured before
+// A write with no PubAck is unknown, and the socket captured before
 // it stays on the result: dropping it would let settlement treat the failed
 // write as one no connection could still send.
 func TestDesiredBarrierSurvivesRealWriterFailure(t *testing.T) {
@@ -169,12 +171,68 @@ func TestDesiredBarrierSurvivesRealWriterFailure(t *testing.T) {
 	failures := prometheus.NewCounter(prometheus.CounterOpts{Name: "desired_failures"})
 	p := NewDesiredConfigurationWriter(writer, failures)
 	p.track = true
+	conn := desiredConn(t, writer)
 	before := messaging.DevicePublishBarrier(writer)
 	require.False(t, before.Unprovable(), "a live connection owns its barrier")
-	expired, stop := context.WithTimeout(core.WithTenant(t.Context(), gateTenant), 0)
+	js, err := manager.Conn().JetStream()
+	require.NoError(t, err)
+	require.NoError(t, js.DeleteStream(messaging.StreamName("gate", streams.DeviceDesired)))
+	sub, err := manager.Conn().SubscribeSync(messaging.StreamSubject("gate", streams.DeviceDesired))
+	require.NoError(t, err)
+	require.NoError(t, manager.Conn().Flush())
+	expired, stop := context.WithTimeout(core.WithTenant(t.Context(), gateTenant), 250*time.Millisecond)
 	defer stop()
 	result := p.PublishDesiredConfiguration(expired, "dev", desiredRevision())
-	require.Equal(t, 1.0, testutil.ToFloat64(failures), "the writer itself refused the publish")
+	require.Equal(t, 1.0, testutil.ToFloat64(failures), "the writer timed out waiting for a PubAck")
 	require.Equal(t, model.DesiredPublishUnknown, result.Outcome)
 	require.True(t, before == result.Barrier, "the failed write kept the barrier captured before it")
+
+	_, err = sub.NextMsg(time.Second)
+	require.NoError(t, err)
+	sent := conn.Stats().OutMsgs
+	result = p.PublishDesiredConfiguration(expired, "dev", desiredRevision())
+	require.Equal(t, model.DesiredNotSent, result.Outcome)
+	require.Zero(t, result.Barrier)
+	require.Equal(t, sent, conn.Stats().OutMsgs)
+	require.Equal(t, 2.0, testutil.ToFloat64(failures))
+}
+
+// Replace the socket while the writer is still establishing its deadline.
+// This cancellation cannot stop the request or turn its PubAck into success.
+type reconnectOnDeadline struct {
+	context.Context
+	once      sync.Once
+	reconnect func()
+}
+
+func (c *reconnectOnDeadline) Deadline() (time.Time, bool) {
+	c.once.Do(c.reconnect)
+	return c.Context.Deadline()
+}
+
+func TestDesiredBarrierAfterReconnectBeforeRequest(t *testing.T) {
+	manager, _ := startGateNats(t)
+	writer, err := manager.NewWriter(streams.DeviceDesired)
+	require.NoError(t, err)
+	conn := desiredConn(t, writer)
+	p := NewDesiredConfigurationWriter(writer, nil)
+	p.track = true
+	old := messaging.DevicePublishBarrier(writer)
+	ctx, cancel := context.WithCancel(core.WithTenant(t.Context(), gateTenant))
+	defer cancel()
+	sent := conn.Stats().OutMsgs
+	write := &reconnectOnDeadline{Context: ctx, reconnect: func() {
+		cancel()
+		require.NoError(t, conn.ForceReconnect())
+		require.Eventually(t, func() bool { return conn.IsConnected() && old.Unprovable() }, 10*time.Second, time.Millisecond)
+	}}
+	result := p.PublishDesiredConfiguration(write, "dev", desiredRevision())
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.EqualValues(t, 1, conn.Stats().OutMsgs-sent)
+	require.Equal(t, model.DesiredPublishUnknown, result.Outcome)
+	require.True(t, result.Barrier == messaging.DevicePublishBarrier(writer), "the request used the returning socket")
+	probe, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	require.True(t, result.Barrier.Clear(probe))
+	require.False(t, old.Clear(probe))
 }

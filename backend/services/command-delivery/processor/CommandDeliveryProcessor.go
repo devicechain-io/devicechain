@@ -954,9 +954,12 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 			model.ShadowPublishFailed(claimCtx, barrier)
 		}
 	}()
-	err = writer.WriteToDevice(tenantCtx, cmd.DeviceToken, msg)
+	// The link may connect, or change sockets, after the capture above. Take
+	// the socket that carried the request, or none if it was never sent.
+	var notSent bool
+	barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
 	refused := errors.Is(err, messaging.ErrDevicePublishUnavailable)
-	uncertain = err != nil && !refused
+	uncertain = err != nil && !refused && !notSent
 	if err != nil {
 		writer.HandleResponse(err)
 		if refused {

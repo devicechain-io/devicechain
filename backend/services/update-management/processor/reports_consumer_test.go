@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -16,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/storehold/holdtest"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,18 +27,21 @@ import (
 
 // fakeApi records what the consumer asks of the update plane.
 type fakeApi struct {
-	applied    []ota.Report
-	devices    []string
-	verdict    ota.Verdict
-	applyErr   error
-	views      []model.UpdateAssignmentView
-	grant      *model.Grant
-	grantErr   error
-	grantsFor  []string
-	cancels    []string
-	answers    int
-	published  []string
-	currentErr error
+	applied                        []ota.Report
+	devices                        []string
+	verdict                        ota.Verdict
+	applyErr                       error
+	views                          []model.UpdateAssignmentView
+	grant                          *model.Grant
+	grantErr                       error
+	grantsFor                      []string
+	cancels                        []string
+	answers                        int
+	answerErr                      error
+	first                          []string
+	lookupDeadline, answerDeadline time.Time
+	published                      []string
+	currentErr                     error
 }
 
 func (f *fakeApi) ApplyReport(_ context.Context, device string, rep ota.Report) (ota.Verdict, error) {
@@ -51,15 +56,21 @@ func (f *fakeApi) ApplyReport(_ context.Context, device string, rep ota.Report) 
 	return f.verdict, nil
 }
 
-func (f *fakeApi) CurrentUpdates(context.Context, string) ([]model.UpdateAssignmentView, error) {
+func (f *fakeApi) CurrentUpdates(ctx context.Context, _ string) ([]model.UpdateAssignmentView, error) {
+	f.lookupDeadline, _ = ctx.Deadline()
 	if f.currentErr != nil {
 		return nil, f.currentErr
 	}
 	return f.views, nil
 }
 
-func (f *fakeApi) PublishSyncAnswer(context.Context, string, []model.UpdateAssignmentView) {
+func (f *fakeApi) PublishSyncAnswer(ctx context.Context, _ string, views []model.UpdateAssignmentView) error {
+	f.answerDeadline, _ = ctx.Deadline()
 	f.answers++
+	if len(views) > 0 {
+		f.first = append(f.first, views[0].Assignment.Component)
+	}
+	return f.answerErr
 }
 
 func (f *fakeApi) GrantDownload(_ context.Context, device, assignment string) (*model.Grant, error) {
@@ -360,6 +371,8 @@ func TestASyncIsAnsweredOncePerCooldown(t *testing.T) {
 	c.handle(context.Background(), msg(reportsSubject, sync))
 	c.handle(context.Background(), msg(reportsSubject, sync))
 	require.Equal(t, 1, api.answers, "the second sync inside the cooldown is not answered")
+	require.Zero(t, api.lookupDeadline)
+	require.Zero(t, api.answerDeadline, "one deadline would truncate a multi-component sync")
 	require.EqualValues(t, 1, counter(c, "rejected", rejectedThrottled))
 
 	// Another device is independent, and so is the same device after the cooldown.
@@ -372,13 +385,16 @@ func TestASyncIsAnsweredOncePerCooldown(t *testing.T) {
 
 func TestASyncGateIsBounded(t *testing.T) {
 	now := time.Unix(1000, 0)
-	g := syncGate{last: map[string]time.Time{}, cooldown: time.Second, now: func() time.Time { return now }}
+	g := syncGate{last: map[string]syncTurn{}, cooldown: time.Second, now: func() time.Time { return now }}
 	for i := range maxSyncGate {
-		require.True(t, g.allow(string(rune('a'+i%26))+time.Duration(i).String()))
+		_, ok := g.allow(string(rune('a'+i%26))+time.Duration(i).String(), 1)
+		require.True(t, ok)
 	}
-	require.False(t, g.allow("one-too-many"), "a full table refuses new devices rather than growing")
+	_, ok := g.allow("one-too-many", 1)
+	require.False(t, ok, "a full table refuses new devices rather than growing")
 	now = now.Add(2 * time.Second)
-	require.True(t, g.allow("one-too-many"), "expired entries are reclaimed")
+	_, ok = g.allow("one-too-many", 1)
+	require.True(t, ok, "expired entries are reclaimed")
 }
 
 func TestATransientFailureIsRetriedAndThenDeadLettered(t *testing.T) {
@@ -498,4 +514,55 @@ func TestReportsAreCountedByKind(t *testing.T) {
 	c.handle(context.Background(), msg(reportsSubject, progressBody("RECEIVED")))
 	require.EqualValues(t, 1, counter(c, "reports", "UNKNOWN_ASSIGNMENT/progress"))
 	require.EqualValues(t, 1, counter(c, "reports", "UNKNOWN_ASSIGNMENT/inventory"))
+}
+
+func TestTruncatedSyncRetriesInRotation(t *testing.T) {
+	api := &fakeApi{answerErr: context.DeadlineExceeded, views: make([]model.UpdateAssignmentView, 3)}
+	for i, k := range []string{"new", "middle", "old"} {
+		api.views[i].Assignment.Component = k
+	}
+	c, reg := newConsumerWithRegistry(t, api)
+	body := []byte(`{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`)
+	ack := &ackRecorder{}
+	send := func(n int) { c.handle(t.Context(), messaging.NewConsumedMessage(reportsSubject, body, n, nil, ack)) }
+	send(1)
+	require.Zero(t, ack.acks, "truncated sync acknowledged as complete")
+	send(2)
+	send(3)
+	require.Equal(t, []string{"new", "middle", "old"}, api.first)
+	require.Zero(t, ack.acks)
+	require.EqualValues(t, 3, handled(t, reg, core.ResultRetry))
+	send(messaging.MaxDeliver)
+	require.Equal(t, 1, ack.acks, "only exhaustion settles the truncated sync")
+	require.EqualValues(t, 1, handled(t, reg, core.ResultFailed))
+	api.answerErr = nil
+	send(1)
+	require.Equal(t, "middle", api.first[4], "a new sync lost the rotation")
+	require.EqualValues(t, 1, handled(t, reg, core.ResultOK))
+}
+
+type slowOffers struct{ fakeApi }
+
+func (*slowOffers) PublishSyncAnswer(ctx context.Context, _ string, _ []model.UpdateAssignmentView) error {
+	time.Sleep(messaging.AckWait + time.Second) // sleep-ok: simulate a full offer on the synctest clock
+	return ctx.Err()
+}
+
+func (*slowOffers) DeviceRosterChanged(ctx context.Context, _ string, _ bool) error {
+	time.Sleep(messaging.AckWait + time.Second) // sleep-ok: simulate a full offer on the synctest clock
+	return ctx.Err()
+}
+
+func TestLongOffersRenewAckWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &slowOffers{}
+		sync, a := holdtest.Msg(reportsSubject, []byte(`{"v":1,"kind":"sync","bootId":"b","config":{"haveRevision":0}}`), 1)
+		newConsumer(t, api).handle(t.Context(), sync)
+		enabled, b := holdtest.Msg("inst.acme.device-roster", rosterFact(t, "dev-1", true), 1)
+		rosterConsumerOver(api).handle(t.Context(), enabled)
+		for _, ack := range []*holdtest.Ack{a, b} {
+			require.GreaterOrEqual(t, ack.Progress.Load(), int32(2))
+			require.EqualValues(t, 1, ack.Acked.Load())
+		}
+	})
 }
