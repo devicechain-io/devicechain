@@ -426,7 +426,8 @@ func TestTheCertificateCredentialLimitHoldsUnderRacesOnPostgres(t *testing.T) {
 			if err == nil {
 				ok.Add(1)
 			} else {
-				assert.True(t, isInvalidRefusal(err), "unexpected failure %v", err)
+				var busy *DeviceBusyError
+				assert.True(t, isInvalidRefusal(err) || errors.As(err, &busy), "unexpected failure %v", err)
 			}
 		}(i)
 	}

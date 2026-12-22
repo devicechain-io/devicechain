@@ -68,7 +68,7 @@ func quarantineTestSetup(t *testing.T, f *provFixture, strict bool) (*quarantine
 		&DeviceTokenTombstone{}, &IntegrationUnregisteredDevice{},
 		&EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{},
 		&EntityAttribute{}, &AttributeGeneration{}, &Alarm{}, &EntityGroupMembership{},
-		&DeviceReplacement{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
+		&DeviceReplacement{}, &UnitReplacement{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
 	))
 	broker := &quarantineTestBroker{strict: strict, window: time.Hour}
 	now := time.Now().UTC().Truncate(time.Second)

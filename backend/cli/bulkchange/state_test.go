@@ -22,11 +22,11 @@ func stateUnservedSDL(t *testing.T) string {
 	if !found {
 		t.Fatal("the fleet state summary section marker is missing from the served schema")
 	}
-	_, after, found := strings.Cut(rest, "\n# Fleet operation readiness (deprecated)\n")
+	_, after, found := strings.Cut(rest, "\n# ")
 	if !found {
-		t.Fatal("the section after the fleet state summaries moved")
+		t.Fatal("the section after the fleet state summaries is missing")
 	}
-	sdl = before + "\n# Fleet operation readiness (deprecated)\n" + after
+	sdl = before + "\n# " + after
 	// The Query field, with the description above it and its arguments.
 	lines := strings.Split(sdl, "\n")
 	field := -1

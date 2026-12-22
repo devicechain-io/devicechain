@@ -48,14 +48,11 @@ func (api *Api) InitiateDeviceClaim(ctx context.Context, request *DeviceClaimIni
 		return nil, ErrClaimSecretEmpty
 	}
 
-	devices, err := api.DevicesByToken(ctx, []string{request.DeviceToken})
+	unit, err := deviceUnit(api.RDB.DB(ctx), request.DeviceToken)
 	if err != nil {
 		return nil, err
 	}
-	if len(devices) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	secretDigest, err := api.digestClaimSecret(devices[0].TenantId, request.ClaimSecret)
+	secretDigest, err := api.digestClaimSecret(unit.TenantId, request.ClaimSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -65,73 +62,60 @@ func (api *Api) InitiateDeviceClaim(ctx context.Context, request *DeviceClaimIni
 		return nil, err
 	}
 
-	existing, err := api.deviceClaimByDeviceId(ctx, devices[0].ID)
+	var queued ownershipQueued
+	existing := &DeviceClaim{}
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := AdmitUnit(tx, unit.ID, unit.UnitGeneration); err != nil {
+			return err
+		}
+		// Serialize even the absent-row case. Never upsert through Device.
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id = ?", unit.ID).Take(existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			*existing = DeviceClaim{DeviceId: unit.ID, Device: &unit.Device, ClaimSecretDigest: secretDigest, Status: string(ClaimStatusOpen), ExpiresAt: expiresAt}
+			return tx.Omit(clause.Associations).Create(existing).Error
+		}
+		if err != nil {
+			return err
+		}
+		existing.Device = &unit.Device
+		// A resale revokes the previous owner's edge in this same transaction.
+		if ClaimStatus(existing.Status) == ClaimStatusClaimed && existing.ClaimedByCustomerId.Valid {
+			if err := tx.Where(
+				"source_type = ? AND source_id = ? AND target_type = ? AND target_id = ?",
+				string(entity.TypeDevice), existing.DeviceId,
+				string(entity.TypeCustomer), uint(existing.ClaimedByCustomerId.Int64),
+			).Delete(&EntityRelationship{}).Error; err != nil {
+				return err
+			}
+		}
+		// SQLite ignores FOR UPDATE. Guard the write against the snapshot
+		// we used to revoke ownership, and roll that revoke back on conflict.
+		res := rdb.AdvancingFrom(tx, existing.UpdatedAt).Model(existing).Omit(clause.Associations).
+			Where("id = ? AND status = ? AND updated_at = ?", existing.ID, existing.Status, existing.UpdatedAt).
+			Updates(map[string]interface{}{
+				"claim_secret_digest":    secretDigest,
+				"claim_secret":           nil,
+				"status":                 string(ClaimStatusOpen),
+				"expires_at":             expiresAt,
+				"claimed_time":           sql.NullTime{},
+				"claimed_by_customer_id": sql.NullInt64{},
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrClaimNotOpen
+		}
+		// The prior owner's edge is gone: device-state is owed the device's new owners.
+		queued, err = queueOwnershipOnTx(tx, []uint{existing.DeviceId})
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if existing != nil {
-		// Reopening a CLAIMED claim is a resale. Revoke the prior owner's edge and
-		// reopen in one transaction (review #2): without the revoke the previous
-		// customer keeps ownership of a device they sold.
-		var queued ownershipQueued
-		err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			// The outer read only locates the row. Decide resale ownership from
-			// its current state while holding the row lock.
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(existing, existing.ID).Error; err != nil {
-				return err
-			}
-			if ClaimStatus(existing.Status) == ClaimStatusClaimed && existing.ClaimedByCustomerId.Valid {
-				if err := tx.Where(
-					"source_type = ? AND source_id = ? AND target_type = ? AND target_id = ?",
-					string(entity.TypeDevice), existing.DeviceId,
-					string(entity.TypeCustomer), uint(existing.ClaimedByCustomerId.Int64),
-				).Delete(&EntityRelationship{}).Error; err != nil {
-					return err
-				}
-			}
-			// SQLite ignores FOR UPDATE. Guard the write against the snapshot
-			// we used to revoke ownership, and roll that revoke back on conflict.
-			res := tx.Model(existing).Omit(clause.Associations).
-				Where("id = ? AND status = ? AND updated_at = ?", existing.ID, existing.Status, existing.UpdatedAt).
-				Updates(map[string]interface{}{
-					"claim_secret_digest":    secretDigest,
-					"claim_secret":           nil,
-					"status":                 string(ClaimStatusOpen),
-					"expires_at":             expiresAt,
-					"claimed_time":           sql.NullTime{},
-					"claimed_by_customer_id": sql.NullInt64{},
-				})
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				return ErrClaimNotOpen
-			}
-			// The prior owner's edge is gone: device-state is owed the device's new owners.
-			var err error
-			queued, err = queueOwnershipOnTx(tx, []uint{existing.DeviceId})
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
-		// The prior owner's edge is gone: the device's cached tracked set still lists it.
-		api.evictRelationshipSources(ctx, queued)
-		return existing, nil
-	}
-
-	created := &DeviceClaim{
-		DeviceId:          devices[0].ID,
-		Device:            devices[0],
-		ClaimSecretDigest: secretDigest,
-		Status:            string(ClaimStatusOpen),
-		ExpiresAt:         expiresAt,
-	}
-	// Never the association: the device (and its type) were read before this write.
-	if err := api.RDB.DB(ctx).Omit(clause.Associations).Create(created).Error; err != nil {
-		return nil, err
-	}
-	return created, nil
+	// The prior owner's edge is gone: the device's cached tracked set still lists it.
+	api.evictRelationshipSources(ctx, queued)
+	return existing, nil
 }
 
 // errNoClaimSecretKey refuses a claim carrying a secret when no EnrollmentKeys is wired:
@@ -246,12 +230,22 @@ func evaluateDeviceClaim(key *credential.DeviceSecretKey, claim *DeviceClaim, pr
 // still redeemable. evaluateDeviceClaim is kept as a fast pre-check for clear
 // errors; the CAS is what enforces the invariant.
 func (api *Api) ClaimDevice(ctx context.Context, request *DeviceClaimRequest, now time.Time) (*EntityRelationship, error) {
-	claim, err := api.DeviceClaimByDeviceToken(ctx, request.DeviceToken)
+	unit, err := deviceUnit(api.RDB.DB(ctx), request.DeviceToken)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrClaimNotFound
 		}
 		return nil, err
+	}
+	claim, err := api.deviceClaimByDeviceId(ctx, unit.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrClaimNotFound
+		}
+		return nil, err
+	}
+	if claim == nil {
+		return nil, ErrClaimNotFound
 	}
 	state, err := api.claimSecretOf(ctx, claim)
 	if err != nil {
@@ -301,13 +295,16 @@ func (api *Api) ClaimDevice(ctx context.Context, request *DeviceClaimRequest, no
 				return err
 			}
 		}
+		if err := AdmitUnit(tx, unit.ID, unit.UnitGeneration); err != nil {
+			return err
+		}
 		// 🔴 THE REDEMPTION IS WRITTEN AGAINST THE SECRET IT WAS VERIFIED AGAINST. The compare-and-set
 		// holds both secret columns to what was read, so a re-open that lands between the
 		// verification and this write (a new pod's, or an old pod's) leaves zero rows affected and
 		// the superseded secret spends nothing. It also stores the digest that was verified and
 		// clears the plaintext, which is how a claim an old pod opened is converted by being used.
 		// The claim was read with its device: never written back (see InitiateDeviceClaim).
-		cas := tx.Model(claim).Omit(clause.Associations).Where("id = ? AND status = ?", claim.ID, string(ClaimStatusOpen))
+		cas := tx.Model(claim).Omit(clause.Associations).Where("id = ? AND status = ? AND updated_at = ?", claim.ID, string(ClaimStatusOpen), claim.UpdatedAt)
 		if state.storedDigest.Valid {
 			cas = cas.Where("claim_secret_digest = ?", state.storedDigest.String)
 		} else {
@@ -398,7 +395,7 @@ func (api *Api) CancelDeviceClaim(ctx context.Context, deviceToken string) (bool
 		return false, err
 	}
 	res := api.RDB.DB(ctx).Model(claim).Omit(clause.Associations).
-		Where("id = ? AND status = ?", claim.ID, string(ClaimStatusOpen)).
+		Where("id = ? AND status = ? AND updated_at = ?", claim.ID, string(ClaimStatusOpen), claim.UpdatedAt).
 		Update("status", string(ClaimStatusCanceled))
 	if res.Error != nil {
 		return false, res.Error

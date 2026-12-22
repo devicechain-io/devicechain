@@ -287,6 +287,10 @@ func previewConfigurationAttribute(db *gorm.DB, attr *EntityAttribute) error {
 		attr.EntityType, attr.EntityId, attr.Scope, attr.AttrKey).Find(&attrs).Error; err != nil {
 		return err
 	}
+	return previewConfigurationDocument(declared, attrs, attr)
+}
+
+func previewConfigurationDocument(declared []ConfigurationKey, attrs []*EntityAttribute, attr *EntityAttribute) error {
 	doc, err := BuildConfigurationDocument(declared, append(attrs, attr))
 	if err != nil {
 		return err

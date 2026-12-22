@@ -129,7 +129,12 @@ func (c *Coordinator) resolveOwner(ctx context.Context, v cr.Census, p cj.Activa
 		return o, errActivationFenced
 	}
 	db := c.store.sys(ctx)
-	if _, err := cj.VerifyOwnerEndorsement(b, target.Endorsement, c.keys.CollectorKeys(db).Live, time.Now()); err != nil {
+	// Every later check of this endorsement uses the database clock too.
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return o, err
+	}
+	if _, err := cj.VerifyOwnerEndorsement(b, target.Endorsement, c.keys.CollectorKeys(db).Live, now); err != nil {
 		return o, err
 	}
 	o.AbortTarget = target

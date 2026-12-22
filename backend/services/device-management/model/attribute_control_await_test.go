@@ -22,7 +22,7 @@ func pendingAttributeRead(api *Api, tx *gorm.DB) *attributeControlRead {
 func heldCoverage(holder string, lease time.Duration) *ControlCoverage {
 	device := &ControlDeviceCoverage{}
 	if holder != "" {
-		device.Claims = []ControlClaim{{Token: "hold", HolderRef: holder, HolderKind: ControlHolderPrincipal,
+		device.Claims = []*ControlClaim{{Token: "hold", HolderRef: holder, HolderKind: ControlHolderPrincipal,
 			Class: string(control.ClassManual), Purpose: string(control.PurposeHold), Points: []byte(pointsAll), LeaseUntil: time.Now().Add(lease)}}
 	}
 	return &ControlCoverage{At: time.Now(), Devices: map[uint]*ControlDeviceCoverage{1: device}}
