@@ -30,6 +30,11 @@ var firstIssuer = issuerBoot{"pod", "boot1"}
 func issuerPG(t *testing.T) (issuerStore, context.Context, cj.ActivationProof) {
 	t.Helper()
 	e := newPGRollouts(t, 1)
+	return registerIssuerPG(t, e), e.ctx(), issuerProof(e.tenant)
+}
+
+func registerIssuerPG(t *testing.T, e *pgRollouts) issuerStore {
+	t.Helper()
 	db := e.mgr.DB(core.WithSystemContext(t.Context()))
 	var major string
 	require.NoError(t, db.Raw("SELECT (current_setting('server_version_num')::int / 10000)::text").Scan(&major).Error)
@@ -40,7 +45,7 @@ func issuerPG(t *testing.T) (issuerStore, context.Context, cj.ActivationProof) {
 	require.NoError(t, db.Exec("TRUNCATE control_issuer_boots,control_issuer_fences,control_issuer_receipts,control_issuer_work").Error)
 	s := issuerStore{db: e.mgr, enabled: true}
 	require.NoError(t, s.register(t.Context(), firstIssuer, ""))
-	return s, e.ctx(), issuerProof(e.tenant)
+	return s
 }
 
 func (s issuerStore) report(t *testing.T, ctx context.Context, p cj.ActivationProof, g int64, b issuerBoot) issuerIdle {
