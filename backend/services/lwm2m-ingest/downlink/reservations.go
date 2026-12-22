@@ -64,6 +64,11 @@ var errSendWindow = errors.New("the send authorization ended first")
 // exchange started. Otherwise nothing was sent, or nobody knows yet whether
 // the begin committed, and this dispatch must not be tried again as it stands.
 func (d *Dispatcher) dispatchReserved(ctx context.Context, tenant, device, token, name, previousNonce string, site handoff.Site) bool {
+	// Adapter reservations are unqualified in v2.0. Even a mistakenly
+	// wired reservation client must not bypass the two CD route fences.
+	if d.fenceCommands {
+		return false
+	}
 	r := d.reservations
 	if r.client == nil || r.proofs == nil || r.outbox == nil || r.singleDatagram == nil {
 		log.Error().Msg("LwM2M dispatch reservations require command-delivery, a proof and settlement client, and single-datagram CoAP")

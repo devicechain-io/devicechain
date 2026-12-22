@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	piondtls "github.com/pion/dtls/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	dtlsserver "github.com/plgd-dev/go-coap/v3/dtls/server"
@@ -36,6 +37,7 @@ import (
 	"github.com/plgd-dev/go-coap/v3/message/codes"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
+	"github.com/plgd-dev/go-coap/v3/net/blockwise"
 	"github.com/plgd-dev/go-coap/v3/net/monitor/inactivity"
 	"github.com/plgd-dev/go-coap/v3/options"
 	udpclient "github.com/plgd-dev/go-coap/v3/udp/client"
@@ -113,6 +115,10 @@ type RouteMount func(*mux.Router) error
 // that. A bad bind address, listener construction, or mount fails here so a
 // misconfiguration crashes startup rather than a silent non-serving pod.
 func New(cfg Config, metrics Metrics, mounts ...RouteMount) (*Server, error) {
+	return newServer(cfg, metrics, control.Enforced, mounts...)
+}
+
+func newServer(cfg Config, metrics Metrics, fenceCommands bool, mounts ...RouteMount) (*Server, error) {
 	if cfg.MaxSessions < 1 {
 		return nil, fmt.Errorf("server: MaxSessions must be >= 1 (got %d)", cfg.MaxSessions)
 	}
@@ -147,6 +153,11 @@ func New(cfg Config, metrics Metrics, mounts ...RouteMount) (*Server, error) {
 		options.WithErrors(func(err error) {
 			log.Debug().Err(err).Msg("LwM2M CoAP/DTLS transport error (a handshake refusal or a transport-level error).")
 		}),
+	}
+	if fenceCommands {
+		// A Block1/Block2 follow-up would bypass the dispatcher's next
+		// confirmation. go-coap configures this per session, not per Do.
+		opts = append(opts, options.WithBlockwise(false, blockwise.SZX1024, 0))
 	}
 	if cfg.HandshakeTimeout > 0 {
 		// Bound a single DTLS handshake so a stalled or half-open handshake cannot pin a
