@@ -13,6 +13,7 @@ order: 10
   - Before v2.0 `dcctl install`, reconcile any DeviceChain Helm release that lacks a live Instance declaration. Install stops if any lack one.
   - Once the preparations below are complete, run v2.0 `dcctl install`, then `dcctl upgrade` for each `dcctl`-managed instance. Finish the upgrade before enabling or disabling areas. Instances originally installed with Helm follow the [existing Helm installation procedure](#chart-only-upgrade). If the upgrade stalls, follow the [pending release recovery procedure](#v1170-before-upgrade) to recover forward. For a direct Helm upgrade, leave `--atomic` off.
   - When adding device-state to an instance, set `functionalAreas.device-state.config.projection.deviceAffinity: 'off'` in the values file for that upgrade. With affinity enabled, the upgrade refuses to add device-state if its Deployment is absent.
+  - If you maintain custom NATS permissions for MQTT 5 Preview, update them before upgrading. Allow the MQTT 5 listener to publish to `$DC.<instanceId>.mqtt5-policy.v1` and device-management to subscribe to it. Deny both on the legacy shared login if it is still present. `dcctl` updates these permissions on managed brokers. The MQTT 5 downlink control check remains off in this build.
   - If an upgrade reports missing MQTT 5 Preview login Secrets, restore them from backup before retrying. If first activation stopped before writing them, restore the broker configuration from before activation, then retry.
 
 ## es
@@ -25,6 +26,7 @@ order: 10
   - Antes de ejecutar `dcctl install` con v2.0, reconcilia las versiones de Helm de DeviceChain que carezcan de una declaración de Instance activa. La instalación se detiene si falta alguna.
   - Cuando termines los preparativos que se indican a continuación, ejecuta `dcctl install` con v2.0 y luego `dcctl upgrade` para cada instancia gestionada con `dcctl`. Completa la actualización antes de habilitar o deshabilitar áreas. Si la instancia se instaló originalmente con Helm, sigue el [procedimiento para instalaciones existentes de Helm](#chart-only-upgrade). Si la actualización se atasca, sigue el [procedimiento de recuperación de una actualización pendiente](#v1170-before-upgrade) para completarla. Si actualizas directamente con Helm, deja `--atomic` desactivado.
   - Al añadir device-state a una instancia, configura `functionalAreas.device-state.config.projection.deviceAffinity: 'off'` en el archivo de valores para esa actualización. Con la afinidad activa, la actualización rechaza añadir device-state si falta su Deployment.
+  - Si mantienes permisos personalizados de NATS para la versión preliminar de MQTT 5, actualízalos antes de actualizar la instancia. Permite que el receptor de MQTT 5 publique en `$DC.<instanceId>.mqtt5-policy.v1` y que device-management se suscriba. Deniega ambas operaciones a la cuenta compartida antigua si aún existe. `dcctl` actualiza estos permisos en los brokers que gestiona. La comprobación de control de los mensajes que se envían a los dispositivos por MQTT 5 sigue desactivada en esta versión.
   - Si una actualización indica que faltan los Secrets de acceso de la versión preliminar de MQTT 5, restáuralos desde una copia de seguridad antes de reintentar. Si la primera activación se interrumpió antes de guardarlos, restaura la configuración del agente de mensajería anterior a la activación y vuelve a intentarlo.
 
 ## zh-CN
@@ -37,4 +39,5 @@ order: 10
   - 运行 v2.0 的 `dcctl install` 前，请协调处理缺少现行 Instance 声明的 DeviceChain Helm 发行实例。任何发行实例缺少声明都会导致安装停止。
   - 完成下文的准备工作后，先运行 v2.0 的 `dcctl install`，再对每个由 `dcctl` 管理的实例运行 `dcctl upgrade`。请完成升级后再启用或停用功能领域。最初通过 Helm 安装的实例应遵循[现有 Helm 安装的升级流程](#chart-only-upgrade)。如果升级停滞，请按[恢复未完成升级的流程](#v1170-before-upgrade)继续升级。如果直接使用 Helm 升级，请保持 `--atomic` 关闭。
   - 为实例添加 device-state 时，请在本次升级的 values 文件中设置 `functionalAreas.device-state.config.projection.deviceAffinity: 'off'`。启用亲和性时，如果缺少 device-state 的 Deployment，升级会拒绝添加该功能领域。
+  - 如果为 MQTT 5 预览版维护自定义 NATS 权限，请在升级前更新权限。允许 MQTT 5 监听器向 `$DC.<instanceId>.mqtt5-policy.v1` 发布消息，并允许 device-management 订阅该主题。如果旧的共享登录账号仍存在，请禁止该账号在此主题上发布和订阅。`dcctl` 会更新其管理的消息代理上的这些权限。此版本的 MQTT 5 下行控制检查仍处于关闭状态。
   - 如果升级报告缺少 MQTT 5 预览版的登录 Secret，请从备份恢复后重试。如果首次启用在写入这些 Secret 前中断，请先恢复启用前的消息代理配置，再重试。
