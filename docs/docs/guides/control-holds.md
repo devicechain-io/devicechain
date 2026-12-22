@@ -4,7 +4,7 @@ title: Control holds
 
 # Control holds
 
-A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. Pending holds and enforcement are in Preview.
+A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. The GraphQL schema exposes Preview fields for pending holds. This release records holds immediately and creates no pending holds.
 
 :::warning A hold records. It refuses nothing in this release.
 
@@ -156,6 +156,6 @@ The journal records the claim decision and the actual enqueue or committed attri
 
 ## Check tenant readiness {#control-readiness}
 
-With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on. Enforcement is off, so placing a hold records it immediately. The Preview pending-hold fields are present in the schema, and no pending holds are created yet. Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
+With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on. Enforcement is off in this release. Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
 
 The writer inventory stays off in supported installations. `dcctl` rejects both `true` and `false` for `claimReadinessCensus.enabled` in `--values` files. Omit the key. Without an inventory, readiness cannot rule out older writers. A hold in SHADOW does not block operations.

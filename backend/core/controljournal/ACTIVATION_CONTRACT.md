@@ -746,11 +746,14 @@ and release. Enforcing owners refuse legacy claims and excluded handoffs
 even if the route is configured later. A route the coordinator does not
 recognize, or one reported by the wrong owner, blocks as `ROUTE_UNRECOGNIZED`.
 
-A return to SHADOW is not unconditional. Once an activation is released, a
-lost exclusion does not stop the return. While the activation is still open it
-does: the coordinator refuses every further step, and the requested return
-waits behind that operation. It starts only when every exclusion is proven
-again, or through a signed ABORT once the owners can apply one (see below).
+Before COMMIT, lost exclusion stops ENFORCE. A queued return waits for
+exclusion to be proved again or for a signed ABORT and both readbacks.
+After COMMIT, loss of exclusion or writer participation fences the tenant
+even if ENFORCE already completed. Only the committed operation can finish
+under [both durable delivery holds](DELIVERY_HOLD.md), with qualified
+writers and its original proof and RELEASE. A queued SHADOW return then
+runs under the same placement fence. Both SHADOW releases and both verified
+lifts are required to clear it.
 
 The MQTT 5 listener asks device-management for the tenant's mode before it
 writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
