@@ -104,7 +104,7 @@ on:
         required: false
         default: ''
       baseline:
-        description: 'Release to upgrade FROM. Leave empty to derive it: the highest stable tag below the target.'
+        description: 'Release to upgrade FROM. Leave empty to derive it from published stable releases.'
         required: false
         default: ''
   # Reusable entry point for release.yml. Input names match workflow_dispatch so
@@ -497,7 +497,7 @@ jobs:
       # v0.11.0 -> v0.13.0 and report a green upgrade for a hop no release note
       # ever claimed, while the hop that WAS claimed went untested.
       #
-      # The rule: the highest STABLE tag strictly below the target. A prerelease
+      # The rule: the highest published STABLE tag strictly below the target, if given. A prerelease
       # target is reduced to its own stable version first, so v0.12.0-rc.1 drills
       # from v0.11.0 -- the release an operator is actually on -- rather than from
       # some earlier candidate of the release being cut.
@@ -549,9 +549,8 @@ jobs:
           # operator would be upgrading from.
           if [ "$DC_UPGRADE_IMAGES" = "build" ]; then
             # The newest stable TAG is not yet a release anyone can pull: its images and its
-            # GitHub release land after the tag. hack/pick-upgrade-baseline.sh skips (and says so)
-            # a tag whose release is unpublished and FAILS when publication cannot be read or
-            # nothing published remains. The release path below is untouched.
+            # GitHub release land after the tag. The picker reads the complete release
+            # list before deciding which stable tag can be pulled.
             baseline="$(printf '%s\n' "$stable" | hack/pick-upgrade-baseline.sh)"
             echo "Baseline (newest published stable, build path): $baseline"
           else
@@ -561,15 +560,16 @@ jobs:
             }
             # Strip any prerelease segment: an rc drills from the previous STABLE.
             target="${DC_UPGRADE_TAG%%-*}"
-            baseline=""
+            eligible=()
             while read -r t; do
               [ "$t" = "$target" ] && break
-              baseline="$t"
+              eligible+=("$t")
             done < <(printf '%s\n%s\n' "$stable" "$target" | sort -V -u)
-            [ -n "$baseline" ] || {
+            [ "${#eligible[@]}" -gt 0 ] || {
               echo "::error::no stable release below $target, so there is no upgrade to drill. Tags seen: $(echo "$stable" | tr '\n' ' ')"
               exit 1
             }
+            baseline="$(printf '%s\n' "${eligible[@]}" | hack/pick-upgrade-baseline.sh)"
             echo "Baseline (derived, upgrading to $DC_UPGRADE_TAG): $baseline"
           fi
           echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
@@ -623,7 +623,9 @@ jobs:
             exit 1
           fi
           case "$mode" in
-            data|recreate) ;;
+            # Recreate measures the upgrade command's refusal, including on old CRDs.
+            data) hack/pick-upgrade-baseline.sh --check-crd "${DC_BASELINE_TAG:?}" ;;
+            recreate) ;;
             *)
               echo "::error::the rig resolved the drill mode to '$mode', which is neither"
               echo "'data' nor 'recreate'. Every step below is conditional on it, so an"
