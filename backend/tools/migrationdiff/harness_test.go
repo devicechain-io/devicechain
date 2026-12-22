@@ -24,7 +24,7 @@ func TestMigrationDiffHarnessHost(t *testing.T) {
 		{"override", "postgres.example.test", "postgres.example.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), tc.override)
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), tc.override)
 			out, err := cmd.CombinedOutput()
 			// The stub ends verify when it reaches the integration tests.
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 99 {
@@ -77,7 +77,7 @@ func TestReplayPartRequiresLiveSummary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "outputs")
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", tc.part)
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", tc.part)
 			cmd.Env = append(cmd.Environ(), "NO_REPLAY_SUMMARY="+tc.suppress, "REPLAY_STATUS="+tc.status, "GITHUB_OUTPUT="+output)
 			log, err := cmd.CombinedOutput()
 			data, readErr := os.ReadFile(output)
@@ -127,7 +127,7 @@ func TestReplayWorkers(t *testing.T) {
 			output := filepath.Join(dir, "outputs")
 			summary := filepath.Join(dir, "summary")
 			report := filepath.Join(dir, "reports")
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", migrationDiffHostFixture, "bash", filepath.ToSlash(scriptPath), "", "replay")
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "replay")
 			cmd.Env = append(cmd.Environ(), "WORKER_FIXTURE="+filepath.ToSlash(dir), "WORKER_PLANT="+tc.plant,
 				"GITHUB_OUTPUT="+filepath.ToSlash(output), "GITHUB_STEP_SUMMARY="+filepath.ToSlash(summary),
 				"MDIFF_REPORT_DIR="+filepath.ToSlash(report))
@@ -235,6 +235,17 @@ func TestMigrationProgressWritesBeforeThePhaseEnds(t *testing.T) {
 	if !regexp.MustCompile("^" + start + timestamp + label + "end 123 reapply migration\n$").Match(out) {
 		t.Errorf("after the phase, got %q, want timestamped start and end markers", out)
 	}
+}
+
+// hostFixtureCommand runs the fixture with these arguments. It goes through a file: Git Bash cuts
+// a -c script of this size short.
+func hostFixtureCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fixture.sh")
+	if err := os.WriteFile(path, []byte(migrationDiffHostFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
 }
 
 const migrationDiffHostFixture = `
