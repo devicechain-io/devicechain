@@ -13,6 +13,9 @@ variables {
   login_password_bcrypts = {
     "dc-broker-admin-g1" = "$2a$10$brokeradminbrokeradminbUABCDEFGHIJKLMNOPQRSTUVWXYZ012"
   }
+  # The one addition since that release: every broker projects its pod UID. It is cut out
+  # of the rendered bytes, so any other difference still changes the hash.
+  pod_uid_patch = "  - \"op\": \"add\"\n    \"path\": \"/env/-\"\n    \"value\":\n      \"name\": \"DC_BROKER_POD_UID\"\n      \"valueFrom\":\n        \"fieldRef\":\n          \"fieldPath\": \"metadata.uid\"\n"
   service_users = <<-EOT
     {"APP": {
       "dc_service": {"publish": {"deny": ["*.*.devices.*.events"]}},
@@ -28,7 +31,7 @@ run "fresh_off_has_no_preview_accounts" {
   # by the v1.13.0-rc.4 module with the same inputs, except the broker-admin fixture hash, which was lengthened to a
   # complete bcrypt hash (the module now refuses a malformed one); the validation does not touch the rendered bytes.
   assert {
-    condition     = sha256(helm_release.nats.values[0]) == "fdca9b20e259595a91e8a7d9342a22e636d5d7ff0587b077d76892ad1c47d585"
+    condition     = sha256(replace(helm_release.nats.values[0], var.pod_uid_patch, "")) == "fdca9b20e259595a91e8a7d9342a22e636d5d7ff0587b077d76892ad1c47d585"
     error_message = "The broker chart values with Preview off differ from v1.13.0-rc.4."
   }
 
@@ -46,7 +49,7 @@ run "upgrade_off_keeps_shared_app_grant" {
   }
 
   assert {
-    condition     = sha256(helm_release.nats.values[0]) == "b408e2a291e0c0e4946cc5232044fe9e158d111d8b21a9bc11dc43972b6b92b2"
+    condition     = sha256(replace(helm_release.nats.values[0], var.pod_uid_patch, "")) == "b408e2a291e0c0e4946cc5232044fe9e158d111d8b21a9bc11dc43972b6b92b2"
     error_message = "The broker chart values for a shared-login upgrade with Preview off differ from v1.13.0-rc.4."
   }
 

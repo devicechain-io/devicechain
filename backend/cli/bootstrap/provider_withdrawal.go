@@ -47,7 +47,7 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 		return nil
 	}
 	if s.Operation.Kind != "install" && !uninstall || s.Operation.Request != o.Request || uninstall && o.Operation != "uninstall" {
-		return s.Operation.conflict()
+		return s.conflict()
 	}
 	if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || s.Operation.Target == "" {
 		return errReceipt
