@@ -111,7 +111,13 @@ export function DateTimeField({
   const hint = 'YYYY-MM-DD HH:MM';
   const close = () => { setOpen(false); trigger.current?.focus(); };
 
-  return <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+  return <div onKeyDown={(event) => {
+    if (open && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  }} style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
     <div style={{ display: 'flex', alignItems: 'stretch', gap: 5 }}>
       <TextField {...props} value={draft ?? formatted} autoComplete="off" spellCheck={false}
         placeholder={hint} aria-describedby={id}
@@ -199,13 +205,7 @@ function Calendar({ anchor, id, labels, locale, value, min, max, choose, close }
   }
 
   return <div ref={panel} style={{ ...popupStyle, padding: 8, width: '100%', marginBlock: 4, fontSize: 13 }}>
-    <div role="dialog" id={id} aria-labelledby={`${id}-month`} onKeyDown={(event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
-    }} onBlur={(event) => {
+    <div role="dialog" id={id} aria-labelledby={`${id}-month`} onBlur={(event) => {
       const next = event.relatedTarget;
       if (next && next !== anchor && !event.currentTarget.contains(next)) close();
     }}>

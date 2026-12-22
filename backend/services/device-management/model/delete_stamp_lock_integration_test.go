@@ -139,8 +139,8 @@ func deletedTimeOf(t *testing.T, api *Api, ctx context.Context, etype, token str
 // device's history from reads by that token. A writer that commits a roster change to the device
 // after the deletion was stamped but before the delete reached the row would date that fact past
 // the deletion of a device nobody re-created. With the row locked first, the writer either
-// committed before the stamp was taken (its time is earlier, on the same clock) or finds no row
-// and emits nothing.
+// committed before the stamp was taken (its time is earlier, on the same clock), or finds no row
+// or is refused, and emits nothing.
 func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -151,6 +151,7 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 			_, err := api.UpdateDevice(ctx, token, &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 			return err
 		}},
+		// It never waits for a device, so nothing matches: the hook waits for it to return.
 		{"a type re-point", `UPDATE %"devices" SET%`, func(api *Api, ctx context.Context, _ string) error {
 			_, err := api.UpdateDeviceType(ctx, "pump", &DeviceTypeUpdateRequest{
 				ProfileToken: dcgraphql.OptionalString{Set: true, Value: strp("other-profile")}})
@@ -180,13 +181,16 @@ func TestADeviceDeleteLocksTheDeviceBeforeItStampsTheDeletion(t *testing.T) {
 					"a roster fact dated %s outlives a deletion stamped %s: the device was changed after its deletion was stamped",
 					fact.ExpectedSince, deletedTime)
 			}
-			// And how it holds here: the writer started after the stamp, so it waited for the
-			// delete and found no device — the disable has nothing to update, and the re-point
-			// moves a type with no devices left, so neither rosters the token.
+			// And how it holds here: the writer started after the stamp, so the delete had the
+			// row. The disable waited for the delete and found no device to update. The re-point
+			// holds the type by then, so it does not wait for a device: it is refused at once, and
+			// once the delete has committed the same call moves a type with no devices left.
+			// Neither rosters the token.
 			if tc.name == "a disable" {
 				require.True(t, errors.Is(werr, gorm.ErrRecordNotFound), "the disable was not locked out: %v", werr)
 			} else {
-				require.NoError(t, werr)
+				require.ErrorIs(t, werr, errDeviceOfTypeBusy, "the re-point was not refused for the device the delete holds")
+				require.NoError(t, tc.writer(api, ctx, token), "the retry after the delete committed")
 			}
 			require.Empty(t, roster.forToken(token), "a writer locked out by the delete still rostered the device")
 		})

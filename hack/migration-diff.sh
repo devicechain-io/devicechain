@@ -387,12 +387,26 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 112 37 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 113 38 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
+    exit 1
+  }
+  # TestFleetPGAdoptionKeyBindRefusesLoggedParameters exercises a successful
+  # bind and a denied set_config on a restricted login. Require evidence of
+  # both in this disposable server's output. Never echo the log itself.
+  docker logs "$CONTAINER" 2>&1 | awk '
+    /adoption-key-that-must-not-reach-a-log/ { leaked = 1 }
+    /SELECT pg_catalog[.]set_config.*devicechain[.]adoption_key/ {
+      if (/LOG:.*execute /) executed = 1
+      if (/STATEMENT:/) failed = 1
+    }
+    END { exit (leaked || !executed || !failed) }
+  ' || {
+    echo "adoption key log check failed: leaked canary or missing execution/error evidence" >&2
     exit 1
   }
 }
@@ -519,7 +533,17 @@ stage_claims_journal() {
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
       ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
       ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
-      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
+      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres \
+      ClaimsV20DMRouteExclusionPostgres ClaimsV20DMRouteClosureWaitsForWriterPostgres ClaimsV20DMRouteClosureWaitsForDeliveryPostgres \
+      ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres \
+      ClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres ClaimsV20DMRouteDeletedTypeStaysDeletedPostgres \
+      ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres \
+      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
+      ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres \
+      ClaimsV20DMReviewNeverOutlivesItsProfilePostgres ClaimsV20DMOrphanRepairPostgres ClaimsV20DMTypeRepointsDoNotDeadlockPostgres \
+      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres \
+      ClaimsV20DMRetypeFromADeletedSourceIsStalePostgres ClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres \
+      ClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres ClaimsV20DMRestoredProfileIsNotPassedOverPostgres ClaimsV20DMLateRestoredProfileVictimIsStalePostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1

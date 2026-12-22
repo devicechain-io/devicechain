@@ -19,6 +19,7 @@
 
 import { useId, useMemo, type ReactNode } from 'react';
 
+import { firstActivation } from '../command-attempt';
 import {
   css,
   FIT_MIN_FONT_PX,
@@ -64,6 +65,7 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
     [commandName, parameterSchema, parameter],
   );
   const sender = useCommandSender(
+    widget,
     actions,
     data.deviceToken,
     commandName,
@@ -72,6 +74,7 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
   const review = useCommandReview({
     enabled: optBoolean(widget.options, 'confirmBeforeSend'),
     widget, deviceToken: data.deviceToken, commandName, commandLabel, actions,
+    actionScope: sender.scope,
     canSend: binding.ok && sender.canSend && !sender.pending,
     parameters: binding.ok ? binding.sent : [],
     dispatch: ({ payload, value }: { payload: string; value: boolean }) => sender.send(payload, value),
@@ -175,7 +178,7 @@ function ToggleBody({
               type="button"
               disabled={disabled}
               aria-busy={sender.pending}
-              onClick={() => sendValue(v)}
+              onClick={firstActivation(() => sendValue(v))}
               style={{
                 flex: '1 1 0',
                 minHeight: TOUCH_TARGET_PX,
@@ -203,7 +206,7 @@ function ToggleBody({
           aria-describedby={sender.readOnlyReason ? `${captionId} ${readOnlyId(captionId)}` : captionId}
           aria-busy={sender.pending}
           disabled={disabled}
-          onClick={() => sendValue(!checked)}
+          onClick={firstActivation(() => sendValue(!checked))}
           style={{
             display: 'flex',
             alignItems: 'center',
