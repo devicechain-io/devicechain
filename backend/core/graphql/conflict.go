@@ -12,7 +12,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/credbinding"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/limit"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -33,8 +32,13 @@ const CodeNotFound = "NOT_FOUND"
 // (auth.ForbiddenReason; today only SCOPE_UNSUPPORTED). See answerIntegrity.
 const CodeForbidden = "FORBIDDEN"
 
-// errAborted answers a write PostgreSQL aborted for a concurrent one. See answerIntegrity.
-var errAborted = rdb.NewStaleWriteError("the record")
+// A write PostgreSQL aborted for a concurrent one is answered as rdb.StaleWriteError answers a
+// lost update. Restated here because core/rdb's own tests link this package.
+// See answerIntegrity.
+const (
+	codeStaleWrite = "STALE_WRITE"
+	abortedMessage = "the record was modified by another writer; reload and try again"
+)
 
 // answerIntegrity gives every resolver error whose chain holds an integrity refusal its
 // code — CONFLICT for a taken unique value, REFERENCE_VIOLATION for a refused reference
@@ -112,11 +116,11 @@ func answerIntegrity(errs []*gqlerrors.QueryError) {
 			chosen, _, _ = integrity.Answer(class)
 		} else if conflict.Is(err) {
 			chosen = conflict.Code
-		} else if rdb.IsTransactionConflict(err) {
-			chosen, _ = errAborted.Extensions()["code"].(string)
+		} else if integrity.Aborted(err) {
+			chosen = codeStaleWrite
 			if _, set := qe.Extensions["code"]; !set {
 				log.Warn().Err(err).Msg("a write was aborted for a concurrent one and answered STALE_WRITE")
-				qe.Message = errAborted.Error()
+				qe.Message = abortedMessage
 			}
 		} else if errors.Is(err, gorm.ErrRecordNotFound) {
 			chosen = CodeNotFound

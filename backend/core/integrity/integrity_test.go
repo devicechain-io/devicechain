@@ -52,6 +52,18 @@ func TestPostgresClassification(t *testing.T) {
 	}
 }
 
+func TestAbortedIsOnlyATransactionThatLostARace(t *testing.T) {
+	for _, code := range []string{"40P01", "40001"} {
+		assert.True(t, integrity.Aborted(fmt.Errorf("w: %w", pg(code))), code)
+		assert.True(t, integrity.Aborted(errors.Join(errors.New("other"), pg(code))), code)
+	}
+	for _, code := range []string{"40002", "55P03", "57014", "23505", ""} {
+		assert.False(t, integrity.Aborted(pg(code)), code)
+	}
+	assert.False(t, integrity.Aborted(nil))
+	assert.False(t, integrity.Aborted(errors.New("deadlock detected (SQLSTATE 40P01)")), "the TYPE is matched")
+}
+
 // coded mimics the SQLite driver's error shape from the WRONG package: a constraint
 // Code() alone must not make an error a violation.
 type coded struct{ code int }
