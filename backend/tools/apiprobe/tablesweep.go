@@ -450,6 +450,7 @@ var tableSweepExemptions = map[string]string{
 	"device-management.control_activation_undo":       "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
 	"device-management.control_activation_aborts":     "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
 	"device-management.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
+	"device-management.control_route_exclusions":      "Only the owner's route closure writes it, and nothing serves that operation yet. The purge drill seeds this table.",
 	"device-management.control_activation_releases":   "DM release proofs require signed coordinator authorization. Ordinary configuration writes cannot release a tenant.",
 	"device-management.control_hold_intents": "a control hold waiting for commands already being sent to finish. " +
 		"A row exists only while a tenant is enforced, and this release enforces nothing.",
