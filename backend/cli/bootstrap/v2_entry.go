@@ -377,15 +377,9 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 	if nodeName == "" {
 		return fmt.Errorf("has no node to verify the running image's platform")
 	}
-	platform, known := platforms[nodeName]
-	if !known {
-		node, err := typed.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
-		}
-		info := node.Status.NodeInfo
-		platform = info.OperatingSystem + "/" + info.Architecture
-		platforms[nodeName] = platform
+	platform, err := runningNodePlatform(ctx, typed, nodeName, platforms)
+	if err != nil {
+		return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
 	}
 	child, err := artifact.IndexChild(platform)
 	if err != nil {
@@ -395,6 +389,23 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 		return fmt.Errorf("has running image digest %q; expected index %s or child %s for node platform %s", digest, artifact.Digest, child, platform)
 	}
 	return nil
+}
+
+func runningNodePlatform(ctx context.Context, typed kubernetes.Interface, name string, platforms map[string]string) (string, error) {
+	if platform, known := platforms[name]; known {
+		return platform, nil
+	}
+	node, err := typed.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	info := node.Status.NodeInfo
+	platform := ""
+	if info.OperatingSystem != "" && info.Architecture != "" {
+		platform = info.OperatingSystem + "/" + info.Architecture
+	}
+	platforms[name] = platform
+	return platform, nil
 }
 
 func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) error {

@@ -91,6 +91,8 @@ Keep the operator and finalizer Secrets out of workloads. `dcctl` creates the se
 
 ## Check before installing {#preflight}
 
+Grant the Kubernetes identity running `dcctl` cluster-wide `get` access to `nodes` in the core API group. The operator’s ClusterRole does not grant this permission to the installer. Check with `kubectl --context management auth can-i get nodes` using the same credentials. Install, rotation, abort and upgrade need this access to verify platform-specific images, even when the current pods report only index digests. Replacement pods may run on different nodes.
+
 With the [Fleet Manager observer](./fleet-manager.md#install) in place, run the install dry run. Set up the [console Gateway](./fleet-manager.md#provider-console) with the cluster operator. Use restricted files for the escrow passphrase and the one-time enrollment password. Use 24–72 random ASCII characters for the one-time password. The escrow destination must be in an existing directory.
 
 ```sh

@@ -230,6 +230,11 @@ func (r *providerRollout) inspect(ctx context.Context) error {
 		return err
 	}
 	l := r.fence.lifecycle
+	if kind == "install" {
+		if err := r.c.requireNodeAccess(ctx); err != nil {
+			return err
+		}
+	}
 	if kind == "uninstall" && l.current == nil {
 		return errReceipt
 	}
