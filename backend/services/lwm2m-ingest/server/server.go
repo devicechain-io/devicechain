@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/devicechain-io/dc-microservice/control"
 	piondtls "github.com/pion/dtls/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
@@ -37,7 +38,6 @@ import (
 	"github.com/plgd-dev/go-coap/v3/message/codes"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
-	"github.com/plgd-dev/go-coap/v3/net/blockwise"
 	"github.com/plgd-dev/go-coap/v3/net/monitor/inactivity"
 	"github.com/plgd-dev/go-coap/v3/options"
 	udpclient "github.com/plgd-dev/go-coap/v3/udp/client"
@@ -155,9 +155,7 @@ func newServer(cfg Config, metrics Metrics, fenceCommands bool, mounts ...RouteM
 		}),
 	}
 	if fenceCommands {
-		// A Block1/Block2 follow-up would bypass the dispatcher's next
-		// confirmation. go-coap configures this per session, not per Do.
-		opts = append(opts, options.WithBlockwise(false, blockwise.SZX1024, 0))
+		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))
 	}
 	if cfg.HandshakeTimeout > 0 {
 		// Bound a single DTLS handshake so a stalled or half-open handshake cannot pin a
