@@ -153,8 +153,8 @@ admission at PREPARE and STAGE. It runs on a Linux/amd64 drill VM against
 `v1.18.0` first and then the approved v1.18 patch if different, with a private
 kind cluster and about two hours per pair. The stamped runner reads the live
 receipt and its evidence from `DC_CLAIMS_QUALIFICATION_DIR`. The serving driver
-and production writer admission are missing from this tree, so the live gate
-remains blocked. The end-to-end activation drill is a separate run.
+is missing from this tree, and the writer admission guard sits at floor zero with
+nothing raising it, so the live gate remains blocked. The end-to-end activation drill is a separate run.
 See the [qualification rig](claims-release-qualification-rig.sh) for the
 live command and artifact inputs.
 
