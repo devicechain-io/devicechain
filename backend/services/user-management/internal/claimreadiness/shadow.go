@@ -90,7 +90,7 @@ func (r ownerReviewer) renewed(ctx context.Context, name, uid string) (time.Time
 	o := l.Metadata.OwnerReferences[0]
 	// A cluster can set a longer lease, but a renewal older than the wait
 	// between looks could not advance by the second one.
-	valid := min(time.Duration(l.Spec.LeaseDurationSeconds)*time.Second, time.Minute)
+	valid := time.Duration(min(l.Spec.LeaseDurationSeconds, 60)) * time.Second
 	age := time.Since(l.Spec.RenewTime)
 	if o.APIVersion != "v1" || o.Kind != "Node" || o.Name != name || o.UID != uid || valid <= 0 || age < -cj.OwnerClockSkew || age > valid+cj.OwnerClockSkew {
 		return time.Time{}, errReview
