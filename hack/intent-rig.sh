@@ -5,10 +5,11 @@
 # The intent-area LIFECYCLE rig: the automation area is enabled, enabled again, disabled, disabled
 # again, enabled again over its kept data, and brought back after a restore, on a real instance,
 # and every claim about that is judged by the platform's own state (Secrets, the database role, pods,
-# the mint endpoint's counters, the stored rows), with twenty-seven planted defects (N1-N25), each of which must
+# the mint endpoint's counters, the stored rows), with twenty-eight planted defects (N1-N25 and N27), each of which must
 # turn its judge red. Since v1.12 it also judges the intent itself: a published intent is evaluated in SHADOW
 # by the reconciler, what it records is what the rig planted, nothing is actuated, retiring it leaves the
-# devices alone (S6), and a disabled area evaluates nothing (S7).
+# devices alone (S6), a disabled area evaluates nothing (S7), and the read-only execution preview agrees
+# with the planted fleet (S9). N27 changes a reviewed identity and moves an in-sync head without changing its value.
 #
 # STATUS. The judges, the tables binding stages to controls, the verdict and the per-expectation control
 # marks are proven by `selftest` (no cluster). The cluster stages were first run on dc-drill-vm on
@@ -177,7 +178,7 @@
 # Requires: kind, kubectl, docker, jq, curl, openssl, ko, `tofu` OR `terraform`, a Go toolchain. NOT RUN
 # IN CI: it needs a real cluster and builds every image. Run it on dc-drill-vm or a box with the
 # headroom, and on every release candidate once its cluster stages have been proven. `selftest` needs bash,
-# grep, awk, base64, sha256sum and git (git only for the HEAD sha) and nothing else.
+# grep, awk, base64, jq, sha256sum and git (git only for the HEAD sha).
 
 # GraphQL documents are single-quoted on purpose: their $variables are GraphQL's, not the shell's.
 # shellcheck disable=SC2016
@@ -215,7 +216,7 @@ fail() {
 # The tables that bind stages to planted defects. They are data, so `selftest` can check them.
 # ---------------------------------------------------------------------------
 
-STAGES=(S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7)
+STAGES=(S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7 S9)
 # Stages that wait on slices that have not merged; they skip by name, and only while this list names them.
 # EMPTY since v1.12 built S6 and S7: a skip of any stage is then refused by the verdict.
 AWAITING_STAGES=()
@@ -232,6 +233,7 @@ declare -A STAGE_CONTROLS=(
   [S5b]="N8 N8b"
   [S6]="N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25"
   [S7]="N13 N21"
+  [S9]="N27"
 )
 
 # The judge(s) that must go red for each planted defect. More than one means each of them must.
@@ -263,6 +265,7 @@ declare -A CONTROL_JUDGES=(
   [N23]="j_count_eq"
   [N24]="j_count_eq"
   [N25]="j_same"
+  [N27]="j_execution"
 )
 
 # The expectations of each control, one mark each (control-<N>-<key>). `verdict` requires ALL of a control's
@@ -296,13 +299,14 @@ declare -A CONTROL_EXPECT=(
   [N23]="revision"
   [N24]="publication"
   [N25]="write"
+  [N27]="identity generation"
 )
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
 JUDGES=(
   j_rc j_rc_nonzero j_text_has j_same j_differs j_secret_ok j_secret_absent j_role_login j_login_works j_count_eq
   j_count_ge j_no_volume j_http j_counter_delta j_pods_ready j_pods_unready j_pods_unstarted j_token
-  j_marks_current j_verdict
+  j_marks_current j_verdict j_execution
 )
 
 # ---------------------------------------------------------------------------
@@ -311,6 +315,23 @@ JUDGES=(
 # never green: a judge that read nothing has measured nothing, and "nothing changed" over two empty
 # readings is the way a broken probe passes (the x509 rig's lesson).
 # ---------------------------------------------------------------------------
+
+# j_execution <independent ledger> <served preview>. Require the complete
+# planted wave, including identities and heads outside the drifted subset.
+j_execution() {
+  if jq -e --argjson rows "$1" '
+    ($rows|length)>0 and .rejected==false and .code==null and
+    (.snapshot | .digestVersion==1 and .memberCount==($rows|length) and .nextOffset==null and .members==$rows and
+      .maxDevicesPerWave==($rows|length) and .maxWavesPerHour==4 and .maxOpenWaves==1 and
+      .claimsEnforced==false and .interlock=="UNAVAILABLE" and
+      [.wave[].token]==[$rows[]|select(.code=="ELIGIBLE")|.token] and
+      (.digest|test("^sha256:[a-f0-9]{64}$")))' <<<"$2" >/dev/null; then
+    echo "the execution preview matches the planted ledger"
+    return 0
+  fi
+  echo "refused preview or mismatch in cohort, heads, bounds or wave"
+  return 1
+}
 
 # j_rc <label> <got> <want>: an exit status was exactly the wanted one.
 j_rc() {
@@ -638,8 +659,17 @@ selftest_judges() {
   st_fail "HEAD empty" j_marks_current "" $'stage-S1 abc1234567'
 
   # the verdict: a control counts only when EVERY expectation went red
-  local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" all_reds first_reds
-  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25 N13 N21)"
+  local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7 S9" all_reds first_reds
+  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25 N13 N21 N27)"
+  local rows='[{"deviceId":"17","token":"lamp","generation":"7","revision":"3","code":"ELIGIBLE"}]' preview
+  preview='{"rejected":false,"code":null,"snapshot":{"digestVersion":1,"memberCount":1,"nextOffset":null,
+    "maxDevicesPerWave":1,"maxWavesPerHour":4,"maxOpenWaves":1,"claimsEnforced":false,"interlock":"UNAVAILABLE",
+    "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","members":'"$rows"',"wave":[{"token":"lamp"}]}}'
+  st_pass "reviewed wave" j_execution "$rows" "$preview"
+  st_fail "replacement" j_execution "${rows/17/99}" "$preview"
+  st_fail "same value, new generation" j_execution "${rows/\"7\"/\"8\"}" "$preview"
+  st_fail "refusal" j_execution "$rows" '{"rejected":true,"code":"UNREVIEWED_MEMBER","snapshot":null}'
+  st_fail "S9 lost the head check" j_verdict "$all_stages" "${all_reds/N27:generation/}" "" 1
   first_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b)"
   st_pass "everything passed, every expectation red" j_verdict "$all_stages" "$all_reds" "" 1
   st_pass "everything passed, without REQUIRE_ALL" j_verdict "$all_stages" "$all_reds" "" 0
@@ -651,8 +681,8 @@ selftest_judges() {
   # skip without REQUIRE_ALL and may not with it.
   local saved_awaiting=("${AWAITING_STAGES[@]}")
   AWAITING_STAGES=(S7)
-  st_pass "an awaiting stage skipped by name" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b S6" "${all_reds/ N13:window N21:resume/}" "S7" 0
-  st_fail "an awaiting stage skipped under REQUIRE_ALL" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b S6" "${all_reds/ N13:window N21:resume/}" "S7" 1
+  st_pass "an awaiting stage skipped by name" j_verdict "${all_stages/ S7/}" "${all_reds/ N13:window N21:resume/}" "S7" 0
+  st_fail "an awaiting stage skipped under REQUIRE_ALL" j_verdict "${all_stages/ S7/}" "${all_reds/ N13:window N21:resume/}" "S7" 1
   AWAITING_STAGES=("${saved_awaiting[@]}")
   st_fail "S6 went red on all but one of N16's expectations" j_verdict "$all_stages" "${all_reds/N16:journal/}" "" 1
   st_fail "S7's resume control never ran" j_verdict "$all_stages" "${all_reds/N21:resume/}" "" 1
@@ -690,7 +720,7 @@ selftest_scrub() {
   # What is NOT a secret stays readable, or the evidence lines would be useless.
   out="$(scrub_str 'Secret dci-x-mint-automation: present; pods unchanged (8f2c1d9e-1111-2222-3333-444455556666)')"
   [[ "$out" == 'Secret dci-x-mint-automation: present; pods unchanged (8f2c1d9e-1111-2222-3333-444455556666)' ]] || fail "selftest: the scrub damaged an evidence line: $out"
-  # gql reports a FIXED summary, never the raw body (needs jq, which only the cluster stages otherwise use).
+  # gql reports a FIXED summary, never the raw body.
   if command -v jq >/dev/null 2>&1; then
     out="$(gql_error_line "mutation login" "$(jq -cn --arg m "denied: password: $pw for token=$tok with Bearer $bearer $jwt" '{errors:[{message:$m,extensions:{code:"UNAUTHENTICATED",password:"x"}}],data:null}')")"
     [[ "$out" == *UNAUTHENTICATED* ]] || fail "selftest: gql's error report lost the error code: $out"
@@ -803,7 +833,7 @@ selftest_helpers() {
 # The tables must be consistent: no control without a stage, no stage control without a judge, no judge
 # without a recorded pass AND a recorded fail.
 selftest_tables() {
-  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24 N25" n s j seen="" fns found
+  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24 N25 N27" n s j seen="" fns found
   for s in "${STAGES[@]}"; do
     [[ -v "STAGE_CONTROLS[$s]" ]] || fail "selftest: stage $s has no STAGE_CONTROLS entry"
     seen+=" ${STAGE_CONTROLS[$s]}"
@@ -926,7 +956,6 @@ tenant_c=""
 member_role="intent-rig-role"
 # shellcheck disable=SC2034
 um_internal_port="${DC_INTENT_RIG_UM_INTERNAL_PORT:-8082}"
-# shellcheck disable=SC2034
 curl_image="${DC_INTENT_RIG_CURL_IMAGE:-$AREA_RIG_CURL_IMAGE}"
 # v1.12: every stage is built, so REQUIRE_ALL is the default and a skipped stage fails the verdict. Setting
 # it to 0 does not bring the v1.11 skips back: AWAITING_STAGES is empty, and j_verdict refuses a skip of any
@@ -2452,6 +2481,101 @@ s7_disabled_does_not_tick() {
   stage_end S7
 }
 
+# Execute only as the automation area. The short-lived service token reaches
+# the probe on stdin, never through a pod spec, argument or rig log.
+execution_probe() {
+  local body port token
+  port="$(k -n "$namespace" get service device-management -o json | jq -er '.spec.ports[] | select(.name=="graphql") | .port')" || return 1
+  secret_value_to "$mint_secret" "$mint_key" "$rig_tmp/preview-credential"
+  [[ "$(mint_status "$rig_tmp/preview-credential")" == 200 ]] || return 1
+  token="$(mint_body | jq -er '.token | select(length>10)')" || return 1
+  body="$(jq -cn --argjson input "$1" --arg digest "$2" '{
+    query:"query($input: IntentExecutionInput!, $digest: String){previewIntentExecution(input:$input,expectedDigest:$digest){rejected code snapshot{digestVersion digest memberCount nextOffset maxDevicesPerWave maxWavesPerHour maxOpenWaves claimsEnforced interlock members{deviceId token generation revision code} wave{token}}}}",
+    variables:{input:$input,digest:(if $digest=="" then null else $digest end)}}')" || return 1
+  local reply
+  reply="$(printf '%s\n%s\n' "$token" "$body" |
+    k -n "$namespace" run area-rig-execution --rm -i --quiet --restart=Never --image="$curl_image" --command -- sh -c \
+      'read -r jwt; curl -fsS -H "Authorization: Bearer $jwt" -H "X-DC-Tenant: $1" -H "Content-Type: application/json" --data-binary @- "http://device-management:$2/graphql"' sh "$tenant_a" "$port" 2>/dev/null)" || return 1
+  # A v1.18 or earlier device-management pod has no such field. Say that, rather than "did not answer".
+  if jq -e '[.errors[]?.message | select(startswith("Cannot query field \"previewIntentExecution\""))] | length > 0' <<<"$reply" >/dev/null 2>&1; then
+    echo "device-management does not serve previewIntentExecution (a v1.18 or earlier pod answered)" >&2
+    return 2
+  fi
+  jq -ce 'select((.errors // [] | length)==0) | .data.previewIntentExecution' <<<"$reply"
+}
+
+# Read the independently planted identities, key generations and current
+# revision numbers. Device IDs stay decimal strings even above 2^53.
+execution_ledger() {
+  psql_in "$dm_db" "SELECT json_agg(json_build_object('deviceId',d.id::text,'token',d.token,
+    'generation',g.generation::text,'revision',(SELECT max(r.revision)::text FROM \"device-management\".device_configuration_revisions r
+      WHERE r.tenant_id=d.tenant_id AND r.device_id=d.id)) ORDER BY d.id)
+    FROM \"device-management\".devices d JOIN \"device-management\".entity_attribute_generations g
+    ON g.tenant_id=d.tenant_id AND g.device_id=d.id AND g.scope='SHARED' AND g.attr_key='$pin_key'
+    WHERE d.tenant_id='$tenant_a' AND d.deleted_at IS NULL AND d.token LIKE '$fleet_prefix-%'" |
+    jq -ce --argjson n "$FLEET_N" --argjson sync "$FLEET_SYNC" '
+      select(length==$n and all(.[]; .generation!=null and .revision!=null)) |
+      to_entries | map(.value + {code:(if .key<$sync then "IN_SYNC" else "ELIGIBLE" end)})'
+}
+
+# Every call, refusals included, gets its own no-write window. The explicit
+# same-value write used by N27 is outside those windows.
+read_execution() {
+  local before after channels bases ops lines cmds effects
+  before="$(heads)"
+  bases="$(actuation_bases)"
+  read -r ops lines cmds <<<"$bases"
+  need_num operations "$ops"; need_num lines "$lines"; need_num commands "$cmds"
+  effects="$(shadow_effects)" || fail "cannot read permits and outboxes"
+  channels="$(channel_snapshot)" || fail "cannot read desired channels"
+  execution_answer="$(execution_probe "$1" "$2")" || fail "execution preview did not answer (see the line above if a previous pod answered)"
+  after="$(heads)"
+  green "preview left desired heads alone" j_same heads "$before" "$after"
+  green "preview made no reservation" j_same operations "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev "$ops" "$lines")"
+  green "preview sent no commands" j_count_eq commands "$(commands_since "$cmds")" 0
+  green "preview consumed no permits" j_same effects "$effects" "$(shadow_effects)"
+  judge_channels "$channels" 0 0 0
+}
+
+s9_execution_preview() {
+  stage_begin S9 "the execution preview matches the planted cohort and has no effects"
+  local ledger input digest altered code fresh execution_answer
+  resolve_dbs
+  make_owner "$tenant_a"
+  plant_fleet "dry-${mode:0:1}$(date -u +%m%d%H%M%S)"
+  ledger="$(execution_ledger)" || fail "incomplete execution ledger"
+  # Synthetic publication reference. The preview compares terms and grants
+  # no authority. The older SHADOW rig deliberately uses SCHEDULE.
+  input="$(jq -cn --arg g "$fleet_group" --arg k "$pin_key" --arg v "$pin_value" --argjson rows "$ledger" '
+    {intentId:"1",version:1,epoch:"1",compilerBuild:"core-intent/2",class:"OPTIMIZATION",target:{groupToken:$g,version:1},
+    key:$k,valueType:"LONG",value:$v,maxDevices:100,minIntervalSeconds:60,maxLinesPerReconcile:50,
+    maxActuationsPerDevicePerDay:4,manualDwellSeconds:0,reviewed:($rows|map({deviceId,token}))}')" || fail "invalid preview input"
+  read_execution "$input" ""
+  green "execution evidence" j_execution "$ledger" "$execution_answer"
+  digest="$(jq -er '.snapshot.digest' <<<"$execution_answer")"
+  read_execution "$input" "$digest"
+  green "unchanged execution evidence" j_same digest "$digest" "$(jq -r '.snapshot.digest // empty' <<<"$execution_answer")"
+  if [[ "$mode" == control ]]; then
+    altered="$(jq -c '.reviewed[-1].deviceId += "0"' <<<"$input")"
+    read_execution "$altered" ""
+    code="$(jq -er 'select(.rejected and .snapshot==null)|.code' <<<"$execution_answer")" || fail "replacement produced a wave"
+    need_eq "changed identity refusal" "$code" UNREVIEWED_MEMBER
+    expect_red N27 identity "changed reviewed ID" j_execution "$ledger" "$execution_answer"
+    enter_owner "$tenant_a"
+    set_attr "$(dev_tok 1)" "$pin_key" LONG "$pin_value"
+    fresh="$(execution_ledger)" || fail "missing head after the intervening write"
+    green "intervening write moved the in-sync generation" j_differs generation "$(jq -r '.[0].generation' <<<"$ledger")" "$(jq -r '.[0].generation' <<<"$fresh")"
+    read_execution "$input" "$digest"
+    code="$(jq -er 'select(.rejected and .snapshot==null)|.code' <<<"$execution_answer")" || fail "stale digest produced a wave"
+    need_eq "changed head refusal" "$code" STALE_PREVIEW
+    read_execution "$input" ""
+    green "new head is visible" j_execution "$fresh" "$execution_answer"
+    green "new head changed the digest" j_differs digest "$digest" "$(jq -er '.snapshot.digest' <<<"$execution_answer")"
+    expect_red N27 generation "same value with a new head" j_execution "$ledger" "$execution_answer"
+  fi
+  stage_end S9
+}
+
 # ---------------------------------------------------------------------------
 # run / control / verdict
 # ---------------------------------------------------------------------------
@@ -2489,6 +2613,7 @@ cmd_run() {
   if want S5b; then s5b_secrets_lost; fi
   if want S6; then s6_shadow_and_retire; fi
   if want S7; then s7_disabled_does_not_tick; fi
+  if want S9; then s9_execution_preview; fi
   say "RUN COMPLETE: every clean judge was green. 'control' must now show each one can fail, then 'verdict'."
 }
 
@@ -2518,6 +2643,7 @@ cmd_control() {
   ensure_enabled
   if want S6; then s6_shadow_and_retire; fi
   if want S7; then s7_disabled_does_not_tick; fi
+  if want S9; then s9_execution_preview; fi
   say "CONTROL COMPLETE: every planted defect turned its judge red."
 }
 
