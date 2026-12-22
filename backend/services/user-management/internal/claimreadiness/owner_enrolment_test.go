@@ -511,9 +511,9 @@ func TestOwnerEnrolmentBoundsWorkPerSource(t *testing.T) {
 	for range ownerConcurrentPerSource {
 		require.Equal(t, 403, <-done)
 	}
-	require.Empty(t, e.working.held, "work that failed gives its place back")
+	require.Empty(t, e.working.Held(), "work that failed gives its place back")
 	require.Panics(t, func() { send(t.Context(), "10.0.0.1", "panics") })
-	require.Empty(t, e.working.held, "work that panicked gives its place back")
+	require.Empty(t, e.working.Held(), "work that panicked gives its place back")
 	require.Empty(t, e.slots)
 
 	// A request that ends while it waits for a slot gives its place back too.
@@ -523,7 +523,7 @@ func TestOwnerEnrolmentBoundsWorkPerSource(t *testing.T) {
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.Equal(t, 429, send(ended, "10.0.0.1", "quick"))
-	require.Empty(t, e.working.held)
+	require.Empty(t, e.working.Held())
 }
 
 func TestOwnerEnrolmentKeepsOneChallengePerPod(t *testing.T) {
