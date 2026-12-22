@@ -99,7 +99,7 @@ func TestAStandingHoldIsRefusedAtEveryDispatchBetweenWorkerTicks(t *testing.T) {
 // TestAStandingHoldIsRefusedAcrossAMultiPageScan: more active commands than one locator page
 // must not stretch the revisit beyond the verdict's freshness.
 func TestAStandingHoldIsRefusedAcrossAMultiPageScan(t *testing.T) {
-	api, commands, keys, clock, latency, _ := heldDispatchFixture(t, 2*dispatchFloorPage+3)
+	api, commands, keys, clock, latency, _ := heldDispatchFixture(t, dispatchFloorPage+3) // Two pages: three take most of a tick's real second under the race detector.
 	requireHeldTicks(t, api, commands, keys, clock, latency)
 }
 

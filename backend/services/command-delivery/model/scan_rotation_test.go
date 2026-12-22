@@ -261,6 +261,7 @@ func TestShadowStallResumesInsidePage(t *testing.T) {
 
 func TestStaleVerdictsDrainDuringFullShadowPage(t *testing.T) {
 	api, _, _, clock, _, _ := heldDispatchFixture(t, dispatchFloorPage+1)
+	api.dispatchCleanup = time.Minute // A cancelled statement would drop the in-memory test database.
 	db := api.RDB.DB(core.WithTenant(t.Context(), "A"))
 	for i := range 2*dispatchFloorPage + 1 {
 		require.NoError(t, db.Create(&commandControlVerdict{TenantId: "A", Token: fmt.Sprintf("gone-%d", i), CommandId: uint(1000 + i),

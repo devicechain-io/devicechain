@@ -423,14 +423,13 @@ func TestATurnCutShortIsNoFailure(t *testing.T) {
 	scaleCommands(t, api, "acme", 1, CommandParked)
 	scaleJournal(t, api)
 	var asked []askedFor
+	// End the pass at the question itself, however slow the machine is.
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
 	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked,
-		stalled: func(string, string) bool { return true }}
+		stalled: func(string, string) bool { end(); return true }}
 	var scan dispatchScan
-	for range 20 { // Until a slow machine gets as far as the question.
-		ctx, stop := context.WithTimeout(t.Context(), dispatchPriorityBudget/10)
-		api.syncEnforcingVerdicts(ctx, 0, &scan, allActive)
-		stop()
-	}
+	api.syncEnforcingVerdicts(ctx, 0, &scan, allActive)
 	require.NotEmpty(t, asked)
 	require.Equal(t, "acme", scan.enforcing)
 	require.Empty(t, scan.questions.at)
@@ -528,12 +527,16 @@ func checkVerdictTail(t *testing.T, stalled int, healthy Command, replicas ...*A
 
 func TestVerdictTailAfter512Stalls(t *testing.T) {
 	api, _ := commandActivationFixture(t)
-	for i := range 512 {
+	stalled := 512
+	if raceEnabled {
+		stalled = 128 // Still more than two pages of tenants; 512 take five minutes under the detector.
+	}
+	for i := range stalled {
 		tenant := fmt.Sprintf("0-%04d", i)
 		enforceLike(t, api, tenant)
 		scaleCommands(t, api, tenant, 1, CommandParked)
 	}
 	healthy := scaleCommands(t, api, "acme", 1, CommandParked)[0]
 	scaleJournal(t, api)
-	checkVerdictTail(t, 512, healthy, api)
+	checkVerdictTail(t, stalled, healthy, api)
 }

@@ -232,7 +232,7 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, scan *dispa
 	// Expiry gets only unused time. A full-cost discovery must still have
 	// exactly the same deadline as a tick with no cleanup backlog.
 	if ctx.Err() == nil {
-		cleanup, stop := context.WithTimeout(ctx, dispatchFloorWriteTime)
+		cleanup, stop := context.WithTimeout(ctx, cmp.Or(api.dispatchCleanup, dispatchFloorWriteTime))
 		defer stop()
 		api.expireDispatchVerdicts(cleanup, group, started)
 	}
