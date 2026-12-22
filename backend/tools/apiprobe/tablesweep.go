@@ -450,6 +450,7 @@ var tableSweepExemptions = map[string]string{
 	"device-management.control_activation_undo":       "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
 	"device-management.control_activation_aborts":     "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
 	"device-management.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
+	"device-management.control_route_exclusions":      "Only the owner's route closure writes it, and nothing serves that operation yet. The purge drill seeds this table.",
 	"device-management.control_activation_releases":   "DM release proofs require signed coordinator authorization. Ordinary configuration writes cannot release a tenant.",
 	"device-management.control_hold_intents": "a control hold waiting for commands already being sent to finish. " +
 		"A row exists only while a tenant is enforced, and this release enforces nothing.",
@@ -461,6 +462,7 @@ var tableSweepExemptions = map[string]string{
 	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
 	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
 	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_delivery_recovery":       "operator-only recovery decisions after ENFORCE commits. Enforcement is compiled off. The purge drill seeds both tenants.",
 	"user-management.iam_control_placement_intervals":     "operator-only routes that owner-assisted activations rely on. The enforcement build gate prevents a live PREPARE; the purge drill seeds both tenants.",
 	"user-management.iam_control_policy_epoch_version":    "instance-wide marker with an enforced NULL tenant column, written only when an activation opens. The enforcement build gate prevents a live PREPARE.",
 	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",

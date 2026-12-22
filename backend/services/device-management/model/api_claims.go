@@ -91,7 +91,7 @@ func (api *Api) InitiateDeviceClaim(ctx context.Context, request *DeviceClaimIni
 			}
 			// SQLite ignores FOR UPDATE. Guard the write against the snapshot
 			// we used to revoke ownership, and roll that revoke back on conflict.
-			res := tx.Model(existing).
+			res := tx.Model(existing).Omit(clause.Associations).
 				Where("id = ? AND status = ? AND updated_at = ?", existing.ID, existing.Status, existing.UpdatedAt).
 				Updates(map[string]interface{}{
 					"claim_secret_digest":    secretDigest,
@@ -121,12 +121,14 @@ func (api *Api) InitiateDeviceClaim(ctx context.Context, request *DeviceClaimIni
 	}
 
 	created := &DeviceClaim{
+		DeviceId:          devices[0].ID,
 		Device:            devices[0],
 		ClaimSecretDigest: secretDigest,
 		Status:            string(ClaimStatusOpen),
 		ExpiresAt:         expiresAt,
 	}
-	if err := api.RDB.DB(ctx).Create(created).Error; err != nil {
+	// Never the association: the device (and its type) were read before this write.
+	if err := api.RDB.DB(ctx).Omit(clause.Associations).Create(created).Error; err != nil {
 		return nil, err
 	}
 	return created, nil
@@ -304,7 +306,8 @@ func (api *Api) ClaimDevice(ctx context.Context, request *DeviceClaimRequest, no
 		// verification and this write (a new pod's, or an old pod's) leaves zero rows affected and
 		// the superseded secret spends nothing. It also stores the digest that was verified and
 		// clears the plaintext, which is how a claim an old pod opened is converted by being used.
-		cas := tx.Model(claim).Where("id = ? AND status = ?", claim.ID, string(ClaimStatusOpen))
+		// The claim was read with its device: never written back (see InitiateDeviceClaim).
+		cas := tx.Model(claim).Omit(clause.Associations).Where("id = ? AND status = ?", claim.ID, string(ClaimStatusOpen))
 		if state.storedDigest.Valid {
 			cas = cas.Where("claim_secret_digest = ?", state.storedDigest.String)
 		} else {
@@ -394,7 +397,7 @@ func (api *Api) CancelDeviceClaim(ctx context.Context, deviceToken string) (bool
 		}
 		return false, err
 	}
-	res := api.RDB.DB(ctx).Model(claim).
+	res := api.RDB.DB(ctx).Model(claim).Omit(clause.Associations).
 		Where("id = ? AND status = ?", claim.ID, string(ClaimStatusOpen)).
 		Update("status", string(ClaimStatusCanceled))
 	if res.Error != nil {

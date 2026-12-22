@@ -121,6 +121,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
  VALUES (?,1,2,sha256('binding'),'cancel','decision')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_delivery_holds
  VALUES (?,1,1,sha256('binding'),NULL)`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".control_route_exclusions
+ (tenant_id,route,state,generation,placement_group,placement_epoch,erasure_epoch,closing_at,actor,reason)
+ VALUES (?,'DESIRED_CONFIGURATION','CLOSING',1,0,0,0,now(),'drill','drill')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_identities
  (tenant_id,incarnation,placement_group,placement_epoch,erasure_epoch,epoch,revision,request_id,target,binding_hash,state,prepared_at,committed_at,released_at)
  VALUES (?,1,0,0,0,1,1,'drill','SHADOW',sha256('binding'),'RELEASED',now(),now(),now())`, tenant)
@@ -133,6 +136,10 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_shadow_receipts
 		(tenant_id, incarnation, request_id, request_hash, revision)
 		VALUES (?, ?, 'noop', sha256('noop'), 1)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_delivery_recovery
+		(tenant_id, incarnation, epoch, request_id, target, revision, placement_group, placement_epoch,
+		 proof_round, census_hash, device_floor, command_floor, reason, created_at, device_hold_ack)
+		VALUES (?, ?, 1, 'held', 'ENFORCE', 1, 0, 0, 1, sha256('census'), 0, 0, 'EXCLUSION_LOST', now(), 'ack')`, tenant, base)
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_placement_intervals
 		(tenant_id, incarnation, first_epoch, vpartition, shard_group, from_generation, protected, created_at)
 		VALUES (?, ?, 1, 0, 0, 0, false, now())`, tenant, base)
