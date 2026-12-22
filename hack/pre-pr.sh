@@ -78,7 +78,7 @@ tenant-purge|go (backend/core/tenantpurge + backend/tools/migrationdiff)|go|^bac
 f6s-build|migrations: bulk-change tagged build and vet|go python3|^backend/(core|services/device-management)/|^hack/(f6s-pg-controls\.py|migration-diff\.sh)$|^go\.work$
 docsgql|docs: GraphQL examples + sdldesc coverage; go (backend/tools/docsgql)|go|\.(graphql|graphqls)$|^docs/|^backend/tools/docsgql/|^backend/.*decoder.*\.go$
 published-sdl|frontend: codegen drift (published-sdl.mjs --check)|node|\.(graphql|graphqls)$|^frontend/apps/console/(scripts/published-sdl\.mjs|public/published-sdl/)
-ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh)$|^\.github/workflows/
+ci-select|discover: leg selection self-tests and tables|python3 go git|^backend/.*\.go$|/go\.mod$|^go\.work$|^hack/(ci-select\.py|go-leg\.sh|lib/claims-fixture\.sh|claims-fixture-tests\.txt)$|^\.github/workflows/
 release-notes|docs: release-notes fragments|python3|^docs/release-notes/|^hack/(assemble-release-notes\.py|test_assemble_release_notes\.py)$
 docs-adr-refs|docs: no ADR references in published docs|go|^docs/|^deploy/helm/|^sdks/|^frontend/|(^|/)README\.md$|^hack/check-docs-adr-refs\.sh$
 release-highlights|docs: no ADR references in the published release highlights|jq|^\.github/release-highlights\.json$|^hack/check-release-highlights\.sh$
@@ -378,7 +378,7 @@ run_docsgql() {
 run_published_sdl() { (cd frontend && node apps/console/scripts/published-sdl.mjs --check); }
 
 run_ci_select() {
-  if [ "${PREPR_ALL:-0}" = 1 ] || changed '^hack/(ci-select\.py|go-leg\.sh)$'; then
+  if [ "${PREPR_ALL:-0}" = 1 ] || changed '^hack/(ci-select\.py|go-leg\.sh|lib/claims-fixture\.sh|claims-fixture-tests\.txt)$'; then
     python3 hack/ci-select.py --self-test
     hack/go-leg.sh --self-test
   fi

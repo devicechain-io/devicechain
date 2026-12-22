@@ -489,82 +489,76 @@ stage_rollout_fence() {
 }
 
 stage_claims_journal() {
-  # Require every named witness on the actual major under test, even if a
-  # build tag or a renamed test would otherwise leave a successful empty run.
+  # Require every named witness on the actual major under test, even if a build tag or a renamed
+  # test would otherwise leave a successful empty run, and refuse any skip, subtests included.
   claims_major=16
   if [ "$LAUNCH" = operand ]; then claims_major=17; fi
+  # The owner tests exist only under the claimsfixture tag. Their names, unit and PostgreSQL, come
+  # from the list hack/go-race.sh also uses, which must be exactly what the tag compiles.
+  # shellcheck source=hack/lib/claims-fixture.sh
+  . "$ROOT/hack/lib/claims-fixture.sh"
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
-  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20' ./iam 2>&1)"; then
-    printf '%s\n' "$claims_out"
-    exit 1
-  fi
-  printf '%s\n' "$claims_out"
-  for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
-      OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
-      exit 1
-    fi
-  done
-  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20ActivationSigner' ./identity 2>&1)"; then
-    printf '%s\n' "$claims_out"
-    exit 1
-  fi
-  printf '%s\n' "$claims_out"
-  for witness in FirstKeyPostgres RegistryPostgres JournalPostgres OldPodPostgres; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20ActivationSigner$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20ActivationSigner$witness" >&2
-      exit 1
-    fi
-  done
+  run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' \
+    TestClaimsV20{RequestReplayAndConflict,OneOpenOperationAndLeaseTakeover,ReceiptBindingAndDecisionUniqueness} \
+    TestClaimsV20{PolicyRevisionConstraintsAndOldWriter,UMCrashReplayAndTenantErasure,CoordinatorUsesTheDurableSigner} \
+    TestClaimsV20{OldPolicyWriteStopsAnOpenActivation,PolicyEpochGuard,LegacyInstanceInsertWaitsForPrepare} \
+    TestClaimsV20{LegacyPolicyIsolation,PolicyEpochBusyMigration,PolicyEpochMigrationPurgeOrder} \
+    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery}
+  run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' \
+    TestClaimsV20ActivationSigner{FirstKey,Registry,Journal,OldPod}Postgres
+
   echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
-  if ! claims_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^Test(ClaimsV20DM.*|ClaimsWriterAndCleanupOnPostgres|AttributeJournalHoldBracketsFleetPostingOnPostgres)$' ./model 2>&1)"; then
+  claims_fixture_witnesses backend/services/device-management
+  run_claims_tests backend/services/device-management ./model integration,claimsfixture \
+    "^(TestClaimsV20DM.*|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
+    TestClaimsV20DM{ExactPredecessorAndReplay,WarmPolicyAndLegacyWriter,StageOldAndNewTenant,ReleaseProofAndProjectionLoss} \
+    TestClaimsV20DM{RequiresReadCommitted,HoldPendingStopsOtherPods,HoldCancelRacesCommit,HoldWritersDoNotDeadlock} \
+    TestClaimsV20DM{WriteDoesNotSendAnotherHeldKey,HeldKeyWritersDoNotDeadlock,ConfigurationRevisionGuard} \
+    TestClaimsV20DM{ConfigurationGuardMigration,ReadinessNamesTheGuard} \
+    TestClaimsV20DM{RouteExclusionPostgres,RouteClosureWaitsForWriterPostgres,RouteClosureWaitsForDeliveryPostgres} \
+    TestClaimsV20DM{RouteWriterReadsAfterTheLockPostgres,RouteFenceDormantPostgres,RouteCancelledDeliveryHoldsTheRoutePostgres} \
+    TestClaimsV20DM{RouteDeletedTypeStaysDeletedPostgres,ProfileNeverOutlivesItsTypePostgres,RouteSettleAgreesWithReadinessPostgres} \
+    TestClaimsV20DM{DefinitionNeverOutlivesItsProfilePostgres,DeletedParentStaysDeletedPostgres,TypeNeverOutlivesItsProfilePostgres} \
+    TestClaimsV20DM{ProfileDeleteWaitIsBoundedPostgres,ReviewNeverOutlivesItsProfilePostgres,OrphanRepairPostgres} \
+    TestClaimsV20DM{TypeRepointsDoNotDeadlockPostgres,StaleRetypeDoesNotDeadlockPostgres,StaleRetypeIsRefusedPostgres} \
+    TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
+    TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
+    TestClaimsV20DM{RouteMQTT5Postgres,RouteMQTT5DormantPostgres} \
+    TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
+
+  echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
+  claims_fixture_witnesses backend/services/command-delivery
+  local cd_witnesses=(
+    TestClaimsV20CDConsumeStartBudgetPostgres
+    TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
+    TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
+    "${fixture_witnesses[@]}"
+  )
+  # Bounds the memory this package's build takes beside the replay.
+  GOFLAGS="${GOFLAGS:-} -p=2" run_claims_tests backend/services/command-delivery ./model integration,claimsfixture \
+    "^($(IFS='|'; echo "${cd_witnesses[*]}"))\$" "${cd_witnesses[@]}"
+}
+
+# claims_fixture_witnesses <module>: sets fixture_witnesses to every listed test of the module.
+claims_fixture_witnesses() {
+  local names more
+  names="$(claims_fixture_names "$1" unit)" && more="$(claims_fixture_names "$1" postgres)" &&
+    claims_fixture_inventory "$1" all || exit 1
+  mapfile -t fixture_witnesses <<<"$names"$'\n'"$more"
+}
+
+# run_claims_tests <module> <package> <tags> <run pattern> <TestName>...
+run_claims_tests() {
+  local module="$1" package="$2" tags="$3" pattern="$4" claims_out
+  shift 4
+  if ! claims_out="$(cd "$ROOT/$module" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 5m -v -run "$pattern" "$package" 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in ClaimsV20DMRecoveryPostgres ClaimsV20DMApplyControlOperationPostgres ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
-      ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
-      ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
-      ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
-      ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
-      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres \
-      ClaimsV20DMRouteExclusionPostgres ClaimsV20DMRouteClosureWaitsForWriterPostgres ClaimsV20DMRouteClosureWaitsForDeliveryPostgres \
-      ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres \
-      ClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres ClaimsV20DMRouteDeletedTypeStaysDeletedPostgres \
-      ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres \
-      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
-      ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres \
-      ClaimsV20DMReviewNeverOutlivesItsProfilePostgres ClaimsV20DMOrphanRepairPostgres ClaimsV20DMTypeRepointsDoNotDeadlockPostgres \
-      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres \
-      ClaimsV20DMRetypeFromADeletedSourceIsStalePostgres ClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres \
-      ClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres ClaimsV20DMRestoredProfileIsNotPassedOverPostgres ClaimsV20DMLateRestoredProfileVictimIsStalePostgres \
-      ClaimsV20DMRouteMQTT5Postgres ClaimsV20DMRouteMQTT5DormantPostgres; do
-    if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
-      exit 1
-    fi
-  done
-  echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
-  if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres|ObservedClearance|ClearanceMeetsTheUndo|PublisherInstallMeetsOldWriters)$' ./model 2>&1)"; then
-    printf '%s\n' "$claims_out"
-    exit 1
-  fi
-  printf '%s\n' "$claims_out"
-  for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
-      RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
-      exit 1
-    fi
-  done
+  require_named_passes "PostgreSQL $claims_major" "$claims_out" "$@" || exit 1
 }
 
 stage_effect_permit() {
