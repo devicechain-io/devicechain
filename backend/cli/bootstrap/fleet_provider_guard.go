@@ -162,6 +162,9 @@ func (c dynamicFleetCluster) providerOperation(ctx context.Context, ns string) (
 	if err != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cm) != nil || l.decode(&cm) != nil || l.state.Namespace != ns {
 		return providerOperation{}, errReceipt
 	}
+	if rot := l.state.Rotation; rot != nil && undoing(rot.Step) {
+		return l.state.Operation, l.state.conflict()
+	}
 	return l.state.Operation, nil
 }
 

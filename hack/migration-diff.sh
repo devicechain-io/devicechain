@@ -387,12 +387,26 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 112 37 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 113 38 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
+    exit 1
+  }
+  # TestFleetPGAdoptionKeyBindRefusesLoggedParameters exercises a successful
+  # bind and a denied set_config on a restricted login. Require evidence of
+  # both in this disposable server's output. Never echo the log itself.
+  docker logs "$CONTAINER" 2>&1 | awk '
+    /adoption-key-that-must-not-reach-a-log/ { leaked = 1 }
+    /SELECT pg_catalog[.]set_config.*devicechain[.]adoption_key/ {
+      if (/LOG:.*execute /) executed = 1
+      if (/STATEMENT:/) failed = 1
+    }
+    END { exit (leaked || !executed || !failed) }
+  ' || {
+    echo "adoption key log check failed: leaked canary or missing execution/error evidence" >&2
     exit 1
   }
 }
