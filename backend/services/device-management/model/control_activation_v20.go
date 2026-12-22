@@ -154,11 +154,11 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 }
 
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
-// the database time of the state it left or read. UM's signature covers the tenant's
-// lifecycle and incarnation, the census round and the authority for the step, with both ACKs
-// for RELEASED. No endpoint calls this yet, and it refuses while enforcement is compiled off.
+// the database time of the state it left or read. It refuses a request built by hand or
+// changed since it was opened. UM's signature covers the tenant's lifecycle and incarnation,
+// the census round and the authority for the step, with both ACKs for RELEASED. No endpoint calls this yet, and it refuses while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !attributeClaimsEnabled || !op.CheckContinuity(ctx) {
+	if !attributeClaimsEnabled || !op.Authenticated() || !op.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	if op.Action == controljournal.ReceiptAck {
