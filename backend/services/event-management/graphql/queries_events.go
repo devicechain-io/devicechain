@@ -7,12 +7,13 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	gql "github.com/graph-gophers/graphql-go"
 )
 
 // GraphQL representation of the relationship anchor input. The target is named by
@@ -260,6 +261,7 @@ func (r *SchemaResolver) BucketedMeasurements(ctx context.Context, args struct {
 // while the device belonged to one of their customers (StateChangeEvent.ScopedBy).
 func (r *SchemaResolver) StateChangeEvents(ctx context.Context, args struct {
 	Criteria EventSearchCriteriaInput
+	After    *string
 }) (*StateChangeEventSearchResultsResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.EventRead); err != nil {
 		return nil, err
@@ -269,6 +271,10 @@ func (r *SchemaResolver) StateChangeEvents(ctx context.Context, args struct {
 	criteria, err := toEventSearchCriteria(args.Criteria)
 	if err != nil {
 		return nil, err
+	}
+	criteria.After = args.After
+	if args.After != nil && !gql.HasSelectedField(ctx, "pagination.totalRecords") {
+		criteria.IncludeTotal = new(false)
 	}
 	found, err := api.StateChangeEvents(ctx, criteria)
 	if err != nil {

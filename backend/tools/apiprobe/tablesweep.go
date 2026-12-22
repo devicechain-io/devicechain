@@ -466,6 +466,7 @@ var tableSweepExemptions = map[string]string{
 	"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
 	"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",
 	"user-management.iam_control_activation_signing_keys": "instance-wide public keys with an enforced NULL tenant marker. The purge drill checks that they survive.",
+	"user-management.iam_control_delivery_recovery":       "operator-only recovery decisions after ENFORCE commits. Enforcement is compiled off. The purge drill seeds both tenants.",
 	"user-management.iam_control_placement_intervals":     "operator-only routes that owner-assisted activations rely on. The enforcement build gate prevents a live PREPARE; the purge drill seeds both tenants.",
 	"user-management.iam_control_policy_epoch_version":    "instance-wide marker with an enforced NULL tenant column, written only when an activation opens. The enforcement build gate prevents a live PREPARE.",
 	"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",

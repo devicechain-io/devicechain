@@ -39,6 +39,13 @@
 // Not for: a feed that must not skip or repeat rows while it is written to (use a keyset cursor)
 // Tags: pagination, page size, page metadata
 //
+// Pattern: continue a tenant-scoped page from a saved row position
+// Use: FindKeysetPage, KeysetPage
+// Replaces: using OFFSET or looking the boundary row up again when inserts, moves, or deletions can shift it between reads
+// Example: backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
+// Not for: random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
+// Tags: keyset pagination, cursor, lookahead, live window
+//
 // Pattern: lock a row you read earlier, and refuse if it was replaced meanwhile
 // Use: LockPinned
 // Replaces: re-selecting the row by its token under FOR UPDATE and then comparing locked.ID != id, which lands on a replacement row that reused the token

@@ -36,6 +36,7 @@ How to choose:
 | add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable` | `backend/core/rdb` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
+| continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
@@ -186,6 +187,14 @@ How to choose:
 - **Example:** backend/services/command-delivery/model/agent_approval.go api.RDB.FindPage(...)
 - **Not for:** a feed that must not skip or repeat rows while it is written to (use a keyset cursor)
 - **Tags:** pagination, page size, page metadata
+
+### continue a tenant-scoped page from a saved row position
+
+- **Use:** `rdb.FindKeysetPage`, `rdb.KeysetPage` (`backend/core/rdb`)
+- **Replaces:** using OFFSET or looking the boundary row up again when inserts, moves, or deletions can shift it between reads
+- **Example:** backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
+- **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
+- **Tags:** keyset pagination, cursor, lookahead, live window
 
 ### lock a row you read earlier, and refuse if it was replaced meanwhile
 
