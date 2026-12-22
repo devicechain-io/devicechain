@@ -603,7 +603,8 @@ stage_claims_journal() {
     TestClaimsV20DM{ProfileDeleteWaitIsBoundedPostgres,ReviewNeverOutlivesItsProfilePostgres,OrphanRepairPostgres} \
     TestClaimsV20DM{TypeRepointsDoNotDeadlockPostgres,StaleRetypeDoesNotDeadlockPostgres,StaleRetypeIsRefusedPostgres} \
     TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
-    TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
+    TestClaimsV20DM{TypeRepointBusyDevicePostgres,DeletesRetryAgainstPurgePostgres,AreaDeleteRetriesLateLockTimeoutPostgres} \
+TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
     TestClaimsV20DM{RouteMQTT5Postgres,RouteMQTT5DormantPostgres} \
     TestClaimsV20DMWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall} \
     TestClaimsV20DMWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay} \

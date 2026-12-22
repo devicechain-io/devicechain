@@ -17,6 +17,7 @@ import (
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -252,6 +253,18 @@ func TestClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres(t *testing.T) {
 				_ = creates.Remove("test:dm_purge_before_insert")
 			})
 
+			// A re-type can hide a deadlock in a retried attempt or in staleOnConflict.
+			// Watch the statements as well as the final refusal.
+			if c.want == errDeviceBusy {
+				deadlocks := watchDeadlocks(t, api)
+				logs := logSink.Capture(t)
+				log.Warn().Msg("watching device re-type during purge")
+				t.Cleanup(func() {
+					require.Zero(t, deadlocks.Load(), "the re-type or the sweep was a deadlock victim")
+					require.Contains(t, logs.String(), "watching device re-type during purge", "log capture is live")
+					require.NotContains(t, logs.String(), "aborted for a concurrent one")
+				})
+			}
 			written := make(chan error, 1)
 			go func() { written <- c.write(api, context.WithValue(ctx, pauseKey{}, true)) }()
 			writeErr := receiveWithin(t, written, "the write")
@@ -280,6 +293,73 @@ func TestClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres(t *testing.T) {
 				require.NoError(t, sys.Table(`"device-management".`+table).Where("tenant_id = ?", tenant).Count(&left).Error)
 				require.Zero(t, left, table)
 			}
+		})
+	}
+}
+
+// Lock the last device in id order. Release only after PostgreSQL refuses the stamp,
+// so a late start cannot pass as a successful retry.
+func TestClaimsV20DMTypeRepointBusyDevicePostgres(t *testing.T) {
+	const size = 1000
+	for _, tc := range []struct {
+		name    string
+		release bool
+	}{
+		{"brief", true},
+		{"held", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx, ids := ownershipPgRig(t, size)
+			db := api.RDB.DB(ctx)
+			target, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: "target"})
+			require.NoError(t, err)
+			var before DeviceType
+			require.NoError(t, db.Where("token = ?", "pump").First(&before).Error)
+			roster := &captureRoster{}
+			api.DeviceRosterPublisher = roster
+
+			holder, _ := holdDeviceRow(t, api, ctx, ids[size-1])
+			misses := 0
+			updates := db.Callback().Update()
+			const hook = "test:busy_device_stamp"
+			require.NoError(t, updates.After("gorm:update").Register(hook, func(tx *gorm.DB) {
+				if tx.Statement.Table == "devices" && rdb.IsLockNotAvailable(tx.Error) {
+					misses++
+					if tc.release && misses == 1 {
+						require.NoError(t, holder.Rollback().Error)
+					}
+				}
+			}))
+			defer updates.Remove(hook)
+
+			// The deadline catches a blocking lock. Count actual refusals for the retry budget.
+			bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			start := time.Now()
+			got, err := api.UpdateDeviceType(bounded, before.Token, &DeviceTypeUpdateRequest{
+				ProfileToken: dcgraphql.OptionalStringOf(target.Token),
+			})
+			t.Logf("re-point took %s with %d refused stamps", time.Since(start), misses)
+			var after DeviceType
+			require.NoError(t, db.First(&after, before.ID).Error)
+			var stamped int64
+			require.NoError(t, db.Model(&Device{}).Where("device_type_id = ? AND expected_since IS NOT NULL", before.ID).Count(&stamped).Error)
+			if tc.release {
+				require.NoError(t, err)
+				require.Equal(t, 1, misses)
+				require.Equal(t, &target.ID, got.ProfileId)
+				require.Equal(t, &target.ID, after.ProfileId)
+				require.Equal(t, int64(size), stamped)
+				require.Len(t, roster.events, size)
+				return
+			}
+			require.ErrorIs(t, err, errDeviceOfTypeBusy)
+			require.True(t, answersStaleWrite(err))
+			require.Equal(t, before.ProfileId, after.ProfileId)
+			require.Equal(t, before.UpdatedAt, after.UpdatedAt)
+			require.Zero(t, stamped)
+			require.Empty(t, roster.events)
+			require.Equal(t, 3, misses, "one attempt and two retries")
 		})
 	}
 }
