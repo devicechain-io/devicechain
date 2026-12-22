@@ -33,10 +33,10 @@ const definition = parseDashboardDefinition({
 const iso = (minute: number) => new Date(Date.UTC(2026, 0, 1, 15, minute)).toISOString();
 const range: TimeRangeState = { spanSeconds: 600, paused: true, pausedAt: Date.parse(iso(10)), absolute: { fromMs: Date.parse(iso(0)), toMs: Date.parse(iso(10)) } };
 const hub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
-const view = (deviceToken = 'pump', timeRange = range) => <DashboardRenderer
+const view = (deviceToken = 'pump', timeRange = range, source = hub) => <DashboardRenderer
   definition={definition}
   registry={registry}
-  hub={hub}
+  hub={source}
   timeRange={timeRange}
   timeZone="UTC"
   bindings={{ selected: { kind: 'device', deviceToken } }}
@@ -172,6 +172,92 @@ it('reads past the first page, so rows beyond it are shown rather than hidden be
   expect(presenceRegion().queryByRole('status')).toBeNull();
 });
 
+it.each([1_000, 1_001])('reads at most five pages and warns only when more than 1,000 rows are available (%i rows)', async (total) => {
+  const alarmsInRange = Array.from({ length: total }, (_, i) => alarm({
+    token: `cycle-${i}`, alarmKey: `Cycle ${i}`, raisedTime: iso(1), acknowledgedTime: null, clearedTime: null, state: 'ACTIVE',
+  }));
+  const edgesInRange = Array.from({ length: total }, (_, i) => ({
+    ...edge(i % 2 ? 'DISCONNECTED' : 'CONNECTED', 0),
+    occurredTime: new Date(Date.parse(iso(10)) - (i + 1) * 500).toISOString(),
+  }));
+  g.mockImplementation(async (area, _doc, variables) => {
+    const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
+    const from = (pageNumber - 1) * pageSize;
+    const to = from + pageSize;
+    return area === 'device-management'
+      ? alarms(alarmsInRange.slice(from, to), total)
+      : transitions(edgesInRange.slice(from, to), to < total);
+  });
+
+  render(view());
+  await screen.findByText('Cycle 0');
+  await screen.findAllByText('Connected');
+
+  for (const area of ['device-management', 'event-management']) {
+    const pages = g.mock.calls.filter(([calledArea]) => calledArea === area).map(([, , variables]) => {
+      const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
+      return [pageNumber, pageSize];
+    });
+    expect(pages, area).toEqual([[1, 200], [2, 200], [3, 200], [4, 200], [5, 200]]);
+  }
+  expect(alarmRegion().getAllByText(/^Cycle \d+$/).map((heading) => heading.textContent))
+    .toEqual(alarmsInRange.slice(0, 1_000).map(({ alarmKey }) => alarmKey));
+  const listedEdges = [...presenceRegion().getByRole('list').children].map((item) => [
+    item.firstChild?.textContent, item.querySelector('time')?.dateTime,
+  ]);
+  expect(listedEdges).toEqual(edgesInRange.slice(0, 1_000).reverse().map(({ state, occurredTime }) => [
+    state === 'CONNECTED' ? 'Connected' : 'Disconnected', occurredTime,
+  ]));
+  for (const region of [alarmRegion(), presenceRegion()]) {
+    if (total === 1_001) {
+      expect(region.getByRole('status').textContent).toBe('This range holds more results than can be listed. Only the newest are shown.');
+    } else {
+      expect(region.queryByRole('status')).toBeNull();
+    }
+  }
+}, 15_000);
+
+it('lists overlapping alarm cycles and presence edges once when pages shift', async () => {
+  const boundary = alarm({ token: 'boundary', alarmKey: 'First boundary cycle' });
+  const firstAlarms = [
+    ...Array.from({ length: 199 }, (_, i) => alarm({ token: `cycle-${i}` })),
+    boundary,
+  ];
+  const repeated = edge('CONNECTED', 4);
+  const firstEdges = [
+    ...Array.from({ length: 199 }, (_, i) => ({
+      ...edge('CONNECTED', 10), occurredTime: new Date(Date.parse(iso(10)) - i * 1000).toISOString(),
+    })),
+    repeated,
+  ];
+  g.mockImplementation(async (area, _doc, variables) => {
+    const { criteria: { pageNumber } } = variables as { criteria: { pageNumber: number } };
+    if (area === 'device-management') {
+      return alarms(pageNumber === 1 ? firstAlarms : [
+        { ...boundary, alarmKey: 'Repeated boundary cycle' },
+        alarm({ token: 'fresh', alarmKey: 'Fresh cycle' }),
+      ], 201);
+    }
+    return pageNumber === 1
+      ? transitions(firstEdges, true)
+      : transitions([{ ...repeated }, edge('DISCONNECTED', 4), edge('CONNECTED', 3)]);
+  });
+
+  render(view());
+  await screen.findByText('Fresh cycle');
+  await screen.findAllByText('Connected');
+
+  expect(alarmRegion().getAllByText('First boundary cycle')).toHaveLength(1);
+  expect(alarmRegion().queryByText('Repeated boundary cycle')).toBeNull();
+  expect(alarmRegion().getByText('Fresh cycle')).toBeTruthy();
+  const edges = presenceRegion().getAllByRole('listitem')
+    .map((item) => [item.firstChild?.textContent, item.querySelector('time')?.dateTime]);
+  expect(edges).toHaveLength(202);
+  expect(edges.filter(([, time]) => time === iso(3) || time === iso(4))).toEqual([
+    ['Connected', iso(3)], ['Connected', iso(4)], ['Disconnected', iso(4)],
+  ]);
+});
+
 it('reads a fixed window again on the board refresh after a failed read', async () => {
   const refresh = hub.enableBoardRefresh();
   let down = true;
@@ -188,4 +274,24 @@ it('reads a fixed window again on the board refresh after a failed read', async 
   await presenceRegion().findByText('Connected');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(refresh.snapshot().stale).toBe(false);
+});
+
+it('unregisters both incident readers from board refresh on unmount', async () => {
+  const freshHub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
+  const refresh = freshHub.enableBoardRefresh();
+  g.mockImplementation(async (area) => {
+    if (area === 'event-management') throw new Error('unavailable');
+    return alarms([alarm()]);
+  });
+  const { unmount } = render(view('pump', range, freshHub));
+  await screen.findByText('low pressure');
+  await screen.findByRole('alert');
+  expect(presenceRegion().getByRole('alert')).toBeTruthy();
+  expect(refresh.snapshot()).toEqual({ lastUpdated: expect.any(Number), stale: true, canRefresh: true });
+  expect(g).toHaveBeenCalledTimes(2);
+
+  unmount();
+  expect(refresh.snapshot()).toEqual({ lastUpdated: null, stale: false, canRefresh: false });
+  await act(async () => { refresh.refresh(); });
+  expect(g).toHaveBeenCalledTimes(2);
 });

@@ -267,6 +267,7 @@ export interface DashboardRendererProps {
     hub: WidgetDataSource;
     registry?: WidgetRegistry;
     actions?: WidgetActions;
+    commandScope?: string;
     seedHistory?: boolean;
     bindings?: Record<string, SlotBinding>;
     sizing?: CanvasSizing;
