@@ -50,18 +50,17 @@ type alarmFacets struct {
 // its id against the entity-type registry (an OriginatorType is then required so the registry
 // knows which type to resolve against). ok is false when the originator names nothing, which the
 // caller answers with an empty result rather than an error.
-func (f alarmFacets) resolve(ctx context.Context, api *Api) (filter func(*gorm.DB) *gorm.DB, ok bool, err error) {
-	var originatorId *uint
+func (f alarmFacets) resolve(ctx context.Context, api *Api) (filter func(*gorm.DB) *gorm.DB, originatorId *uint, ok bool, err error) {
 	if f.originatorToken != nil {
 		if f.originatorType == nil {
-			return nil, false, errors.New("originatorType is required when filtering by originator")
+			return nil, nil, false, errors.New("originatorType is required when filtering by originator")
 		}
 		id, err := api.ResolveEntityToken(ctx, *f.originatorType, *f.originatorToken)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, false, nil
+				return nil, nil, false, nil
 			}
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		originatorId = &id
 	}
@@ -85,7 +84,7 @@ func (f alarmFacets) resolve(ctx context.Context, api *Api) (filter func(*gorm.D
 			result = result.Where("alarms.alarm_key = ?", *f.alarmKey)
 		}
 		return result
-	}, true, nil
+	}, originatorId, true, nil
 }
 
 // alarmDevices is the ONE device read that both the device-type filter of an alarm search and
@@ -130,14 +129,14 @@ func (api *Api) Alarms(ctx context.Context, criteria AlarmSearchCriteria) (*Alar
 		return nil, err
 	}
 	empty := &AlarmSearchResults{Results: make([]Alarm, 0), Pagination: rdb.SearchResultsPagination{}}
-	filter, ok, err := alarmFacets{
+	filter, originatorId, originatorFound, err := alarmFacets{
 		originatorType: criteria.OriginatorType, originatorToken: criteria.OriginatorToken, state: criteria.State,
 		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey,
 	}.resolve(ctx, api)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if !originatorFound && criteria.After == nil {
 		return empty, nil
 	}
 	start, err := alarmRangeBound("startTime", criteria.StartTime)
@@ -148,16 +147,19 @@ func (api *Api) Alarms(ctx context.Context, criteria AlarmSearchCriteria) (*Alar
 	if err != nil {
 		return nil, err
 	}
-	ofType, ok, err := api.alarmDeviceTypeFilter(ctx, criteria.DeviceType)
-	if err != nil {
-		return nil, err
+	var ofType func(*gorm.DB) *gorm.DB
+	var typeFound bool
+	if originatorFound {
+		ofType, typeFound, err = api.alarmDeviceTypeFilter(ctx, criteria.DeviceType)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if !ok {
+	if !typeFound && criteria.After == nil {
 		return empty, nil
 	}
 
-	results := make([]Alarm, 0)
-	db, pag := api.RDB.ListOf(ctx, &Alarm{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = atAnchor(ofType(filter(result)))
 		if criteria.RaisedDuringSuppression != nil {
 			result = alarmCycleSuppressionFilter(result, *criteria.RaisedDuringSuppression)
@@ -178,12 +180,61 @@ func (api *Api) Alarms(ctx context.Context, criteria AlarmSearchCriteria) (*Alar
 		// the model. One place per model says what the order is, and it says it
 		// table-qualified.
 		return result
-	}, criteria.Pagination)
+	}
+	if criteria.After != nil {
+		rows, pag, next, err := rdb.FindKeysetPage(ctx, api.RDB, &Alarm{}, filters, rdb.KeysetPage{
+			After: *criteria.After, Feed: "alarms", PageSize: criteria.PageSize,
+			IncludeTotal: !criteria.SkipCursorTotal, Empty: !typeFound,
+			Filters: alarmCursorFilters(criteria, originatorId, start, end),
+		}, func(row Alarm) alarmPageKey {
+			return alarmPageKey{RaisedTime: row.RaisedTime.UTC(), ID: row.ID}
+		}, func(db *gorm.DB, key alarmPageKey) *gorm.DB {
+			// The first condition repeats the row comparison's leading column as a plain
+			// range, so an index on raised_time can start at the boundary.
+			return db.Where("alarms.raised_time <= ? AND (alarms.raised_time, alarms.id) < (?, ?)",
+				key.RaisedTime, key.RaisedTime, key.ID)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &AlarmSearchResults{Results: rows, Pagination: pag, EndCursor: next}, nil
+	}
+
+	results := make([]Alarm, 0)
+	db, pag := api.RDB.ListOf(ctx, &Alarm{}, filters, criteria.Pagination)
 	db.Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
 	}
 	return &AlarmSearchResults{Results: results, Pagination: pag}, nil
+}
+
+// alarmCursorFilters is every facet that selects alarms, normalized (range bounds
+// as UTC instants, nothing that pages). The resolved originator ID changes when
+// a device token is reused for a different incarnation.
+func alarmCursorFilters(c AlarmSearchCriteria, originatorId *uint, start, end *time.Time) any {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	return struct {
+		Suppression                                      *bool
+		OriginatorID                                     *uint
+		OriginatorType, OriginatorToken, State, Severity *string
+		AlarmKey, DeviceType                             *string
+		Acknowledged                                     *bool
+		Start, End                                       *time.Time
+		Anchor                                           *AlarmAnchor
+	}{c.RaisedDuringSuppression, originatorId, c.OriginatorType, c.OriginatorToken, c.State, c.Severity,
+		c.AlarmKey, c.DeviceType, c.Acknowledged, utc(start), utc(end), c.Anchor}
+}
+
+type alarmPageKey struct {
+	RaisedTime time.Time `json:"raisedTime"`
+	ID         uint      `json:"id"`
 }
 
 // alarmRangeBound parses one bound of an alarm search's time range: absent is no bound, and a
@@ -210,7 +261,7 @@ func (api *Api) AlarmCountsByDeviceType(ctx context.Context, criteria AlarmCount
 	if err != nil {
 		return nil, err
 	}
-	filter, ok, err := alarmFacets{
+	filter, _, ok, err := alarmFacets{
 		originatorType: criteria.OriginatorType, originatorToken: criteria.OriginatorToken, state: criteria.State,
 		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey,
 	}.resolve(ctx, api)
@@ -278,7 +329,7 @@ func (api *Api) AlarmCountsBySeverity(ctx context.Context, criteria AlarmCountCr
 		return nil, err
 	}
 	out := make([]AlarmSeverityCount, 0)
-	filter, ok, err := alarmFacets{
+	filter, _, ok, err := alarmFacets{
 		originatorType: criteria.OriginatorType, originatorToken: criteria.OriginatorToken, state: criteria.State,
 		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey,
 	}.resolve(ctx, api)

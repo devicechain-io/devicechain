@@ -275,7 +275,10 @@ input EventSearchCriteria {
     An empty count-free page has pageEnd = pageStart - 1 and hasMore false.
     """
     includeTotal: Boolean
-    """Page to return, starting at 1; values below 1 are treated as 1."""
+    """
+    Page to return in page-number mode, starting at 1. Values below 1 are treated as 1.
+    stateChangeEvents ignores this value when after is supplied.
+    """
     pageNumber: Int!
     """Results per page. Values below 1 become 100; values above 1000 are capped at 1000."""
     pageSize: Int!
@@ -332,6 +335,12 @@ type StateChangeEventSearchResults {
     results: [StateChangeEvent!]!
     """Where this page sits within all matching transitions."""
     pagination: SearchResultsPagination!
+    """
+    In cursor mode, the cursor of the last row on this page (null on an empty page and in
+    page-number mode). Pass it as after to read the next page; pagination.hasMore, not this
+    field, says whether there is one.
+    """
+    endCursor: String
 }
 
 """One page of measurement events."""
@@ -877,6 +886,16 @@ type Query {
     stateChangeEvents(
         """Filters and page to return."""
         criteria: EventSearchCriteria!
+        """
+        Omit to use pageNumber. Pass an empty string for the first cursor page, then pass
+        the previous page's endCursor. Cursor paging ignores pageNumber and requires the same
+        tenant, customer scope, filters and device incarnation. Results continue strictly after
+        the saved (occurred time, event ID, state, session ID) in descending order, so inserts
+        between pages do not shift the saved position. pageStart/pageEnd describe this page
+        (1..returned count). Selecting totalRecords counts all matching transitions unless
+        includeTotal is false. hasMore says whether to continue.
+        """
+        after: String
     ): StateChangeEventSearchResults!
     """
     Aggregates measurements into fixed-width time buckets (average, minimum, maximum, sum and
