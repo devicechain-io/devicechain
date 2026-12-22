@@ -416,6 +416,8 @@ func seedShared(t *testing.T, db *gorm.DB) {
 	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_boots
 		(boot_id, pod_name, pod_uid, node_name, release, process_key_id, started_at)
 		VALUES ('drill-boot','cd','uid','node','v2','drill-boot',now()) ON CONFLICT DO NOTHING`)
+	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_publishers
+ (boot_id,pod_uid,node_uid,container_id,container_started_at,process_started_at) VALUES ('drill-boot','uid','node-uid','container',now(),now()) ON CONFLICT DO NOTHING`)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_shadow_observations
 		(boot_id, registration, state, look_id, began_at, first_at, first_look, observed_at, second_look)
 		VALUES ('past-boot','{}','OBSERVED','second',now(),now()-interval '1 minute','{}',now(),'{}') ON CONFLICT DO NOTHING`)
@@ -651,6 +653,7 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 
 	// The shared rows the exemption registry claims are safe really were.
 	assert.Equal(t, int64(1), count(t, db, `"command-delivery".command_shadow_boots`, "boot_id = ?", "drill-boot"))
+	assert.Equal(t, int64(1), count(t, db, `"command-delivery".command_shadow_publishers`, "boot_id = ?", "drill-boot"))
 	assert.Equal(t, int64(1), count(t, db, `"command-delivery".command_shadow_observations`, "boot_id = ?", "past-boot"))
 	assert.Equal(t, int64(1), count(t, db, `"user-management".iam_identities`, "id = ?", sharedIdentityID),
 		"the purge deleted a PERSON because one of their tenants was removed")
