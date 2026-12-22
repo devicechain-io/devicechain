@@ -54,17 +54,17 @@ type enrolment struct {
 	publisher reviewPublisher
 	check     checkOwner
 	review    reviewOwner
-	requests  *sourceLimit
+	requests  *cj.OwnerLimit
 	slots     chan struct{}
-	working   *sourceLimit
+	working   *cj.OwnerLimit
 	mu        sync.Mutex
 	pending   map[string]pendingChallenge
 }
 
 func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enrolment {
 	return &enrolment{issuer: issuer, check: check, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
-		working:  &sourceLimit{total: ownerConns, perSource: ownerConcurrentPerSource},
-		requests: &sourceLimit{total: ownerRequests, perSource: ownerRequestsPerSource, window: ownerRequestWindow}}
+		working:  cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0),
+		requests: cj.NewOwnerLimit(ownerRequests, ownerRequestsPerSource, ownerRequestWindow)}
 }
 
 func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.OwnerChallenge, error) {
@@ -183,8 +183,8 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	source := sourceOf(r.RemoteAddr)
-	if !e.requests.take(source, time.Now()) {
+	source := cj.OwnerSource(r.RemoteAddr)
+	if !e.requests.Take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -237,11 +237,11 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The place is held while the request waits for a slot too, so one source can neither
 	// hold the slots nor fill the queue for them.
-	if !e.working.take(source, time.Now()) {
+	if !e.working.Take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	defer e.working.give(source)
+	defer e.working.Give(source)
 	ctx, cancel := context.WithTimeout(r.Context(), ownerRequestTimeout)
 	defer cancel()
 	select {
