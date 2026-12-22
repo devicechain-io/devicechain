@@ -21,35 +21,25 @@ export function mintCommandToken(): string {
   return `cmd-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
 
-// Keep an unanswered submission in its widget's store for up to 15 minutes from the
-// first call. Bound each store even if many different commands go unanswered.
-const MAX_UNANSWERED = 200;
-const MAX_UNANSWERED_AGE_MS = 15 * 60 * 1000;
-
+// One outstanding attempt per widget, as before: a send with a different device, command or
+// payload replaces it. The store lives outside the component (see BoardCommandAttempts), so the
+// attempt survives a remount of the widget within its board view and sign-in.
 export class CommandAttempt {
-  private readonly unanswered = new Map<string, { token: string; at: number }>();
+  private held: { key: string; token: string } | null = null;
 
-  constructor(private readonly mint: () => string = mintCommandToken, private readonly now: () => number = Date.now) {}
+  constructor(private readonly mint: () => string = mintCommandToken) {}
 
   begin(deviceToken: string, commandName: string, payload: string | undefined) {
     const key = JSON.stringify([deviceToken, commandName, payload ?? null]);
-    const now = this.now();
-    for (const [k, v] of this.unanswered) {
-      if (now - v.at >= MAX_UNANSWERED_AGE_MS) this.unanswered.delete(k);
-    }
-    const held = this.unanswered.get(key);
-    const call = { token: held?.token ?? this.mint(), at: held?.at ?? now };
-    this.unanswered.set(key, call);
-    while (this.unanswered.size > MAX_UNANSWERED) {
-      this.unanswered.delete(this.unanswered.keys().next().value!);
-    }
-
+    // A retry is a new call carrying the held token, so a reply to an earlier call cannot end it.
+    const call = { key, token: this.held?.key === key ? this.held.token : this.mint() };
+    this.held = call;
     return {
       token: call.token,
       answered: () => {
-        // Only the most recent call for this submission can end it. An older reply
-        // can arrive while the remounted widget is still waiting for its own answer.
-        if (this.unanswered.get(key) === call) this.unanswered.delete(key);
+        // Only the latest call can end the attempt: a reply for an earlier call (an older mount,
+        // or one since replaced) must not clear what the newer one still needs.
+        if (this.held === call) this.held = null;
       },
     };
   }

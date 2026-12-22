@@ -169,3 +169,32 @@ it('keeps the token when the old call succeeds but the remounted call loses its 
   expect(tokens()).toHaveLength(4);
   expect(tokens()[3]).not.toBe(tokens()[0]);
 });
+
+it('without commandScope, a new definition object for the same board starts its retry tokens afresh', async () => {
+  const { view, send, tokens } = setup();
+  const rendered = render(view());
+  await send();
+  rendered.rerender(view({ definition: { ...board } }));
+  await send();
+  expect(new Set(tokens()).size).toBe(2);
+});
+
+it('with commandScope, a new definition object for the same board keeps its retry token', async () => {
+  const { view, send, tokens } = setup();
+  const rendered = render(view({ commandScope: 'board/tenant-1/user-1' }));
+  await send();
+  rendered.rerender(view({ commandScope: 'board/tenant-1/user-1', definition: { ...board } }));
+  await send();
+  expect(new Set(tokens()).size).toBe(1);
+});
+
+// This is why an embedder that reuses one definition and one set of callbacks across accounts must
+// pass commandScope: nothing else tells the renderer that the signed-in context changed.
+it('without commandScope, stable callbacks across an account switch share one retry token', async () => {
+  const { view, send, tokens } = setup();
+  const rendered = render(view());
+  await send();
+  rendered.rerender(view());
+  await send();
+  expect(new Set(tokens()).size).toBe(1);
+});

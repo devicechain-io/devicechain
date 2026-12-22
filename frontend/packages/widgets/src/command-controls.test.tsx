@@ -397,6 +397,21 @@ describe('command-slider', () => {
     expect(screen.getByRole('status').textContent).toMatch(/24.*pending|pending.*24/i);
   });
 
+  it('sends 20 again as a new command after 20 (reply lost) and 25 (accepted)', async () => {
+    const send = makeSend(async () => ({ status: 'sent', token: 'accepted' }));
+    send.mockRejectedValueOnce(new Error('answer lost'));
+    render(<CommandSlider widget={slider()} data={state()} actions={actionsWith(send)} />);
+    for (const target of [20, 25, 20]) {
+      moveSlider(input(), target);
+      await act(async () => { releaseSlider(input()); });
+    }
+    expect(send).toHaveBeenCalledTimes(3);
+    const tokens = send.mock.calls.map((call) => (call as unknown[])[3] && ((call as unknown[])[3] as { token: string }).token);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    expect(tokens[2]).not.toBe(tokens[0]);
+    expect(tokens[2]).not.toBe(tokens[1]);
+  });
+
   it('does not wait on delivery: a second send while the first is still pending is the one shown', async () => {
     // Blocking until delivery would lock the control for a device that is away; only the dispatch
     // itself is guarded. The newer send must then be what "Last sent" reports.
