@@ -720,6 +720,96 @@ SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() - interval '1 minute' FROM con
 	require.True(t, readinessFloorCurrent(busy, now))
 }
 
+// The batch cannot see a first insert that is still uncommitted, so it waits for it. A
+// statement that lapses during that wait certifies nothing, and costs no other tenant.
+func TestPostgresFloorEvidenceLapsesInTheUpsertWait(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchfloorlapse")
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	scaleJournal(t, api)
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, command_control_floors, control_activation_identities, purged_tenants`).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.WithContext(core.WithSystemContext(context.Background())).Exec(
+			`TRUNCATE control_admission_policies, command_control_floors, control_activation_identities, purged_tenants`).Error)
+	})
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	now = now.UTC().Truncate(time.Microsecond)
+	tenants := signedFloorTenants(2)
+	reader, statements := signedFloors(t, api, tenants, now)
+	acme := statements["acme"]
+
+	broker := db.Begin()
+	require.NoError(t, broker.Error)
+	defer broker.Rollback()
+	require.NoError(t, broker.Create(&commandControlFloor{TenantId: "acme", PlacementEpoch: uint64(acme.PlacementEpoch),
+		Incarnation: acme.Floors.Command, SourceEpoch: acme.Floors.Device, Presence: control.FloorPresent, Generation: 8,
+		ObservedAt: now.Add(-time.Second)}).Error)
+	var once sync.Once
+	upserts := 0
+	require.NoError(t, api.ControlJournal.WithFloorRefresh(t.Context(), 0, func(tx *gorm.DB) error {
+		return tx.Callback().Create().Before("gorm:create").Register("test:lapse", func(tx *gorm.DB) {
+			upserts++
+			once.Do(func() {
+				// The evidence was accepted. Let it lapse, and end the broker's
+				// transaction only once the upsert can be waiting for it.
+				time.Sleep(time.Until(acme.Deadline) + 10*time.Millisecond)
+				go func() {
+					time.Sleep(5 * time.Millisecond)
+					_ = broker.Commit()
+				}()
+			})
+		})
+	}))
+	// Long enough to be accepted, and well within the pass.
+	acme.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(dispatchPriorityBudget / 2)
+	reader.sign(t, acme)
+	var scan controlFloorScan
+	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
+	require.Greater(t, upserts, 1, "the page was not stored again without the lapsed row")
+	require.Equal(t, map[string]int{"acme": scan.failed.tick}, scan.failed.at)
+	var rows []commandControlFloor
+	require.NoError(t, db.Order("tenant_id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.EqualValues(t, 8, rows[0].Generation, "the broker's row was overwritten on lapsed evidence")
+	require.Nil(t, rows[0].SyncedAt)
+	require.NotNil(t, rows[1].SyncedAt)
+}
+
+// Busy tenants stay overdue, and must not hold a healthy one behind them for ever.
+func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
+	api, _, db := floorReplicas(t, "dcdispatchfloorbusy", dispatchFloorPage+1)
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	healthy := fmt.Sprintf("floor-%03d", dispatchFloorPage+1)
+	require.NoError(t, db.Exec(`INSERT INTO command_control_floors
+		(tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at, synced_at)
+		SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, at, at FROM control_admission_policies,
+		LATERAL (SELECT now() - CASE WHEN tenant_id = ? THEN interval '1 minute' ELSE interval '1 hour' END AS at) aged`, healthy).Error)
+	lock := db.Begin()
+	require.NoError(t, lock.Error)
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec("SELECT 1 FROM command_control_floors WHERE tenant_id <> ? FOR SHARE", healthy).Error)
+	// Two reads at a time cannot get through the page in one pass.
+	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) { time.Sleep(20 * time.Millisecond) })
+	scan := controlFloorScan{failed: failedTurns{tick: 1, at: map[string]int{"floor-001": 1}}}
+	served := func() bool {
+		var floor commandControlFloor
+		require.NoError(t, db.Where("tenant_id = ?", healthy).Take(&floor).Error)
+		return time.Since(floor.ObservedAt) < 30*time.Second
+	}
+	passes := 0
+	for ; passes < 5 && !served(); passes++ {
+		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
+		require.Contains(t, scan.failed.at, "floor-001", "a busy row cleared an earlier failure")
+	}
+	require.True(t, served(), "the healthy tenant was never served")
+	require.Greater(t, passes, 1, "one pass served everybody, so nothing was starved")
+}
+
 // A floor that another replica has claimed is left to it, and is due again once released.
 func TestPostgresFloorClaimBelongsToOneReplica(t *testing.T) {
 	api := newPostgresApiOn(t, "dcdispatchfloorclaim")

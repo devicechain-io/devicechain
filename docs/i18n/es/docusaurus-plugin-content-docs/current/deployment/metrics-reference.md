@@ -544,7 +544,7 @@ Las pasadas en segundo plano que deben ejecutarse en una sola réplica a la vez 
 
 | Métrica | Significado |
 | --- | --- |
-| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Contador. Liberaciones de bloqueo al final de una pasada que no se pudieron confirmar. `reason` es `error` cuando la sentencia de liberación falló o se quedó sin tiempo, y `not_held` cuando la sesión ya no tenía el bloqueo. Se espera que sea cero. Hasta que termine la sesión cerrada, las demás réplicas encuentran el bloqueo ocupado y omiten su pasada. Una tasa sostenida indica que la base de datos es demasiado lenta para responder a tiempo a la liberación, o que se están cortando conexiones; el log del servicio indica el error. |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Contador. Liberaciones de bloqueo al final de una pasada que no se pudieron confirmar. `reason` es `error` cuando la sentencia de liberación falló o se quedó sin tiempo, y `not_held` cuando la sesión ya no tenía el bloqueo. Se espera que sea cero. Con `error`, el bloqueo puede seguir activo hasta que termine la sesión de base de datos. Las demás réplicas pueden omitir su pasada mientras siga activo. Si `error` sigue aumentando, consulta el registro del servicio en busca de tiempos de espera agotados al liberar el bloqueo o errores de conexión. |
 
 ### Cliente entre servicios {#cross-service-client}
 

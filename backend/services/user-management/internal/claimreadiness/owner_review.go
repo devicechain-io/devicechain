@@ -66,7 +66,7 @@ func (c *clusterReview) open(dir string, ca []byte) (*http.Client, *releasecatal
 }
 
 // inClusterReview returns the check that needs only the mounts, and the full review.
-func inClusterReview(instance, dir string) (checkOwner, reviewOwner) {
+func inClusterReview(instance, dir string) (checkOwner, reviewOwner, reviewPublisher) {
 	var shared clusterReview
 	accounts := map[string]string{cj.DeviceManagement: os.Getenv("DC_OWNER_DM_ACCOUNT"), cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT")}
 	check := func(token string, q cj.OwnerHello) error {
@@ -77,17 +77,31 @@ func inClusterReview(instance, dir string) (checkOwner, reviewOwner) {
 		_, err = ownerReviewer{namespace: access.namespace, accounts: accounts}.claims(token, q)
 		return err
 	}
-	return check, func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+	open := func() (ownerReviewer, error) {
 		access, err := readCluster(dir)
 		if err != nil {
-			return cj.OwnerBoot{}, time.Time{}, errReview
+			return ownerReviewer{}, errReview
 		}
 		client, catalogue, err := shared.open(dir, access.ca)
 		if err != nil {
-			return cj.OwnerBoot{}, time.Time{}, errReview
+			return ownerReviewer{}, errReview
 		}
-		return ownerReviewer{client, access.base, access.namespace, access.token, instance, accounts, catalogue}.review(ctx, token, q)
+		return ownerReviewer{client, access.base, access.namespace, access.token, instance, accounts, catalogue}, nil
 	}
+
+	return check, func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+			r, err := open()
+			if err != nil {
+				return cj.OwnerBoot{}, time.Time{}, err
+			}
+			return r.review(ctx, token, q)
+		}, func(ctx context.Context, token string, q cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
+			r, err := open()
+			if err != nil {
+				return cj.PublisherChallenge{}, time.Time{}, err
+			}
+			return r.publisher(ctx, token, q)
+		}
 }
 
 func (r ownerReviewer) api(ctx context.Context, path string, post []byte, out any) error {
@@ -145,6 +159,20 @@ func (r ownerReviewer) claims(token string, q cj.OwnerHello) (workload.Projectio
 }
 
 func (r ownerReviewer) review(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+	return r.reviewWorkload(ctx, token, q, nil)
+}
+
+func (r ownerReviewer) publisher(ctx context.Context, token string, q cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
+	var c cj.PublisherChallenge
+	if q.Area != cj.CommandDelivery {
+		return c, time.Time{}, errReview
+	}
+	boot, until, err := r.reviewWorkload(ctx, token, q, &c)
+	c.Boot = boot
+	return c, until, err
+}
+
+func (r ownerReviewer) reviewWorkload(ctx context.Context, token string, q cj.OwnerHello, start *cj.PublisherChallenge) (cj.OwnerBoot, time.Time, error) {
 	var zero cj.OwnerBoot
 	account := r.accounts[q.Area]
 	if r.catalogue == nil || r.instance == "" {
@@ -175,13 +203,24 @@ func (r ownerReviewer) review(ctx context.Context, token string, q cj.OwnerHello
 		p.Spec.Containers[0].Name != q.Area || len(p.Spec.EphemeralContainers) != 0 || len(p.Spec.InitContainers) != 0 {
 		return zero, time.Time{}, errReview
 	}
-	if _, ok := attestPod(r.catalogue, p); !ok {
+	if _, ok := attestContainers(r.catalogue, p, start == nil); !ok {
 		return zero, time.Time{}, errReview
 	}
 	status := p.Status.ContainerStatuses[0]
 	image, ok := runningImage(r.catalogue, status.ImageID)
 	if !ok || image != q.Area || status.ContainerID == "" || status.State.Running.StartedAt.IsZero() {
 		return zero, time.Time{}, errReview
+	}
+	if start != nil {
+		// A pod-bound projection names the node UID too. A recreated node
+		// with the same name must never become this process's original node.
+		nodes := s.User.Extra["authentication.kubernetes.io/node-name"]
+		ids := s.User.Extra["authentication.kubernetes.io/node-uid"]
+		if len(nodes) != 1 || nodes[0] != p.Spec.NodeName || len(ids) != 1 || status.State.Terminated != nil || status.State.Waiting != nil ||
+			r.readyNode(ctx, p.Spec.NodeName, ids[0]) != nil {
+			return zero, time.Time{}, errReview
+		}
+		start.NodeName, start.NodeUID = p.Spec.NodeName, ids[0]
 	}
 	_, digest := splitRef(status.ImageID)
 	return cj.OwnerBoot{Instance: r.instance, Namespace: r.namespace, ServiceAccount: account, AccountUID: s.User.UID, PodName: q.PodName, PodUID: q.PodUID,

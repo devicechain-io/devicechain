@@ -123,3 +123,24 @@ func TestContinuityExpiryRefusesOwnerOperation(t *testing.T) {
 	_, err = long.Encode()
 	require.ErrorIs(t, err, ErrOwnerProof)
 }
+
+// The route follows the enrolled boot. A renewal for the same boot keeps it. Another boot
+// loses it, although the same issuer endorses both and still signs for the statement.
+func TestContinuityFloorRouteRefusesAReplacedBoot(t *testing.T) {
+	f := newOperationFixture(t)
+	f.op.PlacementGroup = 0
+	mirror := partition.NewTable(1)
+	mirror.Generation = uint64(f.op.PlacementEpoch)
+	ctx := f.p.WithPlacement(t.Context(), f.op.Boot, func() partition.Table { return mirror }, f.statement(t))
+	route := func() error {
+		_, err := FloorRoute(ctx, DeviceManagement, f.op.TenantId, 0, rdb.EvidencePlacement{Known: true}, f.now)
+		return err
+	}
+	require.NoError(t, route())
+	f.enrol(t, f.op.Boot, f.issuer)
+	require.NoError(t, route())
+	replaced := f.op.Boot
+	replaced.ContainerID = "restart"
+	f.enrol(t, replaced, f.issuer)
+	require.ErrorIs(t, route(), ErrOwnerProof)
+}

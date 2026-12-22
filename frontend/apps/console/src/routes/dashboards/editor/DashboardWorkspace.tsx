@@ -551,6 +551,9 @@ export function DashboardWorkspace({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const afterActionsClose = useRef<(() => void) | null>(null);
   const { claims } = useAuth();
+  const commandScope = JSON.stringify([
+    token, claims?.tenant, claims?.username, [...(claims?.scopeAnchors ?? [])].sort(), claims?.agentOrigin,
+  ]);
   // A member limited to part of the tenant is served only the published version, so they
   // view even when their role names dashboard:write.
   const canEdit = !publishedOnly && mayWrite(claims, 'dashboard:write');
@@ -1405,6 +1408,7 @@ export function DashboardWorkspace({
             hub={dataHub}
             registry={registry}
             actions={viewportWidth === undefined ? dataHub : undefined}
+            commandScope={commandScope}
             seedHistory={!preview}
             timeRange={timeRange}
             setAbsoluteTimeRange={viewportWidth === undefined && mode === 'view' ? timeRangeControls.setAbsolute : undefined}
