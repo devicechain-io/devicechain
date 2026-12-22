@@ -64,6 +64,8 @@ type InstallRecord struct {
 	// LastInstalled is the most recent COMPLETED install, kept while a re-install is
 	// applying. Nil on an installed record, which is its own last completed install.
 	LastInstalled *CompletedInstall `json:"lastInstalled,omitempty"`
+	// History repair is optional. It may still be pending on an installed cluster.
+	PendingRDBRestore *historyReset `json:"pendingRdbRestore,omitempty"`
 }
 
 // CompletedInstall is what a finished install applied and built.
@@ -154,13 +156,13 @@ func installSettingsFor(st *State) InstallSettings {
 
 // markInstallApplying records that the cluster prerequisites are being applied, before
 // anything is.
-func markInstallApplying(ctx context.Context, typed kubernetes.Interface, clusterUID, dcctlVersion string,
-	now func() time.Time, relationalWAL *int) error {
+func markInstallApplying(ctx context.Context, typed kubernetes.Interface, st *State, live clusterArchiveState,
+	now func() time.Time) (InstallRecord, error) {
 	prev, err := getInstallRecordMap(ctx, typed)
 	if err != nil {
-		return err
+		return InstallRecord{}, err
 	}
-	var last *CompletedInstall
+	var previous *InstallRecord
 	if prev != nil {
 		// 🔴 A NEWER dcctl'S RECORD IS NOT OURS TO REWRITE. Marking it would downgrade its
 		// schema to this one's and discard whatever it recorded that this build cannot
@@ -168,30 +170,32 @@ func markInstallApplying(ctx context.Context, typed kubernetes.Interface, cluste
 		var old InstallRecord
 		if json.Unmarshal([]byte(prev.Data[installRecordKey]), &old) == nil {
 			if old.Schema > installRecordSchema {
-				return fmt.Errorf("this cluster was installed by a newer dcctl (install record schema "+
+				return InstallRecord{}, fmt.Errorf("this cluster was installed by a newer dcctl (install record schema "+
 					"%d; this build writes %d). Use that dcctl", old.Schema, installRecordSchema)
 			}
 			// Only this schema's: an older record's settings do not mean what these do.
 			if old.Schema == installRecordSchema {
-				last = old.lastCompleted()
+				previous = &old
 			}
 		}
 	}
-	// Only the WAL choice is set before apply, so a flagless retry retains even a
+	// Keep the WAL choice before apply, so a flagless retry retains even a
 	// reset. Other settings and outputs describe a COMPLETED apply: showing the
 	// last one's beside this run's version would misrepresent what is being applied.
 	// Keep the last completed install separately for the next re-run to decide from.
-	return putInstallRecord(ctx, typed, InstallRecord{
+	rec := InstallRecord{
 		Schema: installRecordSchema, Phase: installPhaseApplying,
-		ClusterUID: clusterUID, DcctlVersion: dcctlVersion, UpdatedAt: now().UTC(),
-		LastInstalled: last,
-		Settings:      InstallSettings{RelationalStoreMaxWALMiB: relationalWAL},
-	})
+		ClusterUID: st.ClusterUID, DcctlVersion: st.DcctlVersion, UpdatedAt: now().UTC(),
+		LastInstalled: previous.lastCompleted(), PendingRDBRestore: restoredHistoryFor(st, live, previous),
+		Settings: InstallSettings{RelationalStoreMaxWALMiB: st.RelationalStoreMaxWALMiB},
+	}
+	return rec, putInstallRecord(ctx, typed, rec)
 }
 
 // writeInstalled records a completed install. Call it ONLY after the cluster apply
 // succeeded and its outputs were read.
 func writeInstalled(ctx context.Context, typed kubernetes.Interface, rec InstallRecord, now func() time.Time) error {
+	rec.LastInstalled = nil
 	rec.Schema, rec.Phase, rec.UpdatedAt = installRecordSchema, installPhaseInstalled, now().UTC()
 	if err := rec.validate(rec.ClusterUID); err != nil {
 		// Refusing to write a record the reader would refuse keeps the two from
