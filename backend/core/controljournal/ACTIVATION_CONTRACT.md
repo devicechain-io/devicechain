@@ -457,7 +457,7 @@ Under migration locks, compare the entire predecessor or the entire owner-specif
 * CD requires ALWAYS mask 23 on both dispatch v2 and coverage with the armed body, the disabled mask 23 legacy companion, and the existing statement usage trigger. The historical dispatchWriterSource is never an installed predecessor.
 * OTA has no predecessor claims guard. Unknown owner names fail closed.
 
-Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
+Run the TestClaimsV20 witnesses with `-tags integration,claimsfixture` and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
 
 ### Command routes
 
