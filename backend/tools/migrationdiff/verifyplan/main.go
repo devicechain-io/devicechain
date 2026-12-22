@@ -109,6 +109,7 @@ func fleetPGTotal(outputs map[string]string) (uint64, error) {
 	// any exact top-level count pass. Require every source once across both jobs.
 	want := map[string]string{
 		"bulk_change": "replay-count",
+		"fleet_ota":   "replay-count",
 		"schema":      "replay-fleet-count",
 		"provider":    "replay-fleet-count",
 		"writerslot":  "replay-fleet-count",

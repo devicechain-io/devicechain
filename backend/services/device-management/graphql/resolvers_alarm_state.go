@@ -262,3 +262,5 @@ func (r *AlarmSearchResultsResolver) Results() []*AlarmResolver {
 func (r *AlarmSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {
 	return &SearchResultsPaginationResolver{M: r.M.Pagination, S: r.S, C: r.C}
 }
+
+func (r *AlarmSearchResultsResolver) EndCursor() *string { return r.M.EndCursor }

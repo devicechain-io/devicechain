@@ -50,6 +50,8 @@ const previousReleaseDir = "testdata/previous-release"
 // Symbol an identifier it defines or uses that does the probing or the fallback.
 type previousReleaseExemption struct {
 	Probe, Symbol, Why string
+	// When set, the exemption covers only this single input-field difference.
+	OnlyInputField string
 }
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
@@ -105,6 +107,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusesDisplayFields",
 		Why:    "DashboardAlarms asks for alarmName, lastValueMetricKey, unit and originatorName. On an older pod's refusal of exactly those fields, readAlarmPage sends DashboardAlarmsBase (the same page without them) and remembers; the widgets then show the alarm key, the device token and a bare number.",
 	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
+		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
+		Symbol: "ALARM_CURSOR_REFUSAL",
+		Why:    "When a pod refuses after, endCursor or hasMore, readAlarmCycles restarts at the first offset page. The alarm reader separately handles older pods that lack the display fields.",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
+		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
+		Symbol: "ALARM_CURSOR_REFUSAL",
+		Why:    "The cursor read without display fields uses the same offset restart when an older pod refuses after, endCursor or hasMore.",
+	},
+	"frontend/packages/dashboards/src/internal/incident-reads.ts#DashboardPresenceCursor": {
+		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
+		Symbol: "PRESENCE_CURSOR_REFUSAL",
+		Why:    "When a pod refuses after, endCursor or hasMore, readPresenceTransitions restarts at the first offset page.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmNames": {
 		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
 		Symbol: "ALARM_NAME_REFUSALS",
@@ -125,7 +142,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "LINE_ERROR_TIME_REFUSALS",
 		Why:    "listBulkChangeLines asks for each line's lastErrorAt, and on an older pod's refusal of exactly that field sends BulkChangeLinesWithoutErrorTime; the lines then show no error time",
 	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "planBulkChange",
+		Why:            otaAssignSkew,
+		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "createBulkChange",
+		Why:            otaAssignSkew,
+		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
+	},
 }
+
+const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
 
 const esimFilterSkew = "The shipped caller builds criteria without the new eSIM filters, so its request also works on older device-management pods."
 
@@ -307,8 +338,12 @@ func judgeSkew(docs []skewDocument, cur, prev skewSchemas, exemptions map[string
 		if ok {
 			continue
 		}
-		if _, listed := exemptions[d.key()]; listed {
+		if e, listed := exemptions[d.key()]; listed {
 			needed[d.key()] = true
+			if e.OnlyInputField != "" && (len(fewest) != 1 || fewest[0] != "input field "+e.OnlyInputField+" is not defined") {
+				failures = append(failures, fmt.Sprintf("%s exempts only %s, got: %s", d.key(), e.OnlyInputField, strings.Join(fewest, ", ")))
+				continue
+			}
 			exempted++
 			continue
 		}
@@ -496,5 +531,42 @@ enum Kind { A B }
 	// The enum half of a grown input, on its own.
 	if got := grownInputs(saveDoc.text, cur["area/schema.graphql"].inner.AST(), prev["area/schema.graphql"].inner.AST()); !strings.Contains(strings.Join(got, ";"), "enum value Kind.B is not defined") {
 		t.Fatalf("a grown enum was not reported: %v", got)
+	}
+}
+
+func TestOTAAssignExemptionsRejectOtherSkew(t *testing.T) {
+	const file = "frontend/apps/console/src/gql/bulk-changes/graphql.ts"
+	const key = "device-management/schema.graphql"
+	const old = `schema { query: Query mutation: Mutation }
+type Query { planBulkChange(request: BulkChangeCreateRequest!): Plan }
+type Mutation { createBulkChange(request: BulkChangeCreateRequest!): Plan }
+type Plan { token: String }
+input BulkChangeCreateRequest { token: String! }`
+	prev := skewSchemas{key: MustParseSchema(old, nil)}
+	for _, op := range []string{"PlanBulkChange", "CreateBulkChange"} {
+		verb, field := "query", "planBulkChange"
+		if op == "CreateBulkChange" {
+			verb, field = "mutation", "createBulkChange"
+		}
+		d := skewDocument{file: file, op: op, targets: []string{key}}
+		e := previousReleaseExemptions[d.key()]
+		for _, tc := range []struct{ extra, selection, want string }{
+			{"", "token", ""},
+			{"other: String", "token", "BulkChangeCreateRequest.other"},
+			{"", "token added", `Cannot query field "added"`},
+		} {
+			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String "+tc.extra, 1)
+			cur := skewSchemas{key: MustParseSchema(strings.Replace(sdl, "type Plan {", "type Plan { added: String", 1), nil)}
+			d.text = fmt.Sprintf("%s %s($request: BulkChangeCreateRequest!) { %s(request: $request) { %s } }", verb, op, field, tc.selection)
+			failures, n := judgeSkew([]skewDocument{d}, cur, prev, map[string]previousReleaseExemption{d.key(): e},
+				func(string) ([]byte, error) { return []byte(field + " " + op), nil })
+			if tc.want == "" {
+				if n != 1 || len(failures) != 0 {
+					t.Errorf("%s: otaAssign alone should be exempt: %v", op, failures)
+				}
+			} else if n != 0 || !strings.Contains(strings.Join(failures, "\n"), tc.want) {
+				t.Errorf("%s: expected refusal for %s, got %v (%d exempted)", op, tc.want, failures, n)
+			}
+		}
 	}
 }

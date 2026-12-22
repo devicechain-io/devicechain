@@ -99,9 +99,10 @@ func (api *Api) runControlFloorSync(ctx context.Context, group int, age, pending
 	})
 }
 
+// controlFloorScan is one shard's progress: the last tenant of the general scan, and the last
+// one that had its turn in the pass over the ENFORCE tenants.
 type controlFloorScan struct {
-	after  string
-	failed failedTurns
+	after, enforcing string
 }
 
 // dispatchScan is one shard's progress: the general scan's last command, and the tenants
