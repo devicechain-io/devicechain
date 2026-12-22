@@ -182,6 +182,7 @@ const writerSchema = `"command-delivery".`
 
 // writerInstallBudget bounds the search for a moment to guard each table. The startup
 // probe allows a pod 150 seconds, and a pod that restarts goes on where this stopped.
+// rdb.AlterBusyTable waits gently for the first half and up to 8 seconds after it.
 const writerInstallBudget = 90 * time.Second
 
 // NewControlWriterAdmissionSchema installs the interlock in steps, because live

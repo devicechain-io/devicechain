@@ -112,8 +112,13 @@ func InstallUnderTraffic(t *testing.T, db *gorm.DB, migrate func() error, check 
 		require.NotEmpty(t, before, kind.Name)
 		require.NotEmpty(t, during, kind.Name)
 		t.Logf("%s: before %s; during %s", kind.Name, latencies(before), latencies(during))
-		// The queue lasts one second at most, then the writers already in line finish.
-		require.Less(t, slices.Max(during), 2*slices.Max(before)+3*time.Second, kind.Name)
+		// The queue lasts one second at most in the first half of the migration's 90 seconds
+		// and eight after that. Then the writers already in line finish.
+		stall := 3 * time.Second
+		if end.Sub(start) > 45*time.Second {
+			stall = 10 * time.Second
+		}
+		require.Less(t, slices.Max(during), 2*slices.Max(before)+stall, kind.Name)
 	}
 	require.NoError(t, failed, "a writer failed during the installation")
 	require.NoError(t, err)
