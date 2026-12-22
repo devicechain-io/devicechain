@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -261,11 +263,20 @@ func upgradeRelease(t *testing.T, c client.Client, cfg *action.Configuration, na
 // a new custom kind needs its stub CRD in testdata/apiserver-crds, not a skip.
 func everyObjectIsThere(t *testing.T, c client.Client, manifest string) []string {
 	t.Helper()
-	var missing []string
+	return missingReleaseObjects(t, c, manifest, 1)
+}
+
+func missingReleaseObjects(t *testing.T, c client.Client, manifest string, maxReads int) []string {
+	t.Helper()
 	docs := splitManifests(manifest)
 	if len(docs) == 0 {
 		t.Fatal("the release manifest holds no documents: nothing was installed to check")
 	}
+	type objectRef struct {
+		gvk schema.GroupVersionKind
+		key client.ObjectKey
+	}
+	objects := make([]objectRef, 0, len(docs))
 	for _, doc := range docs {
 		var u unstructured.Unstructured
 		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
@@ -282,14 +293,32 @@ func everyObjectIsThere(t *testing.T, c client.Client, manifest string) []string
 				ns = helmReleaseNamespace
 			}
 		}
-		got := &unstructured.Unstructured{}
-		got.SetGroupVersionKind(u.GroupVersionKind())
-		if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: u.GetName()}, got); err != nil {
-			if apierrors.IsNotFound(err) {
-				missing = append(missing, fmt.Sprintf("%s %s/%s", u.GetKind(), ns, u.GetName()))
-				continue
-			}
-			t.Fatalf("reading %s %s/%s back from the server: %v", u.GroupVersionKind(), ns, u.GetName(), err)
+		objects = append(objects, objectRef{u.GroupVersionKind(), client.ObjectKey{Namespace: ns, Name: u.GetName()}})
+	}
+
+	// Join the reads before reporting failures or tearing down the server.
+	ctx := t.Context()
+	slots := make(chan struct{}, maxReads)
+	results := make([]error, len(objects))
+	var reads sync.WaitGroup
+	for i, obj := range objects {
+		slots <- struct{}{}
+		reads.Go(func() {
+			defer func() { <-slots }()
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(obj.gvk)
+			results[i] = c.Get(ctx, obj.key, got)
+		})
+	}
+	reads.Wait()
+
+	var missing []string
+	for i, err := range results {
+		obj := objects[i]
+		if apierrors.IsNotFound(err) {
+			missing = append(missing, fmt.Sprintf("%s %s/%s", obj.gvk.Kind, obj.key.Namespace, obj.key.Name))
+		} else if err != nil {
+			t.Fatalf("reading %s %s/%s back from the server: %v", obj.gvk, obj.key.Namespace, obj.key.Name, err)
 		}
 	}
 	return missing

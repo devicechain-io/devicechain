@@ -83,6 +83,17 @@ func (g otaGate) start(t *testing.T, fn func() error) *otaCall {
 	return c
 }
 
+// otaFinished is the call's error once it has finished, nil while it runs: err is written before
+// done closes and read only after it, so an assertion message cannot race the call.
+func otaFinished(c *otaCall) error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
 // otaWaiter returns the backend waiting on holder, or zero once call finishes without waiting.
 func otaWaiter(t *testing.T, api *Api, ctx context.Context, holder int64, call *otaCall) int64 {
 	t.Helper()
@@ -141,7 +152,7 @@ func TestFleetPGOTADeleteBeforeSeal(t *testing.T) {
 FOR EACH ROW EXECUTE FUNCTION "device-management".ota_gate()`)
 	del := gate.start(t, otaDelete(api, ctx, dev.Token))
 	deleting := otaWaiter(t, api, ctx, gate.pid, del)
-	require.NotZero(t, deleting, "the delete never reached its row: %v", del.err)
+	require.NotZero(t, deleting, "the delete never reached its row: %v", otaFinished(del))
 	create := gate.start(t, func() error {
 		_, err := api.CreateFleetOperation(otaWriter(ctx), otaRequest(dev.Token), alice.Name)
 		return err
@@ -170,7 +181,7 @@ FOR EACH ROW EXECUTE FUNCTION "device-management".ota_gate()`)
 		return err
 	})
 	sealing := otaWaiter(t, api, ctx, gate.pid, create)
-	require.NotZero(t, sealing, "the create never reached its lines: %v", create.err)
+	require.NotZero(t, sealing, "the create never reached its lines: %v", otaFinished(create))
 	del := gate.start(t, otaDelete(api, ctx, dev.Token))
 	waited := otaWaiter(t, api, ctx, sealing, del)
 	gate.release()

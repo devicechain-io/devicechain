@@ -309,6 +309,9 @@ type Dispatcher struct {
 	parker       commandParker
 	metrics      Metrics
 	reservations *dispatchReservations
+	// Set only by the build in production. A qualified CD can still authorize
+	// SHADOW tenants while refusing both claims for fenced tenants.
+	fenceCommands bool
 	// readPacer bounds a run of failing reads and ends the process once they stop looking
 	// transient. See Options.ReadPacer for why this is not optional in production.
 	readPacer *core.ReadPacer
@@ -394,9 +397,6 @@ type Options struct {
 // site; if a third seam arrives, move all of them into Options together and make the
 // nil-claimer case loud some other way.
 func NewDispatcher(rdr reader, responses responsePublisher, conns connLookup, exec executor, fetcher drainFetcher, claimer commandClaimer, metrics Metrics, opts Options) *Dispatcher {
-	if control.Enforced {
-		panic("lwm2m-ingest: enforcement requires authenticated dispatch reservations and a single-datagram CoAP sender")
-	}
 	if opts.TenantDeleted == nil {
 		opts.TenantDeleted = func(string) bool { return false }
 	}
@@ -418,6 +418,7 @@ func NewDispatcher(rdr reader, responses responsePublisher, conns connLookup, ex
 	}
 	return &Dispatcher{
 		reader:        rdr,
+		fenceCommands: control.Enforced,
 		responses:     responses,
 		conns:         conns,
 		exec:          exec,
@@ -878,6 +879,15 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 		d.dispatchLiveReserved(ctx, w)
 		return
 	}
+	if d.fenceCommands {
+		// Keep the live confirmation as the first operation's only grant.
+		if d.sendFenced(ctx, conn, w.tenant, w.env.DeviceToken, w.env.Token, w.env.Name, payload, func() (string, bool) {
+			return d.claimLive(ctx, w)
+		}) {
+			ackDrop(w.msg)
+		}
+		return
+	}
 	// Confirm the dispatch on its row BEFORE actuating: the live-path claim. See claimLive for
 	// why a live envelope cannot simply be trusted.
 	nonce, ok := d.claimLive(ctx, w)
@@ -1008,7 +1018,7 @@ func (d *Dispatcher) claimLive(ctx context.Context, w work) (string, bool) {
 		return "", false
 	}
 	nonce, won, err := d.claimer.ClaimDispatch(ctx, w.tenant, w.env.Token, w.env.DispatchNonce)
-	if err != nil {
+	if err != nil || (d.fenceCommands && won && (nonce == "" || nonce == w.env.DispatchNonce)) {
 		if ctx.Err() == nil {
 			incr(d.metrics.LiveClaimErrors, 1)
 			log.Debug().Err(err).Str("tenant", w.tenant).Str("command", w.env.Token).
@@ -1140,8 +1150,22 @@ func (d *Dispatcher) drain(ctx context.Context, job drainJob) turnResult {
 		if !claimed {
 			continue
 		}
+		if d.fenceCommands {
+			// Marking owns the row, but the reply may have waited across a
+			// closure or a takeover. Confirm this exact dispatch before use.
+			if !d.sendFenced(ctx, conn, job.tenant, job.deviceToken, c.Token, c.Name, c.Payload, func() (string, bool) {
+				return d.confirmOperation(ctx, job.tenant, c.Token, nonce)
+			}) {
+				if ctx.Err() != nil {
+					return turnResult{stopped: true}
+				}
+				incr(d.metrics.DrainClaimErrors, 1)
+				return turnResult{fetched: len(cmds), failed: true}
+			}
+		} else {
+			d.executeAndReport(ctx, conn, job.tenant, job.deviceToken, c.Name, c.Token, nonce, c.Payload)
+		}
 		won++
-		d.executeAndReport(ctx, conn, job.tenant, job.deviceToken, c.Name, c.Token, nonce, c.Payload)
 		incr(d.metrics.Drained, 1)
 	}
 	if ctx.Err() != nil {

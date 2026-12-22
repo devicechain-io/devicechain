@@ -31,10 +31,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/releaseutil"
 	"sigs.k8s.io/yaml"
 )
 
@@ -61,8 +61,13 @@ func loadV130AreaConfigSnapshot(t *testing.T) map[string]v130ConfigSnapshot {
 	return snapshot.Areas
 }
 
+// The compatibility matrices share parsing for the same chart and values.
+// The cached strings stay private and callers get their own bytes.
+var areaConfigMemo sync.Map // renderMemoKey -> func() (map[string]string, error)
+
 func renderAreaConfigDocuments(t *testing.T, ch *chart.Chart, vals map[string]interface{}) map[string][]byte {
 	t.Helper()
+	key, keyable := renderMemoKey(ch, vals)
 	manifest, err := renderChartClientSide(t.Context(), ch, vals)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +82,26 @@ func renderAreaConfigDocuments(t *testing.T, ch *chart.Chart, vals map[string]in
 		}
 	}
 	want := fmt.Sprintf("dct-%s-config", id)
-	for _, doc := range releaseutil.SplitManifests(manifest) {
+	parse := func() (map[string]string, error) {
+		return areaConfigData(manifest, want)
+	}
+	if keyable {
+		memo, _ := areaConfigMemo.LoadOrStore(key, sync.OnceValues(parse))
+		parse = memo.(func() (map[string]string, error))
+	}
+	data, err := parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string][]byte, len(data))
+	for area, raw := range data {
+		out[area] = []byte(raw)
+	}
+	return out
+}
+
+func areaConfigData(manifest, want string) (map[string]string, error) {
+	for _, doc := range splitManifests(manifest) {
 		var obj struct {
 			Kind     string `json:"kind"`
 			Metadata struct {
@@ -86,19 +110,13 @@ func renderAreaConfigDocuments(t *testing.T, ch *chart.Chart, vals map[string]in
 			Data map[string]string `json:"data"`
 		}
 		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
-			t.Fatalf("decoding rendered manifest: %v", err)
+			return nil, fmt.Errorf("decoding rendered manifest: %w", err)
 		}
-		if obj.Kind != "ConfigMap" || obj.Metadata.Name != want {
-			continue
+		if obj.Kind == "ConfigMap" && obj.Metadata.Name == want {
+			return obj.Data, nil
 		}
-		out := make(map[string][]byte, len(obj.Data))
-		for area, raw := range obj.Data {
-			out[area] = []byte(raw)
-		}
-		return out
 	}
-	t.Fatalf("no rendered area configuration ConfigMap %q", want)
-	return nil
+	return nil, fmt.Errorf("no rendered area configuration ConfigMap %q", want)
 }
 
 func TestAreaConfigDocumentsDecodeOnV130(t *testing.T) {

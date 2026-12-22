@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/presence"
@@ -333,6 +334,9 @@ type Client struct {
 	// to speak and never force-disconnect a node whose rebirth never went out.
 	rebirthPub func(group, node string) bool
 
+	// Fixed at construction. Tests exercise the enforcing build per source.
+	requireRepairGrant bool
+
 	// recovery is the set of nodes whose births could not be registered, and the timings it is
 	// worked on; see birthrecovery.go.
 	recovery        birthRecovery
@@ -508,6 +512,10 @@ func NewClient(source config.SparkplugSource, broker Broker, ingester SampleInge
 		c.sessions.EnableReports(source.Commands.WritableMetric)
 	}
 	c.rebirthPub = c.publishRebirth
+	c.requireRepairGrant = control.Enforced
+	if c.requireRepairGrant {
+		log.Warn().Str("tenant", c.tenant).Msg("Automatic Sparkplug rebirth is unavailable without a command-delivery grant.")
+	}
 	return c
 }
 
@@ -1761,6 +1769,13 @@ func (c *Client) rebirthWorker(ctx context.Context) {
 // account for which nodes it actually asked to speak (a node whose rebirth was dropped
 // must not be force-disconnected for staying silent).
 func (c *Client) publishRebirth(group, node string) bool {
+	// Gap recovery, registration retries and presence probes all issue a real
+	// NCMD, even on ingest-only sources. They have no command row to claim.
+	// Until CD can grant a repair, refuse at publication (including queued
+	// work). Returning false also keeps the probe from judging a silent node.
+	if c.requireRepairGrant {
+		return false
+	}
 	target := CommandTarget{Group: group, Node: node}
 	payload, err := rebirthCommand(c.now().UnixMilli())
 	if err != nil {
