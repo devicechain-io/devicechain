@@ -73,6 +73,7 @@ type providerRollout struct {
 	probe    func(context.Context, providerEndpoint) error
 	external func(context.Context, gatewayProof, int) error
 	verify   func(context.Context, bool) error
+	adoption func(ctx context.Context, inputs map[string][]byte, key string) provider.DatabaseReport
 }
 
 func providerRoutes(issuer, console *url.URL) [2]routeTarget {
@@ -90,6 +91,9 @@ func newProviderRollout(o ProviderInstallOptions, p providerPlan, c providerInst
 		fence:  &providerInstallFence{k: c.typed, uid: p.ClusterUID},
 		routes: providerRoutes(issuer, console)}
 	r.probe, r.external, r.verify = r.probeEndpoint, r.outside, r.prepared
+	r.adoption = func(ctx context.Context, inputs map[string][]byte, key string) provider.DatabaseReport {
+		return p.installDatabases(inputs).VerifyAdoption(ctx, p.Project, key)
+	}
 	if err := r.render(ch); err != nil {
 		return nil, err
 	}
@@ -249,10 +253,10 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 			return providerGone(ctx, r.c.typed, r.p.Namespace) == nil && r.checkRelease(ctx) == nil
 		})
 	} else {
-		report = r.p.installDatabases(run.inputs).VerifyAdoption(ctx, r.p.Project, keys[r.p.Project])
+		report = r.adoption(ctx, run.inputs, keys[r.p.Project])
 	}
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
-		return errors.New("prepared markers and provider adoption isolation not verified")
+		return adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
 	}
 	// An install in a restored lineage rechecks its databases on every pass, resume included.
 	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) && !r.fence.lifecycle.state.restoredInstall() {

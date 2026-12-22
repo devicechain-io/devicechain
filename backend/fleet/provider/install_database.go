@@ -43,6 +43,8 @@ const (
 type DatabaseReport struct {
 	State    string
 	Problems []string
+	// UnsafeLoggingSetting names a setting selected by the adoption guard.
+	UnsafeLoggingSetting string
 }
 
 func (r *DatabaseReport) check(ok bool, problem string) {
@@ -148,7 +150,10 @@ func (d InstallDatabase) connect(ctx context.Context, roots *x509.CertPool, logi
 	cfg.Fallbacks = nil
 	cfg.ConnectTimeout = 5 * time.Second
 	cfg.TLSConfig = &tls.Config{RootCAs: roots, ServerName: d.Host, MinVersion: tls.VersionTLS12}
-	cfg.RuntimeParams = map[string]string{"search_path": "pg_catalog"}
+	// Built-in debug logging prints the constants of a plan. Off from the
+	// start, it cannot refuse or expose a later bind on this connection.
+	cfg.RuntimeParams = map[string]string{"search_path": "pg_catalog",
+		"debug_print_parse": "off", "debug_print_rewritten": "off", "debug_print_plan": "off"}
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
