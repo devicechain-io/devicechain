@@ -67,6 +67,7 @@ func (s *fakeAbortStore) apply(op cj.OwnerOperation) error {
 
 type fakeAbortOwners struct {
 	lifts             []cj.DeliveryOperation
+	hold              func(cj.DeliveryOperation) error
 	coordinator       *Coordinator
 	floors            map[string]int64
 	responses         map[string][]byte
@@ -112,7 +113,12 @@ func (f *fakeAbortOwners) Resolve(ctx context.Context, v cr.Census, p cj.Activat
 	}
 	f.process[area] = private
 
-	now := time.Now().UTC()
+	// Another replica endorsed this process, so not with this pod's clock.
+	now, err := rdb.WallNow(f.db, time.Now)
+	if err != nil {
+		return cr.AbortTarget{}, err
+	}
+	now = now.UTC()
 	b := cj.OwnerBoot{Instance: f.coordinator.store.db.Microservice.InstanceId, Namespace: "ns", ServiceAccount: area, AccountUID: "account", Area: area, PodUID: w.UID, PodName: w.Name, ContainerID: w.ContainerID,
 		StartedAt: now.Add(-time.Hour), Release: "qualified", ImageDigest: "digest", KeyID: cj.ActivationKeyID(public)}
 	statement, err := cj.EndorseOwner(b, public, now, now.Add(time.Minute))
@@ -229,6 +235,9 @@ func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
 		}
 		now, err := rdb.WallNow(db, time.Now)
 		r.ObservedAt = now.Add(f.skew).UTC().Truncate(time.Microsecond)
+		if r.ValidUntil != nil {
+			*r.ValidUntil = now.UTC().Truncate(time.Microsecond).Add(time.Minute)
+		}
 		return r, err
 	}
 	return f
@@ -868,10 +877,19 @@ func TestReleasedContinuityUsesProtectedInterval(t *testing.T) {
 func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []byte) ([]byte, error) {
 	data, err := f.coordinator.keys.Verify(f.db, cj.PurposeActivationBinding, request)
 	var op cj.DeliveryOperation
-	if err != nil || json.Unmarshal(data, &op) != nil || op.Boot != b || op.Return == nil || b != f.targets[b.Area].Boot {
+	if err != nil || json.Unmarshal(data, &op) != nil || op.Boot != b || b != f.targets[b.Area].Boot {
 		return nil, cj.ErrOwnerProof
 	}
-	f.lifts = append(f.lifts, op)
+	if op.Return == nil {
+		if f.hold == nil || op.Release != nil {
+			return nil, cj.ErrOwnerProof
+		}
+		if err := f.hold(op); err != nil {
+			return nil, err
+		}
+	} else {
+		f.lifts = append(f.lifts, op)
+	}
 	if f.fail == "lost "+b.Area {
 		return nil, errAbortCrash
 	}
@@ -880,6 +898,9 @@ func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []b
 		return nil, err
 	}
 	digest := sha256.Sum256(request)
+	if f.fail == "wrong request "+b.Area {
+		digest[0] ^= 1
+	}
 	answer, err := json.Marshal(struct {
 		Delivery, Endorsement []byte
 		ObservedAt            time.Time
@@ -889,6 +910,10 @@ func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []b
 	}
 	if f.fail == "forged "+b.Area {
 		return answer, nil
+	}
+	if f.fail == "replaced key "+b.Area {
+		// Registry turnover without any change to the pod inventory.
+		delete(f.targets, b.Area)
 	}
 	return cj.SignActivationEvidence(cj.PurposeOwnerOperation, f.process[b.Area], answer)
 }
@@ -902,7 +927,7 @@ func (k expiredReturnKeys) Sign(ctx context.Context, purpose cj.ActivationPurpos
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return nil, err
 		}
-		s.Deadline = time.Now().UTC().Add(-time.Second)
+		s.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second)
 		s.IssuedAt = s.Deadline.Add(-cj.ContinuityLifetime)
 		var err error
 		raw, err = s.Encode()

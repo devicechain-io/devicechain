@@ -109,7 +109,7 @@ func TestUnknownStatementKindsAreRefused(t *testing.T) {
 }
 
 func TestEveryStatementHasItsBudget(t *testing.T) {
-	want := map[string]time.Duration{OpCounts: 20 * time.Second, OpDigest: 20 * time.Second, OpIntersect: 20 * time.Second, OpPage: 5 * time.Second, OpPreview: 30 * time.Second, OpReadiness: 5 * time.Second}
+	want := map[string]time.Duration{OpCounts: 20 * time.Second, OpDigest: 20 * time.Second, OpIntersect: 20 * time.Second, OpPage: 5 * time.Second, OpPreview: 30 * time.Second, OpExecution: 30 * time.Second, OpReadiness: 5 * time.Second}
 	got := New().timeouts
 	if len(got) != len(want) {
 		t.Fatalf("timeouts = %v", got)
@@ -122,7 +122,7 @@ func TestEveryStatementHasItsBudget(t *testing.T) {
 	if got := MaxMembers(New()); got != 10_000 {
 		t.Errorf("implicit digest bound = %d, want the v1.12 default of 10000", got)
 	}
-	if !heavyOp(OpDigest) || !heavyOp(OpIntersect) || heavyOp(OpPage) || heavyOp(OpPreview) || heavyOp(OpReadiness) {
+	if !heavyOp(OpExecution) || !heavyOp(OpDigest) || !heavyOp(OpIntersect) || heavyOp(OpPage) || heavyOp(OpPreview) || heavyOp(OpReadiness) {
 		t.Error("the heavy statement classes moved")
 	}
 }

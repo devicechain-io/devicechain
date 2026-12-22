@@ -639,8 +639,29 @@ type UpdateRolloutTargetSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""Preview. Available artifact and the minimum trust for one assignment plan."""
+type OtaAssignmentEligibility {
+    """Immutable artifact row identifier, in decimal."""
+    artifactId: String!
+    """Token of the requested artifact."""
+    artifactToken: String!
+    """Verified content digest."""
+    digest: String!
+    """Device component to update."""
+    component: String!
+    """SIGNED or UNVERIFIED under the current assignment policy."""
+    minimumTrust: String!
+    """Profile tokens eligible for this artifact."""
+    compatibleProfiles: [String!]!
+}
+
 """The update-management read operations."""
 type Query {
+    """Preview. Read-only assignment eligibility for device-management only."""
+    otaAssignmentEligibility(
+        """Token of the artifact to check."""
+        artifactToken: String!
+    ): OtaAssignmentEligibility!
     """Non-sensitive service identity (the deployed functional area)."""
     updateManagementInfo: ServiceInfo!
     """Look up an artifact by token. Requires artifact:read. Null when there is none in the caller's tenant."""

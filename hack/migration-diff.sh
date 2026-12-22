@@ -491,7 +491,12 @@ stage_bulk_change() {
       cd "$ROOT/backend/services/device-management" &&
         DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
         record_fleetpg_count bulk_change TestFleetPGBulkChange 15 15
-    fi
+    fi &&
+      cd "$ROOT/backend/services/device-management" &&
+      # The dormant ota.assign create: replay after a lost reply, and both orders of a device
+      # delete against the seal. They need row locks, so SQLite cannot stand in for them.
+      DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGOTA' ./model |
+      record_fleetpg_count fleet_ota TestFleetPGOTA 3 3
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
     exit 1
@@ -568,7 +573,7 @@ stage_claims_journal() {
     TestClaimsV20{PolicyRevisionConstraintsAndOldWriter,UMCrashReplayAndTenantErasure,CoordinatorUsesTheDurableSigner} \
     TestClaimsV20{OldPolicyWriteStopsAnOpenActivation,PolicyEpochGuard,LegacyInstanceInsertWaitsForPrepare} \
     TestClaimsV20{LegacyPolicyIsolation,PolicyEpochBusyMigration,PolicyEpochMigrationPurgeOrder} \
-    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery}
+    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery,DeliveryHoldRecovery,DeliveryDeadlineOnASlowPod}
   run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' \
     TestClaimsV20ActivationSigner{FirstKey,Registry,Journal,OldPod}Postgres
 
@@ -589,6 +594,8 @@ stage_claims_journal() {
     TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
     TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
     TestClaimsV20DM{RouteMQTT5Postgres,RouteMQTT5DormantPostgres} \
+    TestClaimsV20DMWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall} \
+    TestClaimsV20DMWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay} \
     TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
@@ -597,6 +604,9 @@ stage_claims_journal() {
     TestClaimsV20CDConsumeStartBudgetPostgres
     TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
     TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
+    TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}
+    TestClaimsV20CDWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay}
+    TestClaimsV20CDReadinessNamesTheGuard
     "${fixture_witnesses[@]}"
   )
   # Bounds the memory this package's build takes beside the replay.

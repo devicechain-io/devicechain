@@ -31,15 +31,16 @@ func claimRaceFixture(t *testing.T) (*Api, context.Context) {
 	return api, ctx
 }
 
-// Run a real redemption after the first claim read has populated its destination,
-// including preloads, but before the caller can use that snapshot to write.
+// Park cancellation after its claim read, or reopening after it resolves
+// the device but before its transaction locks the device and reads the claim.
 func redeemAfterClaimRead(t *testing.T, api *Api, ctx context.Context) *bool {
 	t.Helper()
 	fired := false
 	queries := api.RDB.Database.Callback().Query()
 	const name = "test:redeem_after_claim_read"
 	require.NoError(t, queries.After("gorm:after_query").Register(name, func(tx *gorm.DB) {
-		if fired || tx.Statement.Table != "device_claims" {
+		_, binding := tx.Statement.Dest.(*unitDevice)
+		if fired || (!binding && tx.Statement.Table != "device_claims") {
 			return
 		}
 		fired = true

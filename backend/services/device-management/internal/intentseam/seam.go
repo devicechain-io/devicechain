@@ -113,6 +113,7 @@ const (
 	OpPage      = "page"
 	OpIntersect = "intersect"
 	OpPreview   = "preview"
+	OpExecution = "execution"
 	OpReadiness = "readiness"
 )
 
@@ -129,7 +130,7 @@ var (
 )
 
 func init() {
-	for _, op := range []string{OpDigest, OpPage, OpIntersect, OpPreview, OpReadiness} {
+	for _, op := range []string{OpDigest, OpPage, OpIntersect, OpPreview, OpExecution, OpReadiness} {
 		for _, result := range []string{"ok", "rejected", "timeout", "busy", "error"} {
 			seamStatements.WithLabelValues(op, result).Add(0)
 		}
@@ -173,14 +174,16 @@ func New() *Seam {
 		busyWait: BusyWait,
 		timeouts: map[string]time.Duration{
 			OpDigest: DigestTimeout, OpPage: PageTimeout, OpIntersect: IntersectTimeout, OpPreview: PreviewTimeout,
-			OpReadiness: ReadinessTimeout, OpCounts: CountTimeout,
+			OpReadiness: ReadinessTimeout, OpCounts: CountTimeout, OpExecution: PreviewTimeout,
 		},
 		pageBytes:  PageByteBudget,
 		maxMembers: implicitDigestBound,
 	}
 }
 
-func heavyOp(op string) bool { return op == OpDigest || op == OpIntersect || op == OpCounts }
+func heavyOp(op string) bool {
+	return op == OpDigest || op == OpIntersect || op == OpCounts || op == OpExecution
+}
 
 // acquire takes a statement slot (and a digest slot for a heavy statement) or refuses SEAM_BUSY
 // once busyWait has passed. What it took is released by the returned function.

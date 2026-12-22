@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -60,7 +61,11 @@ func TestEvidenceRelayRoutesAndCutsOnlyCandidateDownloads(t *testing.T) {
 
 	get := func(path string) (*http.Response, string, error) {
 		t.Helper()
-		resp, err := client.Get(baseURL + path)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,37 +145,32 @@ func TestEvidenceRelayHoldsTheBodyNotTheHeaders(t *testing.T) {
 			t.Cleanup(other.Close)
 			dir := t.TempDir()
 			baseURL, client := startEvidenceTestRelay(t, dir, other.URL, candidate.URL, other.URL)
-			client.Timeout = 0
 			writeRelayTestFile(t, dir, "hold", nil)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/device-management/bulk-change-evidence?token=t", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			type result struct {
-				resp *http.Response
-				err  error
-			}
-			got := make(chan result, 1)
-			go func() {
-				resp, err := client.Do(req)
-				got <- result{resp, err}
-			}()
-			var resp *http.Response
-			select {
-			case r := <-got:
-				if r.err != nil {
-					t.Fatal(r.err)
-				}
-				resp = r.resp
-			case <-time.After(3 * time.Second):
-				t.Fatal("the relay withheld the response headers while the hold was in place")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK || resp.ContentLength != int64(len(payload)) {
 				t.Fatalf("held response: HTTP %d, Content-Length %d", resp.StatusCode, resp.ContentLength)
+			}
+			if end != "expired" {
+				// These cases control when the hold ends. The headers must arrive first,
+				// even if scheduling the request and the relay takes several seconds.
+				_, err := os.Stat(filepath.Join(dir, "released"))
+				if err == nil {
+					t.Fatal("the relay withheld the response headers until the hold ended")
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
 			}
 			prefix := make([]byte, evidenceHoldPrefix)
 			if _, err := io.ReadFull(resp.Body, prefix); err != nil || !bytes.Equal(prefix, payload[:evidenceHoldPrefix]) {
@@ -189,15 +189,19 @@ func TestEvidenceRelayHoldsTheBodyNotTheHeaders(t *testing.T) {
 				t.Logf("%s: not asserting that the candidate is back-pressured", runtime.GOOS)
 				upstreamWatch = nil
 			}
-			more := make(chan error, 1)
+			// Expiry can finish this read during the first select. Closing the
+			// channel leaves completion observable when we check again below.
+			more := make(chan struct{})
+			var next [1]byte
+			var nextErr error
 			go func() {
-				_, err := io.ReadFull(resp.Body, make([]byte, 1))
-				more <- err
+				defer close(more)
+				_, nextErr = io.ReadFull(resp.Body, next[:])
 			}()
 			select {
-			case err := <-more:
+			case <-more:
 				if end != "expired" {
-					t.Fatalf("a byte past the prefix arrived during the hold (%v)", err)
+					t.Fatalf("a byte past the prefix arrived during the hold (%v)", nextErr)
 				}
 			case <-upstreamWatch:
 				t.Fatal("the candidate finished writing while the body was held")
@@ -218,8 +222,11 @@ func TestEvidenceRelayHoldsTheBodyNotTheHeaders(t *testing.T) {
 				t.Fatal("the held body was not released")
 			}
 			if end != "canceled" {
+				if nextErr != nil {
+					t.Fatalf("reading the first byte after the hold: %v", nextErr)
+				}
 				rest, err := io.ReadAll(resp.Body)
-				all := append(append(prefix, payload[evidenceHoldPrefix]), rest...)
+				all := append(append(prefix, next[0]), rest...)
 				if err != nil || !bytes.Equal(all, payload) {
 					t.Fatalf("released body: %d of %d bytes, %v", len(all), len(payload), err)
 				}
@@ -239,19 +246,28 @@ func TestEvidenceRelayHoldsTheBodyNotTheHeaders(t *testing.T) {
 
 func waitRelayFile(t *testing.T, dir, name string) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	path := filepath.Join(dir, name)
 	for {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := os.ReadFile(path)
 		if err == nil && len(data) > 0 {
 			return string(data)
 		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// On Windows the destination can be visible while the publishing rename
+		// still holds it open. Wait until the observation can be read.
+		const windowsSharingViolation syscall.Errno = 32
+		sharing := runtime.GOOS == "windows" && errors.Is(err, windowsSharingViolation)
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !sharing {
 			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no %s observation", name)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("no readable %s observation: %v (last read error: %v)", name, ctx.Err(), err)
+		case <-tick.C:
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -275,7 +291,6 @@ func startEvidenceTestRelay(t *testing.T, dir, auth, candidate, baseline string)
 	certFile := writeRelayTestFile(t, dir, "cert.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}))
 	keyFile := writeRelayTestFile(t, dir, "key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
 	client := tlsFixture.Client()
-	client.Timeout = 5 * time.Second
 
 	ctx, cancel := context.WithCancel(t.Context())
 	reader, writer := io.Pipe()

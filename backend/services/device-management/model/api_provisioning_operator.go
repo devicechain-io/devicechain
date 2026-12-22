@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -54,41 +55,40 @@ func (api *Api) ResetDeviceCertificates(ctx context.Context, deviceToken string)
 }
 
 func (api *Api) resetDeviceProvisioning(ctx context.Context, deviceToken string, certificatesOnly bool) (int, error) {
-	const attempts = 3
-	for attempt := 0; attempt < attempts; attempt++ {
-		removed, tenant, deviceId, err := api.resetDeviceProvisioningOnce(ctx, deviceToken, certificatesOnly)
-		if errors.Is(err, errResetRetry) {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		if removed > 0 {
-			api.evictDeviceCredentials(ctx, tenant, deviceId)
-		}
-		// Pending kicks are drained whether or not this call removed anything: a retry after a
-		// failed kick finds no credentials left, and still owes the broker the kick.
-		if kerr := api.drainSessionKicks(ctx, tenant, 0, func(db *gorm.DB) *gorm.DB {
-			// Every origin: a reset ends the device's sessions, which settles a revoke's debt too.
-			return db.Where("device_token = ?", deviceToken)
-		}); kerr != nil {
-			return removed, kerr
-		}
-		return removed, nil
+	unit, err := deviceUnit(api.RDB.DB(ctx), deviceToken)
+	if err != nil {
+		return 0, err
 	}
-	return 0, errResetRetry
+	var removed int
+	var tenant string
+	var deviceId uint
+	err = retryUnitWrite(ctx, false, func() error {
+		var err error
+		removed, tenant, deviceId, err = api.resetDeviceProvisioningOnce(ctx, unit, certificatesOnly)
+		if errors.Is(err, errResetRetry) {
+			return errDevicesBusy
+		}
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if removed > 0 {
+		api.evictDeviceCredentials(ctx, tenant, deviceId)
+	}
+	// Pending kicks are drained whether or not this call removed anything: a retry after a
+	// failed kick finds no credentials left, and still owes the broker the kick.
+	if kerr := api.drainSessionKicks(ctx, tenant, 0, func(db *gorm.DB) *gorm.DB {
+		// Every origin: a reset ends the device's sessions, which settles a revoke's debt too.
+		return db.Where("device_token = ?", deviceToken)
+	}); kerr != nil {
+		return removed, kerr
+	}
+	return removed, nil
 }
 
-func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken string, certificatesOnly bool) (removed int, tenant string, deviceId uint, err error) {
-	devices, err := api.DevicesByToken(ctx, []string{deviceToken})
-	if err != nil {
-		return 0, "", 0, err
-	}
-	if len(devices) == 0 {
-		return 0, "", 0, gorm.ErrRecordNotFound
-	}
-	device := devices[0]
-
+func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, unit *unitDevice, certificatesOnly bool) (removed int, tenant string, deviceId uint, err error) {
+	device := &unit.Device
 	scope := func(db *gorm.DB) *gorm.DB {
 		db = db.Where("device_id = ?", device.ID)
 		if certificatesOnly {
@@ -104,52 +104,64 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		removed = 0
-		if len(profileIds) > 0 {
-			var locked []ProvisioningProfile
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id IN ?", profileIds).Order("id ASC").Find(&locked).Error; err != nil {
-				return err
-			}
+		// Bounded: this can hold one issuing profile while it waits for the next, and a tenant
+		// purge deletes them in no particular order.
+		if err := boundedUnitWrite(tx, func() error {
+			return rdb.ForEachKeyBatch(profileIds, func(batch []uint) error {
+				var locked []ProvisioningProfile
+				return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", batch).Order("id ASC").Find(&locked).Error
+			})
+		}); err != nil {
+			return err
 		}
-		var lockedDevice Device
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", device.ID).First(&lockedDevice).Error; err != nil {
+		admit := AdmitUnit
+		if len(profileIds) > 0 {
+			admit = admitLaterUnit
+		}
+		if err := admit(tx, device.ID, unit.UnitGeneration); err != nil {
 			return err
 		}
 		var issued []DeviceCredential
-		if err := scope(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		if err := scope(tx).Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
 			Order("id ASC").Find(&issued).Error; err != nil {
 			return err
 		}
-		if len(issued) == 0 {
-			if certificatesOnly {
-				return markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow())
+		return boundedUnitWrite(tx, func() error {
+			if len(issued) == 0 {
+				if certificatesOnly {
+					return markDeviceCertificateReset(tx, device, api.deletionNow())
+				}
+				return nil
 			}
-			return nil
-		}
-		ids := make([]uint, 0, len(issued))
-		for _, c := range issued {
-			if c.ProvisioningProfileId != nil && !slices.Contains(profileIds, *c.ProvisioningProfileId) {
-				return errResetRetry
+			ids := make([]uint, 0, len(issued))
+			for _, c := range issued {
+				if c.ProvisioningProfileId != nil && !slices.Contains(profileIds, *c.ProvisioningProfileId) {
+					return errResetRetry
+				}
+				ids = append(ids, c.ID)
 			}
-			ids = append(ids, c.ID)
-		}
-		var gone []DeviceCredential
-		if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ? AND device_id = ?", ids, lockedDevice.ID), &gone); err != nil {
-			return err
-		}
-		removed = len(gone)
-		if certificatesOnly {
-			if err := markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow()); err != nil {
+			if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+				var gone []DeviceCredential
+				if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ? AND device_id = ?", batch, device.ID), &gone); err != nil {
+					return err
+				}
+				removed += len(gone)
+				return nil
+			}); err != nil {
 				return err
 			}
-		}
-		if removed == 0 {
-			return nil
-		}
-		// The kick is recorded in the same transaction as the delete, because the credentials
-		// are about to be gone and a retry could not rediscover the device from them.
-		return api.queueSessionKicksOnTx(tx, device.TenantId, kickOriginReset, []string{device.Token})
+			if certificatesOnly {
+				if err := markDeviceCertificateReset(tx, device, api.deletionNow()); err != nil {
+					return err
+				}
+			}
+			if removed == 0 {
+				return nil
+			}
+			// The kick is recorded in the same transaction as the delete, because the credentials
+			// are about to be gone and a retry could not rediscover the device from them.
+			return api.queueSessionKicksOnTx(tx, device.TenantId, kickOriginReset, []string{device.Token})
+		})
 	})
 	return removed, device.TenantId, device.ID, err
 }
@@ -173,30 +185,60 @@ func (api *Api) RevokeProvisionedDevices(ctx context.Context, profileToken strin
 	var disabled []DeviceCredential
 	var profileId uint
 	var tenant string
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		disabled = disabled[:0]
-		profile, err := lockProfileByToken(tx, profileToken)
-		if err != nil {
-			return err
-		}
-		profileId, tenant = profile.ID, profile.TenantId
-		if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
-			Model(&disabled).
-			Where("provisioning_profile_id = ? AND (enabled OR certificate_renewal_pending)", profile.ID).
-			Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil || len(disabled) == 0 {
-			return err
-		}
-		// Record the kick with the disable, in the same transaction: a repeat finds nothing
-		// enabled, and must still know which devices' sessions were never confirmed ended.
-		ids := make([]uint, 0, len(disabled))
-		for _, c := range disabled {
-			ids = append(ids, c.DeviceId)
-		}
-		tokens, err := deviceTokensOf(tx, ids)
-		if err != nil {
-			return err
-		}
-		return api.queueSessionKicksOnTx(tx, tenant, profileId, tokens)
+	// A move that commits while this waits on a credential's old owner is retried.
+	err := retryWithdrawal(ctx, func() error {
+		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			disabled = disabled[:0]
+			// The first attempt resolves the profile by token; a retry locks THAT profile by id,
+			// so a profile deleted and re-created under the token meanwhile is never revoked by it.
+			var profile *ProvisioningProfile
+			var err error
+			if profileId == 0 {
+				profile, err = lockProfileByToken(tx, profileToken)
+			} else {
+				profile, err = rdb.LockPinned[ProvisioningProfile](tx, profileId, "UPDATE")
+			}
+			if err != nil {
+				return err
+			}
+			profileId, tenant = profile.ID, profile.TenantId
+			// Include disabled rows: an enable could be queued on a device.
+			pins, err := lockWithdrawal(tx, tx.Where("provisioning_profile_id = ?", profile.ID))
+			if err != nil {
+				return err
+			}
+			return boundedUnitWrite(tx, func() error {
+				var pinIDs []uint
+				for _, pin := range pins {
+					if pin.Enabled || pin.CertificateRenewalPending {
+						pinIDs = append(pinIDs, pin.ID)
+					}
+				}
+				if err := rdb.ForEachKeyBatch(pinIDs, func(batch []uint) error {
+					var rows []DeviceCredential
+					if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
+						Model(&rows).Where("id IN ?", batch).
+						Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil {
+						return err
+					}
+					disabled = append(disabled, rows...)
+					return nil
+				}); err != nil || len(disabled) == 0 {
+					return err
+				}
+				// Record the kick with the disable, in the same transaction: a repeat finds nothing
+				// enabled, and must still know which devices' sessions were never confirmed ended.
+				ids := make([]uint, 0, len(disabled))
+				for _, c := range disabled {
+					ids = append(ids, c.DeviceId)
+				}
+				tokens, err := deviceTokensOf(tx, ids)
+				if err != nil {
+					return err
+				}
+				return api.queueSessionKicksOnTx(tx, tenant, profileId, tokens)
+			})
+		})
 	})
 	if err != nil {
 		return 0, err
