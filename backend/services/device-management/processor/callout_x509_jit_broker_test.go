@@ -864,3 +864,26 @@ func TestWithCertificateRegistrationRefusesAnIncompleteConfig(t *testing.T) {
 	assert.Equal(t, 1, slots)
 	assert.False(t, perSource)
 }
+
+// A known pin refused by unit admission cannot become an unknown pin:
+// registration would get another opportunity to grant it authority.
+func TestX509PriorUnitNeverEntersJit(t *testing.T) {
+	r := newJitRig(t, jitRigOpts{})
+	r.api.Replacement = acceptingReplacementBoundary{}
+	leaf := r.ca.simDevice(t, "SN-unit", time.Hour)
+	client := r.clientID("SN-unit")
+	r.grants(x509ResultJitCreated, client, leaf)
+	db := r.api.RDB.DB(r.ctx)
+	var pin model.DeviceCredential
+	require.NoError(t, db.Where("credential_id = ?", x509trust.Fingerprint(leaf.cert)).Take(&pin).Error)
+	history := model.DeviceReplacement{DeviceId: pin.DeviceId, OccurredTime: time.Now(), RetiredCredentialTokens: []byte("[]")}
+	require.NoError(t, db.Create(&history).Error)
+	require.NoError(t, db.Create(&model.UnitReplacement{DeviceID: pin.DeviceId, Operation: "op", Generation: &history.ID}).Error)
+	require.NoError(t, db.Exec("UPDATE device_credentials SET replacement_generation = ?, prior_unit = true WHERE id = ?", history.ID, pin.ID).Error)
+	charges := r.tenants.charged()
+	require.NotEmpty(t, charges)
+	r.refuses(x509ResultRevoked, client, leaf)
+	require.Equal(t, charges, r.tenants.charged(), "a refused pin entered registration")
+	require.NoError(t, db.Exec("UPDATE device_credentials SET prior_unit = false WHERE id = ?", pin.ID).Error)
+	r.grants(x509ResultOK, client, leaf)
+}

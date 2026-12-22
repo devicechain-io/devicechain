@@ -46,6 +46,8 @@ type fakeAuthApi struct {
 	replacements *atomic.Int32
 }
 
+func (f fakeAuthApi) CheckConnectUnit(context.Context, *model.Device) error { return nil }
+
 // ConnectReplacement answers no replacement, and counts the call.
 func (f fakeAuthApi) ConnectReplacement(context.Context, *model.Device) uint {
 	if f.replacements != nil {

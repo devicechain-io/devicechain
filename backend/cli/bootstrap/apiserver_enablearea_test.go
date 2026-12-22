@@ -56,7 +56,8 @@ func TestEnablingAnAreaIsAcceptedByAnAPIServer(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "outbound-connectors"}, &d); err != nil {
 		t.Errorf("after enable-area the server does not hold the outbound-connectors Deployment: %v", err)
 	}
-	if missing := everyObjectIsThere(t, c, rel.Manifest); len(missing) != 0 {
+	const maxConcurrentReads = 8
+	if missing := missingReleaseObjects(t, c, rel.Manifest, maxConcurrentReads); len(missing) != 0 {
 		t.Errorf("the enable-area upgrade reported success but the server does not hold: %v", missing)
 	}
 }

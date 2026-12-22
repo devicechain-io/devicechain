@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sqlnull"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -447,7 +448,7 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 	if repoint {
 		assignments["device_id"] = device.ID
 		// A move cannot establish provenance for an unclassified legacy pin.
-		if updated.ReplacementGeneration != nil {
+		if api.Replacement == nil && updated.ReplacementGeneration != nil {
 			assignments["replacement_generation"] = targetGeneration
 		}
 	}
@@ -539,6 +540,24 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 			if grants {
 				if err := requireCurrentCredential(tx, cur, source.UnitGeneration); err != nil {
 					return err
+				}
+			}
+			if repoint && api.Replacement != nil {
+				// Moving clears prior_unit. Decide before that trigger, including
+				// disabled rows, and rebuild the stamp on each locked attempt.
+				if cur.ReplacementGeneration == nil || cur.PriorUnit {
+					if err := refuseQualifiedUnit(tx, device.ID, targetGeneration); err != nil {
+						if errors.Is(err, unitswap.ErrBlocked) {
+							return fmt.Errorf("%w: %w", err, integrity.NewRefusal(integrity.ClassInvalid,
+								"a credential of a prior or unknown unit cannot move to a replaced device"))
+						}
+						return err
+					}
+				}
+				if cur.ReplacementGeneration != nil {
+					assignments["replacement_generation"] = targetGeneration
+				} else {
+					delete(assignments, "replacement_generation")
 				}
 			}
 			if cur.CredentialType != readType {

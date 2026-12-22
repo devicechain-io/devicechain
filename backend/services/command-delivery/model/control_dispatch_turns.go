@@ -20,11 +20,27 @@ const (
 	failedTurnMemory = int(time.Minute / dispatchFloorInterval)
 )
 
-// failedTurns remembers the tick on which a tenant's or a question's last attempt failed.
-// The priority passes work oldest first, and what cannot be read stays the oldest: without a
-// memory, a few stalled tenants would spend every tick's budget before any healthy one.
-// The memory must outlive the next tick. With more stalled tenants than one tick can try,
-// forgetting the first of them would put them in front of the healthy ones again.
+// tenantPass advances a shard's cursor over the completed prefix of each
+// page, including failed turns and those owned by a peer. Resume a turn
+// cut short by the pass deadline unless it was first: that tenant already
+// had the whole pass. Thus even a pass of all stalls advances at least once.
+type tenantPass struct {
+	after    *string
+	advanced bool
+}
+
+func (p *tenantPass) advance(page []string, over int) {
+	if !p.advanced {
+		over = max(over, 1)
+	}
+	if over > 0 {
+		*p.after = page[over-1]
+		p.advanced = true
+	}
+}
+
+// failedTurns remembers failed questions within a tenant. Tenant order
+// itself depends only on the shard cursor, never on this expiring history.
 type failedTurns struct {
 	tick int
 	at   map[string]int

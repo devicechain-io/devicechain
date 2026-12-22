@@ -1,0 +1,5 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+TestFencePostgresOwnershipAndWriterExclusion
+TestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements
