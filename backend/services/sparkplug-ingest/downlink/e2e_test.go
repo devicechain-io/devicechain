@@ -70,7 +70,8 @@ func encodeP(t *testing.T, p *sppb.Payload) []byte {
 	return b
 }
 
-func TestARealClientAndARealDispatcherConfirmAWriteAndARebirthOverTheBroker(t *testing.T) {
+func commandBroker(t *testing.T) (*natsserver.Server, string) {
+	t.Helper()
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1, JetStream: true, NoLog: true, NoSigs: true, ServerName: "dl-e2e",
 		StoreDir: dctest.JetStreamStoreDir(t), MQTT: natsserver.MQTTOpts{Host: "127.0.0.1", Port: -1},
@@ -79,17 +80,24 @@ func TestARealClientAndARealDispatcherConfirmAWriteAndARebirthOverTheBroker(t *t
 	go srv.Start()
 	require.True(t, srv.ReadyForConnections(15*time.Second))
 	t.Cleanup(srv.Shutdown)
-	url := fmt.Sprintf("tcp://127.0.0.1:%d", dctest.MQTTPort(t, srv))
+	return srv, fmt.Sprintf("tcp://127.0.0.1:%d", dctest.MQTTPort(t, srv))
+}
 
-	// The real Client.
+func commandHost(url, id string) *host.Client {
 	src := config.SparkplugSource{Tenant: "acme", HostId: "h1", Groups: []string{"plant-a"}, AutoRegister: true,
 		DeviceTypeToken: "sp-node", Commands: config.SourceCommands{
 			Enabled: true, HostRole: config.HostRolePrimary, WritableMetrics: []string{"Run"},
 			ConfirmWindowSeconds: 120, RebootWindowSeconds: 600, ClockSkewSeconds: 30, PublishPerSecond: 1000, Burst: 1000,
 		}}
-	client := host.NewClient(src, host.Broker{URL: url, ClientID: "dl-e2e-host"}, e2eIngester{}, e2eLimiter{}, time.Now, host.Metrics{})
+	client := host.NewClient(src, host.Broker{URL: url, ClientID: id}, e2eIngester{}, e2eLimiter{}, time.Now, host.Metrics{})
 	client.SetPublisher(e2ePublisher{})
 	client.SetTokenResolver(e2eResolver{})
+	return client
+}
+
+func TestARealClientAndARealDispatcherConfirmAWriteAndARebirthOverTheBroker(t *testing.T) {
+	_, url := commandBroker(t)
+	client := commandHost(url, "dl-e2e-host")
 
 	// The real Dispatcher over it (the collaborators that would need other services are the rig's).
 	r := newRig(t)

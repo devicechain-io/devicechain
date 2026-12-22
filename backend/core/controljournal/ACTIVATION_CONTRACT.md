@@ -559,6 +559,23 @@ move to a new placement cannot infer CLEAN from current commands.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+### LwM2M and Sparkplug: enablement blockers
+
+The LwM2M and Sparkplug adapters carry their route fences, compiled off. With
+enforcement off they behave as before. These conditions hold the routes
+closed to enforcement, and each needs its own qualification first.
+
+| Priority | Route and adversarial schedule | Required activation condition |
+| --- | --- | --- |
+| P0 | **Both: outstanding grant.** Pause after the last successful confirmation or mark, expire the row, settle the closure, resume the sender. The old grant remains usable. | Require both closures, continuously qualified senders and a positively established CLEAN history pinned through activation. Exposure recording has no production CLEAN initializer yet. |
+| P0 | **LwM2M: unknown outcome and takeover.** A physical write succeeds but its response is lost, the stranded pass parks it, and another leader wins a fresh grant on an open route. NON stops local retransmission, not this second actuation. | Distinguish a definitive no-send from possible exposure, durably. Never re-arm an indeterminate physical operation automatically. |
+| P0 | **Sparkplug: live, BIRTH and operator rebirth.** Production has no reservation client when enforcement is on, and command-delivery rejects adapter reservations at reserve and begin. | Qualify tenant-aware legacy SHADOW delivery through command-delivery's two fenced claims, keeping denial for excluded tenants. Prove startup and peer delivery in an enforcing build. |
+| P0 | **Sparkplug: automatic rebirth.** A missed BIRTH, a sequence gap or an unknown alias loses telemetry. A reconnect loses command addressing, a failed registration cannot recover, and a missed death can leave a node falsely online. Gap detection leaves `rebirthPending` set after a refusal, so a duplicate NBIRTH can reset state. | Grant one authenticated, short-lived, closure-serialized repair NCMD per tenant, incarnation, source, boot, group and node, bound to the exact `Node Control/Rebirth=true` payload at QoS 0 without retain. Account for exposure, reject replay and restore the pending state on a definitive refusal. |
+| P0 | **LwM2M: blockwise.** The session-wide switch breaks large Block2 reads and Observe notifications, can leave Block1 registrations incomplete, and removes segmentation for writes and executes up to 8 KiB. | Keep registration and telemetry reassembly. Isolate command exchanges and authorize each outbound block or continuation, bound to the same session, request, block number and payload. Reject unsupported sizes before sending. |
+| P1 | **LwM2M: sleeping wake and multi-GET.** A closure after the mark or between GETs correctly stops the next operation. A lost confirmation or a session change after rotation can strand an unsent command, and later commands can overtake it. | Restore known-unsent claims using the latest confirmed nonce, keep ordering, and reconcile ambiguous confirmations without replaying an uncertain operation. |
+| P1 | **LwM2M: old nonce, restart and standby.** Stale and echoed nonces are rejected and a replacement must claim again. A former leader paused after its final confirmation still passes its local connection check. Registration harvest issues its own GETs and retries. | Qualify overlapping leaders and retired sessions. Classify automatic harvest as permitted telemetry, or fence its GETs separately. |
+| P1 | **Sparkplug: old nonce, unknown publish and recovery.** KV restoration settles without resending and a refused begin blocks publication. The legacy claimer accepts a non-empty echoed nonce, and takeover tests stop the original leader first. | Require fresh nonce rotation and qualify a simultaneous predecessor and replacement, an indeterminate publication, session replacement and closure after the grant, against the real command-delivery service. |
+
 **Device-management's routes have a durable record.**
 `control_route_exclusions` holds one row per tenant and route, keyed by
 generation and bound to placement group, placement epoch and erasure epoch.
