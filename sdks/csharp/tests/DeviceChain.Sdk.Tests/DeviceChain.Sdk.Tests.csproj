@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/DeviceChain.Sdk/DeviceChain.Sdk.csproj" />
+    <None Include="../../../../backend/core/eventtime/testdata/age-boundaries.json"
+          Link="age-boundaries.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- A minimal Kestrel host stands up a loopback WebSocket server so the graphql-transport-ws

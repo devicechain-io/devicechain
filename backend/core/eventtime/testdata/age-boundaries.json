@@ -1,0 +1,9 @@
+[
+  { "name": "future time", "ageSeconds": -3600, "serverAccepts": true, "sdkAccepts": true },
+  { "name": "inside SDK floor", "ageSeconds": 31618799, "serverAccepts": true, "sdkAccepts": true },
+  { "name": "at SDK floor", "ageSeconds": 31618800, "serverAccepts": true, "sdkAccepts": true },
+  { "name": "past SDK floor", "ageSeconds": 31618801, "serverAccepts": true, "sdkAccepts": false },
+  { "name": "at server floor", "ageSeconds": 31622400, "serverAccepts": true, "sdkAccepts": false },
+  { "name": "past server floor", "ageSeconds": 31622401, "serverAccepts": false, "sdkAccepts": false },
+  { "name": "clearly expired", "ageSeconds": 34560000, "serverAccepts": false, "sdkAccepts": false }
+]
