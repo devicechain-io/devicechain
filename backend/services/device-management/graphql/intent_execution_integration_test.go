@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,7 +45,7 @@ func TestExecutionPreviewReadsOnlyCurrentPostgresHeads(t *testing.T) {
 		for _, table := range []string{"entity_attributes", "entity_attribute_generations", "device_configuration_revisions",
 			"fleet_operations", "fleet_operation_lines", "control_claims", "control_claim_heads", "effect_permits", "agent_effect_outboxes"} {
 			var versions []string
-			require.NoError(t, s.api.RDB.DB(s.ctx).Table(table).Where("tenant_id = ?", s.tenant).Order("xmin::text").Pluck("xmin::text", &versions).Error)
+			require.NoError(t, s.api.RDB.DB(core.WithSystemContext(s.ctx)).Table(table).Where("tenant_id = ?", s.tenant).Order("xmin::text").Pluck("xmin::text", &versions).Error)
 			result = append(result, table)
 			result = append(result, versions...)
 		}

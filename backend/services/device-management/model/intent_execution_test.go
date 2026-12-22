@@ -60,6 +60,44 @@ func TestExecutionPreviewRejectsReusedTokenAndChangedHead(t *testing.T) {
 	}
 }
 
+// The reviewed list is an identity ledger. A cohort may shrink, but a changed
+// token behind a reviewed id, or a new member between reviewed ids, is refused.
+func TestExecutionPreviewRefusesAnyChangeToReviewedIdentities(t *testing.T) {
+	typ, value := "LONG", "40"
+	digest, err := intent.ValueDigest(typ, "12")
+	require.NoError(t, err)
+	member := func(id int64, token string) intentseam.ExecutionRow {
+		return intentseam.ExecutionRow{Row: intent.Row{DeviceID: id, Token: token, DeclaredValueType: &typ, Present: true,
+			ValueType: typ, ValueDigest: digest}, Generation: 7, Revision: 3,
+			OriginGeneration: sql.NullInt64{Int64: 7, Valid: true},
+			OriginClass:      sql.NullString{String: "MANUAL", Valid: true},
+			OriginWriter:     sql.NullString{String: "principal:owner", Valid: true}, UpdatedAt: time.Unix(100, 0)}
+	}
+	r := executionRequest(&value)
+	r.Reviewed = []ExecutionIdentity{{17, "lamp"}, {20, "pump"}}
+	for name, tc := range map[string]struct {
+		rows []intentseam.ExecutionRow
+		want string
+	}{
+		"unchanged":               {[]intentseam.ExecutionRow{member(17, "lamp"), member(20, "pump")}, ""},
+		"selector shrank":         {[]intentseam.ExecutionRow{member(20, "pump")}, ""},
+		"token changed":           {[]intentseam.ExecutionRow{member(17, "lamp-2"), member(20, "pump")}, "UNREVIEWED_MEMBER"},
+		"member between reviewed": {[]intentseam.ExecutionRow{member(17, "lamp"), member(18, "new"), member(20, "pump")}, "UNREVIEWED_MEMBER"},
+		"member before reviewed":  {[]intentseam.ExecutionRow{member(3, "new"), member(17, "lamp")}, "UNREVIEWED_MEMBER"},
+		"member after reviewed":   {[]intentseam.ExecutionRow{member(17, "lamp"), member(20, "pump"), member(21, "new")}, "UNREVIEWED_MEMBER"},
+	} {
+		coverage := map[uint]*ControlDeviceCoverage{}
+		for _, row := range tc.rows {
+			coverage[uint(row.DeviceID)] = &ControlDeviceCoverage{}
+		}
+		plan, err := executionPreview("acme", r, tc.rows, attributeControlVersion{at: time.Unix(200, 0)}, coverage, "")
+		require.NoError(t, err, name)
+		if plan.Code != tc.want || (tc.want != "" && len(plan.Wave) != 0) {
+			t.Errorf("%s: got %q with %d lines, want %q", name, plan.Code, len(plan.Wave), tc.want)
+		}
+	}
+}
+
 func executionRequest(value *string) IntentExecutionRequest {
 	return IntentExecutionRequest{IntentID: 1, Version: 2, Epoch: 3, CompilerBuild: intent.CompilerBuild,
 		Reviewed: []ExecutionIdentity{{17, "lamp"}},
