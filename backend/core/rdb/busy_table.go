@@ -5,6 +5,7 @@ package rdb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -89,10 +90,16 @@ func WithMigrationLockBudget(ctx context.Context, budget time.Duration) context.
 // writer gets in, so given 33 s or more it gets its lock from any set of writers whose
 // transactions each finish within 8 s and do not wait for one another. The price is that
 // in the extreme case one write stalls for up to 8 s, once per table, where the upgrade
-// would otherwise fail. This bounds a queue attempt only. Additional locks in
-// change, DDL and commit can extend the stall. A writer with a shorter lock_timeout
+// would otherwise fail. A writer with a shorter lock_timeout
 // of its own fails with lock_not_available instead. Without a budget or deadline
 // the wait stays at 1 s.
+//
+// That limit covers the whole attempt. Locks that change takes itself, such as the
+// other end of a foreign key, get what the first wait left of it, and at least 50 ms. So
+// a writer never waits once for the table and then as long again for the next one. If
+// too little was left, the attempt rolls back and a later one goes on. What the limit
+// does not cover is the time that change and its commit need to run, and a single
+// statement that waits for two locks: PostgreSQL applies lock_timeout to each.
 //
 // This progress guarantee is for a single table. AlterBusyTables shares
 // each wait across all its tables. Independently busy tables can take
@@ -199,6 +206,7 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 					Msg("Queueing for a busy table lock. Conflicting reads or writes will wait.")
 			}
 			var callbackConflict bool
+			var queued time.Time
 			err := db.Transaction(func(tx *gorm.DB) error {
 				// Autovacuum gives way to a waiter only after deadlock_timeout. Wait for it
 				// with its own mode, which does not stand in the way of a writer.
@@ -217,29 +225,35 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 						return err
 					}
 				}
+				queued = time.Now()
 				if err := locking.Exec(fmt.Sprintf("SET LOCAL lock_timeout = %d; ", limit.Milliseconds()) + lock).Error; err != nil {
 					if len(tables) > 1 && IsStatementCanceled(err) {
 						return errors.Join(errBusyTableLate, err)
 					}
 					return err
 				}
-				// A quiet primary table says nothing about the other end of
-				// an FK. Give implicit locks this step's wait, capped by the
-				// remaining balance. PostgreSQL interprets zero as unlimited.
-				step := wait
-				if end, ok := ctx.Deadline(); ok {
-					step = min(step, time.Until(end))
-				}
-				if step < time.Millisecond {
-					return errBusyTableLate
-				}
-				settings := fmt.Sprintf("SET LOCAL lock_timeout = %d", step.Milliseconds())
 				if len(tables) > 1 {
-					settings += "; SET LOCAL statement_timeout = DEFAULT"
+					if err := locking.Exec("SET LOCAL statement_timeout = DEFAULT").Error; err != nil {
+						return err
+					}
 				}
-				if err := locking.Exec(settings).Error; err != nil {
-					return err
+				// A quiet primary table says nothing about the other end of
+				// an FK. The locks of change share this step's wait with the
+				// one above, capped by the remaining balance.
+				until := queued.Add(wait)
+				if end, ok := ctx.Deadline(); ok {
+					if time.Until(end) < time.Millisecond {
+						return errBusyTableLate
+					}
+					if end.Before(until) {
+						until = end
+					}
 				}
+				conn, ok := tx.Statement.ConnPool.(gorm.Tx)
+				if !ok {
+					return fmt.Errorf("altering %s: cannot bound the lock waits of a %T", table, tx.Statement.ConnPool)
+				}
+				tx.Statement.ConnPool = &sharedLockWait{Tx: conn, until: until}
 				acquired = time.Now()
 				err := change(tx)
 				callbackConflict = IsLockNotAvailable(err) || IsDeadlock(err)
@@ -274,4 +288,40 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 		case <-time.After(pause):
 		}
 	}
+}
+
+// sharedLockWait gives each statement of a change the part of its attempt's lock wait
+// that is left when the statement starts. A fixed lock_timeout would start again
+// for every lock, while writers stand behind the first one all the time.
+type sharedLockWait struct {
+	gorm.Tx
+	until time.Time
+}
+
+// limit does not report an error. The statement that follows runs on the same connection,
+// so it fails too, and a ROLLBACK TO SAVEPOINT must still get through when the transaction
+// is already aborted. A setting that did not arrive leaves the earlier, longer wait.
+func (s *sharedLockWait) limit(ctx context.Context) {
+	left := max(time.Until(s.until), busyTableFirstWait)
+	_, _ = s.Tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", left.Milliseconds()))
+}
+
+func (s *sharedLockWait) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	s.limit(ctx)
+	return s.Tx.PrepareContext(ctx, query)
+}
+
+func (s *sharedLockWait) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	s.limit(ctx)
+	return s.Tx.ExecContext(ctx, query, args...)
+}
+
+func (s *sharedLockWait) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	s.limit(ctx)
+	return s.Tx.QueryContext(ctx, query, args...)
+}
+
+func (s *sharedLockWait) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	s.limit(ctx)
+	return s.Tx.QueryRowContext(ctx, query, args...)
 }

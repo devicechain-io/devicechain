@@ -39,8 +39,8 @@ var rawSQLAllowList = []siteEntry{
 	{umMigration + "control_policy_v20.go", "NewControlPolicyV20", 1, providerFence},
 	{umMigration + "control_policy_epoch.go", "NewControlPolicyEpochGuard", 1, providerFence},
 	{dmMigration + "device_credential_prior_unit.go", "NewDeviceCredentialPriorUnitSchema", 1, "row wait in the separate three-attempt backfill"},
-	{dmMigration + "control_writer_admission.go", "<package-level>", 4, "runtime writer and floor functions and their operator hint"},
-	{cdMigration + "control_writer_admission.go", "<package-level>", 4, "runtime writer and floor functions and their operator hint"},
+	{dmMigration + "control_writer_admission.go", "<package-level>", 3, "runtime writer and floor functions"},
+	{cdMigration + "control_writer_admission.go", "<package-level>", 3, "runtime writer and floor functions"},
 	{cdMigration + "unit_admission.go", "NewUnitAdmissionSchema", 1, "local timeout for creation of the new gates table"},
 	{"backend/services/update-management/schema/migration_unit_admission.go", "NewUnitAdmissionSchema", 1, "local timeout for creation of the new gates table"},
 	{cdMigration + "control_owner_v20.go", "commandMigrationV20", 1, "existing command catalog transaction timeout"},
@@ -48,6 +48,7 @@ var rawSQLAllowList = []siteEntry{
 	{dmMigration + "control_identity_v20.go", "ownerMigration", 1, "existing owner catalog transaction timeout"},
 	{dmMigration + "control_identity_v20.go", "<package-level>", 1, "verify both new owner tables together"},
 	{dmMigration + "control_configuration_guard.go", "NewControlConfigurationGuardSchema", 1, "existing configuration trigger install under ownerMigration"},
+	{cdMigration + "control_external_history.go", "NewControlExternalHistorySchema", 1, "create, comment and verify a new table under one lock, which no released pod writes"},
 	{cdMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
 	{dmMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
 	{cdMigration + "control_route_exclusions.go", "NewControlRouteExclusionSchema", 1, "verify the new route exclusion table"},
@@ -133,7 +134,7 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog: the lock step of a migration ---
 	{
-		Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTables", Count: 5,
+		Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTables", Count: 4,
 		Why: "reads PostgreSQL lock metadata, sets local timeouts and locks tables named in migration code, " +
 			"first to drain vacuum and then in the requested mode. No tenant rows are accessed",
 	},

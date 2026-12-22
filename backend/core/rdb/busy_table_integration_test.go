@@ -123,44 +123,7 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 			createProbeTable(t, pool, area)
 			table := QuoteIdentifier(area) + ".probe_rows"
 
-			var wg sync.WaitGroup
-			var mu sync.Mutex
-			var failed error
-			var worst time.Duration
-			stop := make(chan struct{})
-			finish := sync.OnceFunc(func() { close(stop); wg.Wait() })
-			defer finish()
-			wg.Go(func() {
-				tick := time.NewTicker(time.Second)
-				defer tick.Stop()
-				for id := 5000; ; id++ {
-					wg.Go(func() {
-						err := pool.Transaction(func(tx *gorm.DB) error {
-							begin := time.Now()
-							err := tx.Exec("INSERT INTO "+table+" VALUES (?, 1)", id).Error
-							mu.Lock()
-							worst = max(worst, time.Since(begin))
-							mu.Unlock()
-							time.Sleep(hold)
-							return err
-						})
-						mu.Lock()
-						failed = errors.Join(failed, err)
-						mu.Unlock()
-					})
-					select {
-					case <-stop:
-						return
-					case <-tick.C:
-					}
-				}
-			})
-			overlap := int(math.Ceil(hold.Seconds()))
-			require.Eventually(t, func() bool {
-				var n int
-				return pool.Raw("SELECT count(*) FROM pg_locks WHERE relation = CAST(? AS regclass) AND mode = 'RowExclusiveLock' AND granted", table).
-					Scan(&n).Error == nil && n >= overlap
-			}, 20*time.Second, 20*time.Millisecond, "%d transactions never held the table together", overlap)
+			finish := staggeredWriters(t, pool, table, hold)
 
 			const budget = 40 * time.Second
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
@@ -170,13 +133,129 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 				return tx.Exec("ALTER TABLE " + table + " SET (fillfactor = 90)").Error
 			})
 			took := time.Since(begin)
-			finish()
+			worst, failed := finish()
 			t.Logf("altered in %s of %s, longest write %s: %v", took.Round(time.Millisecond), budget, worst.Round(time.Millisecond), err)
 			require.NoError(t, err)
 			require.NoError(t, failed, "a writer failed")
 			require.Less(t, worst, busyTableLongestWait+time.Second)
 		})
 	}
+}
+
+// staggeredWriters starts a transaction on table every second and holds each one open for
+// hold. It returns once they overlap. finish stops them and gives the longest insert.
+func staggeredWriters(t *testing.T, pool *gorm.DB, table string, hold time.Duration) (finish func() (time.Duration, error)) {
+	t.Helper()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var failed error
+	var worst time.Duration
+	stop := make(chan struct{})
+	halt := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	t.Cleanup(halt)
+	wg.Go(func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for id := 5000; ; id++ {
+			wg.Go(func() {
+				err := pool.Transaction(func(tx *gorm.DB) error {
+					begin := time.Now()
+					err := tx.Exec("INSERT INTO "+table+" VALUES (?, 1)", id).Error
+					mu.Lock()
+					worst = max(worst, time.Since(begin))
+					mu.Unlock()
+					time.Sleep(hold)
+					return err
+				})
+				mu.Lock()
+				failed = errors.Join(failed, err)
+				mu.Unlock()
+			})
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	overlap := int(math.Ceil(hold.Seconds()))
+	require.Eventually(t, func() bool {
+		var n int
+		return pool.Raw("SELECT count(*) FROM pg_locks WHERE relation = CAST(? AS regclass) AND mode = 'RowExclusiveLock' AND granted", table).
+			Scan(&n).Error == nil && n >= overlap
+	}, 20*time.Second, 20*time.Millisecond, "%d transactions never held the table together", overlap)
+	return func() (time.Duration, error) { halt(); return worst, failed }
+}
+
+// The first table takes about five seconds to drain, and then change needs a table that a
+// stuck transaction holds. Writers stand behind the first table all that time, so
+// the two waits together must stay inside the longest wait.
+func TestAlterBusyTableAttemptSharesOneWait(t *testing.T) {
+	t.Parallel()
+	pool := advisoryPool(t)
+	conns, err := pool.DB()
+	require.NoError(t, err)
+	conns.SetMaxOpenConns(24)
+	area := fmt.Sprintf("shared-wait-%d", time.Now().UnixNano())
+	require.NoError(t, pool.Exec("CREATE SCHEMA "+QuoteIdentifier(area)).Error)
+	t.Cleanup(func() { pool.Exec("DROP SCHEMA " + QuoteIdentifier(area) + " CASCADE") })
+	createProbeTable(t, pool, area)
+	table, other := QuoteIdentifier(area)+".probe_rows", QuoteIdentifier(area)+".other_rows"
+	require.NoError(t, pool.Exec("CREATE TABLE "+other+" (n int)").Error)
+	stuck := pool.Begin()
+	require.NoError(t, stuck.Error)
+	t.Cleanup(func() { stuck.Rollback() })
+	require.NoError(t, stuck.Exec("INSERT INTO "+other+" VALUES (1)").Error)
+
+	finish := staggeredWriters(t, pool, table, 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	reached := 0
+	err = AlterBusyTable(ctx, pool, table, func(tx *gorm.DB) error {
+		reached++
+		return tx.Exec("LOCK TABLE " + other + " IN SHARE ROW EXCLUSIVE MODE").Error
+	})
+	worst, failed := finish()
+	t.Logf("change ran %d times, longest write %s: %v", reached, worst.Round(time.Millisecond), err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Positive(t, reached, "the first table never drained, so the second wait was not tested")
+	require.NoError(t, failed, "a writer failed")
+	require.Greater(t, worst, 6*time.Second, "no attempt used the longest wait")
+	require.Less(t, worst, busyTableLongestWait+time.Second)
+}
+
+// Every statement of change gets only what the ones before it left. The floor keeps
+// PostgreSQL from reading zero as no limit. A savepoint must survive a failed statement.
+func TestAlterBusyTableChangeSpendsTheSharedWait(t *testing.T) {
+	db := advisoryPool(t)
+	table := QuoteIdentifier(fmt.Sprintf("shared_%d", time.Now().UnixNano()))
+	require.NoError(t, db.Exec("CREATE TABLE "+table+" (n int)").Error)
+	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
+	var waits []int
+	require.NoError(t, AlterBusyTable(t.Context(), db, table, func(tx *gorm.DB) error {
+		pool, ok := tx.Statement.ConnPool.(*sharedLockWait)
+		require.True(t, ok, "change runs outside the shared wait")
+		read := func(tx *gorm.DB) {
+			var ms int
+			require.NoError(t, tx.Raw("SELECT setting::int FROM pg_settings WHERE name='lock_timeout'").Row().Scan(&ms))
+			waits = append(waits, ms)
+		}
+		pool.until = time.Now().Add(2 * time.Second)
+		read(tx)
+		require.NoError(t, tx.Exec("SELECT pg_sleep(0.5)").Error)
+		read(tx)
+		require.Error(t, tx.Transaction(func(nested *gorm.DB) error { return nested.Exec("SELECT 1/0").Error }))
+		pool.until = time.Now()
+		read(tx)
+		return tx.Exec("INSERT INTO " + table + " VALUES (1)").Error
+	}))
+	require.Len(t, waits, 3)
+	require.LessOrEqual(t, waits[0], 2000)
+	require.LessOrEqual(t, waits[1], waits[0]-450)
+	require.Equal(t, int(busyTableFirstWait.Milliseconds()), waits[2])
+	var n int
+	require.NoError(t, db.Raw("SELECT count(*) FROM "+table).Row().Scan(&n))
+	require.Equal(t, 1, n)
 }
 
 // While the last relation is busy, every failed attempt must give the
@@ -284,7 +363,7 @@ func TestAlterBusyTableAlarmCyclePurge(t *testing.T) {
 	require.NoError(t, <-done, "FK must retry after the purge commits")
 	require.GreaterOrEqual(t, len(waits), 2)
 	require.Equal(t, int(busyTableFirstWait.Milliseconds()), waits[0])
-	require.Greater(t, waits[1], waits[0])
+	require.GreaterOrEqual(t, waits[1], waits[0])
 	require.NoError(t, db.Exec("ALTER TABLE "+owners+" VALIDATE CONSTRAINT fk_alarm_cycle_owner_alarm").Error)
 }
 

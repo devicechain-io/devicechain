@@ -4,6 +4,7 @@
 package rdbguard
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -597,14 +598,37 @@ func install(db DB) {
 const last = "20270315120002"
 // LOCK TABLE belongs in the helper.
 func installSafe(db DB) { rdb.AlterBusyTable(ctx, db, "items", change) }`,
+		// Text for a person names the statement but does not run it.
+		dir + "migration_text.go": `package schema
+const text = "20270315120003"
+const raised = "RAISE EXCEPTION 'LOCK TABLE it''s busy' USING HINT = 'Run LOCK items IN SHARE MODE, then retry.'"
+func explain(err error) error {
+	log.Warn().Msg("LOCK TABLE items is slow")
+	if err == nil { return errors.New("LOCK TABLE failed") }
+	return fmt.Errorf("LOCK items IN SHARE MODE: %w", err)
+}
+func column(db DB) { db.Exec("SELECT lock FROM items WHERE lock IN (1) AND mode = 2") }`,
+		// TABLE is optional in PostgreSQL.
+		dir + "migration_short.go": `package schema
+const short = "20270315120004"
+const named = "LOCK \"device-management\".items, ONLY other IN ACCESS EXCLUSIVE MODE"
+func bare(db DB) error {
+	db.Exec("SELECT 1; LOCK items")
+	return fmt.Errorf("busy: %w", db.Exec("lock items in share row exclusive mode nowait"))
+}`,
 	})
 	res, err := rawSQLScan(nil, root)
-	if err != nil || len(res.Findings) != 3 {
-		t.Fatalf("want three manual locks refused, got %v, %v", res.Findings, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	refused := map[string]int{}
 	for _, f := range res.Findings {
-		if filepath.Base(f.Pos.Filename) != "migration_new.go" || !strings.Contains(f.Message, "AlterBusyTable") {
-			t.Fatalf("unexpected finding %v", f)
+		refused[filepath.Base(f.Pos.Filename)]++
+		if !strings.Contains(f.Message, "AlterBusyTable") {
+			t.Errorf("unexpected finding %v", f)
 		}
+	}
+	if want := map[string]int{"migration_new.go": 3, "migration_short.go": 3}; !maps.Equal(refused, want) {
+		t.Fatalf("refused %v, want %v: %v", refused, want, res.Findings)
 	}
 }

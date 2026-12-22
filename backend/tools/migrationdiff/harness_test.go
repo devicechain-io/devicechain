@@ -369,7 +369,9 @@ witness_test() {
       ;;
     *'^Test(AlterBusyTable'*)
       echo "--- PASS: TestAlterBusyTableAlarmCyclePurge (0.01s)"
+      echo "--- PASS: TestAlterBusyTableAttemptSharesOneWait (0.01s)"
       echo "--- PASS: TestAlterBusyTableCallbackRollback (0.01s)"
+      echo "--- PASS: TestAlterBusyTableChangeSpendsTheSharedWait (0.01s)"
       echo "--- PASS: TestAlterBusyTablesShareOnlyLockTime (0.01s)"
       echo "--- PASS: TestAlterBusyTablesReleasesBeforeRetry (0.01s)"
       echo "--- PASS: TestMigrationStartupOneDeadlinePostgres (0.01s)"
