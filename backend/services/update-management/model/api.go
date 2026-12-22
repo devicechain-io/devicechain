@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -587,13 +588,14 @@ func ErrNotFound(token string) error {
 // object's reference. The transition is a conditional update, so of two concurrent
 // uploads at most one wins and an artifact never changes after it is AVAILABLE; the
 // loser gets ARTIFACT_UPLOAD_CONFLICT and must delete its own object.
-func (api *Api) CompleteUpload(ctx context.Context, a *Artifact, stamp time.Time, ref blob.Ref) error {
+func (api *Api) CompleteUpload(ctx context.Context, a *Artifact, lease UploadLease, ref blob.Ref) error {
 	res := api.RDB.DB(ctx).Model(identified(a)).
-		Where("id = ? AND state = ? AND uploading_since = ?", a.ID, StateUploading, stamp).
+		Where("id = ? AND state = ? AND uploading_since = ? AND upload_lease_id = ?", a.ID, StateUploading, lease.since, lease.id).
 		Updates(map[string]any{
 			"state":           StateAvailable,
 			"blob_ref":        sql.NullString{String: ref.String(), Valid: true},
 			"uploading_since": nil,
+			"upload_lease_id": nil,
 		})
 	if res.Error != nil {
 		return res.Error
@@ -617,31 +619,41 @@ func UploadWindow(size int64) time.Duration {
 // runs behind does not see a live upload as expired.
 const claimGrace = time.Minute
 
+// UploadLease identifies one successful ClaimUpload. The timestamp tracks age.
+// The ID distinguishes claims when the wall clock repeats a timestamp.
+type UploadLease struct {
+	since time.Time
+	id    string
+}
+
 // ClaimUpload takes the artifact's single upload lease. Of any number of concurrent
 // callers, across every replica, at most one succeeds; the others get
 // ARTIFACT_UPLOAD_IN_PROGRESS and must not read their body. A lease older than the upload
 // window belongs to a process that died, and is taken over.
-func (api *Api) ClaimUpload(ctx context.Context, a *Artifact) (time.Time, error) {
+func (api *Api) ClaimUpload(ctx context.Context, a *Artifact) (UploadLease, error) {
+	db := api.RDB.DB(ctx)
 	// PostgreSQL stores microseconds. Truncate before writing so the returned ownership
 	// stamp compares exactly with the stored value on every supported database.
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	stale := now.Add(-(UploadWindow(a.SizeBytes) + claimGrace))
-	res := api.RDB.DB(ctx).Model(identified(a)).
+	lease := UploadLease{since: db.NowFunc().UTC().Truncate(time.Microsecond), id: rand.Text()}
+	stale := lease.since.Add(-(UploadWindow(a.SizeBytes) + claimGrace))
+	res := db.Model(identified(a)).
 		Where("id = ? AND state = ? AND (uploading_since IS NULL OR uploading_since < ?)", a.ID, StateUploading, stale).
-		Update("uploading_since", now)
+		Updates(map[string]any{"uploading_since": lease.since, "upload_lease_id": lease.id})
 	if res.Error != nil {
-		return time.Time{}, res.Error
+		return UploadLease{}, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return time.Time{}, refuse(CodeUploadInProgress, "artifact %q already has an upload in progress", a.Token)
+		return UploadLease{}, refuse(CodeUploadInProgress, "artifact %q already has an upload in progress", a.Token)
 	}
-	return now, nil
+	return lease, nil
 }
 
 // ReleaseUpload reports whether this caller actually cleared its lease. CompleteUpload
-// clears the same stamp, so only a successful release proves completion did not commit.
-func (api *Api) ReleaseUpload(ctx context.Context, a *Artifact, stamp time.Time) (bool, error) {
-	res := api.RDB.DB(ctx).Model(identified(a)).Where("id = ? AND uploading_since = ?", a.ID, stamp).Update("uploading_since", nil)
+// clears the lease too, so only a successful release proves completion did not commit.
+func (api *Api) ReleaseUpload(ctx context.Context, a *Artifact, lease UploadLease) (bool, error) {
+	res := api.RDB.DB(ctx).Model(identified(a)).
+		Where("id = ? AND uploading_since = ? AND upload_lease_id = ?", a.ID, lease.since, lease.id).
+		Updates(map[string]any{"uploading_since": nil, "upload_lease_id": nil})
 	return res.RowsAffected == 1, res.Error
 }
 

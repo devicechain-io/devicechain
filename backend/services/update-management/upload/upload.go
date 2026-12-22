@@ -172,7 +172,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusServiceUnavailable, "too many uploads are in progress; retry shortly")
 		return
 	}
-	stamp, err := h.api.ClaimUpload(ctx, artifact)
+	lease, err := h.api.ClaimUpload(ctx, artifact)
 	if err != nil {
 		var re *model.RefusalError
 		if errors.As(err, &re) {
@@ -185,7 +185,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var unconfirmed *blob.Ref
 	defer func() {
-		if h.release(artifact, stamp) && unconfirmed != nil {
+		if h.release(artifact, lease) && unconfirmed != nil {
 			h.discard(*unconfirmed, token)
 		}
 	}()
@@ -242,7 +242,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Commit.
-	if err := h.api.CompleteUpload(ctx, artifact, stamp, ref); err != nil {
+	if err := h.api.CompleteUpload(ctx, artifact, lease, ref); err != nil {
 		var re *model.RefusalError
 		if errors.As(err, &re) && re.Code == model.CodeArtifactUploadRaceLost {
 			h.discard(ref, token)
@@ -269,11 +269,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // request for the same reason discard does: the usual reason to be here with a dead request
 // is a client that went away, and the lease must still be freed so a retry is not made to
 // wait out its expiry.
-func (h *Handler) release(a *model.Artifact, stamp time.Time) bool {
+func (h *Handler) release(a *model.Artifact, lease model.UploadLease) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupBudget)
 	defer cancel()
 	ctx = core.WithTenant(ctx, a.TenantId)
-	released, err := h.api.ReleaseUpload(ctx, a, stamp)
+	released, err := h.api.ReleaseUpload(ctx, a, lease)
 	if err != nil {
 		log.Warn().Err(err).Str("artifact", a.Token).Msg("could not release an artifact upload lease; it expires on its own")
 		return false
