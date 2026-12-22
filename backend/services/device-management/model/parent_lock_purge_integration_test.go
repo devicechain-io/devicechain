@@ -84,10 +84,11 @@ func TestClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres(t *testing.T) {
 	}
 	to := dcgraphql.OptionalStringOf("pg-to")
 	anchorToken := "pg-anchor"
+	const typeUpdated = "device_types updated"
 	for _, c := range []struct {
 		name string
 		// The write stops once it holds a row of parent, or, with insert set, just before it
-		// inserts into that table.
+		// inserts into that table ("device_types updated": once it has updated its type).
 		parent, insert string
 		seed           func(t *testing.T, api *Api, ctx context.Context)
 		write          func(api *Api, ctx context.Context) error
@@ -117,6 +118,32 @@ func TestClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres(t *testing.T) {
 			_, err := api.UpdateDetectionRule(ctx, "pg-rule", &DetectionRuleUpdateRequest{DeviceProfileToken: to})
 			return err
 		}, errDetectionRuleBusy},
+		// A re-point stamps the type's devices, which the sweep holds, after the type.
+		{"type re-point", "", typeUpdated, func(t *testing.T, api *Api, ctx context.Context) {
+			from := "pg-from"
+			typeOf(t, api, ctx, "pg-type", &from)
+			_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "pg-dev", DeviceTypeToken: "pg-type"})
+			require.NoError(t, err)
+		}, func(api *Api, ctx context.Context) error {
+			_, err := api.UpdateDeviceType(ctx, "pg-type", &DeviceTypeUpdateRequest{ProfileToken: to})
+			return err
+		}, errDeviceOfTypeBusy},
+		// The same, clearing another tenant's protected profile: the only row the repair holds
+		// that the sweep wants is the type.
+		{"repair of a protected orphan that has a device", "", typeUpdated, func(t *testing.T, api *Api, ctx context.Context) {
+			foreign := "pg-foreign"
+			profileOf(t, api, ctx, foreign)
+			typeOf(t, api, ctx, "pg-type", &foreign)
+			_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "pg-dev", DeviceTypeToken: "pg-type"})
+			require.NoError(t, err)
+			sys := api.RDB.DB(core.WithSystemContext(ctx))
+			require.NoError(t, sys.Exec(`INSERT INTO "device-management".automation_review_policies (created_at, updated_at, tenant_id, device_profile_id, required, updated_by)
+ SELECT now(), now(), tenant_id || '-other', id, true, 'test' FROM "device-management".device_profiles WHERE token = ?`, foreign).Error)
+			require.NoError(t, sys.Exec(`UPDATE "device-management".device_profiles SET tenant_id = tenant_id || '-other' WHERE token = ?`, foreign).Error)
+		}, func(api *Api, ctx context.Context) error {
+			_, err := api.UpdateDeviceType(ctx, "pg-type", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalString{Set: true}})
+			return err
+		}, errDeviceOfTypeBusy},
 		// The sweep reaches metric definitions after the profiles, so nothing holds this one.
 		{"metric reparent", "device_profiles", "", func(t *testing.T, api *Api, ctx context.Context) {
 			require.NoError(t, metric(api, ctx, "pg-metric", "pg-from", "tempC"))
@@ -211,7 +238,15 @@ func TestClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres(t *testing.T) {
 					race(tx)
 				}
 			}))
+			updates := api.RDB.Database.Callback().Update()
+			require.NoError(t, updates.After("gorm:update").Register("test:dm_purge_type_updated", func(tx *gorm.DB) {
+				if c.insert == typeUpdated && paused(tx) && tx.Statement.Table == "device_types" {
+					require.NoError(t, tx.Error)
+					race(tx)
+				}
+			}))
 			t.Cleanup(func() {
+				_ = updates.Remove("test:dm_purge_type_updated")
 				_ = queries.Remove("test:dm_purge_parent_held")
 				_ = creates.Remove("test:dm_purge_before_insert")
 			})

@@ -564,7 +564,7 @@ profile that is gone and skips only an old one that is, so a type left naming
 a deleted profile can still be cleared or re-pointed. Gone means not a live
 profile of the type's tenant. The review trigger looks a profile up by id
 alone, so where a soft-deleted or another tenant's row is still stored, the
-guard takes that row in the same id order and, if it carries a protection
+guard takes that row FOR SHARE (not FOR NO KEY UPDATE) in the same id order and, if it carries a protection
 policy, journals the change as a break-glass with a fixed reason. The update also requires
 the type to still name the profile it read, so a re-point that lost a race to
 another re-point is refused with `ErrDeviceTypeProfileMoved` rather than have
@@ -587,7 +587,9 @@ for one of those while it holds the parent. A definition, provisioning
 profile or review create writes its row first and takes the parent last. A
 device re-type and a definition reparent take their existing row NOWAIT under
 the parent, and refuse with a retryable stale-write error, having written
-nothing, if another transaction holds it. A device type create keeps the
+nothing, if another transaction holds it. A type re-point, the repair of a
+dangling profile included, takes the devices it stamps the same way: all of
+them NOWAIT in id order, under the type, and it stamps exactly those. A device type create keeps the
 profile first, which is the purge's order too.
 Neither lock conflicts with a foreign-key check's KEY SHARE, so no insert of
 either release waits on a delete's lock while holding something the delete
@@ -624,7 +626,17 @@ deadlock: it holds the type when its trigger asks for the type's actual old
 profile, which a writer of this release may hold while it waits for the type.
 PostgreSQL ends that cycle with 40P01 for one of the two, not always the
 v1.18 one. The victim's transaction writes nothing. The survivor commits,
-which can be the stale assignment. This says nothing of other cycles. After the last v1.18 pod is gone, run this query on every
+which can be the stale assignment. A v1.18 type update that only restates the
+profile it read takes part in the same cycle: v1.18 assigns the column anyway
+and skips its own guard, so if the type was re-pointed since, its trigger asks
+for the actual old profile while it holds the type. The cycle can also close
+between two writers of this release when a v1.18 definition create writes a
+deleted profile back: a repair that found the profile gone holds the type and
+its trigger waits for the restored row, while a re-type of one of the type's
+devices holds that row and waits for the type. This is an accepted limit of the
+overlap. PostgreSQL aborts one of the two, and a device type update or device
+update of this release that is the victim returns the retryable `STALE_WRITE`,
+having written nothing. This says nothing of other cycles. After the last v1.18 pod is gone, run this query on every
 database that holds the device-management schema. It is read-only, takes no
 row locks, and its lock and statement timeouts make it give up rather than
 wait behind DDL, so it is safe on a live instance. It lists every row naming

@@ -533,7 +533,20 @@ var (
 	errCommandDefinitionBusy = rdb.NewStaleWriteError("command definition")
 	errMetricDefinitionBusy  = rdb.NewStaleWriteError("metric definition")
 	errDetectionRuleBusy     = rdb.NewStaleWriteError("detection rule")
+	errDeviceOfTypeBusy      = rdb.NewStaleWriteError("a device of this type")
 )
+
+// staleOnConflict reports a transaction PostgreSQL aborted for another one (a deadlock victim)
+// as the retryable refusal stale: nothing was written, and the same call can succeed once the
+// other writer is done. The orders above leave no such cycle between writers of this release,
+// but one with a pod of the previous release remains possible during a rolling upgrade.
+func staleOnConflict(err error, stale *rdb.StaleWriteError) error {
+	if !rdb.IsTransactionConflict(err) {
+		return err
+	}
+	log.Warn().Err(err).Msg("A write was aborted for a concurrent one and is refused as stale.")
+	return stale
+}
 
 // lockHeldParentRow takes an existing row for a write that already holds a parent lock, and
 // refuses with busy instead of waiting. The order parent then child is not every writer's: a

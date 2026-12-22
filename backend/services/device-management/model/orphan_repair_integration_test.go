@@ -102,6 +102,8 @@ func TestClaimsV20DMOrphanRepairPostgres(t *testing.T) {
 			}
 			_, err = api.CreateDevice(ctx, &DeviceCreateRequest{Token: name("orphan-dev"), DeviceTypeToken: name("orphan-type-clear")})
 			require.NoError(t, err)
+			stays, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: name("orphan-dev-stays"), DeviceTypeToken: name("orphan-type-clear")})
+			require.NoError(t, err)
 			_, err = api.CreateCommandDefinition(ctx, &CommandDefinitionCreateRequest{Token: name("orphan-cmd"), DeviceProfileToken: doomed, CommandKey: "drive"})
 			require.NoError(t, err)
 			_, err = api.CreateMetricDefinition(ctx, &MetricDefinitionCreateRequest{Token: name("orphan-metric"), DeviceProfileToken: doomed, MetricKey: "tempC", DataType: string(MetricDouble)})
@@ -129,6 +131,9 @@ func TestClaimsV20DMOrphanRepairPostgres(t *testing.T) {
 			require.NoError(t, err, "a provisioning profile moves to an existing type")
 			_, err = api.UpdateDeviceType(ctx, name("orphan-type-clear"), &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalString{Set: true}})
 			require.NoError(t, err, "a device type's dangling profile is cleared")
+			var stamped int64
+			require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("id = ? AND expected_since IS NOT NULL", stays.ID).Count(&stamped).Error)
+			require.Equal(t, int64(1), stamped, "a device still on the type gets its new membership instant")
 			_, err = api.UpdateDeviceType(ctx, name("orphan-type-repoint"), &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("kept-profile")})
 			require.NoError(t, err, "a device type is pointed at an existing profile")
 			for _, remove := range []func() (bool, error){
@@ -257,4 +262,88 @@ func TestClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres(t *testing.T) 
 	errA, errB := receiveWithin(t, doneA, "the first repair"), receiveWithin(t, doneB, "the second repair")
 	require.NoError(t, errA, "(second: %v)", errB)
 	require.NoError(t, errB, "(first: %v)", errA)
+}
+
+// The accepted limit of a rolling upgrade: a pod of the previous release writes a deleted profile
+// back after a repair found it gone. The repair then holds the type and its trigger waits for the
+// restored row, while a re-type of the type's device holds that row and waits for the type.
+// PostgreSQL aborts one of the two. The victim must be told to retry, not handed a database
+// error, and must have written nothing.
+func TestClaimsV20DMLateRestoredProfileVictimIsStalePostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	sys := api.RDB.DB(core.WithSystemContext(ctx))
+	back := "late-back"
+	stored, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: back})
+	require.NoError(t, err)
+	typ, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "late-type", ProfileToken: &back})
+	require.NoError(t, err)
+	dev, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "late-dev", DeviceTypeToken: "late-type"})
+	require.NoError(t, err)
+	require.NoError(t, sys.Exec(`DELETE FROM "device-management".device_profiles WHERE id = ?`, stored.ID).Error)
+
+	type repairKey struct{}
+	type retypeKey struct{}
+	repairReady, repairGo := make(chan struct{}), make(chan struct{})
+	retypeHolds := make(chan int64, 1)
+	retypeGo := make(chan struct{})
+	updates, queries := api.RDB.Database.Callback().Update(), api.RDB.Database.Callback().Query()
+	// The repair stops after its guard, before it takes the type.
+	require.NoError(t, updates.Before("gorm:update").Register("test:dm_late_repair", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(repairKey{}) != nil && tx.Statement.Table == "device_types" {
+			close(repairReady)
+			<-repairGo
+		}
+	}))
+	// The re-type stops once it holds the restored profile, before it pins the type.
+	retyped := false
+	require.NoError(t, queries.After("gorm:query").Register("test:dm_late_retype", func(tx *gorm.DB) {
+		if _, guard := tx.Statement.Dest.(*DeviceProfile); guard && !retyped && tx.Error == nil && tx.Statement.Context.Value(retypeKey{}) != nil {
+			retyped = true
+			retypeHolds <- backendPID(t, tx)
+			<-retypeGo
+		}
+	}))
+	t.Cleanup(func() { _ = updates.Remove("test:dm_late_repair"); _ = queries.Remove("test:dm_late_retype") })
+
+	repaired, moved := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := api.UpdateDeviceType(context.WithValue(ctx, repairKey{}, true), "late-type", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalString{Set: true}})
+		repaired <- err
+	}()
+	receiveWithin(t, repairReady, "the repair's guard")
+	require.NoError(t, sys.Create(stored).Error, "the previous release writes the profile back")
+	go func() {
+		_, err := api.UpdateDevice(context.WithValue(ctx, retypeKey{}, true), "late-dev", &DeviceUpdateRequest{DeviceTypeToken: dcgraphql.OptionalStringOf("sensor")})
+		moved <- err
+	}()
+	holder := receiveWithin(t, retypeHolds, "the re-type's guard")
+	close(repairGo)
+	waitUntilBlocking(t, sys, holder)
+	close(retypeGo)
+	repairErr, moveErr := receiveWithin(t, repaired, "the repair"), receiveWithin(t, moved, "the re-type")
+
+	var typeNow DeviceType
+	require.NoError(t, api.RDB.DB(ctx).First(&typeNow, typ.ID).Error)
+	var devNow Device
+	require.NoError(t, api.RDB.DB(ctx).First(&devNow, dev.ID).Error)
+	if repairErr != nil {
+		require.ErrorIs(t, repairErr, ErrDeviceTypeProfileMoved)
+		require.NoError(t, moveErr, "only one is the victim")
+		require.Equal(t, typ.ProfileId, typeNow.ProfileId, "the victim wrote nothing")
+		require.NotEqual(t, typ.ID, devNow.DeviceTypeId)
+	} else {
+		require.ErrorIs(t, moveErr, errDeviceBusy)
+		require.Nil(t, typeNow.ProfileId)
+		require.Equal(t, typ.ID, devNow.DeviceTypeId, "the victim wrote nothing")
+	}
+}
+
+// waitUntilBlocking returns once some backend waits for a lock holder has.
+func waitUntilBlocking(t *testing.T, db *gorm.DB, holder int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := db.Raw(`SELECT count(*) FROM pg_stat_activity a WHERE a.datname = current_database() AND ?::int = ANY(pg_blocking_pids(a.pid))`, holder).Scan(&waiting).Error
+		return err == nil && waiting > 0
+	}, 20*time.Second, 10*time.Millisecond, "nothing waited for the holder")
 }

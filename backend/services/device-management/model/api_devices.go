@@ -418,11 +418,22 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		// roster facts below and the detection engine's reconcile both read it back
 		// (rosterEntries). UpdateColumn, not Update: a membership change is not an edit of the
 		// device, so its updated_at stays.
-		return tx.Model(&Device{}).Where("device_type_id = ?", found.ID).
+		//
+		// The type is held here, and a tenant purge or a unit writer takes a device before it
+		// needs the type or another device. So no device is waited for: one statement takes them
+		// all NOWAIT in id order and stamps exactly those it took. A device that joins the type
+		// meanwhile has the instant its own re-type stored.
+		held := tx.Model(&Device{}).Select("id").Where("device_type_id = ?", found.ID).Order("id").
+			Clauses(clause.Locking{Strength: "NO KEY UPDATE", Options: "NOWAIT"})
+		err := tx.Model(&Device{}).Where("id IN (?)", held).
 			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
+		if rdb.IsLockNotAvailable(err) {
+			return errDeviceOfTypeBusy
+		}
+		return err
 	}, txOptions...)
 	if err != nil {
-		return nil, mapAutomationReviewGuard(err)
+		return nil, staleOnConflict(mapAutomationReviewGuard(err), ErrDeviceTypeProfileMoved)
 	}
 	// Re-roster POST-COMMIT when the type's adopted profile changed (ADR-051 slice 4c-2):
 	// re-pointing a type's profile silently re-binds EVERY device of that type, so the
@@ -1303,7 +1314,7 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 		}
 		return replaceAliasesOnTx(tx, updated.ID, aliases)
 	}); err != nil {
-		return nil, mapAutomationReviewGuard(err)
+		return nil, staleOnConflict(mapAutomationReviewGuard(err), errDeviceBusy)
 	}
 	if err := api.evictAndDrainDevice(ctx, updated, storedDisabled); err != nil {
 		return updated, err
