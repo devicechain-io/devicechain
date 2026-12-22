@@ -62,6 +62,17 @@ const STATE_CHANGE_CURSOR = `
   }
 ` as unknown as TypedDocument<{ stateChangeEvents: CursorPage<StateChangeRow> }, { criteria: StateChangeCriteria; after: string }>;
 
+const STATE_CHANGE_TOTAL = `
+  query DashboardPresenceTotal($criteria: EventSearchCriteria!) {
+    stateChangeEvents(criteria: $criteria) {
+      pagination { totalRecords }
+    }
+  }
+` as unknown as TypedDocument<
+  { stateChangeEvents: { pagination: { totalRecords: number | null } } },
+  { criteria: StateChangeCriteria }
+>;
+
 const alarmCursorSupport = /* @__PURE__ */ new SchemaFallback();
 const presenceCursorSupport = /* @__PURE__ */ new SchemaFallback();
 // Any of the three additions an older pod lacks. device-management's pagination has no hasMore before this release.
@@ -100,6 +111,38 @@ function offsetCeiling(value: string | null | undefined): string {
   return value;
 }
 
+interface Walk<Row> {
+  rows: Row[];
+  // How many rows the walk holds, to compare with the feed's total for the same window and filters.
+  held: number;
+  truncated: boolean;
+}
+
+// A walk of a live feed is not a snapshot: a row that moves across the cursor while it runs can be
+// missed or repeated. So when a walk ends without hitting the page limit, the feed's total for the
+// same window and filters is read and compared with what the walk holds. A difference restarts the
+// whole walk once; if the total still differs, the result says it is incomplete rather than
+// presenting a list that skipped rows. A steady walk costs one total read and no restart.
+async function completeWalk<Row>(walk: () => Promise<Walk<Row>>, total: () => Promise<number>): Promise<IncidentPage<Row>> {
+  let page = await walk();
+  if (!page.truncated && (await total()) !== page.held) {
+    page = await walk();
+    if (!page.truncated && (await total()) !== page.held) page = { ...page, truncated: true };
+  }
+  return { rows: page.rows, truncated: page.truncated };
+}
+
+// Offset pages can repeat a row while skipping another, which a bare count would not notice: count each
+// transition once, as it is listed.
+function distinctTransitions(rows: StateChangeRow[]): number {
+  return new Set(rows.map(({ occurredTime, state }) => `${occurredTime}|${state}`)).size;
+}
+
+function readTotal(totalRecords: number | null | undefined): number {
+  if (!Number.isInteger(totalRecords) || (totalRecords as number) < 0) throw new Error('Incident page has invalid pagination');
+  return totalRecords as number;
+}
+
 export async function readAlarmCycles(deviceToken: string, window: RangeWindow): Promise<IncidentPage<AlarmRow>> {
   checkScope(deviceToken, window);
   const criteria = {
@@ -107,26 +150,31 @@ export async function readAlarmCycles(deviceToken: string, window: RangeWindow):
   };
   // Both DashboardAlarmCycles and DashboardAlarmCyclesBase use cursors. Restart
   // the whole range in offset mode if any page reaches a pre-cursor pod.
-  return alarmCursorSupport.read(async () => {
+  const walk = (): Promise<Walk<AlarmRow>> => alarmCursorSupport.read(async () => {
     const page = await readCursorPages(async (after) => (await readAlarmCursorPage(criteria, after)).alarms);
-    return { ...page, rows: alarmCycles(deviceToken, page.rows) };
+    const rows = alarmCycles(deviceToken, page.rows);
+    return { rows, held: rows.length, truncated: page.truncated };
   }, async () => {
     const rows: AlarmRow[] = [];
-    let total = 0;
     let endTime = criteria.endTime;
+    let exhausted = false;
     for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
       const { alarms: { results, pagination } } = await readAlarmPage({ ...criteria, pageNumber, endTime });
       if (!Number.isInteger(pagination.totalRecords) || pagination.totalRecords < results.length) {
         throw new Error('Alarm page has invalid pagination');
       }
       rows.push(...results);
-      total = pagination.totalRecords;
-      if (results.length < PAGE_SIZE || pageNumber * PAGE_SIZE >= total) break;
+      if (results.length < PAGE_SIZE || pageNumber * PAGE_SIZE >= pagination.totalRecords) {
+        exhausted = true;
+        break;
+      }
       if (pageNumber === 1) endTime = offsetCeiling(results[0]?.raisedTime);
     }
     const unique = alarmCycles(deviceToken, rows);
-    return { rows: unique, truncated: total > unique.length };
+    return { rows: unique, held: unique.length, truncated: !exhausted };
   }, (err) => matchesSchemaRefusal(err, ALARM_CURSOR_REFUSAL));
+  // totalRecords is served by v1.18 as well, so the same read checks both paths.
+  return completeWalk(walk, async () => readTotal((await readAlarmPage({ ...criteria, pageNumber: 1, pageSize: 1 })).alarms.pagination.totalRecords));
 }
 
 function alarmCycles(deviceToken: string, results: AlarmRow[]): AlarmRow[] {
@@ -147,10 +195,13 @@ export async function readPresenceTransitions(deviceToken: string, window: Range
   const criteria: StateChangeCriteria = {
     startTime: window.startTime, endTime: window.endTime, deviceToken, pageNumber: 1, pageSize: PAGE_SIZE, includeTotal: false,
   };
-  const page = await presenceCursorSupport.read(() => readCursorPages(async (after) => {
-    const { stateChangeEvents } = await gql('event-management', STATE_CHANGE_CURSOR, { criteria, after });
-    return stateChangeEvents;
-  }), async () => {
+  const walk = (): Promise<Walk<StateChangeRow>> => presenceCursorSupport.read(async () => {
+    const page = await readCursorPages(async (after) => {
+      const { stateChangeEvents } = await gql('event-management', STATE_CHANGE_CURSOR, { criteria, after });
+      return stateChangeEvents;
+    });
+    return { ...page, held: distinctTransitions(page.rows) };
+  }, async () => {
     const rows: StateChangeRow[] = [];
     let endTime = criteria.endTime;
     for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
@@ -159,11 +210,17 @@ export async function readPresenceTransitions(deviceToken: string, window: Range
       });
       if (typeof pagination.hasMore !== 'boolean') throw new Error('Transition page has invalid pagination');
       rows.push(...results);
-      if (!pagination.hasMore) return { rows, truncated: false };
+      if (!pagination.hasMore) return { rows, held: distinctTransitions(rows), truncated: false };
       if (pageNumber === 1) endTime = offsetCeiling(results[0]?.occurredTime);
     }
-    return { rows, truncated: true };
+    return { rows, held: distinctTransitions(rows), truncated: true };
   }, (err) => matchesSchemaRefusal(err, PRESENCE_CURSOR_REFUSAL));
+  const page = await completeWalk(walk, async () => {
+    const { stateChangeEvents } = await gql('event-management', STATE_CHANGE_TOTAL, {
+      criteria: { ...criteria, pageNumber: 1, pageSize: 1, includeTotal: true },
+    });
+    return readTotal(stateChangeEvents.pagination.totalRecords);
+  });
   return { ...page, rows: presenceEdges(deviceToken, page.rows) };
 }
 

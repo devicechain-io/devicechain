@@ -8321,7 +8321,8 @@ type Query {
         the previous page's endCursor. Cursor paging ignores pageNumber and requires the same
         tenant, customer scope, filters and originator incarnation. Results continue strictly
         after the saved (raised time, ID) in descending order. This is a live read, not a
-        snapshot: an alarm re-raised between requests may be missed or repeated. Positions
+        snapshot: an alarm re-raised between requests may be missed or repeated, so a caller that
+        needs a complete list selects totalRecords and compares it with the rows it collected. Positions
         are relative to the cursor page. hasMore is false on an empty page and says whether
         to continue. Selecting totalRecords counts all matching alarms.
         """

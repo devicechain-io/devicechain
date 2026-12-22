@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { gql } from '@devicechain/client';
-import { buildSchema, parse, validate } from 'graphql';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('@devicechain/client', () => ({ gql: vi.fn() }));
@@ -62,56 +61,131 @@ beforeEach(() => {
   query.mockReset();
 });
 
-it.each(cases)('$name keeps every original row through a shifting live window', async ({ name, read, result, expected }) => {
-  let ordered = ids;
-  query.mockImplementation(async (_area, doc, variables) => {
-    const { after, criteria } = variables as { after?: string; criteria: { pageNumber: number; pageSize: number } };
-    const { pageNumber, pageSize } = criteria;
-    const start = after ? ordered.indexOf(Number(after.slice(1))) + 1 : (pageNumber - 1) * pageSize;
-    const page = ordered.slice(start, start + pageSize);
-    const hasMore = start + page.length < ordered.length;
-    const response = { results: result(page), pagination: { hasMore, totalRecords: ordered.length } };
-    ordered = [1001, ...ids];
-    return { [name]: String(doc).includes('endCursor') ? { ...response, endCursor: page.length ? `c${page[page.length - 1]}` : null } : response };
+// A small live feed: rows newest first, read by cursor (strictly older than the cursor's time) or by
+// offset, with a total for the whole window. `afterFirstPage` mutates the feed once, after the first
+// page of the first walk has been served.
+interface Row { id: number; time: number }
+function feed(name: string, initial: Row[], options: { cursor: boolean; afterFirstPage?: (rows: Row[]) => void; totalOffset?: number }) {
+  const rows = [...initial];
+  const sorted = () => rows.sort((x, y) => y.time - x.time);
+  const shape = (row: Row) => name === 'alarms'
+    ? { token: String(row.id), originatorType: 'device', originatorToken: 'pump', raisedTime: new Date(row.time).toISOString() }
+    : { deviceToken: 'pump', occurredTime: new Date(row.time).toISOString(), state: 'CONNECTED' };
+  const calls = { cursor: [] as string[], offset: [] as { pageNumber: number; pageSize: number; endTime: string }[] };
+  let mutated = false;
+  query.mockImplementation(async (_area, _doc, variables) => {
+    const { after, criteria } = variables as { after?: string; criteria: { pageNumber: number; pageSize: number; startTime: string; endTime: string } };
+    const lo = Date.parse(criteria.startTime);
+    const hi = Date.parse(criteria.endTime);
+    let page: Row[];
+    let hasMore: boolean;
+    let matching: Row[];
+    let response: Record<string, unknown>;
+    if (after !== undefined) {
+      if (!options.cursor) {
+        const message = `Unknown argument "after" on field "Query.${name}".`;
+        throw Object.assign(new Error('GraphQL validation failed'), { errors: [{ message }] });
+      }
+      calls.cursor.push(after);
+      const below = after ? Number(after.slice(1)) : Infinity;
+      matching = sorted().filter((row) => row.time >= lo && row.time <= hi && row.time < below);
+      page = matching.slice(0, criteria.pageSize);
+      hasMore = page.length < matching.length;
+      response = { results: page.map(shape), endCursor: page.length ? `c${page[page.length - 1].time}` : null, pagination: { hasMore } };
+    } else {
+      calls.offset.push({ pageNumber: criteria.pageNumber, pageSize: criteria.pageSize, endTime: criteria.endTime });
+      matching = sorted().filter((row) => row.time >= lo && row.time <= hi);
+      const start = (criteria.pageNumber - 1) * criteria.pageSize;
+      page = matching.slice(start, start + criteria.pageSize);
+      hasMore = start + page.length < matching.length;
+      response = { results: page.map(shape), pagination: { hasMore, totalRecords: matching.length + (options.totalOffset ?? 0) } };
+    }
+    if (!mutated && page.length > 0 && !(after === undefined && criteria.pageSize === 1)) {
+      mutated = true;
+      options.afterFirstPage?.(rows);
+    }
+    return { [name]: response };
   });
+  return calls;
+}
+const rowsOf = (count: number): Row[] => Array.from({ length: count }, (_, i) => ({ id: count - i, time: Date.parse(at(count - i)) }));
+const identity = (row: unknown) => 'token' in (row as object) ? (row as { token: string }).token : (row as { occurredTime: string }).occurredTime;
+const unique = (loaded: { rows: unknown[] }) => new Set(loaded.rows.map(identity)).size;
 
+it.each(cases)('$name: a steady walk makes one total read and does not restart', async ({ name, read }) => {
+  const calls = feed(name, rowsOf(600), { cursor: true });
   const loaded = await (await read())('pump', window);
-  expect(loaded.rows).toHaveLength(ids.length);
-  expect(loaded.rows).toEqual(expected(ids));
+  expect(loaded.rows).toHaveLength(600);
   expect(loaded.truncated).toBe(false);
-  expect(query).toHaveBeenCalledTimes(5);
+  expect(calls.cursor).toHaveLength(3);
+  expect(calls.offset).toEqual([expect.objectContaining({ pageNumber: 1, pageSize: 1 })]);
 });
 
-it.each(cases)('$name preserves all original rows when an insert arrives during the v1.18 offset restart', async ({ name, legacySDL, read, result, expected }) => {
-  const previousSchema = buildSchema(legacySDL);
-  const offsetPages: number[] = [];
-  const cursors: string[] = [];
-  let ordered = ids;
-  query.mockImplementation(async (_area, doc, variables) => {
-    const { after, criteria } = variables as { after?: string; criteria: { pageNumber: number; pageSize: number; endTime: string } };
-    if (after !== undefined) {
-      cursors.push(after);
-      if (!after) {
-        return { [name]: { results: result(ids.slice(0, 200)), endCursor: 'first-page', pagination: { hasMore: true } } };
-      }
-      const errors = validate(previousSchema, parse(String(doc)));
-      expect(errors.some(({ message }) => message.includes('Unknown argument "after"'))).toBe(true);
-      throw Object.assign(new Error('GraphQL validation failed'), { errors });
-    }
-    expect(validate(previousSchema, parse(String(doc)))).toEqual([]);
-    offsetPages.push(criteria.pageNumber);
-    const matching = ordered.filter((id) => Date.parse(at(id)) <= Date.parse(criteria.endTime));
-    const start = (criteria.pageNumber - 1) * criteria.pageSize;
-    const page = matching.slice(start, start + criteria.pageSize);
-    if (criteria.pageNumber === 1) ordered = [1001, ...ids];
-    return { [name]: { results: result(page), pagination: { hasMore: start + page.length < matching.length, totalRecords: matching.length } } };
+it.each(cases)('$name: a row inserted inside the walk restarts it once and the second walk is complete', async ({ name, read }) => {
+  const calls = feed(name, rowsOf(600), {
+    cursor: true,
+    // Newer than everything the cursor has already passed, so the running walk never sees it.
+    afterFirstPage: (rows) => { rows.push({ id: 601, time: Date.parse(at(601)) }); },
   });
-
   const loaded = await (await read())('pump', window);
-  expect(cursors).toEqual(name === 'alarms' ? ['', 'first-page', 'first-page'] : ['', 'first-page']);
-  expect(offsetPages).toEqual([1, 2, 3, 4, 5]);
-  expect(loaded.rows.map((row) => 'token' in row ? row.token : row.occurredTime)).toContain(name === 'alarms' ? '1' : at(1));
-  expect(loaded).toEqual({ rows: expected(ids), truncated: false });
+  expect(loaded.rows).toHaveLength(601);
+  expect(loaded.truncated).toBe(false);
+  expect(calls.cursor).toHaveLength(3 + 4);
+  expect(calls.offset).toHaveLength(2);
+});
+
+it('re-reads an unread alarm that was re-raised past the cursor, in a second walk', async () => {
+  // Page one stops at 10:00; the unread alarm 100 is then re-raised to a time already passed.
+  const calls = feed('alarms', rowsOf(450), {
+    cursor: true,
+    afterFirstPage: (rows) => { rows.find(({ id }) => id === 100)!.time = Date.parse(at(1000)); },
+  });
+  const { readAlarmCycles } = await import('./incident-reads');
+  const loaded = await readAlarmCycles('pump', window);
+  expect(unique(loaded)).toBe(450);
+  expect(loaded.rows.map((row) => row.token)).toContain('100');
+  expect(loaded.truncated).toBe(false);
+  expect(calls.cursor.length).toBeGreaterThan(3);
+});
+
+it.each(cases)('$name: a total that still differs after the restart is reported as incomplete', async ({ name, read }) => {
+  const calls = feed(name, rowsOf(300), { cursor: true, totalOffset: 1 });
+  const loaded = await (await read())('pump', window);
+  expect(loaded.rows).toHaveLength(300);
+  expect(loaded.truncated).toBe(true);
+  expect(calls.cursor).toHaveLength(2 + 2);
+});
+
+it.each(cases)('$name: hitting the page limit reports truncated without a total read', async ({ name, read }) => {
+  const calls = feed(name, rowsOf(1_200), { cursor: true });
+  const loaded = await (await read())('pump', window);
+  expect(loaded.rows).toHaveLength(1_000);
+  expect(loaded.truncated).toBe(true);
+  expect(calls.offset).toEqual([]);
+});
+
+it.each(cases)('$name: a v1.18 offset walk with an insert inside the ceiling restarts and is complete', async ({ name, read }) => {
+  const calls = feed(name, rowsOf(600), {
+    cursor: false,
+    // Inside the first page's range, so the offset pages shift by one.
+    afterFirstPage: (rows) => { rows.push({ id: 700, time: Date.parse(at(550)) + 500 }); },
+  });
+  const loaded = await (await read())('pump', window);
+  expect(unique(loaded)).toBe(601);
+  expect(loaded.truncated).toBe(false);
+  expect(calls.offset.filter(({ pageSize }) => pageSize === 1)).toHaveLength(2);
+});
+
+it('a v1.18 offset walk skips nothing when the newest alarm is re-raised above the pinned ceiling', async () => {
+  const calls = feed('alarms', rowsOf(201), {
+    cursor: false,
+    afterFirstPage: (rows) => { rows.find(({ id }) => id === 201)!.time = Date.parse(at(900)); },
+  });
+  const { readAlarmCycles } = await import('./incident-reads');
+  const loaded = await readAlarmCycles('pump', window);
+  expect(unique(loaded)).toBe(201);
+  expect(loaded.truncated).toBe(false);
+  expect(calls.offset.filter(({ pageSize }) => pageSize === 1)).toHaveLength(2);
 });
 
 it('keeps the last observed version when a backdated re-raise repeats an alarm token', async () => {
@@ -121,7 +195,7 @@ it('keeps the last observed version when a backdated re-raise repeats an alarm t
     results: [first, boundary], endCursor: 'first-page', pagination: { hasMore: true },
   } }).mockResolvedValueOnce({ alarms: {
     results: [reraised], endCursor: 'last-page', pagination: { hasMore: false },
-  } });
+  } }).mockResolvedValueOnce({ alarms: { results: [], pagination: { totalRecords: 2 } } });
   const { readAlarmCycles } = await import('./incident-reads');
   const { rows, truncated } = await readAlarmCycles('pump', window);
   expect(rows.filter(({ token }) => token === first.token)).toEqual([reraised]);
@@ -156,15 +230,15 @@ it.each(cases)('$name restarts offset paging from page one when the first reques
     return { [name]: { results: result(ids.slice(0, 3)), pagination: { hasMore: false, totalRecords: 3 } } };
   });
   const loaded = await (await read())('pump', window);
-  expect(offsetPages).toEqual([1]);
+  expect(offsetPages).toEqual([1, 1]); // the walk, then the total read
   expect(loaded).toEqual({ rows: expected(ids.slice(0, 3)), truncated: false });
 });
 
 it.each(cases)('$name follows hasMore, not the cursor: an end cursor on the last page ends the read', async ({ name, read, result, expected }) => {
   query.mockImplementation(async () => ({
-    [name]: { results: result(ids.slice(0, 2)), endCursor: 'last-row', pagination: { hasMore: false } },
+    [name]: { results: result(ids.slice(0, 2)), endCursor: 'last-row', pagination: { hasMore: false, totalRecords: 2 } },
   }));
   const loaded = await (await read())('pump', window);
-  expect(query).toHaveBeenCalledTimes(1);
+  expect(query).toHaveBeenCalledTimes(2); // the page, then the total read
   expect(loaded).toEqual({ rows: expected(ids.slice(0, 2)), truncated: false });
 });
