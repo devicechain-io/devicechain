@@ -115,6 +115,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
+		{"missing OTA race pass", "ota-count", "2 top-level TestFleetPGOTA* test(s) passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -130,7 +131,7 @@ func TestReplayWorkers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("clean run failed: %v\n%s", err, log)
 				}
-				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15\n"
+				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15 fleet_ota=3\n"
 				if data, err := os.ReadFile(output); err != nil || string(data) != want {
 					t.Fatalf("completion = %q, %v; want %q", data, err, want)
 				}
@@ -306,6 +307,13 @@ witness_test() {
       if [[ "$WORKER_PLANT" == count ]]; then count=14; fi
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGBulkChange%d"}\n' "$n"
+      done
+      ;;
+    *'^TestFleetPGOTA'*)
+      count=3
+      if [[ "$WORKER_PLANT" == ota-count ]]; then count=2; fi
+      for (( n = 1; n <= count; n++ )); do
+        printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
       done
       ;;
     *'ClaimsV20CD'*)
