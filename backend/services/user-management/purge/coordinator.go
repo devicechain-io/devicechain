@@ -114,7 +114,7 @@ func NewCoordinator(ms *core.Microservice, store *iam.Store, db *rdb.RdbManager,
 	c.inFlight = ms.NewGauge("tenant_purge_in_flight",
 		"Tenant deletions currently open (a row in iam_tenants whose purge_state is purging)")
 	c.oldestAge = ms.NewGauge("tenant_purge_oldest_age_seconds",
-		"Age of the oldest open tenant deletion, measured from its cut; 0 when none are open")
+		"Age of the oldest open tenant deletion, measured from its cut; 0 when none are open or the oldest cut is in the future")
 	c.metrics = newMetrics(ms, tokenHold)
 	return c
 }
@@ -160,7 +160,7 @@ func (c *Coordinator) observe(tenants []iam.Tenant) {
 		c.oldestAge.Set(0)
 		return
 	}
-	c.oldestAge.Set(c.now().Sub(oldest).Seconds())
+	c.oldestAge.Set(max(0, c.now().Sub(oldest).Seconds()))
 }
 
 // RunOnce makes one pass over every purging tenant, if no peer replica is already doing
@@ -675,7 +675,8 @@ func (c *Coordinator) recordCompletion(epoch time.Time, lines []iam.TenantPurgeS
 		}
 	}
 	if !lastClean.IsZero() {
-		c.metrics.clean.Observe(lastClean.Sub(epoch).Seconds())
+		// A clock correction can put even the last clean pass before the cut.
+		c.metrics.clean.Observe(max(0, lastClean.Sub(epoch).Seconds()))
 	}
 }
 
