@@ -92,6 +92,10 @@ const brokerPermissionsVarFile = "dcctl-broker-permissions.auto.tfvars.json"
 func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	path := filepath.Join(rootdir, brokerPermissionsVarFile)
 	auth := st.Values["natsCalloutIssuerPublic"] != ""
+	observer := st.releaseCatalogue != "" && publisherCensusOn(st)
+	if observer && !auth {
+		return fmt.Errorf("publisher census requires broker authentication")
+	}
 	if !auth && st.Values[mqtt5PreviewGenerationValue] != "" {
 		return fmt.Errorf("MQTT 5 broker activation requires broker authentication")
 	}
@@ -126,8 +130,16 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		}
 		// Match the chart's opt-in with a stamped release. The default system
 		// login cannot read routes, gateways or leaf connections.
-		if publisherCensusOn(st) && st.releaseCatalogue != "" {
-			users[natsauth.SystemAccount][natsauth.SysUser] = natsauth.PublisherCensusPermissions()
+		if observer {
+			login, err := natsauth.ObserverLogin(st.observerPassword, st.observerHash)
+			if err != nil {
+				return fmt.Errorf("preparing the publisher observer: %w", err)
+			}
+			st.observerPassword, st.observerHash = login.Password, login.PasswordBcrypt
+			vars["nats_observer_password_bcrypt"] = login.PasswordBcrypt
+			users[natsauth.SystemAccount][login.User] = natsauth.PublisherCensusPermissions()
+		} else {
+			st.observerPassword, st.observerHash = "", ""
 		}
 		preview, err := mqtt5PreviewBroker(st, users)
 		if err != nil {

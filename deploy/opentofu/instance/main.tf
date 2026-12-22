@@ -26,6 +26,7 @@ module "nats" {
   callout_xkey_public      = var.nats_callout_xkey_public
   service_password_bcrypt  = var.nats_service_password_bcrypt
   sys_password_bcrypt      = var.nats_sys_password_bcrypt
+  observer_password_bcrypt = var.nats_observer_password_bcrypt
   identity_password_bcrypt = var.nats_identity_password_bcrypt
   login_password_bcrypts   = var.nats_login_password_bcrypts
   service_users            = var.nats_service_users

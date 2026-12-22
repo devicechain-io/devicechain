@@ -349,6 +349,13 @@ variable "nats_service_users" {
   default     = ""
 }
 
+variable "nats_observer_password_bcrypt" {
+  description = "Dedicated publisher census login hash. Empty removes the observer and its grants."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "nats_sys_password_bcrypt" {
   description = "BCRYPT HASH ($2a$...) of the `dc_sys` system-account password, read by the event-sources broker-presence tap. Minted by the bring-up alongside the service password; a separate credential because the system account observes every account's connections. Empty leaves SYS without users and the tap off. Sensitive."
   type        = string

@@ -590,14 +590,21 @@ func SysPermissions() Permissions {
 	}
 }
 
-// PublisherCensusPermissions adds only the three topology reports needed
-// alongside CONNZ. ROUTEZ and LEAFZ may expose subscription detail, so dcctl
-// keeps these off the ordinary system login until the census is opted in.
+// ObserverUser belongs only to device-management's publisher census.
+const ObserverUser = "dc_observer"
+
+// PublisherCensusPermissions grants the scan its reports and reply inboxes.
+// It cannot kick connections or consume the presence tap's advisories.
 func PublisherCensusPermissions() Permissions {
-	p := SysPermissions()
-	p.Publish.Allow = sortedCopy(append(p.Publish.Allow,
-		"$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ"))
-	return p
+	return Permissions{
+		Publish: &Rules{Allow: sortedCopy([]string{
+			"$SYS.REQ.SERVER.PING", "$SYS.REQ.SERVER.*.CONNZ",
+			"$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ",
+		})},
+		// Keep dc_sys on the default inbox for v1.18 issuer pins. The
+		// observer's prefix must be a sibling, never a child of _INBOX.
+		Subscribe: &Rules{Allow: []string{messaging.InboxPrefix(ObserverUser) + ".>"}},
+	}
 }
 
 func sortedCopy(in []string) []string {

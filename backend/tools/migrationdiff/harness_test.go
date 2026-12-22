@@ -114,6 +114,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
+		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
 		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
 		{"missing CD owner fixture witness", "claims-cd-fixture", "missing PostgreSQL 16 pass for TestShadowObservationRestart"},
@@ -394,11 +395,12 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      for suffix in ConsumeStartBudgetPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
+      for suffix in ConsumeStartBudgetPostgres ExternalHistoryPostgres ExternalPurgePostgres ExternalRollbackPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
           RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
           WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterInstallOverlaps \
           WriterInstallUnderTraffic WriterHistoricalReplay ReadinessNamesTheGuard; do
         if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
+        if [[ "$WORKER_PLANT" == history && "$suffix" == ExternalPurgePostgres ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done
       # The owner fixture tests exist only under the claimsfixture tag.
@@ -447,7 +449,7 @@ witness_test() {
       for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
           PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
           OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery DeliveryHoldRecovery DeliveryDeadlineOnASlowPod; do
+          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery DeliveryHoldRecovery DeliveryDeadlineOnASlowPod RestrictedRecovery; do
         if [[ "$WORKER_PLANT" == claims && "$suffix" == UMCrashReplayAndTenantErasure ]]; then continue; fi
         if [[ "$WORKER_PLANT" == claims-policy && "$suffix" == LegacyPolicyIsolation ]]; then continue; fi
         echo "--- PASS: TestClaimsV20$suffix (0.01s)"

@@ -738,7 +738,10 @@ func TestSystemLoginKeepsItsAllowLists(t *testing.T) {
 	for _, s := range extra {
 		require.NotContains(t, sys.Publish.Allow, s)
 	}
-	require.ElementsMatch(t, append(SysPublishAllow(), extra...), PublisherCensusPermissions().Publish.Allow)
+	observer := PublisherCensusPermissions()
+	require.ElementsMatch(t, append(extra, "$SYS.REQ.SERVER.PING", "$SYS.REQ.SERVER.*.CONNZ"), observer.Publish.Allow)
+	require.Equal(t, []string{"_INBOX_dc_observer.>"}, observer.Subscribe.Allow)
+	require.Contains(t, sys.Subscribe.Allow, "_INBOX.>")
 	require.ElementsMatch(t, SysSubscribeAllow(), sys.Subscribe.Allow)
 	require.False(t, sys.AllowResponses)
 }
