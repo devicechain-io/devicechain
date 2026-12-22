@@ -188,12 +188,13 @@ it.each([1_000, 1_001])('reads at most five pages and warns only when more than 
     occurredTime: new Date(Date.parse(iso(10)) - (i + 1) * 500).toISOString(),
   }));
   g.mockImplementation(async (area, _doc, variables) => {
-    const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
-    const from = (pageNumber - 1) * pageSize;
+    const { after, criteria: { pageSize } } = variables as { after: string; criteria: { pageSize: number } };
+    const from = after === '' ? 0 : Number(after);
     const to = from + pageSize;
+    const endCursor = to < total ? String(to) : null;
     return area === 'device-management'
-      ? alarms(alarmsInRange.slice(from, to), total)
-      : transitions(edgesInRange.slice(from, to), to < total);
+      ? alarms(alarmsInRange.slice(from, to), endCursor)
+      : transitions(edgesInRange.slice(from, to), endCursor);
   });
 
   render(view());
@@ -202,10 +203,10 @@ it.each([1_000, 1_001])('reads at most five pages and warns only when more than 
 
   for (const area of ['device-management', 'event-management']) {
     const pages = g.mock.calls.filter(([calledArea]) => calledArea === area).map(([, , variables]) => {
-      const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
-      return [pageNumber, pageSize];
+      const { after, criteria: { pageSize } } = variables as { after: string; criteria: { pageSize: number } };
+      return [after, pageSize];
     });
-    expect(pages, area).toEqual([[1, 200], [2, 200], [3, 200], [4, 200], [5, 200]]);
+    expect(pages, area).toEqual([['', 200], ['200', 200], ['400', 200], ['600', 200], ['800', 200]]);
   }
   expect(alarmRegion().getAllByText(/^Cycle \d+$/).map((heading) => heading.textContent))
     .toEqual(alarmsInRange.slice(0, 1_000).map(({ alarmKey }) => alarmKey));
@@ -238,15 +239,16 @@ it('lists overlapping alarm cycles and presence edges once when pages shift', as
     repeated,
   ];
   g.mockImplementation(async (area, _doc, variables) => {
-    const { criteria: { pageNumber } } = variables as { criteria: { pageNumber: number } };
+    const { after } = variables as { after: string };
+    const first = after === '';
     if (area === 'device-management') {
-      return alarms(pageNumber === 1 ? firstAlarms : [
+      return alarms(first ? firstAlarms : [
         { ...boundary, alarmKey: 'Repeated boundary cycle' },
         alarm({ token: 'fresh', alarmKey: 'Fresh cycle' }),
-      ], 201);
+      ], first ? 'next' : null);
     }
-    return pageNumber === 1
-      ? transitions(firstEdges, true)
+    return first
+      ? transitions(firstEdges, 'next')
       : transitions([{ ...repeated }, edge('DISCONNECTED', 4), edge('CONNECTED', 3)]);
   });
 
@@ -254,8 +256,9 @@ it('lists overlapping alarm cycles and presence edges once when pages shift', as
   await screen.findByText('Fresh cycle');
   await screen.findAllByText('Connected');
 
-  expect(alarmRegion().getAllByText('First boundary cycle')).toHaveLength(1);
-  expect(alarmRegion().queryByText('Repeated boundary cycle')).toBeNull();
+  // A later page's version of an alarm seen twice is its newer one; it is listed once.
+  expect(alarmRegion().getAllByText('Repeated boundary cycle')).toHaveLength(1);
+  expect(alarmRegion().queryByText('First boundary cycle')).toBeNull();
   expect(alarmRegion().getByText('Fresh cycle')).toBeTruthy();
   const edges = presenceRegion().getAllByRole('listitem')
     .map((item) => [item.firstChild?.textContent, item.querySelector('time')?.dateTime]);
