@@ -1081,7 +1081,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v)
+		api.publishCurrentAssignment(ctx, v, issuerScope{})
 	}
 	if lookupErr != nil {
 		return res, lookupErr

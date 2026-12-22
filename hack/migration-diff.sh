@@ -636,8 +636,8 @@ stage_claims_journal() {
     "${witness_names[@]}" "${fixture_witnesses[@]}"
 
   echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
-  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' \
-    TestClaimsV20OTA{CloseAndStart,Replacement,PurgeAndReuse,StaleIssuer,Migration,Quiescence,Dormant,Admission}Postgres
+  claims_witnesses claims-update-management
+  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' "${witness_names[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
   claims_witnesses claims-command-delivery

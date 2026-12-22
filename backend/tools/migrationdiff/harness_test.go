@@ -398,10 +398,8 @@ witness_test() {
       done
       ;;
     *'^TestClaimsV20OTA'*)
-      for suffix in CloseAndStart Replacement PurgeAndReuse StaleIssuer Migration Quiescence Dormant Admission; do
-        if [[ "$WORKER_PLANT" == claims-ota && "$suffix" == Replacement ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20OTA${suffix}Postgres (0.01s)"
-      done
+      if [[ "$WORKER_PLANT" == claims-ota ]]; then omit=TestClaimsV20OTAReplacementPostgres; fi
+      witness_passes claims-update-management "$omit"
       ;;
     *'ClaimsV20CD'*)
       case "$WORKER_PLANT" in
