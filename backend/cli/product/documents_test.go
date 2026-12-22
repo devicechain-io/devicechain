@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,6 +208,45 @@ func TestProductApplyClearsDashboardSettingsAcrossReleases(t *testing.T) {
 				if p := plan(t, f, dir, env(defaultEnv)); !p.Empty() {
 					t.Fatalf("dashboard did not converge to %s", desired)
 				}
+			}
+		})
+	}
+}
+
+func TestProductApplyRefusesToPublishAnotherWritersDashboardAfterFallback(t *testing.T) {
+	previous, err := os.ReadFile(filepath.Join("..", "..", "core", "graphql", "testdata", "previous-release", "dashboard-management", "schema.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := graphql.MustParseSchema(string(previous), nil)
+	for _, edit := range []struct{ field, value string }{
+		{"definition", `{"title":"Concurrent edit","widgets":[]}`},
+		{"name", "Concurrent rename"},
+		{"description", "Concurrent description"},
+	} {
+		t.Run(edit.field, func(t *testing.T) {
+			f, dir := seeded(t)
+			editBundle(t, dir, func(b *Bundle) {
+				b.Dashboards[0].Definition = Doc(`{"canvas":{},"title":"Bundle edit","widgets":[]}`)
+			})
+			f.afterDashboardUpdate = func(draft map[string]any) {
+				draft[edit.field] = edit.value
+				draft["updatedAt"] = f.stamp()
+			}
+			server := &dashboardClearServer{fakeTenant: f, schema: schema, wire: true}
+			p := planWith(t, server, dir, env(defaultEnv))
+			callStart := len(f.calls)
+			err := p.Apply(context.Background(), io.Discard)
+			if server.attempts != 2 {
+				t.Fatalf("sent %d dashboard update attempts, want initial attempt and fallback", server.attempts)
+			}
+			for _, c := range f.calls[callStart:] {
+				if c.query == mPublishDashboard {
+					t.Errorf("attempted to publish the concurrent dashboard revision")
+				}
+			}
+			if err == nil || !strings.Contains(err.Error(), "draft changed during the save") {
+				t.Fatalf("want a draft conflict, got %v", err)
 			}
 		})
 	}

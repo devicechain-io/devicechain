@@ -910,6 +910,8 @@ export function DashboardWorkspace({
   const save = () => {
     if (numbers.unreadable) return;
     const snapshot = board; // persist exactly what we serialize; later edits stay dirty
+    // Dashboard names use the server's whitespace-trimmed, blank-as-null form.
+    const name = snapshot.title.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') || null;
     const definition = serializeDefinition(snapshot);
     // Compare the saved board with this history snapshot so undoing a clear withdraws its intent.
     const clearSettings: DashboardSetting[] = [];
@@ -921,15 +923,15 @@ export function DashboardWorkspace({
     // field is left exactly as stored. expectedUpdatedAt is the optimistic-concurrency
     // precondition — a stale one fails with CONFLICT.
     updateDashboard(token, {
-      name: snapshot.title || null,
+      name,
       definition,
       expectedUpdatedAt,
       ...(clearSettings.length > 0 ? { clearSettings } : {}),
     })
       .then((result) => {
-        // An older pod can reload a later writer's draft after saving. Only consume its
-        // version if the returned definition is the one this editor actually saved.
-        if (comparableDefinition(result.definition) !== comparableDefinition(definition)) {
+        // An older pod can reload a later writer's draft after saving. Only adopt its
+        // version if the fields this editor writes still match the save.
+        if (result.name !== name || comparableDefinition(result.definition) !== comparableDefinition(definition)) {
           setSaveState({ kind: 'error', message: t('workspaceConflictMessage') });
           return;
         }

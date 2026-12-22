@@ -184,7 +184,7 @@ const (
 
 	mCreateDashboard = `mutation ProductCreateDashboard($request:DashboardCreateRequest!){createDashboard(request:$request){token updatedAt}}`
 	mUpdateDashboard = `mutation ProductUpdateDashboard($token:String!,$request:DashboardUpdateRequest!,$expectedUpdatedAt:String){` +
-		`updateDashboard(token:$token,request:$request,expectedUpdatedAt:$expectedUpdatedAt){token updatedAt}}`
+		`updateDashboard(token:$token,request:$request,expectedUpdatedAt:$expectedUpdatedAt){token updatedAt name description definition}}`
 	mUpdateDashboardWithClearSettings = `mutation ProductUpdateDashboardWithClearSettings($token:String!,$request:DashboardUpdateRequest!,$expectedUpdatedAt:String){` +
 		`updateDashboard(token:$token,request:$request,expectedUpdatedAt:$expectedUpdatedAt,clearSettings:[CANVAS_DEPTH,BROADCAST]){token updatedAt}}`
 	mPublishDashboard = `mutation ProductPublishDashboard($token:String!,$label:String,$expectedUpdatedAt:String){` +
@@ -522,7 +522,11 @@ func (pl *planner) dashboard(d Dashboard, live *LiveDashboard) {
 			func(ctx context.Context) error {
 				var out struct {
 					D struct {
-						UpdatedAt *string `json:"updatedAt"`
+						Token       string  `json:"token"`
+						UpdatedAt   *string `json:"updatedAt"`
+						Name        *string `json:"name"`
+						Description *string `json:"description"`
+						Definition  string  `json:"definition"`
 					} `json:"updateDashboard"`
 				}
 				vars := map[string]any{"token": d.Token, "request": changed, "expectedUpdatedAt": live.UpdatedAt}
@@ -533,13 +537,37 @@ func (pl *planner) dashboard(d Dashboard, live *LiveDashboard) {
 					doc = mUpdateDashboardWithClearSettings
 				}
 				err := pl.c.Query(ctx, pl.ep.Dashboards, doc, vars, &out)
-				if doc == mUpdateDashboardWithClearSettings && dashboardClearSettingsUnserved(err) {
+				fallback := doc == mUpdateDashboardWithClearSettings && dashboardClearSettingsUnserved(err)
+				if fallback {
 					err = pl.c.Query(ctx, pl.ep.Dashboards, mUpdateDashboard, vars, &out)
 				}
 				if err != nil {
 					return err
 				}
-				return publish(ctx, deref(out.D.UpdatedAt))
+				updatedAt := deref(out.D.UpdatedAt)
+				if fallback && !pl.o.NoPublish {
+					// The old server reloads after the write. Verify that the revision
+					// handed to publish still has the content this bundle applies.
+					returned, err := Canon([]byte(out.D.Definition))
+					if err != nil {
+						return fmt.Errorf("could not verify the dashboard draft after the save: %w", err)
+					}
+					name, description := d.Name, d.Description
+					// The server trims metadata fields named in the update.
+					if _, writesName := changed["name"]; writesName {
+						name = strings.TrimSpace(name)
+					}
+					if _, writesDescription := changed["description"]; writesDescription {
+						description = strings.TrimSpace(description)
+					}
+					if out.D.Token != d.Token || updatedAt == "" {
+						return errors.New("could not verify the dashboard revision after the save")
+					}
+					if !eqDoc(returned, d.Definition) || deref(out.D.Name) != name || deref(out.D.Description) != description {
+						return errors.New("dashboard draft changed during the save. Review the current draft before trying again")
+					}
+				}
+				return publish(ctx, updatedAt)
 			})
 	case stale && !pl.o.NoPublish:
 		note := "the draft differs from the published version"

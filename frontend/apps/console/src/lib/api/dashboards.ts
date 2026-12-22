@@ -153,7 +153,7 @@ export async function createDashboard(opts: {
 //
 // expectedUpdatedAt is an optimistic-concurrency precondition: pass the updatedAt the
 // editor loaded so a save fails (CONFLICT) if another writer changed the dashboard since.
-// It returns the saved definition and updatedAt together for the next save.
+// It returns the saved name, definition, and updatedAt together for the next save.
 const UPDATE_DASHBOARD = graphql(`
   mutation UpdateDashboard(
     $token: String!
@@ -162,6 +162,7 @@ const UPDATE_DASHBOARD = graphql(`
   ) {
     updateDashboard(token: $token, request: $request, expectedUpdatedAt: $expectedUpdatedAt) {
       token
+      name
       updatedAt
       definition
     }
@@ -182,6 +183,7 @@ const UPDATE_DASHBOARD_WITH_CLEAR_SETTINGS = graphql(`
       clearSettings: $clearSettings
     ) {
       token
+      name
       updatedAt
       definition
     }
@@ -202,7 +204,7 @@ export async function updateDashboard(
     clearSettings?: DashboardSetting[];
     expectedUpdatedAt?: string | null;
   },
-): Promise<{ token: string; updatedAt: string | null; definition: string }> {
+): Promise<{ token: string; name: string | null; updatedAt: string | null; definition: string }> {
   // Built key by key rather than as an object literal: only the fields the caller
   // actually named reach the wire, which is what makes the omitted ones survive.
   const request: DashboardUpdateRequest = {};

@@ -91,6 +91,7 @@ const renewalPolicy = { x509RenewalEnabled: false, x509RenewalGraceSeconds: 0, x
 const ANSWERS: Record<string, unknown> = {
   updateDashboard: {
     token: 'board',
+    name: 'Overview',
     updatedAt: '2026-12-21T22:00:00Z',
     definition: '{"schemaVersion":3,"canvas":{},"widgets":[]}',
   },
@@ -193,6 +194,7 @@ describe('dashboard settings during a rolling upgrade', () => {
     expect(gqlMock).toHaveBeenCalledTimes(release === 'current' ? 1 : 2);
     expect(gqlMock.mock.calls[0][2]).toEqual({ ...variables, clearSettings: ['CANVAS_DEPTH', 'BROADCAST'] });
     if (release === 'previous') expect(gqlMock.mock.calls[1][2]).toEqual(variables);
+    expect(String(gqlMock.mock.lastCall?.[1])).toMatch(/\bname\b/);
   });
 
   it('sends a save with no clear directly to the previous release', async () => {

@@ -157,7 +157,7 @@ export type UpdateDashboardMutationVariables = Exact<{
 }>;
 
 
-export type UpdateDashboardMutation = { updateDashboard: { token: string, updatedAt: string | null, definition: string } };
+export type UpdateDashboardMutation = { updateDashboard: { token: string, name: string | null, updatedAt: string | null, definition: string } };
 
 export type UpdateDashboardWithClearSettingsMutationVariables = Exact<{
   token: string;
@@ -167,7 +167,7 @@ export type UpdateDashboardWithClearSettingsMutationVariables = Exact<{
 }>;
 
 
-export type UpdateDashboardWithClearSettingsMutation = { updateDashboard: { token: string, updatedAt: string | null, definition: string } };
+export type UpdateDashboardWithClearSettingsMutation = { updateDashboard: { token: string, name: string | null, updatedAt: string | null, definition: string } };
 
 export type DashboardVersionsQueryVariables = Exact<{
   token: string;
@@ -372,6 +372,7 @@ export const UpdateDashboardDocument = new TypedDocumentString(`
     expectedUpdatedAt: $expectedUpdatedAt
   ) {
     token
+    name
     updatedAt
     definition
   }
@@ -386,6 +387,7 @@ export const UpdateDashboardWithClearSettingsDocument = new TypedDocumentString(
     clearSettings: $clearSettings
   ) {
     token
+    name
     updatedAt
     definition
   }

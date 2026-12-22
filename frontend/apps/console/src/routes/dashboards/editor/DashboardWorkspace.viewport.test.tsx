@@ -92,8 +92,8 @@ function pick(name: string) {
 beforeEach(async () => {
   await i18n.changeLanguage('en');
   vi.clearAllMocks();
-  vi.mocked(updateDashboard).mockImplementation(async (token, { definition }) => ({
-    token, updatedAt: '2026-12-19T01:00:00Z', definition: definition!,
+  vi.mocked(updateDashboard).mockImplementation(async (token, { name, definition }) => ({
+    token, name: name ?? null, updatedAt: '2026-12-19T01:00:00Z', definition: definition!,
   }));
   h.runtime = false;
 });
@@ -322,15 +322,17 @@ describe('dashboard settings from a newer editor', () => {
     expect(JSON.parse(saved.definition!)).toMatchObject({ ...restored, title: 'Restored plant' });
   });
 
-  it('keeps the previous baseline when an old pod returns a different draft', async () => {
+  it.each(['definition', 'name'] as const)('keeps the previous baseline when an old pod returns a different %s', async (field) => {
     const originalVersion = '2026-12-19T00:00:00Z';
     edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } }, originalVersion);
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
-    const laterRevision = {
-      token: 'd', updatedAt: '2026-12-19T02:00:00Z',
-      definition: JSON.stringify({ ...raw, title: 'Renamed', canvas: { ...raw.canvas, depth: 'solid' } }),
-    };
-    vi.mocked(updateDashboard).mockResolvedValueOnce(laterRevision);
+    vi.mocked(updateDashboard).mockImplementationOnce(async (token, { definition }) => ({
+      token, updatedAt: '2026-12-19T02:00:00Z',
+      name: field === 'name' ? 'Renamed by another writer' : 'Renamed',
+      definition: field === 'definition'
+        ? JSON.stringify({ ...raw, title: 'Renamed', canvas: { ...raw.canvas, depth: 'solid' } })
+        : definition!,
+    }));
     const clickSave = async () => {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^save$/i })); });
     };
@@ -345,15 +347,16 @@ describe('dashboard settings from a newer editor', () => {
     });
   });
 
-  it('advances the baseline when the saved JSON has reordered keys', async () => {
+  it.each(['  Renamed  ', '  '])('advances the baseline when the saved JSON has reordered keys (title %j)', async (title) => {
     const savedVersion = '2026-12-19T01:00:00Z';
     edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } }, '2026-12-19T00:00:00Z');
-    vi.mocked(updateDashboard).mockImplementationOnce(async (token, { definition }) => ({
-      token, updatedAt: savedVersion,
+    vi.mocked(updateDashboard).mockImplementationOnce(async (token, { name, definition }) => ({
+      token, name: name ?? null, updatedAt: savedVersion,
       definition: JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(definition!)).reverse())),
     }));
-    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
-    await save();
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: title } });
+    const request = await save();
+    expect(request.name).toBe(title.trim() || null);
     expect(screen.getByRole('button', { name: /^save$/i })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
     fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
