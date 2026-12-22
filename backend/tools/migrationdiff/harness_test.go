@@ -448,6 +448,9 @@ witness_test() {
       if [[ "$WORKER_PLANT" == storage ]]; then omit=TestFleetExecutionV2PostgresOldPurgePlannerRace; fi
       witness_passes protocol-storage "$omit"
       ;;
+    *'^TestChannelPair'*)
+      witness_passes notification-channel-pair ""
+      ;;
     *) return 99 ;;
   esac
 }

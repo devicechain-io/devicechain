@@ -605,6 +605,7 @@ stage_claims_journal() {
   # test would otherwise leave a successful empty run, and refuse any skip, subtests included.
   claims_major=16
   if [ "$LAUNCH" = operand ]; then claims_major=17; fi
+
   # The owner tests exist only under the claimsfixture tag. Their names, unit and PostgreSQL, come
   # from the list hack/go-race.sh also uses, which must be exactly what the tag compiles.
   # shellcheck source=hack/lib/claims-fixture.sh
@@ -621,6 +622,11 @@ stage_claims_journal() {
   run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
   claims_witnesses replacement-preflight
   run_claims_tests backend/services/device-management . integration '^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres$' "${witness_names[@]}"
+
+  echo "==> Checking notification channel credentials on PostgreSQL $claims_major"
+  claims_witnesses notification-channel-pair
+  DC_IT_PGPASSWORD="$PASSWORD" run_claims_tests backend/services/notification-management ./model integration '^TestChannelPair' \
+    "${witness_names[@]}"
 
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   claims_witnesses claims-journal
