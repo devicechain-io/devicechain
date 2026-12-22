@@ -352,6 +352,7 @@ func checkFailedReadKeepsPeerVerdict(t *testing.T, mode control.Mode) {
 	api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
 		return ControlEvidenceAnswer{}, errors.New("unavailable")
 	})
+	// sleep-ok: inside synctest this moves the virtual clock past the verdict's expiry; it waits for nothing
 	time.Sleep(time.Second)
 	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
 	require.Equal(t, control.OutcomeUnknown, result())
