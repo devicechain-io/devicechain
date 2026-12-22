@@ -26,6 +26,16 @@ type scanTenant struct {
 type scanPages struct {
 	visited int
 	last    []string // Last starting question by page occurrence, starting at zero.
+	undo    rotationUndo
+}
+
+// rotationUndo is what the latest Next changed, so that a turn the tick cut short can be
+// served again from the same question instead of spending a page occurrence.
+type rotationUndo struct {
+	valid    bool
+	page     int
+	appended bool
+	prev     string
 }
 
 // questionName spells one question: its point and every part of the effect.
@@ -52,10 +62,12 @@ func (r *scanRotation) Next(group int, tenant string, sorted []string) int {
 	}
 	page := pages.visited
 	pages.visited++
+	pages.undo = rotationUndo{valid: true, page: page, appended: page == len(pages.last)}
 	if page == len(pages.last) {
 		pages.last = append(pages.last, sorted[0])
 		return 0
 	}
+	pages.undo.prev = pages.last[page]
 	start := 0
 	for i, name := range sorted {
 		if name > pages.last[page] {
@@ -65,6 +77,34 @@ func (r *scanRotation) Next(group int, tenant string, sorted []string) int {
 	}
 	pages.last[page] = sorted[start]
 	return start
+}
+
+// Begin forgets what the tenant's previous Next changed, so that Undo after a turn that
+// never called Next changes nothing.
+func (r *scanRotation) Begin(group int, tenant string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if pages := r.tenants[scanTenant{group, tenant}]; pages != nil {
+		pages.undo.valid = false
+	}
+}
+
+// Undo takes back the latest Next of the tenant, once.
+func (r *scanRotation) Undo(group int, tenant string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pages := r.tenants[scanTenant{group, tenant}]
+	if pages == nil || !pages.undo.valid {
+		return
+	}
+	u := pages.undo
+	pages.undo.valid = false
+	pages.visited = u.page
+	if u.appended {
+		pages.last = pages.last[:u.page]
+	} else {
+		pages.last[u.page] = u.prev
+	}
 }
 
 // EndCycle forgets absent tenants and any trailing pages the shard no longer visits.

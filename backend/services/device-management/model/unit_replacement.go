@@ -22,6 +22,23 @@ import (
 // drainage and rollout qualification ship. Exchange contacts the named owner
 // outside DM transactions. Qualify must pin current compatibility and drain
 // evidence locally through commit. No flag or elapsed time can provide it.
+//
+// While it is nil, a slow, locked or missing unit_replacements must not affect
+// a connect with an existing credential or a service start. (Adopting a device
+// and renewing its certificate read the table either way.)
+//
+// Owed before any build wires it:
+//   - Both owners close admission, commands are reissued, and transport
+//     sessions of the outgoing unit are drained.
+//   - Command writes take the authoritative generation in their transaction,
+//     and replacements recorded before closure existed are reconciled.
+//   - Rollout qualification excludes overlapping pods that have no boundary.
+//   - A build without the boundary refuses to start once any tenant has a
+//     qualified operation (unit_replacements.generation set): its connects and
+//     moves would ignore that unit. The refusal must already be in every
+//     build that could run after the first qualified operation. It is not
+//     checked today, because nothing can qualify one and the read would make
+//     startup depend on this table.
 type ReplacementBoundary interface {
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
 	Drain(context.Context, unitswap.Binding) error
@@ -63,28 +80,78 @@ type unitCredential struct {
 // Historical replacements did not close admission. Keep their operator
 // semantics until reconciliation. After a qualified swap, only credentials
 // proven to belong to this generation may acquire authority.
-//
-// KNOWN LIMIT (owed before replacement is enabled, slice 3+): this checks a credential
-// against its SOURCE owner's generation only. A NULL-generation (legacy) credential on an
-// original device (generation 0) passes, and a re-point keeps it NULL, so it can be moved
-// onto a device that has had a qualified replacement and authenticate there through the
-// ordinary connect lookup, which does not read replacement_generation; a later
-// authority-changing edit of that same credential is then refused. Unreachable while
-// replaceDevice is withheld (no qualified replacement can exist). The destination rule
-// (refuse, or stamp the destination generation) must be decided and applied in the move
-// transaction, with the connect path, before the boundary is wired.
 func requireCurrentCredential(tx *gorm.DB, c *DeviceCredential, generation uint) error {
-	if generation == 0 || (!c.PriorUnit && c.ReplacementGeneration != nil && *c.ReplacementGeneration == generation) {
+	if currentCredential(c, generation) {
+		return nil
+	}
+	return refuseQualifiedUnit(tx, c.DeviceId, generation)
+}
+
+func currentCredential(c *DeviceCredential, generation uint) bool {
+	return !c.PriorUnit && c.ReplacementGeneration != nil && *c.ReplacementGeneration == generation
+}
+
+// Called with the owner locked and generation rechecked after the wait.
+// Generation zero is the original unit, never a journal entry.
+func refuseQualifiedUnit(tx *gorm.DB, deviceID, generation uint) error {
+	if generation == 0 {
 		return nil
 	}
 	var governed int64
-	if err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND generation = ?", c.DeviceId, generation).Count(&governed).Error; err != nil {
+	if err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND generation = ?", deviceID, generation).Count(&governed).Error; err != nil {
 		return err
 	}
 	if governed != 0 {
 		return unitswap.ErrBlocked
 	}
 	return nil
+}
+
+// CheckConnectUnit is called only after proof of the password or token.
+// It is independent of ConnectReplacement, the best-effort report address.
+func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
+	if api.Replacement == nil {
+		return nil
+	}
+	_, err := api.connectUnit(ctx, device)
+	return err
+}
+
+// Read the matched credential and owner, stamp, mark and qualification in
+// one statement. Renewal also needs the generation for historical units.
+// Like lockedGeneration include all journal rows. Adding zero keeps MAX
+// from walking the primary key backwards for a never-replaced device.
+func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
+	// Each subquery is a typed, tenant-scoped read. Join the aggregate
+	// by tenant and owner, preserving credentials with no journal row.
+	db := api.RDB.DB(ctx)
+	matched := db.Model(&DeviceCredential{}).Select("tenant_id, device_id, prior_unit, replacement_generation").
+		Where("id = ? AND device_id = ?", d.ConnectCredentialID, d.ID)
+	latest := db.Unscoped().Model(&DeviceReplacement{}).
+		Select("tenant_id, device_id, MAX(id + 0) AS generation").Where("device_id = ?", d.ID).
+		Group("tenant_id, device_id")
+	qualified := db.Model(&UnitReplacement{}).Select("1").
+		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation = latest.generation")
+	var row struct {
+		DeviceCredential
+		UnitGeneration uint
+		Qualified      bool
+	}
+	result := db.Raw(`SELECT matched.prior_unit, matched.replacement_generation,
+ COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified
+ FROM (?) AS matched LEFT JOIN (?) AS latest
+ ON latest.tenant_id = matched.tenant_id AND latest.device_id = matched.device_id`,
+		qualified, matched, latest).Scan(&row)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, ErrCredentialNotResolved
+	}
+	if row.Qualified && !currentCredential(&row.DeviceCredential, row.UnitGeneration) {
+		return 0, ErrCredentialNotResolved
+	}
+	return row.UnitGeneration, nil
 }
 
 func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {

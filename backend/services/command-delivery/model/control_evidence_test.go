@@ -1381,18 +1381,23 @@ func TestDispatchExpiryDeletesOnlyTheSelectedTenantsVerdicts(t *testing.T) {
 		assertions.False(core.IsSystemContext(tx.Statement.Context))
 		assertions.Contains(tx.Statement.SQL.String(), "tenant_id = ?", "bind the owning tenant explicitly")
 		deleteTenants = append(deleteTenants, tenant)
+		if tenant == "A" {
+			assertions.EqualValues(dispatchFloorPage, tx.RowsAffected)
+		} else {
+			assertions.EqualValues(1, tx.RowsAffected, "A's expiry must leave B's stale row for the next page")
+		}
 	}))
 	defer func() { require.NoError(t, callbacks.Remove(hook)) }()
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	defer func() { require.NoError(t, api.ControlJournal.Close(ctx)) }()
 	var cursor dispatchScan
 	api.syncDispatchEvidence(ctx, 0, &cursor)
-	require.Equal(t, []string{"A"}, deleteTenants)
+	require.Equal(t, []string{"A", "B"}, deleteTenants)
 	var count int64
 	require.NoError(t, api.RDB.DB(a).Model(&commandControlVerdict{}).Count(&count).Error)
 	require.Zero(t, count)
 	require.NoError(t, api.RDB.DB(b).Model(&commandControlVerdict{}).Count(&count).Error)
-	require.EqualValues(t, 1, count, "A's expiry must leave B's stale row for a later page")
+	require.Zero(t, count)
 }
 
 func TestLegacyEnqueueScanKeepsItsReadBeforeErasure(t *testing.T) {

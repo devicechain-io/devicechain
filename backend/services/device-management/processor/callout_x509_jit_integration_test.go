@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,13 +39,18 @@ var jitPgTenant atomic.Int64
 // newPostgresJitApi runs the REAL migration chain against a live PostgreSQL and returns an Api.
 func newPostgresJitApi(t *testing.T, _ *natsserver.Server) *model.Api {
 	t.Helper()
+	return newJitDatabase(t, "dcjit", schema.Migrations)
+}
+
+func newJitDatabase(t *testing.T, instance string, migrations []*gormigrate.Migration) *model.Api {
+	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err, "DC_IT_PGPORT must be numeric")
 	require.NoError(t, rdbtest.EnsureDatabase(context.Background(), itEnv("DC_IT_PGHOST", "localhost"), port,
-		itEnv("DC_IT_PGUSER", "postgres"), itEnv("DC_IT_PGPASSWORD", "postgres"), "dcjit", ""))
+		itEnv("DC_IT_PGUSER", "postgres"), itEnv("DC_IT_PGPASSWORD", "postgres"), instance, ""))
 	mgr := &rdb.RdbManager{
-		Microservice: &core.Microservice{InstanceId: "dcjit", FunctionalArea: "device-management"},
-		Migrations:   schema.Migrations,
+		Microservice: &core.Microservice{InstanceId: instance, FunctionalArea: "device-management"},
+		Migrations:   migrations,
 		InstanceConfig: config.DatastoreConfiguration{
 			Type: "postgres95",
 			Configuration: map[string]interface{}{

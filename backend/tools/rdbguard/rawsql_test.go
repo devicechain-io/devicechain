@@ -475,19 +475,27 @@ func goldenTables(t *testing.T) (direct, transitive map[string]bool) {
 			t.Fatal(err)
 		}
 		cur, alt := "", ""
+		hasTenant, nullOnly := false, false
 		for _, line := range strings.Split(string(raw), "\n") {
 			line = strings.TrimRight(line, "\r")
 			if m := create.FindStringSubmatch(line); m != nil {
-				cur = strings.Trim(m[1], `"`)
+				cur, hasTenant, nullOnly = strings.Trim(m[1], `"`), false, false
 				continue
 			}
 			if cur != "" {
 				if line == ");" {
+					// A tenant_id that a CHECK pins to NULL cannot hold a tenant. It exists
+					// only so earlier purge catalogs can classify the table (the fleet
+					// browser table, the OTA issuer boot registry), so it is not a tenant
+					// table here.
+					if hasTenant && !nullOnly {
+						direct[cur] = true
+					}
 					cur = ""
-				} else if col.MatchString(line) && cur != "provider_browser_states" {
-					// The fleet browser table's tenant_id is null-only (a CHECK pins it); it
-					// exists only so earlier purge catalogs can classify the table.
-					direct[cur] = true
+				} else if col.MatchString(line) {
+					hasTenant = true
+				} else if strings.Contains(line, "CHECK ((tenant_id IS NULL))") {
+					nullOnly = true
 				}
 				continue
 			}

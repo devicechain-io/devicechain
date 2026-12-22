@@ -48,6 +48,7 @@ var rawSQLAllowList = []siteEntry{
 	{dmMigration + "control_identity_v20.go", "ownerMigration", 1, "existing owner catalog transaction timeout"},
 	{dmMigration + "control_identity_v20.go", "<package-level>", 1, "verify both new owner tables together"},
 	{dmMigration + "control_configuration_guard.go", "NewControlConfigurationGuardSchema", 1, "existing configuration trigger install under ownerMigration"},
+	{"backend/services/update-management/schema/migration_control_issuers.go", "NewIssuerSchema", 2, "create and verify four new tables under one lock, which no released pod writes"},
 	{cdMigration + "control_external_history.go", "NewControlExternalHistorySchema", 1, "create, comment and verify a new table under one lock, which no released pod writes"},
 	{cdMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
 	{dmMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
