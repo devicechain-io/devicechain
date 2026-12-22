@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/solar"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -540,17 +541,19 @@ func TestOneTenantsFailureDoesNotStopAnother(t *testing.T) {
 	api := newCampaignTestApi(t)
 	acme, globex := tenantCtx(), core.WithTenant(context.Background(), "globex")
 	api.GroupTargetResolver = &pagingResolver{members: []string{"a"}}
-	// acme's solar campaign cannot plan (no site source for the first pass); globex's cron can.
+	// Acme has no site source on either pass. Globex must still plan and fire.
 	if _, err := api.CreateCampaign(acme, solarRequest("acme-solar", "lamps")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := api.CreateCampaign(globex, cronRequest("globex-cron", "0 20 * * *")); err != nil {
 		t.Fatal(err)
 	}
-	_ = api.TickCampaigns(context.Background(), at("2026-06-21T22:00:00Z"), "p")
-	_ = api.TickCampaigns(context.Background(), at("2026-06-22T00:00:30Z"), "q")
+	for i, now := range []string{"2026-06-21T22:00:00Z", "2026-06-22T00:00:30Z"} {
+		err := api.TickCampaigns(context.Background(), at(now), fmt.Sprintf("pass-%d", i))
+		require.ErrorContains(t, err, "tenant acme: campaign acme-solar: cannot plan a solar trigger")
+	}
 	var n int64
-	api.RDB.DB(globex).Model(&Command{}).Count(&n)
+	require.NoError(t, api.RDB.DB(globex).Model(&Command{}).Count(&n).Error)
 	if n != 1 {
 		t.Fatalf("globex has %d commands, want 1 despite acme's failure", n)
 	}
