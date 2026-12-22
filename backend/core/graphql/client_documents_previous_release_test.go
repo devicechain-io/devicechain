@@ -50,6 +50,8 @@ const previousReleaseDir = "testdata/previous-release"
 // Symbol an identifier it defines or uses that does the probing or the fallback.
 type previousReleaseExemption struct {
 	Probe, Symbol, Why string
+	// When set, the exemption covers only this single input-field difference.
+	OnlyInputField string
 }
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
@@ -126,14 +128,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:    "listBulkChangeLines asks for each line's lastErrorAt, and on an older pod's refusal of exactly that field sends BulkChangeLinesWithoutErrorTime; the lines then show no error time",
 	},
 	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "planBulkChange",
-		Why:    otaAssignSkew,
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "planBulkChange",
+		Why:            otaAssignSkew,
+		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
 	},
 	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "createBulkChange",
-		Why:    otaAssignSkew,
+		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol:         "createBulkChange",
+		Why:            otaAssignSkew,
+		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
 	},
 }
 
@@ -319,8 +323,12 @@ func judgeSkew(docs []skewDocument, cur, prev skewSchemas, exemptions map[string
 		if ok {
 			continue
 		}
-		if _, listed := exemptions[d.key()]; listed {
+		if e, listed := exemptions[d.key()]; listed {
 			needed[d.key()] = true
+			if e.OnlyInputField != "" && (len(fewest) != 1 || fewest[0] != "input field "+e.OnlyInputField+" is not defined") {
+				failures = append(failures, fmt.Sprintf("%s exempts only %s, got: %s", d.key(), e.OnlyInputField, strings.Join(fewest, ", ")))
+				continue
+			}
 			exempted++
 			continue
 		}
@@ -508,5 +516,42 @@ enum Kind { A B }
 	// The enum half of a grown input, on its own.
 	if got := grownInputs(saveDoc.text, cur["area/schema.graphql"].inner.AST(), prev["area/schema.graphql"].inner.AST()); !strings.Contains(strings.Join(got, ";"), "enum value Kind.B is not defined") {
 		t.Fatalf("a grown enum was not reported: %v", got)
+	}
+}
+
+func TestOTAAssignExemptionsRejectOtherSkew(t *testing.T) {
+	const file = "frontend/apps/console/src/gql/bulk-changes/graphql.ts"
+	const key = "device-management/schema.graphql"
+	const old = `schema { query: Query mutation: Mutation }
+type Query { planBulkChange(request: BulkChangeCreateRequest!): Plan }
+type Mutation { createBulkChange(request: BulkChangeCreateRequest!): Plan }
+type Plan { token: String }
+input BulkChangeCreateRequest { token: String! }`
+	prev := skewSchemas{key: MustParseSchema(old, nil)}
+	for _, op := range []string{"PlanBulkChange", "CreateBulkChange"} {
+		verb, field := "query", "planBulkChange"
+		if op == "CreateBulkChange" {
+			verb, field = "mutation", "createBulkChange"
+		}
+		d := skewDocument{file: file, op: op, targets: []string{key}}
+		e := previousReleaseExemptions[d.key()]
+		for _, tc := range []struct{ extra, selection, want string }{
+			{"", "token", ""},
+			{"other: String", "token", "BulkChangeCreateRequest.other"},
+			{"", "token added", `Cannot query field "added"`},
+		} {
+			sdl := strings.Replace(old, "token: String!", "token: String! otaAssign: String "+tc.extra, 1)
+			cur := skewSchemas{key: MustParseSchema(strings.Replace(sdl, "type Plan {", "type Plan { added: String", 1), nil)}
+			d.text = fmt.Sprintf("%s %s($request: BulkChangeCreateRequest!) { %s(request: $request) { %s } }", verb, op, field, tc.selection)
+			failures, n := judgeSkew([]skewDocument{d}, cur, prev, map[string]previousReleaseExemption{d.key(): e},
+				func(string) ([]byte, error) { return []byte(field + " " + op), nil })
+			if tc.want == "" {
+				if n != 1 || len(failures) != 0 {
+					t.Errorf("%s: otaAssign alone should be exempt: %v", op, failures)
+				}
+			} else if n != 0 || !strings.Contains(strings.Join(failures, "\n"), tc.want) {
+				t.Errorf("%s: expected refusal for %s, got %v (%d exempted)", op, tc.want, failures, n)
+			}
+		}
 	}
 }

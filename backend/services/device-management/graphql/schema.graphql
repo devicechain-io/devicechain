@@ -10582,7 +10582,8 @@ type Mutation {
     ): BulkChange!
     """
     Aborts a READY, RUNNING or PAUSED operation: lines not yet applied are cancelled and applied lines keep
-    settling. Needs device:write only.
+    settling. Requires device:write. A build with ota.assign disabled refuses abort of a protocol-4 OTA
+    operation with NEWER_THAN_SERVER. A running operation can still be paused.
     """
     abortBulkChange(
         """The bulk change's token."""
@@ -11458,7 +11459,7 @@ type BulkChangePlanRefusalCount {
 
 """What an operation would do, computed without writing anything."""
 type BulkChangePlan {
-  """Preview. Canonical OTA contract including the artifact identity, minimum trust and limits. Null for other kinds."""
+  """Preview. Canonical OTA contract including the artifact identity, minimum trust and limits. Null without artifact:read or for other kinds."""
   otaContract: String
   """Lines that would be applied."""
   admittedCount: Int!

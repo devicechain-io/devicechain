@@ -406,7 +406,8 @@ func (api *Api) fleetReversalOriginal(ctx context.Context, req *FleetReversalReq
 	if err != nil {
 		return nil, err
 	}
-	if orig == nil {
+	// A hidden original must look absent before normalization can name its kind.
+	if orig == nil || checkFleetOTARead(ctx, orig) != nil {
 		return nil, gorm.ErrRecordNotFound
 	}
 	return normalizeFleetReversal(req, orig)

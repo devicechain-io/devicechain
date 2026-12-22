@@ -34,7 +34,9 @@ func (r *SchemaResolver) OTAAssignmentEligibility(ctx context.Context, args stru
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 	tenant, _ := core.TenantFromContext(ctx)
-	// Wildcard service tokens from an older issuer do not carry the staged grant.
+	// Keep this closed to real service tokens (no signed tenant) until the mint
+	// binds device-management to its own credential. Only then use the header
+	// tenant alone. A wildcard never substitutes for the explicit grant.
 	if claims.Subject != "device-management" || auth.IsAgentOrigin(claims) || tenant == "" || claims.Tenant != tenant ||
 		!slices.Contains(claims.Authorities, string(auth.OTAEligibilityRead)) {
 		return nil, auth.ErrForbidden

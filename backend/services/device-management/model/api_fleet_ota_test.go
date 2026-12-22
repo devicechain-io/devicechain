@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -239,4 +240,114 @@ func TestFleetOTAApproval(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.FleetEvidenceStatus(weak, r.Token)
 	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestFleetOTAReversalVisibility(t *testing.T) {
+	api, ctx := otaFixture(t)
+	_, err := api.CreateFleetOperation(ctx, otaRequest("d1"), alice.Name)
+	require.NoError(t, err)
+	weak := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: alice.Name, Authorities: []string{"device:write", "fleet:operate"}})
+	for name, call := range map[string]func(context.Context, *FleetReversalRequest) error{
+		"preview": func(c context.Context, r *FleetReversalRequest) error {
+			_, err := api.PreviewFleetReversal(c, r)
+			return err
+		},
+		"reverse": func(c context.Context, r *FleetReversalRequest) error {
+			_, err := api.ReverseFleetOperation(c, r, alice.Name)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := &FleetReversalRequest{Original: "missing", Token: "undo", Name: "undo"}
+			absent := call(weak, req)
+			require.ErrorIs(t, absent, gorm.ErrRecordNotFound)
+			req.Original = "ota"
+			requireFleetCode(t, call(ctx, req), FleetCodeKindNotExecutable)
+			require.Equal(t, absent, call(weak, req))
+		})
+	}
+}
+
+func TestFleetOTAQuotaVisibility(t *testing.T) {
+	api, writer := otaFixture(t)
+	ctx := auth.WithClaims(writer, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: alice.Name,
+		Authorities: []string{"device:read", "device:write", "fleet:operate", "artifact:write", "artifact:read"}})
+	op, err := api.CreateFleetOperation(ctx, otaRequest("d1", "d2"), alice.Name)
+	require.NoError(t, err)
+	weak := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: alice.Name, Authorities: []string{"device:read", "device:write", "fleet:operate"}})
+	check := func(t *testing.T, quota string, admit func(context.Context) error) {
+		t.Helper()
+		full := admit(ctx)
+		requireAdmissionQuota(t, full, "tenant."+quota)
+		require.Regexp(t, "[0-9]", full.Error())
+		for _, partial := range []context.Context{weak, writer} {
+			hidden := admit(partial)
+			requireAdmissionQuota(t, hidden, "tenant."+quota)
+			require.NotRegexp(t, "[0-9]", hidden.Error())
+		}
+	}
+	for _, tc := range []struct {
+		quota              string
+		unposted, retained int
+	}{{"unpostedLines", 2, 3}, {"retainedLines", 3, 2}} {
+		t.Run(tc.quota, func(t *testing.T) {
+			check(t, tc.quota, func(c context.Context) error {
+				return fleetCheckLineBudgets(api.RDB.DB(c), "tenant", 1, tc.unposted, tc.retained, false)
+			})
+		})
+	}
+	for _, tc := range []struct {
+		quota, dispatch string
+		limit           int
+	}{{"unstartedOperations", FleetDispatchReady, ledger.TenantUnstartedOperations}, {"createsPerHour", FleetDispatchAborted, ledger.TenantCreatesPerHour}} {
+		t.Run(tc.quota, func(t *testing.T) {
+			// The hidden READY operation is the final contributor to this limit.
+			rows := make([]FleetOperation, tc.limit-1)
+			for i := range rows {
+				rows[i] = fleetAdmissionHeaderForTest(fmt.Sprintf("fill%d", i), tc.dispatch, time.Now())
+			}
+			db := api.RDB.DB(ctx)
+			require.NoError(t, db.Create(&rows).Error)
+			t.Cleanup(func() { require.NoError(t, db.Delete(&rows).Error) })
+			check(t, tc.quota, func(c context.Context) error {
+				_, err := api.CreateFleetOperation(c, setReq("extra", "d3"), alice.Name)
+				return err
+			})
+		})
+	}
+	t.Run("dispatchingOperations", func(t *testing.T) {
+		restoreAdmissionBudgets(t)
+		fleetAdmissionBudgets.tenantDispatching = 1
+		require.NoError(t, api.RDB.DB(ctx).Model(op).Update("dispatch", FleetDispatchPaused).Error)
+		check(t, "dispatchingOperations", func(c context.Context) error {
+			return api.RDB.DB(c).Transaction(func(tx *gorm.DB) error {
+				return api.fleetAdmitDispatching(c, tx, "acme", &FleetOperation{TargetKind: fleetTargetKindDeviceList}, 1)
+			})
+		})
+	})
+}
+
+func TestFleetOTADeleteBeforeSeal(t *testing.T) {
+	api, ctx := otaFixture(t)
+	r := otaRequest("d1", "d2")
+	n, err := normalizeFleetRequest(r)
+	require.NoError(t, err)
+	plan, err := api.planFleetAdmission(ctx, n)
+	require.NoError(t, err)
+	require.Equal(t, 2, plan.Admitted)
+	db := api.RDB.DB(ctx)
+	id := *plan.Lines[0].TargetId
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := redactFleetDeviceOnTx(tx, id); err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&Device{}, id).Error
+	}))
+	_, err = api.fleetCreateStepOne(ctx, "acme", r, n, plan, alice.Name)
+	var count int64
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("target_key = ?", "d1").Count(&count).Error)
+	require.Zero(t, count, "seal retained the erased token")
+	requireFleetCode(t, err, FleetCodeConflict)
+	require.NoError(t, db.Model(&FleetOperation{}).Count(&count).Error)
+	require.Zero(t, count)
 }

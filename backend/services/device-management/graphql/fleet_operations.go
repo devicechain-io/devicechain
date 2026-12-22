@@ -318,8 +318,8 @@ func (r *SchemaResolver) StartBulkChange(ctx context.Context, args struct{ Token
 	return r.fleetOperationResult(ctx, op)
 }
 
-// Pause and abort need device:write only: an administrator who has lost fleet:operate can still stop an
-// operation, and stopping never widens anything.
+// Pause and abort require device:write. Protocol support is separate: a dormant
+// OTA reader can pause a running row but cannot safely abort it.
 func (r *SchemaResolver) PauseBulkChange(ctx context.Context, args struct{ Token string }) (*FleetOperationResolver, error) {
 	name, err := fleetCaller(ctx, auth.DeviceWrite)
 	if err != nil {
@@ -815,8 +815,8 @@ func (r *FleetOperationLineResolver) ResolvedAt() *string {
 
 type FleetOperationPlanResolver struct{ M *model.FleetPlan }
 
-func (r *FleetOperationPlanResolver) OTAContract() *string {
-	if r.M.Kind != model.FleetKindOTAAssign {
+func (r *FleetOperationPlanResolver) OTAContract(ctx context.Context) *string {
+	if r.M.Kind != model.FleetKindOTAAssign || auth.Authorize(ctx, auth.ArtifactRead) != nil {
 		return nil
 	}
 	return &r.M.ContractBody

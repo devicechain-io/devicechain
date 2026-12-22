@@ -10,6 +10,13 @@ import (
 )
 
 const (
+	// Dormant. Before registering ota.assign or writing the first OTA row:
+	//   - Bind the eligibility mint to a device-management credential. Only then
+	//     accept the service tenant from the verified request context.
+	//   - Drain every v1.18 reader. Its shared ledger reads lack artifact:read
+	//     checks even though it cannot drive protocol 4.
+	//   - Enforce artifact visibility for audit rows and totals. audit:read alone
+	//     currently reveals header and contract mutation metadata.
 	FleetKindOTAAssign         = "ota.assign"
 	FleetKindFacetsSet         = "facets.set"
 	FleetKindDevicesSetEnabled = "devices.setEnabled"

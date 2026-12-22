@@ -463,9 +463,7 @@ func (api *Api) fleetAdmitDispatching(ctx context.Context, tx *gorm.DB, tenant s
 		return err
 	}
 	if tenantCount+1 > fleetAdmissionBudgets.tenantDispatching {
-		e := fleetErr(FleetCodeQuotaExceeded, "the tenant already has %d operations running or paused (limit %d)", tenantCount, fleetAdmissionBudgets.tenantDispatching)
-		e.Quota = "tenant.dispatchingOperations"
-		return e
+		return fleetUsageExceeded(ctx, "tenant.dispatchingOperations", "the tenant already has %d operations running or paused (limit %d)", tenantCount, fleetAdmissionBudgets.tenantDispatching)
 	}
 	var instanceCount int64
 	// System context reads counts only for the instance budgets, on this same locked transaction.
@@ -567,8 +565,9 @@ func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*
 	})
 }
 
-// AbortFleetOperation stops an operation for good. Lines not yet applied are cancelled; applied lines
-// keep settling. An aborted operation can still be reversed.
+// AbortFleetOperation cancels unapplied lines on supported protocols. Applied
+// lines keep settling. A dormant OTA reader cannot cancel protocol-4 reservations,
+// so fleetControlRefusal returns NEWER_THAN_SERVER. A running row can still be paused.
 func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		switch op.Dispatch {

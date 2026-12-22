@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -249,6 +250,9 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		created = op
 		if n.kind == FleetKindOTAAssign {
 			// This header is private until commit. No second fence or lookup by token.
+			if err := lockFleetOTATargets(tx, plan); err != nil {
+				return err
+			}
 			return sealFleetOperation(tx, op, plan, actor)
 		}
 		return nil
@@ -319,7 +323,7 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 			return err
 		}
 		if int(unstarted)+1 > s.unstarted {
-			return fleetQuotaExceeded(s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
+			return fleetUsageExceeded(db.Statement.Context, s.name+".unstartedOperations", "the %s already has %d operations waiting to start (limit %d)", s.name, unstarted, s.unstarted)
 		}
 		if err := fleetCheckLineBudgets(db, s.name, lines, s.unposted, s.retained, listsOnly); err != nil {
 			return err
@@ -345,12 +349,21 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int, snapshot
 					return err
 				}
 				if int(created) >= w.limit {
-					return fleetQuotaExceeded(s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
+					return fleetUsageExceeded(db.Statement.Context, s.name+"."+w.name, "the %s created %d operations in the last %s (limit %d)", s.name, created, w.since, w.limit)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// Count every contributor under the admission locks. Only callers who can
+// read the whole ledger may see tenant usage. Instance usage stays private.
+func fleetUsageExceeded(ctx context.Context, quota, format string, args ...any) error {
+	if strings.HasPrefix(quota, "tenant.") && (auth.Authorize(ctx, auth.DeviceRead) != nil || auth.Authorize(ctx, auth.ArtifactRead) != nil) {
+		return fleetQuotaExceeded(quota, "the tenant limit %s is reached; retry later", strings.TrimPrefix(quota, "tenant."))
+	}
+	return fleetQuotaExceeded(quota, format, args...)
 }
 
 func fleetQuotaExceeded(quota string, format string, args ...any) error {
@@ -383,14 +396,14 @@ func fleetCheckLineBudgets(db *gorm.DB, scope string, added, unposted, retained 
 		return err
 	}
 	if held := usage.Unposted + usage.Reserved; held+int64(added) > int64(unposted) {
-		return fleetQuotaExceeded(scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
+		return fleetUsageExceeded(db.Statement.Context, scope+".unpostedLines", "the %s already has %d lines waiting to post (limit %d)", scope, held, unposted)
 	}
 	held, err := fleetRetainedLines(headers)
 	if err != nil {
 		return err
 	}
 	if held+int64(added) > int64(retained) {
-		return fleetQuotaExceeded(scope+".retainedLines", "the %s already retains %d operation lines (limit %d)", scope, held, retained)
+		return fleetUsageExceeded(db.Statement.Context, scope+".retainedLines", "the %s already retains %d operation lines (limit %d)", scope, held, retained)
 	}
 	return nil
 }

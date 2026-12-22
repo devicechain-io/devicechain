@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Only the caller's intent belongs in request identity. Resolve the artifact
@@ -137,6 +138,29 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 	}
 	sealed.intentJSON = string(body)
 	return buildFleetPlanWithDecisions(&sealed, ids, refusals)
+}
+
+// DeleteDevice locks the device FOR UPDATE before redacting existing lines.
+// Hold the frozen IDs through commit so deletion either sees the new lines
+// or wins first and invalidates this plan. A reused token cannot stand in.
+func lockFleetOTATargets(tx *gorm.DB, plan *FleetPlan) error {
+	ids := make([]uint, 0, plan.Admitted)
+	for _, line := range plan.Lines {
+		if line.TargetId != nil {
+			ids = append(ids, *line.TargetId)
+		}
+	}
+	return rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+		q := tx.Select("id").Order("id").Clauses(clause.Locking{Strength: "KEY SHARE"})
+		rows, err := rdb.FindByIds[Device](q, batch)
+		if err != nil {
+			return err
+		}
+		if len(rows) != len(batch) {
+			return fleetErr(FleetCodeConflict, "an OTA target was deleted during planning; retry")
+		}
+		return nil
+	})
 }
 
 // Filter before counting and paging. Omitting a kind filter must never
