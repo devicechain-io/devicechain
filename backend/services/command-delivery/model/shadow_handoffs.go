@@ -23,12 +23,22 @@ import (
 // tenant. A crash leaves a row blocking every tenant. There is no expiry.
 type shadowBoot struct {
 	controljournal.ShadowBoot
+	Registered                      controljournal.PublisherIdentity `gorm:"-"`
 	NodeName, Release, ProcessKeyID string
 	StartedAt                       time.Time
 }
 
 func (shadowBoot) TableName() string { return "command_shadow_boots" }
 func (shadowBoot) AuditExempt() bool { return true }
+
+type shadowPublisher struct {
+	BootID string `gorm:"primaryKey"`
+	PodUID string `gorm:"column:pod_uid"`
+	controljournal.PublisherIdentity
+}
+
+func (shadowPublisher) TableName() string { return "command_shadow_publishers" }
+func (shadowPublisher) AuditExempt() bool { return true }
 
 type shadowSender struct {
 	mu       sync.RWMutex
@@ -55,23 +65,53 @@ func (api *Api) RegisterShadowBoot(ctx context.Context, ms *core.Microservice, p
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested || id == "" || api.shadow.boot.BootID != "" {
 		return errControlDeferred
 	}
-	result := db.Create(&row)
-	if result.Error != nil || result.RowsAffected != 1 {
+	pin, err := process.PinPublisher(ctx, ms, row.PodName, row.PodUID, row.NodeName)
+	if err != nil {
+		return fmt.Errorf("bind command publisher: %w", err)
+	}
+	if err = insertShadowBoot(db, row, pin); err != nil {
 		// The insert can commit even though its answer was lost, and may still be about to.
 		// This process never opens admission now, so the row would only stand for sends that
 		// cannot have happened.
 		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if err := undoShadowBoot(api.RDB.Database.WithContext(undo), row); err != nil {
-			result.Error = errors.Join(result.Error, err)
+		if undoErr := undoShadowBoot(api.RDB.Database.WithContext(undo), row); undoErr != nil {
+			err = errors.Join(err, undoErr)
 		}
-		return fmt.Errorf("register command boot %s: %w", id, errors.Join(errControlDeferred, result.Error))
+		return fmt.Errorf("register command boot %s: %w", id, errors.Join(errControlDeferred, err))
 	}
 	// Only a committed insert can open admission.
 	api.shadow.mu.Lock()
 	defer api.shadow.mu.Unlock()
 	api.shadow.boot = row.ShadowBoot
 	return nil
+}
+
+// The parent and its pin become visible in the same commit. An unprojected
+// SHADOW process still registers, but cannot enter observed clearance.
+func insertShadowBoot(db *gorm.DB, row shadowBoot, pin controljournal.PublisherIdentity) error {
+	insert := func(tx *gorm.DB, v any) error {
+		result := tx.Create(v)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errControlDeferred
+		}
+		return nil
+	}
+	if pin == (controljournal.PublisherIdentity{}) {
+		return insert(db, &row)
+	}
+	if !pin.Complete() || row.PodUID == "" || row.NodeName == "" || row.ProcessKeyID != row.BootID {
+		return errControlDeferred
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := insert(tx, &row); err != nil {
+			return err
+		}
+		return insert(tx, &shadowPublisher{row.BootID, row.PodUID, pin})
+	})
 }
 
 type shadowCount struct {

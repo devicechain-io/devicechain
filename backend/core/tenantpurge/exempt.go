@@ -36,6 +36,7 @@ type Exemption struct {
 }
 
 var commandBootRegistry = Table{Schema: "command-delivery", Name: "command_shadow_boots"}
+var commandPublishers = Table{Schema: "command-delivery", Name: "command_shadow_publishers"}
 var commandBootObservations = Table{Schema: "command-delivery", Name: "command_shadow_observations"}
 
 // exemptions is every table the catalog cannot classify but the platform can explain.
@@ -64,6 +65,7 @@ var commandBootObservations = Table{Schema: "command-delivery", Name: "command_s
 // stale entry naming a table that has since gained a tenant column is inert rather
 // than dangerous — the catalog wins.
 var exemptions = []Exemption{
+	{Schema: commandPublishers.Schema, Name: commandPublishers.Name, Class: ClassExempt, Reason: "Instance-wide process and container identities must survive tenant purge with their boot registrations."},
 	{
 		Schema: commandBootObservations.Schema, Name: commandBootObservations.Name, Class: ClassExempt,
 		Reason: "Instance-wide publisher and broker observations with no tenant data. A purge must preserve the first look and the clearance audit.",

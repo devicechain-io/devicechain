@@ -59,12 +59,19 @@ run "our_image_by_default" {
 
   # The broker's own /metrics, on the named port the instance chart's PodMonitor selects.
   assert {
-    condition = try(yamldecode(helm_release.nats.values[0]).container.patch, null) == [{
-      op    = "add"
-      path  = "/ports/-"
-      value = { name = "dc-metrics", containerPort = 7778 }
-    }]
-    error_message = "container.patch must append the dc-metrics container port (7778)"
+    condition = try(yamldecode(helm_release.nats.values[0]).container.patch, null) == [
+      {
+        op    = "add"
+        path  = "/ports/-"
+        value = { name = "dc-metrics", containerPort = 7778 }
+      },
+      {
+        op    = "add"
+        path  = "/env/-"
+        value = { name = "DC_BROKER_POD_UID", valueFrom = { fieldRef = { fieldPath = "metadata.uid" } } }
+      },
+    ]
+    error_message = "container.patch must append the metrics port and project the broker pod UID"
   }
 
   # The checksum annotation the module depends on to adopt config changes is still set.

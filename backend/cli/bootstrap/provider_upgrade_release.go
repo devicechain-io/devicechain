@@ -103,7 +103,7 @@ func (s providerReceipt) validUpgrade() bool {
 func (s providerReceipt) acceptUpgrade(want providerOperation, version string) error {
 	op := s.Operation
 	if op.Phase != completedPhase && (op.Kind != "upgrade" || op.Request != want.Request) {
-		return op.conflict()
+		return s.conflict()
 	}
 	if s.ReservationUID == "" || op.Target != want.Target || s.EscrowFingerprint == "" ||
 		op.Kind != "install" && op.Kind != "upgrade" && op.Kind != "rotate" || want.Request == s.installID() {

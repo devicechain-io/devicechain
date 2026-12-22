@@ -3109,6 +3109,9 @@ Until a credential has switched, --abort with the same request, plan, escrow
 and current CA and pin files, and no candidate, deletes the staged Secrets
 and reopens sign-in with the current credentials. The request stays used.
 A compromised rotation cannot be aborted.
+If a create reply is missing, check the API audit log and open the request
+with --confirm-origin NAME=dcctl or NAME=foreign. Both retain the old Secret.
+Omit --confirm-origin when resuming an open request or using --abort.
 
 ```
 dcctl fleet-manager provider rotate [flags]
@@ -3117,20 +3120,21 @@ dcctl fleet-manager provider rotate [flags]
 ### Options
 
 ```
-      --abort[=true|false]         Preview. Undo an unfinished rotation that has not switched a credential
-      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
-      --candidate-file string      Preview. Private file with the new password or adoption JSON
-      --candidate-secret string    Preview. Immutable Secret with plan, request and candidate
-      --compromised[=true|false]   Preview. Replace signing trust and invalidate all sessions and built-in grants
-      --console-ca string          Preview. Path to the independent console CA bundle
-      --credential string          Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)
-      --escrow string              Preview. Fleet root-key escrow file
-      --external-ca string         Preview. Path to the external issuer CA bundle
-      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
-  -h, --help[=true|false]          help for rotate
-      --passphrase-file string     Preview. Escrow passphrase file
-      --plan string                Preview. Path to the public provider JSON plan
-      --request string             Preview. Unique operation ID, reused only for a retry
+      --abort[=true|false]              Preview. Undo an unfinished rotation that has not switched a credential
+      --builtin-ca string               Preview. Path to the built-in issuer CA bundle
+      --candidate-file string           Preview. Private file with the new password or adoption JSON
+      --candidate-secret string         Preview. Immutable Secret with plan, request and candidate
+      --compromised[=true|false]        Preview. Replace signing trust and invalidate all sessions and built-in grants
+      --confirm-origin stringToString   Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove (default [])
+      --console-ca string               Preview. Path to the independent console CA bundle
+      --credential string               Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)
+      --escrow string                   Preview. Fleet root-key escrow file
+      --external-ca string              Preview. Path to the external issuer CA bundle
+      --external-pins string            Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]               help for rotate
+      --passphrase-file string          Preview. Escrow passphrase file
+      --plan string                     Preview. Path to the public provider JSON plan
+      --request string                  Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

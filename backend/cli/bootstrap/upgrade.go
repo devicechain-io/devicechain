@@ -275,6 +275,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckValuesOverlay(ctx, st); err != nil {
 		return err
 	}
+	if err := precheckPublisherCensus(ctx, st); err != nil {
+		return err
+	}
 	if err := precheckDeviceAffinityUpgrade(ctx, typed, st); err != nil {
 		return err
 	}
