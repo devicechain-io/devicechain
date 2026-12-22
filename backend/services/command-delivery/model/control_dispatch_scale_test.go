@@ -149,7 +149,7 @@ func TestVerdictPriorityWithinTenantTurns(t *testing.T) {
 		Status: peer.Status, Generation: 7, CoverageEpoch: 4, RefreshAfter: now.Add(time.Second),
 	}).Error)
 	scaleJournal(t, api)
-	page, err := api.ControlJournal.EnforcingDispatchLocators(context.Background(), 0, 3, []string{CommandHeld.String(), CommandSent.String()}, verdictKeep(now))
+	page, err := api.ControlJournal.EnforcingDispatchLocators(context.Background(), 0, "", 3, []string{CommandHeld.String(), CommandSent.String()}, verdictKeep(now))
 	require.NoError(t, err)
 	require.Equal(t, []controljournal.DispatchCommandLocator{
 		{TenantId: "acme", ID: big[len(big)-1].ID},

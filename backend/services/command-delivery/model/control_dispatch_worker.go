@@ -105,11 +105,30 @@ type controlFloorScan struct {
 	after, enforcing string
 }
 
-// dispatchScan is one shard's progress: the general scan's last command, and the tenants
-// and questions that the priority pass could not read.
+// Each shard retains at most one unfinished ID page. Its ENFORCE cursor
+// is independent of both that page and the enforcing floor worker.
 type dispatchScan struct {
-	after              uint
-	tenants, questions failedTurns
+	after     uint
+	upper     uint // Fixed for the sweep, even while new commands arrive.
+	through   uint // Upper bound of this page, reduced on discovery errors.
+	retrying  bool
+	page      []controljournal.DispatchCommandLocator
+	next      int
+	enforcing string
+	questions failedTurns
+}
+
+// dispatchTenants preserves discovery order for both tenants and commands.
+func dispatchTenants(page []controljournal.DispatchCommandLocator) ([]string, map[string][]uint) {
+	var order []string
+	ids := make(map[string][]uint)
+	for _, d := range page {
+		if ids[d.TenantId] == nil {
+			order = append(order, d.TenantId)
+		}
+		ids[d.TenantId] = append(ids[d.TenantId], d.ID)
+	}
+	return order, ids
 }
 
 // syncControlFloors advances a tenant cursor independently of the command
@@ -186,15 +205,14 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, scan *controlF
 	return populated, complete, ok
 }
 
-// syncDispatchEvidence revisits every active command of the shard once per tick, so a verdict
-// is refreshed before it lapses rather than one tick after.
+// syncDispatchEvidence aims to revisit every active command once per tick.
+// A sweep ends at the high key sampled at its start, even under sustained ingress.
 //
 // 🔴 THE REVISIT MUST BE SHORTER THAN THE VERDICT'S LIFE. A dispatch reads only this replica's
 // cached verdict and never asks device-management, so a verdict that lapses before the worker
 // comes back answers VERDICT_EXPIRED for a hold that is plainly still in force. The scan therefore
-// starts over on the tick after a short page (not one idle tick later), and pages on within the
-// tick while half of it is left; only a shard too large for that falls behind, and its dispatches
-// defer, which is the fail-closed answer.
+// starts over on the tick after reaching the high key, and pages on within the tick while
+// half of it is left. If the shard falls behind, dispatches defer (fail closed).
 //
 // An enforcing build first spends the half-tick budget on ENFORCE tenants, fairly across
 // tenants and nearest expiry first, so a SHADOW backlog cannot starve them. The ID scan then
@@ -210,69 +228,106 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, scan *dispa
 		// legacy receipts. The outer deadline still bounds the whole tick.
 		started = api.dispatchClock()
 	}
-	// Rotate each tenant's pages independently so a question that exhausts the
-	// tick cannot keep the same later questions waiting on every pass.
-	for {
-		candidates, err := api.ControlJournal.DispatchCommandLocators(ctx, group, scan.after, dispatchFloorPage, active)
+	api.syncShadowVerdicts(ctx, group, scan, active, started)
+	// Expiry gets only unused time. A full-cost discovery must still have
+	// exactly the same deadline as a tick with no cleanup backlog.
+	if ctx.Err() == nil {
+		cleanup, stop := context.WithTimeout(ctx, dispatchFloorWriteTime)
+		defer stop()
+		api.expireDispatchVerdicts(cleanup, group, started)
+	}
+}
+
+func (api *Api) syncShadowVerdicts(ctx context.Context, group int, scan *dispatchScan, active []string, started time.Time) {
+	if scan.upper == 0 {
+		upper, err := api.ControlJournal.DispatchCommandUpperID(ctx, group)
 		if err != nil {
 			return
 		}
-		if len(candidates) != 0 {
-			scan.after = candidates[len(candidates)-1].ID
-			at := api.dispatchClock()
-			byTenant := make(map[string][]uint)
-			for _, candidate := range candidates {
-				byTenant[candidate.TenantId] = append(byTenant[candidate.TenantId], candidate.ID)
+		scan.upper, scan.through = upper, upper
+	}
+	first := true
+	for ctx.Err() == nil {
+		if scan.page == nil && scan.after < scan.through {
+			page, err := api.ControlJournal.DispatchCommandLocators(ctx, group, scan.after, scan.through, dispatchFloorPage, active)
+			if err != nil {
+				// Retry once with a fresh tick before bisecting the range.
+				// A failed page may only have had a fraction of a tick left.
+				if !scan.retrying {
+					scan.retrying = true
+					return
+				}
+				// Skip an isolated bad ID for this sweep only. No receipt
+				// or verdict is inferred. Every sweep starts again at zero.
+				if scan.through-scan.after > 1 {
+					scan.through = scan.after + (scan.through-scan.after)/2
+				} else {
+					scan.after = scan.through
+					scan.through = scan.upper
+					scan.retrying = false
+				}
+				return
 			}
-			for tenant, ids := range byTenant {
-				api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids, at, nil)
-			}
+			scan.retrying = false
+			scan.page = page
 		}
-		if len(candidates) < dispatchFloorPage {
-			scan.after = 0
+		// IDs can interleave. Keep the unvisited turns on this page until
+		// every tenant has had a chance, then advance the ID cursor once.
+		order, ids := dispatchTenants(scan.page)
+		at := api.dispatchClock()
+		for scan.next < len(order) {
+			if ctx.Err() != nil {
+				return
+			}
+			tenant := order[scan.next]
+			api.syncDispatchTenant(core.WithTenant(ctx, tenant), group, ids[tenant], at, nil)
+			if !first && ctx.Err() != nil {
+				return
+			}
+			first = false
+			scan.next++
+		}
+		page := scan.page
+		scan.page, scan.next = nil, 0
+		if len(page) == dispatchFloorPage {
+			scan.after = page[len(page)-1].ID
+		} else {
+			scan.after = scan.through
+		}
+		scan.through = scan.upper
+		if scan.after == scan.upper {
+			scan.after, scan.through, scan.upper = 0, 0, 0
 			api.dispatchScanRotation.EndCycle(group)
-			api.expireDispatchVerdicts(ctx, group, api.dispatchClock())
 			return
 		}
-		if ctx.Err() != nil || api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
+		if api.dispatchClock().Sub(started) >= dispatchFloorInterval/2 {
 			return
 		}
 	}
 }
 
-// Re-rank every tick. A turn takes a page of one tenant's commands, so that they share the
-// claim, the reads and the question. The tenants take turns until the budget ends. Each turn
-// has a separate deadline within the half-tick, and a tenant or question that failed goes
-// behind the others on the next tick, so a stalled reader cannot hold up a healthy tenant.
+// The first round follows SQL tenant order. With N continuously due tenants
+// each gets a turn in at most N productive passes, even when N exceeds the
+// locator limit. Extra pages use leftover time without moving the cursor.
 func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *dispatchScan, active []string) {
 	budget := cmp.Or(api.dispatchBudget, dispatchPriorityBudget)
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, dispatchFloorCapacity, active, verdictKeep(api.dispatchClock()))
+	due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, scan.enforcing, dispatchFloorCapacity, active, verdictKeep(api.dispatchClock()))
 	if err != nil {
 		return
 	}
-	scan.tenants.next()
 	scan.questions.next()
-	tenants := make([]string, len(due))
-	for i, d := range due {
-		tenants[i] = d.TenantId
-	}
-	rank := scan.tenants.rank(tenants)
-	slices.SortStableFunc(due, func(a, b controljournal.DispatchCommandLocator) int { return rank(a.TenantId, b.TenantId) })
-	for len(due) > 0 && ctx.Err() == nil {
-		tenant := due[0].TenantId
-		var ids []uint
-		due = slices.DeleteFunc(due, func(d controljournal.DispatchCommandLocator) bool {
-			if d.TenantId != tenant || len(ids) == dispatchFloorPage {
-				return false
-			}
-			ids = append(ids, d.ID)
-			return true
-		})
+	order, pending := dispatchTenants(due)
+	pass := tenantPass{after: &scan.enforcing}
+	firstRound := len(order)
+	for i := 0; i < len(order) && ctx.Err() == nil; i++ {
+		tenant := order[i]
+		ids := pending[tenant]
+		n := min(len(ids), dispatchFloorPage)
+		pending[tenant] = ids[n:]
+		ids = ids[:n]
 		turn, stop := context.WithTimeout(core.WithTenant(ctx, tenant), budget/4)
-		// A failed claim leaves this batch for the next tick. Never fall back
-		// to an unclaimed refresh in the general scan.
 		var asked map[string]bool
 		var stored []uint
 		_ = api.withVerdictClaims(turn, group, ids, func(claimed []uint) {
@@ -280,25 +335,33 @@ func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *disp
 		})
 		spent := turn.Err() != nil
 		stop()
-		if ctx.Err() != nil {
-			return // The pass ended this turn early. That says nothing about the tenant.
+		interrupted := ctx.Err() != nil
+		if i < firstRound {
+			over := 1
+			if interrupted {
+				over = 0
+			}
+			pass.advance(order[i:i+1], over)
 		}
-		// A turn can also end because there is much to store. That is progress, not a
-		// failure, and what is left takes another turn after the other tenants.
+		if interrupted {
+			return
+		}
 		failed := spent && len(stored) == 0
 		for question, ok := range asked {
 			scan.questions.record(question, !ok)
 			failed = failed || !ok
 		}
+		// A slow store made progress. Give its remaining IDs another
+		// turn behind the pages already waiting.
 		if spent && !failed {
 			for _, id := range ids {
 				if !slices.Contains(stored, id) {
-					due = append(due, controljournal.DispatchCommandLocator{TenantId: tenant, ID: id})
+					pending[tenant] = append(pending[tenant], id)
 				}
 			}
 		}
-		if failed || len(asked) != 0 {
-			scan.tenants.record(tenant, failed)
+		if len(pending[tenant]) != 0 {
+			order = append(order, tenant)
 		}
 	}
 }
@@ -440,29 +503,44 @@ type dispatchScanCapture struct {
 
 func (api *Api) expireDispatchVerdicts(ctx context.Context, group int, now time.Time) {
 	cutoff := now.Add(-time.Minute)
-	tenants, err := api.ControlJournal.StaleDispatchVerdictTenants(ctx, group, cutoff, dispatchFloorPage)
-	if err != nil {
-		return
-	}
-	counts := make(map[string]int)
-	for _, tenant := range tenants {
-		counts[tenant]++
-	}
-	for tenant, limit := range counts {
-		db := api.ControlJournal.EvidenceShardDB(core.WithTenant(ctx, tenant), group)
-		if db == nil {
-			continue
+	// A writer can take a lock between discovery and deletion. Exclude
+	// unproductive tenants only for this tick, at most one per locator.
+	var skip []string
+	for remaining := dispatchFloorCapacity; remaining > 0 && ctx.Err() == nil; remaining -= dispatchFloorPage {
+		tenants, err := api.ControlJournal.StaleDispatchVerdictTenants(ctx, group, cutoff, dispatchFloorPage, skip)
+		if err != nil {
+			return
 		}
-		// Skip what another writer holds. A gate reopening deletes the same
-		// rows in no particular order, and waiting here could deadlock it.
-		stale := db.Session(&gorm.Session{NewDB: true}).Model(&commandControlVerdict{}).
-			Select("placement_epoch", "incarnation", "command_id").
-			Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
-			Order("refresh_after").Limit(limit).
-			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-		_ = db.Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
-			Where("(placement_epoch, incarnation, command_id) IN (?)", stale).
-			Delete(&commandControlVerdict{}).Error
+		counts := make(map[string]int)
+		for _, tenant := range tenants {
+			counts[tenant]++
+		}
+		for tenant, limit := range counts {
+			if ctx.Err() != nil {
+				return
+			}
+			db := api.ControlJournal.EvidenceShardDB(core.WithTenant(ctx, tenant), group)
+			if db == nil {
+				skip = append(skip, tenant)
+				continue
+			}
+			// Skip what another writer holds. A gate reopening deletes the same
+			// rows in no particular order, and waiting here could deadlock it.
+			stale := db.Session(&gorm.Session{NewDB: true}).Model(&commandControlVerdict{}).
+				Select("placement_epoch", "incarnation", "command_id").
+				Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
+				Order("refresh_after").Limit(limit).
+				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+			result := db.Where("tenant_id = ? AND refresh_after < ?", tenant, cutoff).
+				Where("(placement_epoch, incarnation, command_id) IN (?)", stale).
+				Delete(&commandControlVerdict{})
+			if result.Error != nil || result.RowsAffected == 0 {
+				skip = append(skip, tenant)
+			}
+		}
+		if len(tenants) < dispatchFloorPage {
+			return
+		}
 	}
 }
 

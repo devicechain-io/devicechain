@@ -90,11 +90,11 @@ func TestEnforcingVerdictsShareATurnPerTenant(t *testing.T) {
 	var stored int64
 	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Model(&commandControlVerdict{}).Count(&stored).Error)
 	require.EqualValues(t, each*len(tenants), stored)
-	require.Empty(t, scan.tenants.at, "a tenant with much to store has not failed")
+	require.Empty(t, scan.questions.at, "a tenant with much to store has not failed")
 }
 
-// A turn that ends while it stores verdicts has made progress. The tenant keeps its rank, and
-// the rest of its page gets another turn. A tenant that can store nothing has failed.
+// A turn that ends while it stores verdicts has made progress. The rest
+// of its page gets another turn. A tenant that can store nothing has failed.
 func TestASlowStoreIsNoFailedTurn(t *testing.T) {
 	for _, stuck := range []bool{false, true} {
 		t.Run(fmt.Sprint("stuck ", stuck), func(t *testing.T) {
@@ -120,16 +120,16 @@ func TestASlowStoreIsNoFailedTurn(t *testing.T) {
 				asked = nil
 				api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
 				turns = max(turns, len(asked))
-				if stuck == (len(scan.tenants.at) != 0) && (stuck || turns > 1) {
+				if stuck == (len(scan.questions.at) != 0) && (stuck || turns > 1) {
 					break
 				}
 			}
 			if stuck {
-				require.Contains(t, scan.tenants.at, "acme")
+				require.NotEmpty(t, scan.questions.at)
 				require.Equal(t, 1, turns)
 				return
 			}
-			require.Empty(t, scan.tenants.at)
+			require.Equal(t, "acme", scan.enforcing)
 			require.Empty(t, scan.questions.at)
 			require.Greater(t, turns, 1, "the rest of the page had no second turn")
 		})
@@ -155,7 +155,7 @@ func TestStalledTenantsCannotStarveAVerdict(t *testing.T) {
 func starvedVerdict(t *testing.T, stalled int) string {
 	api, _ := commandActivationFixture(t)
 	for i := range stalled {
-		tenant := fmt.Sprintf("stalled-%d", i)
+		tenant := fmt.Sprintf("0-%04d", i)
 		enforceLike(t, api, tenant)
 		scaleCommands(t, api, tenant, 1, CommandParked)
 	}
@@ -166,23 +166,20 @@ func starvedVerdict(t *testing.T, stalled int) string {
 	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked,
 		stalled: func(tenant, _ string) bool { return tenant != "acme" }}
 	var scan dispatchScan
-	// Four turns fit in a pass.
-	reached := stalled/4 + 1
-	for tick := 1; tick <= reached+4; tick++ {
+	for tick := 1; tick <= stalled+1; tick++ {
 		asked = nil
 		api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
-		served := slices.ContainsFunc(asked, func(a askedFor) bool { return a.tenant == "acme" })
-		if tick >= reached && !served {
-			return fmt.Sprintf("tick %d asked only %v", tick, asked)
+		if slices.ContainsFunc(asked, func(a askedFor) bool { return a.tenant == "acme" }) {
+			require.Greater(t, tick, 1, "the stalled tenants were not first")
+			break
 		}
-		require.False(t, served && tick == 1 && stalled == 9, "the stalled tenants were not ranked first")
 	}
 	var verdict commandControlVerdict
 	if err := api.RDB.DB(core.WithTenant(t.Context(), "acme")).Where("command_id = ?", healthy.ID).Take(&verdict).Error; err != nil {
 		return err.Error()
 	}
-	if _, failed := scan.tenants.at["acme"]; failed || verdict.Decision.Result != control.OutcomeAdmitted {
-		return fmt.Sprintf("failed %v, stored %s", failed, verdict.Decision.Result)
+	if verdict.Decision.Result != control.OutcomeAdmitted {
+		return fmt.Sprintf("stored %s", verdict.Decision.Result)
 	}
 	return ""
 }
@@ -250,8 +247,8 @@ func TestFailedTurnsRank(t *testing.T) {
 	require.Empty(t, f.at, "a tenant that went away is forgotten")
 }
 
-// A turn that ends before the question, waiting for the database, has failed too.
-func TestATurnThatNeverAsksHasFailed(t *testing.T) {
+// Even a turn spent waiting for the database advances the tenant cursor.
+func TestATurnThatNeverAsksStillAdvances(t *testing.T) {
 	api, _ := commandActivationFixture(t)
 	scaleCommands(t, api, "acme", 1, CommandParked)
 	scaleJournal(t, api)
@@ -266,7 +263,7 @@ func TestATurnThatNeverAsksHasFailed(t *testing.T) {
 	var scan dispatchScan
 	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
 	require.Empty(t, asked)
-	require.Contains(t, scan.tenants.at, "acme")
+	require.Equal(t, "acme", scan.enforcing)
 }
 
 func TestLocatorsReturnOnlyWhatNeedsARefresh(t *testing.T) {
@@ -303,7 +300,7 @@ func TestLocatorsReturnOnlyWhatNeedsARefresh(t *testing.T) {
 			if c.change != "" {
 				require.NoError(t, db.Exec(c.change).Error)
 			}
-			page, err := api.ControlJournal.EnforcingDispatchLocators(t.Context(), 0, 10, allActive, keep)
+			page, err := api.ControlJournal.EnforcingDispatchLocators(t.Context(), 0, "", 10, allActive, keep)
 			require.NoError(t, err)
 			require.Equal(t, c.due, len(page) == 1, "%v", page)
 			require.NoError(t, db.Exec("UPDATE commands SET status = 'PARKED', dispatch_nonce = NULL").Error)
@@ -353,7 +350,7 @@ func TestFailedReadKeepsAPeersVerdict(t *testing.T) {
 				return
 			}
 			require.Equal(t, control.OutcomeAdmitted, result())
-			require.Contains(t, scan.tenants.at, "acme")
+			require.NotEmpty(t, scan.questions.at)
 			// Once it has lapsed, the failure is the newest thing known.
 			api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
 				return ControlEvidenceAnswer{}, errors.New("unavailable")
@@ -363,6 +360,32 @@ func TestFailedReadKeepsAPeersVerdict(t *testing.T) {
 			require.Equal(t, control.OutcomeUnknown, result())
 		})
 	}
+}
+
+func TestInterruptedVerdictTurnResumesFirst(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	scaleJournal(t, api)
+	scaleCommands(t, api, "acme", 1, CommandQueued)
+	for _, tenant := range []string{"bolt", "coil"} {
+		enforceLike(t, api, tenant)
+		scaleCommands(t, api, tenant, 1, CommandQueued)
+	}
+	var scan dispatchScan
+	var asked []string
+	for _, end := range []string{"bolt", "bolt", "coil"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		api.ControlEvidence = readerFunc(func(ctx context.Context, _ []string) (ControlEvidenceAnswer, error) {
+			tenant, _ := core.TenantFromContext(ctx)
+			asked = append(asked, tenant)
+			if tenant == end {
+				cancel()
+			}
+			return ControlEvidenceAnswer{}, ctx.Err()
+		})
+		api.syncEnforcingVerdicts(ctx, 0, &scan, allActive)
+		cancel()
+	}
+	require.Equal(t, []string{"acme", "bolt", "bolt", "coil"}, asked)
 }
 
 // One row that cannot be stored costs neither its page nor the tenants beside it.
@@ -409,7 +432,7 @@ func TestATurnCutShortIsNoFailure(t *testing.T) {
 		stop()
 	}
 	require.NotEmpty(t, asked)
-	require.Empty(t, scan.tenants.at)
+	require.Equal(t, "acme", scan.enforcing)
 	require.Empty(t, scan.questions.at)
 }
 
@@ -441,4 +464,76 @@ func TestALostFloorPageCostsNoOtherPage(t *testing.T) {
 	var synced []string
 	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = 'acme'").Pluck("tenant_id", &synced).Error)
 	require.Len(t, synced, 1, "acme is alone on the second page")
+}
+
+// End the pass on the first stalled read, as if discovery and that turn used
+// all the time. This exercises the one-turn lower bound without sleeping for
+// 512 deadlines. On Postgres, let three unanswered reads finish before
+// interrupting the fourth, and run the peer inside the first claim.
+func checkVerdictTail(t *testing.T, stalled int, healthy Command, replicas ...*Api) {
+	t.Helper()
+	scans := make([]dispatchScan, len(replicas))
+	// Keep the first claim through the nested pass.
+	for _, api := range replicas {
+		api.dispatchBudget = 3 * time.Second
+	}
+	seen := make(map[string]bool)
+	var held string
+	var pass func(int)
+	pass = func(i int) {
+		api := replicas[i]
+		reads := 0
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
+			tenant, _ := core.TenantFromContext(ctx)
+			seen[tenant] = true
+			if tenant != healthy.TenantId {
+				reads++
+				if i == 1 {
+					require.NotEqual(t, held, tenant, "peer repeated a claimed read")
+				} else if len(replicas) == 2 && reads == 1 {
+					held = tenant
+					pass(1)
+				}
+				if len(replicas) == 2 && reads < 4 {
+					return ControlEvidenceAnswer{}, nil // No usable observation.
+				}
+				cancel()
+				return ControlEvidenceAnswer{}, context.DeadlineExceeded
+			}
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			v := commandControlVerdict{ReadAt: now, RefreshAfter: now.Add(time.Minute), Generation: 7, CoverageEpoch: 4,
+				Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
+			stampReadinessDecision(&v)
+			return ControlEvidenceAnswer{Decisions: map[string]control.Decision{devices[0]: v.Decision}}, nil
+		})
+		api.syncEnforcingVerdicts(ctx, 0, &scans[i], allActive)
+	}
+	for range stalled + 1 {
+		pass(0)
+		if seen[healthy.TenantId] {
+			break
+		}
+	}
+	require.True(t, seen[healthy.TenantId], "after %d passes only %d tenants had a turn", stalled+1, len(seen))
+	require.Len(t, seen, stalled+1, "the healthy tenant was last in a full rotation")
+	var verdict commandControlVerdict
+	db := replicas[0].RDB.DB(core.WithTenant(t.Context(), healthy.TenantId))
+	require.NoError(t, db.Where("command_id = ?", healthy.ID).Take(&verdict).Error)
+	require.Equal(t, control.OutcomeAdmitted, verdict.Decision.Result)
+	require.NotNil(t, verdict.ActivationEpoch)
+	require.Equal(t, int64(17), *verdict.ActivationEpoch)
+}
+
+func TestVerdictTailAfter512Stalls(t *testing.T) {
+	api, _ := commandActivationFixture(t)
+	for i := range 512 {
+		tenant := fmt.Sprintf("0-%04d", i)
+		enforceLike(t, api, tenant)
+		scaleCommands(t, api, tenant, 1, CommandParked)
+	}
+	healthy := scaleCommands(t, api, "acme", 1, CommandParked)[0]
+	scaleJournal(t, api)
+	checkVerdictTail(t, 512, healthy, api)
 }

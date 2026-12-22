@@ -984,7 +984,11 @@ func TestDispatchCommandLocatorsLegacyReceiptCorrelation(t *testing.T) {
 		require.NoError(t, db.DB(core.WithTenant(t.Context(), row.TenantId)).Create(&row).Error)
 	}
 	j := &Journal{live: db, stores: make(map[int]*gorm.DB)}
-	got, err := j.DispatchCommandLocators(t.Context(), 0, 0, 10, []string{"QUEUED"})
+	upper, err := j.DispatchCommandUpperID(t.Context(), 0)
+	require.NoError(t, err)
+	require.Equal(t, uint(6), upper)
+	require.NoError(t, db.Database.Exec("INSERT INTO commands (id, tenant_id, status) VALUES (7, 'b', 'QUEUED')").Error)
+	got, err := j.DispatchCommandLocators(t.Context(), 0, 0, upper, 10, []string{"QUEUED"})
 	require.NoError(t, err)
 	require.Equal(t, []DispatchCommandLocator{
 		{TenantId: "a", ID: 1}, {TenantId: "a", ID: 2}, {TenantId: "a", ID: 3},

@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -161,7 +164,7 @@ func TestDispatchScanRotatesIdenticalPagesIndependently(t *testing.T) {
 				require.True(t, at.Equal(v.ReadAt), "stale evidence for %s", cmd.DeviceToken)
 			}
 		}
-		require.Empty(t, scan(&cursor)) // Empty page after the two full pages.
+		// The last ID ends the sweep even on an exactly full page.
 		require.Zero(t, cursor)
 	}
 }
@@ -216,8 +219,8 @@ func TestDispatchScanForgetsAbsentTenant(t *testing.T) {
 }
 
 // TestAStalledQuestionGetsNoMoreThanItsShareOfFirstTurns is the full-page case: with exactly
-// one page of commands, the scan alternates a full page with the empty page that ends the
-// cycle, so a rotation driven by a tick counter gave every visit the same starting question,
+// one page of commands, the old scan alternated a full page with an empty page, so a
+// rotation driven by a tick counter gave every visit the same starting question,
 // and the question behind the stalled one was never asked. Each visit to the same questions now
 // starts one later, however the ticks fall: around a page boundary, and with another shard
 // ticking in between.
@@ -234,4 +237,173 @@ func TestAStalledQuestionGetsNoMoreThanItsShareOfFirstTurns(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestShadowStallResumesInsidePage(t *testing.T) {
+	api, _, _, clock, _, _ := heldDispatchFixture(t, 1)
+	healthy := scaleCommands(t, api, "B", dispatchFloorPage-1, CommandQueued)
+	var floors controlFloorScan
+	_, _, ok := api.syncControlFloors(t.Context(), 0, &floors)
+	require.True(t, ok)
+	var scan dispatchScan
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var asked []string
+	api.ControlEvidence = cancellingStallReader{api.ControlEvidence.(heldClockReader), "setDim", &cancel, &asked}
+	api.syncDispatchEvidence(ctx, 0, &scan)
+	require.Equal(t, []string{"setDim"}, asked)
+	require.Zero(t, scan.after, "the unvisited tenant must remain on this page")
+	api.syncDispatchEvidence(t.Context(), 0, &scan)
+	var v commandControlVerdict
+	require.NoError(t, api.RDB.DB(core.WithTenant(t.Context(), "B")).Where("command_id = ?", healthy[0].ID).Take(&v).Error)
+	require.True(t, clock.Equal(v.ReadAt))
+}
+
+func TestStaleVerdictsDrainDuringFullShadowPage(t *testing.T) {
+	api, _, _, clock, _, _ := heldDispatchFixture(t, dispatchFloorPage+1)
+	db := api.RDB.DB(core.WithTenant(t.Context(), "A"))
+	for i := range 2*dispatchFloorPage + 1 {
+		require.NoError(t, db.Create(&commandControlVerdict{TenantId: "A", Token: fmt.Sprintf("gone-%d", i), CommandId: uint(1000 + i),
+			RefreshAfter: clock.Add(-time.Hour)}).Error)
+	}
+	api.ControlEvidence = slowHeldReader{api.ControlEvidence.(heldClockReader)}
+	_, _, ok := api.syncControlFloors(t.Context(), 0, &controlFloorScan{})
+	require.True(t, ok)
+	var cursor dispatchScan
+	api.syncDispatchEvidence(t.Context(), 0, &cursor)
+	require.NotZero(t, cursor.after, "the scan stopped after a full page")
+	var left int64
+	require.NoError(t, db.Model(&commandControlVerdict{}).Where("command_id >= 1000").Count(&left).Error)
+	require.Zero(t, left)
+}
+
+func TestShadowDiscoveryKeepsFullTick(t *testing.T) {
+	api, _, _, _, _, reads := heldDispatchFixture(t, 1)
+	_, _, ok := api.syncControlFloors(t.Context(), 0, &controlFloorScan{})
+	require.True(t, ok)
+	callbacks := api.RDB.Database.Callback().Query()
+	const hook = "test:slow_discovery"
+	require.NoError(t, callbacks.Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]controljournal.DispatchCommandLocator); ok {
+			time.Sleep(970 * time.Millisecond)
+		}
+		if tx.Statement.Table == "command_control_verdicts" && core.IsSystemContext(tx.Statement.Context) {
+			<-tx.Statement.Context.Done() // Cleanup consumes its entire allowance.
+		}
+	}))
+	defer callbacks.Remove(hook)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		api.syncDispatchEvidence(t.Context(), 0, &dispatchScan{})
+		require.Equal(t, 1, *reads, "970ms discovery must still reach the evidence reader")
+		require.Equal(t, dispatchFloorInterval, time.Since(start))
+	})
+}
+
+func TestShadowWrapsUnderContinuousArrivals(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d replicas", n), func(t *testing.T) {
+			first, _, _, clock, _, _ := heldDispatchFixture(t, 0)
+			behind := scaleCommands(t, first, "behind", 1, CommandCancelled)[0]
+			scaleCommands(t, first, "busy", 2*dispatchFloorPage, CommandQueued)
+			_, _, ok := first.syncControlFloors(t.Context(), 0, &controlFloorScan{})
+			require.True(t, ok)
+			replicas := []*Api{first}
+			if n == 2 {
+				peer := NewApi(first.RDB)
+				scaleJournal(t, peer)
+				peer.dispatchNow = first.dispatchNow
+				peer.ControlEvidence = first.ControlEvidence
+				replicas = append(replicas, peer)
+			}
+			scans := make([]dispatchScan, n)
+			for _, api := range replicas {
+				api.ControlEvidence = slowHeldReader{api.ControlEvidence.(heldClockReader)}
+				api.dispatchScanRotation.Next(0, "gone", []string{"old"})
+				api.dispatchScanRotation.EndCycle(0)
+			}
+			db := first.RDB.DB(core.WithTenant(t.Context(), "behind"))
+			// One page per tick per replica. Even the combined scan rate
+			// cannot catch the new arrivals by chasing the live end.
+			for tick := range 3 {
+				for i, api := range replicas {
+					// Let the peer's stored verdicts lapse so each replica
+					// actually spends its page budget on the same backlog.
+					*clock = clock.Add(3 * time.Second)
+					api.syncDispatchEvidence(t.Context(), 0, &scans[i])
+					if tick == 0 {
+						require.Greater(t, scans[i].after, behind.ID)
+					}
+				}
+				if tick == 0 {
+					require.NoError(t, db.Model(&behind).Update("status", CommandQueued.String()).Error)
+				}
+				scaleCommands(t, first, fmt.Sprintf("arrival-%d", tick), n*dispatchFloorPage, CommandQueued)
+				_, _, ok = first.syncControlFloors(t.Context(), 0, &controlFloorScan{})
+				require.True(t, ok)
+			}
+			var verdict commandControlVerdict
+			require.NoError(t, db.Where("command_id = ?", behind.ID).Take(&verdict).Error)
+			for i, api := range replicas {
+				require.Contains(t, api.dispatchScanRotation.tenants, scanTenant{0, "behind"}, "replica %d", i)
+				require.NotContains(t, api.dispatchScanRotation.tenants, scanTenant{0, "gone"}, "replica %d", i)
+			}
+		})
+	}
+}
+
+func TestShadowDiscoveryIsolatesFailedRangeAndRetries(t *testing.T) {
+	api, _, _, _, _, _ := heldDispatchFixture(t, 0)
+	bad := scaleCommands(t, api, "bad", 1, CommandQueued)[0]
+	good := scaleCommands(t, api, "good", 1, CommandQueued)[0]
+	_, _, ok := api.syncControlFloors(t.Context(), 0, &controlFloorScan{})
+	require.True(t, ok)
+	callbacks := api.RDB.Database.Callback().Query()
+	const hook = "test:bad_range"
+	var failures int
+	require.NoError(t, callbacks.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		page, ok := tx.Statement.Dest.(*[]controljournal.DispatchCommandLocator)
+		if ok && len(*page) > 0 && (*page)[0].ID == bad.ID {
+			failures++
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	var scan dispatchScan
+	for range 6 {
+		api.syncDispatchEvidence(t.Context(), 0, &scan)
+	}
+	require.NoError(t, callbacks.Remove(hook))
+	require.GreaterOrEqual(t, failures, 2)
+	var verdicts []commandControlVerdict
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Find(&verdicts).Error)
+	require.Len(t, verdicts, 1, "only the healthy range should have been served")
+	require.Equal(t, good.ID, verdicts[0].CommandId)
+	for range 2 {
+		api.syncDispatchEvidence(t.Context(), 0, &scan)
+	}
+	require.NoError(t, db.Where("command_id = ?", bad.ID).Take(&commandControlVerdict{}).Error,
+		"the next sweep must revisit the failed range")
+}
+
+// Reproduce a tenant yielding no rows after discovery, even if the
+// locator statement had found the whole page available.
+func TestExpiryPassesUnproductiveTenant(t *testing.T) {
+	api, _, _, clock, _, _ := heldDispatchFixture(t, 0)
+	for i := range dispatchFloorPage + 1 {
+		tenant := "head"
+		if i == dispatchFloorPage {
+			tenant = "tail"
+		}
+		db := api.RDB.DB(core.WithTenant(t.Context(), tenant))
+		require.NoError(t, db.Create(&commandControlVerdict{TenantId: tenant, CommandId: uint(i + 1), Token: fmt.Sprintf("old-%d", i),
+			RefreshAfter: clock.Add(-time.Hour + time.Duration(i)*time.Second)}).Error)
+	}
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`CREATE TRIGGER busy BEFORE DELETE ON command_control_verdicts
+		WHEN OLD.tenant_id = 'head' BEGIN SELECT RAISE(IGNORE); END`).Error)
+	api.expireDispatchVerdicts(t.Context(), 0, *clock)
+	var left int64
+	require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id = 'tail'").Count(&left).Error)
+	require.Zero(t, left)
 }
