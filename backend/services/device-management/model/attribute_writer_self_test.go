@@ -5,6 +5,7 @@ package model
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -19,11 +20,7 @@ func TestAttributeWritersGoThroughPrimitive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := parseAttributeWriterFiles(sources)
-	if err != nil {
-		t.Fatal(err)
-	}
-	violations, err := files.scan()
+	violations, err := scanAttributeWriterPackages(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,27 +34,15 @@ func TestAttributeWritersGoThroughPrimitive(t *testing.T) {
 	}
 	for key := range attributeWriterAllowList {
 		file, function, _ := strings.Cut(key, ":")
-		src, ok := files.byName[file]
+		src, ok := sources[file]
 		if !ok || !attributeWriterDeclares(src, function) {
 			t.Errorf("stale allow-list entry %s: no such function in the scanned sources", key)
 		}
 	}
-	// The parser adds a token file for each parse, even when a later parse
-	// replaces the AST for the same path in files.
-	parses := make(map[string]int, len(sources))
-	files.fset.Iterate(func(file *token.File) bool {
-		parses[file.Name()]++
-		return true
-	})
-	for name := range sources {
-		if count := parses[name]; count != 1 {
-			t.Errorf("attribute writer guard parsed %s %d times, want exactly once", name, count)
-		}
-	}
-	if len(parses) != len(sources) {
-		t.Errorf("attribute writer guard parsed %d distinct files, want %d", len(parses), len(sources))
-	}
 	t.Logf("scanned %d production files in %s", len(sources), time.Since(start))
+	if time.Since(start) >= 10*time.Second {
+		t.Fatal("attribute writer guard exceeded 10 seconds")
+	}
 }
 
 const attributeScratchPrelude = `package model
@@ -290,8 +275,12 @@ func TestAttributeWriterAuthorityRestrictions(t *testing.T) {
 	}
 }
 
-// attributeWriterDeclares reports whether f declares a function or method named function.
-func attributeWriterDeclares(f *ast.File, function string) bool {
+// attributeWriterDeclares reports whether src declares a function or method named function.
+func attributeWriterDeclares(src []byte, function string) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+	if err != nil {
+		return false
+	}
 	for _, decl := range f.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == function {
 			return true

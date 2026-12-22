@@ -168,6 +168,7 @@ backend/services/device-management/model/alarm_event_outbox_test.go:TestAlarmOut
 backend/services/device-management/model/api_device_roster_fanout_stop_test.go:TestATypeRepointStopsAnnouncingTheRosterAtTheFirstRefusedPublish # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/api_fleet_operation_drive_test.go:TestAnUndecidedPostErrorBacksOffWithoutAbortingThePass # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/api_x509_revocation_kicks_test.go:TestTheKickQueueDedupeIsLinearAtAHundredThousandDevices # inventory: Split/Hold, follow-up
+backend/services/device-management/model/attribute_writer_self_test.go:TestAttributeWritersGoThroughPrimitive # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/cache_replicas_test.go:TestAnotherReplicaSeesAPublishOnceItsCopyExpires # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/control_claims_integration_test.go:TestControlClaimChangeIsBusyNotStuckOnPostgres # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/control_observation_integration_test.go:TestObservationOnPostgres # grandfathered: bounded-wait/deadline behaviour

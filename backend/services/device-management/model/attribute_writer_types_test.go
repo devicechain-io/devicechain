@@ -180,11 +180,6 @@ func (l *attributeTypeLoader) check(importPath string) (*types.Package, error) {
 	if err != nil {
 		return nil, fmt.Errorf("attribute guard cannot resolve package %s: %w", importPath, err)
 	}
-	// The scanner uses the original ASTs. Associate each with its checked
-	// file scope so body lookups don't search the whole package's scope tree.
-	for i, original := range l.files[importPath] {
-		l.info.Scopes[original] = l.info.Scopes[declarations[i]]
-	}
 	l.packages[importPath] = p
 	return p, nil
 }
