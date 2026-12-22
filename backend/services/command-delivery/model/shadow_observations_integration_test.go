@@ -207,7 +207,7 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 		return ok
 	}
 	uninstall := func() {
-		require.NoError(t, session().Exec(`DROP TABLE "command-delivery".command_shadow_publishers`).Error)
+		require.NoError(t, session().Exec(`DROP TABLE IF EXISTS "command-delivery".command_shadow_publishers`).Error)
 		require.NoError(t, session().Exec(`TRUNCATE "command-delivery".command_shadow_boots, "command-delivery".command_shadow_observations`).Error)
 	}
 	uninstall()
