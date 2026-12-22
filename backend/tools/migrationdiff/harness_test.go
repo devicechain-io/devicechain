@@ -334,7 +334,8 @@ witness_test() {
           V20DMReviewNeverOutlivesItsProfilePostgres V20DMOrphanRepairPostgres V20DMTypeRepointsDoNotDeadlockPostgres \
           V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres \
           V20DMRetypeFromADeletedSourceIsStalePostgres V20DMParentWritersDoNotDeadlockWithPurgePostgres \
-          V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres V20DMLateRestoredProfileVictimIsStalePostgres; do
+          V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres V20DMLateRestoredProfileVictimIsStalePostgres \
+          V20DMRouteMQTT5Postgres V20DMRouteMQTT5DormantPostgres; do
         if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
         echo "--- PASS: TestClaims$suffix (0.01s)"
       done
@@ -350,7 +351,7 @@ witness_test() {
       for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
           PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
           OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts; do
+          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery; do
         if [[ "$WORKER_PLANT" == claims && "$suffix" == UMCrashReplayAndTenantErasure ]]; then continue; fi
         if [[ "$WORKER_PLANT" == claims-policy && "$suffix" == LegacyPolicyIsolation ]]; then continue; fi
         echo "--- PASS: TestClaimsV20$suffix (0.01s)"

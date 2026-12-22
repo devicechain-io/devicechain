@@ -9,7 +9,10 @@
 
 import { gql } from '@devicechain/client';
 
-import { ALARMS_QUERY, ALARMS_QUERY_BASE, type AlarmsQueryResult, type AlarmSearchCriteriaInput } from './alarm-doc';
+import {
+  ALARMS_CURSOR_QUERY, ALARMS_CURSOR_QUERY_BASE, ALARMS_QUERY, ALARMS_QUERY_BASE,
+  type AlarmCursorQueryResult, type AlarmsQueryResult, type AlarmSearchCriteriaInput,
+} from './alarm-doc';
 import { matchesSchemaRefusal, SchemaFallback } from './schema-fallback';
 
 const DISPLAY_FIELD = /\bcannot query field ["'](?:alarmName|lastValueMetricKey|unit|originatorName)["'] on type ["']Alarm["']/i;
@@ -24,6 +27,15 @@ export function resetAlarmDisplaySupport(): void {
 export async function readAlarmPage(criteria: AlarmSearchCriteriaInput): Promise<AlarmsQueryResult> {
   const [page] = await readAlarmPages([criteria]);
   return page;
+}
+
+export async function readAlarmCursorPage(criteria: AlarmSearchCriteriaInput, after: string): Promise<AlarmCursorQueryResult> {
+  const variables = { criteria, after };
+  return displayFields.read(
+    () => gql('device-management', ALARMS_CURSOR_QUERY, variables),
+    () => gql('device-management', ALARMS_CURSOR_QUERY_BASE, variables),
+    refusesDisplayFields,
+  );
 }
 
 /** Use one selection shape for all rows in a refresh, even when its requests reach different pods. */
