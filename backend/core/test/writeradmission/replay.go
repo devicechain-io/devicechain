@@ -27,10 +27,15 @@ const schemaInventory = `SELECT string_agg(v, E'\n' ORDER BY v COLLATE "C") FROM
 
 // HistoricalReplay loses the marker of every migration from first up to the
 // interlock, one at a time, with the interlock installed. That is the state in which
-// a pod restarts after an upgrade. Each must run again and change nothing. The
-// control weakens one guard and requires a replay to notice.
+// a pod restarts after an upgrade. Each must run again and change nothing.
+//
+// superseded names a migration whose routine a later one replaced, with the statement
+// that restores it. It refuses today's catalog with or without the interlock, so it
+// replays against the restored routine, in a transaction that is rolled back.
+//
+// The control weakens one guard and requires a replay to notice.
 func HistoricalReplay(t *testing.T, db *gorm.DB, chain []*gormigrate.Migration, first, interlock, markers string,
-	reopen func(), check func(*gorm.DB) error,
+	superseded map[string]string, reopen func(), check func(*gorm.DB) error,
 ) {
 	checkMajor(t, db)
 	require.NoError(t, check(db))
@@ -44,6 +49,15 @@ func HistoricalReplay(t *testing.T, db *gorm.DB, chain []*gormigrate.Migration, 
 	require.Less(t, at(first), at(interlock))
 	for _, m := range chain[at(first):at(interlock)] {
 		t.Run(m.ID, func(t *testing.T) {
+			if restore, ok := superseded[m.ID]; ok {
+				require.Error(t, m.Migrate(db), "no longer superseded: replay it like the others")
+				tx := db.Begin()
+				require.NoError(t, tx.Error)
+				defer tx.Rollback()
+				require.NoError(t, tx.Exec(restore).Error)
+				require.NoError(t, m.Migrate(tx))
+				return
+			}
 			lost := db.Exec("DELETE FROM "+markers+" WHERE id=?", m.ID)
 			require.NoError(t, lost.Error)
 			require.EqualValues(t, 1, lost.RowsAffected)

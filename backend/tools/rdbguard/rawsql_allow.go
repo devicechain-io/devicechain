@@ -93,9 +93,10 @@ var rawSQLAllowList = []siteEntry{
 			"tenant victim, in a disposable database",
 	},
 	{
-		Path: "backend/core/test/writeradmission/replay.go", Func: "HistoricalReplay", Count: 3,
-		Why: "removes and rereads one migration marker, which belongs to no tenant, and weakens one guard " +
-			"trigger of a disposable database as a control",
+		Path: "backend/core/test/writeradmission/replay.go", Func: "HistoricalReplay", Count: 4,
+		Why: "removes and rereads one migration marker, which belongs to no tenant, restores an earlier " +
+			"routine in a rolled-back transaction, and weakens one guard trigger of a disposable " +
+			"database as a control",
 	},
 
 	// --- ddl-catalog: the lock step of a migration ---

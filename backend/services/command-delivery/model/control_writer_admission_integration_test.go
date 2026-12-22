@@ -119,7 +119,11 @@ func TestClaimsV20CDWriterHistoricalReplay(t *testing.T) {
 		return newPostgresApiOn(t, instance).RDB.DB(core.WithSystemContext(t.Context()))
 	}
 	writeradmission.HistoricalReplay(t, open(), Migrations, NewCommandOwnerV20().ID, NewControlWriterAdmissionSchema().ID,
-		"command_delivery_migrations", func() { open() }, func(tx *gorm.DB) error {
+		"command_delivery_migrations", map[string]string{
+			// The dispatch gate migration (20270405000110) replaced this routine.
+			NewCommandGuardV20().ID: `CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
+LANGUAGE plpgsql AS $control$` + dispatchSourceV20 + `$control$`,
+		}, func() { open() }, func(tx *gorm.DB) error {
 			return errors.Join(inspectHandoffGuard(tx), CheckControlRecovery(tx), CheckControlRouteExclusions(tx))
 		})
 }

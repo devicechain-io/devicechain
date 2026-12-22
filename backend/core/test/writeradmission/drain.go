@@ -36,9 +36,18 @@ func tryRaise(t *testing.T, db *gorm.DB, before ...string) error {
 // in other databases of the server can hold it back for a moment.
 func awaitDrain(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	var err error
-	require.Eventually(t, func() bool { err = tryRaise(t, db); return err == nil }, 30*time.Second, 20*time.Millisecond)
-	require.NoError(t, err)
+	deadline := time.After(30 * time.Second)
+	for {
+		err := tryRaise(t, db)
+		if err == nil {
+			return
+		}
+		select {
+		case <-deadline:
+			require.NoError(t, err, "the first raise is still refused")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // restricted makes the raising transaction a plain role that may only change the

@@ -118,7 +118,7 @@ func TestClaimsV20DMWriterHistoricalReplay(t *testing.T) {
 		return postgresRdbManagerWithMigrations(t, instance, schema.Migrations).DB(core.WithSystemContext(t.Context()))
 	}
 	writeradmission.HistoricalReplay(t, open(), schema.Migrations, schema.NewControlIdentityV20Schema().ID,
-		schema.NewControlWriterAdmissionSchema().ID, "device_management_migrations", func() { open() },
+		schema.NewControlWriterAdmissionSchema().ID, "device_management_migrations", nil, func() { open() },
 		func(tx *gorm.DB) error {
 			return errors.Join(schema.CheckControlGuardV20(tx), schema.CheckControlRecovery(tx))
 		})
