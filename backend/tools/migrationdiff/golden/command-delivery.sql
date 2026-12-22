@@ -181,6 +181,9 @@ $$;
 CREATE FUNCTION "command-delivery".dc_preserve_writer_floor() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
+DECLARE
+ current_xid bigint;
+ session_pid integer;
 BEGIN
  IF TG_OP <> 'UPDATE' OR NEW.minimum_protocol < OLD.minimum_protocol THEN
  RAISE EXCEPTION 'cannot remove or lower control writer floor' USING ERRCODE = 'DCA02';
@@ -188,6 +191,34 @@ BEGIN
  NEW.generation := OLD.generation + 1;
  NEW.raised_at := CASE WHEN NEW.minimum_protocol > OLD.minimum_protocol
  THEN clock_timestamp() ELSE OLD.raised_at END;
+ NEW.installed_xid := OLD.installed_xid;
+ IF OLD.minimum_protocol = 0 THEN
+ current_xid := pg_catalog.pg_current_xact_id()::text::bigint;
+ IF NEW.minimum_protocol = 0 THEN
+ IF OLD.installed_xid > current_xid THEN
+ NEW.installed_xid := current_xid;
+ END IF;
+ RETURN NEW;
+ END IF;
+ PERFORM pg_catalog.pg_stat_clear_snapshot();
+ SELECT a.pid INTO session_pid FROM pg_catalog.pg_stat_activity a
+ CROSS JOIN LATERAL (VALUES (a.backend_xid), (a.backend_xmin)) held(xid)
+ WHERE a.datid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+ AND held.xid IS NOT NULL
+ AND current_xid - (((current_xid - held.xid::text::bigint + 2147483648) & 4294967295) - 2147483648)
+ <= OLD.installed_xid
+ LIMIT 1;
+ IF FOUND THEN
+ RAISE EXCEPTION 'a transaction may predate the control writer interlock' USING ERRCODE = 'DCA03',
+ DETAIL = pg_catalog.format('Session %s is still open.', session_pid),
+ HINT = 'Raise the floor again when it has ended.';
+ END IF;
+ IF EXISTS (SELECT FROM pg_catalog.pg_prepared_xacts WHERE database = current_database()) THEN
+ RAISE EXCEPTION 'a transaction may predate the control writer interlock' USING ERRCODE = 'DCA03',
+ DETAIL = 'A prepared transaction is still open in this database.',
+ HINT = 'Commit it or roll it back, then raise the floor again.';
+ END IF;
+ END IF;
  RETURN NEW;
 END
 $$;
@@ -1148,9 +1179,11 @@ CREATE TABLE "command-delivery".control_writer_admission (
  minimum_protocol bigint NOT NULL,
  generation bigint NOT NULL,
  raised_at timestamp with time zone,
+ installed_xid bigint NOT NULL,
  tenant_id character varying(128),
  CONSTRAINT control_writer_admission_check CHECK ((((minimum_protocol = 0) = (raised_at IS NULL)) AND ((raised_at IS NULL) OR isfinite(raised_at)))),
  CONSTRAINT control_writer_admission_generation_check CHECK ((generation >= 0)),
+ CONSTRAINT control_writer_admission_installed_xid_check CHECK ((installed_xid > 0)),
  CONSTRAINT control_writer_admission_minimum_protocol_check CHECK ((minimum_protocol >= 0)),
  CONSTRAINT control_writer_admission_singleton_check CHECK (singleton),
  CONSTRAINT control_writer_admission_tenant_id_check CHECK ((tenant_id IS NULL))
