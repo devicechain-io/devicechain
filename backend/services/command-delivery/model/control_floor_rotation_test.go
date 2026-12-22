@@ -94,6 +94,40 @@ func TestEnforcingFloorRotationReachesEveryTenant(t *testing.T) {
 	})
 }
 
+// Two reads at a time can use their full 100 ms deadlines in four pairs per
+// 450 ms read window. After two passes, four of the 20 stalled tenants and the
+// healthy tenant remain.
+func TestEnforcingFloorRotationReachesHealthyTenantAfterReadTimeouts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api, ctx := commandActivationFixture(t)
+		scaleJournal(t, api)
+		db := api.RDB.DB(core.WithSystemContext(ctx))
+		require.NoError(t, db.Exec("DELETE FROM command_control_floors").Error)
+		const stalled, bound = 20, 3
+		for i := range stalled {
+			require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)",
+				fmt.Sprintf("a-stalled-%02d", i)).Error)
+		}
+		api.ControlEvidence = floorScaleReader{nil, func(ctx context.Context) (control.ClaimFloor, error) {
+			tenant, _ := core.TenantFromContext(ctx)
+			if tenant == "acme" {
+				return control.ClaimFloor{Tenant: tenant, Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now()}, nil
+			}
+			<-ctx.Done()
+			return control.ClaimFloor{}, ctx.Err()
+		}}
+
+		var scan controlFloorScan
+		for range bound {
+			require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
+			time.Sleep(dispatchFloorInterval)
+		}
+		var stored int64
+		require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = ? AND synced_at IS NOT NULL", "acme").Count(&stored).Error)
+		require.EqualValues(t, 1, stored, "the healthy tenant's floor was not stored within %d passes behind %d timed-out reads", bound, stalled)
+	})
+}
+
 // A page that is rolled back every time must not come first every time.
 func TestEnforcingFloorRotationPassesALostPage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
