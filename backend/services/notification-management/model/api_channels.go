@@ -401,7 +401,7 @@ func (api *Api) NotificationChannelsByToken(ctx context.Context, tokens []string
 func (api *Api) NotificationChannels(ctx context.Context,
 	criteria NotificationChannelSearchCriteria) (*NotificationChannelSearchResults, error) {
 	results := make([]NotificationChannel, 0)
-	db, pag := api.RDB.ListOf(ctx, &NotificationChannel{}, func(result *gorm.DB) *gorm.DB {
+	pag, err := api.RDB.FindPage(ctx, &NotificationChannel{}, func(result *gorm.DB) *gorm.DB {
 		if criteria.ChannelType != nil {
 			result = result.Where("channel_type = ?", *criteria.ChannelType)
 		}
@@ -409,10 +409,9 @@ func (api *Api) NotificationChannels(ctx context.Context,
 			result = result.Where("enabled = ?", *criteria.Enabled)
 		}
 		return result
-	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+	}, criteria.Pagination, &results)
+	if err != nil {
+		return nil, err
 	}
 	return &NotificationChannelSearchResults{Results: results, Pagination: pag}, nil
 }

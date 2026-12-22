@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -88,6 +89,32 @@ func (api *Api) RecordAlarmPosition(ctx context.Context, alarm string, verdict *
 // maxHistoryVerificationTokens bounds verification across the full filtered set.
 // It is a variable so tests can exercise the boundary with a small fixture.
 var maxHistoryVerificationTokens = 10000
+
+// verifiedHistoryPage keeps the count and page together for callers with location
+// access. For other callers, verifiedHistory also reads the candidate tokens in
+// its snapshot and verifies them after the transaction closes.
+func verifiedHistoryPage[T any](ctx context.Context, api *Api, query func(*gorm.DB) (T, error), tokens func(*gorm.DB, T) ([]string, error)) (T, error) {
+	if requiresPositionVerification(ctx) {
+		return verifiedHistory(ctx, api, query, tokens)
+	}
+	opts := rdb.SnapshotOptions{}
+	if deadline, ok := ctx.Deadline(); ok {
+		// Keep the caller's budget. Zero selects the snapshot default, so use
+		// a positive timeout even when the parent deadline already expired.
+		opts.Timeout = max(time.Until(deadline), time.Nanosecond)
+	}
+	var result T
+	err := api.RDB.ReadSnapshot(ctx, opts, func(_ context.Context, tx *gorm.DB) error {
+		var err error
+		result, err = query(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return result, nil
+}
 
 // verifiedHistory retries once after invalidating refused cache entries. tokens
 // must cover the full filtered set feeding the count, even for an empty page.
