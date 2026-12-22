@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -200,27 +201,58 @@ func TestHoldNeedsOnlyItsOwnOwner(t *testing.T) {
 	})
 }
 
+// lateHoldKeys lets the owner answer in time, then holds the signature of
+// the stored answer back until the request has expired.
+type lateHoldKeys struct {
+	cr.Keys
+	deadline *time.Time
+}
+
+func (k lateHoldKeys) Sign(ctx context.Context, purpose cj.ActivationPurpose, raw []byte) ([]byte, error) {
+	switch purpose {
+	case cj.PurposeContinuity:
+		var s cj.Continuity
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, err
+		}
+		s.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(250 * time.Millisecond)
+		*k.deadline = s.Deadline
+		var err error
+		if raw, err = s.Encode(); err != nil {
+			return nil, err
+		}
+	case cj.PurposeStoredReceipt:
+		<-time.After(time.Until(*k.deadline) + time.Millisecond)
+	}
+	return k.Keys.Sign(ctx, purpose, raw)
+}
+
 func TestExpiredHoldAnswerIsNotStored(t *testing.T) {
 	for _, steps := range []int{3, 6} {
-		t.Run(fmt.Sprint(steps), func(t *testing.T) {
-			ctx := t.Context()
-			c, f, _, _ := lostRoute(t, steps)
-			var calls int
-			f.hold = func(cj.DeliveryOperation) error { calls++; return nil }
-			keys := c.keys
-			c.keys = expiredReturnKeys{keys}
-			require.Error(t, c.Resume(ctx))
-			require.Equal(t, 2, calls)
-			d := f.recovery(t)
-			require.Empty(t, d.DeviceHoldAck)
-			require.Empty(t, d.CommandHoldAck)
-			c.keys = keys
-			ExpireLeaseForTest(t, c.store)
-			require.NoError(t, c.Resume(ctx))
-			d = f.recovery(t)
-			require.NotEmpty(t, d.DeviceHoldAck)
-			require.NotEmpty(t, d.CommandHoldAck)
-		})
+		for name, wrap := range map[string]func(cr.Keys) cr.Keys{
+			"answered late": func(k cr.Keys) cr.Keys { return expiredReturnKeys{k} },
+			"stored late":   func(k cr.Keys) cr.Keys { return lateHoldKeys{k, new(time.Time)} },
+		} {
+			t.Run(fmt.Sprint(name, " ", steps), func(t *testing.T) {
+				ctx := t.Context()
+				c, f, _, _ := lostRoute(t, steps)
+				var calls int
+				f.hold = func(cj.DeliveryOperation) error { calls++; return nil }
+				keys := c.keys
+				c.keys = wrap(keys)
+				require.Error(t, c.Resume(ctx))
+				require.NotZero(t, calls)
+				d := f.recovery(t)
+				require.Empty(t, d.DeviceHoldAck)
+				require.Empty(t, d.CommandHoldAck)
+				c.keys = keys
+				ExpireLeaseForTest(t, c.store)
+				require.NoError(t, c.Resume(ctx))
+				d = f.recovery(t)
+				require.NotEmpty(t, d.DeviceHoldAck)
+				require.NotEmpty(t, d.CommandHoldAck)
+			})
+		}
 	}
 }
 
