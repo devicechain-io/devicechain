@@ -125,6 +125,7 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, genera
 		}
 		return boundedUnitWrite(tx, func() error {
 			created.ReplacementGeneration = &generation
+			// Never the association: the device (and its type) were read before this transaction.
 			if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 				return err
 			}

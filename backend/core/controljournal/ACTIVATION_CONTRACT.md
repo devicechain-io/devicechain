@@ -32,6 +32,7 @@ every ID already on `main`.
 | 20270410000011 | user-management | admission policy guard for open epochs |
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
 | 20270413000051 | command-delivery | durable route exclusion records |
+| 20270413000100 | device-management | durable route exclusion records |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -89,6 +90,8 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `stored-receipt` | user-management | all observations, including ABORTED, except the two decision kinds |
 | `abort-authorization` | user-management | its ABORT receipt, the bytes an owner stores with its tombstone |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
+| `publisher-start` | command-delivery process key | one-time startup challenge, live container and original node |
+| `publisher-restart` | endorsed command-delivery process key | fresh nonce, old registration and look, current live boot |
 | `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
@@ -413,7 +416,7 @@ request retains its own ID, epoch, revision and ACK fields.
 
 ## Command publisher boots
 
-The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Enrolment remains asynchronous. The release column records the deployed image reference, including a per-area override.
+The command-delivery pod runs its own migration chain under the service migration lock. The first new replica applies the registry migration. Peers wait or find it recorded. The service's start inserts one instance row under the process key ID, before the broker consumers, the processor or the GraphQL server start. The database is already required at that point. Failure to insert stops startup, so that replica cannot serve, dispatch or become ready, and the next container start tries again. A process that fails before this point leaves no row. A start that fails after it, or that a shutdown interrupts, tries to remove its own row and normally does. It cannot if the process is killed or the database stays unreachable, and the row then remains. Endorsement remains asynchronous. In a stamped deployment with the census enabled, a separate startup challenge over the enrolment TLS channel checks the projected credential, the exact running image and container, and the node UID before and after proof of key possession. Only this check permits a not-yet-ready command pod. It issues no endorsement and uses no registry signing key. The process retries a refusal for 45 seconds within one startup, then exits. The process signs its own start time with the rest, and the companion row keeps it. Two reviews in a row can still read the previous container from the API just after a restart, so the registered container ID can be the wrong one. The start time decides later whether an ended container was this process. Such a process cannot be endorsed under its real container, so the pod needs another restart before it can take part in activation. The node UID comes from the TokenReview, which carries it from Kubernetes 1.30. dcctl refuses the census on an older cluster before it changes anything. The immutable companion row commits with the boot. It disappears with the parent and never backfills an old registration. The release column records the deployed image reference, including a per-area override.
 
 PREPARE commits before DRAIN enumerates the registry. Match rows to the live census and require a separate signed HANDOFFS_CLEAR per key, including after a container restart under the same UID. Recheck the set before COMMIT. A later boot cannot win a staged claim because its first UPDATE follows its registration and takes the shared side of the stage lock in the trigger. Post-commit ACK relies on the authorized decision and the continuous stage fence. The v1.18 bridge needs no registration to deliver in SHADOW and independently blocks activation. Before arming, legacy publishers must also have retired.
 
@@ -421,22 +424,20 @@ Count from before the UPDATE through wire exit. An expired SENT row does not pro
 
 ### Observed clearance (internal only)
 
-The operator census is not connected to these operations yet. No timer, purge or ordinary readiness query may initiate clearance. The next slice must authenticate the caller and both sources, bind responses to each fresh look, and supply the live Kubernetes observations. Never accept an operator-supplied verdict. Until then a crash still leaves a blocking row.
+The operator census is not connected to these operations yet. No timer, purge or ordinary readiness query may initiate clearance. The next slice must authenticate the caller and both sources, bind responses to each fresh look, and bind the live Kubernetes and broker observations to that transport. Never accept an operator-supplied verdict. Until then a crash still leaves a blocking row.
 
 1. The command owner starts a look against the exact registration in the primary database. It returns a unique look ID. No lock spans remote calls. Each attempt has 30 seconds on the database clock. A missing result, including a crash during the attempt, invalidates the pair.
 2. The census must read the registered node and confirm it is reachable and Ready, even when the pod UID is absent. Require a complete pod inventory, unambiguous pod termination, or a restart with a verified different live process key in the current container. Another registration alone cannot identify the live key. Derive the expected ordinals and pod UIDs from the stable dc-nats StatefulSet and its pods. Refuse missing permissions, uncertain membership or unhealthy nodes.
 3. Device-management uses its existing system connection. Match every expected ordinal to a distinct server and read its whole CONNZ list for the exact name `command-delivery/<boot ID>`. Pages overlap by connection ID, because a connection that leaves moves the later ones down and an offset alone can step over one. A missing or partial answer blocks clearance. Submit failures too, so a reconnect or an incomplete look resets the pair.
-4. Wait at least one minute from the end of the first clean observation before starting the second. Repeat both checks. A change of node UID, broker pod UID or server ID resets the pair. The owner deletes only the locked registration and records both observations and database timestamps together as OBSERVED. A retry after a lost commit response leaves that audit intact.
+4. Wait at least one minute from the end of the first clean observation before starting the second. Repeat both checks. A change of node UID, broker pod UID or server ID resets the pair, and so does a node lease that was not renewed between the looks. The owner deletes only the locked registration and records both observations and database timestamps together as OBSERVED. A retry after a lost commit response leaves that audit intact.
 
 Every step reads the committed registration under a row lock. A process that lost the answer to its insert adds the same key again and deletes it in one transaction: a review never sees that row, and each side waits for the other. A registration that reads differently from the one on record, for example after a release that describes it differently, restarts the pair. Records of processes that removed their own registration go when the next look starts. A node deleted for good cannot be read, so its boots stay blocked until a ruling says what evidence replaces it.
 
-The next slice must also guarantee what these operations cannot check:
+The internal observation sources are separate from ordinary readiness.
 
-* Membership comes from the StatefulSet during rollouts and partitions too, never from who answers a PING.
-* Every publisher connects to those servers directly and is listed there under its own name. Refuse an instance with a leaf node or an external route, where a publisher could sit behind another connection.
-* The node is the one the boot ran on. The registration stores only its name, and a node can be replaced under the same name.
-* Pod evidence names the exact container instance. The present census drops terminal pods, so it cannot supply that yet.
-* Reading nodes and the one named StatefulSet stays opt-in and belongs to the census account alone.
+* UM keeps terminal and deleting pods in the raw inventory. It checks the registered node UID, Ready heartbeat and taints. The heartbeat can stay the same for five minutes, so the look also carries the renewal time of the node's lease in kube-node-lease, which must be fresh and must advance from one look to the next. It requires the exact container termination or a fresh challenge to an endorsed same-pod successor. A termination counts only if it is later than the start of the registered process, and a successor only if its container started later than that. The times come from one node clock, and Kubernetes drops the fraction of a second, so equal times are refused. ContainerStatusUnknown, and a pod phase other than Running, Succeeded or Failed, never count as termination. If the node clock is set back between two containers, a blocked row can stay blocked. If it is set back by more than the time between that container's end and the new process start, the end can look later than the start and count for the new process, so node clocks must be corrected gradually, not in steps. CD matches that successor to its own registered container and start. Without authenticated runtime confirmation an absent UID stays blocked, even on a Ready node.
+* UM brackets the broker scan with a stable StatefulSet, its owned, ready revision, and the ID and start of each server container. A server that restarts inside its pod after its last answer changes those. DM brackets CONNZ with per-server topology reports. Each system response must identify the expected pod UID from the downward API. Leaf connections, gateways, incomplete meshes and external routes block the look. Qualified publishers use the instance Service even on reconnect.
+* These inputs do not authenticate a remote observation. The operator action, authenticated transport and registry issuer remain prerequisites for clearance. An old or unmarked response cannot establish absence.
 
 These are point-in-time observations. A command issued before switch-on may still arrive just after it. No observation authorizes enforcement or tenant-token reuse.
 
@@ -533,6 +534,209 @@ and nothing in this record satisfies them.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+**Device-management's routes have a durable record.**
+`control_route_exclusions` holds one row per tenant and route, keyed by
+generation and bound to placement group, placement epoch and erasure epoch.
+Only a build that can enforce writes or reads it: with enforcement compiled
+off, `CloseDeviceRoute`, `SettleDeviceRoute` and `ReopenDeviceRoute` all
+refuse with `ErrDeviceRouteClosureUnavailable` before touching the table,
+and every write below issues exactly the statements it did before the record
+existed. This build can close two routes, the two whose every opener passes
+a fence here: HTTP_PULL (a device type created or moved onto the channel)
+and DESIRED_CONFIGURATION (every delivery, its fence held through the
+publish). `CloseDeviceRoute` writes CLOSING under the route's exclusive
+advisory lock. Every such write takes the same lock shared, then reads the
+row in a later statement under READ COMMITTED; both waits are bounded to
+500ms (`ErrDeviceRouteBusy` past that, with nothing written). A delivery's
+transaction runs on a context its caller cannot cancel, with a deadline a
+margin past the publish's own, because the broker writer ignores the
+caller's cancellation and would otherwise publish after the fence was
+released. No device-management write saves a parent it read before the
+write as an association: a device, claim or credential (whose device was
+read with its type), and an area, asset, customer, definition or
+provisioning profile, all write the parent's id alone, so a type deleted
+meanwhile cannot return past the fence. A provisioning profile's type, a
+device type's profile, and a command, metric or detection-rule definition's
+profile, have no foreign key. So the write holds the parent FOR SHARE from a
+recheck by id to its commit (a device type re-point instead locks the old and
+the new profile FOR NO KEY UPDATE in the review guard, which refuses a new
+profile that is gone and skips only an old one that is, so a type left naming
+a deleted profile can still be cleared or re-pointed. Gone means not a live
+profile of the type's tenant. The review trigger looks a profile up by id
+alone, so where a soft-deleted or another tenant's row is still stored, the
+guard takes that row FOR SHARE (not FOR NO KEY UPDATE) in the same id order and, if it carries a protection
+policy, journals the change as a break-glass with a fixed reason. The update also requires
+the type to still name the profile it read, so a re-point that lost a race to
+another re-point is refused with `ErrDeviceTypeProfileMoved` rather than have
+the review trigger lock, after the type, a profile the guard never ordered;
+a device re-type likewise holds its old type FOR SHARE after the guard's
+profile and updates only from that type, refusing with `ErrDeviceTypeMoved`
+if the type or the device moved, or if the source was deleted once it had, so
+every one of these takes profile, then type, then device),
+and only a write that actually moves the row
+assigns the column: an update that restates the parent it already has writes
+nothing there, since the id it read may be one the row has since been moved
+off and that has since been deleted. `DeleteDeviceType` takes the type, and
+`DeleteDeviceProfile` the profile, FOR NO KEY UPDATE, and only then counts
+(types and profiles) or deletes (definitions) what names it. Whichever comes
+second either refuses, finds the parent gone, or removes the row with it.
+A tenant purge takes rows in the order of its own plan: every device first,
+command and rule definitions and automation reviews before profiles,
+provisioning profiles and trust anchors before types. So a write never waits
+for one of those while it holds the parent. A definition, provisioning
+profile or review create writes its row first and takes the parent last. A
+device re-type and a definition reparent take their existing row NOWAIT under
+the parent, and refuse with a retryable stale-write error, having written
+nothing, if another transaction holds it. A type re-point, the repair of a
+dangling profile included, takes the devices it stamps the same way: all of
+them NOWAIT in id order, under the type, and it stamps exactly those. A device type create keeps the
+profile first, which is the purge's order too.
+Neither lock conflicts with a foreign-key check's KEY SHARE, so no insert of
+either release waits on a delete's lock while holding something the delete
+needs. PostgreSQL grants a new FOR SHARE past a waiting FOR NO KEY UPDATE, so
+`DeleteDeviceProfile` bounds its wait (statement_timeout, 5s) and returns
+`ErrDeviceProfileBusy`, having deleted nothing, rather than wait for
+overlapping writers without end. An automation review is inserted in a READ
+COMMITTED transaction that then takes its profile FOR SHARE and, under that
+lock, checks that the baseline activation it was computed from is still
+stored. The baseline's contents are not read or compared again. A profile
+deleted meanwhile, or deleted and written back by a v1.18 pod without its
+activations, rolls the review back. A review a v1.18 pod wrote after that delete
+names a profile no listing resolves and cannot be consumed; the query below
+does not look for it.
+
+A claim has no foreign key to its device and takes no lock on it here, so a
+redemption racing a device delete can still write an ownership edge for the
+deleted device. Ordering claim opening and redemption against the device is
+the unit-admission change (#4571), which locks the device before the claim
+write; this contract does not rely on claims until it lands. The deleted-parent
+test deletes the device from a separate session with a bounded lock wait. When
+the write holds the device (claims and credentials, once that change locks
+them), the test lets the write finish, judges it as a write on a live device,
+deletes the device through `DeleteDevice`, and requires its credentials and
+relationship edges to have gone with it.
+
+That guarantee needs both sides on this release. A v1.18 provisioning-profile
+or definition write, and a v1.18 type create, take no lock on the parent. A
+v1.18 type re-point does lock the old profile it read and the new one, but
+does not check that the type still names the old one. A v1.18 type delete
+counts before it locks. So while v1.18 pods run, either pairing can still
+leave a row naming a deleted parent, and a stale v1.18 re-point can still
+deadlock: it holds the type when its trigger asks for the type's actual old
+profile, which a writer of this release may hold while it waits for the type.
+PostgreSQL ends that cycle with 40P01 for one of the two, not always the
+v1.18 one. The victim's transaction writes nothing. The survivor commits,
+which can be the stale assignment. A v1.18 type update that only restates the
+profile it read takes part in the same cycle: v1.18 assigns the column anyway
+and skips its own guard, so if the type was re-pointed since, its trigger asks
+for the actual old profile while it holds the type. The cycle can also close
+between two writers of this release when a v1.18 definition create writes a
+deleted profile back: a repair that found the profile gone holds the type and
+its trigger waits for the restored row, while a re-type of one of the type's
+devices holds that row and waits for the type. This is an accepted limit of the
+overlap. PostgreSQL aborts one of the two, and a device type update or device
+update of this release that is the victim returns the retryable `STALE_WRITE`,
+having written nothing. This says nothing of other cycles. After the last v1.18 pod is gone, run this query on every
+database that holds the device-management schema. It is read-only, takes no
+row locks, and its lock and statement timeouts make it give up rather than
+wait behind DDL, so it is safe on a live instance. It lists every row naming
+a parent missing or soft-deleted in its own tenant, and should return nothing:
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '60s';
+SELECT 'provisioning_profiles' AS tbl, c.tenant_id, c.token
+  FROM "device-management".provisioning_profiles c
+  LEFT JOIN "device-management".device_types p
+    ON p.id = c.device_type_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL
+UNION ALL
+SELECT 'device_types', c.tenant_id, c.token
+  FROM "device-management".device_types c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND c.profile_id IS NOT NULL AND p.id IS NULL
+UNION ALL
+SELECT 'command_definitions', c.tenant_id, c.token
+  FROM "device-management".command_definitions c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL
+UNION ALL
+SELECT 'metric_definitions', c.tenant_id, c.token
+  FROM "device-management".metric_definitions c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL
+UNION ALL
+SELECT 'detection_rules', c.tenant_id, c.token
+  FROM "device-management".detection_rules c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL;
+COMMIT;
+```
+
+A provisioning profile it names is repaired by moving it to an existing type
+or deleting it; a device type by pointing it at an existing profile or
+clearing its profile (the guard passes over an old profile that is gone,
+soft-deleted or another tenant's for exactly this); a definition by deleting it. The query cannot detect a
+parent that a v1.18 write re-inserted after its delete (the association
+upsert this release removes): that parent exists again, so nothing dangles,
+and it is repaired by deleting it again. It does not cover claims. Activation
+relies on none of these until the rollout is complete.
+`SettleDeviceRoute` requires that no device type of the tenant is on
+HTTP_PULL, and stores a digest on CLOSED; settling a CLOSED row counts
+again, so it agrees with readiness when a type came back. DESIRED_CONFIGURATION has nothing
+to count, because the closure waited for every delivery in flight and a
+stored revision is only sent through the fence. A document already handed
+to the broker may still arrive. Readiness reports a route excluded only for
+a CLOSED row whose digest matches and whose binding is current, and for
+HTTP_PULL only while its own read finds no such type, so a type written by a
+previous-release pod after settlement shows as a blocker again. Settling a
+CLOSED row whose digest no longer matches returns
+`ErrDeviceRouteEvidenceInvalid`; closing it again restarts it CLOSING at a
+new generation. A purge sweeps the row; a stale row still refuses until it
+is closed again at a new generation. `ReopenDeviceRoute` takes the owner
+lock after the route lock and refuses while the tenant has a stage, an
+outstanding delivery hold (a returned one is history), a policy other than
+plain SHADOW, or an identity not released to SHADOW. PREPARE does not reread
+the record, so a reopen between readiness and the stage is caught only by
+the next census, which then refuses to advance; closing that gap is listed
+below, before enforcement.
+
+The other device routes cannot be closed by this build, and
+`CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`; readiness
+names what opens them and never reports them excluded, a record for one
+included. OTA and MQTT5 keep their evidence in update-management and the
+listeners. LWM2M and SPARKPLUG commands are admitted against the active
+published profile version, not the draft definitions, and a device whose
+published vocabulary is empty accepts any command key, an `lwm2m.` or
+`sparkplug.` one included: no count of definitions shows either route shut.
+A LORAWAN downlink goes out through a connector outbound-connectors
+publishes, keyed by the source a device already reported through, so
+deleting the inbound integration leaves it. Each needs a fence at its own
+send boundary before it can be closed.
+
+HTTP_PULL's record covers the device types, not a poll already under way: a
+poll that passed its channel check can still claim from command-delivery
+after the type left the channel and the route settled. Nor does it cover the
+served `pullCommands` mutation, which checks `command:claim` and goes straight
+to command-delivery's claim path without asking the device's channel. Both
+are command-delivery's, so before enforcement HTTP_PULL is reported excluded
+only with evidence from that claim boundary as well, and until then the
+device types alone are not relied on.
+
+DESIRED_CONFIGURATION's settlement proves the fence covered every delivery,
+not that each delivery left this process. A publish that times out returns
+while the broker connection may still hold the document in its reconnect
+buffer, to be sent when the connection comes back, after the route settled.
+Before enforcement, a delivery whose handoff is not acknowledged keeps the
+route from settling (or the publish moves to a path that confirms it, or
+drops the buffered message on timeout); until then a settled
+DESIRED_CONFIGURATION is not relied on.
+
 LORAWAN covers every type of inbound integration, because a webhook
 `lorawan_downlink` connector may name any of them. The edge agent's command
 inbox is a reviewed exemption: the cloud does not route commands to devices
@@ -568,10 +772,14 @@ Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
+* Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
+* Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Wire authenticated discovery, independent placement mirrors and renewal on every delivery and refresh path. Qualify the complete inventory through replacement and retirement before enabling. A non-home database still needs per-shard purge and migration guarantees.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
 * Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
+* **Publisher clearance blocker: broker generations before the first look.** The two looks show that a dead publisher has no connection to the servers running now. They do not show which servers ran while it was alive. If a broker pod was replaced before the first look, a message that the publisher handed to the old server has no evidence here. Record the broker's StatefulSet, pod and server identities when a publisher registers, and require either the same servers at clearance or proof that the old one ended and its streams were taken over. Nothing in this build clears a row in production, so no row can be lost to this yet.
+* **Publisher clearance blocker: a dedicated observer login.** The route, gateway and leaf reports are granted to the shared broker system login. device-management uses it for the scan, and event-sources uses the same login, so it can read those reports too while the census is on. Give the scan its own system-account user with only these requests, and remove them from the shared login, before clearance is wired to an operator action.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.

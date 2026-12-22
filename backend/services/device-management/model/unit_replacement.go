@@ -309,10 +309,15 @@ func retryUnitWrite(ctx context.Context, withdrawal bool, run func() error) erro
 		if withdrawal && errors.Is(err, errOwnersMoved) {
 			continue
 		}
-		if !errors.Is(err, errDevicesBusy) && !rdb.IsLockNotAvailable(err) && !rdb.IsDeadlock(err) {
+		switch {
+		case errors.Is(err, ErrDeviceRouteBusy):
+			return err // it has its own code, and waited its own bound already
+		case errors.Is(err, errDevicesBusy), errors.Is(err, errDeviceBusy), errors.Is(err, errDeviceOfTypeBusy):
+		case rdb.IsLockContention(err):
+			err = errDevicesBusy
+		default:
 			return err
 		}
-		err = errDevicesBusy
 	}
 	return err
 }
@@ -335,6 +340,9 @@ func boundedUnitWrite(tx *gorm.DB, write func() error) error {
 	return fleetSetLockTimeout(tx, previous)
 }
 
+// unitWaitLimit is that bound. A variable for tests.
+var unitWaitLimit = "100ms"
+
 // boundUnitWaits applies that bound to the rest of the transaction and returns the setting it
 // replaced (empty where the database has none).
 func boundUnitWaits(tx *gorm.DB) (previous string, err error) {
@@ -344,9 +352,9 @@ func boundUnitWaits(tx *gorm.DB) (previous string, err error) {
 	if err := tx.Raw("SELECT current_setting('lock_timeout')").Scan(&previous).Error; err != nil {
 		return "", err
 	}
-	return previous, tx.Exec(`SELECT set_config('lock_timeout', '100ms', true)
+	return previous, tx.Exec(`SELECT set_config('lock_timeout', ?, true)
  WHERE current_setting('lock_timeout')::interval = interval '0'
-    OR current_setting('lock_timeout')::interval > interval '100ms'`).Error
+    OR current_setting('lock_timeout')::interval > ?::interval`, unitWaitLimit, unitWaitLimit).Error
 }
 
 // Lock hierarchy (containment) or profiles (by ID) first, then devices

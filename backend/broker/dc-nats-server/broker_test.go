@@ -363,3 +363,14 @@ func TestMetricsExposition(t *testing.T) {
 		t.Errorf("labelValue = %q", got)
 	}
 }
+
+func TestBrokerPodUID(t *testing.T) {
+	for _, uid := range []string{"", "projected"} {
+		t.Setenv("DC_BROKER_POD_UID", uid)
+		opts := &server.Options{Metadata: map[string]string{"dc_pod_uid": "configured", "other": "keep"}}
+		prepareOptions(opts)
+		if opts.Metadata["dc_pod_uid"] != uid || opts.Metadata["other"] != "keep" {
+			t.Fatal(opts.Metadata)
+		}
+	}
+}

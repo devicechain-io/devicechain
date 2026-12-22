@@ -193,7 +193,8 @@ func (api *Api) CreateArea(ctx context.Context, request *AreaCreateRequest) (*Ar
 		MetadataEntity: rdb.MetadataEntity{
 			Metadata: metadataJSON,
 		},
-		AreaType: atmatches[0],
+		AreaTypeId: atmatches[0].ID,
+		AreaType:   atmatches[0],
 	}
 	if request.BoundaryFenceToken != nil {
 		created.BoundaryFenceToken = rdb.NullStrOf(request.BoundaryFenceToken)
@@ -207,7 +208,9 @@ func (api *Api) CreateArea(ctx context.Context, request *AreaCreateRequest) (*Ar
 				return err
 			}
 		}
-		if err := tx.Create(created).Error; err != nil {
+		// Never the association: the parent was read before this write, and saving it back would
+		// insert it again if it was deleted meanwhile.
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
 			return err
 		}
 		change, err = api.enrollNewEntitiesOnTx(ctx, tx, "area", []uint{created.ID})

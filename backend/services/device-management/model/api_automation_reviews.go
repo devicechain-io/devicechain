@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Defaults apply to profiles without a stored protection policy.
@@ -267,7 +268,32 @@ func (api *Api) RunAutomationReview(ctx context.Context, person actiongate.Appro
 		return nil, err
 	}
 	r.Token = "acr_" + strings.TrimPrefix(token, actiongate.TokenPrefix)
-	if err := api.RDB.DB(ctx).Create(r).Error; err != nil {
+	// The comparison above ran outside any lock and can take a while. The review names its
+	// profile and baseline activation with no foreign key, so the write holds the profile FOR
+	// SHARE from a recheck by id to its commit (lockDeviceProfileForReference): a profile delete
+	// that committed meanwhile is not found here and rolls the review back, and one that starts
+	// now waits for this write and then removes the review with the profile's other unconsumed
+	// reviews. The profile is taken after the insert, as for a definition create. The baseline is
+	// then looked for again: activations are deleted only with their profile, but a pod of the
+	// previous release can write a deleted profile back under its id without them.
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit(clause.Associations).Create(r).Error; err != nil {
+			return err
+		}
+		if err := lockDeviceProfileForReference(tx, profile.ID, profile.Token); err != nil {
+			return err
+		}
+		var baselines int64
+		if err := tx.Model(&DeviceProfileActivation{}).Where("id = ? AND device_profile_id = ?", activation.ID, profile.ID).
+			Count(&baselines).Error; err != nil {
+			return err
+		}
+		if baselines == 0 {
+			return reviewRefusal("REVIEW_STALE_BASELINE_CHANGED", "the baseline activation was removed while the review ran; run the review again")
+		}
+		return nil
+	}, readCommittedTx(db)...); err != nil {
 		if conflict.Is(err) {
 			prior, readErr := api.reviewByRequest(ctx, in.RequestId)
 			if readErr != nil {

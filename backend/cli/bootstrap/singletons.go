@@ -502,6 +502,10 @@ func stepCheckClusterSingletons(ctx context.Context, st *State) error {
 			out(ctx).wouldDo(fmt.Sprintf("render the values overlay -- the check did not pass (%v), and "+
 				"a real run would stop here", err))
 		}
+		if err := precheckPublisherCensus(ctx, st); err != nil {
+			out(ctx).wouldDo(fmt.Sprintf("check the Kubernetes version for the claim readiness census -- the check did not pass (%v), and "+
+				"a real run would stop here", err))
+		}
 		if err := precheckObjectStore(ctx, st); err != nil {
 			out(ctx).wouldDo(fmt.Sprintf("check the s3 credentials Secret -- the check did not pass (%v), and "+
 				"a real run would stop here", err))
@@ -549,6 +553,9 @@ func stepCheckClusterSingletons(ctx context.Context, st *State) error {
 	}
 	// The operator's tuning, rendered with the chart while nothing has been written.
 	if err := precheckValuesOverlay(ctx, st); err != nil {
+		return err
+	}
+	if err := precheckPublisherCensus(ctx, st); err != nil {
 		return err
 	}
 	// A bootstrap composes the instance from its flags, so one given no Sparkplug sources over an

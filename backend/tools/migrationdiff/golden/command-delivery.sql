@@ -52,6 +52,10 @@ ALTER TABLE ONLY "command-delivery".command_shadow_boots
  ADD CONSTRAINT command_shadow_boots_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_observations
  ADD CONSTRAINT command_shadow_observations_pkey PRIMARY KEY (boot_id);
+ALTER TABLE ONLY "command-delivery".command_shadow_publishers
+ ADD CONSTRAINT command_shadow_publishers_pkey PRIMARY KEY (boot_id);
+ALTER TABLE ONLY "command-delivery".command_shadow_publishers
+ ADD CONSTRAINT shadow_publisher_boot FOREIGN KEY (boot_id) REFERENCES "command-delivery".command_shadow_boots(boot_id) ON DELETE CASCADE;
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
@@ -124,6 +128,16 @@ BEGIN
  END IF;
  IF held IS NOT NULL THEN
  RAISE EXCEPTION 'DISPATCH_ATTEMPT_UNRESOLVED: request %', held USING ERRCODE = '40001';
+ END IF;
+ RETURN OLD;
+END;
+$$;
+CREATE FUNCTION "command-delivery".dc_protect_publisher() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'UPDATE' OR EXISTS (SELECT FROM "command-delivery".command_shadow_boots WHERE boot_id=OLD.boot_id) THEN
+ RAISE EXCEPTION 'immutable publisher identity';
  END IF;
  RETURN OLD;
 END;
@@ -821,6 +835,16 @@ CREATE TABLE "command-delivery".command_shadow_observations (
  tenant_id character varying(128),
  CONSTRAINT shadow_observation_instance CHECK ((tenant_id IS NULL))
 );
+CREATE TABLE "command-delivery".command_shadow_publishers (
+ boot_id text NOT NULL,
+ pod_uid text NOT NULL,
+ node_uid text NOT NULL,
+ container_id text NOT NULL,
+ container_started_at timestamp with time zone NOT NULL,
+ process_started_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT shadow_publisher_instance CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1117,6 +1141,7 @@ CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "comman
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_dispatch_reservations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
+CREATE TRIGGER dc_protect_publisher BEFORE DELETE OR UPDATE ON "command-delivery".command_shadow_publishers FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_publisher();
 CREATE TRIGGER dc_require_control_batch_enqueue AFTER INSERT ON "command-delivery".command_batches REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER dc_require_control_enqueue AFTER INSERT ON "command-delivery".commands REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 CREATE TRIGGER seal_usage_commands BEFORE UPDATE OF sealed_through ON "command-delivery".usage_command_coverage FOR EACH ROW EXECUTE FUNCTION "command-delivery".seal_usage_commands();

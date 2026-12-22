@@ -131,14 +131,30 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		ModelName:           rdb.NullStrOf(request.Model),
 		CommandChannel:      commandChannel,
 	}
-	if attributeClaimsEnabled && commandChannel.String == CommandChannelHTTPPull {
+	if commandChannel.String == CommandChannelHTTPPull && (attributeClaimsEnabled || routeExclusionEnabled) {
 		db := api.RDB.DB(ctx)
 		err = db.Transaction(func(tx *gorm.DB) error {
-			if err := api.requireShadowRoute(tx); err != nil {
+			if err := fenceDeviceRoute(tx, RouteHTTPPull); err != nil {
+				return err
+			}
+			if attributeClaimsEnabled {
+				if err := api.requireShadowRoute(tx); err != nil {
+					return err
+				}
+			}
+			if err := lockAdoptedProfile(tx, profileId, request.ProfileToken); err != nil {
 				return err
 			}
 			return tx.Create(created).Error
-		}, attributeActivationTx(db, true)...)
+		}, fencedTxOptions(db, attributeClaimsEnabled)...)
+	} else if profileId != nil {
+		db := api.RDB.DB(ctx)
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := lockAdoptedProfile(tx, profileId, request.ProfileToken); err != nil {
+				return err
+			}
+			return tx.Create(created).Error
+		}, readCommittedTx(db)...)
 	} else {
 		err = api.RDB.DB(ctx).Create(created).Error
 	}
@@ -146,6 +162,71 @@ func (api *Api) CreateDeviceType(ctx context.Context, request *DeviceTypeCreateR
 		return nil, err
 	}
 	return created, nil
+}
+
+// lockAdoptedProfile holds the profile a device type is about to name FOR SHARE until the
+// write commits (lockDeviceProfileForReference). device_types.profile_id is not a foreign key,
+// and the profile was resolved before this transaction: without the lock a profile delete could
+// count no type naming it, and commit, in between, and the type would be written naming a
+// profile that is gone. The delete takes the profile FOR NO KEY UPDATE before it counts, so it
+// waits for this write and then sees the type (ErrEntityInUse), or the write finds the profile
+// gone (not found). A nil id adopts no profile and locks nothing.
+func lockAdoptedProfile(tx *gorm.DB, profileID *uint, token *string) error {
+	if profileID == nil {
+		return nil
+	}
+	named := ""
+	if token != nil {
+		named = strings.TrimSpace(*token)
+	}
+	return lockDeviceProfileForReference(tx, *profileID, named)
+}
+
+// ErrDeviceTypeProfileMoved is a re-point of a device type whose profile another request changed
+// after this one read it. Nothing was written; reread the type and retry.
+var ErrDeviceTypeProfileMoved = rdb.NewStaleWriteError("device type")
+
+// ErrDeviceTypeMoved is a re-type of a device whose type, or whose type's profile, another
+// request changed after this one read it. Nothing was written; reread the device and retry.
+var ErrDeviceTypeMoved = rdb.NewStaleWriteError("device")
+
+// pinDeviceTypeProfile holds the device type FOR SHARE and requires it still to name profile,
+// the one the caller has already locked. A device re-type locks the old type's profile in the
+// review guard and then lets the device trigger look that profile up again from the type; were
+// the type re-pointed in between, the trigger would ask for a profile this transaction never
+// ordered while it holds the device, which a concurrent re-point can hold while it waits for
+// the device. Holding the type keeps the profile the trigger finds the one already locked, in
+// the order a re-point takes them (profile, type, device).
+func pinDeviceTypeProfile(tx *gorm.DB, typeID uint, profile *uint) error {
+	var pinned []DeviceType
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "profile_id").
+		Where("id = ?", typeID).Find(&pinned).Error; err != nil {
+		return err
+	}
+	if len(pinned) == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	if !uintPtrEqual(pinned[0].ProfileId, profile) {
+		return ErrDeviceTypeMoved
+	}
+	return nil
+}
+
+// retypeSourceGone turns a source type that is not found into ErrDeviceTypeMoved when the device
+// is still there on another type: another request moved it and the emptied type was deleted, so
+// what the caller named exists and a retry can succeed. Any other error is returned as it is.
+func retypeSourceGone(tx *gorm.DB, deviceID, oldTypeID uint, err error) error {
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var current []Device
+	if readErr := tx.Select("id", "device_type_id").Where("id = ?", deviceID).Find(&current).Error; readErr != nil {
+		return readErr
+	}
+	if len(current) == 1 && current[0].DeviceTypeId != oldTypeID {
+		return ErrDeviceTypeMoved
+	}
+	return err
 }
 
 // Update an existing device type, applying only the fields the caller actually
@@ -246,7 +327,11 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 	if request.SemanticTypes.Set {
 		assignments["semantic_types"] = semanticTypes
 	}
-	repointed := !uintPtrEqual(oldProfileId, profileId)
+	// Only a real re-point writes the column; guardProfileBreakGlass then locks the old and the new
+	// profile before the write, and refuses a profile that is gone. A restated profile writes
+	// nothing: the id resolved before this transaction may name a profile another writer has since
+	// re-pointed the type off, and a delete may have removed since.
+	repointed := request.ProfileToken.Set && !uintPtrEqual(oldProfileId, profileId)
 	if repointed {
 		assignments["profile_id"] = profileId
 	}
@@ -260,22 +345,24 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		return found, nil
 	}
 
-	checkRoute := attributeClaimsEnabled && request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull
+	onChannel := request.CommandChannel.Set && commandChannel.String == CommandChannelHTTPPull
 	db := api.RDB.DB(ctx)
+	var txOptions []*sql.TxOptions
+	if onChannel {
+		txOptions = fencedTxOptions(db, attributeClaimsEnabled)
+	}
 	err = unitTransaction(db, func(tx *gorm.DB) error {
-		if checkRoute {
-			if err := api.requireShadowRoute(tx); err != nil {
+		if onChannel {
+			if err := fenceDeviceRoute(tx, RouteHTTPPull); err != nil {
 				return err
+			}
+			if attributeClaimsEnabled {
+				if err := api.requireShadowRoute(tx); err != nil {
+					return err
+				}
 			}
 		}
 		if repointed {
-			// Refresh the source by immutable ID on every attempt. The
-			// trigger must never discover an unguarded OLD after we lock the type.
-			var current DeviceType
-			if err := tx.Select("profile_id").First(&current, found.ID).Error; err != nil {
-				return err
-			}
-			oldProfileId := current.ProfileId
 			var ids []uint
 			if oldProfileId != nil {
 				ids = append(ids, *oldProfileId)
@@ -283,47 +370,80 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 			if profileId != nil {
 				ids = append(ids, *profileId)
 			}
-			if err := api.guardProfileBreakGlass(ctx, tx, ids, "REPOINT_TYPE", found.Token, breakGlassReason); err != nil {
+			// The old profile may be gone (a reference dangling from an earlier release): moving
+			// off it is how that is repaired.
+			var gone uint
+			if oldProfileId != nil {
+				gone = *oldProfileId
+			}
+			if err := api.guardProfileBreakGlassFrom(ctx, tx, ids, gone, "REPOINT_TYPE", found.Token, breakGlassReason); err != nil {
 				return err
 			}
-			// FOR UPDATE conflicts with FK KEY SHARE, including v1.18
-			// inserts/retypes. No new member can commit until the stamp is done.
-			var locked DeviceType
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).First(&locked, found.ID).Error; err != nil {
+			// The join fence. FOR UPDATE conflicts with the KEY SHARE a device's foreign key takes,
+			// a v1.18 insert or re-type included, so no device joins the type before this commits.
+			// NOWAIT because profiles are held; the attempt starts again (errDevicesBusy).
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Select("id").First(&DeviceType{}, found.ID).Error; err != nil {
 				return err
-			}
-			if !uintPtrEqual(locked.ProfileId, oldProfileId) {
-				return errDevicesBusy
 			}
 		}
+		// A copy: a refused attempt must not leave its values in found.
 		row := *found
-		res := rdb.AdvancingFrom(tx, found.UpdatedAt).Model(&row).Omit(clause.Associations).
-			Where("id = ?", found.ID).Updates(assignments)
+		update := rdb.AdvancingFrom(tx, found.UpdatedAt).Model(&row).Omit(clause.Associations).Where("id = ?", found.ID)
+		if repointed {
+			// Only from the profile the guard above locked. The review trigger locks the type's
+			// actual old profile FOR SHARE once it holds the type row; if another re-point moved
+			// the type since it was read, that profile is one this transaction never ordered,
+			// which a concurrent re-point can hold while it waits for the type. Matching nothing
+			// leaves the trigger unfired, and the caller rereads.
+			if oldProfileId == nil {
+				update = update.Where("profile_id IS NULL")
+			} else {
+				update = update.Where("profile_id = ?", *oldProfileId)
+			}
+		}
+		res := update.Updates(assignments)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
+			if repointed {
+				var current []DeviceType
+				if err := tx.Select("id").Where("id = ?", found.ID).Find(&current).Error; err != nil {
+					return err
+				}
+				if len(current) == 1 {
+					return ErrDeviceTypeProfileMoved
+				}
+			}
 			return gorm.ErrRecordNotFound
 		}
 		if !repointed {
 			return nil
 		}
-		// A legacy writer or purge can already own any member, even
-		// the first. Never wait for it while holding the parents.
-		var locked []uint
-		if err := tx.Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).
-			Where("device_type_id = ?", found.ID).Order("id").Pluck("id", &locked).Error; err != nil {
-			return err
+		// A re-point moves every device of the type onto another profile, so each one's
+		// membership begins NOW — stored in the same transaction as the re-point, because the
+		// roster facts below and the detection engine's reconcile both read it back
+		// (rosterEntries). UpdateColumn, not Update: a membership change is not an edit of the
+		// device, so its updated_at stays.
+		//
+		// The type is held here, and a tenant purge or a unit writer takes a device before it
+		// needs the type or another device. So no device is waited for: one statement takes them
+		// all NOWAIT in id order and stamps exactly those it took. None can join meanwhile: the
+		// fence above refuses the reference to the type.
+		held := tx.Model(&Device{}).Select("id").Where("device_type_id = ?", found.ID).Order("id").
+			Clauses(clause.Locking{Strength: "NO KEY UPDATE", Options: "NOWAIT"})
+		err := tx.Model(&Device{}).Where("id IN (?)", held).
+			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
+		if rdb.IsLockNotAvailable(err) {
+			return errDeviceOfTypeBusy
 		}
-		// One membership instant across all batches. Keep updated_at
-		// unchanged and never extend the write beyond the checked rows.
-		at := time.Now().UTC().Truncate(time.Microsecond)
-		return rdb.ForEachKeyBatch(locked, func(batch []uint) error {
-			return tx.Model(&Device{}).Where("id IN ? AND device_type_id = ?", batch, found.ID).UpdateColumn("expected_since", at).Error
-		})
-	}, attributeActivationTx(db, checkRoute)...)
+		return err
+	}, txOptions...)
+	if errors.Is(err, errDevicesBusy) {
+		return nil, ErrDeviceTypeProfileMoved
+	}
 	if err != nil {
-		return nil, mapAutomationReviewGuard(err)
+		return nil, staleOnConflict(mapAutomationReviewGuard(err), ErrDeviceTypeProfileMoved)
 	}
 	// Re-roster POST-COMMIT when the type's adopted profile changed (ADR-051 slice 4c-2):
 	// re-pointing a type's profile silently re-binds EVERY device of that type, so the
@@ -463,6 +583,7 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 		MetadataEntity: rdb.MetadataEntity{
 			Metadata: metadataJSON,
 		},
+		DeviceTypeId:    matches[0].ID,
 		DeviceType:      matches[0],
 		DisabledAt:      disabledAtOnCreate(request.Enabled, time.Now()),
 		StateGeneration: newStateGeneration(),
@@ -497,8 +618,13 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 		if err := api.checkDeviceTokenOnTx(tx, "", created.Token, generation, ""); err != nil {
 			return err
 		}
-		gatewayId, err := gatewayForNewDevice(tx, created.Token, request.GatewayToken, profileID != 0)
-		if err != nil {
+		// Bounded: a token recovery holds the token's tombstone by now, and a tenant purge locks
+		// the devices before it deletes tombstones.
+		var gatewayId *uint
+		if err := boundedUnitWrite(tx, func() (err error) {
+			gatewayId, err = gatewayForNewDevice(tx, created.Token, request.GatewayToken, profileID != 0)
+			return err
+		}); err != nil {
 			return err
 		}
 		if gatewayId != nil {
@@ -508,7 +634,10 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 			gatewayID = *gatewayId
 		}
 		created.GatewayId = gatewayId
-		if err := boundedUnitWrite(tx, func() error { return tx.Create(created).Error }); err != nil {
+		// The type was read before this transaction, so the association is a copy: written
+		// back, a type deleted meanwhile would be inserted again, past every check a type write
+		// makes. The foreign key refuses the device instead.
+		if err := boundedUnitWrite(tx, func() error { return tx.Omit(clause.Associations).Create(created).Error }); err != nil {
 			return mapTokenQuarantineError(created.Token, err)
 		}
 		// The aliases land with the device or not at all: an alias another device holds fails
@@ -1010,6 +1139,7 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	}
 
 	updated := matches[0]
+	oldTypeId := updated.DeviceTypeId
 
 	// The type hop resolves BEFORE anything is written, so an unknown device type
 	// refuses the WHOLE update rather than applying the fields it liked first. The
@@ -1078,12 +1208,9 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	// roster nudge and the configuration resend are, and the next reconcile repairs them.
 	toggled := disabledAt.Valid != updated.DisabledAt.Valid
 	updated.DisabledAt = disabledAt
-	if retyped || toggled {
-		// The membership of the (possibly new) profile begins now, and it is STORED with the
-		// re-type or the toggle: the roster fact below and the detection engine's reconcile both
-		// read it back. After an enable it is the base of a fresh grace window.
-		updated.ExpectedSince = sql.NullTime{Time: nextMembershipInstant(updated, now), Valid: true}
-	}
+	// After a re-type or a toggle the membership of the (possibly new) profile begins now, and it
+	// is STORED with it, by the transaction below: the roster fact and the detection engine's
+	// reconcile both read it back. After an enable it is the base of a fresh grace window.
 
 	// expected_since is written only by a re-type or an enable/disable. Otherwise it is omitted, because
 	// `updated` was loaded before this Save: writing it whole would let an edit racing a
@@ -1120,9 +1247,6 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	if retyped {
 		assignments["device_type_id"] = updated.DeviceTypeId
 	}
-	if retyped || toggled {
-		assignments["expected_since"] = updated.ExpectedSince
-	}
 	if request.Enabled.Set {
 		assignments["disabled_at"] = updated.DisabledAt
 		assignments["state_generation"] = gorm.Expr("COALESCE(state_generation, 0) + 1")
@@ -1132,45 +1256,39 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 	storedDisabled := false
 	if err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
 		if retyped && !api.skipReviewGuardForOldPodTest {
-			// Resolve the actual source anew after a lost race. Lock
-			// profiles before types and the device last, like the trigger.
-			var source Device
-			if err := tx.Select("device_type_id").First(&source, updated.ID).Error; err != nil {
-				return err
-			}
 			var oldType DeviceType
-			if err := tx.First(&oldType, source.DeviceTypeId).Error; err != nil {
-				return err
+			if err := tx.First(&oldType, oldTypeId).Error; err != nil {
+				return retypeSourceGone(tx, updated.ID, oldTypeId, err)
 			}
 			if oldType.ProfileId != nil {
-				if err := api.guardProfileBreakGlass(ctx, tx, []uint{*oldType.ProfileId}, "MOVE_DEVICE", updated.Token, breakGlassReason); err != nil {
+				// The profile may be gone: the type was re-pointed since and the profile deleted,
+				// which the pin below refuses as stale, or the type names a dead profile, which
+				// must not keep its devices.
+				if err := api.guardProfileBreakGlassFrom(ctx, tx, []uint{*oldType.ProfileId}, *oldType.ProfileId, "MOVE_DEVICE", updated.Token, breakGlassReason); err != nil {
 					return err
 				}
 			}
-			var types []DeviceType
-			if err := tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).Where("id IN ?", []uint{source.DeviceTypeId, updated.DeviceTypeId}).Order("id").Find(&types).Error; err != nil {
+			if err := pinDeviceTypeProfile(tx, oldTypeId, oldType.ProfileId); err != nil {
+				return retypeSourceGone(tx, updated.ID, oldTypeId, err)
+			}
+			// The device comes after the type, and a tenant purge takes them the other way round.
+			if err := lockHeldParentRow[Device](tx, updated.ID, "NO KEY UPDATE", errDeviceBusy); err != nil {
 				return err
-			}
-			for _, typ := range types {
-				if typ.ID == source.DeviceTypeId && !uintPtrEqual(typ.ProfileId, oldType.ProfileId) {
-					return errDevicesBusy
-				}
-			}
-			if len(types) != 2 {
-				if source.DeviceTypeId == updated.DeviceTypeId {
-					return rdb.NewStaleWriteError("device")
-				}
-				return gorm.ErrRecordNotFound
-			}
-			var locked Device
-			if err := tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).First(&locked, updated.ID).Error; err != nil {
-				return err
-			}
-			if locked.DeviceTypeId != source.DeviceTypeId {
-				return errDevicesBusy
 			}
 		}
 
+		if retyped || toggled {
+			// The membership instant is taken here, on every attempt and with the device held: an
+			// instant from before a wait or a retry could be older than one another re-type or
+			// toggle committed meanwhile, and event-processing would ignore this one's roster fact.
+			var held Device
+			if err := tx.Clauses(clause.Locking{Strength: unitLockStrength}).Select("id", "created_at", "expected_since").
+				First(&held, updated.ID).Error; err != nil {
+				return err
+			}
+			updated.ExpectedSince = sql.NullTime{Time: nextMembershipInstant(&held, time.Now()), Valid: true}
+			assignments["expected_since"] = updated.ExpectedSince
+		}
 		if len(assignments) == 0 && aliasesSet {
 			// No UPDATE takes the device row's lock, and the alias replacement is serialized by it.
 			if err := lockDeviceRow(tx, updated.ID); err != nil {
@@ -1180,14 +1298,30 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 		if len(assignments) != 0 {
 			write := func() error {
 				row := *updated
-				res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(&row).Omit(clause.Associations).Where("id = ?", updated.ID).Updates(assignments)
+				update := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(&row).Omit(clause.Associations).
+					Where("id = ?", updated.ID)
+				if retyped {
+					// Only from the type pinned above: the device trigger looks the profile up from the
+					// device's actual old type, and one another re-type moved it to is not pinned.
+					update = update.Where("device_type_id = ?", oldTypeId)
+				}
+				res := update.Updates(assignments)
 				if res.Error != nil {
 					return res.Error
 				}
-				if res.RowsAffected == 0 {
-					return gorm.ErrRecordNotFound
+				if res.RowsAffected != 0 {
+					return nil
 				}
-				return nil
+				if retyped {
+					var current []Device
+					if err := tx.Select("id").Where("id = ?", updated.ID).Find(&current).Error; err != nil {
+						return err
+					}
+					if len(current) == 1 {
+						return ErrDeviceTypeMoved
+					}
+				}
+				return gorm.ErrRecordNotFound
 			}
 			if retyped || request.ExternalId.Set {
 				if err := boundedUnitWrite(tx, write); err != nil {
@@ -1226,7 +1360,7 @@ func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceU
 		}
 		return boundedUnitWrite(tx, func() error { return replaceAliasesOnTx(tx, updated.ID, aliases) })
 	}); err != nil {
-		return nil, mapAutomationReviewGuard(err)
+		return nil, staleOnConflict(mapAutomationReviewGuard(err), errDeviceBusy)
 	}
 	if err := api.evictAndDrainDevice(ctx, updated, storedDisabled); err != nil {
 		return updated, err

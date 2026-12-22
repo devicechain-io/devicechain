@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -18,13 +19,18 @@ import (
 )
 
 func TestShadowBrokerReal(t *testing.T) {
-	f := newX509Fixture(t)
+	f := newX509FixtureWith(t, fixtureOpts{brokerPodUID: "uid"})
 	conn, err := nats.Connect(f.srv.ClientURL(), nats.UserInfo(natsauth.ServiceUser, f.creds.ServicePassword), nats.Name("command-delivery/boot-long"))
 	require.NoError(t, err)
 	defer conn.Close()
 	for _, id := range []string{"boot", "boot-long"} {
 		look := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: id}, LookID: "attempt"}
-		out, err := f.resp.ObserveShadowBoot(t.Context(), look, 1)
+		out, err := f.resp.ObserveShadowBoot(t.Context(), look, map[string]string{"dc-nats-0": "uid"})
+		if id == "boot-long" {
+			require.ErrorContains(t, err, "disconnect")
+			require.Empty(t, out.Servers)
+			continue
+		}
 		require.NoError(t, err)
 		require.Equal(t, look.LookID, out.LookID)
 		require.Equal(t, id, out.BootID)
@@ -41,7 +47,7 @@ func TestShadowBrokerPages(t *testing.T) {
 	id, err := key.PublicKey()
 	require.NoError(t, err)
 	look := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "boot"}, LookID: "look"}
-	for _, fault := range []string{"", "timeout", "malformed", "error", "envelope", "identity", "renamed", "offset", "limit", "missing total", "count", "empty", "truncated", "repeated", "zero CID"} {
+	for _, fault := range []string{"", "timeout", "malformed", "error", "envelope", "identity", "renamed", "pod replaced", "unmarked", "offset", "limit", "missing total", "count", "empty", "truncated", "repeated", "zero CID"} {
 		t.Run("last page "+fault, func(t *testing.T) {
 			calls := 0
 			request := func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
@@ -56,7 +62,7 @@ func TestShadowBrokerPages(t *testing.T) {
 				for i := q.Offset; i < min(q.Offset+q.Limit, 258); i++ {
 					rows = append(rows, map[string]any{"cid": i + 1})
 				}
-				s := map[string]any{"id": id, "name": "dc-nats-0"}
+				s := map[string]any{"id": id, "name": "dc-nats-0", "metadata": map[string]string{"dc_pod_uid": "uid"}}
 				d := map[string]any{"server_id": id, "offset": q.Offset, "limit": 256, "total": 258, "num_connections": len(rows), "connections": rows}
 				reply := map[string]any{"server": s, "data": d}
 				if q.Offset > 0 {
@@ -72,6 +78,10 @@ func TestShadowBrokerPages(t *testing.T) {
 						s["id"] = "other"
 					case "identity":
 						d["server_id"] = "other"
+					case "pod replaced":
+						s["metadata"] = map[string]string{"dc_pod_uid": "next"}
+					case "unmarked":
+						delete(s, "metadata")
 					case "renamed":
 						s["name"] = "new"
 					case "offset":
@@ -110,7 +120,7 @@ func TestShadowBrokerPages(t *testing.T) {
 				require.Empty(t, got.Servers)
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, cj.ShadowServerObservation{ID: id, Connections: 258, Absent: false}, got.Servers["dc-nats-0"])
+				require.Equal(t, cj.ShadowServerObservation{ID: id, PodUID: "uid", Connections: 258, Absent: false}, got.Servers["dc-nats-0"])
 			}
 		})
 	}
@@ -151,7 +161,7 @@ func (s *churningServer) request(id string, target uint64) connzRequest {
 			}
 			rows = append(rows, row)
 		}
-		b, err := json.Marshal(map[string]any{"server": map[string]any{"id": id, "name": "dc-nats-0"},
+		b, err := json.Marshal(map[string]any{"server": map[string]any{"id": id, "name": "dc-nats-0", "metadata": map[string]string{"dc_pod_uid": "uid"}},
 			"data": map[string]any{"server_id": id, "offset": q.Offset, "limit": q.Limit, "total": len(s.open), "num_connections": len(rows), "connections": rows}})
 		s.calls++
 		if s.step != nil {
@@ -239,4 +249,168 @@ func TestShadowBrokerChurn(t *testing.T) {
 	fast.step = func(s *churningServer, _ int) { s.replace(4000) }
 	_, err = walk(fast)
 	require.ErrorContains(t, err, "too fast")
+}
+
+func TestDirectShadowMembership(t *testing.T) {
+	ids := make([]string, 3)
+	for i := range ids {
+		k, err := nkeys.CreateServer()
+		require.NoError(t, err)
+		ids[i], err = k.PublicKey()
+		require.NoError(t, err)
+	}
+	l := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "boot"}, LookID: "look"}
+	for _, fault := range []string{"", "missing", "extra", "duplicate", "invalid ID", "partition", "no servers", "wrong server", "wrong data", "wrong UID", "old pod", "error", "no response", "no leaf count", "no leaf list", "leaf", "leaf count", "gateway", "inbound", "outbound", "missing gateway", "missing routes", "partial routes", "no count", "external", "unknown peer", "self", "split", "wrong peer name", "changed name", "replaced", "leaf after", "post failed", "duplicate UID", "wrong ordinal", "connz UID", "connz name", "connz swapped", "live"} {
+		t.Run(fault, func(t *testing.T) {
+			pods := map[string]string{"dc-nats-0": "a", "dc-nats-1": "b"}
+			names := []string{"dc-nats-0", "dc-nats-1"}
+			if fault == "duplicate UID" {
+				pods[names[1]] = "a"
+			}
+			if fault == "wrong ordinal" {
+				delete(pods, names[1])
+				names[1] = "dc-nats-2"
+				pods[names[1]] = "b"
+			}
+			members := slices.Clone(ids[:2])
+			calls := 0
+			gather := func(context.Context) ([]string, error) {
+				calls++
+				switch fault {
+				case "missing":
+					return ids[:1], nil
+				case "extra":
+					return ids, nil
+				case "duplicate":
+					return []string{ids[0], ids[0]}, nil
+				case "invalid ID":
+					return []string{"invalid", ids[1]}, nil
+				case "partition":
+					return nil, errors.New("partition")
+				case "no servers":
+					clear(pods)
+					return nil, nil
+				case "replaced":
+					if calls == 2 {
+						members[0] = ids[2]
+					}
+				case "post failed":
+					if calls == 2 {
+						return nil, errors.New("partition")
+					}
+				}
+				return members, nil
+			}
+			request := func(_ context.Context, subject string, _ []byte) (*nats.Msg, error) {
+				parts := strings.Split(subject, ".")
+				kind, id := parts[4], parts[3]
+				i := slices.Index(members, id)
+				require.GreaterOrEqual(t, i, 0)
+				name := names[i]
+				metadata := map[string]string{"dc_pod_uid": pods[name]}
+				server := map[string]any{"id": id, "name": name, "metadata": metadata}
+				data := map[string]any{"server_id": id}
+				reply := map[string]any{"server": server, "data": data}
+				switch kind {
+				case "LEAFZ":
+					data["leafnodes"], data["leafs"] = 0, []any{}
+					switch fault {
+					case "no response":
+						return nil, errors.New("denied")
+					case "wrong server":
+						server["id"] = ids[2]
+					case "wrong data":
+						data["server_id"] = ids[2]
+					case "wrong UID":
+						metadata["dc_pod_uid"] = "other"
+					case "old pod":
+						delete(server, "metadata")
+					case "error":
+						reply["error"] = map[string]int{"code": 403}
+					case "leaf":
+						data["leafs"] = []any{1}
+					case "leaf count":
+						data["leafnodes"] = 1
+					case "leaf after":
+						if calls == 2 {
+							data["leafnodes"] = 1
+						}
+					case "no leaf count":
+						delete(data, "leafnodes")
+					case "no leaf list":
+						delete(data, "leafs")
+					}
+				case "GATEWAYZ":
+					data["outbound_gateways"], data["inbound_gateways"] = map[string]any{}, map[string]any{}
+					switch fault {
+					case "inbound":
+						data["inbound_gateways"] = map[string]any{"external": 1}
+					case "outbound":
+						data["outbound_gateways"] = map[string]any{"external": 1}
+					case "gateway":
+						data["name"] = "external"
+					case "missing gateway":
+						delete(data, "outbound_gateways")
+					case "changed name":
+						server["name"] = names[1-i]
+						metadata["dc_pod_uid"] = pods[names[1-i]]
+					}
+				case "ROUTEZ":
+					route := map[string]string{"remote_id": members[1-i], "remote_name": names[1-i]}
+					data["num_routes"], data["routes"] = 2, []any{route, route}
+					switch fault {
+					case "missing routes":
+						delete(data, "routes")
+					case "no count":
+						delete(data, "num_routes")
+					case "partial routes":
+						data["num_routes"] = 3
+					case "split":
+						data["num_routes"], data["routes"] = 0, []any{}
+					case "self":
+						route["remote_id"] = id
+						route["remote_name"] = name
+					case "external":
+						data["routes"] = []any{route, map[string]string{"remote_id": ids[2], "remote_name": "external"}}
+					case "unknown peer":
+						route["remote_id"] = ids[2]
+						route["remote_name"] = ""
+					case "wrong peer name":
+						route["remote_name"] = "external"
+					}
+				case "CONNZ":
+					data["offset"], data["limit"], data["total"], data["num_connections"] = 0, 256, 1, 1
+					row := map[string]any{"cid": 1}
+					data["connections"] = []any{row}
+					switch fault {
+					case "live":
+						row["name"] = "command-delivery/boot"
+					case "connz UID":
+						metadata["dc_pod_uid"] = "other"
+					case "connz name":
+						server["name"] = "dc-nats-2"
+					case "connz swapped":
+						server["name"] = names[1-i]
+						metadata["dc_pod_uid"] = pods[names[1-i]]
+					}
+				default:
+					t.Fatal(subject)
+				}
+				raw, err := json.Marshal(reply)
+				require.NoError(t, err)
+				return &nats.Msg{Data: raw}, nil
+			}
+			got, err := scanShadowBrokers(t.Context(), l, pods, gather, request)
+			if fault != "" {
+				require.Error(t, err)
+				require.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, calls)
+			require.True(t, got.Direct)
+			require.Equal(t, ids[0], got.Servers[names[0]].ID)
+			require.Equal(t, "b", got.Servers[names[1]].PodUID)
+		})
+	}
 }

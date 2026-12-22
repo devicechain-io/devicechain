@@ -590,6 +590,16 @@ func SysPermissions() Permissions {
 	}
 }
 
+// PublisherCensusPermissions adds only the three topology reports needed
+// alongside CONNZ. ROUTEZ and LEAFZ may expose subscription detail, so dcctl
+// keeps these off the ordinary system login until the census is opted in.
+func PublisherCensusPermissions() Permissions {
+	p := SysPermissions()
+	p.Publish.Allow = sortedCopy(append(p.Publish.Allow,
+		"$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ"))
+	return p
+}
+
 func sortedCopy(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)

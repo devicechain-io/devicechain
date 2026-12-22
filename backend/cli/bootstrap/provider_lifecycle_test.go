@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -177,7 +178,16 @@ func TestProviderLeaseLossDuringRollout(t *testing.T) {
 
 // Every attempt persists just one more Secret, then loses its reply. Reopen
 // from the cluster each time, retaining no holder or local progress.
+// Preparation records a Secret's UID as created (Created) only from the
+// create reply it received. A UID recovered from the cluster after a lost
+// reply never proves creation, so no later rotation may retire it unasked.
 func TestProviderLostSecretReplies(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lost=%v", lost), func(t *testing.T) { testProviderSecretReplies(t, lost) })
+	}
+}
+
+func testProviderSecretReplies(t *testing.T, lost bool) {
 	h := newInstallHarness(t)
 	ctx := t.Context()
 	img, issues := providerInstallImages(StampedReleaseManifest())
@@ -194,7 +204,7 @@ func TestProviderLostSecretReplies(t *testing.T) {
 		obj.UID = types.UID(obj.Name)
 		obj.ResourceVersion = "1"
 		require.NoError(t, h.k.Tracker().Add(obj))
-		if strings.HasPrefix(obj.Name, "sh.helm.release.") {
+		if !lost || strings.HasPrefix(obj.Name, "sh.helm.release.") {
 			return true, obj, nil
 		}
 		return true, nil, errors.New(providerDryRunCanary)
@@ -205,7 +215,11 @@ func TestProviderLostSecretReplies(t *testing.T) {
 	require.NoError(t, r.fence.claim.ReleaseChecked(ctx))
 	_, _, e = providerEscrow(h.o.Escrow, h.o.PassphraseFile, h.p.binding(), true)
 	require.NoError(t, e)
-	for i := 0; i <= len(providerOutputs); i++ {
+	first := 0
+	if !lost {
+		first = len(providerOutputs)
+	}
+	for i := first; i <= len(providerOutputs); i++ {
 		r, e = newProviderRollout(h.o, h.p, h.c, img)
 		require.NoError(t, e)
 		require.NoError(t, r.inspect(ctx))
@@ -222,6 +236,11 @@ func TestProviderLostSecretReplies(t *testing.T) {
 			require.NoError(t, err)
 			for _, name := range providerOutputs {
 				require.Equal(t, types.UID(name), r.fence.lifecycle.state.Objects["Secret/"+name])
+				if lost {
+					require.NotContains(t, r.fence.lifecycle.state.Created, "Secret/"+name, "a recovered UID proves no creation")
+				} else {
+					require.Equal(t, types.UID(name), r.fence.lifecycle.state.Created["Secret/"+name])
+				}
 			}
 		}
 	}

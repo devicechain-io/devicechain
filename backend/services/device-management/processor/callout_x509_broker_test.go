@@ -161,6 +161,7 @@ type x509Fixture struct {
 // fixtureOpts vary the fixture without forking it. The zero value is the SQLite fixture of the
 // pinned-path tests.
 type fixtureOpts struct {
+	brokerPodUID string
 	// tenant is the tenant the fixture creates its device type in; x509Tenant when empty.
 	tenant string
 	// newApi builds the Api over the database to test against; SQLite when nil. The server is
@@ -249,6 +250,10 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		}
 		return strings.Join(out, ", ")
 	}
+	sysAllow := natsauth.SysPublishAllow()
+	if o.brokerPodUID != "" {
+		sysAllow = natsauth.PublisherCensusPermissions().Publish.Allow
+	}
 	conf := filepath.Join(dir, "nats.conf")
 	body := fmt.Sprintf(`
 		port: -1
@@ -265,12 +270,16 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		  auth_callout { issuer: %q, auth_users: [%q, %q], account: "APP" }
 		}
 	`, filepath.Join(dir, "js"), certFile, keyFile, natsauth.ServiceUser, string(serviceHash),
-		natsauth.SysUser, q(natsauth.SysPublishAllow()), q(natsauth.SysSubscribeAllow()),
+		natsauth.SysUser, q(sysAllow), q(natsauth.SysSubscribeAllow()),
 		creds.IssuerPublic, natsauth.ServiceUser, natsauth.SysUser)
 	require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
 	opts, err := natsserver.ProcessConfigFile(conf)
 	require.NoError(t, err)
 	opts.NoLog, opts.NoSigs = true, true
+	if o.brokerPodUID != "" {
+		opts.ServerName = "dc-nats-0"
+		opts.Metadata = map[string]string{"dc_pod_uid": o.brokerPodUID}
+	}
 	// What the DeviceChain broker image does after it reads its configuration: ask a client for a
 	// certificate without requiring one. Without it the broker hands the callout no certificate
 	// at all, and the control below (a token client with no certificate) would pass for the

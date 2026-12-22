@@ -476,7 +476,7 @@ title: 指标参考
 
 | 指标 | 含义 |
 | --- | --- |
-| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | 计数器。运行结束时无法确认的锁释放次数。释放语句失败或超时时 `reason` 为 `error`，会话已不再持有该锁时为 `not_held`。预期为零。在被关闭的会话结束之前，其他副本会发现锁被占用并跳过本次运行。持续的增长率表示数据库响应释放请求过慢，或连接被切断；服务日志会给出具体错误。 |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | 计数器。运行结束时无法确认的锁释放次数。释放语句失败或超时时 `reason` 为 `error`，会话已不再持有该锁时为 `not_held`。预期为零。出现 `error` 时，锁可能要等到数据库会话结束才会释放。锁仍被持有时，其他副本可能跳过本次运行。如果 `error` 持续增加，请查看服务日志中是否有释放锁超时或连接错误。 |
 
 ### 跨服务客户端 {#cross-service-client}
 

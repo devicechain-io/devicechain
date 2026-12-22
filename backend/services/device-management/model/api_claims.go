@@ -303,7 +303,8 @@ func (api *Api) ClaimDevice(ctx context.Context, request *DeviceClaimRequest, no
 		// verification and this write (a new pod's, or an old pod's) leaves zero rows affected and
 		// the superseded secret spends nothing. It also stores the digest that was verified and
 		// clears the plaintext, which is how a claim an old pod opened is converted by being used.
-		cas := tx.Model(claim).Where("id = ? AND status = ? AND updated_at = ?", claim.ID, string(ClaimStatusOpen), claim.UpdatedAt)
+		// The claim was read with its device: never written back (see InitiateDeviceClaim).
+		cas := tx.Model(claim).Omit(clause.Associations).Where("id = ? AND status = ? AND updated_at = ?", claim.ID, string(ClaimStatusOpen), claim.UpdatedAt)
 		if state.storedDigest.Valid {
 			cas = cas.Where("claim_secret_digest = ?", state.storedDigest.String)
 		} else {
@@ -393,7 +394,7 @@ func (api *Api) CancelDeviceClaim(ctx context.Context, deviceToken string) (bool
 		}
 		return false, err
 	}
-	res := api.RDB.DB(ctx).Model(claim).
+	res := api.RDB.DB(ctx).Model(claim).Omit(clause.Associations).
 		Where("id = ? AND status = ? AND updated_at = ?", claim.ID, string(ClaimStatusOpen), claim.UpdatedAt).
 		Update("status", string(ClaimStatusCanceled))
 	if res.Error != nil {

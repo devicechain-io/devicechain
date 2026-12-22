@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,8 +72,22 @@ type broker struct {
 // It returns what newBroker needs to rotate the TLS key material without a reload (hottls.go).
 func prepareOptions(opts *server.Options) *hotTLS {
 	applyDeviceTLS(opts)
+	bindPodUID(opts)
 	opts.NoSigs = true
 	return wrapOptions(opts)
+}
+
+// Only the downward API may identify this server in system monitoring replies.
+// Older pods without the projection still run, but cannot qualify a census.
+func bindPodUID(o *server.Options) {
+	const key = "dc_pod_uid"
+	delete(o.Metadata, key)
+	if uid := os.Getenv("DC_BROKER_POD_UID"); uid != "" {
+		if o.Metadata == nil {
+			o.Metadata = make(map[string]string)
+		}
+		o.Metadata[key] = uid
+	}
 }
 
 // newBroker takes the options the server was created from. hot is what wrapOptions returned for
@@ -145,6 +160,7 @@ func (b *broker) reloadWith(allowHot bool) error {
 		return err
 	}
 	applyDeviceTLS(newOpts)
+	bindPodUID(newOpts)
 	digest := newOpts.ConfigDigest()
 	// What the probe follows is the config the listener hands out, not its wrapper.
 	next := newOpts.MQTT.TLSConfig

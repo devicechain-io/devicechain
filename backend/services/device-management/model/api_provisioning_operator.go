@@ -104,9 +104,13 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, unit *unitDevic
 
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		removed = 0
-		if err := rdb.ForEachKeyBatch(profileIds, func(batch []uint) error {
-			var locked []ProvisioningProfile
-			return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", batch).Order("id ASC").Find(&locked).Error
+		// Bounded: this can hold one issuing profile while it waits for the next, and a tenant
+		// purge deletes them in no particular order.
+		if err := boundedUnitWrite(tx, func() error {
+			return rdb.ForEachKeyBatch(profileIds, func(batch []uint) error {
+				var locked []ProvisioningProfile
+				return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", batch).Order("id ASC").Find(&locked).Error
+			})
 		}); err != nil {
 			return err
 		}

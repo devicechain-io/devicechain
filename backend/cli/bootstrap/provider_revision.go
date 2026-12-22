@@ -114,6 +114,9 @@ type publicationRecord struct {
 	Operation string
 	UID       [2]types.UID
 	Workload  string
+	// Bind a pending publication at either edge of a rotation to its
+	// request, including a crash before the first or after the last CAS.
+	Rotation string `json:",omitempty"`
 }
 
 func (p publicationRecord) notes() string {
@@ -286,7 +289,11 @@ func (r *providerRollout) begin(ctx context.Context, phase providerInstallPhase)
 	rel := &release.Release{Name: FleetManagerReleaseName, Namespace: r.p.Namespace, Version: r.last.Version + 1, Chart: r.chart, Config: render.values, Manifest: render.manifest,
 		Info: &release.Info{Description: r.revisionScope(), FirstDeployed: r.last.Info.FirstDeployed, LastDeployed: helmtime.Now(), Status: release.StatusPendingUpgrade}}
 	if phase == providerPublishPhase {
-		rel.Info.Notes = publicationRecord{Operation: rand.Text(), Workload: r.workload}.notes()
+		record := publicationRecord{Operation: rand.Text(), Workload: r.workload}
+		if op := r.fence.lifecycle.state.Operation; op.Kind == "rotate" {
+			record.Rotation = op.Request
+		}
+		rel.Info.Notes = record.notes()
 	}
 	l := r.fence.lifecycle
 	key := helmReleaseSecretName(rel.Name, rel.Version)
@@ -357,11 +364,17 @@ func (r *providerRollout) finish(ctx context.Context) error {
 	if err := r.status(ctx, v-1, release.StatusSuperseded); err != nil {
 		return err
 	}
+	// v1.18 uninstall consults only the latest Helm status. Keep the
+	// private revision pending until its successor supersedes it.
+	if r.fence.lifecycle.state.Operation.Kind == "rotate" {
+		return r.guard(ctx)
+	}
 	return r.markDeployed(ctx)
 }
 
 func (r *providerRollout) markDeployed(ctx context.Context) error {
 	v := r.last.Version
+	r.record.Rotation = ""
 	if err := r.status(ctx, v, release.StatusDeployed); err != nil {
 		return err
 	}

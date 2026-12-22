@@ -30,11 +30,9 @@ import (
 // cycle with it. unitLockStrength (NO KEY UPDATE) must not.
 
 // backendPID is the server process id of a transaction's connection.
-func backendPID(t *testing.T, tx *gorm.DB) int {
+func unitBackend(t *testing.T, tx *gorm.DB) int {
 	t.Helper()
-	var pid int
-	require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
-	return pid
+	return int(backendPID(t, tx))
 }
 
 // requireNotBlockedBy runs write, which is expected to complete, and fails the moment
@@ -98,7 +96,7 @@ func TestUnitAdmissionDoesNotBlockAV118InsertOnTheSameDevicePostgres(t *testing.
 	require.NoError(t, admitted.Error)
 	defer admitted.Rollback()
 	require.NoError(t, AdmitUnit(admitted, id, 0))
-	admittedPID := backendPID(t, admitted)
+	admittedPID := unitBackend(t, admitted)
 
 	old := db.Begin()
 	require.NoError(t, old.Error)
@@ -116,7 +114,7 @@ func TestUnitAdmissionDoesNotBlockAV118InsertOnTheSameDevicePostgres(t *testing.
  (tenant_id,token,device_id,credential_type,credential_id,enabled) VALUES (?,'dup',?,'ACCESS_TOKEN','dup-id-2-'||?,true)`,
 			f.tenant, id, f.tenant).Error
 	}()
-	waitBlockedBy(t, f.mgr.Database, backendPID(t, old), "%INSERT%device_credentials%")
+	waitBlockedBy(t, f.mgr.Database, unitBackend(t, old), "%INSERT%device_credentials%")
 	require.NoError(t, old.Commit().Error)
 	err := <-inserted
 	require.Error(t, err)
