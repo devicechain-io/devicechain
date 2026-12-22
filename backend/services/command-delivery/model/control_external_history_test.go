@@ -231,3 +231,26 @@ func enableRouteExclusion(t *testing.T, on bool) {
 	routeExclusionEnabled = on
 	t.Cleanup(func() { routeExclusionEnabled = old })
 }
+
+func TestExternalPullSecondHistoryFailureKeepsFirstGrant(t *testing.T) {
+	api, ctx, db, _ := historyFixture(t, true)
+	enqueueFor(t, api, ctx, "first", "pump")
+	enqueueFor(t, api, ctx, "second", "pump")
+	// The first grant creates the history row. The second would update it, and
+	// that write is refused, so its claim must roll back with it.
+	require.NoError(t, db.Exec(`CREATE TRIGGER refuse_second BEFORE UPDATE ON control_external_route_history
+BEGIN SELECT RAISE(ABORT, 'planted history failure'); END`).Error)
+	pulled, err := api.PullCommands(ctx, "pump", 2)
+	second := commandRow(t, api, ctx, "second")
+	require.Equal(t, CommandQueued.String(), second.Status)
+	require.False(t, second.DispatchNonce.Valid)
+	require.False(t, second.SentTime.Valid)
+	first := commandRow(t, api, ctx, "first")
+	require.Equal(t, CommandSent.String(), first.Status)
+	require.True(t, first.DispatchNonce.Valid)
+	checkExposure(t, db, 1)
+	// Without a backlog scan the wire discards a partial answer. The first
+	// attempt stays committed and exposed, and is offered again after the ack wait.
+	require.Error(t, err)
+	require.Empty(t, pulled)
+}
