@@ -269,6 +269,8 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	}
 	errCheckWriters := errors.New("check writers outside the policy lock")
 	var writers *claimreadiness.Census
+	var observed *cj.ActivationProof
+	scanRevision := in.ExpectedEffectiveRevision
 	var unrecorded, lossRecorded bool
 	var recovery []cj.ReadinessBlocker
 	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
@@ -283,6 +285,9 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		open := last.Epoch != 0 && last.FinishedAt == nil
 		needsOwners := last.needsOwners(p.Requested)
+		if observed != nil && !needsOwners {
+			return errActivationFenced
+		}
 		if !c.armed() && needsOwners {
 			recovery = last.recoveryBlockers(p)
 		}
@@ -294,6 +299,17 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 					return err
 				}
 			}
+			// A local issuer check cannot authorize an owner operation. Even
+			// within one round COMMIT changes the revision the writers serve.
+			proof := source.proof(nil)
+			revision := source.Revision
+			if source.beforeCommit() {
+				revision = source.ExpectedEffectiveRevision
+			}
+			if writers != nil && (observed == nil || observed.ActivationBinding != proof.ActivationBinding ||
+				observed.ProofRound != proof.ProofRound || scanRevision != revision) {
+				return errActivationFenced
+			}
 			held, err := source.deliveryFenced(tx)
 			if err != nil {
 				return err
@@ -302,6 +318,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return last.queueReturn(tx, in, p, hash[:], true)
 			}
 			if writers == nil {
+				observed, scanRevision = &proof, revision
 				return errCheckWriters
 			}
 			if source.committedEnforce() {
@@ -406,7 +423,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	if errors.Is(err, errCheckWriters) {
 		// Execution needs all writers. A local no-op needs only current
 		// issuers to reserve its ID. Recheck the entire decision under lock.
-		scan := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
+		scan := c.census(ctx, in.Tenant, scanRevision)
 		writers = &scan
 		err = c.store.advanceActivation(ctx, key, record)
 	}
