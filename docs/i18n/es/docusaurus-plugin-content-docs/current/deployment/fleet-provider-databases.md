@@ -140,6 +140,47 @@ El instalador puede mostrar `provider database preflight failed: check TLS, role
 
 ## Rotar una credencial {#rotate}
 
+Detén todas las tareas de dcctl v1.18 antes de empezar. Desde justo antes de
+que dcctl abra la rotación en su recibo hasta justo después de registrar que
+terminó, dcctl mantiene en `pending-upgrade` la última revisión de Helm del
+proveedor, de modo que una desinstalación con v1.18 iniciada en ese intervalo se
+rechaza. No protege las comprobaciones previas, y una desinstalación que ya pasó
+su comprobación de Helm aún puede eliminar el proveedor. Si se interrumpe una
+ejecución, repite la misma solicitud aunque el recibo ya indique que se completó:
+este reintento solo concilia el estado de Helm. No verifica la disponibilidad
+del servicio ni reabre las rutas ausentes. Si se pierde la respuesta de Helm,
+repite la misma solicitud. Nunca quites el estado pendiente a mano ni vuelvas a
+crear una ruta con otro UID. Un UID distinto detiene la recuperación.
+
+Si falta una ruta tras una rotación o un aborto, programa otra pausa del acceso
+antes de actualizar. Ejecuta una rotación normal con un ID nuevo y los datos
+actuales, por ejemplo `--credential signing` si quieres sustituir las claves de
+firma y del navegador. Se retira la ruta restante, se verifican las cargas y los
+datos de entrada y se publican ambas rutas. Comprueba el acceso al terminar.
+
+**Antes de actualizar o rotar**, configura `log_parameter_max_length = 0` y
+`log_parameter_max_length_on_error = 0` para el usuario de ejecución de Fleet
+y para cualquier usuario de ejecución cuya contraseña vayas a rotar. Desactiva
+el registro de planes (`auto_explain.log_min_duration = -1` si está cargado).
+Excluye esas cuentas de la auditoría de parámetros y de los proxies que registran
+SQL en las conexiones del proveedor y de dcctl. dcctl indica los ajustes inseguros
+de PostgreSQL, pero no puede verificar todas las extensiones ni los proxies.
+
+Verifica los valores efectivos con `SHOW` en las sesiones existentes, incluidos
+los grupos de conexiones de v1.18. Los valores del rol se aplican al iniciar
+sesión. Si no puedes verificar cada sesión, pausa la adopción, vacía los grupos,
+reconecta y verifica las sesiones nuevas antes de que los pods de ambas versiones
+atiendan solicitudes a la vez. Mantén estas medidas activas.
+
+Una rotación nueva enumera los Secrets sin respuesta de creación confirmada y se
+detiene antes de escribir. Puede ocurrir con un recibo antiguo o una respuesta
+perdida. Comprueba cada UID en la auditoría de la API de Kubernetes. Usa
+`--confirm-origin NOMBRE=dcctl` o `--confirm-origin NOMBRE=foreign` solo al abrir
+la solicitud. Omite la opción al reanudar una solicitud abierta o usar `--abort`.
+Con ambas respuestas se conserva el Secret anterior tras sustituirlo y se quita
+del recibo. Considera que su creador conoce el contenido. Antes de retirarlo a
+mano, verifica de forma independiente su UID, su propietario y que nadie lo usa.
+
 Programa una pausa del acceso para una consola publicada con dcctl. Usa la misma
 versión de dcctl, el plan y el depósito originales y una solicitud nueva por
 credencial. Excluye a otros escritores. El observador sigue activo y las instancias
@@ -230,6 +271,14 @@ copias de seguridad. Conserva los nombres actuales del recibo de ciclo de vida.
 Nunca vuelvas a una revisión anterior de Helm.
 
 ### Abortar una rotación sin terminar {#rotate-abort}
+
+Antes de abortar `trust`, bloquea el tráfico externamente. Si es necesario,
+restaura el certificado de servicio del emisor y la `BackendTLSPolicy` del Gateway
+para que ambos funcionen con la CA original. Cada aborto reinicia la consola, así
+que, para el inicio de sesión externo, el IdP en vivo debe pasar las comprobaciones
+de descubrimiento y JWKS desde el equipo del operador con la CA y los pines de
+endpoint originales antes de que cualquier aborto escriba nada, sea cual sea la
+credencial que deshace.
 
 Mientras ninguna credencial haya cambiado, puedes deshacer una rotación en lugar
 de terminarla. Ejecuta el mismo comando con `--abort`:

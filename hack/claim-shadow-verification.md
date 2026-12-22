@@ -180,7 +180,7 @@ and `prepared` below means prepared except for the routes.
 
 | Writer or defect | Expected evidence |
 | --- | --- |
-| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 2 and cannot enforce. |
+| Candidate DM or CD | `WRITER_ENFORCEMENT_UNAVAILABLE` for each named writer. This build advertises protocol 3 and cannot enforce. |
 | Another service with the shared instance document and no release attestation | `WRITER_UNVERIFIED` for each owner it cannot prove. |
 | Published v1.18.0, also with the area label removed | The matching pod UID and protocol 1 yield `LIVE_OLD_WRITER` before the capability check. The container name still identifies the owner. |
 | v1.15.0 (no probe), v1.16.0 (no capability fields) | Keep these independent checks of the older GraphQL errors that also yield `LIVE_OLD_WRITER`. |
@@ -359,7 +359,7 @@ in recordings and keep credentials in the temporary state directory.
 
 Keep intent activation unserved until writer coverage, transport coverage
 and the guards qualify. Check that a live hold becomes tenant-owned when
-the placer loses access. Require protocol 2 with ControlClaims, a current
+the placer loses access. Require protocol 3 with ControlClaims, a current
 tenant floor and matching projections. Include OTA assignment, outstanding
 grants, re-pull, nonce rotation and reconnect. A partial activation must
 leave the tenant fenced. Future intent actuation uses the ordinary DM bulk

@@ -180,6 +180,8 @@ SQL
       cat <<SQL
 CREATE ROLE "$db" LOGIN PASSWORD '$owner_pw';
 CREATE ROLE "$runtime" LOGIN PASSWORD '$runtime_pw';
+ALTER ROLE "$runtime" SET log_parameter_max_length = 0;
+ALTER ROLE "$runtime" SET log_parameter_max_length_on_error = 0;
 CREATE DATABASE "$db" OWNER "$db" TEMPLATE "$template";
 REVOKE ALL ON DATABASE "$db" FROM PUBLIC;
 GRANT CONNECT ON DATABASE "$db" TO "$runtime";

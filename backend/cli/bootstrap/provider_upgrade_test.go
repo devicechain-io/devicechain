@@ -583,7 +583,7 @@ func TestProviderUpgradeReceiptShape(t *testing.T) {
 		open := s
 		open.Operation.Phase = "withdrawing"
 		want := providerOperation{Kind: "upgrade", Request: "another", Target: s.Operation.Target}
-		require.EqualError(t, open.acceptUpgrade(want, s.Version), open.Operation.conflict().Error())
+		require.EqualError(t, open.acceptUpgrade(want, s.Version), open.conflict().Error())
 		// The same request is the one that may finish it.
 		want.Request = open.Operation.Request
 		require.NoError(t, open.acceptUpgrade(want, open.Operation.Upgrade.To))
