@@ -108,6 +108,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"clean", "", ""},
 		{"replay fails with a verdict", "replay", "verify workers failed: replay exit 1, witnesses exit 0"},
 		{"witness fails with named passes", "permit", "verify workers failed: replay exit 0, witnesses exit 1"},
+		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
 		{"missing claims witness", "claims", "missing PostgreSQL 16 pass for TestClaimsV20UMCrashReplayAndTenantErasure"},
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
@@ -309,8 +310,9 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      for suffix in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
+      for suffix in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge ExternalHistoryPostgres ExternalPurgePostgres ExternalRollbackPostgres RouteExclusionPostgres \
           RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters; do
+        if [[ "$WORKER_PLANT" == history && "$suffix" == ExternalPurgePostgres ]]; then continue; fi
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
       done

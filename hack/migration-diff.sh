@@ -553,18 +553,22 @@ stage_claims_journal() {
   echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
   if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres|ObservedClearance|ClearanceMeetsTheUndo|PublisherInstallMeetsOldWriters)$' ./model 2>&1)"; then
+      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|ExternalHistoryPostgres|ExternalPurgePostgres|ExternalRollbackPostgres|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres|ObservedClearance|ClearanceMeetsTheUndo|PublisherInstallMeetsOldWriters)$' ./model 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
+  for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge ExternalHistoryPostgres ExternalPurgePostgres ExternalRollbackPostgres RouteExclusionPostgres \
       RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters; do
     if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
       exit 1
     fi
   done
+  if [[ $(grep -c '^--- PASS: TestClaimsV20CD' <<<"$claims_out") != 15 ]]; then
+    echo "expected exactly 15 command-delivery claims witnesses on PostgreSQL $claims_major" >&2
+    exit 1
+  fi
 }
 
 stage_effect_permit() {

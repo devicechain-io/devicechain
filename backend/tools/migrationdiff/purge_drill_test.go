@@ -176,6 +176,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
  VALUES (?,1,2,sha256('binding'),'cancel','decision')`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_delivery_holds
  VALUES (?,1,1,sha256('binding'),NULL)`, tenant)
+	mustExec(t, db, `INSERT INTO "command-delivery".control_external_route_history
+ (tenant_id, placement_group, placement_epoch, erasure_epoch, state, generation)
+ VALUES (?, 0, 0, 0, 'EXPOSED', 1)`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_route_exclusions
  (tenant_id,route,state,generation,placement_group,placement_epoch,erasure_epoch,closing_at,actor,reason)
  VALUES (?,'MARK_COMMAND_SENT','CLOSING',1,0,0,0,now(),'drill','drill')`, tenant)
