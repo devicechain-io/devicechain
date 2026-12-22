@@ -35,7 +35,16 @@ describe('update-management documents', () => {
     expect(rootFields('Mutation').length).toBeGreaterThanOrEqual(8);
   });
 
-  it.each([...rootFields('Query'), ...rootFields('Mutation')])('selects %s', (field) => {
+  // Served only to device-management's service token, never to a person: the console has no
+  // reason to select it. Listed by name so a new root field cannot slip past unselected.
+  const SERVICE_ONLY = new Set(['otaAssignmentEligibility']);
+
+  it('excludes only service-only fields the schema still serves', () => {
+    for (const field of SERVICE_ONLY) expect(rootFields('Query')).toContain(field);
+    for (const field of SERVICE_ONLY) expect(DOCUMENTS).not.toMatch(new RegExp(String.raw`\b${field}\b`));
+  });
+
+  it.each([...rootFields('Query'), ...rootFields('Mutation')].filter((f) => !SERVICE_ONLY.has(f)))('selects %s', (field) => {
     expect(DOCUMENTS).toMatch(new RegExp(String.raw`\b${field}(\(|\s*\{|\s*\n)`));
   });
 

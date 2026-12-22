@@ -387,7 +387,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 113 38 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 118 40 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -395,20 +395,84 @@ stage_fleetpg() {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1
   }
-  # TestFleetPGAdoptionKeyBindRefusesLoggedParameters exercises a successful
-  # bind and a denied set_config on a restricted login. Require evidence of
-  # both in this disposable server's output. Never echo the log itself.
-  docker logs "$CONTAINER" 2>&1 | awk '
-    /adoption-key-that-must-not-reach-a-log/ { leaked = 1 }
-    /SELECT pg_catalog[.]set_config.*devicechain[.]adoption_key/ {
-      if (/LOG:.*execute /) executed = 1
-      if (/STATEMENT:/) failed = 1
-    }
-    END { exit (leaked || !executed || !failed) }
-  ' || {
-    echo "adoption key log check failed: leaked canary or missing execution/error evidence" >&2
+  # The suite binds an adoption key on both paths and a password verifier on
+  # the rotation path, all as canaries, with debug and statement logging on.
+  # Never echo the disposable server log.
+  secret_log_self_test || exit 1
+  docker logs "$CONTAINER" 2>&1 | check_secret_log || {
+    echo "secret log check failed: unsafe output or missing bind evidence" >&2
     exit 1
   }
+}
+
+# check_secret_log reads a PostgreSQL server log. It fails when a canary appears, as text or as
+# the byte list a printed plan uses, when a bind is followed by debug output, or when the log
+# does not show that every bind, and both provoked failures, really ran.
+check_secret_log() {
+  awk '
+    function bytes(s,    i, out) {
+      for (i = 1; i <= length(s); i++) out = out " " ascii[substr(s, i, 1)]
+      return out
+    }
+    BEGIN {
+      for (i = 32; i < 127; i++) ascii[sprintf("%c", i)] = i
+      canary[1] = "adoption-key-that-must-not-reach-a-log"
+      canary[2] = "dc71000001234567"
+      canary[3] = "password-verifier-that-must-not-reach-a-log"
+      for (i = 1; i <= 3; i++) encoded[i] = bytes(canary[i])
+    }
+    { for (i = 1; i <= 3; i++) if (index($0, canary[i]) || index($0, encoded[i])) leaked = 1 }
+    /LOG:|ERROR:/ {
+      debug = /LOG: *(parse tree:|rewritten parse tree:|plan:)/
+      denied = /ERROR:.*permission denied for function set_config/
+    }
+    /SELECT (pg_catalog[.])?set_config.*devicechain[.](adoption_key|rotation)/ {
+      if (/LOG:.*execute /) {
+        if (/pg_catalog[.]/) serving = 1
+        else if (/adoption_key/) proof = 1
+        else rotation = 1
+      }
+      if (/STATEMENT:/ && denied && /pg_catalog[.]/) servingFailed = 1
+      if (/STATEMENT:/ && debug) logged = 1
+    }
+    /ERROR:.*runtime password change refused/ { rotationFailed = 1 }
+    END { exit (leaked || logged || !serving || !servingFailed || !proof || !rotation || !rotationFailed) }
+  '
+}
+
+# A check that has never failed proves nothing: feed it a clean log, then plant each defect.
+secret_log_self_test() {
+  local serving proof rotation clean line key="adoption-key-that-must-not-reach-a-log"
+  serving="SELECT pg_catalog.set_config('devicechain.adoption_key', \$1, true)"
+  proof="SELECT set_config('devicechain.adoption_key',\$1,true)"
+  rotation="SELECT set_config('devicechain.rotation',\$1,true)"
+  clean="$(printf '%s\n' \
+    "[1] LOG:  execute a: $serving" \
+    "[1] ERROR:  permission denied for function set_config" \
+    "[1] STATEMENT:  $serving" \
+    "[2] LOG:  execute b: $proof" \
+    "[3] LOG:  execute c: $rotation" \
+    "[3] ERROR:  runtime password change refused")"
+  printf '%s\n' "$clean" | check_secret_log || { echo "secret log self-test: a clean log was refused" >&2; return 1; }
+  while IFS= read -r line; do
+    if printf '%s\n' "$clean" | grep -vF -- "$line" | check_secret_log; then
+      echo "secret log self-test: a log without this evidence passed: $line" >&2
+      return 1
+    fi
+  done <<<"$clean"
+  for line in \
+    "[1] DETAIL:  parameters: \$1 = '$key'" \
+    "[2] DETAIL:  parameters: \$1 = 'dc71000001234567'" \
+    "[3] CONTEXT:  SQL statement \"ALTER ROLE CURRENT_USER PASSWORD 'password-verifier-that-must-not-reach-a-log'\"" \
+    "[1] DETAIL:  :constvalue 42 [ -88 0 0 0$(printf '%s' "$key" | od -An -v -tu1 | tr -s ' \n' ' ')]" \
+    "[2] LOG:  plan:"$'\n'"[2] STATEMENT:  $proof" \
+    "[3] LOG:  parse tree:"$'\n'"[3] STATEMENT:  $rotation"; do
+    if printf '%s\n%s\n' "$clean" "$line" | check_secret_log; then
+      echo "secret log self-test: planted output passed: ${line%%$'\n'*}" >&2
+      return 1
+    fi
+  done
+  echo "ok: the secret log check refuses each planted leak and each missing bind"
 }
 
 stage_bulk_change() {
@@ -427,7 +491,12 @@ stage_bulk_change() {
       cd "$ROOT/backend/services/device-management" &&
         DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGBulkChange' ./model |
         record_fleetpg_count bulk_change TestFleetPGBulkChange 15 15
-    fi
+    fi &&
+      cd "$ROOT/backend/services/device-management" &&
+      # The dormant ota.assign create: replay after a lost reply, and both orders of a device
+      # delete against the seal. They need row locks, so SQLite cannot stand in for them.
+      DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGOTA' ./model |
+      record_fleetpg_count fleet_ota TestFleetPGOTA 3 3
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
     exit 1
@@ -489,82 +558,81 @@ stage_rollout_fence() {
 }
 
 stage_claims_journal() {
-  # Require every named witness on the actual major under test, even if a
-  # build tag or a renamed test would otherwise leave a successful empty run.
+  # Require every named witness on the actual major under test, even if a build tag or a renamed
+  # test would otherwise leave a successful empty run, and refuse any skip, subtests included.
   claims_major=16
   if [ "$LAUNCH" = operand ]; then claims_major=17; fi
+  # The owner tests exist only under the claimsfixture tag. Their names, unit and PostgreSQL, come
+  # from the list hack/go-race.sh also uses, which must be exactly what the tag compiles.
+  # shellcheck source=hack/lib/claims-fixture.sh
+  . "$ROOT/hack/lib/claims-fixture.sh"
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
-  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20' ./iam 2>&1)"; then
-    printf '%s\n' "$claims_out"
-    exit 1
-  fi
-  printf '%s\n' "$claims_out"
-  for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-      PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
-      OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
-      exit 1
-    fi
-  done
-  if ! claims_out="$(cd "$ROOT/backend/services/user-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^TestClaimsV20ActivationSigner' ./identity 2>&1)"; then
-    printf '%s\n' "$claims_out"
-    exit 1
-  fi
-  printf '%s\n' "$claims_out"
-  for witness in FirstKeyPostgres RegistryPostgres JournalPostgres OldPodPostgres; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20ActivationSigner$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20ActivationSigner$witness" >&2
-      exit 1
-    fi
-  done
+  run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' \
+    TestClaimsV20{RequestReplayAndConflict,OneOpenOperationAndLeaseTakeover,ReceiptBindingAndDecisionUniqueness} \
+    TestClaimsV20{PolicyRevisionConstraintsAndOldWriter,UMCrashReplayAndTenantErasure,CoordinatorUsesTheDurableSigner} \
+    TestClaimsV20{OldPolicyWriteStopsAnOpenActivation,PolicyEpochGuard,LegacyInstanceInsertWaitsForPrepare} \
+    TestClaimsV20{LegacyPolicyIsolation,PolicyEpochBusyMigration,PolicyEpochMigrationPurgeOrder} \
+    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery}
+  run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' \
+    TestClaimsV20ActivationSigner{FirstKey,Registry,Journal,OldPod}Postgres
+
   echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
-  if ! claims_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags integration -count=1 -timeout 5m -v -run '^Test(ClaimsV20DM.*|ClaimsWriterAndCleanupOnPostgres|AttributeJournalHoldBracketsFleetPostingOnPostgres)$' ./model 2>&1)"; then
+  claims_fixture_witnesses backend/services/device-management
+  run_claims_tests backend/services/device-management ./model integration,claimsfixture \
+    "^(TestClaimsV20DM.*|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
+    TestClaimsV20DM{ExactPredecessorAndReplay,WarmPolicyAndLegacyWriter,StageOldAndNewTenant,ReleaseProofAndProjectionLoss} \
+    TestClaimsV20DM{RequiresReadCommitted,HoldPendingStopsOtherPods,HoldCancelRacesCommit,HoldWritersDoNotDeadlock} \
+    TestClaimsV20DM{WriteDoesNotSendAnotherHeldKey,HeldKeyWritersDoNotDeadlock,ConfigurationRevisionGuard} \
+    TestClaimsV20DM{ConfigurationGuardMigration,ReadinessNamesTheGuard} \
+    TestClaimsV20DM{RouteExclusionPostgres,RouteClosureWaitsForWriterPostgres,RouteClosureWaitsForDeliveryPostgres} \
+    TestClaimsV20DM{RouteWriterReadsAfterTheLockPostgres,RouteFenceDormantPostgres,RouteCancelledDeliveryHoldsTheRoutePostgres} \
+    TestClaimsV20DM{RouteDeletedTypeStaysDeletedPostgres,ProfileNeverOutlivesItsTypePostgres,RouteSettleAgreesWithReadinessPostgres} \
+    TestClaimsV20DM{DefinitionNeverOutlivesItsProfilePostgres,DeletedParentStaysDeletedPostgres,TypeNeverOutlivesItsProfilePostgres} \
+    TestClaimsV20DM{ProfileDeleteWaitIsBoundedPostgres,ReviewNeverOutlivesItsProfilePostgres,OrphanRepairPostgres} \
+    TestClaimsV20DM{TypeRepointsDoNotDeadlockPostgres,StaleRetypeDoesNotDeadlockPostgres,StaleRetypeIsRefusedPostgres} \
+    TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
+    TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
+    TestClaimsV20DM{RouteMQTT5Postgres,RouteMQTT5DormantPostgres} \
+    TestClaimsV20DMWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall} \
+    TestClaimsV20DMWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay} \
+    TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
+
+  echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
+  claims_fixture_witnesses backend/services/command-delivery
+  local cd_witnesses=(
+    TestClaimsV20CDConsumeStartBudgetPostgres
+    TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
+    TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
+    TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}
+    TestClaimsV20CDWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay}
+    TestClaimsV20CDReadinessNamesTheGuard
+    "${fixture_witnesses[@]}"
+  )
+  # Bounds the memory this package's build takes beside the replay.
+  GOFLAGS="${GOFLAGS:-} -p=2" run_claims_tests backend/services/command-delivery ./model integration,claimsfixture \
+    "^($(IFS='|'; echo "${cd_witnesses[*]}"))\$" "${cd_witnesses[@]}"
+}
+
+# claims_fixture_witnesses <module>: sets fixture_witnesses to every listed test of the module.
+claims_fixture_witnesses() {
+  local names more
+  names="$(claims_fixture_names "$1" unit)" && more="$(claims_fixture_names "$1" postgres)" &&
+    claims_fixture_inventory "$1" all || exit 1
+  mapfile -t fixture_witnesses <<<"$names"$'\n'"$more"
+}
+
+# run_claims_tests <module> <package> <tags> <run pattern> <TestName>...
+run_claims_tests() {
+  local module="$1" package="$2" tags="$3" pattern="$4" claims_out
+  shift 4
+  if ! claims_out="$(cd "$ROOT/$module" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 5m -v -run "$pattern" "$package" 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in ClaimsV20DMRecoveryPostgres ClaimsV20DMApplyControlOperationPostgres ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
-      ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
-      ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
-      ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
-      ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
-      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres \
-      ClaimsV20DMRouteExclusionPostgres ClaimsV20DMRouteClosureWaitsForWriterPostgres ClaimsV20DMRouteClosureWaitsForDeliveryPostgres \
-      ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres \
-      ClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres ClaimsV20DMRouteDeletedTypeStaysDeletedPostgres \
-      ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres \
-      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
-      ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres \
-      ClaimsV20DMReviewNeverOutlivesItsProfilePostgres ClaimsV20DMOrphanRepairPostgres ClaimsV20DMTypeRepointsDoNotDeadlockPostgres \
-      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres \
-      ClaimsV20DMRetypeFromADeletedSourceIsStalePostgres ClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres \
-      ClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres ClaimsV20DMRestoredProfileIsNotPassedOverPostgres ClaimsV20DMLateRestoredProfileVictimIsStalePostgres \
-      ClaimsV20DMRouteMQTT5Postgres ClaimsV20DMRouteMQTT5DormantPostgres; do
-    if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
-      exit 1
-    fi
-  done
-  echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
-  if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres|ObservedClearance|ClearanceMeetsTheUndo|PublisherInstallMeetsOldWriters)$' ./model 2>&1)"; then
-    printf '%s\n' "$claims_out"
-    exit 1
-  fi
-  printf '%s\n' "$claims_out"
-  for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
-      RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters; do
-    if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
-      echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
-      exit 1
-    fi
-  done
+  require_named_passes "PostgreSQL $claims_major" "$claims_out" "$@" || exit 1
 }
 
 stage_effect_permit() {

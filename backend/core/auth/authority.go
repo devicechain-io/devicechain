@@ -120,6 +120,8 @@ const (
 	// otherwise discharge another process's send, and the reconciler could take a command out of
 	// delivery. It has no role tier, and the shared secret never mints it.
 	CommandReconcile Authority = "command:reconcile"
+	// OTAEligibilityRead is reserved for device-management's read-only assignment preview.
+	OTAEligibilityRead Authority = "ota:eligibility-read"
 
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
@@ -647,7 +649,7 @@ func ValidAuthority(s string) bool {
 
 // reservedServiceAuthorities are known only to service tokens: no role grants them, and the
 // mint ceiling limits which caller may name each one.
-var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile}
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead}
 
 // ReservedServiceAuthorities returns the authorities reserved to service tokens.
 func ReservedServiceAuthorities() []string {

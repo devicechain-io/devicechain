@@ -98,16 +98,18 @@ type FleetOperationCreateRequest struct {
 	FacetsSet         *FleetFacetsSetIntent
 	DevicesSetEnabled *FleetDevicesSetEnabledIntent
 	GroupsMembership  *FleetGroupsMembershipIntent
+	OTAAssign         *FleetOTAAssignIntent
 	DeviceTokens      []string
 	Safety            FleetSafetyRequest
 }
 
 // FleetPlanLine is one planned line: admitted when Code is empty, refused at plan time otherwise.
 type FleetPlanLine struct {
-	Ordinal  int32
-	Token    string
-	TargetId *uint
-	Code     string
+	Ordinal           int32
+	Token             string
+	TargetId          *uint
+	TargetIncarnation int64
+	Code              string
 	// Posting is the state a refused line is stored in: REFUSED when empty, or SKIPPED for a reversal
 	// line whose original was never applied.
 	Posting string
@@ -187,7 +189,14 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 	if err != nil {
 		return nil, err
 	}
-	digest, err := ledger.RequestDigest(ledger.RequestDigestInput{Kind: req.Kind, Intent: intent, TargetTokens: tokens, Safety: safety})
+	input := ledger.RequestDigestInput{Kind: req.Kind, Intent: intent, TargetTokens: tokens, Safety: safety}
+	var digest string
+	if req.Kind == FleetKindOTAAssign {
+		// First occurrence fixes the ordinal. Reordering is a different OTA request.
+		digest, err = ledger.Digest(input)
+	} else {
+		digest, err = ledger.RequestDigest(input)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +204,18 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 }
 
 func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
+	if req.OTAAssign != nil && req.Kind != FleetKindOTAAssign {
+		return nil, fleetErr(FleetCodeInvalidRequest, "otaAssign is only accepted for ota.assign")
+	}
 	switch req.Kind {
+	case FleetKindOTAAssign:
+		if !fleetKindExecutable(req.Kind) {
+			return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
+		}
+		if req.OTAAssign == nil || req.ConfigSet != nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "otaAssign must be the sole intent for ota.assign")
+		}
+		return normalizeFleetOTA(*req.OTAAssign)
 	case FleetKindConfigSet:
 		if req.ConfigSet == nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
 			return nil, fleetErr(FleetCodeInvalidRequest, "configSet is the only intent accepted for kind %s", req.Kind)
@@ -338,6 +358,11 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 	if err != nil {
 		return nil, err
 	}
+	if n.kind == FleetKindOTAAssign {
+		if err := checkFleetOTAWriter(ctx, ""); err != nil {
+			return nil, err
+		}
+	}
 	if err := n.validateNewIntent(req); err != nil {
 		return nil, err
 	}
@@ -345,6 +370,9 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 }
 
 func (api *Api) planFleetAdmission(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {
+	if n.kind == FleetKindOTAAssign {
+		return api.planFleetOTA(ctx, n)
+	}
 	// A replay finishing PLANNING must not depend on the group still existing.
 	if intent, ok := n.intent.(FleetGroupsMembershipIntent); ok {
 		if err := validateFleetMembershipGroup(api.RDB.DB(ctx), intent.GroupToken); err != nil {
@@ -402,6 +430,10 @@ func planNormalizedOn(db *gorm.DB, n *fleetNormalized) (*FleetPlan, error) {
 // buildFleetPlan turns the resolved tokens into lines and digests. It is pure: ids maps a token to
 // the device it names, and a token missing from the map names none in this tenant.
 func buildFleetPlan(n *fleetNormalized, ids map[string]uint) (*FleetPlan, error) {
+	return buildFleetPlanWithDecisions(n, ids, nil)
+}
+
+func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusals map[string]string) (*FleetPlan, error) {
 	plan := &FleetPlan{Kind: n.kind, Intent: n.intentJSON, Safety: n.safety, RefusalCounts: map[string]int{}}
 	taken := make(map[uint]struct{}, len(ids))
 	digestLines := make([]ledger.PlanLine, 0, len(n.tokens))
@@ -411,6 +443,8 @@ func buildFleetPlan(n *fleetNormalized, ids map[string]uint) (*FleetPlan, error)
 		switch {
 		case !found:
 			line.Code = FleetLineTargetNotFound
+		case refusals[token] != "":
+			line.Code = refusals[token]
 		default:
 			if _, dup := taken[id]; dup {
 				line.Code = FleetLineDuplicateTarget
@@ -418,6 +452,9 @@ func buildFleetPlan(n *fleetNormalized, ids map[string]uint) (*FleetPlan, error)
 				taken[id] = struct{}{}
 				v := id
 				line.TargetId = &v
+				if n.kind == FleetKindOTAAssign {
+					line.TargetIncarnation = deviceIncarnationOf(id)
+				}
 			}
 		}
 		dl := ledger.PlanLine{Ordinal: int64(line.Ordinal), Admission: "ADMITTED"}
@@ -449,7 +486,20 @@ func buildFleetPlan(n *fleetNormalized, ids map[string]uint) (*FleetPlan, error)
 func sealFleetPlan(plan *FleetPlan, n *fleetNormalized, digestLines []ledger.PlanLine, overrides ledger.Overrides) error {
 	plan.RequestDigest = n.requestDigest
 	var err error
-	if plan.PlanDigest, err = ledger.PlanDigest(ledger.PlanDigestInput{Lines: digestLines}); err != nil {
+	if n.kind == FleetKindOTAAssign {
+		// Bind each incarnation independently of the local primary key. All lines
+		// belong to the single implicit wave (zero). Refusals store no identifiers.
+		tuples := make([][5]any, len(digestLines))
+		for i, l := range digestLines {
+			tuples[i] = [5]any{l.Ordinal, l.TargetID, plan.Lines[i].TargetIncarnation, l.Admission, 0}
+		}
+		plan.PlanDigest, err = ledger.Digest(tuples)
+		// Match ContractDigest's normalization in the reviewable JSON too.
+		overrides.OverrideOrdinals = []int64{}
+	} else {
+		plan.PlanDigest, err = ledger.PlanDigest(ledger.PlanDigestInput{Lines: digestLines})
+	}
+	if err != nil {
 		return err
 	}
 	contract := ledger.ContractDigestInput{V: 1, Kind: n.kind, Intent: n.intent, PlanDigest: plan.PlanDigest, Safety: n.safety,

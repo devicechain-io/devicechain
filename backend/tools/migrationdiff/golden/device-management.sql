@@ -68,8 +68,28 @@ ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
+ALTER TABLE "device-management".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_releases ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_undo ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_admission_journal ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_admission_policies ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_budget_scopes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_claim_events ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_claim_heads ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_claims ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_delivery_holds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_hold_intents ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_route_exclusions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_writer_admission ENABLE ALWAYS TRIGGER dc_no_truncate_writer_floor;
+ALTER TABLE "device-management".control_writer_admission ENABLE ALWAYS TRIGGER dc_preserve_writer_floor;
+ALTER TABLE "device-management".control_writer_generations ENABLE ALWAYS TRIGGER dc_change_writer_registration;
+ALTER TABLE "device-management".control_writer_generations ENABLE ALWAYS TRIGGER dc_truncate_writer_registrations;
+ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER dc_enforce_configuration_control;
 ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement;
+ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write;
@@ -173,6 +193,12 @@ ALTER TABLE ONLY "device-management".control_hold_intents
  ADD CONSTRAINT control_hold_intents_pkey PRIMARY KEY (tenant_id, request_id);
 ALTER TABLE ONLY "device-management".control_route_exclusions
  ADD CONSTRAINT control_route_exclusions_pkey PRIMARY KEY (tenant_id, route);
+ALTER TABLE ONLY "device-management".control_writer_admission
+ ADD CONSTRAINT control_writer_admission_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY "device-management".control_writer_generations
+ ADD CONSTRAINT control_writer_generations_pkey PRIMARY KEY (role_name);
+ALTER TABLE ONLY "device-management".control_writer_generations
+ ADD CONSTRAINT control_writer_generations_principal_key UNIQUE (principal);
 ALTER TABLE ONLY "device-management".customer_types
  ADD CONSTRAINT customer_types_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customer_types ALTER COLUMN id SET DEFAULT nextval('"device-management".customer_types_id_seq'::regclass);
@@ -647,6 +673,48 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "device-management".dc_admit_control_writer() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ minimum bigint;
+BEGIN
+ LOCK TABLE "device-management".control_writer_admission IN ACCESS SHARE MODE;
+ IF current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
+ SELECT minimum_protocol INTO minimum
+ FROM "device-management".control_writer_admission WHERE singleton FOR SHARE;
+ ELSE
+ SELECT minimum_protocol INTO minimum
+ FROM "device-management".control_writer_admission WHERE singleton;
+ END IF;
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'this snapshot does not see the control writer floor' USING ERRCODE = '40001';
+ END IF;
+ IF NOT EXISTS (
+ SELECT FROM "device-management".control_writer_generations w
+ JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
+ WHERE r.rolname = session_user AND r.rolcanlogin AND w.protocol >= minimum
+ ) THEN
+ RAISE EXCEPTION 'writer below control protocol floor' USING ERRCODE = 'DCA01';
+ END IF;
+ RETURN NULL;
+END
+$$;
+CREATE FUNCTION "device-management".dc_change_writer_registration() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'TRUNCATE' THEN
+ RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
+ END IF;
+ LOCK TABLE "device-management".control_writer_admission IN ACCESS EXCLUSIVE MODE;
+ UPDATE "device-management".control_writer_admission SET generation = generation + 1 WHERE singleton;
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ RETURN NULL;
+END
+$$;
 CREATE FUNCTION "device-management".dc_count_fleet_execution_v2() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
@@ -840,6 +908,41 @@ BEGIN
  END LOOP;
  RETURN NULL;
 END;
+$$;
+CREATE FUNCTION "device-management".dc_preserve_writer_floor() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ guards bigint;
+ guarded text;
+BEGIN
+ IF TG_OP <> 'UPDATE' OR NEW.minimum_protocol < OLD.minimum_protocol THEN
+ RAISE EXCEPTION 'cannot remove or lower control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ NEW.generation := OLD.generation + 1;
+ NEW.raised_at := OLD.raised_at;
+ IF NEW.minimum_protocol > OLD.minimum_protocol THEN
+ IF NOT EXISTS (SELECT FROM pg_catalog.pg_locks
+ WHERE pid = pg_catalog.pg_backend_pid() AND granted AND locktype = 'relation' AND mode = 'AccessExclusiveLock'
+ AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+ AND relation = '"device-management".control_writer_admission'::pg_catalog.regclass) THEN
+ RAISE EXCEPTION 'a raise must hold ACCESS EXCLUSIVE on the control writer floor' USING ERRCODE = 'DCA03',
+ HINT = 'In one transaction, set a short lock_timeout, LOCK TABLE the floor IN ACCESS EXCLUSIVE MODE, then raise it.';
+ END IF;
+ SELECT count(*), string_agg(tgrelid::pg_catalog.regclass::text, ', ' ORDER BY tgrelid) INTO guards, guarded
+ FROM pg_catalog.pg_trigger
+ WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A';
+ IF guards <> 16 THEN
+ RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
+ END IF;
+ NEW.raised_at := clock_timestamp();
+ IF OLD.minimum_protocol = 0 THEN
+ EXECUTE 'LOCK TABLE ' || guarded || ' IN SHARE MODE NOWAIT';
+ CREATE SEQUENCE "device-management".control_writer_floor_raised;
+ END IF;
+ END IF;
+ RETURN NEW;
+END
 $$;
 CREATE FUNCTION "device-management".dc_require_attr_protocol() RETURNS trigger
  LANGUAGE plpgsql
@@ -2383,6 +2486,28 @@ CREATE TABLE "device-management".control_route_exclusions (
  CONSTRAINT control_route_exclusions_state_check CHECK (((state)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSING'::character varying, 'CLOSED'::character varying])::text[]))),
  CONSTRAINT control_route_exclusions_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
+CREATE TABLE "device-management".control_writer_admission (
+ singleton boolean NOT NULL,
+ minimum_protocol bigint NOT NULL,
+ generation bigint NOT NULL,
+ raised_at timestamp with time zone,
+ tenant_id character varying(128),
+ CONSTRAINT control_writer_admission_check CHECK ((((minimum_protocol = 0) = (raised_at IS NULL)) AND ((raised_at IS NULL) OR isfinite(raised_at)))),
+ CONSTRAINT control_writer_admission_generation_check CHECK ((generation >= 0)),
+ CONSTRAINT control_writer_admission_minimum_protocol_check CHECK ((minimum_protocol >= 0)),
+ CONSTRAINT control_writer_admission_singleton_check CHECK (singleton),
+ CONSTRAINT control_writer_admission_tenant_id_check CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "device-management".control_writer_generations (
+ role_name name NOT NULL,
+ principal oid NOT NULL,
+ protocol bigint NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT control_writer_generations_principal_check CHECK ((principal <> (0)::oid)),
+ CONSTRAINT control_writer_generations_protocol_check CHECK ((protocol > 0)),
+ CONSTRAINT control_writer_generations_role_name_check CHECK ((role_name <> ''::name)),
+ CONSTRAINT control_writer_generations_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "device-management".customer_types (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -3510,6 +3635,23 @@ CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-m
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER block_unprepared_replacement BEFORE INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".block_unprepared_replacement();
 CREATE TRIGGER clear_esim_after_replacement AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".clear_esim_after_replacement();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_aborts FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_identities FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_releases FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_stages FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_undo FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_admission_journal FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_admission_policies FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_budget_scopes FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_claim_events FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_claim_heads FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_claims FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_delivery_holds FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_hold_intents FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_route_exclusions FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".device_configuration_revisions FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".entity_attributes FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "device-management".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE TRIGGER dc_enforce_configuration_control BEFORE INSERT OR UPDATE ON "device-management".device_configuration_revisions FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_configuration_control();
@@ -3522,6 +3664,9 @@ CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_
 CREATE TRIGGER dc_fleet_line_redaction_scrub BEFORE UPDATE ON "device-management".fleet_operation_lines FOR EACH ROW WHEN (((new.redacted_at IS NOT NULL) AND (new.claim_verdict IS NOT NULL))) EXECUTE FUNCTION "device-management".dc_fleet_line_redaction_scrub();
 CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
+CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "device-management".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
+CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "device-management".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
+CREATE TRIGGER dc_truncate_writer_registrations BEFORE TRUNCATE ON "device-management".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();

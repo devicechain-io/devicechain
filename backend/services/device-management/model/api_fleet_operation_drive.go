@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,7 +81,8 @@ type FleetDriveResult struct {
 	withdrawn bool
 }
 
-var fleetStandingAuthorities = []string{string("device:write"), string("fleet:operate")}
+var fleetStandingAuthorities = strings.Fields(fleetStartAuthorities)
+var fleetOTAStandingAuthorities = strings.Fields(fleetOTAStartAuthorities)
 
 // DriveFleetOperation runs one pass for one operation. A token that names no drivable RUNNING operation is a no-op.
 func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps FleetCaps) (_ *FleetDriveResult, passErr error) {
@@ -534,7 +536,11 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 	askCtx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
 	defer cancel()
 	sent := time.Now() // the lease counts from when the question was SENT, on this process's monotonic clock
-	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, fleetStandingAuthorities)
+	required := fleetStandingAuthorities
+	if op.Kind == FleetKindOTAAssign {
+		required = fleetOTAStandingAuthorities
+	}
+	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
 	if err != nil || answer == nil {
 		return nil, FleetHoldAuthorityUnavailable, nil
 	}

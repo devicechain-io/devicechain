@@ -144,12 +144,18 @@ Stop all v1.18 dcctl jobs before starting. From just before dcctl opens the
 rotation in its receipt until just after it records completion, dcctl keeps the
 provider's latest Helm revision `pending-upgrade`, so a v1.18 uninstall started
 in that interval refuses. It does not protect the checks that run before, and an
-uninstall that already passed its Helm check can still remove the provider. If
-a run is interrupted, repeat the same request, even if the receipt already says
-complete. This retry reconciles Helm status only. It does not verify service
-availability or reopen a missing route. If the Helm reply is lost, repeat the
-same request again. Never clear the status by hand or recreate a route under
-another UID. A different UID stops recovery.
+uninstall that already passed its Helm check can still remove the provider.
+
+If a run is interrupted, retry with the same request and inputs. If Kubernetes
+created a route or staged Secret and dcctl never received the creation reply,
+manual cleanup may be required. For a route, close traffic externally. Check the
+Kubernetes API audit log for the creation UID and owner, and remove the object
+only after verifying its ownership and that it is safe to remove. Then retry the
+original request. Never recreate a route by hand: a different UID stops recovery.
+
+Once the receipt says complete, retrying only reconciles Helm status. If the
+Helm status update lost its reply, repeat the same request. Verify service
+availability separately. Leave pending Helm status for dcctl to reconcile.
 
 If dcctl reports a missing route after a rotation or abort, schedule another
 sign-in outage before upgrading. Run a normal rotation with a fresh request ID
@@ -159,8 +165,9 @@ workloads and inputs and republishes both routes. Check sign-in afterward.
 
 **Before upgrading or rotating**, set `log_parameter_max_length = 0` and
 `log_parameter_max_length_on_error = 0` for the fleet runtime login and any
-runtime login whose password you rotate. Disable plan logging
-(`auto_explain.log_min_duration = -1` when loaded). Exclude these logins from
+runtime login whose password you rotate. Set `debug_print_parse`,
+`debug_print_rewritten` and `debug_print_plan` to `off`. Set
+`auto_explain.log_min_duration = -1` when loaded. Exclude these logins from
 parameter auditing and SQL-logging proxies on both provider and dcctl paths.
 dcctl names unsafe PostgreSQL settings. It cannot check every extension or proxy.
 
@@ -290,7 +297,8 @@ The lock does not stop a change made outside dcctl, such as a runtime login
 changing its own password, so dcctl proves the credentials once more before it
 deletes anything. It then deletes only the staged Secrets that the lifecycle
 receipt records, restarts both workloads with the current credentials and
-reopens both routes. If interrupted, repeat the same command.
+reopens both routes. If interrupted, follow the recovery steps above and repeat
+the same abort command.
 
 dcctl refuses to abort once a credential has switched, and whenever it cannot
 prove that none has. A database that no longer accepts the current credentials

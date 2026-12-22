@@ -51,6 +51,10 @@ type OwnerOperation struct {
 	// For CD GRANTS_CLEAR, UM signs the boot IDs whose HANDOFFS_CLEAR
 	// answers it verified for this exact proof. CD rechecks the registry.
 	ClearedBoots []string `json:",omitempty"`
+
+	// opened is the SHA-256 of the request Answer opened. It is never sent or stored, and no
+	// other package can set it. See Authenticated.
+	opened [sha256.Size]byte
 }
 
 // Canonical is what an owner hashes to recognize the operation again. It holds neither the
@@ -115,6 +119,7 @@ func (o OwnerOperation) Encode() ([]byte, error) {
 	if !o.validShape() {
 		return nil, ErrOwnerProof
 	}
+	o.opened = [sha256.Size]byte{} // the canonical form refuses what it cannot carry
 	return ownerBytes(o)
 }
 
@@ -149,6 +154,15 @@ func (o OwnerOperation) CheckContinuity(ctx context.Context) bool {
 	return ok && o.matchesContinuity(keys, time.Now())
 }
 
+// Authenticated reports that OwnerProcess.Answer opened this operation from a signed request
+// and that no field has changed since. The continuity statement covers only the proof and the
+// floors, so an owner checks this too before it acts on the action, subject, deadline, cleared
+// boots or decision bytes. An authenticated operation is also Valid.
+func (o OwnerOperation) Authenticated() bool {
+	data, err := o.Encode()
+	return err == nil && o.opened == sha256.Sum256(data)
+}
+
 // OwnerReceipt says what the owner's database held at ObservedAt, its own clock. Operation is
 // the SHA-256 of the exact request it answers. Its wire form is PurposeOwnerOperation evidence,
 // signed by the key that Endorsement vouches for.
@@ -157,8 +171,9 @@ type OwnerReceipt struct {
 	ObservedAt             time.Time
 }
 
-// Answer opens a request made to this process, applies it and signs what apply observed. apply
-// must have committed when it returns, and returns its database's time in that transaction.
+// Answer opens a request made to this process, applies it and signs what apply observed. It is
+// the only source of an Authenticated operation. apply must have committed when it returns, and
+// returns its database's time in that transaction.
 func (p *OwnerProcess) Answer(authorization []byte, apply func(OwnerOperation) (time.Time, error)) ([]byte, error) {
 	boot, issuer, _, err := p.endorsed(time.Now())
 	if err != nil {
@@ -170,6 +185,11 @@ func (p *OwnerProcess) Answer(authorization []byte, apply func(OwnerOperation) (
 	if err != nil {
 		return nil, err
 	}
+	data, err := o.Encode()
+	if err != nil {
+		return nil, err
+	}
+	o.opened = sha256.Sum256(data)
 	observed, err := apply(o)
 	if err != nil {
 		return nil, err
