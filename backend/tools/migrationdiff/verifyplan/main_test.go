@@ -52,7 +52,7 @@ func TestCompletedParts(t *testing.T) {
 			"replay":             "replay bulk_change claims_journal effect_permit protocol_storage",
 			"replay-fleet":       "replay_remaining fleetpg",
 			"planner":            "snapshot_planner",
-			"replay-count":       "bulk_change=15",
+			"replay-count":       "bulk_change=15 fleet_ota=3",
 			"replay-fleet-count": "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41",
 		}
 		jobs[version] = job{"success", outputs}
@@ -110,19 +110,20 @@ func TestFleetPGTotal(t *testing.T) {
 	for _, tc := range []struct {
 		name, replay, fleet, want string
 	}{
-		{"both receipts", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", ""},
+		{"both receipts", "bulk_change=15 fleet_ota=3", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", ""},
 		{"missing shard", "", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "missing FleetPG counts"},
-		{"missing package", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14", "missing FleetPG counts"},
-		{"duplicate package", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41 schema=11", "invalid FleetPG count"},
-		{"zero", "bulk_change=0", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
-		{"malformed", "bulk_change=missing", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
-		{"wrong shard", "bulk_change=15 schema=11", "provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
+		{"missing package", "bulk_change=15 fleet_ota=3", "schema=11 provider=23 writerslot=59 opjournal=14", "missing FleetPG counts"},
+		{"missing OTA suite", "bulk_change=15", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "missing FleetPG counts for map[fleet_ota:"},
+		{"duplicate package", "bulk_change=15 fleet_ota=3", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41 schema=11", "invalid FleetPG count"},
+		{"zero", "bulk_change=0 fleet_ota=3", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
+		{"malformed", "bulk_change=missing fleet_ota=3", "schema=11 provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
+		{"wrong shard", "bulk_change=15 fleet_ota=3 schema=11", "provider=23 writerslot=59 opjournal=14 commitpoint=41", "invalid FleetPG count"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := fleetPGTotal(map[string]string{"replay-count": tc.replay, "replay-fleet-count": tc.fleet})
 			if tc.want == "" {
-				if err != nil || got != 163 {
-					t.Fatalf("got %d, %v; want 163 passes across both replay parts", got, err)
+				if err != nil || got != 166 {
+					t.Fatalf("got %d, %v; want 166 passes across both replay parts", got, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v; want %q", err, tc.want)

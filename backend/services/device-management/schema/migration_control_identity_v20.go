@@ -155,7 +155,15 @@ SELECT coalesce(encode(sha256(convert_to(string_agg(v,E'\n' ORDER BY v COLLATE "
 
 func checkControlTable(tx *gorm.DB, table, want string) error {
 	var digest string
-	if err := tx.Raw(controlTableCatalog, table).Scan(&digest).Error; err != nil {
+	query := controlTableCatalog
+	if table != "control_writer_admission" && table != "control_writer_generations" {
+		var err error
+		query, err = writerTableCatalog(tx, query)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Raw(query, table).Scan(&digest).Error; err != nil {
 		return err
 	}
 	if digest != want {

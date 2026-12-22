@@ -471,6 +471,15 @@ func TestClaimsKindDispatchRequiresNewDriver(t *testing.T) {
 	}
 }
 
+func TestOTAAssignmentRequiresDormantDriver(t *testing.T) {
+	for _, claims := range []bool{false, true} {
+		p := RequiredProtocol(ProtocolFeatures{OTAAssignment: true, KindDispatch: true, ControlClaims: claims})
+		if p != 4 || Drivable(p) {
+			t.Fatalf("OTA assignment must be fenced from existing drivers, got %d", p)
+		}
+	}
+}
+
 func TestOnlyPostedLinesCanSettle(t *testing.T) {
 	for _, p := range []Posting{PostingPlanned, PostingPosted, PostingRefused, PostingSkipped, PostingCancelled, PostingDispatching, PostingUnknown, ""} {
 		if p.CanSettle() != (p == PostingPosted) {

@@ -442,6 +442,10 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
 	"command-delivery.control_route_exclusions":      "Only the owner's route closure writes it, and nothing serves that operation yet. The purge drill seeds this table.",
 	"command-delivery.control_activation_releases":   "command activation is not served. The owner migration and purge drill cover this private release history.",
+	"command-delivery.control_writer_admission":      "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
+	"command-delivery.control_writer_generations":    "instance-wide writer login registrations with an enforced NULL tenant marker. Nothing registers one yet; the purge drill seeds one and checks that it survives.",
+	"device-management.control_writer_admission":     "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
+	"device-management.control_writer_generations":   "instance-wide writer login registrations with an enforced NULL tenant marker. Nothing registers one yet; the purge drill seeds one and checks that it survives.",
 
 	"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
 		"A row exists only while the coordinator has an epoch prepared, and only isolated fixtures drive the " +

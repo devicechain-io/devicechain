@@ -96,6 +96,11 @@ func NewControlConfigurationGuardSchema() *gormigrate.Migration {
 // CheckControlConfigurationGuard requires exactly this trigger on the revisions table.
 // Event mask 23 is BEFORE INSERT OR UPDATE FOR EACH ROW.
 func CheckControlConfigurationGuard(tx *gorm.DB) error {
+	// The writer admission guard is left out of the set below only once its
+	// own catalog verifies, as checkControlTable does for the owner tables.
+	if _, err := writerTableCatalog(tx, ""); err != nil {
+		return err
+	}
 	var rows []struct {
 		Name, Enabled, Function, Source string
 		Mask                            int
@@ -108,7 +113,8 @@ func CheckControlConfigurationGuard(tx *gorm.DB) error {
  AND NOT c.relhasrules AND NOT c.relhassubclass AND NOT c.relispartition) AS correct
  FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
  JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_language l ON l.oid=p.prolang
- WHERE c.oid='"device-management".device_configuration_revisions'::regclass AND NOT t.tgisinternal`).Scan(&rows).Error; err != nil {
+ WHERE c.oid='"device-management".device_configuration_revisions'::regclass
+ AND (t.tgname <> 'dc_admit_control_writer' OR pg_catalog.to_regclass('"device-management".control_writer_admission') IS NULL) AND NOT t.tgisinternal`).Scan(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) != 1 {

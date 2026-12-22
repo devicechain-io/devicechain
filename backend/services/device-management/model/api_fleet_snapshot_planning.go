@@ -71,7 +71,7 @@ func (api *Api) planSnapshot(ctx context.Context, allowed func() bool, snapshotI
 	if err != nil {
 		return nil, err
 	}
-	if req == nil || req.Kind != FleetKindConfigSet || req.FacetsSet != nil || len(req.DeviceTokens) != 0 ||
+	if req == nil || req.Kind != FleetKindConfigSet || req.OTAAssign != nil || req.FacetsSet != nil || len(req.DeviceTokens) != 0 ||
 		snapshotID == 0 || req.Token == "" || len(req.Token) > 128 || req.Name == "" || len(req.Name) > 128 || actor == "" || len(actor) > 320 {
 		return nil, fleetErr(FleetCodeInvalidRequest, "a request token, name, initiator, one snapshot and config.set are required")
 	}
