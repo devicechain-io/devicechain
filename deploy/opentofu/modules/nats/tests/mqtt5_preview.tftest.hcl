@@ -69,10 +69,12 @@ run "publisher_observer_only_with_credential" {
 
   variables {
     observer_password_bcrypt = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
-    service_users = jsonencode({
-      APP = { dc-broker-admin-g1 = { publish = { allow = ["$JS.API.>"] } } }
-      SYS = { dc_observer = { publish = { allow = ["report"] }, subscribe = { allow = ["_INBOX_dc_observer.>"] } } }
-    })
+    service_users            = <<-EOT
+      {
+        "APP": {"dc-broker-admin-g1": {"publish": {"allow": ["$JS.API.>"]}}},
+        "SYS": {"dc_observer": {"publish": {"allow": ["report"]}, "subscribe": {"allow": ["_INBOX_dc_observer.>"]}}}
+      }
+    EOT
   }
 
   assert {
