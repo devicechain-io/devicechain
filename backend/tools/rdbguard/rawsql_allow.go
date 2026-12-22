@@ -253,13 +253,13 @@ var rawSQLAllowList = []siteEntry{
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
-		Why: "ranks the enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
+		Why: "orders the overdue enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
 			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
-		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
-			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.lockStoredFloors", Count: 1,
+		Why: "locks the stored floors that one claimed page replaces. Both reads bind the same exact keys " +
+			"(tenant_id, placement_epoch, incarnation), and it returns tenant IDs only",
 	},
 
 	// --- tenant-write ---
@@ -708,12 +708,6 @@ var rawJoinAllowList = []siteEntry{
 		Path: "backend/services/device-management/model/api_group_members.go", Func: "Api.IsGroupMember", Count: 1,
 		Why: "joins entity_relationship_types by the relationship's type id, a key written under a " +
 			"tenant-scoped write that resolves the type by token in the same tenant",
-	},
-	{
-		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.rosterEntries", Count: 2,
-		Why: "joins device_types and device_profiles through the device's type id and the type's " +
-			"profile id, keys written under tenant-scoped writes that resolve both by token in the " +
-			"same tenant",
 	},
 	{
 		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.DeviceThresholdAttributePage", Count: 1,

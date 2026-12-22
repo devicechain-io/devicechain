@@ -99,7 +99,9 @@ func ServiceTokenHandler(secret func() string, issue func(subject string, author
 			return
 		}
 		for _, a := range req.Authorities {
-			if spellsOneOf(a, boundServiceAuthorities()) {
+			// OTA eligibility is staged in the ceiling, but device-management has
+			// no bound credential yet. Deny it for every subject, even in observe mode.
+			if strings.EqualFold(a, string(auth.OTAEligibilityRead)) || spellsOneOf(a, boundServiceAuthorities()) {
 				http.Error(w, "authority "+a+" is not minted through the shared secret", http.StatusForbidden)
 				return
 			}
