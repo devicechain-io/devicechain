@@ -42,8 +42,12 @@
 #                                commit is stale and refused); prints the table
 #   hack/intent-rig.sh all       up, run, control, verdict
 #   hack/intent-rig.sh stamped-lifecycle
-#                               the existing S1–S7 stamped candidate gate, bounded by its CI job;
-#                               requires activation to be closed. The full manual verdict requires S8.
+#                               the stamped candidate gate, bounded by its 150-minute CI job: S1-S7 only, and S8
+#                               is neither dispatched nor part of its verdict (it prints "S8 is OWED"). It requires
+#                               activation to be closed. S8 is a SEPARATE LONG RUN, at least two genuine 24-hour
+#                               observations (clean walk and control walk): `all`, started by hand for release
+#                               sign-off. No shortened S8 exists; if one is ever added it must be marked
+#                               engineering-only and can never give a passing verdict.
 #   hack/intent-rig.sh down      destroy the instance and delete the cluster and dcctl's state for it
 #   hack/intent-rig.sh selftest  NO cluster, no Docker, no Go: each judge is fed a recorded pass and a
 #                                recorded fail (and the empty evidence, which is never a pass), and the
@@ -148,8 +152,10 @@
 #                         Two different people sign in with TOTP and vote on the exact evidence. Quorum and
 #                         renewal leave the intent in SHADOW with zero device effects. Installation rotation
 #                         expires the live receipt; renewed opt-in does not restore it. A new receipt is revoked.
-#                         N26 a duplicate vote is planted in the stored receipt and a person makes a real
-#                         configuration write after quorum. Each must turn its clean judge red.
+#                         N26 a duplicate vote is planted in the stored receipt, a person makes a real
+#                         configuration write after quorum, and a command is sent on the first vote and again
+#                         while the approval is revoked. Each must turn its clean judge red. Every effect
+#                         baseline is taken before the first vote; the final sample is taken after revocation.
 #                         Each walk waits at least 24 hours. Only the first receipt's expiry is moved to open
 #                         the renewal window; observation timestamps and the server clocks are untouched.
 #
@@ -228,6 +234,45 @@ fail() {
 # ---------------------------------------------------------------------------
 
 LIFECYCLE_STAGES=(S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7)
+# What the stamped candidate gate walks: the lifecycle stages only. `want` dispatches nothing else.
+stamped_stages() { STAGES=("${LIFECYCLE_STAGES[@]}"); }
+# A stage is dispatched only when this mode walks it (STAGES) and the filter, if any, names it. Without the
+# STAGES test a mode that leaves a stage out of its verdict list (stamped-lifecycle and S8) would still run it.
+want() { [[ " ${STAGES[*]} " == *" $1 "* ]] && { [[ -z "$only_stages" || " $only_stages " == *" $1 "* ]]; }; }
+walk_stages() { local s out=""; for s in "${STAGES[@]}"; do if want "$s"; then out+=" $s"; fi; done; echo "${out# }"; }
+
+# heads prints a digest of every planted device's desired record for the pinned key: the attribute's
+# value and last write, and the head of its generation counter. Empty when not every device has one.
+heads_rows() {
+  psql_in "$dm_db" "SELECT d.token || '|' || coalesce(a.value, '-') || '|' || coalesce(a.last_updated::text, '-') || '|' || coalesce(g.generation::text, '-')
+    FROM \"device-management\".devices d
+    LEFT JOIN \"device-management\".entity_attributes a ON a.tenant_id = d.tenant_id AND a.entity_type = 'device' AND a.entity_id = d.id AND a.scope = 'SHARED' AND a.attr_key = '$pin_key' AND a.deleted_at IS NULL
+    LEFT JOIN \"device-management\".entity_attribute_generations g ON g.tenant_id = d.tenant_id AND g.device_id = d.id AND g.scope = 'SHARED' AND g.attr_key = '$pin_key'
+    WHERE d.tenant_id = '$tenant_a' AND d.token LIKE '$fleet_prefix-%' AND d.deleted_at IS NULL ORDER BY d.token"
+}
+# heads_digest <rows> <count>: the digest, or nothing when a row is missing or any field of a row is absent
+# (a '-' in the middle, or a missing generation at the end of the line).
+heads_digest() {
+  [[ "$(grep -c '^' <<<"$1")" == "$2" ]] || return 0
+  ! grep -Eq '\|-(\||$)' <<<"$1" || return 0
+  sha256sum <<<"$1" | cut -c1-16
+}
+# A failed SQL command is a failure even when it printed rows, and `|| return 1` keeps that true under
+# `x || fail`, where errexit is off.
+heads() {
+  local rows
+  rows="$(heads_rows)" || return 1
+  heads_digest "$rows" "$FLEET_N"
+}
+
+bulk_ev() { # <ops base> <lines base>
+  local ops lines by_intent
+  ops="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant_a' AND id > $1")" || return 1
+  lines="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".fleet_operation_lines WHERE tenant_id = '$tenant_a' AND id > $2")" || return 1
+  by_intent="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant_a' AND initiator LIKE 'intent:%'")" || return 1
+  is_num "$ops" && is_num "$lines" && is_num "$by_intent" || return 0
+  printf 'bulkChanges=%s lines=%s intentInitiated=%s' "$ops" "$lines" "$by_intent"
+}
 STAGES=("${LIFECYCLE_STAGES[@]}" S8)
 # Stages that wait on slices that have not merged; they skip by name, and only while this list names them.
 # EMPTY since v1.12 built S6 and S7: a skip of any stage is then refused by the verdict.
@@ -311,14 +356,14 @@ declare -A CONTROL_EXPECT=(
   [N23]="revision"
   [N24]="publication"
   [N25]="write"
-  [N26]="vote write"
+  [N26]="vote write cmdvote cmdrevoke"
 )
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
 JUDGES=(
   j_rc j_rc_nonzero j_text_has j_same j_differs j_secret_ok j_secret_absent j_role_login j_login_works j_count_eq
   j_count_ge j_no_volume j_http j_counter_delta j_pods_ready j_pods_unready j_pods_unstarted j_token
-  j_marks_current j_verdict j_approved_shadow
+  j_marks_current j_verdict j_approved_shadow j_host_elapsed
 )
 
 # ---------------------------------------------------------------------------
@@ -676,6 +721,8 @@ selftest_judges() {
   st_fail "the approval stage did not pass" j_verdict "${all_stages/ S8/}" "$all_reds" "" 0
   st_fail "the unauthorized-vote control never ran" j_verdict "$all_stages" "${all_reds/N26:vote/}" "" 1
   st_fail "the post-quorum write control never ran" j_verdict "$all_stages" "${all_reds/N26:write/}" "" 1
+  st_fail "the first-vote command control never ran" j_verdict "$all_stages" "${all_reds/N26:cmdvote/}" "" 1
+  st_fail "the revocation command control never ran" j_verdict "$all_stages" "${all_reds/N26:cmdrevoke/}" "" 1
   st_fail "a control never ran (N5)" j_verdict "$all_stages" "${all_reds/N5:actions/}" "" 0
   st_fail "N8 went red on all but its last expectation" j_verdict "$all_stages" "${all_reds/N8:r4b/}" "" 0
   st_fail "N14 went red on one of its two forms" j_verdict "$all_stages" "${all_reds/N14:survive/}" "" 0
@@ -896,43 +943,99 @@ selftest_admin_login() (
   [[ "$requests" == 1 ]] || fail "selftest: adm retried a 401"
 )
 
+# j_host_elapsed <start> <now> <seconds>: the walk's own clock (epoch seconds, not the database's) saw at least
+# <seconds> go by, less a two-minute allowance for the gap between publishing and the first observation.
+j_host_elapsed() {
+  is_num "${1:-}" && is_num "${2:-}" && is_num "${3:-}" || { echo "host clock readings '${1:-}' '${2:-}' '${3:-}' are not numbers"; return 1; }
+  if (($2 - $1 + 120 >= $3)); then echo "the host clock saw $(($2 - $1))s of $3s"; return 0; fi
+  echo "the host clock saw only $(($2 - $1))s of the $3s observation: the database clock was shortened or the wait skipped"
+  return 1
+}
+
 # The same judge reads S8 and N26. The three channel deltas are mutation attempts,
 # configuration revisions and desired-stream publications, in that order.
-j_approved_shadow() {
-  j_same 'approval, lifecycle and current plan' 'APPROVED SHADOW true' "$1" || return 1
+j_approved_shadow() { # <lifecycle and plan> <bulk> <commands> <heads before> <heads after> <channels> <effects before> <effects after>
+  j_same 'lifecycle and current plan' 'SHADOW true' "$1" || return 1
   j_same 'bulk operations and lines' 'bulkChanges=0 lines=0 intentInitiated=0' "$2" || return 1
   j_count_eq 'commands' "$3" 0 || return 1
   j_same 'desired attribute heads' "$4" "$5" || return 1
-  j_same 'mutation attempts, configuration revisions and desired publications' '0 0 0' "$6"
+  j_same 'mutation attempts, configuration revisions and desired publications' '0 0 0' "$6" || return 1
+  [[ -n "${7:-}" ]] || { echo "permit and effect-outbox counts were not read"; return 1; }
+  j_same 'permits and effect outboxes' "$7" "${8:-}"
 }
 
 TestApprovedIntentRemainsInShadow() {
-  local state='APPROVED SHADOW true' bulk='bulkChanges=0 lines=0 intentInitiated=0' head=0123456789abcdef
+  local state='SHADOW true' bulk='bulkChanges=0 lines=0 intentInitiated=0' head=0123456789abcdef fx='3 0'
   if [[ " ${STAGES[*]} " != *" S8 "* || " ${AWAITING_STAGES[*]} " == *" S8 "* ]]; then
     printf '%s\n' '--- FAIL: TestApprovedIntentRemainsInShadow' \
       '    required S8 evidence is missing: the verdict can pass without checking SHADOW and zero effects after quorum' >&2
     return 1
   fi
-  st_pass TestApprovedIntentRemainsInShadow j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 0'
-  st_fail 'S8 missing approval' j_approved_shadow '' "$bulk" 0 "$head" "$head" '0 0 0'
-  st_fail 'S8 left SHADOW' j_approved_shadow 'APPROVED ACTIVE true' "$bulk" 0 "$head" "$head" '0 0 0'
-  st_fail 'S8 active plan' j_approved_shadow 'APPROVED SHADOW false' "$bulk" 0 "$head" "$head" '0 0 0'
-  st_fail 'S8 operation' j_approved_shadow "$state" 'bulkChanges=1 lines=0 intentInitiated=0' 0 "$head" "$head" '0 0 0'
-  st_fail 'S8 line' j_approved_shadow "$state" 'bulkChanges=0 lines=1 intentInitiated=0' 0 "$head" "$head" '0 0 0'
-  st_fail 'S8 command' j_approved_shadow "$state" "$bulk" 1 "$head" "$head" '0 0 0'
-  st_fail 'S8 desired head' j_approved_shadow "$state" "$bulk" 0 "$head" fedcba9876543210 '0 0 0'
-  st_fail 'S8 absent heads' j_approved_shadow "$state" "$bulk" 0 '' '' '0 0 0'
-  st_fail 'S8 mutation attempt' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '1 0 0'
-  st_fail 'S8 revision' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 1 0'
-  st_fail 'S8 publication' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 1'
-  st_fail 'S8 absent channels' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" ''
+  st_pass TestApprovedIntentRemainsInShadow j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 missing lifecycle' j_approved_shadow '' "$bulk" 0 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 left SHADOW' j_approved_shadow 'ACTIVE true' "$bulk" 0 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 active plan' j_approved_shadow 'SHADOW false' "$bulk" 0 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 operation' j_approved_shadow "$state" 'bulkChanges=1 lines=0 intentInitiated=0' 0 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 line' j_approved_shadow "$state" 'bulkChanges=0 lines=1 intentInitiated=0' 0 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 command' j_approved_shadow "$state" "$bulk" 1 "$head" "$head" '0 0 0' "$fx" "$fx"
+  st_fail 'S8 desired head' j_approved_shadow "$state" "$bulk" 0 "$head" fedcba9876543210 '0 0 0' "$fx" "$fx"
+  st_fail 'S8 absent heads' j_approved_shadow "$state" "$bulk" 0 '' '' '0 0 0' "$fx" "$fx"
+  st_fail 'S8 mutation attempt' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '1 0 0' "$fx" "$fx"
+  st_fail 'S8 revision' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 1 0' "$fx" "$fx"
+  st_fail 'S8 publication' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 1' "$fx" "$fx"
+  st_fail 'S8 absent channels' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '' "$fx" "$fx"
+  st_fail 'S8 permit or outbox' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 0' '3 0' '4 0'
+  st_fail 'S8 outbox' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 0' '3 0' '3 1'
+  st_fail 'S8 absent effects' j_approved_shadow "$state" "$bulk" 0 "$head" "$head" '0 0 0' '' ''
   [[ " ${LIFECYCLE_STAGES[*]} " != *" S8 "* ]] || fail 'stamped lifecycle coverage must fit its CI job'
   printf '%s\n' '--- PASS: TestApprovedIntentRemainsInShadow'
+}
+
+# The stamped mode's stage selection is judged by what `want` DISPATCHES, not by a list.
+selftest_dispatch() {
+  local saved=("${STAGES[@]}") saved_only="${only_stages:-}" walked
+  only_stages=""
+  stamped_stages
+  want S7 || fail 'selftest: the stamped gate does not dispatch S7'
+  ! want S8 || fail 'selftest: the stamped gate would dispatch S8 and its 24-hour wait'
+  walked="$(walk_stages)"
+  [[ "$walked" == "${LIFECYCLE_STAGES[*]}" ]] || fail "selftest: the stamped gate walks '$walked'"
+  STAGES=("${saved[@]}")
+  want S8 || fail 'selftest: the full walk does not dispatch S8'
+  only_stages="S1"
+  ! want S8 || fail 'selftest: a stage filter still dispatched S8'
+  only_stages="$saved_only"
+  STAGES=("${saved[@]}")
+}
+
+# A failed SQL command fails the helper even under `x || fail`; a head without a generation is not a digest.
+selftest_probes() {
+  local rows good out
+  rows=$'d-1|40|2026-01-01|3\nd-2|40|2026-01-01|4'
+  good="$(heads_digest "$rows" 2)"
+  [[ -n "$good" ]] || fail 'selftest: heads_digest refused complete rows'
+  [[ -z "$(heads_digest $'d-1|40|2026-01-01|3\nd-2|40|2026-01-01|-' 2)" ]] || fail 'selftest: heads_digest accepted a missing generation'
+  [[ -z "$(heads_digest $'d-1|-|2026-01-01|3\nd-2|40|2026-01-01|4' 2)" ]] || fail 'selftest: heads_digest accepted a missing value'
+  [[ -z "$(heads_digest "$rows" 3)" ]] || fail 'selftest: heads_digest accepted a missing row'
+  (
+    dm_db=x cd_db=y tenant_a=t pin_key=k fleet_prefix=p FLEET_N=2
+    psql_in() { printf '%s\n' 'd-1|40|2026-01-01|3' 'd-2|40|2026-01-01|4'; return 1; }
+    if out="$(heads)"; then exit 1; fi
+    psql_in() { printf '0'; return 1; }
+    if out="$(bulk_ev 0 0)"; then exit 1; fi
+    psql_in() { printf '0'; }
+    [[ "$(bulk_ev 0 0)" == 'bulkChanges=0 lines=0 intentInitiated=0' ]] || exit 1
+  ) || fail 'selftest: heads or bulk_ev reported success after a failed SQL command'
+  st_pass 'host clock saw the whole dwell' j_host_elapsed 1000 87400 86400
+  st_fail 'host clock saw a shortened dwell' j_host_elapsed 1000 1600 86400
+  st_fail 'host clock readings absent' j_host_elapsed '' 5 86400
 }
 
 cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
   TestApprovedIntentRemainsInShadow
+  selftest_dispatch
+  selftest_probes
   selftest_judges
   selftest_helpers
   selftest_scrub
@@ -1955,23 +2058,6 @@ plant_fleet() {
   note "fleet $fleet_prefix: $FLEET_N devices, ledger: $FLEET_SYNC hold $pin_key=$pin_value, $((FLEET_N - FLEET_SYNC)) drifted"
 }
 
-# heads prints a digest of every planted device's desired record for the pinned key: the attribute's
-# value and last write, and the head of its generation counter. Empty when not every device has one.
-heads_rows() {
-  psql_in "$dm_db" "SELECT d.token || '|' || coalesce(a.value, '-') || '|' || coalesce(a.last_updated::text, '-') || '|' || coalesce(g.generation::text, '-')
-    FROM \"device-management\".devices d
-    LEFT JOIN \"device-management\".entity_attributes a ON a.tenant_id = d.tenant_id AND a.entity_type = 'device' AND a.entity_id = d.id AND a.scope = 'SHARED' AND a.attr_key = '$pin_key' AND a.deleted_at IS NULL
-    LEFT JOIN \"device-management\".entity_attribute_generations g ON g.tenant_id = d.tenant_id AND g.device_id = d.id AND g.scope = 'SHARED' AND g.attr_key = '$pin_key'
-    WHERE d.tenant_id = '$tenant_a' AND d.token LIKE '$fleet_prefix-%' AND d.deleted_at IS NULL ORDER BY d.token"
-}
-heads() {
-  local rows
-  rows="$(heads_rows)"
-  [[ "$(grep -c '^' <<<"$rows")" == "$FLEET_N" ]] || return 0
-  ! grep -q '|-|' <<<"$rows" || return 0
-  sha256sum <<<"$rows" | cut -c1-16
-}
-
 # actuation_ev <ops base> <lines base> <commands base>: what a person or a component could have actuated in
 # the tenant since the bases were read: bulk changes created, their lines, bulk changes ever initiated by
 # an intent, and commands created. A string, so one judge compares it whole.
@@ -1980,14 +2066,6 @@ actuation_bases() {
     "$(psql_in "$dm_db" "SELECT coalesce(max(id), 0) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant_a'")" \
     "$(psql_in "$dm_db" "SELECT coalesce(max(id), 0) FROM \"device-management\".fleet_operation_lines WHERE tenant_id = '$tenant_a'")" \
     "$(psql_in "$cd_db" "SELECT coalesce(max(id), 0) FROM \"command-delivery\".commands WHERE tenant_id = '$tenant_a'")"
-}
-bulk_ev() { # <ops base> <lines base>
-  local ops lines by_intent
-  ops="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant_a' AND id > $1")"
-  lines="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".fleet_operation_lines WHERE tenant_id = '$tenant_a' AND id > $2")"
-  by_intent="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant_a' AND initiator LIKE 'intent:%'")"
-  is_num "$ops" && is_num "$lines" && is_num "$by_intent" || return 0
-  printf 'bulkChanges=%s lines=%s intentInitiated=%s' "$ops" "$lines" "$by_intent"
 }
 commands_since() { psql_in "$cd_db" "SELECT count(*) FROM \"command-delivery\".commands WHERE tenant_id = '$tenant_a' AND id > $1"; }
 
@@ -2525,8 +2603,6 @@ prepare_session() {
 }
 
 # want <stage>: whether this walk runs the stage (every stage, unless DC_INTENT_RIG_STAGES names some).
-want() { [[ -z "$only_stages" || " $only_stages " == *" $1 "* ]]; }
-walk_stages() { local s out=""; for s in "${STAGES[@]}"; do if want "$s"; then out+=" $s"; fi; done; echo "${out# }"; }
 
 cmd_run() {
   prepare_session
@@ -2671,15 +2747,15 @@ stamped-lifecycle)
   [[ -n "${DC_RIG_STAMPED_TAG:-}" && -z "$only_stages" ]] || fail 'stamped-lifecycle requires a stamped candidate and the entire lifecycle walk'
   # The candidate job predates S8 and cannot stay up for a genuine 24-hour window. Keep
   # its S1–S7 gate intact and explicitly limit its verdict to the activation-closed build.
-  STAGES=("${LIFECYCLE_STAGES[@]}")
+  stamped_stages
   cmd_up
   cmd_run
   enter "$tenant_a"
   green 'activation is closed on the stamped candidate' j_same 'activation served' 'false' \
     "$(aq '{intentActuationPolicy{activationServed}}' | jq -r '.intentActuationPolicy.activationServed')"
   cmd_control
-  say 'STAMPED LIFECYCLE VERDICT (S1–S7). The full manual verdict also requires S8 and N26.'
   cmd_verdict
+  say 'S8 is OWED: promotion review (S8, N26) needs its own 24-hour run (hack/intent-rig.sh all). This verdict covers S1-S7 only and is not release sign-off for S8.'
   ;;
 *) fail "usage: $0 up|run|control|verdict|all|stamped-lifecycle|down|selftest" ;;
 esac
