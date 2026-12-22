@@ -36,7 +36,7 @@ func TestDeviceRouteEvidenceReadsDurableState(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&Integration{}))
 	scan := func(tenant string) map[string]string {
 		out := controljournal.ReadinessEvidence{Tenant: tenant}
-		require.NoError(t, deviceRouteEvidence(api.RDB.DB(attributeTestTenant(tenant)), &out))
+		require.NoError(t, deviceRouteEvidence(api.RDB.DB(attributeTestTenant(tenant)), &out, routeBinding{}))
 		got := map[string]string{}
 		for _, r := range out.Routes {
 			require.False(t, r.Excluded)
@@ -86,5 +86,5 @@ func TestDeviceRouteEvidenceReadsDurableState(t *testing.T) {
 	require.NoError(t, db.Model(&DeviceType{}).Where("token = ?", "sensor").UpdateColumn("command_channel", nil).Error)
 	require.NotContains(t, scan("acme"), "HTTP_PULL")
 	require.NoError(t, db.Migrator().DropTable(&Integration{}))
-	require.Error(t, deviceRouteEvidence(db, &controljournal.ReadinessEvidence{Tenant: "acme"}))
+	require.Error(t, deviceRouteEvidence(db, &controljournal.ReadinessEvidence{Tenant: "acme"}, routeBinding{}))
 }

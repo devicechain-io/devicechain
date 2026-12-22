@@ -57,7 +57,7 @@ func TestClaimsV20DMWriterRaceAndReplay(t *testing.T) {
 		var marker string
 		require.NoError(t, restarted.Raw("SELECT id FROM device_management_migrations WHERE id=?", id).Row().Scan(&marker))
 		require.Equal(t, id, marker)
-	}, []string{"entity_attributes", "device_configuration_revisions", "control_hold_intents"})
+	}, []string{"entity_attributes", "device_configuration_revisions", "control_hold_intents", "control_route_exclusions"})
 }
 
 func TestClaimsV20DMWriterSnapshotBeforeInstall(t *testing.T) {
@@ -153,6 +153,6 @@ func TestClaimsV20DMWriterHistoricalReplay(t *testing.T) {
 	writeradmission.HistoricalReplay(t, open(), schema.Migrations, schema.NewControlIdentityV20Schema().ID,
 		schema.NewControlWriterAdmissionSchema().ID, "device_management_migrations", nil, func() { open() },
 		func(tx *gorm.DB) error {
-			return errors.Join(schema.CheckControlGuardV20(tx), schema.CheckControlRecovery(tx))
+			return errors.Join(schema.CheckControlGuardV20(tx), schema.CheckControlRecovery(tx), schema.CheckControlRouteExclusions(tx))
 		})
 }

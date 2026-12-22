@@ -146,7 +146,7 @@ func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.C
 	}
 	dbs := p.installDatabases(x.run.inputs)
 	if report := dbs.VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
-		return errAbortRefused
+		return adoptionRefusal(report, errAbortRefused)
 	}
 	kid, done, err := accounts.ProviderSigner(ctx, x.o.Request, rot.OldSigner, false, false)
 	if err != nil || done || kid != rot.OldSigner {
@@ -232,15 +232,7 @@ func (x *rotationRun) abort(ctx context.Context) error {
 	if err := r.start(ctx); err != nil {
 		return err
 	}
-	if r.phase == providerPublishPhase {
-		if err := r.withdraw(ctx); err != nil {
-			return err
-		}
-	}
-	if r.phase != providerPrivatePhase {
-		return errRevision
-	}
-	if err := r.until(ctx, func(ctx context.Context) error { return r.boundary(ctx, 0) }); err != nil {
+	if err := x.fenceUninstall(ctx); err != nil {
 		return err
 	}
 	if step := l.state.Rotation.Step; step == "staging" || step == "draining" {
@@ -261,6 +253,19 @@ func (x *rotationRun) abort(ctx context.Context) error {
 		if err := x.unswitched(ctx, nil); err != nil {
 			return err
 		}
+	}
+	if r.phase == providerPublishPhase {
+		if err := r.withdraw(ctx); err != nil {
+			return err
+		}
+	}
+	if r.phase != providerPrivatePhase {
+		return errRevision
+	}
+	if err := r.until(ctx, func(ctx context.Context) error { return r.boundary(ctx, 0) }); err != nil {
+		return err
+	}
+	if l.state.Rotation.Step == "aborting" {
 		if err := x.discard(ctx); err != nil {
 			return err
 		}
@@ -479,5 +484,6 @@ func (x *rotationRun) resume(ctx context.Context) error {
 	if err := x.outputs(ctx, g, true, true); err != nil {
 		return err
 	}
+	x.stale = nil
 	return x.advance(ctx, "draining")
 }

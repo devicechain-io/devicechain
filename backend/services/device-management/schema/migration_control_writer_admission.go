@@ -157,7 +157,7 @@ BEGIN
         HINT = 'In one transaction, set a short lock_timeout, LOCK TABLE the floor IN ACCESS EXCLUSIVE MODE, then raise it.';
     END IF;
     IF (SELECT count(*) FROM pg_catalog.pg_trigger
-      WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A') <> 15 THEN
+      WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A') <> 16 THEN
       RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
     END IF;
   END IF;
@@ -215,7 +215,8 @@ END
 const writerRelations = "control_admission_policies control_activation_stages control_activation_identities " +
 	"control_activation_releases control_activation_undo control_activation_aborts control_delivery_holds " +
 	"control_admission_journal control_budget_scopes " +
-	"control_hold_intents control_claims control_claim_heads control_claim_events entity_attributes device_configuration_revisions"
+	"control_hold_intents control_claims control_claim_heads control_claim_events entity_attributes device_configuration_revisions " +
+	"control_route_exclusions"
 
 // ControlWriterRelations names the tables the statement guard is attached to.
 func ControlWriterRelations() []string { return strings.Fields(writerRelations) }

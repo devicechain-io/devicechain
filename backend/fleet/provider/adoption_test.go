@@ -37,7 +37,9 @@ func TestAdoptionScopeBindsTheProjectKeyForTheTransaction(t *testing.T) {
 	store := NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": "key-a", "project-b": "key-b"})
 	for project, key := range map[string]string{"project-a": "key-a", "project-b": "key-b", "unconfigured": ""} {
 		stmt = nil
-		require.NoError(t, store.bindAdoptionProject(db, project))
+		// The logging guard before it needs a live server:
+		// TestFleetPGAdoptionKeyBindRefusesLoggedParameters.
+		require.NoError(t, store.setAdoptionKey(db, project))
 		require.NotNil(t, stmt)
 		require.Equal(t, "SELECT pg_catalog.set_config('devicechain.adoption_key', $1, true)", stmt.SQL.String())
 		require.Equal(t, []any{key}, stmt.Vars)

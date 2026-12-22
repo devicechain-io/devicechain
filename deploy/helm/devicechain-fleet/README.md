@@ -123,10 +123,16 @@ values file; add `ca.crt` to its database Secret first.
    legitimate adoption or management checks. Adoption receipts and management
    authorizations still require their own checks and privileges.
 
-   The provider sends adoption keys as bind parameters. When logging fleet
-   database statements, set `log_parameter_max_length = 0` and
-   `log_parameter_max_length_on_error = 0` to keep those parameters out of
-   PostgreSQL logs. A multi-project provider pod holds all its configured keys,
+   Before upgrading, set `log_parameter_max_length = 0` and
+   `log_parameter_max_length_on_error = 0` for the fleet runtime login.
+   Verify both settings on existing serving sessions, including v1.18 pools.
+   Role defaults apply at login. Drain and reconnect unverified pools and
+   check the new sessions before versions overlap. Disable plan logging
+   (`auto_explain.log_min_duration = -1` when loaded), parameter auditing and
+   SQL-logging proxies on both provider and dcctl connections. Keep these
+   protections in place. New pods check core logging and `auto_explain` before
+   binding adoption keys and suppress error parameters in that transaction.
+   Older pods lack those checks. A multi-project provider pod holds all its configured keys,
    so access to the pod can expose those keys. RLS limits misuse of the database
    login without the matching project keys. See [PostgreSQL logging settings](https://www.postgresql.org/docs/16/runtime-config-logging.html).
 2. In the release namespace, create the three Secrets below from your credential

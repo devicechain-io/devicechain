@@ -133,10 +133,14 @@ describe('device Overview', () => {
     expect(await screen.findByText('Offline')).toBeTruthy();
     expect(screen.getByText(/since/)).toBeTruthy();
     expect(screen.getByText('Last report')).toBeTruthy();
+    // Let each mount's trend request be made before it is unmounted: one issued after the
+    // clear below would be counted against the third mount.
+    await screen.findByRole('img', { name: 'motorTemp trend over the last 6 hours' });
     cleanup();
     answers.DeviceStatesByDeviceToken = { deviceStatesByDeviceToken: [{ ...status, presenceSource: 'ASSERTED' }] };
     open();
     expect(await screen.findByText('Disconnected')).toBeTruthy();
+    await screen.findByRole('img', { name: 'motorTemp trend over the last 6 hours' });
     cleanup();
     request.mockClear();
     answers.DeviceStatesByDeviceToken = { deviceStatesByDeviceToken: [] };

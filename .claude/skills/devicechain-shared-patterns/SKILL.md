@@ -38,6 +38,7 @@ How to choose:
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
+| hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
@@ -82,6 +83,14 @@ How to choose:
 - **Example:** backend/services/user-management/identity/control_activation.go ActivationSigner.Sign and ActivationSigner.Verify
 - **Not for:** JWTs, tenant-facing signing, deciding whether an authenticated statement authorizes a phase, or authenticating the public-key source
 - **Tags:** control activation, journal, signature, purpose, exact bytes
+
+### hold off a tenant purge until a transaction that read the incarnation commits
+
+- **Use:** `controljournal.LockCaptureFence` (`backend/core/controljournal`)
+- **Replaces:** checking the purge fence without a lock, or waiting behind a running purge
+- **Example:** backend/services/device-management/model/control_floor.go acknowledgeControlFloor
+- **Not for:** refusing writes to a purged tenant; the write path already checks its fence
+- **Tags:** tenant purge, fence, incarnation, lock, NOWAIT
 
 ### restore a prepared activation under the owner lock
 
