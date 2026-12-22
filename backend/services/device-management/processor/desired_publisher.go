@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,18 +26,19 @@ import (
 // that minted the revision.
 type DesiredConfigurationWriter struct {
 	writer messaging.MessageWriter
+	track  bool
 	// failures counts revisions this writer could not put on the wire. Nil-safe.
 	failures prometheus.Counter
 }
 
 // NewDesiredConfigurationWriter builds the publisher over a writer for the device-desired stream.
 func NewDesiredConfigurationWriter(writer messaging.MessageWriter, failures prometheus.Counter) *DesiredConfigurationWriter {
-	return &DesiredConfigurationWriter{writer: writer, failures: failures}
+	return &DesiredConfigurationWriter{writer: writer, failures: failures, track: control.Enforced}
 }
 
 // PublishDesiredConfiguration implements model.DeviceDesiredPublisher.
 func (w *DesiredConfigurationWriter) PublishDesiredConfiguration(ctx context.Context, deviceToken string,
-	rev *model.DeviceConfigurationRevision) {
+	rev *model.DeviceConfigurationRevision) model.DesiredPublishResult {
 	body, err := ota.EncodeConfigRevision(rev.Revision, rev.Digest, rev.Document)
 	if err != nil {
 		// A revision that cannot be framed intact (a stored document that no longer hashes to its
@@ -44,11 +46,24 @@ func (w *DesiredConfigurationWriter) PublishDesiredConfiguration(ctx context.Con
 		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
 			Msg("Not delivering a configuration revision that cannot be framed intact.")
 		countFactFailure(w.failures)
-		return
+		return model.DesiredPublishResult{Outcome: model.DesiredNotSent}
+	}
+	// A later connection cannot vouch for this send. Capture without
+	// probing: the writer runs inside the shared route fence.
+	var barrier messaging.PublishBarrier
+	if w.track {
+		barrier = messaging.DevicePublishBarrier(w.writer)
 	}
 	if err := w.writer.WriteToDevice(ctx, deviceToken, messaging.Message{Value: body}); err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
 			Msg("Unable to publish a configuration revision; the device picks it up at its next sync.")
 		countFactFailure(w.failures)
+		return model.DesiredPublishResult{Outcome: model.DesiredPublishUnknown, Barrier: barrier}
 	}
+	// WriteToDevice waits for JetStream's PubAck. A cancelled caller
+	// alone neither stops that write nor counts as a publish failure.
+	if ctx.Err() != nil {
+		return model.DesiredPublishResult{Outcome: model.DesiredPublishUnknown, Barrier: barrier}
+	}
+	return model.DesiredPublishResult{Outcome: model.DesiredSentAndFlushed, Barrier: barrier}
 }

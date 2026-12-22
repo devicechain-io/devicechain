@@ -29,10 +29,11 @@ type sentRevision struct {
 	document string
 }
 
-func (r *recordingDesired) PublishDesiredConfiguration(_ context.Context, token string, rev *DeviceConfigurationRevision) {
+func (r *recordingDesired) PublishDesiredConfiguration(_ context.Context, token string, rev *DeviceConfigurationRevision) DesiredPublishResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sent = append(r.sent, sentRevision{token, rev.Revision, rev.Digest, rev.Document})
+	return DesiredPublishResult{Outcome: DesiredSentAndFlushed}
 }
 
 func (r *recordingDesired) snapshot() []sentRevision {
@@ -366,7 +367,7 @@ type visibilityPublisher struct {
 	calls int
 }
 
-func (p *visibilityPublisher) PublishDesiredConfiguration(_ context.Context, _ string, rev *DeviceConfigurationRevision) {
+func (p *visibilityPublisher) PublishDesiredConfiguration(_ context.Context, _ string, rev *DeviceConfigurationRevision) DesiredPublishResult {
 	p.calls++
 	var n int64
 	var err error
@@ -381,11 +382,12 @@ func (p *visibilityPublisher) PublishDesiredConfiguration(_ context.Context, _ s
 	case <-time.After(3 * time.Second):
 		// Blocked behind the writer's open transaction: the revision is not committed.
 		p.t.Errorf("revision %d was published before it was committed (separate connection blocked)", rev.Revision)
-		return
+		return DesiredPublishResult{}
 	}
 	if err != nil || n != 1 {
 		p.t.Errorf("revision %d was published before it was committed (separate connection: count=%d err=%v)", rev.Revision, n, err)
 	}
+	return DesiredPublishResult{Outcome: DesiredSentAndFlushed}
 }
 
 func TestRevisionsArePublishedOnlyOnceCommitted(t *testing.T) {
