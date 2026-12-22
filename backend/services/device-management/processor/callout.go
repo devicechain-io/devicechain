@@ -987,6 +987,9 @@ func (c *CalloutResponder) checkPassword(ctx context.Context, tenant string, pre
 	})
 	switch {
 	case err == nil:
+		if err := c.api.CheckConnectUnit(ctx, device); err != nil {
+			return nil, err
+		}
 		return device, nil
 	case reason != nil:
 		// The lookup already said why; the Checker's mismatch adds nothing.

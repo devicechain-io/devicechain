@@ -647,6 +647,9 @@ type DeviceManagementApi interface {
 	// is never answered from memory: a connect is granted a session that outlives any
 	// cached copy, so it must see a revocation at once.
 	AuthenticateDeviceConnect(ctx context.Context, presented *PresentedCredential, now time.Time) (*Device, error)
+	// CheckConnectUnit must follow a successful password comparison. The
+	// bearer path checks internally, as does pin resolution for X.509.
+	CheckConnectUnit(ctx context.Context, device *Device) error
 	// ResolveDeviceCredential is AuthenticateDevice without the secret compare, for the
 	// MQTT auth callout, which compares through credential.Checker. What it returns is
 	// NOT authenticated until that compare succeeds, and the device carries only its

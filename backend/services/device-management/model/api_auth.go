@@ -204,7 +204,11 @@ func (api *Api) AuthenticateDeviceConnect(ctx context.Context, presented *Presen
 	if err != nil {
 		return nil, err
 	}
-	return withConnectExpiry(device, cred), nil
+	d := withConnectExpiry(device, cred)
+	if err := api.CheckConnectUnit(ctx, d); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 // authenticateCredential is AuthenticateDevice returning the verified row as well, for
@@ -252,7 +256,7 @@ func withConnectExpiry(device *Device, cred *DeviceCredential) *Device {
 // digest, for the Checker to compare against what was presented under the same key.
 //
 // 🔴 A DEVICE RETURNED FROM HERE IS NOT AUTHENTICATED. Nothing has compared the
-// presented secret; the caller must not use the device until its Checker has. That is
+// presented secret. The caller must complete the compare and CheckConnectUnit. That is
 // why it refuses a credential type that carries no secret (ErrCredentialTypeInvalid):
 // for an access token or a certificate there is nothing left for a Checker to compare,
 // so a device returned for one would be a grant with no check at all.

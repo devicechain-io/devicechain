@@ -6,10 +6,9 @@ package graphql
 import (
 	"context"
 	"encoding/json"
-	"github.com/devicechain-io/dc-microservice/unitswap"
-	"gorm.io/gorm"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -17,7 +16,10 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // replaceDevice's guarantees split across layers, and these are the ones only the
@@ -438,4 +440,23 @@ func TestReplaceDeviceKeepsTheCredentialWhenSessionsCannotBeEnded(t *testing.T) 
 	if id, ended = replace(); id == "" || !ended {
 		t.Fatalf("with the responder up: credentialId %q, sessionsEnded %v", id, ended)
 	}
+}
+
+func TestUnitCredentialMoveRefusalCode(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	_, err := api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "destination", DeviceTypeToken: "excavator"})
+	require.NoError(t, err)
+	_, err = api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: "destination"}, "operator", time.Now())
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceCredential{}).Where("token = ?", "dozer-01-cred").UpdateColumn("replacement_generation", nil).Error)
+	const move = `mutation { updateDeviceCredential(token:"dozer-01-cred", request:{deviceToken:"destination"}) {token} }`
+	result := serve(t, ctx, move, nil)
+	require.Len(t, result.errs, 1)
+	require.Equal(t, "INVALID_VALUE", result.errs[0].Extensions["code"])
+	// A unit test can deliberately bypass the startup guard. Even when
+	// qualification data exists the off branch must still execute main's move.
+	api.Replacement = nil
+	require.Empty(t, serve(t, ctx, move, nil).errs)
 }
