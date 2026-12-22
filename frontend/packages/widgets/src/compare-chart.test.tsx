@@ -19,7 +19,7 @@ import {
   type WidgetInstance,
 } from '@devicechain/dashboards';
 import { WidgetTimeRangeProvider } from '@devicechain/widget-sdk';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@devicechain/client', async (importOriginal) => ({
@@ -170,7 +170,7 @@ describe('one line per device', () => {
     await vi.waitFor(() => expect(f.asked).toHaveBeenCalled());
     act(() => f.sink().roster(roster(1)));
     await screen.findByText('Maximum · 5m');
-    expect(f.reads[0].criteria).toMatchObject({ intervalSeconds: 300, name: 'flow' });
+    await waitFor(() => expect(f.reads[0]?.criteria).toMatchObject({ intervalSeconds: 300, name: 'flow' }));
     expect(await screen.findByText('Latest · Pump 1: 55 L/s')).toBeDefined();
     act(() => f.sink().next(live('p1', 1, 62)));
     expect(await screen.findByText('Latest · Pump 1: 62 L/s')).toBeDefined();

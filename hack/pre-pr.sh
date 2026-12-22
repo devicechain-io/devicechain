@@ -813,6 +813,10 @@ main() {
       if [ "$rc" = 124 ]; then detail=', TIMED OUT'; fi
       printf 'FAIL  %-24s (%ss, exit %s%s) -- %s; last 40 lines:\n' "$n" "$((SECONDS - start))" "$rc" "$detail" "$(check_field "$n" 2)"
       tail -n 40 "$log" | sed 's/^/      | /'
+      if [ "$n" = apiprobe ]; then
+        # Go can print enough output after a failed test to push its name out of the tail.
+        sed -n -E 's/^[[:blank:]]*--- FAIL: ([^[:blank:]]+).*/      ! Failed test: \1/p' "$log"
+      fi
       hint_for "$log"
       failed+=("$n")
     fi

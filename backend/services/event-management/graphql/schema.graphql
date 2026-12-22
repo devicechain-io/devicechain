@@ -1073,15 +1073,15 @@ schema {
 extend type Query {
     """Preview. Reads a replay job in the caller's tenant. Requires tenant-wide device:write."""
     failedEventReplay(
-        """The job id returned by a live replayFailedEvents submission."""
+        """The id of a stored replay job."""
         id: ID!
     ): FailedEventReplay
 }
 
 extend type Mutation {
     """
-    Preview. Previews or queues failed-event recovery. All supplied selectors intersect. A live submission
-    replays the archived event with its authenticated provenance and records the outcome in the job.
+    Preview. Failed-event replay submissions and dry runs are unavailable in this release.
+    The failedEventReplay query still reads stored jobs.
     Requires tenant-wide device:write.
     """
     replayFailedEvents(
