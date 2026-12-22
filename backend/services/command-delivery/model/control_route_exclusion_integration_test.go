@@ -26,7 +26,7 @@ func routeExclusionApi(t *testing.T, database string) (*Api, context.Context, *g
 	enableRouteExclusion(t, true)
 	ctx := core.WithTenant(t.Context(), "acme")
 	sys := api.RDB.DB(core.WithSystemContext(ctx))
-	require.NoError(t, sys.Exec(`TRUNCATE control_route_exclusions, control_activation_identities, control_activation_releases,
+	require.NoError(t, sys.Exec(`TRUNCATE control_route_exclusions, control_http_pull_exclusions, control_activation_identities, control_activation_releases,
  control_activation_stages, control_delivery_holds, control_admission_policies, purged_tenants`).Error)
 	return api, ctx, sys
 }
@@ -118,7 +118,7 @@ func TestClaimsV20CDRouteExclusionPostgres(t *testing.T) {
 	require.True(t, won, "control: the route is open")
 
 	for _, bad := range []struct{ route, actor, reason string }{
-		{"HTTP_PULL", "ops", "retire"}, {RouteMarkCommandSent, " ", "retire"}, {RouteMarkCommandSent, "ops", ""},
+		{"HTTP_PUSH", "ops", "retire"}, {RouteMarkCommandSent, " ", "retire"}, {RouteMarkCommandSent, "ops", ""},
 	} {
 		_, err := api.CloseCommandRoute(ctx, bad.route, bad.actor, bad.reason)
 		require.ErrorIs(t, err, errControlDeferred, "%+v", bad)

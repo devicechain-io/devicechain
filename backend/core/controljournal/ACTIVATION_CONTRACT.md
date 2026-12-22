@@ -34,6 +34,7 @@ every ID already on `main`.
 | 20270413000051 | command-delivery | durable route exclusion records |
 | 20270413000100 | device-management | durable route exclusion records |
 | 20270415000001 | command-delivery | external grant history |
+| 20270416000001 | command-delivery | HTTP_PULL claim closure |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -742,14 +743,50 @@ publishes, keyed by the source a device already reported through, so
 deleting the inbound integration leaves it. Each needs a fence at its own
 send boundary before it can be closed.
 
-HTTP_PULL's record covers the device types, not a poll already under way: a
-poll that passed its channel check can still claim from command-delivery
-after the type left the channel and the route settled. Nor does it cover the
-served `pullCommands` mutation, which checks `command:claim` and goes straight
-to command-delivery's claim path without asking the device's channel. Both
-are command-delivery's, so before enforcement HTTP_PULL is reported excluded
-only with evidence from that claim boundary as well, and until then the
-device types alone are not relied on.
+HTTP_PULL needs both device-management's device type exclusion and
+command-delivery's claim fence. A poll may already have passed the channel
+check. The served `pullCommands` mutation checks only `command:claim`.
+With route enforcement enabled, command-delivery takes the shared route
+lock for each page, then again for each conditional claim or reclaim.
+The winning UPDATE repeats selection under that lock. It rejects a changed
+closure generation, placement or completed purge epoch. The lock is never
+held over the response. The companion table `control_http_pull_exclusions`
+has the same close, settle and reopen protocol as the two routes above.
+
+Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT
+pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
+Even CLOSED is diagnostic only. Terminal status cannot recall an earlier
+response. Response receipts, composite evidence in user-management, and
+stage pins through release are still required. A v1.18 writer can still
+claim and reclaim during closure without recording exposure. Writer
+admission and a continuous qualified census must exclude such writers,
+and a period of unqualified grants cannot establish clean history.
+
+When the fence is enabled, a later claim error returns earlier winners
+even without a backlog scan. With enforcement off, a pull without a scan
+still discards a partial answer on error and the committed attempts stand.
+
+A stale binding or a digest that does not match gives UNKNOWN. An attempt
+count that is not positive on a SENT pull command is an error, never zero:
+settlement refuses it, the readiness scan fails, and the route cannot reach
+CLOSED. Three things this closure does not cover, all owed before the route
+can be reported excluded:
+
+* **A parked attempt is still answerable.** CLOSED counts attempts on SENT
+  commands only. A dual-stack device whose latest presence is LwM2M can have
+  its unacknowledged pull command parked by the stranded-command pass. A
+  PARKED command keeps its dispatch nonce and a response can still be
+  recorded against it, yet it drops out of the count. Count every
+  nonterminal pull attempt that can still be answered.
+* **No writer-admission coverage.** `control_http_pull_exclusions` is not in
+  the writer-admission guard's table list, so a writer that is not admitted
+  could change it without being refused. Cover it before the interlock floor
+  is raised.
+* **Reserved pulls skip the selection comparison.** The draft reservation
+  path takes the route lock for its claim, but its request carries no
+  closure generation, so it does not compare the generation the page was
+  selected under. Qualify that site, or carry the generation in the
+  request, before the reserved pull is enabled.
 
 DESIRED_CONFIGURATION's settlement proves the fence covered every delivery,
 not that each delivery left this process. A publish that times out returns
@@ -818,7 +855,7 @@ Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
-* Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
+* Prove the HTTP_PULL response drain and require both owners’ evidence (see Command routes).
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
 * Wire authenticated discovery, independent placement mirrors and renewal on every delivery and refresh path. Qualify the complete inventory through replacement and retirement before enabling. A non-home database still needs per-shard purge and migration guarantees.

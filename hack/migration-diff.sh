@@ -603,6 +603,7 @@ stage_claims_journal() {
   local cd_witnesses=(
     TestClaimsV20CDConsumeStartBudgetPostgres
     TestClaimsV20CDExternal{HistoryPostgres,PurgePostgres,RollbackPostgres}
+    TestClaimsV20CDHTTPPull{GraphQL,Migration,Drain,Purge,OldWriter}Postgres
     TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
     TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
     TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}
