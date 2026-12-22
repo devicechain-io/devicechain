@@ -24,6 +24,12 @@ import (
 type ActivationPurpose string
 
 const (
+	PurposeReleasedContinuity   ActivationPurpose = "released-continuity"
+	PurposeRegistered           ActivationPurpose = "registered"
+	PurposeIdentify             ActivationPurpose = "identify"
+	PurposeIdentified           ActivationPurpose = "identified"
+	PurposeRenew                ActivationPurpose = "renew"
+	PurposeRenewed              ActivationPurpose = "renewed"
 	PurposePublisherStart       ActivationPurpose = "publisher-start"
 	PurposePublisherRestart     ActivationPurpose = "publisher-restart"
 	PurposeContinuity           ActivationPurpose = "placement-continuity"
@@ -47,7 +53,7 @@ var ErrActivationEvidence = errors.New("invalid signed activation evidence")
 
 func (p ActivationPurpose) valid() bool {
 	switch p {
-	case PurposePublisherStart, PurposePublisherRestart, PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
+	case PurposeReleasedContinuity, PurposeRegistered, PurposeIdentify, PurposeIdentified, PurposeRenew, PurposeRenewed, PurposePublisherStart, PurposePublisherRestart, PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
 		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization:
 		return true
 	}

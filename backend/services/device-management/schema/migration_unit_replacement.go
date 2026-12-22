@@ -9,6 +9,8 @@ import (
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 var _ = MigrationChain.Register(NewUnitReplacementSchema())
@@ -36,10 +38,7 @@ func NewUnitReplacementSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270412000033",
 		Migrate: func(db *gorm.DB) error {
-			return db.Transaction(func(tx *gorm.DB) error {
-				if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {
-					return err
-				}
+			return rdb.AlterBusyTable(db.Statement.Context, db, `"device-management".device_replacements`, func(tx *gorm.DB) error {
 				if err := tx.AutoMigrate(&unitReplacementSnapshot{}); err != nil {
 					return err
 				}

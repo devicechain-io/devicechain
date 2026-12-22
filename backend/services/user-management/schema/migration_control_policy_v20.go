@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -40,28 +41,46 @@ const policyTableV20 = `CREATE TABLE iam_control_admission_policy_revisions (
 // Only the storage vocabulary changes. The generic policy writer still
 // accepts SHADOW at the instance and INHERIT or SHADOW at the tenant.
 func NewControlPolicyV20() *gormigrate.Migration {
-	return journalMigrationV20("20270405000103", func(tx *gorm.DB) error {
-		table := controlPolicyRevisionV20Snapshot{}.TableName()
+	const id = "20270405000103"
+	table := controlPolicyRevisionV20Snapshot{}.TableName()
+	fenced := journalMigrationV20(id, func(tx *gorm.DB) error {
 		if err := tx.Exec("LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE").Error; err != nil {
 			return err
 		}
-		final := policyTableV20 + policyModeV20 + "))"
-		match, err := journalMatches(tx, table, final)
-		if err != nil || match {
-			return err
+		return installPolicyV20(tx)
+	})
+	return &gormigrate.Migration{ID: id, Rollback: fenced.Rollback, Migrate: func(db *gorm.DB) error {
+		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() == "sqlite" {
+			return fenced.Migrate(db)
 		}
-		match, err = journalMatches(tx, table, policyTableV20+"requested IN ('INHERIT','SHADOW')))")
-		if err != nil {
-			return err
-		}
-		if !match {
-			return errors.New("unexpected iam_control_admission_policy_revisions predecessor")
-		}
-		if err := tx.Exec(`ALTER TABLE iam_control_admission_policy_revisions
+		return rdb.AlterBusyTables(db.Statement.Context, db, rdb.AccessExclusive,
+			[]string{`"user-management".` + table}, func(tx *gorm.DB) error {
+				if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp`).Error; err != nil {
+					return err
+				}
+				return installPolicyV20(tx)
+			})
+	}}
+}
+
+func installPolicyV20(tx *gorm.DB) error {
+	table := controlPolicyRevisionV20Snapshot{}.TableName()
+	final := policyTableV20 + policyModeV20 + "))"
+	match, err := journalMatches(tx, table, final)
+	if err != nil || match {
+		return err
+	}
+	match, err = journalMatches(tx, table, policyTableV20+"requested IN ('INHERIT','SHADOW')))")
+	if err != nil {
+		return err
+	}
+	if !match {
+		return errors.New("unexpected iam_control_admission_policy_revisions predecessor")
+	}
+	if err := tx.Exec(`ALTER TABLE iam_control_admission_policy_revisions
 			DROP CONSTRAINT iam_control_admission_policy_revisions_requested_check,
 			ADD CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (` + policyModeV20 + ")").Error; err != nil {
-			return err
-		}
-		return verifyJournalTable(tx, table, final)
-	})
+		return err
+	}
+	return verifyJournalTable(tx, table, final)
 }

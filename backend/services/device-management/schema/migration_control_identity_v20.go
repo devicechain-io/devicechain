@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -110,6 +111,7 @@ func retryOwnerMigration(ctx context.Context, attempt func() error) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)):
+			log.Warn().Err(err).Int("attempt", n+1).Msg("Retrying rolled-back device-management migration transaction")
 		}
 	}
 }

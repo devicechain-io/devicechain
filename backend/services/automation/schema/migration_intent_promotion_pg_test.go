@@ -6,10 +6,10 @@
 package schema
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +34,7 @@ func promotionPG(t *testing.T) (*gorm.DB, *gorm.DB) {
 		port = n
 	}
 	open := func(database string) *gorm.DB {
-		dsn := fmt.Sprintf("host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable connect_timeout=10", host, port, database)
+		dsn := fmt.Sprintf("host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable connect_timeout=10 search_path=automation", host, port, database)
 		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
 		require.NoError(t, err)
 		sqldb, err := db.DB()
@@ -47,7 +47,9 @@ func promotionPG(t *testing.T) (*gorm.DB, *gorm.DB) {
 	admin := open("postgres")
 	require.NoError(t, admin.Exec(`CREATE DATABASE `+name).Error)
 	t.Cleanup(func() { _ = admin.Exec(`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`).Error })
-	return open(name), open(name)
+	db := open(name)
+	require.NoError(t, db.Exec("CREATE SCHEMA automation").Error)
+	return db, open(name)
 }
 
 func promotionDDLPresent(t *testing.T, db *gorm.DB) (columns, triggers int64) {
@@ -75,10 +77,10 @@ func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 		require.NoError(t, db.Exec("DROP OWNED BY "+role).Error)
 		require.NoError(t, db.Exec("DROP ROLE "+role).Error)
 	})
-	require.NoError(t, db.Exec("GRANT USAGE ON SCHEMA public TO "+role).Error)
+	require.NoError(t, db.Exec("GRANT USAGE ON SCHEMA automation TO "+role).Error)
 	require.NoError(t, db.Exec("GRANT SELECT, INSERT, UPDATE ON intents TO "+role).Error)
 	require.NoError(t, db.Exec("GRANT SELECT, INSERT ON intent_versions TO "+role).Error)
-	require.NoError(t, db.Exec("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO "+role).Error)
+	require.NoError(t, db.Exec("GRANT USAGE ON ALL SEQUENCES IN SCHEMA automation TO "+role).Error)
 	// An operator's own default privilege gives every new table a grant for somebody else.
 	reader := rdb.QuoteIdentifier(fmt.Sprintf("it_promo_reader_%d", time.Now().UnixNano()))
 	require.NoError(t, db.Exec("CREATE ROLE "+reader).Error)
@@ -86,7 +88,7 @@ func TestPromotionKeepsWarmReadsOnPostgres(t *testing.T) {
 		require.NoError(t, db.Exec("DROP OWNED BY "+reader).Error)
 		require.NoError(t, db.Exec("DROP ROLE "+reader).Error)
 	})
-	require.NoError(t, db.Exec("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO "+reader).Error)
+	require.NoError(t, db.Exec("ALTER DEFAULT PRIVILEGES IN SCHEMA automation GRANT SELECT ON TABLES TO "+reader).Error)
 	require.NoError(t, old.WithContext(t.Context()).Connection(func(conn *gorm.DB) error {
 		conn = conn.Session(&gorm.Session{}) // an expected error must not stick to the next statement
 		require.NoError(t, conn.Exec("SET ROLE "+role).Error)
@@ -151,31 +153,15 @@ func TestPromotionMigrationBoundsItsLockWaitsAndReplaysOnPostgres(t *testing.T) 
 	require.Equal(t, NewIntentPromotionSchema().ID, last.ID)
 	require.NoError(t, gormigrate.New(db, &gormigrate.Options{UseTransaction: false}, Migrations[:len(Migrations)-1]).Migrate())
 
-	oldLock, oldAttempts := promotionLockTimeout, promotionDDLAttempts
-	t.Cleanup(func() { promotionLockTimeout, promotionDDLAttempts = oldLock, oldAttempts })
-	promotionLockTimeout, promotionDDLAttempts = "100ms", 2
-
-	// Hold a writer lock that conflicts with CREATE TRIGGER in an open transaction.
+	// A caller with less time left than the hook can stop the retry loop.
 	tx := holder.Begin()
 	require.NoError(t, tx.Error)
+	defer tx.Rollback()
 	require.NoError(t, tx.Exec(`LOCK TABLE intents IN ROW EXCLUSIVE MODE`).Error)
-	released := false
-	var once sync.Once
-	release := func() { once.Do(func() { released = true; _ = tx.Rollback().Error }) }
-	t.Cleanup(release)
-
-	done := make(chan error, 1)
-	go func() { done <- NewIntentPromotionSchema().Migrate(db) }()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(8 * time.Second):
-		release()
-		<-done
-		t.Fatal("the DDL waited on the held lock instead of timing out")
-	}
-	require.Error(t, err)
-	require.True(t, rdb.IsLockNotAvailable(err), "want a lock timeout, got %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := NewIntentPromotionSchema().Migrate(db.WithContext(ctx))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	// While the DDL waited, a reader of the table was never queued behind it.
 	var n int64
 	require.NoError(t, db.Raw(`SELECT count(*) FROM intents`).Scan(&n).Error)
@@ -184,10 +170,15 @@ func TestPromotionMigrationBoundsItsLockWaitsAndReplaysOnPostgres(t *testing.T) 
 	require.EqualValues(t, 0, triggers)
 
 	// The lock is released while a retry is pending: the migration completes by itself.
-	promotionDDLAttempts = 20
-	go func() { time.Sleep(600 * time.Millisecond); release() }()
-	require.NoError(t, NewIntentPromotionSchema().Migrate(db))
-	require.True(t, released)
+	done := make(chan error, 1)
+	go func() { done <- NewIntentPromotionSchema().Migrate(db) }()
+	select {
+	case err := <-done:
+		t.Fatalf("migration returned before release: %v", err)
+	case <-time.After(600 * time.Millisecond):
+	}
+	require.NoError(t, tx.Rollback().Error)
+	require.NoError(t, <-done)
 	columns, triggers = promotionDDLPresent(t, db)
 	require.EqualValues(t, 0, columns)
 	require.EqualValues(t, 1, triggers)

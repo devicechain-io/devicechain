@@ -132,6 +132,44 @@ func (l *stalledLogin) finish() bool {
 	}
 }
 
+// heldLogin is a login the server has accepted but does not list yet.
+type heldLogin struct {
+	*stalledLogin
+	// release lets the login go on and reports whether it opened a session
+	// that answers. The server sends its acceptance even to a login it ends.
+	release func() bool
+}
+
+// holdUnlistedLogin opens a login of user that PostgreSQL accepts and then
+// holds before pg_stat_activity lists it. A client can do that to its own
+// login with post_auth_delay. Any signal to the backend ends that pause early,
+// so hold the login on a catalog lock instead: one that asks for another
+// client encoding reads pg_conversion before it is listed.
+//
+// The lock is in the identity database. In dcctl's own database it would also
+// hold a login of dcctl that has to rebuild the catalog cache file.
+func holdUnlistedLogin(t *testing.T, f installFixture, user, password string) heldLogin {
+	require.NoError(t, f.fleet.Gorm.Exec("GRANT CONNECT ON DATABASE "+f.Identity.Database+" TO "+rdb.QuoteIdentifier(user)).Error)
+	lock := f.um.Gorm.Begin()
+	require.NoError(t, lock.Error)
+	t.Cleanup(func() { lock.Rollback() })
+	require.NoError(t, lock.Exec("LOCK TABLE pg_catalog.pg_conversion IN ACCESS EXCLUSIVE MODE").Error)
+	h := heldLogin{stalledLogin: startStalledLogin(t, f.fleet.DSN, f.Identity.Database, user, password, map[string]string{"client_encoding": "LATIN1"})}
+	opened := make(chan bool, 1)
+	go func() { opened <- h.finish() }()
+	var waiting int64
+	for end := time.Now().Add(10 * time.Second); waiting != 1; time.Sleep(20 * time.Millisecond) {
+		require.True(t, time.Now().Before(end), "no unlisted login waits for the lock, so this case proves nothing")
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_locks WHERE relation = 'pg_conversion'::regclass AND NOT granted
+AND database = (SELECT oid FROM pg_database WHERE datname = ?) AND pid NOT IN (SELECT pid FROM pg_stat_activity)`, f.Identity.Database).Scan(&waiting).Error)
+	}
+	h.release = func() bool {
+		require.NoError(t, lock.Rollback().Error)
+		return <-opened && h.alive()
+	}
+	return h
+}
+
 // A holder of the leaked runtime password must neither block the rotation
 // nor survive it, and a password the holder changed must stop the rotation
 // with the database administrator's step named.
@@ -276,34 +314,21 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 		require.False(t, stalled.alive(), "a session opened with the old password after the change survived the rotation")
 	})
 
-	// PostgreSQL accepts the old password, but the backend is then held
-	// before pg_stat_activity lists it. A client can do that to its own login
-	// with post_auth_delay. Any signal to the backend ends that pause early,
-	// so hold the login on a catalog lock instead: one that asks for another
-	// client encoding reads pg_conversion before it is listed.
 	t.Run("a login held after authentication does not survive", func(t *testing.T) {
 		t.Parallel()
 		f, _, user := setup(t)
-		lock := f.fleet.Gorm.Begin()
-		require.NoError(t, lock.Error)
-		defer lock.Rollback()
-		require.NoError(t, lock.Exec("LOCK TABLE pg_catalog.pg_conversion IN ACCESS EXCLUSIVE MODE").Error)
-		held := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword, map[string]string{"client_encoding": "LATIN1"})
-		opened := make(chan bool, 1)
-		go func() { opened <- held.finish() }()
-		waiting := func() (n int64) {
-			require.NoError(t, f.fleet.Gorm.Raw(`SELECT count(*) FROM pg_locks WHERE relation = 'pg_conversion'::regclass AND NOT granted
-AND pid NOT IN (SELECT pid FROM pg_stat_activity)`).Scan(&n).Error)
-			return n
+		held := holdUnlistedLogin(t, f, user, f.Fleet.RuntimePassword)
+		// Drop the catalog cache file of dcctl's database before and during the
+		// rotation, as autovacuum may at any moment. dcctl's next login opens
+		// every cached catalog to rebuild it.
+		vacuum := func(ctx context.Context) error {
+			return f.fleet.Gorm.WithContext(ctx).Exec("VACUUM (FREEZE) pg_catalog.pg_class").Error
 		}
-		for end := time.Now().Add(10 * time.Second); waiting() != 1; time.Sleep(20 * time.Millisecond) {
-			require.True(t, time.Now().Before(end), "no unlisted login waits for the lock, so this case proves nothing")
-		}
-		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
+		require.NoError(t, vacuum(t.Context()))
+		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, vacuum)
 		require.NoError(t, err)
 		require.True(t, changed)
-		require.NoError(t, lock.Rollback().Error)
-		require.False(t, <-opened && held.alive(), "a login let in with the old password before the change opened a session after the rotation")
+		require.False(t, held.release(), "a login let in with the old password before the change opened a session after the rotation")
 	})
 
 	// A holder with a session from before the commit keeps ending every

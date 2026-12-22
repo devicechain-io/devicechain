@@ -308,12 +308,22 @@ func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw [
 	if err != nil {
 		return err
 	}
-	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb,
-		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
 	if err := mgr.ExecuteInitialize(ctx); err != nil {
 		return preflightFailure(err)
 	}
-	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(ctx)), mgr.ExecuteTerminate(ctx))
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(check)), mgr.ExecuteTerminate(ctx))
+}
+
+func replacementPreflightManager(ms *core.Microservice, database mscfg.DatastoreConfiguration) *rdb.RdbManager {
+	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, database,
+		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	// Each attempt can spend four minutes waiting for DDL locks.
+	// The Job's 540 s also covers backfill, backoff and a retry.
+	mgr.MigrationBudget = 4 * time.Minute
+	return mgr
 }
 
 // preflightConnections is the owner chain's minimum: the advisory lock's and the chain's.

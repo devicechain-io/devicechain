@@ -11,9 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 105 locks entity_attributes behind a 500 ms lock_timeout while previous-release
-// pods still write attributes. Losing that wait, or a deadlock, is retried a
-// bounded number of times; any other failure is returned at once.
+// The prior-unit backfill retries the whole transaction after a deadlock
+// or a lock timeout. Any other failure is returned at once.
 func TestOwnerMigrationRetriesOnlyLockLoss(t *testing.T) {
 	// The bound is pinned here, not read from the constant, so a change to it is seen.
 	const bound = 3

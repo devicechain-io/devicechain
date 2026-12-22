@@ -203,9 +203,9 @@ type Options struct {
 	// a device's observations are torn down when its presence ends (L2b).
 	OnSessionEnd func(identity string, epoch uint64)
 	// TenantDeleted is the tenant lifecycle gate (the same closure the device resolver
-	// carries). A registration of a tenant it reports deleted is ENDED rather than kept
-	// alive: on the device's next Update, and by the periodic sweep (RunTenantSweep) for a
-	// device that sleeps through the purge. nil ⇒ no tenant reads deleted.
+	// carries). Register and Update refuse a tenant it reports deleted and end the session.
+	// The periodic sweep (RunTenantSweep) also ends sessions for devices that sleep through
+	// the purge. nil ⇒ no tenant reads deleted.
 	TenantDeleted func(string) bool
 	Now           func() time.Time // nil ⇒ time.Now
 	NewRegID      func() string    // nil ⇒ crypto-random hex
@@ -349,6 +349,11 @@ func (r *Registry) Register(ctx context.Context, identity string, binding config
 				return RegisterDeviceDisabled, "", 0, false
 			}
 		}
+		// The rapid path skips Resolve, so it must ask the same lifecycle gate before
+		// handing back the location and letting the handler re-establish observations.
+		if r.tenantDeleted(binding.Tenant) {
+			return r.refuseDeletedRegistration(identity, binding)
+		}
 		return RegisterOK, rid, ep, true
 	}
 
@@ -374,14 +379,13 @@ func (r *Registry) Register(ctx context.Context, identity string, binding config
 			Msg("Refusing LwM2M registration for now (the device's auto-registration failed moments ago).")
 		return RegisterUnavailable, "", 0, false
 	}
+	if outcome == adapter.ResolveTenantGone {
+		return r.refuseDeletedRegistration(identity, binding)
+	}
 	if !outcome.Ingestible() {
 		incr(r.metrics.Dropped, 1)
-		reason := "auto-registration is off for this credential"
-		if outcome == adapter.ResolveTenantGone {
-			reason = "the tenant has been deleted and its data is being reclaimed"
-		}
 		log.Debug().Str("tenant", binding.Tenant).Str("externalId", binding.ExternalId).
-			Msgf("Refusing LwM2M registration (%s).", reason)
+			Msg("Refusing LwM2M registration (auto-registration is off for this credential).")
 		return RegisterUnknownDevice, "", 0, false
 	}
 	// 🔴 A DISABLED (QUARANTINED) DEVICE DOES NOT REGISTER. This is the one door LwM2M has: there is
@@ -402,6 +406,10 @@ func (r *Registry) Register(ctx context.Context, identity string, binding config
 		log.Debug().Str("tenant", binding.Tenant).Str("externalId", binding.ExternalId).
 			Msg("Refusing LwM2M registration (the device is disabled).")
 		return RegisterDeviceDisabled, "", 0, false
+	}
+	// Resolve already checks the gate, but it can learn about a purge during the lookups.
+	if r.tenantDeleted(binding.Tenant) {
+		return r.refuseDeletedRegistration(identity, binding)
 	}
 	if outcome == adapter.ResolveCreated {
 		incr(r.metrics.DevicesRegistered, 1)
@@ -438,6 +446,12 @@ func (r *Registry) Register(ctx context.Context, identity string, binding config
 		r.mu.Unlock()
 		return RegisterUnavailable, "", 0, false
 	}
+	// The gate can learn of the purge while CONNECTED is in flight. Check under the
+	// table lock so a sweep cannot finish and then see this registration reappear.
+	if r.tenantDeleted(binding.Tenant) {
+		r.mu.Unlock()
+		return r.refuseDeletedRegistration(identity, binding)
+	}
 	// Compare-on-epoch (R1): if a concurrent REAL Register already installed an equal-or-higher
 	// epoch, it won — discard this one. Our just-emitted CONNECTED@epoch is stale but
 	// harmless (the projection holds the higher session). Hand back the winner's location and
@@ -465,6 +479,25 @@ func (r *Registry) Register(ctx context.Context, identity string, binding config
 	log.Info().Str("tenant", binding.Tenant).Str("externalId", binding.ExternalId).Str("regId", regId).
 		Uint64("session", epoch).Dur("lifetime", lifetime).Msg("LwM2M device registered (CONNECTED).")
 	return RegisterOK, regId, epoch, true
+}
+
+// refuseDeletedRegistration ends any existing registration for the binding without
+// emitting DISCONNECTED. The tenant's data is being erased.
+func (r *Registry) refuseDeletedRegistration(identity string, binding config.PskBinding) (RegisterResult, string, uint64, bool) {
+	r.mu.Lock()
+	cur := r.byIdentity[identity]
+	removed := cur != nil && cur.tenant == binding.Tenant
+	if removed {
+		r.removeLocked(cur)
+	}
+	r.mu.Unlock()
+	if removed && !cur.shadow {
+		r.fireSessionEnd(identity, cur.epoch)
+	}
+	incr(r.metrics.Dropped, 1)
+	log.Debug().Str("tenant", binding.Tenant).Str("externalId", binding.ExternalId).
+		Msg("Refusing LwM2M registration (the tenant has been deleted and its data is being reclaimed).")
+	return RegisterUnknownDevice, "", 0, false
 }
 
 // installLocked replaces any existing registration for the identity with a fresh one and
@@ -633,7 +666,7 @@ func (r *Registry) updateLocked(identity, regId string, ltSeconds int) (res Upda
 	// token resolved at Register, and an Update never re-resolves it, so extending it would keep
 	// that token — and the downlink conn bound to it — alive across the purge, into whatever
 	// tenant holds the token after it is released. Ending it answers 4.04, the device
-	// re-Registers, and the Register meets the lifecycle gate in the resolver. No DISCONNECTED is
+	// re-Registers, and the Register meets the lifecycle gate. No DISCONNECTED is
 	// written: the tenant's data is being erased. The gate is a cached, non-blocking read, so
 	// asking it under the table lock costs no I/O.
 	if r.tenantDeleted(e.tenant) {
