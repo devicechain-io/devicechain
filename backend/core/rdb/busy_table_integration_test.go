@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,7 +126,7 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 			createProbeTable(t, pool, area)
 			table := QuoteIdentifier(area) + ".probe_rows"
 
-			finish := staggeredWriters(t, pool, table, hold)
+			finish := staggeredWriters(t, pool, table, hold, func(time.Time) {})
 
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			defer cancel()
@@ -144,8 +145,8 @@ func TestAlterBusyTableOutlastsStaggeredWriters(t *testing.T) {
 }
 
 // staggeredWriters starts a transaction on table every second and holds each one open for
-// hold. It returns once they overlap. finish stops them and gives the longest insert.
-func staggeredWriters(t *testing.T, pool *gorm.DB, table string, hold time.Duration) (finish func() (time.Duration, error)) {
+// hold, then calls beforeCommit. It returns once they overlap. finish stops them and gives the longest insert.
+func staggeredWriters(t *testing.T, pool *gorm.DB, table string, hold time.Duration, beforeCommit func(begun time.Time)) (finish func() (time.Duration, error)) {
 	t.Helper()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -166,6 +167,7 @@ func staggeredWriters(t *testing.T, pool *gorm.DB, table string, hold time.Durat
 					worst = max(worst, time.Since(begin))
 					mu.Unlock()
 					time.Sleep(hold)
+					beforeCommit(begin)
 					return err
 				})
 				mu.Lock()
@@ -188,6 +190,57 @@ func staggeredWriters(t *testing.T, pool *gorm.DB, table string, hold time.Durat
 	return func() (time.Duration, error) { halt(); return worst, failed }
 }
 
+// A loaded machine holds up every commit during the first of the longest waits, so that wait
+// fails although each writer is normally done in time. The writers that stood behind it are
+// then more than eight seconds old. The next long wait must still start in time to succeed
+// within a pod's budget.
+func TestAlterBusyTableSurvivesOneSlowSpell(t *testing.T) {
+	t.Parallel()
+	pool := advisoryPool(t)
+	conns, err := pool.DB()
+	require.NoError(t, err)
+	conns.SetMaxOpenConns(32)
+	table := QuoteIdentifier(fmt.Sprintf("slow_spell_%d", time.Now().UnixNano()))
+	require.NoError(t, pool.Exec("CREATE TABLE "+table+" (id int, v int)").Error)
+	t.Cleanup(func() { pool.Exec("DROP TABLE " + table) })
+
+	var spell atomic.Pointer[time.Time]
+	finish := staggeredWriters(t, pool, table, 7*time.Second, func(begun time.Time) {
+		if from := spell.Load(); from != nil && begun.Before(*from) {
+			time.Sleep(time.Until(from.Add(busyTableLongestWait + 500*time.Millisecond)))
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), startupLockBudget)
+	defer cancel()
+	var watcher sync.WaitGroup
+	defer watcher.Wait()
+	watcher.Go(func() {
+		for ctx.Err() == nil {
+			var waiting bool
+			if pool.WithContext(ctx).Raw("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE ?)",
+				fmt.Sprintf("SET LOCAL lock_timeout = %d; LOCK TABLE %s %%", busyTableLongestWait.Milliseconds(), table)).Row().Scan(&waiting) == nil && waiting {
+				now := time.Now()
+				spell.Store(&now)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	begin := time.Now()
+	err = AlterBusyTable(ctx, pool, table, func(tx *gorm.DB) error {
+		return tx.Exec("ALTER TABLE " + table + " SET (fillfactor = 90)").Error
+	})
+	took := time.Since(begin)
+	cancel()
+	worst, failed := finish()
+	t.Logf("altered in %s of %s, longest write %s: %v", took.Round(time.Millisecond), startupLockBudget, worst.Round(time.Millisecond), err)
+	require.NoError(t, err)
+	require.NoError(t, failed, "a writer failed")
+	require.NotNil(t, spell.Load(), "no attempt used the longest wait")
+	require.Greater(t, took-spell.Load().Sub(begin), busyTableLongestWait, "the first long wait succeeded, so the slow spell did not happen")
+	require.Less(t, worst, busyTableLongestWait+2*time.Second)
+}
+
 // The first table takes about five seconds to drain, and then change needs a table that a
 // stuck transaction holds. Writers stand behind the first table all that time, so
 // the two waits together must stay inside the longest wait.
@@ -208,7 +261,7 @@ func TestAlterBusyTableAttemptSharesOneWait(t *testing.T) {
 	t.Cleanup(func() { stuck.Rollback() })
 	require.NoError(t, stuck.Exec("INSERT INTO "+other+" VALUES (1)").Error)
 
-	finish := staggeredWriters(t, pool, table, 5*time.Second)
+	finish := staggeredWriters(t, pool, table, 5*time.Second, func(time.Time) {})
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	reached := 0
