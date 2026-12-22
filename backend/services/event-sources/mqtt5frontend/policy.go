@@ -46,8 +46,9 @@ func (a *CalloutAuthorizer) DownlinkMode(ctx context.Context, tenant string) (co
 	return rep.Mode, nil
 }
 
-// RecheckDownlinks makes every downlink wait for a current SHADOW answer for its tenant. New calls
-// it in a build that can enforce. It only ever makes the listener stricter. Call it before Serve.
+// RecheckDownlinks makes every downlink, and every CONNECT once it is authorized, wait for a current
+// SHADOW answer for its tenant. New calls it in a build that can enforce. It only ever makes the
+// listener stricter. Call it before Serve.
 func (s *Server) RecheckDownlinks() error {
 	auth, ok := s.auth.(DownlinkAuthorizer)
 	if !ok {
@@ -74,7 +75,8 @@ type downlinkMode struct {
 	until time.Time
 }
 
-// shadow reports whether a downlink may be written for the tenant, and until when.
+// shadow reports whether a downlink may be written, or a session opened, for the tenant, and
+// until when.
 func (m *downlinkModes) shadow(ctx context.Context, tenant string) (time.Time, bool) {
 	if tenant == "" {
 		return time.Time{}, false
