@@ -121,6 +121,9 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
  VALUES (?,1,2,sha256('binding'),'cancel','decision')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_delivery_holds
  VALUES (?,1,1,sha256('binding'),NULL)`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".control_route_exclusions
+ (tenant_id,route,state,generation,placement_group,placement_epoch,erasure_epoch,closing_at,actor,reason)
+ VALUES (?,'DESIRED_CONFIGURATION','CLOSING',1,0,0,0,now(),'drill','drill')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_identities
  (tenant_id,incarnation,placement_group,placement_epoch,erasure_epoch,epoch,revision,request_id,target,binding_hash,state,prepared_at,committed_at,released_at)
  VALUES (?,1,0,0,0,1,1,'drill','SHADOW',sha256('binding'),'RELEASED',now(),now(),now())`, tenant)
@@ -133,6 +136,10 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_shadow_receipts
 		(tenant_id, incarnation, request_id, request_hash, revision)
 		VALUES (?, ?, 'noop', sha256('noop'), 1)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_delivery_recovery
+		(tenant_id, incarnation, epoch, request_id, target, revision, placement_group, placement_epoch,
+		 proof_round, census_hash, device_floor, command_floor, reason, created_at, device_hold_ack)
+		VALUES (?, ?, 1, 'held', 'ENFORCE', 1, 0, 0, 1, sha256('census'), 0, 0, 'EXCLUSION_LOST', now(), 'ack')`, tenant, base)
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_placement_intervals
 		(tenant_id, incarnation, first_epoch, vpartition, shard_group, from_generation, protected, created_at)
 		VALUES (?, ?, 1, 0, 0, 0, false, now())`, tenant, base)
@@ -476,6 +483,13 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		VALUES ('drill-pod/1', -1, 0) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
 		VALUES ('drill-pod/2', -1, 0, ?)`, victim).Error)
+	writerAreas := []string{`"device-management".`, `"command-delivery".`}
+	for _, area := range writerAreas {
+		mustExec(t, db, "INSERT INTO "+area+`control_writer_generations(role_name,principal,protocol)
+    SELECT rolname,oid,3 FROM pg_roles WHERE rolname=session_user ON CONFLICT DO NOTHING`)
+		require.Error(t, db.Exec("UPDATE "+area+"control_writer_generations SET tenant_id=?", victim).Error)
+		require.Error(t, db.Exec("UPDATE "+area+"control_writer_admission SET tenant_id=?", victim).Error)
+	}
 	// The activation key registry belongs to the instance. Its NULL tenant marker is what lets a
 	// v1.18 user-management pod classify it and go on purging, and no purge may remove a key.
 	signerKey := strings.Repeat("a", 64)
@@ -572,6 +586,10 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'drill-pod/1' AND generation = -1 AND tenant_id IS NULL"))
 	require.EqualValues(t, 1, count(t, db, `"user-management".iam_control_activation_signing_keys`, "key_id = ?", signerKey))
+	for _, area := range writerAreas {
+		require.EqualValues(t, 1, count(t, db, area+"control_writer_admission", "tenant_id IS NULL AND minimum_protocol=0 AND raised_at IS NULL"))
+		require.EqualValues(t, 1, count(t, db, area+"control_writer_generations", "tenant_id IS NULL AND role_name=session_user AND protocol=3"))
+	}
 	t.Logf("swept %d rows across %d tables", res.Rows, len(res.Tables))
 	assert.True(t, res.Complete(),
 		"no table in this schema is registered deferred any more, so the sweep has nothing left "+

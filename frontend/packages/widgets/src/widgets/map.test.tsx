@@ -1184,12 +1184,12 @@ describe('opt-in map markers', () => {
     }));
 
     view.rerender(board('other'));
-    // The notice is already on screen before the rerender, so wait for the withdrawal itself.
+    // The layer can clear while the replacement read is still pending.
     await waitFor(() => {
       expect(screen.queryByText(/Main yard/)).toBeNull();
       expect(m.fenceData).toHaveBeenLastCalledWith({ type: 'FeatureCollection', features: [] });
+      expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
     });
-    expect(screen.getByText('Some selected geofences are unavailable')).toBeTruthy();
     expect(screen.getAllByTestId('map-marker').length).toBeGreaterThan(0);
     expect(m.maps).toHaveLength(1);
   });

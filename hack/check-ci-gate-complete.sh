@@ -132,7 +132,8 @@ def inspect_go_race(jobs):
     if (len(race_steps) != 1 or "if" in race_steps[0]
             or race_steps[0].get("env") != {"MODULE": "${{ matrix.entry.module }}",
                                              "DC_RACE_SCOPE": "${{ matrix.entry.race_scope }}",
-                                             "RACE_PKGS": "${{ matrix.entry.race_pkgs }}"}
+                                             "RACE_PKGS": "${{ matrix.entry.race_pkgs }}",
+                                             "CLAIMS_FIXTURE": "${{ matrix.entry.claims_fixture }}"}
             or any(step.get("continue-on-error", False) is not False for step in race["steps"]
                    if step.get("id") != "go-cache")):
         raise ValueError("each PR race leg must enforce the D23 command once with the planned scope")

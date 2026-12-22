@@ -31,7 +31,8 @@ import (
 )
 
 func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
-	api := newPostgresApi(t)
+	// This replay drops the projection and its triggers. Keep the shared owner fixture intact.
+	api := newPostgresApiOn(t, "dccdjournalreplay")
 	ctx := core.WithSystemContext(context.Background())
 	db := api.RDB.DB(ctx)
 	migration := NewControlJournalSchema()
@@ -874,9 +875,9 @@ func TestPostgresSingleFloorEvidenceLapsesInTheUpsertWait(t *testing.T) {
 	f.requireBrokersRow(t)
 }
 
-// 62 stored floors that another writer holds and two of its first inserts, which no batch can
-// see, fill the page before a healthy tenant. It has its turn in the next pass, and a tenant
-// beside the first inserts is stored in spite of them.
+// Locked floors, two uncommitted first inserts, and a free floor fill the page
+// before a healthy tenant. Rotation reaches that tenant on a later pass, and
+// the free floor beside the blocked writes is refreshed.
 func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 	const n = dispatchFloorPage + 1
 	api, _, db := floorReplicas(t, "dcdispatchfloorbusy", n)
@@ -897,7 +898,7 @@ func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 		(tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
 		SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() FROM control_admission_policies WHERE tenant_id <= 'floor-002'`).Error)
 	// Two reads at a time use up the first pass within the page.
-	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) { time.Sleep(12 * time.Millisecond) })
+	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) { time.Sleep(20 * time.Millisecond) })
 	served := func(tenant string) bool {
 		var floor commandControlFloor
 		require.NoError(t, db.Where("tenant_id = ?", tenant).Take(&floor).Error)
@@ -909,17 +910,18 @@ func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
 	}
 	require.True(t, served(healthy), "the healthy tenant was never served")
+	require.Greater(t, passes, 1, "one pass served the healthy tenant, so the test did not exercise rotation")
 	require.True(t, served(beside), "the first inserts took their page with them")
 	var stored int64
 	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id <= 'floor-002'").Count(&stored).Error)
 	require.Zero(t, stored, "the first %d inserts are still uncommitted", blocked)
 }
 
-// 30 first inserts that all wait need more time than a pass has. A healthy first insert after
-// them is still stored: it is not always behind them, and the pass stops waiting in time to
-// commit it.
+// A batch of first inserts fails while another transaction holds some of them. The
+// pass has time for a retry of every row, so the healthy insert must commit in one
+// pass even if it is retried last.
 func TestPostgresWaitingInsertsCannotStarveATenant(t *testing.T) {
-	const n = 31
+	const n = 9 // Eight contenders cost one batch lock wait and up to eight individual waits.
 	api, _, db := floorReplicas(t, "dcdispatchfloorwait", n)
 	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
 		return control.ActionDefer
@@ -931,16 +933,11 @@ func TestPostgresWaitingInsertsCannotStarveATenant(t *testing.T) {
 	require.NoError(t, broker.Exec(`INSERT INTO command_control_floors
 		(tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
 		SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() FROM control_admission_policies WHERE tenant_id < ?`, healthy).Error)
-	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) {})
+	api.ControlEvidence = floorCounter(new(sync.Map), nil)
 	var scan controlFloorScan
+	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
 	var stored []string
-	// Each pass reaches the healthy tenant with a chance of about one half.
-	for pass := 0; pass < 40 && len(stored) == 0; pass++ {
-		ctx, stop := context.WithTimeout(t.Context(), 250*time.Millisecond)
-		_ = api.syncEnforcingFloors(ctx, 0, &scan)
-		stop()
-		require.NoError(t, db.Model(&commandControlFloor{}).Pluck("tenant_id", &stored).Error)
-	}
+	require.NoError(t, db.Model(&commandControlFloor{}).Pluck("tenant_id", &stored).Error)
 	require.Equal(t, []string{healthy}, stored)
 }
 

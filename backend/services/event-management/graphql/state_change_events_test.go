@@ -58,9 +58,13 @@ func TestStateChangeEventsReadTimelineWithScopeAndAuthority(t *testing.T) {
 	seedStateChange(t, db, "tenant2", "pump-1", "CONNECTED", t0.Add(3*time.Hour), "acme")
 
 	r := &SchemaResolver{}
+	type searchArgs = struct {
+		Criteria EventSearchCriteriaInput
+		After    *string
+	}
 	read := func(ctx context.Context, c EventSearchCriteriaInput) []string {
 		t.Helper()
-		found, err := r.StateChangeEvents(ctx, struct{ Criteria EventSearchCriteriaInput }{Criteria: c})
+		found, err := r.StateChangeEvents(ctx, searchArgs{Criteria: c})
 		require.NoError(t, err)
 		out := []string{}
 		for _, row := range found.Results() {
@@ -94,6 +98,6 @@ func TestStateChangeEventsReadTimelineWithScopeAndAuthority(t *testing.T) {
 			"not the later Globex one and not an un-anchored one")
 
 	_, err = r.StateChangeEvents(scopedCtx(api, tenant, nil, string(auth.LocationRead)),
-		struct{ Criteria EventSearchCriteriaInput }{Criteria: page})
+		searchArgs{Criteria: page})
 	assert.Error(t, err, "event:read is required")
 }

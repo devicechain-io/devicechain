@@ -16,8 +16,8 @@
 // are opaque snapshots — and a since-removed command fails visibly at the delivery
 // boundary (the server validates device existence and JSON); it isn't silently wrong.
 
-import type { CommandDispatch, CommandParameter } from '@devicechain/dashboards';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { CommandParameter } from '@devicechain/dashboards';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 
 import {
   type CommandStreamState,
@@ -35,7 +35,7 @@ import { commandStatusInk, commandStatusLabel } from './command-status';
 import { commandStrings } from '../command-strings';
 import { useCommandReview } from '../command-review';
 import { CommandActualState } from '../command-actual-state';
-import { CommandAttempt } from '../command-attempt';
+import { firstActivation, useCommandDispatch } from '../command-attempt';
 import {
   buildPayload,
   defaultValues,
@@ -62,95 +62,41 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
 
   const [values, setValues] = useState<Record<string, string>>(() => defaultValues(params));
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [pending, setPending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [sentToken, setSentToken] = useState<string | null>(null);
-  // Bumped whenever the configured command changes; an in-flight send captures the
-  // current value and drops its result if it settles after a repoint (so command A's
-  // dispatch token/error can't land under a freshly-configured command B).
-  const sendGen = useRef(0);
 
   // Reset the form to the schema's defaults whenever the configured command changes.
-  // The unanswered submission's token, reused when the operator retries it (see CommandAttempt).
-  const [attempt] = useState(() => new CommandAttempt());
-
   useEffect(() => {
-    sendGen.current += 1;
-    attempt.reset();
     setValues(defaultValues(params));
     setErrors({});
-    setSendError(null);
-    setSentToken(null);
     // params is derived from schemaKey; keying on schemaKey avoids re-running on an
     // equal-but-new params array reference.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schemaKey]);
 
-  const canWrite = actions?.can('command:write') ?? false;
-  const hasSeam = typeof actions?.sendCommand === 'function';
+  const deviceToken = data.deviceToken;
+  const sender = useCommandDispatch<undefined>(widget, actions, deviceToken, commandName, schemaKey, strings.sendFailed);
+  const { canWrite, hasSeam, pending, error: sendError } = sender;
+  const sentToken = sender.accepted?.token ?? null;
   // A viewer the host KNOWS lacks command:write (a host supplied the seam and said no) is not
   // offered the control. A mount with no seam at all (a preview, the widget gallery) still shows
   // the form, disabled, so the author can see what the widget looks like.
   const denied = !!actions && !canWrite;
-  const deviceToken = data.deviceToken;
   // The form is operable only when the viewer may write AND the runtime supplies the send
   // seam; a read-only mount shows the form disabled. Sending additionally needs a bound
   // target device and a configured command.
   const formDisabled = !canWrite || !hasSeam || pending;
-  const canSend = !formDisabled && !!deviceToken && !!commandName;
+  const canSend = sender.canSend && !pending;
 
   const setField = (name: string, value: string) => {
     setValues((prev) => ({ ...prev, [name]: value }));
     // Clear a field's error as the operator edits it.
     setErrors((prev) => (prev[name] ? { ...prev, [name]: '' } : prev));
-    setSendError(null);
+    sender.clearError();
   };
 
-  const dispatchCommand = ({ payload }: { payload: string | undefined }) => {
-    if (!deviceToken || !commandName || !actions?.sendCommand) return false;
-    const gen = sendGen.current; // capture: drop the result if the command is repointed mid-flight
-    setPending(true);
-    setSendError(null);
-    // Call synchronously so a dispatch is observable, but guard a synchronous throw so a
-    // misbehaving seam can't leave the button stuck-disabled.
-    const token = attempt.token(deviceToken, commandName, payload);
-    let promise: Promise<CommandDispatch>;
-    try {
-      promise = actions.sendCommand(deviceToken, commandName, payload, { token });
-    } catch {
-      setSendError(strings.sendFailed);
-      setPending(false);
-      return true;
-    }
-    promise
-      .then((dispatch) => {
-        // A definite answer ends this submission; a thrown error (below) does not, because the
-        // command may exist and a retry must carry the same token for the server to dedupe it.
-        attempt.answered(token);
-        if (gen !== sendGen.current) return;
-        // 🔴 A REFUSAL IS SHOWN, A FAILURE IS NOT. The server decided this command was
-        // wrong and said why in client-safe terms (an unknown command for this device, a
-        // parameter that violates the schema, the tenant's held-command ceiling) — that
-        // reason is the whole point of the answer, and an operator can act on it. A
-        // thrown error, below, is an availability failure: it says nothing about the
-        // command, and its text is internal, so it gets one fixed message instead.
-        if (dispatch.status === 'rejected') {
-          setSendError(dispatch.reason);
-          return;
-        }
-        setSentToken(dispatch.token);
-      })
-      .catch(() => {
-        if (gen === sendGen.current) setSendError(strings.sendFailed);
-      })
-      .finally(() => {
-        if (gen === sendGen.current) setPending(false);
-      });
-    return true;
-  };
-  const review = useCommandReview({
+  const review = useCommandReview<{ payload: string | undefined }>({
     enabled: optBoolean(widget.options, 'confirmBeforeSend'),
-    widget, deviceToken, commandName, commandLabel, actions, canSend, parameters: params, dispatch: dispatchCommand,
+    widget, deviceToken, commandName, commandLabel, actions, actionScope: sender.scope, canSend, parameters: params,
+    dispatch: ({ payload }) => sender.send(payload, undefined),
   });
   const send = () => {
     if (!canSend) return;
@@ -217,7 +163,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 style={{ ...sendButton, opacity: canSend ? 1 : 0.55, cursor: canSend ? 'pointer' : 'not-allowed' }}
                 disabled={!canSend}
                 aria-busy={pending}
-                onClick={send}
+                onClick={firstActivation(send)}
               >
                 {pending ? strings.sending : strings.send(commandLabel ?? '')}
               </Button>

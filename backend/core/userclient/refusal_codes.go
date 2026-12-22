@@ -74,6 +74,7 @@ var knownRefusalCodes = map[string]bool{
 	"CREDENTIAL_TYPE_UNSUPPORTED":                      true,
 	"CURSOR_EXPIRED":                                   true,
 	"DASHBOARD_LIMIT":                                  true,
+	"DASHBOARD_SETTING_CLEAR_REQUIRED":                 true,
 	"DASHBOARD_VERSION_LIMIT":                          true,
 	"DEADLINE":                                         true,
 	"DECLARED_TYPE_MISMATCH":                           true,

@@ -103,7 +103,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 		"automation":              {"device:read", "tenant:read"},
 		"command-delivery":        {"device:read", "location:installed:read", "state:read", "tenant:read"},
 		"dashboard-management":    {"device:read", "member:verify", "share-link:read", "tenant:read"},
-		"device-management":       {"device:read", "tenant:read"},
+		"device-management":       {"device:read", "ota:eligibility-read", "tenant:read"},
 		"device-state":            {"device:read", "tenant:read"},
 		"dispatch-reconciler":     {"command:reconcile"},
 		"event-management":        {"device:read", "tenant:read", "usage:read"},
