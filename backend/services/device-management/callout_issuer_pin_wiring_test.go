@@ -75,6 +75,7 @@ func TestPublisherObserverReplyIsolation(t *testing.T) {
 		inbox := pair.owner.NewRespInbox()
 		sub, err := pair.owner.SubscribeSync(inbox)
 		require.NoError(t, err)
+		require.NoError(t, pair.owner.FlushTimeout(2*time.Second))
 		before := len(b.Violations())
 		_, err = pair.other.SubscribeSync(inbox)
 		require.NoError(t, err)
