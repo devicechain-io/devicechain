@@ -4,7 +4,11 @@
 package iam
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -69,19 +73,12 @@ func (c *Coordinator) recordDeliveryLoss(tx *gorm.DB, r journalRequest, reason s
 	if held, err := r.deliveryFenced(tx); err != nil || held {
 		return err
 	}
-	var event activationEvent
-	if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND step = ? AND revision = ?",
-		r.TenantId, r.Incarnation, r.Epoch, commitActivation, r.Revision).Take(&event).Error; err != nil {
-		return err
-	}
-	set, hash, err := c.proofs(tx, r)
+	set, err := c.committedDelivery(tx, r)
 	if err != nil {
 		return err
 	}
-	if !set.complete(prepareActivation, cr.Census{}) {
-		return errActivationFenced
-	}
-	floors, err := cr.PinnedFloors(tx, c.keys, set[storeProof(cj.UserManagement, cj.ReceiptCensus)])
+	pin := set[storeProof(cj.UserManagement, cj.ReceiptCensus)]
+	floors, err := cr.PinnedFloors(tx, c.keys, pin)
 	if err != nil {
 		return err
 	}
@@ -92,7 +89,7 @@ func (c *Coordinator) recordDeliveryLoss(tx *gorm.DB, r journalRequest, reason s
 	if err := tx.Create(&deliveryRecovery{
 		TenantId: r.TenantId, Incarnation: r.Incarnation, Epoch: r.Epoch, RequestID: r.RequestID, Target: r.Target,
 		Revision: r.Revision, PlacementGroup: r.PlacementGroup, PlacementEpoch: r.PlacementEpoch,
-		ProofRound: r.ProofRound, CensusHash: hash, DeviceFloor: floors.Device, CommandFloor: floors.Command,
+		ProofRound: r.ProofRound, CensusHash: pin.CensusHash, DeviceFloor: floors.Device, CommandFloor: floors.Command,
 		Reason: reason, CreatedAt: now,
 	}).Error; err != nil {
 		return err
@@ -128,4 +125,177 @@ func (c *Coordinator) fenceRelease(ctx context.Context, release journalRequest, 
 		}
 		return c.recordDeliveryLoss(tx, r, reason)
 	})
+}
+
+// The phase and policy alone cannot establish COMMIT. Authenticate the
+// original STAGED bindings against the signed floor pair, even on takeover.
+// Discovery's undo probe is precommit only. A committed or released store
+// checks the historical floor under its own lock when applying the hold.
+func (c *Coordinator) committedDelivery(tx *gorm.DB, r journalRequest) (receipts, error) {
+	if !r.committedEnforce() {
+		return nil, errActivationFenced
+	}
+	var event activationEvent
+	if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND step = ? AND revision = ?",
+		r.TenantId, r.Incarnation, r.Epoch, commitActivation, r.Revision).Take(&event).Error; err != nil {
+		return nil, err
+	}
+	set, _, err := c.proofs(tx, r)
+	if err != nil {
+		return nil, err
+	}
+	if event.Actor != r.Actor || event.Reason != r.Reason || !set.complete(prepareActivation, cr.Census{}) {
+		return nil, errActivationFenced
+	}
+	return set, nil
+}
+
+// Re-read under the request lease on both sides of the owner RPC. Compare
+// every duplicated coordinate before using either acknowledgement slot.
+func (c *Coordinator) lockedRecovery(tx *gorm.DB, r journalRequest, p ControlAdmissionPolicyRevision) (deliveryRecovery, receipts, error) {
+	var d deliveryRecovery
+	if !r.onPolicy(p) {
+		return d, nil, ErrControlAdmissionPolicyRevision
+	}
+	if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch = ?", r.TenantId, r.Incarnation, r.Epoch).
+		Clauses(clause.Locking{Strength: "UPDATE"}).Take(&d).Error; err != nil {
+		return d, nil, err
+	}
+	set, err := c.committedDelivery(tx, r)
+	if err != nil {
+		return d, nil, err
+	}
+	if d.RequestID != r.RequestID || d.Target != r.Target || d.Revision != r.Revision ||
+		d.PlacementGroup != r.PlacementGroup || d.PlacementEpoch != r.PlacementEpoch || d.ProofRound != r.ProofRound ||
+		!bytes.Equal(d.CensusHash, set[storeProof(cj.UserManagement, cj.ReceiptCensus)].CensusHash) ||
+		d.DeviceFloor != *set[storeProof(cj.DeviceManagement, cj.ReceiptStaged)].ErasureEpoch ||
+		d.CommandFloor != *set[storeProof(cj.CommandDelivery, cj.ReceiptStaged)].ErasureEpoch {
+		return d, nil, errActivationFenced
+	}
+	return d, set, nil
+}
+
+// Persist UM's attestation to the verified hold, separate from the activation
+// receipt vocabulary. Its identity survives expiry of the boot endorsement.
+func holdStatement(set receipts, area string) ([]byte, error) {
+	return json.Marshal(struct {
+		Owner        string
+		DeliveryHold cj.ActivationProof
+	}{area, set[storeProof(area, cj.ReceiptStaged)].ActivationProof})
+}
+
+func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease int64) error {
+	var pending error
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		var d deliveryRecovery
+		var set receipts
+		err := c.withLeasedRequest(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time) error {
+			var err error
+			d, set, err = c.lockedRecovery(tx, row, p)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		ack, column := d.DeviceHoldAck, "device_hold_ack"
+		if area == cj.CommandDelivery {
+			ack, column = d.CommandHoldAck, "command_hold_ack"
+		}
+		statement, err := holdStatement(set, area)
+		if err != nil {
+			return err
+		}
+		if ack != nil {
+			got, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeStoredReceipt, ack)
+			if err != nil || !bytes.Equal(got, statement) {
+				return errActivationFenced
+			}
+			continue
+		}
+
+		// As for ABORT, reserve time for the peer even on timeout. A local
+		// journal failure can mean loss of the lease and stops the pass.
+		attempt, cancel := context.WithTimeout(ctx, 8*time.Second)
+		a, err := c.collectHold(attempt, row, lease, set, area, d)
+		cancel()
+		if err != nil {
+			pending = errors.Join(pending, fmt.Errorf("%s delivery hold: %w", area, err))
+			continue
+		}
+		ack, err = c.keys.Sign(ctx, cj.PurposeStoredReceipt, statement)
+		if err != nil {
+			return err
+		}
+		err = c.withLeasedRequest(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time) error {
+			current, proofs, err := c.lockedRecovery(tx, row, p)
+			if err != nil {
+				return err
+			}
+			want, err := holdStatement(proofs, area)
+			if err != nil || !bytes.Equal(want, statement) {
+				return errActivationFenced
+			}
+			// The recovery row lock may have waited past the lease or boot.
+			now, err := rdb.WallNow(tx, time.Now)
+			if err != nil {
+				return err
+			}
+			if row.LeaseUntil == nil || !row.LeaseUntil.After(now) {
+				return errActivationFenced
+			}
+			if _, err := a.op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(tx), now); err != nil {
+				return err
+			}
+			result := tx.Model(&current).Where(column+" IS NULL").UpdateColumn(column, ack)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return errActivationFenced
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return pending
+}
+
+func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease int64, set receipts, area string, d deliveryRecovery) (deliveryAnswer, error) {
+	v := c.census(ctx, row.TenantId, row.Revision)
+	if !v.QualifiesHold(row.TenantId, area) {
+		return deliveryAnswer{}, errOwnersNeeded
+	}
+	proof := row.proof(d.CensusHash)
+	target, err := c.resolveOwner(ctx, v, proof, area)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	floors := cj.ErasureFloors{Device: d.DeviceFloor, Command: d.CommandFloor}
+	statement, err := c.continuity(ctx, row, lease, proof, &floors)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	op := cj.DeliveryOperation{Held: set[storeProof(area, cj.ReceiptStaged)].ActivationBinding,
+		Boot: target.Boot, Continuity: statement, Deadline: time.Now().UTC().Truncate(time.Microsecond).Add(cj.ContinuityLifetime)}
+	a, err := c.sendDelivery(ctx, op)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	fresh := c.census(ctx, row.TenantId, row.Revision)
+	if !fresh.QualifiesHold(row.TenantId, area) || !fresh.SameInventory(v, area) {
+		return deliveryAnswer{}, errActivationFenced
+	}
+	live, err := c.resolveOwner(ctx, fresh, proof, area)
+	if err != nil || live.Boot != op.Boot {
+		return deliveryAnswer{}, errActivationFenced
+	}
+	db := c.store.sys(ctx)
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	_, err = op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(db), now)
+	return a, err
 }

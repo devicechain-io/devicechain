@@ -102,7 +102,7 @@ func (r journalRequest) startReturn(tx *gorm.DB, now time.Time, p ControlAdmissi
 	return next.event(tx, prepareActivation, now)
 }
 
-type liftAnswer struct {
+type deliveryAnswer struct {
 	op              cj.DeliveryOperation
 	request, answer []byte
 }
@@ -110,7 +110,7 @@ type liftAnswer struct {
 // RELEASE remains open until both stores confirm delivery is clear. The
 // immutable RELEASED receipts identify the two local bindings, including
 // independent purge floors. An aborted request never replaces a release.
-func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, lease int64, census cr.Census) ([]liftAnswer, error) {
+func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, lease int64, census cr.Census) ([]deliveryAnswer, error) {
 	var prior, current receipts
 	var proof cj.ActivationProof
 	err := c.withLeasedPlacement(ctx, row, lease, func(tx *gorm.DB, policy ControlAdmissionPolicyRevision, _ time.Time, place activationPlace) error {
@@ -151,7 +151,7 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 		return nil, err
 	}
 
-	var answers []liftAnswer
+	var answers []deliveryAnswer
 	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
 		target, err := c.resolveOwner(ctx, census, proof, area)
 		if err != nil {
@@ -162,19 +162,11 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 		op := cj.DeliveryOperation{Held: prior[slot].ActivationBinding, Return: &back, Boot: target.Boot,
 			Deadline:   time.Now().UTC().Truncate(time.Microsecond).Add(cj.ContinuityLifetime),
 			Continuity: census.Continuity, Release: current[storeProof(cj.UserManagement, cj.ReceiptRelease)].Evidence}
-		raw, err := op.Encode()
+		a, err := c.sendDelivery(ctx, op)
 		if err != nil {
 			return nil, err
 		}
-		request, err := c.keys.Sign(ctx, cj.PurposeActivationBinding, raw)
-		if err != nil {
-			return nil, err
-		}
-		answer, err := c.discovery.Deliver(ctx, op.Boot, bytes.Clone(request))
-		if err != nil {
-			return nil, err
-		}
-		answers = append(answers, liftAnswer{op, request, answer})
+		answers = append(answers, a)
 	}
 	fresh := c.census(ctx, row.TenantId, row.Revision)
 	if len(fresh.RecoveryBlockers()) != 0 {
@@ -188,4 +180,20 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 		}
 	}
 	return answers, nil
+}
+
+func (c *Coordinator) sendDelivery(ctx context.Context, op cj.DeliveryOperation) (deliveryAnswer, error) {
+	raw, err := op.Encode()
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	request, err := c.keys.Sign(ctx, cj.PurposeActivationBinding, raw)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	answer, err := c.discovery.Deliver(ctx, op.Boot, bytes.Clone(request))
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	return deliveryAnswer{op, request, answer}, nil
 }

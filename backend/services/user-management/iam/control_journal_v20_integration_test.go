@@ -355,3 +355,10 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	require.ErrorIs(t, err, errActivationFenced)
 	require.Equal(t, "23503", rdb.SQLState(db.Exec(insertReceiptV20, key.tenant, key.incarnation, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("stale")).Error))
 }
+
+func TestClaimsV20DeliveryHoldRecovery(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	checkDeliveryHoldRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+}

@@ -67,6 +67,7 @@ func (s *fakeAbortStore) apply(op cj.OwnerOperation) error {
 
 type fakeAbortOwners struct {
 	lifts             []cj.DeliveryOperation
+	hold              func(cj.DeliveryOperation) error
 	coordinator       *Coordinator
 	floors            map[string]int64
 	responses         map[string][]byte
@@ -868,10 +869,19 @@ func TestReleasedContinuityUsesProtectedInterval(t *testing.T) {
 func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []byte) ([]byte, error) {
 	data, err := f.coordinator.keys.Verify(f.db, cj.PurposeActivationBinding, request)
 	var op cj.DeliveryOperation
-	if err != nil || json.Unmarshal(data, &op) != nil || op.Boot != b || op.Return == nil || b != f.targets[b.Area].Boot {
+	if err != nil || json.Unmarshal(data, &op) != nil || op.Boot != b || b != f.targets[b.Area].Boot {
 		return nil, cj.ErrOwnerProof
 	}
-	f.lifts = append(f.lifts, op)
+	if op.Return == nil {
+		if f.hold == nil || op.Release != nil {
+			return nil, cj.ErrOwnerProof
+		}
+		if err := f.hold(op); err != nil {
+			return nil, err
+		}
+	} else {
+		f.lifts = append(f.lifts, op)
+	}
 	if f.fail == "lost "+b.Area {
 		return nil, errAbortCrash
 	}
@@ -880,6 +890,9 @@ func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []b
 		return nil, err
 	}
 	digest := sha256.Sum256(request)
+	if f.fail == "wrong request "+b.Area {
+		digest[0] ^= 1
+	}
 	answer, err := json.Marshal(struct {
 		Delivery, Endorsement []byte
 		ObservedAt            time.Time
@@ -889,6 +902,10 @@ func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []b
 	}
 	if f.fail == "forged "+b.Area {
 		return answer, nil
+	}
+	if f.fail == "replaced key "+b.Area {
+		// Registry turnover without any change to the pod inventory.
+		delete(f.targets, b.Area)
 	}
 	return cj.SignActivationEvidence(cj.PurposeOwnerOperation, f.process[b.Area], answer)
 }
