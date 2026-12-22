@@ -10,23 +10,30 @@ import (
 	"testing"
 	"time"
 
+	replies "github.com/devicechain-io/dc-lwm2m-ingest/session"
 	piondtls "github.com/pion/dtls/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
-	"github.com/plgd-dev/go-coap/v3/net/blockwise"
 	"github.com/plgd-dev/go-coap/v3/options"
+	"github.com/plgd-dev/go-coap/v3/udp/client"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // An actual DTLS session must leave a Block2 reply to the dispatcher.
 // Otherwise go-coap issues a second GET under the first confirmation.
 func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
+	large := strings.Repeat("</3441/0>,", 250)
 	session := make(chan mux.Conn, 1)
 	srv, err := newServer(Config{Addr: "127.0.0.1:0", MaxSessions: 1,
 		Credentials: map[string][]byte{testIdentity: testPSK}}, Metrics{}, true, func(r *mux.Router) error {
-		return r.Handle("/rd", mux.HandlerFunc(func(w mux.ResponseWriter, _ *mux.Message) {
+		return r.Handle("/rd", mux.HandlerFunc(func(w mux.ResponseWriter, m *mux.Message) {
+			body, err := m.ReadBody()
+			assert.NoError(t, err)
+			assert.Equal(t, large, string(body))
 			session <- w.Conn()
 			if err := w.SetResponse(codes.Created, message.TextPlain, nil); err != nil {
 				t.Error(err)
@@ -40,26 +47,29 @@ func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
 	var gets atomic.Int32
 	router := mux.NewRouter()
 	router.HandleFunc("/3/0/0", func(w mux.ResponseWriter, r *mux.Message) {
-		// 16-byte blocks. The first reply advertises another block.
-		block := byte(0x08)
-		if gets.Add(1) > 1 {
-			block = 0x10
-		}
-		if err := w.SetResponse(codes.Content, message.TextPlain, strings.NewReader("0123456789abcdef"),
-			message.Option{ID: message.Block2, Value: []byte{block}}); err != nil {
-			t.Error(err)
+		assert.NoError(t, w.SetResponse(codes.Content, message.TextPlain, strings.NewReader(large)))
+	})
+	router.HandleFunc("/3441/0", func(w mux.ResponseWriter, r *mux.Message) {
+		assert.NoError(t, w.SetResponse(codes.Content, message.TextPlain, strings.NewReader(large)))
+		if r.HasOption(message.Observe) {
+			w.Message().SetObserve(1)
 		}
 	})
 	device, err := coapdtls.Dial(srv.Addr().String(), &piondtls.Config{
 		PSK:             func([]byte) ([]byte, error) { return testPSK, nil },
 		PSKIdentityHint: []byte(testIdentity),
 		CipherSuites:    []piondtls.CipherSuiteID{piondtls.TLS_PSK_WITH_AES_128_CCM_8},
-	}, options.WithMux(router), options.WithBlockwise(false, blockwise.SZX1024, 0))
+	}, options.WithMux(router), options.WithRequestMonitor(func(_ *client.Conn, m *pool.Message) (bool, error) {
+		if path, _ := m.Path(); path == "/3/0/0" {
+			gets.Add(1)
+		}
+		return false, nil
+	}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = device.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	reg, err := device.Post(ctx, "/rd", message.TextPlain, nil)
+	reg, err := device.Post(ctx, "/rd", message.AppLinkFormat, strings.NewReader(large))
 	require.NoError(t, err)
 	require.Equal(t, codes.Created, reg.Code())
 	device.ReleaseMessage(reg)
@@ -69,9 +79,31 @@ func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.ReleaseMessage(req)
 	req.SetType(message.NonConfirmable)
-	resp, err := conn.Do(req)
-	require.Equal(t, int32(1), gets.Load())
+	cc := conn.(*client.Conn)
+	req.SetMessageID(cc.GetMessageID())
+	reply, forget, err := replies.ExpectReply(cc, req.Token())
 	require.NoError(t, err)
-	defer conn.ReleaseMessage(resp)
-	require.True(t, resp.HasOption(message.Block2))
+	defer forget()
+	require.NoError(t, cc.Session().WriteMessage(req))
+	select {
+	case resp := <-reply:
+		require.True(t, resp.HasOption(message.Block2))
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// While that token is still reserved, Observe reassembles on the same session.
+	observed := make(chan string, 1)
+	_, err = conn.Observe(ctx, "/3441/0", func(m *pool.Message) {
+		body, err := m.ReadBody()
+		assert.NoError(t, err)
+		observed <- string(body)
+	})
+	require.NoError(t, err)
+	select {
+	case got := <-observed:
+		require.Equal(t, large, got)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Equal(t, int32(1), gets.Load())
 }

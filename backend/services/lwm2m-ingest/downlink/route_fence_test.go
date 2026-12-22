@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
-	"github.com/plgd-dev/go-coap/v3/net/blockwise"
 	"github.com/plgd-dev/go-coap/v3/options"
 	"github.com/plgd-dev/go-coap/v3/udp"
 	"github.com/prometheus/client_golang/prometheus"
@@ -39,6 +39,7 @@ type routeCD struct {
 	payload   string
 	calls     []string
 	afterMark func()
+	onRotate  func(string)
 	confirm   string
 }
 
@@ -96,6 +97,9 @@ func (cd *routeCD) Query(_ context.Context, target, tenant, query string, vars m
 		}
 		cd.nonce = next
 		out.(*confirmDispatchResponse).DispatchNonce = &next
+		if cd.onRotate != nil {
+			cd.onRotate(previous)
+		}
 	}
 	return nil
 }
@@ -158,7 +162,7 @@ func (dev *routeDevice) newPod(cd *routeCD, fenced bool) *Dispatcher {
 	cd.t.Helper()
 	var opts []udp.Option
 	if fenced {
-		opts = append(opts, options.WithBlockwise(false, blockwise.SZX1024, 0))
+		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))
 	}
 	conn, err := udp.Dial(dev.addr, opts...)
 	require.NoError(cd.t, err)

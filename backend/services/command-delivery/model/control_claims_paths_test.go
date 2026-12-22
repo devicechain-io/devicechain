@@ -201,7 +201,7 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "sendFenced", "", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "sendFenced", "claim", nil},
 	{claimsLW + "downlink/route_fence.go", "Dispatcher.confirmOperation", "claimer.ClaimDispatch", "", nil},
-	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "wire.exchange", "confirmOperation", nil},
+	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmOperation", nil},
 	// Ops.Execute is the legacy exchange, reached only through executeAndReport after the claim
 	// above. The reservation path sends through the CD-granted Consume callback in
 	// downlink/reservations.go, never through these three calls.
