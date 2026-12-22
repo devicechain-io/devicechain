@@ -188,6 +188,7 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
+	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
 	shadow          *shadowSender
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.

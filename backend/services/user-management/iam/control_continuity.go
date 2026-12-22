@@ -97,7 +97,9 @@ func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]
 	if err != nil {
 		return nil, err
 	}
-	return c.keys.Sign(ctx, cj.PurposeContinuity, payload)
+	// Only this domain attests to the durable RELEASE and both RELEASED
+	// receipts verified by storedStatus in the same snapshot as the floors.
+	return c.keys.Sign(ctx, cj.PurposeReleasedContinuity, payload)
 }
 
 // A request to an owner expires with the continuity it carries, which was

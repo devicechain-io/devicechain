@@ -122,7 +122,14 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 	if pending != 0 {
 		return active, errControlDeferred
 	}
-	if err := api.releasedProjection(db, tenant, policy); err != nil {
+	if delivery && control.Enforced && policy.Effective == control.ModeEnforce {
+		bound, err := api.OwnerTransport.Released(ctx)
+		if err != nil {
+			return active, errControlDeferred
+		}
+		db = db.WithContext(tenantWideReadContext(bound))
+	}
+	if err := api.checkRelease(db, tenant, policy, false, control.Enforced && !delivery); err != nil {
 		return active, err
 	}
 	if result.RowsAffected == 0 {
@@ -175,6 +182,12 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	}
 	key.pin = route.Pin
 	err = floorAt(tx.Where("tenant_id = ?", tenant), key).Clauses(clause.Locking{Strength: "SHARE"}).Take(&floor).Error
+	if control.Enforced && err == nil {
+		after, checkErr := api.floorRoute(tx.Statement.Context, tx, key)
+		if checkErr != nil || after.Pin != key.pin || after.Floors == nil || floor.SourceEpoch != after.Floors.Device {
+			return key, floor, errControlDeferred
+		}
+	}
 	version := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Generation: floor.Generation,
 		Presence: floor.Presence, CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

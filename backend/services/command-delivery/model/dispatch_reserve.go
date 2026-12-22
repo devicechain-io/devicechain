@@ -92,7 +92,7 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	// Authenticate before any remote read. The reservation locks the gate
 	// again, and its deadline never passes the window verified here.
 	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-		if err := controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(ctx)), g.TenantId); err != nil {
+		if err := s.deliveryOpen(tx, g); err != nil {
 			return errors.Join(errControlDeferred, err)
 		}
 		if g.State != h.ReserveRequires || g.Sequence != b.GateSequence {
@@ -184,6 +184,11 @@ func (p *reservationClaim) lock(tx *gorm.DB) error {
 	g, err := p.store.lockGate(tx, b)
 	if err != nil || g.Sequence != b.GateSequence || g.State != h.ReserveRequires {
 		return errors.Join(errControlDeferred, err)
+	}
+	if control.Enforced {
+		if err := p.store.deliveryOpen(tx, g); err != nil {
+			return err
+		}
 	}
 	f := p.observation.Floor
 	key := dispatchTenantEpoch{tenant: g.TenantId, epoch: g.CDErasureEpoch, placement: p.store.API.RDB.EvidencePlacementOf(tx.Statement.Context)}

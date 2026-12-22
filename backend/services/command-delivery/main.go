@@ -35,10 +35,11 @@ import (
 )
 
 var (
-	ownerProcess  *controljournal.OwnerProcess
-	Microservice  *core.Microservice
-	Configuration *config.CommandDeliveryConfiguration
-	servicePeers  *svcclient.Peers
+	ownerTransport *controljournal.OwnerTransport
+	ownerProcess   *controljournal.OwnerProcess
+	Microservice   *core.Microservice
+	Configuration  *config.CommandDeliveryConfiguration
+	servicePeers   *svcclient.Peers
 
 	// Svc owns the three managers below and the order of all four of their lifecycle
 	// phases. They stay named here because the rest of this service refers to them
@@ -503,7 +504,9 @@ func wireDeviceManagementGates(infra mscfg.InfrastructureConfiguration, peers *s
 	// on the command row and acted on nowhere. Asked on the same client as the gates above (it
 	// needs device:read and nothing newer), under a deadline of its own, and every failure of it
 	// records no evidence and leaves the enqueue as it was.
-	Api.ControlEvidence = verify.NewControlEvidenceReader(client, url)
+	reader := verify.NewControlEvidenceReader(client, url)
+	reader.OwnerTransport = Api.OwnerTransport
+	Api.ControlEvidence = reader
 	Api.ServiceWriter = control.WriterServicePrefix + peers.Area()
 	log.Info().Str("deviceManagement", url).Msg("Command enqueue will be validated against device-management (device existence + published command vocabulary + payload schema, ADR-043), for single commands and for fleet batches; entity groups will be resolved there as batch targets; disruptive commands will be held for their device type's maintenance window.")
 }
@@ -602,6 +605,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// ApplyDefaults) gives every enqueued command a terminal horizon when its creator
 			// supplies no explicit expiresAt (ADR-075 L4b).
 			Api = model.NewApi(RdbManager)
+			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			Api.OwnerTransport = ownerTransport
+			Api.PlacementMirror = ownerTransport.Mirror
 			// Names the broker connection. The registry row itself waits for start.
 			Microservice.BrokerBootID = ownerProcess.KeyID()
 			wireCommandProposals(infra)
@@ -804,12 +810,13 @@ func afterMicroserviceStarted(ctx context.Context) (err error) {
 		stopFacts()
 		stopWorkers()
 	}
+	ownerTransport.Start(ctx, NatsManager)
 	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	if err := ownerProcess.Stop(ctx); err != nil {
+	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
 		return err
 	}
 	if err := Api.StopControlEvidenceRefreshes(ctx); err != nil {
