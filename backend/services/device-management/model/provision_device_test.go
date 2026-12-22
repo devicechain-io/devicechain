@@ -57,7 +57,7 @@ type provFixture struct {
 func newProvFixture(t *testing.T) *provFixture {
 	t.Helper()
 	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...),
-		&ProvisioningProfile{}, &DeviceCredential{}, &DeviceReplacement{}, &Integration{}, &IntegrationDeviceType{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingCertificateRetirementKick{}, &DeviceCertificateRenewal{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{}, &DeviceTrustAnchor{},
+		&ProvisioningProfile{}, &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &Integration{}, &IntegrationDeviceType{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingCertificateRetirementKick{}, &DeviceCertificateRenewal{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{}, &DeviceTrustAnchor{},
 		&DeviceRevocationIssuer{}, &DeviceRevocationList{}, &DeviceRevokedCertificate{}, &DevicePastRevokedSerial{}, &DeviceCredentialChainLink{}, &DeviceCertificateReset{})...)
 	ctx := partialUpdateCtx()
 	var store *credentialtest.Store

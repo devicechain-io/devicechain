@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -99,6 +100,19 @@ func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]
 	return c.keys.Sign(ctx, cj.PurposeContinuity, payload)
 }
 
+// A request to an owner expires with the continuity it carries, which was
+// dated by the database. This pod's clock may be slow enough to send an
+// expired request.
+func (c *Coordinator) continuityDeadline(ctx context.Context, signed []byte) (time.Time, error) {
+	payload, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeContinuity, signed)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var s cj.Continuity
+	err = json.Unmarshal(payload, &s)
+	return s.Deadline, err
+}
+
 type observation struct {
 	cr.AbortTarget
 	challenge, response []byte
@@ -129,7 +143,12 @@ func (c *Coordinator) resolveOwner(ctx context.Context, v cr.Census, p cj.Activa
 		return o, errActivationFenced
 	}
 	db := c.store.sys(ctx)
-	if _, err := cj.VerifyOwnerEndorsement(b, target.Endorsement, c.keys.CollectorKeys(db).Live, time.Now()); err != nil {
+	// Every later check of this endorsement uses the database clock too.
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return o, err
+	}
+	if _, err := cj.VerifyOwnerEndorsement(b, target.Endorsement, c.keys.CollectorKeys(db).Live, now); err != nil {
 		return o, err
 	}
 	o.AbortTarget = target
@@ -166,7 +185,13 @@ func (c *Coordinator) discover(ctx context.Context, v cr.Census, p cj.Activation
 // Re-enumerate after the last answer. A decided ABORT qualifies only
 // the missing area. The other store may still be down.
 func (c *Coordinator) recheck(ctx context.Context, v cr.Census, p cj.ActivationProof, answers ...observation) error {
-	fresh := c.census(ctx, p.TenantId, p.Revision-1)
+	// Only the inventory is compared. A second store read this soon after the
+	// first is refused by the owner.
+	var areas []string
+	for _, o := range answers {
+		areas = append(areas, o.Boot.Area)
+	}
+	fresh := c.capable(ctx, p.TenantId, areas...)
 	if len(answers) == 2 && !bytes.Equal(v.Hash(), fresh.Hash()) {
 		return errActivationFenced
 	}

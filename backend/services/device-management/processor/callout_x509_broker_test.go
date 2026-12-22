@@ -250,9 +250,12 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		}
 		return strings.Join(out, ", ")
 	}
-	sysAllow := natsauth.SysPublishAllow()
+	var observer, exempt string
 	if o.brokerPodUID != "" {
-		sysAllow = natsauth.PublisherCensusPermissions().Publish.Allow
+		p := natsauth.PublisherCensusPermissions()
+		observer = fmt.Sprintf(`, {user: %q, password: "observe", permissions: {publish: {allow: [%s]}, subscribe: {allow: [%s]}}}`,
+			natsauth.ObserverUser, q(p.Publish.Allow), q(p.Subscribe.Allow))
+		exempt = ", " + strconv.Quote(natsauth.ObserverUser)
 	}
 	conf := filepath.Join(dir, "nats.conf")
 	body := fmt.Sprintf(`
@@ -263,15 +266,15 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		system_account: SYS
 		accounts {
 		  APP { jetstream: enabled, users: [{user: %q, password: %q}] }
-		  SYS { users: [{user: %q, password: "sys", permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } }}] }
+		  SYS { users: [{user: %q, password: "sys", permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } }}%s] }
 		}
 		authorization {
 		  timeout: 5
-		  auth_callout { issuer: %q, auth_users: [%q, %q], account: "APP" }
+		  auth_callout { issuer: %q, auth_users: [%q, %q%s], account: "APP" }
 		}
 	`, filepath.Join(dir, "js"), certFile, keyFile, natsauth.ServiceUser, string(serviceHash),
-		natsauth.SysUser, q(sysAllow), q(natsauth.SysSubscribeAllow()),
-		creds.IssuerPublic, natsauth.ServiceUser, natsauth.SysUser)
+		natsauth.SysUser, q(natsauth.SysPublishAllow()), q(natsauth.SysSubscribeAllow()), observer,
+		creds.IssuerPublic, natsauth.ServiceUser, natsauth.SysUser, exempt)
 	require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
 	opts, err := natsserver.ProcessConfigFile(conf)
 	require.NoError(t, err)
@@ -302,7 +305,7 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 	} else {
 		tables := []any{&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
 			&model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
-			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{},
 			&model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.DeviceCertificateRenewal{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceTrustAnchor{}, &model.DeviceRevocationIssuer{},
 			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateReset{}}
 		api = model.NewApi(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, tables...)})

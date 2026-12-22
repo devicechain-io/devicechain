@@ -40,7 +40,7 @@ func TestCertificateResetPostgresLeavesAConcurrentlyMovedPin(t *testing.T) {
 	f.api.SessionKicker = kicker
 
 	// The move takes the destination device and then the pin, in that order.
-	// Its new owner is invisible until commit. Reset must wait on the pin.
+	// Its new owner is invisible until commit. Reset must yield on the pin.
 	move := f.api.RDB.DB(ctx).Begin()
 	require.NoError(t, move.Error)
 	defer move.Rollback()
@@ -53,13 +53,16 @@ func TestCertificateResetPostgresLeavesAConcurrentlyMovedPin(t *testing.T) {
 		removed int
 		err     error
 	}
+	refused, resume := parkUnitRefusal(t, f.api, "device_credentials")
+	defer resume()
 	done := make(chan outcome, 1)
 	go func() {
 		removed, err := f.api.ResetDeviceCertificates(ctx, source[0].Token)
 		done <- outcome{removed: removed, err: err}
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
+	awaitSignal(t, refused, "reset to yield on the pin")
 	require.NoError(t, move.Commit().Error)
+	resume()
 	reset := <-done
 	require.NoError(t, reset.err)
 	require.Zero(t, reset.removed)

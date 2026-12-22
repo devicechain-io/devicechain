@@ -2706,7 +2706,8 @@ CREATE TABLE "device-management".device_credentials (
  trust_anchor_id bigint,
  certificate_pem text,
  certificate_renewal_pending boolean DEFAULT false NOT NULL,
- prior_unit boolean DEFAULT false NOT NULL
+ prior_unit boolean DEFAULT false NOT NULL,
+ replacement_generation bigint
 );
 CREATE TABLE "device-management".device_esim (
  tenant_id character varying(128) NOT NULL,

@@ -5,7 +5,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -46,12 +48,326 @@ func (op UnitReplacement) binding() unitswap.Binding {
 	return unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Operation: op.Operation}
 }
 
-// Lock order for all DM unit writers: device, operation (including INSERT),
-// then the writer's own rows. Read the journal after the device lock wait.
+// Read the ID and generation in ONE statement, before any preload, proof
+// verification, or lock wait. Never resolve a token again on a retry.
+type unitDevice struct {
+	Device
+	UnitGeneration uint
+}
+
+type unitCredential struct {
+	DeviceCredential
+	UnitGeneration uint
+}
+
+// Historical replacements did not close admission. Keep their operator
+// semantics until reconciliation. After a qualified swap, only credentials
+// proven to belong to this generation may acquire authority.
+//
+// KNOWN LIMIT (owed before replacement is enabled, slice 3+): this checks a credential
+// against its SOURCE owner's generation only. A NULL-generation (legacy) credential on an
+// original device (generation 0) passes, and a re-point keeps it NULL, so it can be moved
+// onto a device that has had a qualified replacement and authenticate there through the
+// ordinary connect lookup, which does not read replacement_generation; a later
+// authority-changing edit of that same credential is then refused. Unreachable while
+// replaceDevice is withheld (no qualified replacement can exist). The destination rule
+// (refuse, or stamp the destination generation) must be decided and applied in the move
+// transaction, with the connect path, before the boundary is wired.
+func requireCurrentCredential(tx *gorm.DB, c *DeviceCredential, generation uint) error {
+	if generation == 0 || (!c.PriorUnit && c.ReplacementGeneration != nil && *c.ReplacementGeneration == generation) {
+		return nil
+	}
+	var governed int64
+	if err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND generation = ?", c.DeviceId, generation).Count(&governed).Error; err != nil {
+		return err
+	}
+	if governed != 0 {
+		return unitswap.ErrBlocked
+	}
+	return nil
+}
+
+func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {
+	return db.Unscoped().Model(&DeviceReplacement{}).
+		Select("COALESCE(MAX(id), 0)").Where("device_id = " + owner)
+}
+
+func deviceUnit(db *gorm.DB, token string) (*unitDevice, error) {
+	var d unitDevice
+	err := db.Model(&Device{}).Select("devices.*, (?) AS unit_generation", unitGenerationQuery(db, "devices.id")).
+		Preload("DeviceType").Where("token = ?", token).Take(&d).Error
+	if err != nil {
+		return nil, err
+	}
+	if err := loadESIM(db, &d.Device); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// unitLockStrength is the row lock every unit writer takes on a device. It is NO KEY
+// UPDATE, never UPDATE: it excludes every other unit writer (NO KEY UPDATE conflicts with
+// itself and with UPDATE), but NOT the KEY SHARE a foreign-key check takes on the
+// referenced device. A v1.18 pod overlapping this release during a rolling upgrade inserts
+// a credential, or re-points one with a plain UPDATE of device_id, holding only the
+// credential row; its foreign-key check then takes KEY SHARE on the device. A FOR UPDATE
+// here, taken before the credential, closed a cycle with that writer (40P01) on the same
+// device. Nothing a unit writer protects is a key column of devices.
+const unitLockStrength = "NO KEY UPDATE"
+
+// lockWithdrawal pins all owners before taking any credential lock.
+// Re-read under lock and refuse an owner outside that set. The caller
+// writes only returned IDs, never a fresh match by token or profile.
+// Anchor-first withdrawals yield to device-first moves.
+func lockWithdrawal(tx, query *gorm.DB) ([]DeviceCredential, error) {
+	// Both callers hold a parent (anchor or provisioning profile).
+	lock := clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}
+	ownerLock := clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}
+	var owners []uint
+	if err := query.Session(&gorm.Session{}).Model(&DeviceCredential{}).Distinct().Pluck("device_id", &owners).Error; err != nil {
+		return nil, err
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	pinned, err := lockOwners(tx, owners, ownerLock)
+	if err != nil {
+		return nil, err
+	}
+	var locked []DeviceCredential
+	if err := query.Clauses(lock).Order("id").Find(&locked).Error; err != nil {
+		return nil, err
+	}
+	return requirePinnedOwners(locked, pinned)
+}
+
+// lockWithdrawalByID is lockWithdrawal over an exact set of credential IDs the caller read
+// once, before its first attempt: a retry refreshes the owners of THOSE rows only, and a
+// credential that became visible since (whatever its id) is never touched. A pinned row
+// deleted since is simply not returned. Both reads and the lock run in bounded batches.
+func lockWithdrawalByID(tx *gorm.DB, credentialIDs []uint) ([]DeviceCredential, error) {
+	var owners []uint
+	if err := rdb.ForEachKeyBatch(credentialIDs, func(batch []uint) error {
+		var part []uint
+		if err := tx.Unscoped().Model(&DeviceCredential{}).Where("id IN ?", batch).Distinct().Pluck("device_id", &part).Error; err != nil {
+			return err
+		}
+		owners = append(owners, part...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	pinned, err := lockOwners(tx, owners, clause.Locking{Strength: unitLockStrength})
+	if err != nil {
+		return nil, err
+	}
+	var locked []DeviceCredential
+	if err := rdb.ForEachKeyBatch(credentialIDs, func(batch []uint) error {
+		var part []DeviceCredential
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("id IN ?", batch).Order("id").Find(&part).Error; err != nil {
+			return err
+		}
+		locked = append(locked, part...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return requirePinnedOwners(locked, pinned)
+}
+
+// lockOwners locks the owning devices in ascending id order. Only the FIRST device is waited
+// for; every later one is taken NOWAIT, so this writer never holds one
+// device while waiting for another. A v1.18 pod has writers that take several devices in no
+// particular order (a provisioning profile's ON DELETE SET NULL cascade, a device type's bulk
+// expected_since update); an ascending writer that waited on its second device could close a
+// cycle with them. With ownerLock NOWAIT (a parent-first withdrawal) every device is NOWAIT
+// and a 55P03 is returned as it is.
+func lockOwners(tx *gorm.DB, owners []uint, ownerLock clause.Locking) (map[uint]bool, error) {
+	owners = slices.Clone(owners)
+	slices.Sort(owners)
+	owners = slices.Compact(owners)
+	pinned := make(map[uint]bool, len(owners))
+	collect := func(lock clause.Locking, batch []uint) error {
+		var ids []uint
+		if err := tx.Model(&Device{}).Clauses(lock).Where("id IN ?", batch).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for _, id := range ids {
+			pinned[id] = true
+		}
+		return nil
+	}
+	if ownerLock.Options == "NOWAIT" {
+		if err := rdb.ForEachKeyBatch(owners, func(batch []uint) error { return collect(ownerLock, batch) }); err != nil {
+			return nil, err
+		}
+		return pinned, nil
+	}
+	if len(owners) == 0 {
+		return pinned, nil
+	}
+	if err := collect(ownerLock, owners[:1]); err != nil {
+		return nil, err
+	}
+	later := clause.Locking{Strength: ownerLock.Strength, Options: "NOWAIT"}
+	if err := rdb.ForEachKeyBatch(owners[1:], func(batch []uint) error {
+		return devicesBusy(collect(later, batch))
+	}); err != nil {
+		return nil, err
+	}
+	return pinned, nil
+}
+
+// lockLaterDevice takes a writer's second or later device lock, at the unit strength, NOWAIT
+// (see lockOwners): a device another transaction holds is errDevicesBusy, never a wait.
+func lockLaterDevice(tx *gorm.DB, id uint) error {
+	var d Device
+	return devicesBusy(tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).Select("id").First(&d, id).Error)
+}
+
+// admitLaterUnit is AdmitUnit for a writer's second or later device.
+func admitLaterUnit(tx *gorm.DB, id, expected uint) error {
+	if err := lockLaterDevice(tx, id); err != nil {
+		return err
+	}
+	return admitLockedUnit(tx, id, expected)
+}
+
+func devicesBusy(err error) error {
+	if rdb.IsLockNotAvailable(err) {
+		return errDevicesBusy
+	}
+	return err
+}
+
+// requirePinnedOwners refuses (retryably) when a locked credential's owner moved outside
+// the pinned set between the owner read and the credential lock.
+func requirePinnedOwners(locked []DeviceCredential, pinned map[uint]bool) ([]DeviceCredential, error) {
+	for _, c := range locked {
+		if !pinned[c.DeviceId] {
+			return nil, errOwnersMoved
+		}
+	}
+	return locked, nil
+}
+
+// ownersMovedError is the refusal when a credential changed owner between a writer's owner
+// read and its credential lock (a concurrent move committed). It is served as the existing
+// retryable stale-write refusal (code STALE_WRITE, "device credential was modified by another
+// writer; reload and try again"), and it is also a unitswap.ErrBlocked, so a caller that does
+// not retry still fails closed. A withdrawal retries its whole transaction (retryWithdrawal)
+// against the identity it pinned on its first attempt.
+type ownersMovedError struct{ *rdb.StaleWriteError }
+
+func (e ownersMovedError) Unwrap() []error { return []error{e.StaleWriteError, unitswap.ErrBlocked} }
+
+var errOwnersMoved error = ownersMovedError{rdb.NewStaleWriteError("device credential")}
+
+// devicesBusyError is the retryable STALE_WRITE refusal after bounded
+// lock contention. The entire failed attempt has rolled back.
+type devicesBusyError struct{ *rdb.StaleWriteError }
+
+var errDevicesBusy error = devicesBusyError{rdb.NewStaleWriteError("device")}
+
+// devicesBusyBackoff is the pause before a retry after errDevicesBusy: long enough for a
+// short writer holding the device to commit.
+const devicesBusyBackoff = 25 * time.Millisecond
+
+const withdrawalAttempts = 3
+
+// Only withdrawals can safely follow a moved credential to its new owner.
+// The caller pins credential IDs or the issuing profile ID across attempts.
+var onWithdrawalAttempt func(attempt int)
+
+func retryWithdrawal(ctx context.Context, run func() error) error {
+	return retryUnitWrite(ctx, true, run)
+}
+
+// Retry only whole transactions. Identity and generation precede this
+// loop, mutable attempt state is reset inside it, effects follow commit.
+// A unique violation is final. A timeout waiting on that index is not.
+func retryUnitWrite(ctx context.Context, withdrawal bool, run func() error) error {
+	var err error
+	for attempt := 0; attempt < withdrawalAttempts; attempt++ {
+		if withdrawal && onWithdrawalAttempt != nil {
+			onWithdrawalAttempt(attempt)
+		}
+		if attempt > 0 && !errors.Is(err, errOwnersMoved) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * devicesBusyBackoff):
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err = run()
+		if withdrawal && errors.Is(err, errOwnersMoved) {
+			continue
+		}
+		switch {
+		case errors.Is(err, ErrDeviceRouteBusy):
+			return err // it has its own code, and waited its own bound already
+		case errors.Is(err, errDevicesBusy), errors.Is(err, errDeviceBusy), errors.Is(err, errDeviceOfTypeBusy):
+		case rdb.IsLockContention(err):
+			err = errDevicesBusy
+		default:
+			return err
+		}
+	}
+	return err
+}
+
+func unitTransaction(db *gorm.DB, run func(*gorm.DB) error, opts ...*sql.TxOptions) error {
+	return retryUnitWrite(db.Statement.Context, false, func() error { return db.Transaction(run, opts...) })
+}
+
+// Unique indexes and FK/trigger writes have no NOWAIT clause. Bound
+// each implicit wait after admission, preserving stricter caller limits.
+// An error must roll back the transaction, including the local setting.
+func boundedUnitWrite(tx *gorm.DB, write func() error) error {
+	previous, err := boundUnitWaits(tx)
+	if err != nil {
+		return err
+	}
+	if err := write(); err != nil || previous == "" {
+		return err
+	}
+	return fleetSetLockTimeout(tx, previous)
+}
+
+// unitWaitLimit is that bound. A variable for tests.
+var unitWaitLimit = "100ms"
+
+// boundUnitWaits applies that bound to the rest of the transaction and returns the setting it
+// replaced (empty where the database has none).
+func boundUnitWaits(tx *gorm.DB) (previous string, err error) {
+	if tx.Dialector.Name() != "postgres" {
+		return "", nil
+	}
+	if err := tx.Raw("SELECT current_setting('lock_timeout')").Scan(&previous).Error; err != nil {
+		return "", err
+	}
+	return previous, tx.Exec(`SELECT set_config('lock_timeout', ?, true)
+ WHERE current_setting('lock_timeout')::interval = interval '0'
+    OR current_setting('lock_timeout')::interval > ?::interval`, unitWaitLimit, unitWaitLimit).Error
+}
+
+// Lock hierarchy (containment) or profiles (by ID) first, then devices
+// by ID, operation (including INSERT), then writer rows. Read generation
+// after the device wait. Anchor-first enrollment must yield on contention.
 func lockUnit(tx *gorm.DB, id uint) (uint, error) {
 	if _, err := rdb.LockPinned[Device](tx, id, "UPDATE"); err != nil {
 		return 0, err
 	}
+	return lockedGeneration(tx, id)
+}
+
+func lockedGeneration(tx *gorm.DB, id uint) (uint, error) {
 	var generation uint
 	err := tx.Unscoped().Model(&DeviceReplacement{}).Where("device_id = ?", id).Select("COALESCE(MAX(id), 0)").Scan(&generation).Error
 	return generation, err
@@ -60,7 +376,16 @@ func lockUnit(tx *gorm.DB, id uint) (uint, error) {
 // AdmitUnit is the transaction-local admission point for enrollment and
 // other device-owned work. The device lock also protects a missing operation.
 func AdmitUnit(tx *gorm.DB, id, expected uint) error {
-	gen, err := lockUnit(tx, id)
+	if _, err := rdb.LockPinned[Device](tx, id, unitLockStrength); err != nil {
+		return err
+	}
+	return admitLockedUnit(tx, id, expected)
+}
+
+// Anchor-first enrollment must lock the device NOWAIT (unitLockStrength).
+// Its callers already hold that lock.
+func admitLockedUnit(tx *gorm.DB, id, expected uint) error {
+	gen, err := lockedGeneration(tx, id)
 	if err != nil {
 		return err
 	}

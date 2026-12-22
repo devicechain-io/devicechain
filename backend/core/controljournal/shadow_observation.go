@@ -21,11 +21,8 @@ func (p PublisherIdentity) Complete() bool {
 }
 
 // Ended reports whether a container that finished at this time can have been
-// this process's own. Just after a restart the API can still describe the
-// previous container, and the process then registers with that container's ID.
-// The previous container ended before this process started, on the same node
-// clock, so its end never counts here. Kubernetes drops the fraction of a
-// second, so an equal time is refused too.
+// this process's own. Keep the independent time check even for an older pin.
+// Kubernetes drops fractional seconds, so an equal time is inconclusive.
 func (p PublisherIdentity) Ended(finished time.Time) bool {
 	return p.Complete() && finished.After(p.ProcessStartedAt)
 }

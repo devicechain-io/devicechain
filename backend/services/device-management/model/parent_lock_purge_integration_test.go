@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -265,7 +266,12 @@ func TestClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres(t *testing.T) {
 				require.NoError(t, writeErr)
 				require.NoError(t, sweep(), "the next pass collects what the write left (first pass: %v)", purgeErr)
 			} else {
-				require.ErrorIs(t, writeErr, c.want)
+				// A device writer yields and tries again. It can then meet the sweep at another of its
+				// rows, or find that the sweep has finished and its row is gone.
+				retried := errors.Is(c.want, errDeviceBusy) || errors.Is(c.want, errDeviceOfTypeBusy)
+				if !retried || !answersStaleWrite(writeErr) && !errors.Is(writeErr, gorm.ErrRecordNotFound) {
+					require.ErrorIs(t, writeErr, c.want)
+				}
 				require.NoError(t, purgeErr, "the sweep completes once the write yields")
 			}
 			for _, table := range []string{"devices", "device_types", "device_profiles", "provisioning_profiles",

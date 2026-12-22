@@ -159,9 +159,10 @@ type AbortTransport interface {
 // Owners is the still-unwired owner transport. Registered reads CD's
 // registry under a WRITERS_IDLE read-back of the supplied proof.
 type Owners struct {
-	Abort      AbortTransport
-	Collect    Collect
-	Registered func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
+	Capabilities Capabilities
+	Abort        AbortTransport
+	Collect      Collect
+	Registered   func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 }
 
 // BindBoots reconciles the staged registry with the independently live
@@ -238,6 +239,21 @@ func (c Census) RecoveryBlockers() []cj.ReadinessBlocker {
 		}
 	}
 	return nil
+}
+
+// Capable reports whether every writer of the named areas, and of
+// user-management, can take part in recovery. It reads a Capabilities answer.
+func (c Census) Capable(tenant string, areas ...string) bool {
+	if len(areas) == 0 || len(c.Blockers) != 0 || len(c.IssuerBlockers()) != 0 ||
+		c.writerHash(append([]string{cj.UserManagement}, areas...)...) == nil {
+		return false
+	}
+	for _, area := range areas {
+		if e := c.Evidence[area]; e.Tenant != tenant || e.WriterBlocker(area) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // IssuerBlockers proves that every user-management pod runs this release. The first

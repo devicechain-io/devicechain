@@ -100,7 +100,8 @@ func TestGatewayCreateDeleteAttributeDoNotDeadlockPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 	held, release := parkDeleteRace(t, api, ctx, "query", "create", func(tx *gorm.DB) bool {
-		return tx.Statement.Table == "devices" && strings.Contains(tx.Statement.SQL.String(), "FOR UPDATE")
+		// The gateway read locks at the unit strength (FOR NO KEY UPDATE).
+		return tx.Statement.Table == "devices" && strings.Contains(tx.Statement.SQL.String(), "FOR NO KEY UPDATE")
 	})
 	defer release()
 	created := make(chan error, 1)

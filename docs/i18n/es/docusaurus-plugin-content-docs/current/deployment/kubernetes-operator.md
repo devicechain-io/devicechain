@@ -127,11 +127,11 @@ instalación, no después de que los pods entren en crash-loop. Los valores se v
 
 ## Ejecutor dentro del clúster (Preview) {#in-cluster-executor}
 
-Preview: el ejecutor se instala y verifica, pero no ejecuta operaciones en esta versión.
-Cada solicitud ejecutable se rechaza con `NotExecutableInThisBuild`. Las instancias existentes
-no cambian. `dcctl install` añade las definiciones `ExecutorEnrollment` e `InstanceOperation`;
-no registra ni despliega un ejecutor. Como en cada versión, un dcctl anterior rechaza un clúster
-cuyas definiciones haya actualizado un `dcctl install` de la versión 1.9.
+`dcctl install` añade las definiciones en vista previa `ExecutorEnrollment` e `InstanceOperation`.
+Para desplegar el ejecutor hay que registrarlo expresamente. En esta versión, DeviceChain no
+envía solicitudes `InstanceOperation` y el ejecutor no ejecuta ninguna acción. Si una solicitud
+supera las demás comprobaciones, se rechaza con `NotExecutableInThisBuild`. Como en cada versión,
+un dcctl anterior rechaza un clúster cuyas definiciones haya actualizado un `dcctl install` de la versión 1.9.
 
 Un administrador del proveedor puede registrar un propietario y una imagen fijada por su
 resumen SHA-256. El registro exige un archivo de custodia cuya huella coincide con la clave raíz
@@ -183,9 +183,9 @@ dcctl executor releases allow --kube-context prod
 
 Un `dcctl` publicado lleva el digest del chart de su versión y de cada imagen que la versión
 publicó; `dcctl version` muestra el digest de esa lista en su línea `manifest:`. La aprobación
-los registra en `ExecutorEnrollment/cluster` bajo `spec.approvedReleases`, de modo que el
-ejecutor despliega por digest y nunca por etiqueta. Un `dcctl` que no es una compilación de
-versión no lleva esa lista y se niega a aprobar nada. Una aprobación no se puede editar ni
+los registra en `ExecutorEnrollment/cluster` bajo `spec.approvedReleases`. El ejecutor consulta
+esas aprobaciones al validar las solicitudes. Una compilación de desarrollo de `dcctl` carece de
+digests de publicación y rechaza las aprobaciones de versiones. Una aprobación no se puede editar ni
 eliminar: aprobar de nuevo la misma versión con los mismos digests no cambia nada, y con
 digests distintos se rechaza. Para empezar de cero, cancela el registro y vuelve a registrar.
 Volver a registrar conserva las aprobaciones.
@@ -255,8 +255,8 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Veredictos que el ejecutor escribió en una `InstanceOperation`. `verdict` es la fase escrita: `Refused` o `Running`. `reason` es `Executable`, o el motivo del rechazo: `StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget` (la solicitud nombra un registro o una instancia que ha sido sustituida, o cuya existencia no encaja con la acción), `ReleaseNotAllowed` (un Bootstrap o Upgrade cuya versión falta o no está aprobada; consulta [versiones aprobadas](#executor-approved-releases)), `BootstrapInputInvalid` o `BootstrapDigestMismatch` (un Bootstrap cuyo bloque falta, nombra algo que el ejecutor no conoce o no es el que nombra su digest declarado; consulta [solicitudes Bootstrap](#executor-bootstrap-requests)) o `NotExecutableInThisBuild`. En esta versión Preview ninguna acción es ejecutable, así que toda solicitud válida termina `Refused` con `NotExecutableInThisBuild`: es el estado estable esperado, no un fallo. Un aumento de `ReleaseNotAllowed` significa que las solicitudes nombran una versión no aprobada, o cuyo `imageVersion` nombra otra versión; aprueba la versión o corrige la solicitud. Un aumento de `BootstrapInputInvalid` o `BootstrapDigestMismatch` significa que las solicitudes Bootstrap llevan opciones que este ejecutor no acepta, u opciones distintas de las que nombra su digest; envía una nueva solicitud con el bloque deseado. Un aumento de cualquier otro motivo de rechazo significa que se envían solicitudes contra un registro o una instancia obsoletos; envía una nueva. |
-| `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque debe atenderlas un ejecutor más nuevo: `protocol` (la solicitud exige un protocolo más reciente que el de este ejecutor) o `action` (una acción que este ejecutor no conoce). Cero en un clúster con la imagen del ejecutor al día. Un aumento significa que solicitudes de un `dcctl` más reciente esperan a que se actualice el ejecutor: vuelve a ejecutar `dcctl executor enroll` con la imagen nueva. |
+| `dc_executor_decisions_total{verdict,reason}` | Cuenta los veredictos `Refused` que esta versión escribe en los recursos `InstanceOperation`. La etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que superan la validación se rechazan con `NotExecutableInThisBuild`. |
+| `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque la solicitud indica un protocolo más reciente (`protocol`) o una acción desconocida (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 
 ## Recursos personalizados {#custom-resources}

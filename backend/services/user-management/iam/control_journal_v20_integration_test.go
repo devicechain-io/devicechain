@@ -355,3 +355,93 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	require.ErrorIs(t, err, errActivationFenced)
 	require.Equal(t, "23503", rdb.SQLState(db.Exec(insertReceiptV20, key.tenant, key.incarnation, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("stale")).Error))
 }
+
+func TestClaimsV20DeliveryHoldRecovery(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	checkDeliveryHoldRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+}
+
+// Put the database five minutes ahead of this process: to user-management that
+// is a pod with a slow clock. The owners share the database's time.
+func slowPodStore(t *testing.T) (*Store, *gorm.DB, journalKey) {
+	t.Helper()
+	s, db, key := claimsStore(t, false)
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	const slow = 5 * time.Minute
+	// The connection string pins search_path, so set it on the one session.
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, db.Exec(`CREATE SCHEMA skew;
+		CREATE FUNCTION skew.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+		$fn$SELECT pg_catalog.clock_timestamp() + interval '5 minutes'$fn$;
+		SET search_path = skew, "user-management", public, pg_catalog`).Error)
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(slow), now, slow/2, "the database is not ahead, so this proves nothing")
+	return s, db, key
+}
+
+func TestClaimsV20DeliveryDeadlineOnASlowPod(t *testing.T) {
+	t.Run("hold", func(t *testing.T) {
+		s, db, key := slowPodStore(t)
+		checkDeliveryHoldRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+	})
+	t.Run("lift", func(t *testing.T) {
+		ctx := t.Context()
+		s, db, key := slowPodStore(t)
+		c := testCoordinator(s)
+		f := installAbortOwners(c, db)
+		in := requested(key.tenant)
+		_, err := c.Request(ctx, in)
+		require.NoError(t, err)
+		for range 6 {
+			require.NoError(t, c.Resume(ctx))
+		}
+		in.Target, in.RequestID = control.ModeShadow, "back"
+		in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
+		_, err = c.Request(ctx, in)
+		require.NoError(t, err)
+		for range 5 {
+			require.NoError(t, c.Resume(ctx))
+		}
+		require.Empty(t, f.lifts)
+		require.NoError(t, c.Resume(ctx), "both lifts must be in time")
+		require.Len(t, f.lifts, 2)
+		status, err := c.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		require.Equal(t, completeActivation, status.Phase)
+	})
+	t.Run("abort", func(t *testing.T) {
+		ctx := t.Context()
+		s, db, key := slowPodStore(t)
+		c := testCoordinator(s)
+		installAbortOwners(c, db)
+		opened, err := c.Request(ctx, requested(key.tenant))
+		require.NoError(t, err)
+		for range 2 {
+			require.NoError(t, c.Resume(ctx))
+		}
+		_, err = c.Abort(ctx, ControlAbort{Tenant: key.tenant, RequestID: opened.RequestID, ExpectedEpoch: opened.Epoch,
+			ExpectedIncarnation: opened.Incarnation, Actor: "second operator", Reason: "cancel change"})
+		require.NoError(t, err)
+		require.NoError(t, c.Resume(ctx), "both readbacks must be in time")
+		var row journalRequest
+		require.NoError(t, db.Take(&row).Error)
+		require.Equal(t, abortedActivation, row.Phase)
+	})
+}
+
+func TestClaimsV20RestrictedRecovery(t *testing.T) {
+	for _, steps := range []int{5, 6} {
+		t.Run(strconv.Itoa(steps), func(t *testing.T) {
+			s, db, key := claimsStore(t, false)
+			_, err := s.EnsurePlacement(t.Context(), 4)
+			require.NoError(t, err)
+			checkRestrictedRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant), steps, steps == 5)
+		})
+	}
+}

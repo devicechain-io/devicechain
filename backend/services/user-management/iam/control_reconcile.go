@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -153,7 +154,7 @@ func (set receipts) expired(now time.Time) bool {
 // Every replica can run this pass. A lost lease only delays the next pass.
 // No service runs it yet: it needs the owner endpoints, and refuses without them.
 func (c *Coordinator) Resume(ctx context.Context) error {
-	if !c.armed() {
+	if !c.armed() || strings.TrimSpace(c.worker) == "" {
 		return errActivationFenced
 	}
 	var tenants []string
@@ -162,12 +163,28 @@ func (c *Coordinator) Resume(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := db.Model(&journalRequest{}).Where("finished_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)", now).Order("updated_at,tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
+	// A completed release cannot take a lease. Schedule outstanding
+	// holds and unpromoted returns only while that release governs.
+	// Aborted returns leave the earlier ENFORCE in force.
+	latest := func() *gorm.DB {
+		return db.Model(&journalRequest{}).Select("tenant_id, incarnation, MAX(epoch)").Group("tenant_id, incarnation")
+	}
+	queued := db.Model(&pendingReturn{}).Select("tenant_id, incarnation").
+		Where("(tenant_id, incarnation, after_epoch) IN (?)", latest())
+	outstanding := db.Model(&deliveryRecovery{}).Select("tenant_id, incarnation, epoch").
+		Where("COALESCE(LENGTH(device_hold_ack), 0) = 0 OR COALESCE(LENGTH(command_hold_ack), 0) = 0 OR (tenant_id, incarnation) IN (?)", queued)
+	governing := latest().Where("phase <> ?", abortedActivation)
+	if err := db.Model(&journalRequest{}).
+		Where("finished_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)", now).
+		Or(`phase = ? AND target = ? AND (tenant_id, incarnation, epoch) IN (?)
+			AND (tenant_id, incarnation, epoch) IN (?)`, completeActivation, control.ModeEnforce, outstanding, governing).
+		Order("updated_at,tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return err
 	}
 	_, err = core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
 		var row journalRequest
-		if err := db.WithContext(ctx).Where("tenant_id = ? AND finished_at IS NULL", tenant).Take(&row).Error; err != nil {
+		if err := db.WithContext(ctx).Where("tenant_id = ? AND phase <> ?", tenant, abortedActivation).
+			Order("epoch DESC").Take(&row).Error; err != nil {
 			return err
 		}
 		return c.resume(ctx, row)
@@ -196,6 +213,9 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	db := c.store.sys(ctx)
+	if row.Phase == completeActivation {
+		return c.resumeCompletedRecovery(ctx, row)
+	}
 	generation, err := claimJournalLease(db, row.key(), c.worker, 0, 30*time.Second)
 	if err != nil {
 		return err
@@ -209,12 +229,14 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// Before COMMIT a build that can abort lets the drift through: its only
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
+	var held bool
 	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
 		}
-		if held, err := row.deliveryFenced(tx); err != nil || held {
-			return errors.Join(errActivationFenced, err)
+		var err error
+		if held, err = row.deliveryFenced(tx); err != nil {
+			return err
 		}
 		// Prove the route before any owner call: the first one can durably stage at an owner.
 		if ok, err := row.continuous(tx, place); err != nil || !ok {
@@ -223,6 +245,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if held {
+		if err := c.resumeHolds(ctx, row, generation); err != nil {
+			return errors.Join(errActivationFenced, err)
+		}
 	}
 	pre := row.beforeCommit()
 	revision := row.Revision
@@ -241,7 +268,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.resumeAbort(ctx, row, generation, census, set)
 	}
 	census := c.census(ctx, row.TenantId, revision)
-	if row.committedEnforce() {
+	if row.committedEnforce() && !held {
 		if reason := deliveryLoss(census, row.TenantId); reason != "" {
 			err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, _ time.Time) error {
 				return c.recordDeliveryLoss(tx, row, reason)
@@ -256,11 +283,20 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// writers, even with a key and every receipt already on disk. An abort
 	// already decided is not held to this: it qualifies only the area still
 	// owing a readback, against that area's own inventory.
-	if len(census.RecoveryBlockers()) != 0 {
+	if !qualifiedRecovery(census, row.TenantId) {
 		if len(census.IssuerBlockers()) != 0 {
 			return cr.ErrOldIssuer
 		}
 		return errActivationFenced
+	}
+	if held {
+		// Only this exact committed proof may finish without exclusions.
+		// Both authenticated holds must already have committed.
+		if err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time) error {
+			return c.requireHolds(tx, row, p)
+		}); err != nil {
+			return err
+		}
 	}
 	hash := census.Hash()
 	now, err := rdb.WallNow(db, time.Now)
@@ -370,7 +406,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			}
 			// A concurrent return may have fenced this epoch since the
 			// previous owner answered. Never dispatch the next operation.
-			if held, err := row.deliveryFenced(db); err != nil || held {
+			if fenced, err := row.deliveryFenced(db); err != nil || fenced != held {
 				return errors.Join(errActivationFenced, err)
 			}
 			receipt, err = c.owners(ctx, census, proof, need, release)
@@ -410,7 +446,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 }
 
 func (c *Coordinator) advance(ctx context.Context, row journalRequest, generation int64, census cr.Census, restart bool) error {
-	var lifts []liftAnswer
+	var lifts []deliveryAnswer
 	if row.Phase == releaseActivation && row.Target == control.ModeShadow {
 		var err error
 		lifts, err = c.liftDelivery(ctx, row, generation, census)
@@ -432,6 +468,22 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 		}
 		if !row.onPolicy(p) {
 			return ErrControlAdmissionPolicyRevision
+		}
+		if row.committedEnforce() {
+			held, err := row.deliveryFenced(tx)
+			if err != nil {
+				return err
+			}
+			if held {
+				if !qualifiedRecovery(census, row.TenantId) {
+					return errActivationFenced
+				}
+				if err := c.requireHolds(tx, row, p); err != nil {
+					return err
+				}
+			} else if deliveryLoss(census, row.TenantId) != "" {
+				return errActivationFenced
+			}
 		}
 		changes := map[string]any{"lease_owner": nil, "lease_until": nil, "updated_at": now}
 		set, hash, err := c.proofs(tx, row)

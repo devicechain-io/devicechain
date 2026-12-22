@@ -274,8 +274,12 @@ func (c *Coordinator) collectAbort(ctx context.Context, row journalRequest, leas
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
+	deadline, err := c.continuityDeadline(ctx, statement)
+	if err != nil {
+		return cj.ActivationReceipt{}, err
+	}
 	op := cj.OwnerOperation{ActivationProof: decision.ActivationProof, Owner: need.Owner, Action: need.Kind,
-		Subject: need.Subject, Boot: target.Boot, Deadline: time.Now().UTC().Truncate(time.Microsecond).Add(time.Minute)}
+		Subject: need.Subject, Boot: target.Boot, Deadline: deadline}
 	op.ErasureEpoch = &target.floor
 	op.Continuity = statement
 	keys := c.keys.CollectorKeys(db)
@@ -294,11 +298,11 @@ func (c *Coordinator) collectAbort(ctx context.Context, row journalRequest, leas
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
-	r, err := op.VerifyReceipt(auth, answer, keys, time.Now())
+	now, err := rdb.WallNow(db, time.Now)
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
-	now, err := rdb.WallNow(db, time.Now)
+	r, err := op.VerifyReceipt(auth, answer, keys, now)
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}

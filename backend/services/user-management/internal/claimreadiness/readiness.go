@@ -68,6 +68,36 @@ type Census struct {
 }
 type Scanner func(context.Context, string, string) Census
 
+// Capabilities enumerates the pods again and asks the writers of the named
+// areas only what they support. It reads no store, so it neither waits for
+// the owner's readiness spacing nor fails while a send is unsettled, and an
+// area that is not named is never contacted. It proves nothing about a
+// store: the owner checks its own guard and state when it applies a request.
+type Capabilities func(ctx context.Context, tenant string, areas ...string) Census
+
+func NewCapabilities(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Capabilities {
+	endpoints := map[string]config.ServiceEndpoint{controljournal.DeviceManagement: dm, controljournal.CommandDelivery: cd}
+	return func(ctx context.Context, tenant string, areas ...string) Census {
+		// Two of these and one owner request fit in one recovery attempt.
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		out := Census{Evidence: make(map[string]controljournal.ReadinessEvidence, len(areas)), Blockers: []controljournal.ReadinessBlocker{}}
+		if inventory != nil {
+			if writers, err := inventory(ctx); err == nil {
+				out.Writers = writers
+			}
+		}
+		for _, area := range areas {
+			evidence, blockers := inspectArea(ctx, client, issue, tenant, area, endpoints[area], out.Writers[area], true)
+			if evidence != nil {
+				out.Evidence[area] = *evidence
+			}
+			out.Blockers = append(out.Blockers, blockers...)
+		}
+		return out
+	}
+}
+
 func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Scanner {
 	return func(ctx context.Context, tenant, revision string) Census {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -91,7 +121,7 @@ func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, d
 		for i, area := range areas {
 			wg.Go(func() {
 				observations[i].evidence, observations[i].blockers =
-					inspectArea(ctx, client, issue, tenant, area, endpoints[i], writers[area])
+					inspectArea(ctx, client, issue, tenant, area, endpoints[i], writers[area], false)
 			})
 		}
 		wg.Wait()
@@ -108,7 +138,7 @@ func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, d
 }
 
 func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, tenant, area string, endpoint config.ServiceEndpoint,
-	writers []Writer,
+	writers []Writer, probeOnly bool,
 ) (*controljournal.ReadinessEvidence, []controljournal.ReadinessBlocker) {
 	var blockers []controljournal.ReadinessBlocker
 	add := func(code, subject string) {
@@ -165,7 +195,10 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 		if code != "" {
 			add(code, writer.Name)
 		}
-		if evidence == nil && writer.Trusted {
+		if evidence == nil && probeOnly {
+			evidence = probe
+		}
+		if evidence == nil {
 			// A writer that fails the full read stays unverified even if another
 			// replica supplies the store evidence. Only trusted replicas supply it:
 			// any other writer is probed, never trusted for the store.
