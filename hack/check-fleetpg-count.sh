@@ -31,8 +31,12 @@ check() {
 	skipped="$(printf '%s\n' "$input" | jq -s --arg p "$prefix" '[.[] | select(.Action == "skip" and (.Test // "" | startswith($p)))] | length')"
 	if [ "$failed" -ne 0 ]; then
 		echo "FAIL: $failed failing test or package event(s) in the go test output" >&2
-		# The test output went into this pipe, so the names are all the CI log gets.
+		# The test output went into this pipe, so the CI log gets only what is printed here:
+		# the names, then what each failing test itself printed. Passwords in URLs are masked.
 		printf '%s\n' "$input" | jq -r 'select(.Action == "fail") | "  " + (.Test // ("package " + (.Package // "unknown")))' >&2
+		printf '%s\n' "$input" | jq -rj -s '[.[] | select(.Action == "fail") | [.Package, .Test]] as $failed
+			| .[] | select(.Action == "output") | [.Package, .Test] as $from | select(any($failed[]; . == $from))
+			| .Output | select(startswith("=== ") | not) | gsub("://[^:/@\\s]+:[^@\\s]+@"; "://***@")' >&2
 		return 1
 	fi
 	if [ "$skipped" -ne 0 ]; then
@@ -78,6 +82,14 @@ self_test() {
 	# NEGATIVE CONTROL 4: a failure anywhere is a failure, even with passes beside it.
 	if printf '%s\n%s\n' "$good" '{"Action":"fail","Test":"TestFleetPGThree"}' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: a failing test was accepted" >&2; rc=1; fi
 	if ! grep -q TestFleetPGThree <<<"$(printf '%s\n%s\n' "$good" '{"Action":"fail","Test":"TestFleetPGThree"}' | check 2>&1 || true)"; then echo "SELF-TEST FAIL: the failing test was not named" >&2; rc=1; fi
+	# The failing test's own output is printed, without URL passwords or a passing test's output.
+	bad='{"Action":"output","Package":"x","Test":"TestFleetPGOne","Output":"passing noise\n"}
+{"Action":"pass","Package":"x","Test":"TestFleetPGOne"}
+{"Action":"output","Package":"x","Test":"TestFleetPGThree","Output":"the assertion message postgres://u:hunter2@h/db\n"}
+{"Action":"fail","Package":"x","Test":"TestFleetPGThree"}'
+	bad="$(printf '%s\n' "$bad" | check 2>&1 || true)"
+	if ! grep -qF 'the assertion message postgres://***@h/db' <<<"$bad"; then echo "SELF-TEST FAIL: the failing test's output was not printed" >&2; rc=1; fi
+	if grep -q 'hunter2\|passing noise' <<<"$bad"; then echo "SELF-TEST FAIL: a URL password or a passing test's output was printed" >&2; rc=1; fi
 	# NEGATIVE CONTROL 5: empty and non-JSON input.
 	if printf '' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: empty input was accepted" >&2; rc=1; fi
 	if printf 'build failed\n' | check >/dev/null 2>&1; then echo "SELF-TEST FAIL: non-JSON input was accepted" >&2; rc=1; fi
@@ -91,7 +103,7 @@ self_test() {
 	if [ "$(count_only=true; printf '%s\n%s\n' "$good" "$sub" | check TestFleetPG 1 1)" != 2 ]; then
 		echo "SELF-TEST FAIL: expected a numeric receipt counting both the test and its subtest" >&2; rc=1
 	fi
-	if (count_only=true; printf '%s\n' "$bad" | check) >/dev/null 2>&1; then
+	if (count_only=true; printf '%s\n' '{"Action":"pass","Package":"x"}' | check) >/dev/null 2>&1; then
 		echo "SELF-TEST FAIL: count-only accepted zero tests" >&2; rc=1
 	fi
 	[ "$rc" -eq 0 ] && echo "SELF-TEST PASS: the count check refuses zero, skipped, failed, foreign-prefix and non-JSON runs"
