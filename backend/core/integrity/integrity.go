@@ -26,8 +26,7 @@
 // code a client treats as "already exists, carry on" (dcctl does), so nothing that is
 // not a taken value may carry it. Exclusion (23P01) is Invalid for that reason even
 // though it depends on other rows. Errors outside class 23 (a serialization failure, a
-// truncation) are not integrity refusals and have no class here. Aborted recognises the two
-// states of a transaction that lost to another one, for callers that cannot link core/rdb.
+// truncation) are not integrity refusals and are not recognised here.
 //
 // # 🔴 WHY A TYPE AND NOT PROSE
 //
@@ -142,17 +141,6 @@ const (
 	sqliteConstraintPrimaryKey = 1555 // SQLITE_CONSTRAINT_PRIMARYKEY
 	sqliteConstraintUnique     = 2067 // SQLITE_CONSTRAINT_UNIQUE
 )
-
-// Aborted reports whether err holds PostgreSQL's abort of a transaction that lost a race with
-// another one: a deadlock victim (40P01) or a serialization failure (40001). It is not an
-// integrity refusal: nothing was written, and the same transaction can succeed when run again.
-// Service code uses rdb.IsTransactionConflict, which is this.
-func Aborted(err error) bool {
-	return walk(err, func(e error) bool {
-		pg, ok := e.(*pgconn.PgError)
-		return ok && (pg.Code == "40P01" || pg.Code == "40001")
-	})
-}
 
 // pgClass classifies a Postgres SQLSTATE. Only class 23 is an integrity violation.
 func pgClass(code string) (Class, bool) {

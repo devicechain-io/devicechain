@@ -267,9 +267,47 @@ func TestRetriedRetypeRostersAfterTheOnesItWaitedForPostgres(t *testing.T) {
 	require.True(t, stored.ExpectedSince.Time.Equal(facts[2].ExpectedSince))
 }
 
-// Neither write above waits without a limit for a row a purge or another write keeps: it gives
+// An enable commits after a re-point has taken its time and before it holds the device. The
+// re-point's roster fact comes last, so it must carry the newest instant.
+func TestRepointRostersAfterAnEnableItRacedPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	roster := &syncRoster{}
+	f.api.DeviceRosterPublisher = roster
+	_, err := f.api.CreateDeviceProfile(f.ctx, &DeviceProfileCreateRequest{Token: "next"})
+	require.NoError(t, err)
+	f.device("unit")
+	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
+	defer cancel()
+	enable := func(on bool) error {
+		_, err := f.api.UpdateDevice(ctx, "unit", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBool{Set: true, Value: &on}})
+		return err
+	}
+	require.NoError(t, enable(false))
+	type repointing struct{}
+	raced := false
+	updates := f.mgr.Database.Callback().Update()
+	require.NoError(t, updates.Before("gorm:update").Register("test:enable-before-stamp", func(tx *gorm.DB) {
+		if !raced && tx.Statement.Table == "devices" && tx.Statement.Context.Value(repointing{}) != nil {
+			raced = true
+			_ = tx.AddError(enable(true))
+		}
+	}))
+	t.Cleanup(func() { _ = updates.Remove("test:enable-before-stamp") })
+	_, err = f.api.UpdateDeviceType(context.WithValue(ctx, repointing{}, true), "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("next")})
+	require.NoError(t, err)
+	require.True(t, raced)
+
+	facts := roster.forToken("unit")
+	require.GreaterOrEqual(t, len(facts), 2)
+	enabled, repointed := facts[len(facts)-2], facts[len(facts)-1]
+	require.Equal(t, "next", repointed.ProfileToken)
+	require.True(t, repointed.ExpectedSince.After(enabled.ExpectedSince),
+		"the re-point's fact (%s) is not newer than the enable's (%s)", repointed.ExpectedSince, enabled.ExpectedSince)
+}
+
+// Neither write above, nor a type re-point over two profiles, waits without a limit for a row a purge or another write keeps: it gives
 // back what it holds, tries again and is then refused.
-func TestResetAndTokenRecoveryBoundTheirWaitsPostgres(t *testing.T) {
+func TestUnitWritesBoundTheirParentWaitsPostgres(t *testing.T) {
 	f := newPgFixture(t)
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
@@ -291,6 +329,18 @@ func TestResetAndTokenRecoveryBoundTheirWaitsPostgres(t *testing.T) {
 		require.NoError(t, err)
 		refused(t, "provisioning_profiles", "issuer", func() error {
 			_, err := f.api.ResetDeviceProvisioning(ctx, res.DeviceToken)
+			return err
+		})
+	})
+	t.Run("type re-point", func(t *testing.T) {
+		for _, token := range []string{"from", "to"} {
+			_, err := f.api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: token})
+			require.NoError(t, err)
+		}
+		_, err := f.api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "bound", ProfileToken: strp("from")})
+		require.NoError(t, err)
+		refused(t, "device_profiles", "to", func() error {
+			_, err := f.api.UpdateDeviceType(ctx, "bound", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("to")})
 			return err
 		})
 	})

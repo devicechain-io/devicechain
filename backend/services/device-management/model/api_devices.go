@@ -376,7 +376,10 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 			if oldProfileId != nil {
 				gone = *oldProfileId
 			}
-			if err := api.guardProfileBreakGlassFrom(ctx, tx, ids, gone, "REPOINT_TYPE", found.Token, breakGlassReason); err != nil {
+			// It takes two profiles in id order, and a tenant purge deletes them in another.
+			if err := boundedUnitWrite(tx, func() error {
+				return api.guardProfileBreakGlassFrom(ctx, tx, ids, gone, "REPOINT_TYPE", found.Token, breakGlassReason)
+			}); err != nil {
 				return err
 			}
 			// The join fence. FOR UPDATE conflicts with the KEY SHARE a device's foreign key takes,
@@ -430,10 +433,17 @@ func (api *Api) UpdateDeviceTypeWithBreakGlass(ctx context.Context, token string
 		// needs the type or another device. So no device is waited for: one statement takes them
 		// all NOWAIT in id order and stamps exactly those it took. None can join meanwhile: the
 		// fence above refuses the reference to the type.
+		//
+		// The time is taken before the statement has the devices, so an enable or a disable can
+		// commit a newer one in between. Each row therefore moves strictly past its own instant
+		// (nextMembershipInstant), or event-processing would ignore the re-point's fact.
 		held := tx.Model(&Device{}).Select("id").Where("device_type_id = ?", found.ID).Order("id").
 			Clauses(clause.Locking{Strength: "NO KEY UPDATE", Options: "NOWAIT"})
-		err := tx.Model(&Device{}).Where("id IN (?)", held).
-			UpdateColumn("expected_since", time.Now().UTC().Truncate(time.Microsecond)).Error
+		var since any = time.Now().UTC().Truncate(time.Microsecond)
+		if tx.Dialector.Name() == "postgres" {
+			since = gorm.Expr("GREATEST(?::timestamptz, COALESCE(expected_since, created_at) + interval '1 microsecond')", since)
+		}
+		err := tx.Model(&Device{}).Where("id IN (?)", held).UpdateColumn("expected_since", since).Error
 		if rdb.IsLockNotAvailable(err) {
 			return errDeviceOfTypeBusy
 		}
