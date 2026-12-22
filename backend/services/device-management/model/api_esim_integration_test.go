@@ -292,13 +292,14 @@ func TestESIMReplacementIntervalPostgres(t *testing.T) {
 	defer cancel()
 	a, _ := esimPostgresDevices(t, api, ctx)
 	seedCredential(t, api, ctx, a.Token, "old", "old-credential-0123456789abcdefghij", true, nil)
-	tx := api.RDB.DB(ctx).Begin()
-	require.NoError(t, tx.Error)
-	defer tx.Rollback()
-	// The device is the only row the swap waits for; the report queues behind the swap.
-	_, err := rdb.LockPinned[Device](tx, a.ID, "UPDATE")
-	require.NoError(t, err)
-	start, err := rdb.WallNow(tx, time.Now)
+	db := api.RDB.DB(ctx)
+	// Stopped inside the swap's own transaction, with the device and its credentials held.
+	held, release := parkDeleteRace(t, api, ctx, "query", "swap", func(tx *gorm.DB) bool {
+		_, locked := tx.Statement.Clauses["FOR"]
+		return locked && tx.Statement.Table == "device_credentials"
+	})
+	defer release()
+	start, err := rdb.WallNow(db, time.Now)
 	require.NoError(t, err)
 	type result struct {
 		swap *DeviceReplaceResult
@@ -306,22 +307,11 @@ func TestESIMReplacementIntervalPostgres(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		swap, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", start)
+		swap, err := api.ReplaceDevice(context.WithValue(ctx, deleteRaceRole{}, "swap"), &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", start)
 		done <- result{swap, err}
 	}()
-	waitForBlock := func(blocker int) int {
-		t.Helper()
-		var waiter int
-		require.Eventually(t, func() bool {
-			return tx.Raw("SELECT pid FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)) LIMIT 1", blocker).
-				Scan(&waiter).Error == nil && waiter != 0
-		}, 10*time.Second, 10*time.Millisecond)
-		return waiter
-	}
-	var holder int
-	require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&holder).Error)
-	writer := waitForBlock(holder)
-	during, err := rdb.WallNow(tx, time.Now)
+	writer := deleteRacePID(t, ctx, held)
+	during, err := rdb.WallNow(db, time.Now)
 	require.NoError(t, err)
 	require.True(t, during.After(start))
 	report := ESIMInventory{ICCID: strp("8947010000123456784")}
@@ -330,8 +320,8 @@ func TestESIMReplacementIntervalPostgres(t *testing.T) {
 	}
 	reportDone := make(chan error, 1)
 	go func() { reportDone <- apply(a.Token, during) }()
-	waitForBlock(writer)
-	require.NoError(t, tx.Commit().Error)
+	require.Eventually(t, func() bool { return deleteRaceWaiter(db, writer, "%devices%") != 0 }, 10*time.Second, 10*time.Millisecond, "the report must wait for the swap")
+	release()
 	res := <-done
 	require.NoError(t, res.err)
 	require.Equal(t, ReportRejectedReplacedUnit, refusalReason(<-reportDone))
