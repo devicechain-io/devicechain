@@ -770,7 +770,9 @@ included), and caps each socket write at it. The Preview's JetStream queues
 carry uplinks only. `SettleDeviceRoute` therefore refuses MQTT5 with
 `RouteLeaseDrainingError` until `ClosingAt` plus `MQTT5DownlinkPolicyLease`
 plus `MQTT5DoorClockSkew`, and readiness counts no devices for a CLOSED MQTT5
-route. Three things this record cannot see, all owed before enforcement:
+route. A CLOSED record is judged by its own two times and not by the clock, by
+a repeated settle and by readiness alike: one whose `ClosedAt` is short of that
+wait is no evidence, and one that waited stays closed if the clock moves back. Three things this record cannot see, all owed before enforcement:
 
 * **The bound is conditional on the database clock.** Settling compares two readings of the PostgreSQL wall clock, while the lease runs on the listener's monotonic clock. A constant offset between them cancels out, but a forward step of the database clock during the wait, or a rate difference beyond the allowance, satisfies `ClosingAt` plus the wait while a listener can still write. `MQTT5DoorClockSkew` bounds request deadlines between listener and responder; it says nothing about elapsed time. Before CLOSED counts as proof, either demonstrate the bound for the deployment (a database clock that is slewed, never stepped, and checked) or replace it with listener drain acknowledgements bound to the closure's generation.
 * A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.

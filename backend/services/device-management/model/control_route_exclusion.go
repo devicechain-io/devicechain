@@ -92,14 +92,14 @@ var ErrDeviceRouteNotClosable = errors.New("this release cannot close the device
 // mqtt5RouteDrainWait is how long after a closure began the MQTT5 route may settle. Every SHADOW
 // answer a listener holds was read before the closure took the route's lock, so it was asked
 // before ClosingAt. The listener acts on one for at most messaging.MQTT5DownlinkPolicyLease from
-// the moment it asked, and ends a socket write by then too; a downlink queued behind a PUBACK
-// asks again and is refused. The clock skew allowance covers the database clock against the
-// listener's. Nothing else holds an MQTT 5 downlink: the Preview's queues carry uplinks only.
+// the moment it asked, and ends a socket write by then too. A downlink dequeued behind a PUBACK
+// may still use an answer the listener has cached, until that same expiry, and is refused after
+// it. Nothing else holds an MQTT 5 downlink: the Preview's queues carry uplinks only.
 //
 // 🔴 THE BOUND IS CONDITIONAL. Settling compares two readings of the database's wall clock; the
 // listener's lease runs on its own monotonic clock. A forward step of the database clock during
-// the wait ends it early. MQTT5DoorClockSkew is a request-deadline allowance, not a bound on
-// that. ACTIVATION_CONTRACT.md lists the condition before a CLOSED MQTT5 record counts as proof.
+// the wait ends it early. MQTT5DoorClockSkew is a request-deadline allowance, added here only
+// as a margin; it does not bound that. ACTIVATION_CONTRACT.md lists the condition before a CLOSED MQTT5 record counts as proof.
 const mqtt5RouteDrainWait = messaging.MQTT5DownlinkPolicyLease + messaging.MQTT5DoorClockSkew
 
 // RouteLeaseDrainingError says the closure cannot settle before Until: an answer given before
@@ -150,10 +150,15 @@ func (DeviceRouteExclusion) AuditExempt() bool { return true }
 // Readiness ignores it; closing the route again restarts it at a new generation.
 var ErrDeviceRouteEvidenceInvalid = errors.New("the route's closure record does not match its evidence digest; close the route again")
 
+// verifyClosed is the one judgement of a CLOSED record, for a repeated settle and for readiness
+// alike. It reads only what the record holds, never the clock.
 func (e DeviceRouteExclusion) verifyClosed() error {
 	digest, err := e.closureDigest()
 	if err != nil || string(digest) != string(e.EvidenceDigest) {
 		return ErrDeviceRouteEvidenceInvalid
+	}
+	if e.Route == RouteMQTT5 && e.ClosedAt.Before(e.ClosingAt.Add(mqtt5RouteDrainWait)) {
+		return fmt.Errorf("it closed before the answers given earlier ran out: %w", ErrDeviceRouteEvidenceInvalid)
 	}
 	return nil
 }
@@ -450,7 +455,10 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 				return err
 			}
 		}
-		if route == RouteMQTT5 {
+		// Only a closure still under way waits on the clock. A settled one records that it waited
+		// (verifyClosed), and must not be reopened to doubt by a clock that has since moved back:
+		// readiness reads the same record and reports it excluded.
+		if route == RouteMQTT5 && row.State == RouteClosing {
 			if until := row.ClosingAt.Add(mqtt5RouteDrainWait); now.Before(until) {
 				return &RouteLeaseDrainingError{Route: route, Until: until}
 			}
@@ -557,8 +565,7 @@ func excludedDeviceRoutes(tx *gorm.DB, b routeBinding) (map[string]bool, error) 
 		return nil, err
 	}
 	for _, r := range rows {
-		digest, err := r.closureDigest()
-		if err != nil || !closableRoute(r.Route) || !r.boundTo(b) || string(digest) != string(r.EvidenceDigest) {
+		if !closableRoute(r.Route) || !r.boundTo(b) || r.verifyClosed() != nil {
 			continue
 		}
 		out[r.Route] = true

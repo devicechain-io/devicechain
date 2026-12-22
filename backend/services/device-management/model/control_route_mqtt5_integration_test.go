@@ -117,6 +117,32 @@ func TestClaimsV20DMRouteMQTT5Postgres(t *testing.T) {
 	_, err = api.DownlinkMode(ctx)
 	require.ErrorIs(t, err, ErrDeviceRouteExcluded, "a closed route answers no mode")
 
+	// A settled record stands on what it recorded, not on the clock now. One whose wait lies in
+	// the future is what the database reads after its clock moved back: a repeated settle and
+	// readiness still agree that it is closed. One that did not wait is no evidence to either.
+	rewrite := func(closingAt, closedAt time.Time) {
+		t.Helper()
+		row := settled
+		row.ClosingAt, row.ClosedAt = closingAt, &closedAt
+		digest, err := row.closureDigest()
+		require.NoError(t, err)
+		res := sys.Exec(`UPDATE "device-management".control_route_exclusions SET closing_at = ?, closed_at = ?, evidence_digest = ? WHERE tenant_id = ? AND route = ?`,
+			closingAt, closedAt, digest, tenant, RouteMQTT5)
+		require.NoError(t, res.Error)
+		require.EqualValues(t, 1, res.RowsAffected)
+	}
+	later := settled.ClosingAt.Add(time.Hour)
+	rewrite(later, later.Add(mqtt5RouteDrainWait))
+	again, err := api.SettleDeviceRoute(ctx, RouteMQTT5)
+	require.NoError(t, err, "a repeated settle of a settled route")
+	require.Equal(t, RouteClosed, again.State)
+	require.Equal(t, excludedOnly(RouteMQTT5), deviceRoutes(t, api, ctx)[RouteMQTT5])
+	rewrite(settled.ClosingAt, settled.ClosingAt.Add(mqtt5RouteDrainWait-time.Millisecond))
+	_, err = api.SettleDeviceRoute(ctx, RouteMQTT5)
+	require.ErrorIs(t, err, ErrDeviceRouteEvidenceInvalid, "a record that did not wait out the answers")
+	require.False(t, deviceRoutes(t, api, ctx)[RouteMQTT5].Excluded, "a record that did not wait out the answers")
+	rewrite(settled.ClosingAt, *settled.ClosedAt)
+
 	// Nothing reopens it while the tenant is staged; once it is back in SHADOW, it answers again.
 	require.NoError(t, sys.Exec(`INSERT INTO "device-management".control_activation_stages (tenant_id, prepared_epoch, prepared_revision) VALUES (?, 2, 2)`, tenant).Error)
 	_, err = api.ReopenDeviceRoute(ctx, RouteMQTT5, "ops", "restore")
