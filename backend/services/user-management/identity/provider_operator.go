@@ -61,17 +61,17 @@ func (p ProviderOperator) valid() bool {
 	return err == nil && email == p.First && p.Operator != "" && p.Binding != "" && p.Cluster != "" && p.Fingerprint != "" && config.ValidateProviderLogin(p.Issuer, p.Client, p.Callback) == nil
 }
 
-func (p ProviderOperator) transaction(ctx context.Context, fn func(*gorm.DB, *iam.Store) error) error {
+func (p ProviderOperator) transaction(ctx context.Context, write bool, fn func(*gorm.DB, *iam.Store) error) error {
 	if !p.valid() {
 		return errRealm
 	}
-	return p.DB.WithContext(core.WithSystemContext(ctx)).Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			// Serializes even the first seed, when there is no row to lock yet.
-			if err := tx.Exec("LOCK TABLE provider_realms IN EXCLUSIVE MODE").Error; err != nil {
-				return err
-			}
-		}
+	// An IAM snapshot in the context carries another manager's transaction,
+	// and every store read would follow it there instead of this realm.
+	if iam.InSnapshot(ctx) {
+		return iam.ErrOutsideSnapshot
+	}
+	ctx = core.WithSystemContext(ctx)
+	work := func(tx *gorm.DB, manager *rdb.RdbManager) error {
 		for _, row := range []any{&iam.Tenant{}, &iam.Membership{}, &iam.Role{}, &iam.Invitation{}, &iam.IdpConnection{}, &iam.IdentityLink{}, &iam.ServiceAccount{}} {
 			var n int64
 			if err := tx.Unscoped().Model(row).Limit(1).Count(&n).Error; err != nil || n != 0 {
@@ -82,13 +82,31 @@ func (p ProviderOperator) transaction(ctx context.Context, fn func(*gorm.DB, *ia
 		if err := tx.Unscoped().Model(&iam.Identity{}).Where("password_from_invitation = ?", true).Count(&n).Error; err != nil || n != 0 {
 			return errRealm
 		}
-		if err := fn(tx, iam.NewStore(&rdb.RdbManager{Database: tx})); err != nil {
+		if err := fn(tx, iam.NewStore(manager)); err != nil {
 			return err
 		}
 		if p.BeforeCommit != nil {
-			return p.BeforeCommit(ctx)
+			return p.BeforeCommit(tx.Statement.Context)
 		}
 		return nil
+	}
+	if !write {
+		// Read-only checks share a bounded snapshot. Only a writer
+		// needs to serialize against the first seed, before any row exists.
+		// The store must read through the manager that owns the snapshot. Any
+		// other manager refuses the snapshot's context.
+		manager := &rdb.RdbManager{Database: p.DB}
+		return manager.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+			return work(tx, manager)
+		})
+	}
+	return p.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("LOCK TABLE provider_realms IN EXCLUSIVE MODE").Error; err != nil {
+				return err
+			}
+		}
+		return work(tx, &rdb.RdbManager{Database: tx})
 	})
 }
 
@@ -133,7 +151,7 @@ func (p ProviderOperator) Seed(ctx context.Context, request, temporary string, r
 	if request == "" {
 		return errRealm
 	}
-	return p.transaction(ctx, func(tx *gorm.DB, store *iam.Store) error {
+	return p.transaction(ctx, true, func(tx *gorm.DB, store *iam.Store) error {
 		var rows []providerRealm
 		if err := tx.Limit(2).Find(&rows).Error; err != nil {
 			return err
@@ -263,7 +281,7 @@ func (p ProviderOperator) Account(ctx context.Context, request, op, email, incar
 	if request == "" || err != nil || canonical != email {
 		return errRealm
 	}
-	return p.transaction(ctx, func(tx *gorm.DB, store *iam.Store) error {
+	return p.transaction(ctx, true, func(tx *gorm.DB, store *iam.Store) error {
 		r, err := p.realm(tx)
 		if err != nil || r.Cluster != p.Cluster {
 			return errRealm
@@ -311,8 +329,12 @@ func (p ProviderOperator) Account(ctx context.Context, request, op, email, incar
 }
 
 func lockedAccount(tx *gorm.DB, email string) (*iam.Identity, error) {
+	return providerAccount(tx.Clauses(clause.Locking{Strength: "UPDATE"}), email)
+}
+
+func providerAccount(tx *gorm.DB, email string) (*iam.Identity, error) {
 	var id iam.Identity
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("email = ?", email).Take(&id).Error
+	err := tx.Where("email = ?", email).Take(&id).Error
 	if err != nil || id.Email != email || id.SessionEpoch == "" {
 		return nil, errRealm
 	}
@@ -322,12 +344,28 @@ func lockedAccount(tx *gorm.DB, email string) (*iam.Identity, error) {
 // Resolve pins the actual account across the Fleet transaction. A reset
 // after commit renders the tuple inert. A lost reply cannot regrant it.
 func (p ProviderOperator) Resolve(ctx context.Context, email string, first, eligible bool, fn func(string) error) error {
-	return p.transaction(ctx, func(tx *gorm.DB, store *iam.Store) error {
+	if fn == nil {
+		return errRealm
+	}
+	return p.resolve(ctx, email, first, eligible, fn)
+}
+
+// VerifyAccount checks the retained account without pinning it for a Fleet write.
+func (p ProviderOperator) VerifyAccount(ctx context.Context, enrolled bool) error {
+	return p.resolve(ctx, p.First, enrolled, enrolled, nil)
+}
+
+func (p ProviderOperator) resolve(ctx context.Context, email string, first, eligible bool, fn func(string) error) error {
+	return p.transaction(ctx, fn != nil, func(tx *gorm.DB, store *iam.Store) error {
 		r, err := p.realm(tx)
 		if err != nil || r.Cluster != p.Cluster {
 			return errRealm
 		}
-		id, err := lockedAccount(tx, email)
+		lookup := providerAccount
+		if fn != nil {
+			lookup = lockedAccount
+		}
+		id, err := lookup(tx, email)
 		if err != nil || first && (id.ID != r.FirstID || email != p.First) {
 			return errRealm
 		}
@@ -336,10 +374,13 @@ func (p ProviderOperator) Resolve(ctx context.Context, email string, first, elig
 			if !id.Enabled || id.PasswordHash == "" || tx.Model(&providerEnrollment{}).Where("identity_id = ?", id.ID).Count(&n).Error != nil || n != 0 {
 				return errRealm
 			}
-			factor, err := store.ActiveMfaFactorFor(ctx, id.ID)
+			factor, err := store.ActiveMfaFactorFor(tx.Statement.Context, id.ID)
 			if err != nil || factor == nil || factor.ConfirmedAt == nil {
 				return errRealm
 			}
+		}
+		if fn == nil {
+			return nil
 		}
 		return fn(identityIncarnation(id.SessionEpoch))
 	})

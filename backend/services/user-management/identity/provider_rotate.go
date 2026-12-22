@@ -24,7 +24,8 @@ func (p ProviderOperator) ProviderSigner(ctx context.Context, request, old strin
 	if compromised {
 		op = "rotate-compromised"
 	}
-	err = p.transaction(ctx, func(tx *gorm.DB, store *iam.Store) error {
+	err = p.transaction(ctx, apply, func(tx *gorm.DB, store *iam.Store) error {
+		ctx := tx.Statement.Context
 		realm, e := p.realm(tx)
 		if e != nil || realm.Cluster != p.Cluster || p.verifyKey(ctx, tx) != nil {
 			return errRealm

@@ -158,7 +158,7 @@ Helm 检查的卸载仍可能删除提供方。
 `--credential signing`。轮换会撤下剩余路由，验证工作负载和输入，再重新发布两条
 路由。完成后请检查登录是否正常。
 
-**升级或轮换前**，请为 Fleet 运行时登录角色及要轮换密码的运行时角色设置
+**升级或轮换前**，请为 Fleet 所有者和运行时登录角色以及要轮换密码的运行时角色设置
 `log_parameter_max_length = 0` 和 `log_parameter_max_length_on_error = 0`。
 将 `debug_print_parse`、`debug_print_rewritten` 和 `debug_print_plan` 设为 `off`。
 如果已加载 auto_explain 模块，请设置 `auto_explain.log_min_duration = -1`。
@@ -197,9 +197,9 @@ dcctl fleet-manager provider rotate --kube-context management --namespace dc-fle
   `authentication_timeout`（默认一分钟）加上余量的时间内持续结束这些会话，使以旧密码
   开始的登录无法完成，然后证明已无剩余会话。
   所有者密码仍由数据库管理员保管。
-- 密码更改失败时，密码的 SCRAM 校验值仍可能通过语句的 `CONTEXT` 行写入
-  PostgreSQL 日志，或写入 pgaudit 等审计扩展。轮换期间请将该运行时账号排除在
-  语句审计之外，并将此类日志条目视为凭据。
+- PostgreSQL 拒绝更改密码时，dcctl 会避免在错误信息中显示 SCRAM 校验值。
+  审计扩展、记录 SQL 的代理仍可能记录该值，在执行嵌套的 `ALTER ROLE` 时强行终止会话
+  也可能导致该值写入日志。请将运行时账号排除在这些日志之外，并将记录的校验值视为凭据。
 - `adoption` 使用与 `adoption-keys.json` 相同的单项目 JSON 格式，密钥为新生成的
   32 个随机字节，采用十六进制编码。保留原文件用于恢复。
 - 以上三项可使用 Unix 私有文件（0400 或 0600），也可将 `--candidate-file`

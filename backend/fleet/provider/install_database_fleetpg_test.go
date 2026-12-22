@@ -97,6 +97,8 @@ func newInstallFixture(t *testing.T) installFixture {
 			"DROP EXTENSION IF EXISTS timescaledb CASCADE",
 			"CREATE ROLE " + owner + " LOGIN PASSWORD '" + d.OwnerPassword + "'",
 			"CREATE ROLE " + runtime + " LOGIN PASSWORD '" + d.RuntimePassword + "'",
+			"ALTER ROLE " + owner + " SET log_parameter_max_length = 0",
+			"ALTER ROLE " + owner + " SET log_parameter_max_length_on_error = 0",
 			"ALTER ROLE " + runtime + " SET log_parameter_max_length = 0",
 			"ALTER ROLE " + runtime + " SET log_parameter_max_length_on_error = 0",
 			"ALTER DATABASE " + owner + " OWNER TO " + owner,
@@ -493,8 +495,18 @@ func TestFleetPGInstallActivation(t *testing.T) {
 		require.Equal(t, "adoption verified", r.State)
 		require.Empty(t, verify().Problems)
 	}
-	// Only the runtime login has unsafe settings. An owner-side check
-	// cannot protect the connection that actually sends the key.
+	// The owner binds the stored verifier before the runtime binds the key.
+	owner := rdb.QuoteIdentifier(f.Fleet.Database)
+	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
+		require.NoError(t, db.Exec("ALTER ROLE "+owner+" SET "+setting+" = 64").Error)
+		for _, report := range []DatabaseReport{verify(), activate()} {
+			require.Contains(t, report.Problems, ProblemParameterLogging)
+			require.Equal(t, setting, report.UnsafeLoggingSetting)
+		}
+		require.NoError(t, db.Exec("ALTER ROLE "+owner+" SET "+setting+" = 0").Error)
+		require.Empty(t, verify().Problems)
+	}
+	// The runtime transaction must independently protect the raw key.
 	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
 	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
 		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 64").Error)
@@ -558,21 +570,36 @@ func TestFleetPGInstallProof(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO fleet.provider_adoption_plans
 	(digest,project_id,cluster_id,instance_id,actor_incarnation,expires_at)
 	VALUES ('first','a','c','i','actor',now()),('second','b','c','j','actor',now())`).Error)
+	var broken bool
 	proof := func() []string {
 		var r DatabaseReport
+		defer func() { broken = r.IsolationBroken }()
 		adoptionCheck{project: "a", key: installKey}.prove(ctx, owner, runtime, &r)
 		return r.Problems
 	}
 	require.Empty(t, proof())
+	require.False(t, broken)
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
+	// A check that could not read, or used the wrong key, shows nothing.
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	silent := f.VerifyAdoption(stopped, "a", installKey)
+	require.NotEmpty(t, silent.Problems)
+	require.False(t, silent.IsolationBroken)
+	wrong := f.VerifyAdoption(ctx, "a", strings.Repeat("0", 64))
+	require.NotEmpty(t, wrong.Problems)
+	require.False(t, wrong.IsolationBroken)
 	require.NoError(t, db.Exec("ALTER POLICY adoption_project ON fleet.provider_adoptions WITH CHECK (true)").Error)
 	require.Contains(t, proof(), "provider_adoptions missing or unexpected policy")
 	require.NoError(t, db.Exec("DROP POLICY adoption_project ON fleet.provider_adoptions").Error)
 	require.NoError(t, db.Exec("CREATE POLICY adoption_project ON fleet.provider_adoptions USING "+adoptionPredicate).Error)
 	require.Empty(t, proof())
 	require.NoError(t, db.Exec("CREATE POLICY extra ON fleet.provider_adoption_plans USING (true)").Error)
-	require.Contains(t, f.VerifyAdoption(ctx, "a", installKey).Problems, "provider_adoption_plans missing or unexpected policy")
+	extra := f.VerifyAdoption(ctx, "a", installKey)
+	require.Contains(t, extra.Problems, "provider_adoption_plans missing or unexpected policy")
+	require.True(t, extra.IsolationBroken)
 	wide := proof()
+	require.True(t, broken)
 	require.Contains(t, wide, "foreign adoption plans visible")
 	require.Contains(t, wide, "unscoped adoption read failed")
 	require.NoError(t, db.Exec("DROP POLICY extra ON fleet.provider_adoption_plans").Error)
@@ -580,6 +607,7 @@ func TestFleetPGInstallProof(t *testing.T) {
 	require.Contains(t, proof(), "own adoption plans not visible")
 	require.NoError(t, db.Exec("ALTER TABLE fleet.provider_adoptions DISABLE ROW LEVEL SECURITY").Error)
 	require.Contains(t, proof(), "runtime row security inactive")
+	require.True(t, broken)
 }
 
 const otherInstallKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"

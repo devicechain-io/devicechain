@@ -53,22 +53,30 @@ type providerUpgradeSchema struct {
 }
 
 func (r *providerRollout) upgradePreflightDB(ctx context.Context, run *providerRun, key string) (provider.DatabaseReport, error) {
-	var report provider.DatabaseReport
+	grants, err := r.releaseContracts(ctx, run)
+	if err != nil {
+		return provider.DatabaseReport{}, err
+	}
+	return r.p.installDatabases(run.inputs).VerifyUpgradeAdoption(ctx, r.p.Project, key, grants), nil
+}
+
+// With no qualified source, both snapshots must match the target.
+func (r *providerRollout) releaseContracts(ctx context.Context, run *providerRun) ([]rdb.Grant, error) {
+	var grants []rdb.Grant
 	for i, d := range []*providerConnection{run.um, run.fleet} {
 		manager := d.migrationManager(run.s)
 		ready, err := r.upgradeContract(ctx, d, manager, i)
 		if err != nil {
-			return report, err
+			return nil, err
 		}
 		if i == 1 {
-			grants := manager.RuntimeGrants
+			grants = manager.RuntimeGrants
 			if !ready && r.upgradeSchemas[i].grants != nil {
 				grants = r.upgradeSchemas[i].grants
 			}
-			report = r.p.installDatabases(run.inputs).VerifyUpgradeAdoption(ctx, r.p.Project, key, grants)
 		}
 	}
-	return report, nil
+	return grants, nil
 }
 
 // Each database is either exactly the target, or still exactly the
