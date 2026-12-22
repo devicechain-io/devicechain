@@ -969,6 +969,7 @@ def tui_windows_verdict(s, files, graph):
 #   - backend/cli ./bootstrap: dcctl's per-instance database suite (`-run` filtered, but the whole
 #     package's test binary is compiled, so the whole package is an input).
 #   - backend/services/device-management ./model: the tagged bulk-change Postgres controls.
+#   - backend/services/user-management ./purge: the two-connection purge witnesses.
 #   - backend/services/update-management ./model: the OTA issuer witnesses in claims_journal.
 # (dir, recursive, readers). A change runs the jobs when it reaches a package these roots compile,
 # or when it matches a READERS row of a package whose tests they RUN (readers=True): those tests
@@ -984,6 +985,7 @@ MIGRATION_ROOTS = [
     ("backend/cli/bootstrap", False, False),
     (F6S_MIGRATION_ROOT, False, False),
     ("backend/services/update-management/model", False, False),
+    ("backend/services/user-management/purge", False, False),
 ]
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
 # real-Postgres suite runs in replay-fleet outside MIGRATION_ROOTS. That suite exercises core/approval through
