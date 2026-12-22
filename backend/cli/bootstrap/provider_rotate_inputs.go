@@ -114,12 +114,28 @@ func (x *rotationRun) inputs(ctx context.Context) error {
 		return errCandidate
 	}
 	if err = r.certificates(ctx); err != nil {
-		return errCandidate
+		return x.trustFailure(errCandidate)
 	}
 	if r.p.checkTLS(ctx, x.run.s, x.run.inputs, r.trust["builtin.crt"]) != nil {
-		return errCandidate
+		return x.trustFailure(errCandidate)
 	}
 	return nil
+}
+
+func (x *rotationRun) trustFailure(err error) error {
+	if x.o.Abort && x.o.Credential == "trust" {
+		return errors.Join(err, errors.New("trust abort requires the original trust files. Restore the issuer serving certificate and Gateway BackendTLSPolicy and verify the external IdP against the original CA and pins before retrying --abort"))
+	}
+	return err
+}
+
+// externalFailure names what an abort of any other credential needs from
+// the external identity provider before it may restart the console.
+func (x *rotationRun) externalFailure(err error) error {
+	if x.o.Abort && x.o.Credential != "trust" {
+		return errors.Join(err, errors.New("the abort restarts the console, which needs the external identity provider: it must pass discovery and JWKS checks with the current CA and endpoint pins. This run wrote nothing. Retry --abort once it does"))
+	}
+	return x.trustFailure(err)
 }
 
 // The customer owns the TLS Secrets and Gateway. The replacement must
@@ -201,8 +217,14 @@ func replacementCA(old, next []byte) bool {
 // before withdrawal. Include the pinned built-in signer in the denylist.
 func (x *rotationRun) externalTrust(ctx context.Context) error {
 	r, p := x.r, x.r.p
-	if p.ExternalIssuer == "" || x.o.Credential != "trust" {
+	// Every abort restarts the console, whose startup refreshes every
+	// configured issuer. Prove the external one before the abort writes
+	// anything, whatever credential it undoes.
+	if p.ExternalIssuer == "" || x.o.Credential != "trust" && !x.o.Abort {
 		return nil
+	}
+	if x.externalProbe != nil {
+		return x.externalProbe(ctx)
 	}
 	var pins externalProviderPins
 	roots := x509.NewCertPool()
@@ -256,13 +278,16 @@ func (x *rotationRun) mayLackNext() bool {
 }
 
 // mayRestage reports a forward run that can recreate a staged Secret found
-// missing: before the switch is recorded, for a credential whose staged
+// missing, for a credential whose staged
 // Secret holds only the candidate, so the same candidate stages it exactly.
 func (x *rotationRun) mayRestage() bool {
 	step := x.r.fence.lifecycle.state.Rotation.Step
 	switch x.o.Credential {
 	case "identity-db", "fleet-db", "adoption":
-		return !x.o.Abort && !x.o.Compromised && (step == "draining" || step == "aborting")
+		switch step {
+		case "draining", "aborting", "switching", "proving", "retiring", "retired":
+			return !x.o.Abort && !x.o.Compromised
+		}
 	}
 	return false
 }

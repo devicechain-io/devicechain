@@ -1414,11 +1414,20 @@ locals {
       # JSON patch, which files/stateful-set/nats-container.yaml applies. It is declared
       # under the upstream rollback image too, where nothing listens on it: the scrape
       # target is then down, which is accurate.
-      patch = [{
-        op    = "add"
-        path  = "/ports/-"
-        value = { name = local.broker_metrics_port_name, containerPort = local.broker_metrics_port }
-      }]
+      patch = [
+        {
+          op    = "add"
+          path  = "/ports/-"
+          value = { name = local.broker_metrics_port_name, containerPort = local.broker_metrics_port }
+        },
+        {
+          # A server name survives a pod replacement. Bind system replies to the
+          # actual pod without changing the config an older broker must reload.
+          op    = "add"
+          path  = "/env/-"
+          value = { name = "DC_BROKER_POD_UID", valueFrom = { fieldRef = { fieldPath = "metadata.uid" } } }
+        },
+      ]
       # 🔴 THE SERVER RUNS AS ROOT, AS THE UPSTREAM IMAGE DOES. The DeviceChain image is
       # built on the Chainguard static base, whose default user is 65532, and a broker
       # that changed user on its first roll could not open the JetStream store the

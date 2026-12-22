@@ -250,7 +250,7 @@ func TestEnforcingFloorsRankAcrossPages(t *testing.T) {
 		tenant := fmt.Sprintf("A-%02d", i)
 		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)", tenant).Error)
 	}
-	require.NoError(t, db.Exec("UPDATE command_control_floors SET observed_at = ?, synced_at = ?", now.Add(-time.Minute), now).Error)
+	require.NoError(t, db.Exec("UPDATE command_control_floors SET coverage_epoch = 0, observed_at = ?, synced_at = ?", now.Add(-time.Minute), now).Error)
 	require.NoError(t, api.RDB.DB(ctx).Create(&commandControlFloor{TenantId: "acme", PlacementEpoch: 1,
 		Presence: control.FloorPresent, Generation: 7, ObservedAt: now, SyncedAt: &now}).Error)
 	var pages [][]string

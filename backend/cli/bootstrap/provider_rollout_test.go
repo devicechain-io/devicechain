@@ -117,6 +117,14 @@ func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
 	require.NoError(t, r.fence.inspect(ctx, r.p, r.o.Request, "install", r.img.operator.Tag))
 	live, err := r.fence.lifecycle.inventory(ctx, 1, "preparing", true)
 	require.NoError(t, err)
+	// Preparation records each Secret's create reply, as Created. The
+	// receipt it leaves proves every one (TestProviderLostSecretReplies).
+	live.Created = map[string]types.UID{}
+	for key, uid := range live.Objects {
+		if strings.HasPrefix(key, "Secret/") {
+			live.Created[key] = uid
+		}
+	}
 	require.NoError(t, r.fence.lifecycle.save(ctx, live))
 	require.NoError(t, r.fence.lifecycle.reservation(ctx, true))
 	f.writes = nil

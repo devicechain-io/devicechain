@@ -141,3 +141,27 @@ func TestAnInvalidInstanceStopsTheFileFromBeingWritten(t *testing.T) {
 	err := writeBrokerPermissionsVarFile(t.TempDir(), &State{Instance: "a.b", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER"}})
 	require.Error(t, err)
 }
+
+func TestBrokerCensusPermissionsRequireOptInAndCatalogue(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, catalogue := range []string{"", "release"} {
+			dir := t.TempDir()
+			st := &State{Instance: "acme", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER"}, releaseCatalogue: catalogue,
+				ValuesOverlay: map[string]any{"claimReadinessCensus": map[string]any{"enabled": enabled}}}
+			require.NoError(t, writeBrokerPermissionsVarFile(dir, st))
+			raw, err := os.ReadFile(filepath.Join(dir, brokerPermissionsVarFile))
+			require.NoError(t, err)
+			var vars map[string]string
+			require.NoError(t, json.Unmarshal(raw, &vars))
+			var doc map[string]map[string]natsauth.Permissions
+			require.NoError(t, json.Unmarshal([]byte(vars["nats_service_users"]), &doc))
+			sys := doc[natsauth.SystemAccount][natsauth.SysUser]
+			want := natsauth.SysPublishAllow()
+			if enabled && catalogue != "" {
+				want = append(want, "$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ")
+			}
+			require.ElementsMatch(t, want, sys.Publish.Allow)
+			require.ElementsMatch(t, natsauth.SysSubscribeAllow(), sys.Subscribe.Allow)
+		}
+	}
+}
