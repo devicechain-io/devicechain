@@ -861,7 +861,9 @@ func TestReleasedContinuityUsesProtectedInterval(t *testing.T) {
 	require.NoError(t, c.store.SetTenantOverride(ctx, "peer", 1))
 	raw, err := c.ReleasedContinuity(ctx, in.Tenant)
 	require.NoError(t, err)
-	data, err := c.keys.Verify(f.db, cj.PurposeContinuity, raw)
+	_, err = c.keys.Verify(f.db, cj.PurposeContinuity, raw)
+	require.Error(t, err)
+	data, err := c.keys.Verify(f.db, cj.PurposeReleasedContinuity, raw)
 	require.NoError(t, err)
 	var got cj.Continuity
 	require.NoError(t, json.Unmarshal(data, &got))
@@ -869,9 +871,20 @@ func TestReleasedContinuityUsesProtectedInterval(t *testing.T) {
 	require.Equal(t, in.ExpectedEpoch, got.FirstEpoch)
 	require.Greater(t, got.Generation, uint64(got.PlacementEpoch))
 	require.Equal(t, &cj.ErasureFloors{}, got.Floors)
-	require.NoError(t, f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", in.Tenant).UpdateColumn("broken_generation", got.Generation).Error)
+	// Simulate a writer bypassing the interlock. SQLite lacks the PG
+	// trigger that closes the interval at the first move.
+	require.NoError(t, c.store.AssignVPartition(ctx, got.VPartition, 1))
+	away, err := c.store.Placement(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, away.ShardGroup(got.VPartition))
+	require.NoError(t, f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", in.Tenant).UpdateColumn("broken_generation", away.Generation).Error)
+	require.NoError(t, c.store.AssignVPartition(ctx, got.VPartition, 0))
+	back, err := c.store.Placement(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, back.ShardGroup(got.VPartition))
+	require.Greater(t, back.Generation, away.Generation)
 	_, err = c.ReleasedContinuity(ctx, in.Tenant)
-	require.Error(t, err)
+	require.Error(t, err, "a return home cannot restore the broken placement interval")
 }
 
 func (f *fakeAbortOwners) Deliver(_ context.Context, b cj.OwnerBoot, request []byte) ([]byte, error) {

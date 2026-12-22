@@ -51,7 +51,13 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 				return err
 			}
 			key := dispatchEpoch(tenant, placement, incarnation)
-			route, err := api.floorRoute(ctx, tx, key)
+			// Readiness is observational and must not depend on renewal.
+			var route controljournal.EvidenceRoute
+			if control.Enforced {
+				route, err = controljournal.FloorRoute(ctx, controljournal.CommandDelivery, tenant, key.epoch, placement, now)
+			} else {
+				route, err = api.floorRoute(ctx, tx, key)
+			}
 			if err != nil {
 				return err
 			}
