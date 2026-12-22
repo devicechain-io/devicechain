@@ -271,7 +271,7 @@ func (api *Api) lockStoredFloors(tx *gorm.DB, writes []floorWrite) (held, first 
 		return nil, writes, nil
 	}
 	wait := cmp.Or(api.floorLockWait, dispatchFloorLockWait)
-	if err := tx.Exec(fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", wait.Milliseconds())).Error; err != nil {
+	if err := tx.Exec("SELECT set_config('lock_timeout', ?, true)", fmt.Sprintf("%dms", wait.Milliseconds())).Error; err != nil {
 		return nil, nil, err
 	}
 	keys := make([][]any, len(writes))

@@ -256,6 +256,11 @@ var rawSQLAllowList = []siteEntry{
 		Why: "orders the overdue enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
 			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
 	},
+	{
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.lockStoredFloors", Count: 1,
+		Why: "locks the stored floors that one claimed page replaces. Both reads bind the same exact keys " +
+			"(tenant_id, placement_epoch, incarnation), and it returns tenant IDs only",
+	},
 
 	// --- tenant-write ---
 	{
