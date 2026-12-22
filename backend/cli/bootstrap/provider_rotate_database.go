@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -173,13 +174,16 @@ func (x *rotationRun) acceptsState(changed, apply bool) bool {
 
 // errParameterLogging names the one adoption-proof refusal an operator can
 // act on directly. The proof never sends the key over such a login.
-var errParameterLogging = errors.New("the fleet runtime login can log bind parameters: set log_parameter_max_length and log_parameter_max_length_on_error to 0 for it, disable plan logging (auto_explain.log_min_duration = -1), and keep it out of parameter auditing and SQL-logging proxies, then retry")
+var errParameterLogging = fmt.Errorf("%w. Keep the fleet runtime login out of parameter auditing and SQL-logging proxies, then retry", provider.ErrAdoptionKeyLogging)
 
 // adoptionRefusal surfaces the parameter-logging problem by itself, and
 // keeps every other adoption-proof problem behind the caller's refusal.
 func adoptionRefusal(report provider.DatabaseReport, refused error) error {
-	if slices.Contains(report.Problems, provider.ProblemParameterLogging) {
-		return errors.Join(errParameterLogging, refused)
+	if !slices.Contains(report.Problems, provider.ProblemParameterLogging) {
+		return refused
 	}
-	return refused
+	if report.UnsafeLoggingSetting != "" {
+		return errors.Join(fmt.Errorf("unsafe PostgreSQL setting %s. %w", report.UnsafeLoggingSetting, errParameterLogging), refused)
+	}
+	return errors.Join(errParameterLogging, refused)
 }
