@@ -764,7 +764,7 @@ func connectAndRefuse(ctx context.Context, st *State, settings InstallSettings,
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to cluster %s: %w", st.Binding.Describe(), err)
 	}
-	if err := precheckInstallReleases(typed, st); err != nil {
+	if err := precheckInstallReleases(ctx, typed, st); err != nil {
 		return nil, nil, err
 	}
 	prev, err := previousInstall(ctx, typed)

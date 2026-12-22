@@ -158,4 +158,4 @@ v1.13 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员�
 
 使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪结果不会启用强制执行。强制执行目前处于关闭状态，因此控制保留会立即记录。架构包含预览版待处理控制保留字段，但目前尚不会创建待处理控制保留。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
 
-可选的写入者清单默认关闭。要将其纳入就绪检查，请在实例值中设置 `claimReadinessCensus.enabled: true`，然后通过 `dcctl upgrade --values` 应用。执行升级的身份需要有权创建用于列出 Pod 的命名空间 Role 和 RoleBinding。当 `dcctl` 提供已验证的发行镜像清单时，还需要有权创建 ClusterRole 和对应的绑定，以便创建 Kubernetes TokenReview 并读取节点，还需要有权在 `kube-node-lease` 命名空间中创建用于读取节点 Lease 的 Role 和 RoleBinding。命名空间 Role 还允许读取 `dc-nats` StatefulSet。新的 command-delivery 副本必须先通过 user-management 验证自身容器和节点，才能提供服务。此检查需要 Kubernetes 1.30 或更高版本。在更早版本的集群上，`dcctl` 会在进行任何更改之前拒绝 `claimReadinessCensus.enabled: true`。请使用实例的 `dc-nats` 服务和端口 4222。未知镜像和未验证容器仍可能被视为旧版写入者。本地构建、自定义仓库或标签，以及沿用旧镜像固定版本的升级，都不会提供已验证清单。此检查不影响控制保留是否阻止操作。
+受支持的安装方式下，写入者清单保持关闭。在 `--values` 文件中，无论将 `claimReadinessCensus.enabled` 设为 `true` 还是 `false`，`dcctl` 都会拒绝。请省略该键。没有清单时，就绪检查无法排除旧版写入者。SHADOW 模式下的控制保留不会阻止操作。

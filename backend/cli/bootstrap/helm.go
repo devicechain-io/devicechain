@@ -404,27 +404,38 @@ func precheckPendingRelease(st *State) error {
 		return fmt.Errorf("reading the history of release %s: %w", name, err)
 	}
 	last := history[0]
-	for _, rel := range history[1:] {
+	st.livePublisherCensus, st.livePublisherOwners = false, false
+	for _, rel := range history {
+		if rel.Info != nil && rel.Info.Status == release.StatusDeployed && censusEnabled(rel.Config) {
+			st.livePublisherCensus = true
+			st.livePublisherOwners = st.livePublisherOwners || censusOwnersEnabled(rel.Config)
+		}
 		if rel.Version > last.Version {
 			last = rel
 		}
 	}
+	st.livePublisherCensus = st.livePublisherCensus || censusEnabled(last.Config)
+	st.livePublisherOwners = st.livePublisherOwners || censusOwnersEnabled(last.Config)
 	return refusePendingRevision(kubeContext, name, last, "the dcctl command you ran (upgrade, enable-area or disable-area) "+
 		"with the same arguments and flags. Nothing has been changed")
 }
 
 // Install targets the whole cluster. A first pending revision
 // need not have a declaration or a deployed predecessor. Read Helm's own
-// records through the install client and consider only each chart's latest
-// revision, including when the requested install settings have not changed.
-func precheckInstallReleases(typed kubernetes.Interface, st *State) error {
+// records through the install client. Check the latest revision for pending
+// operations, and both latest and deployed for an active publisher census.
+func precheckInstallReleases(ctx context.Context, typed kubernetes.Interface, st *State) error {
 	records := driver.NewSecrets(typed.CoreV1().Secrets(helmReleaseNamespace))
 	rels, err := records.List(func(*release.Release) bool { return true })
 	if err != nil {
 		return fmt.Errorf("reading Helm revisions before install: %w", err)
 	}
 	latest := make(map[string]*release.Release)
+	deployed := make(map[string]*release.Release)
 	for _, rel := range rels {
+		if rel.Info != nil && rel.Info.Status == release.StatusDeployed {
+			deployed[rel.Name] = rel
+		}
 		if prev := latest[rel.Name]; prev == nil || rel.Version > prev.Version {
 			latest[rel.Name] = rel
 		}
@@ -433,6 +444,27 @@ func precheckInstallReleases(typed kubernetes.Interface, st *State) error {
 		if err := refusePendingRevision(st.KubeContext, name, latest[name],
 			"the interrupted dcctl command with the same arguments and flags before retrying dcctl install"); err != nil {
 			return err
+		}
+		// A failed upgrade can leave the deployed revision serving.
+		for _, rel := range []*release.Release{latest[name], deployed[name]} {
+			if rel == nil || (rel.Info != nil && rel.Info.Status == release.StatusUninstalled) || !censusEnabled(rel.Config) {
+				continue
+			}
+			id, _, err := instanceIDFromValues(rel.Config, name)
+			if err != nil {
+				return err
+			}
+			if err := checkCensusCluster(typed, id); err != nil {
+				return fmt.Errorf("release %s: %w", name, err)
+			}
+			// A failed revision without a catalogue cannot hide the
+			// deployed revision's owner Role and RoleBinding.
+			if censusOwnersEnabled(rel.Config) {
+				if err := checkLeaseRole(ctx, typed, id, false); err != nil {
+					return fmt.Errorf("release %s: %w", name, err)
+				}
+				break
+			}
 		}
 	}
 	return nil
@@ -1543,7 +1575,7 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	withObjectStoreCredentialsDigest(vals, digest)
 	// The Sparkplug broker passwords, written by dcctl outside the release and named by the
 	// sparkplug-ingest pods' secretKeyRef; only a digest of them, salted per instance, is a value.
-	// Both of these are the FIRST phase only: additive, so the old pods keep every key they name if
+	// These credential writes are the FIRST phase only: additive, so the old pods keep every key they name if
 	// the release fails. What removes a key or the Secret runs after the release (finishOwnedSecrets).
 	spDigest, spPost, err := syncSparkplugBrokerSecret(ctx, typed, st)
 	if err != nil {
@@ -1559,7 +1591,8 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	}
 	// The callout's seeds, before the release and beside the document: only device-management
 	// mounts this Secret, and its pods project it at container start.
-	if err := writeCalloutSecret(ctx, typed, st); err != nil {
+	calloutPost, err := writeCalloutSecret(ctx, typed, st)
+	if err != nil {
 		return err
 	}
 	// ...and the identity-account login, which only user-management mounts.
@@ -1591,9 +1624,8 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 		return err
 	}
 
-	// The release's own wait is not proof a re-stamped Deployment finished rolling (see
-	// awaitAreaMintRollouts), so the Deployments whose mint stamp this run changed are watched to
-	// the end, within what is left of the release's time budget.
+	// Helm may report success with old replicas still running. Wait for changed mint stamps
+	// and retiring observer references within the same release time budget.
 	// 🔴 THE CREDENTIAL AND CONFIGURATION WRITES ABOVE TAKE SECONDS, AND THE SUBMIT STARTS A
 	// MINUTES-LONG ROLLOUT: a run whose lock was reclaimed meanwhile must not hand its release to
 	// Helm over its successor's.
@@ -1605,6 +1637,10 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	if releaseErr == nil {
 		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changedAreaMintStamps(previous, mintStamps), started.Add(helmTimeout))
 	}
+	if releaseErr == nil && calloutPost.run != nil {
+		releaseErr = awaitCredentialRollouts(ctx, typed, st, []string{"device-management"},
+			"the removal of the publisher observer credential", started.Add(helmTimeout))
+	}
 	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).
 	// A failed release after this run re-passworded an area's login still restarts that area's pods
@@ -1615,7 +1651,7 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	}
 	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
 	releaseErr = fenceBeforePrune(ctx, st, releaseErr)
-	return finishOwnedSecrets(ctx, st, releaseErr, []postReleaseStep{spPost, lwPost},
+	return finishOwnedSecrets(ctx, st, releaseErr, []postReleaseStep{spPost, lwPost, calloutPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
 }
 

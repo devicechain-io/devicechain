@@ -217,6 +217,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckPendingRelease(st); err != nil {
 		return err
 	}
+	if err := precheckPublisherCensusWith(ctx, typed, st); err != nil {
+		return err
+	}
 	if opts.checkV2Readiness() {
 		warnV2Readiness(ctx, typed, crd, st)
 	}
@@ -273,9 +276,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		color.GreenString(upgradeImages(st)))
 	// The operator's tuning, rendered with the chart before anything is written.
 	if err := precheckValuesOverlay(ctx, st); err != nil {
-		return err
-	}
-	if err := precheckPublisherCensus(ctx, st); err != nil {
 		return err
 	}
 	if err := precheckDeviceAffinityUpgrade(ctx, typed, st); err != nil {
@@ -350,6 +350,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			// A run that began its Helm apply after the first check and before this lock was taken
 			// left a pending release this one must not write over: asked again under the lock.
 			if err := precheckPendingRelease(st); err != nil {
+				return err
+			}
+			if err := precheckPublisherCensusWith(ctx, typed, st); err != nil {
 				return err
 			}
 			if err := RefuseForPendingOperation(ctx, dyn, opts.Instance, "an upgrade"); err != nil {
