@@ -1,10 +1,13 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
 import { colors } from './base';
+
+// Portals keep the modal's React context even when their DOM is outside the dialog.
+export const ModalPopups = createContext<Set<HTMLElement> | null>(null);
 
 export const popupStyle: CSSProperties = {
   boxSizing: 'border-box', color: colors.foreground, background: colors.card,
@@ -41,6 +44,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
 }) {
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = popupRef ?? ownRef;
+  const modalPopups = useContext(ModalPopups);
   // Move the portal host across fullscreen changes so an open form keeps its state.
   const [host] = useState(() => {
     const node = anchor.ownerDocument.createElement('div');
@@ -49,6 +53,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
   });
   useLayoutEffect(() => {
     const panel = ref.current!;
+    modalPopups?.add(panel);
     const doc = anchor.ownerDocument;
     const view = doc.defaultView!;
     inheritTheme(anchor, panel);
@@ -90,6 +95,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
     tree.addEventListener('scroll', place, true);
     view.addEventListener('scroll', place, true);
     return () => {
+      modalPopups?.delete(panel);
       observer?.disconnect();
       doc.removeEventListener('fullscreenchange', syncRoot);
       tree.removeEventListener('scroll', place, true);
@@ -97,7 +103,7 @@ export function Popup({ anchor, children, tooltip = false, style, popupRef }: {
       view.removeEventListener('resize', place);
       host.remove();
     };
-  }, [anchor, host, ref, tooltip]);
+  }, [anchor, host, modalPopups, ref, tooltip]);
 
   return createPortal(<div ref={ref} style={{
     ...popupStyle, position: 'fixed', inset: 'auto', margin: 0, zIndex: tooltip ? 1100 : 1000,
