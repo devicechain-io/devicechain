@@ -79,8 +79,8 @@ const board: DashboardDefinition = {
     datasource: { kind: 'slot', slot: 'machine', measurements: ['level'] } }],
 };
 
-function mount(loaded = board, widgets = registry) {
-  render(<MemoryRouter><DashboardWorkspace token="d" name="Viewport fixture" updatedAt={null}
+function mount(loaded = board, widgets = registry, updatedAt: string | null = null) {
+  render(<MemoryRouter><DashboardWorkspace token="d" name="Viewport fixture" updatedAt={updatedAt}
     loaded={loaded} resolver={{} as DeviceResolver} registry={widgets} /></MemoryRouter>);
 }
 
@@ -92,6 +92,9 @@ function pick(name: string) {
 beforeEach(async () => {
   await i18n.changeLanguage('en');
   vi.clearAllMocks();
+  vi.mocked(updateDashboard).mockImplementation(async (token, { name, definition }) => ({
+    token, name: name ?? null, updatedAt: '2026-12-19T01:00:00Z', definition: definition!,
+  }));
   h.runtime = false;
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -199,7 +202,6 @@ describe('viewport preview', () => {
   });
 
   it('saves authored changes without persisting preview settings', async () => {
-    vi.mocked(updateDashboard).mockResolvedValue({ token: 'd', updatedAt: '2026-11-24T00:00:00Z' });
     mount();
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
@@ -215,7 +217,6 @@ describe('viewport preview', () => {
   // A number box holding text that is not a number leaves the board on its previous number, and
   // the workspace has no form to refuse the submit, so Save has to refuse it.
   it('turns Save off while a setting holds text that is not a number', async () => {
-    vi.mocked(updateDashboard).mockResolvedValue({ token: 'd', updatedAt: '2026-11-24T00:00:00Z' });
     mount();
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
@@ -270,13 +271,12 @@ describe('dashboard settings from a newer editor', () => {
     }],
   };
 
-  function edit(definition = raw) {
-    mount(parseDashboardDefinition(definition, { catalog: builtinRegistry.catalog }), builtinRegistry);
+  function edit(definition: unknown = raw, updatedAt: string | null = null) {
+    mount(parseDashboardDefinition(definition, { catalog: builtinRegistry.catalog }), builtinRegistry, updatedAt);
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
   }
 
   async function save() {
-    vi.mocked(updateDashboard).mockResolvedValue({ token: 'd', updatedAt: '2026-12-19T01:00:00Z' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^save$/i })); });
     expect(updateDashboard).toHaveBeenCalledTimes(1);
     return vi.mocked(updateDashboard).mock.calls[0][1];
@@ -322,13 +322,79 @@ describe('dashboard settings from a newer editor', () => {
     expect(JSON.parse(saved.definition!)).toMatchObject({ ...restored, title: 'Restored plant' });
   });
 
+  it.each(['definition', 'name'] as const)('keeps the previous baseline when an old pod returns a different %s', async (field) => {
+    const originalVersion = '2026-12-19T00:00:00Z';
+    edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } }, originalVersion);
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
+    vi.mocked(updateDashboard).mockImplementationOnce(async (token, { definition }) => ({
+      token, updatedAt: '2026-12-19T02:00:00Z',
+      name: field === 'name' ? 'Renamed by another writer' : 'Renamed',
+      definition: field === 'definition'
+        ? JSON.stringify({ ...raw, title: 'Renamed', canvas: { ...raw.canvas, depth: 'solid' } })
+        : definition!,
+    }));
+    const clickSave = async () => {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^save$/i })); });
+    };
+    await clickSave();
+    expect(screen.getByText(i18n.t('dashboards:workspaceConflictMessage'))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
+    await clickSave();
+    expect(vi.mocked(updateDashboard).mock.calls[1][1]).toMatchObject({
+      clearSettings: ['CANVAS_DEPTH'], expectedUpdatedAt: originalVersion,
+    });
+  });
+
+  it.each(['  Renamed  ', '  '])('advances the baseline when the saved JSON has reordered keys (title %j)', async (title) => {
+    const savedVersion = '2026-12-19T01:00:00Z';
+    edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } }, '2026-12-19T00:00:00Z');
+    vi.mocked(updateDashboard).mockImplementationOnce(async (token, { name, definition }) => ({
+      token, name: name ?? null, updatedAt: savedVersion,
+      definition: JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(definition!)).reverse())),
+    }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: title } });
+    const request = await save();
+    expect(request.name).toBe(title.trim() || null);
+    expect(screen.getByRole('button', { name: /^save$/i })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^save$/i })); });
+    expect(vi.mocked(updateDashboard).mock.calls[1][1]).toMatchObject({
+      clearSettings: ['CANVAS_DEPTH'], expectedUpdatedAt: savedVersion,
+    });
+  });
+
+  it('declares an explicit depth clear when Flat is selected', async () => {
+    edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
+    const request = await save();
+    expect(request.clearSettings).toEqual(['CANVAS_DEPTH']);
+    expect(JSON.parse(request.definition!).canvas).not.toHaveProperty('depth');
+  });
+
+  it('omits the clear when undo restores depth before a title edit', async () => {
+    edit({ ...raw, canvas: { ...raw.canvas, depth: 'glass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Board look' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flat' }));
+    fireEvent.click(screen.getByTestId('undo'));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed' } });
+    const request = await save();
+    expect(request.clearSettings).toBeUndefined();
+    expect(JSON.parse(request.definition!).canvas.depth).toBe('glass');
+  });
+
   it('keeps explicit widget and broadcast deletions after save', async () => {
     edit();
     act(() => h.changeCanvas?.(deleteWidget(h.canvas!, 'w1'), { action: 'delete', widgetId: 'w1' }));
     fireEvent.click(screen.getByRole('button', { name: 'Broadcast show' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable broadcast in kiosk mode' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply show' }));
-    const saved = JSON.parse((await save()).definition!);
+    const request = await save();
+    expect(request.clearSettings).toEqual(['BROADCAST']);
+    const saved = JSON.parse(request.definition!);
     expect(saved.widgets).toEqual([]);
     expect(saved).not.toHaveProperty('broadcast');
     expect(saved).toMatchObject({ futureBoard: raw.futureBoard, canvas: raw.canvas });

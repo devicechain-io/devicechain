@@ -46,6 +46,8 @@ type fakeTenant struct {
 	clock int
 	// onMutation, when set, runs before each mutation (to inject a concurrent writer).
 	onMutation func(op string)
+	// afterDashboardUpdate runs between the draft write and its response to simulate an old pod reloading.
+	afterDashboardUpdate func(draft map[string]any)
 	// secrets keeps connector credentials, which are write-only.
 	secrets map[string]string
 	// tokensIssued counts integration tokens the server generated.
@@ -465,7 +467,7 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 		d["updatedAt"] = f.stamp()
 		f.dashboards[t] = d
 		return map[string]any{"createDashboard": map[string]any{"token": t, "updatedAt": d["updatedAt"]}}, nil
-	case "ProductUpdateDashboard":
+	case "ProductUpdateDashboard", "ProductUpdateDashboardWithClearSettings":
 		d := f.dashboards[tok]
 		if d == nil {
 			return nil, fmt.Errorf("fake: no dashboard %q", tok)
@@ -475,7 +477,13 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 		}
 		merge(d, req, nil)
 		d["updatedAt"] = f.stamp()
-		return map[string]any{"updateDashboard": map[string]any{"token": tok, "updatedAt": d["updatedAt"]}}, nil
+		if f.afterDashboardUpdate != nil {
+			f.afterDashboardUpdate(d)
+		}
+		return map[string]any{"updateDashboard": map[string]any{
+			"token": tok, "updatedAt": d["updatedAt"], "name": d["name"],
+			"description": d["description"], "definition": pretty(d["definition"]),
+		}}, nil
 	case "ProductPublishDashboard":
 		d := f.dashboards[tok]
 		if d == nil {

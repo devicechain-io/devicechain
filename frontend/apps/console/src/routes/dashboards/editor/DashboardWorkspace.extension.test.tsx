@@ -42,8 +42,12 @@ vi.mock('@devicechain/client', async (importOriginal) => {
       const op = /(?:query|mutation|subscription)\s+(\w+)/.exec(String(doc))?.[1] ?? '?';
       net.ops.push({ op, variables });
       switch (op) {
-        case 'UpdateDashboard':
-          return { updateDashboard: { token: 'plant', updatedAt: '2026-10-11T10:00:00Z' } };
+        case 'UpdateDashboard': {
+          const { name, definition } = variables?.request as { name: string | null; definition: string };
+          return { updateDashboard: {
+            token: 'plant', name, definition, updatedAt: '2026-10-11T10:00:00Z',
+          } };
+        }
         case 'PublishDashboard':
           return {
             publishDashboard: { version: { version: 1 }, dashboard: { updatedAt: '2026-10-11T10:00:00Z' } },
