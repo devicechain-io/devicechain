@@ -32,6 +32,8 @@ export type BulkChangeCreateRequest = {
   kind: string;
   /** Name shown to people. */
   name: string;
+  /** Preview. Sole intent for ota.assign. Disabled. A reservation committed before an abort can still create an assignment after the abort. */
+  otaAssign?: BulkChangeOtaAssignInput | null | undefined;
   /** The limits to run under. */
   safety?: BulkChangeCreateSafety | null | undefined;
   /** Preview. Ordered snapshot configuration changes, in place of configSet. */
@@ -166,6 +168,14 @@ export type BulkChangeLineSettlement =
   | 'SERVER_APPLIED'
   /** The device was given a newer configuration before it answered for this one. */
   | 'SUPERSEDED';
+
+/** Preview. Assign one artifact to an ordered device list. Disabled in this release. */
+export type BulkChangeOtaAssignInput = {
+  /** Preview. Token of an available artifact in this tenant. */
+  artifactToken: string;
+  /** Preview. Maximum concurrent assignments in this operation, from 1 to 1000. */
+  maxInFlight: number;
+};
 
 /** A request to reverse a DISPATCHED or ABORTED bulk change: a new bulk change that puts back, line by line, the value each device held before. */
 export type BulkChangeReversalRequest = {

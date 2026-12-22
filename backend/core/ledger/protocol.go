@@ -20,6 +20,7 @@ const ControlClaimsSupported = true
 // An older engine would post such an operation without maintaining its counters, ignore its wave
 // gates, or apply a config.set effect or settlement rule to a different kind of line.
 type ProtocolFeatures struct {
+	OTAAssignment bool
 	Counters      bool
 	Waves         bool
 	Snapshot      bool
@@ -32,6 +33,10 @@ type ProtocolFeatures struct {
 // and store the answer; nothing may default it, because a defaulted protocol is a wrong one the
 // first time a release adds a feature. The column has no default and refuses less than 1.
 func RequiredProtocol(f ProtocolFeatures) DriverProtocol {
+	// OTA handoffs are distinct from claims-bound facets. Neither is advertised.
+	if f.OTAAssignment {
+		return 4
+	}
 	// Kind dispatch already needs protocol 2. A claims-bound facet must
 	// be distinguishable from those legacy reservations even after policy
 	// loss. Protocol 3 stays above the advertised ceiling while dormant.

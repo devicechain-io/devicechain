@@ -93,10 +93,18 @@ See the [Python SDK guide](../../docs/docs/reference/python-sdk.md) and
 After installation, run `python -m unittest discover -s sdks/python/tests -v` from the
 repository root. The unit tests use server fixtures and simulated MQTT callbacks.
 
-The integration test skips unless `DEVICECHAIN_MQTT_HOST` is set. Use a dedicated
-test device. The test opens its session, sends a sample temperature, and rejects
-any incoming command while connected. Set `DEVICECHAIN_INSTANCE`, `DEVICECHAIN_TENANT`
-and `DEVICECHAIN_DEVICE` as well as the host and token above. For X.509, unset the token
-and set `DEVICECHAIN_CERT_FILE` and `DEVICECHAIN_KEY_FILE` (unencrypted test key).
-`DEVICECHAIN_MQTT_PORT` and `DEVICECHAIN_CA_FILE` are optional. The test checks
-subscription and publish acknowledgements. Verify storage separately on the platform.
+Run the live smoke test with `python -m unittest discover -s sdks/python/tests -p test_broker.py -v`.
+It skips unless `DEVICECHAIN_MQTT_HOST` is set. Use a dedicated test device on the `PUBLISH`
+command channel and a profile with a harmless command that accepts no arguments. The test waits
+for the command subscription, publishes one temperature event and finds its unique `altId` in the
+event store. It then issues one command and checks that the API records the device's successful
+reply and its payload.
+
+- Set `DEVICECHAIN_INSTANCE`, `DEVICECHAIN_TENANT`, `DEVICECHAIN_DEVICE` and
+  `DEVICECHAIN_ACCESS_TOKEN` for the MQTT connection. For X.509, unset the token and set
+  `DEVICECHAIN_CERT_FILE` and `DEVICECHAIN_KEY_FILE` (unencrypted test key).
+  `DEVICECHAIN_MQTT_PORT` and `DEVICECHAIN_CA_FILE` are optional.
+- Set `DEVICECHAIN_API_URL` to the instance's HTTPS origin and `DEVICECHAIN_API_TOKEN` to a
+  tenant bearer token with `event:read`, `command:read` and `command:write` access to that device.
+  Set `DEVICECHAIN_API_CA_FILE` if the API uses a private CA.
+- Set `DEVICECHAIN_COMMAND_NAME` to the test command in the device profile.

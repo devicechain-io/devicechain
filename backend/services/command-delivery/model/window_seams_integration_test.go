@@ -51,6 +51,19 @@ func newPostgresApiOn(t *testing.T, database string) *Api {
 
 func postgresApiThrough(t testing.TB, database string, end int) *Api {
 	t.Helper()
+	api := reopenPostgresApi(t, database, end)
+	sys := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	for _, table := range []string{"commands", "command_batches", "device_gates", "agent_proposals", "agent_actuation_fences"} {
+		require.NoError(t, sys.Exec(fmt.Sprintf(`TRUNCATE TABLE "command-delivery".%q CASCADE`, table)).Error,
+			"truncate %s", table)
+	}
+	return api
+}
+
+// reopenPostgresApi runs the first end migrations and keeps the rows of the database,
+// as a pod that restarts on it does.
+func reopenPostgresApi(t testing.TB, database string, end int) *Api {
+	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err, "DC_IT_PGPORT must be numeric")
 	host, user, pass := itEnv("DC_IT_PGHOST", "localhost"), itEnv("DC_IT_PGUSER", "postgres"),
@@ -73,11 +86,6 @@ func postgresApiThrough(t testing.TB, database string, end int) *Api {
 			_ = sqldb.Close()
 		}
 	})
-	sys := mgr.Database.WithContext(core.WithSystemContext(context.Background()))
-	for _, table := range []string{"commands", "command_batches", "device_gates", "agent_proposals", "agent_actuation_fences"} {
-		require.NoError(t, sys.Exec(fmt.Sprintf(`TRUNCATE TABLE "command-delivery".%q CASCADE`, table)).Error,
-			"truncate %s", table)
-	}
 	return NewApi(mgr)
 }
 

@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func TestAcceptanceLocksInventoryIncarnation(t *testing.T) {
@@ -43,6 +45,20 @@ func TestAdoptionScopeBindsTheProjectKeyForTheTransaction(t *testing.T) {
 		require.NotNil(t, stmt)
 		require.Equal(t, "SELECT pg_catalog.set_config('devicechain.adoption_key', $1, true)", stmt.SQL.String())
 		require.Equal(t, []any{key}, stmt.Vars)
+	}
+}
+
+func TestAdoptionBindDiscardsDatabaseDiagnostics(t *testing.T) {
+	db, err := gorm.Open(postgres.Open("host=127.0.0.1"), &gorm.Config{DryRun: true, DisableAutomaticPing: true, Logger: logger.Discard})
+	require.NoError(t, err)
+	const canary = "synthetic-bind-diagnostic"
+	require.NoError(t, db.Callback().Raw().Replace("gorm:raw", func(tx *gorm.DB) {
+		tx.AddError(&pgconn.PgError{Code: "42501", Message: canary, Detail: canary, Hint: canary, Where: canary, InternalQuery: canary})
+	}))
+	err = NewPostgresStore(db).setAdoptionKey(db, "project")
+	var diagnostic *pgconn.PgError
+	if err == nil || strings.Contains(fmt.Sprintf("%+v", err), canary) || errors.As(err, &diagnostic) || errors.Unwrap(err) != nil {
+		t.Fatal("expected a bind failure without database diagnostics")
 	}
 }
 

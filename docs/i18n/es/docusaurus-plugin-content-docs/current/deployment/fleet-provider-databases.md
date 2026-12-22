@@ -145,12 +145,20 @@ que dcctl abra la rotación en su recibo hasta justo después de registrar que
 terminó, dcctl mantiene en `pending-upgrade` la última revisión de Helm del
 proveedor, de modo que una desinstalación con v1.18 iniciada en ese intervalo se
 rechaza. No protege las comprobaciones previas, y una desinstalación que ya pasó
-su comprobación de Helm aún puede eliminar el proveedor. Si se interrumpe una
-ejecución, repite la misma solicitud aunque el recibo ya indique que se completó:
-este reintento solo concilia el estado de Helm. No verifica la disponibilidad
-del servicio ni reabre las rutas ausentes. Si se pierde la respuesta de Helm,
-repite la misma solicitud. Nunca quites el estado pendiente a mano ni vuelvas a
-crear una ruta con otro UID. Un UID distinto detiene la recuperación.
+su comprobación de Helm aún puede eliminar el proveedor.
+
+Si se interrumpe una ejecución, repite la misma solicitud con los mismos datos.
+Si Kubernetes creó una ruta o un Secret preparado y dcctl no recibió la
+respuesta de creación, puede ser necesaria una limpieza manual. Si se trata de
+una ruta, bloquea el tráfico externamente. Consulta la auditoría de la API de
+Kubernetes para verificar el UID y la propiedad, y elimina el objeto solo cuando
+hayas confirmado que es seguro hacerlo. Después, repite la solicitud original.
+Nunca vuelvas a crear una ruta a mano: un UID distinto detiene la recuperación.
+
+Cuando el recibo indique que terminó, el reintento solo concilia el estado de
+Helm. Si se pierde la respuesta de la actualización del estado de Helm, repite
+la misma solicitud. Verifica la disponibilidad por separado. Deja que dcctl
+concilie el estado pendiente de Helm.
 
 Si falta una ruta tras una rotación o un aborto, programa otra pausa del acceso
 antes de actualizar. Ejecuta una rotación normal con un ID nuevo y los datos
@@ -160,8 +168,9 @@ datos de entrada y se publican ambas rutas. Comprueba el acceso al terminar.
 
 **Antes de actualizar o rotar**, configura `log_parameter_max_length = 0` y
 `log_parameter_max_length_on_error = 0` para el usuario de ejecución de Fleet
-y para cualquier usuario de ejecución cuya contraseña vayas a rotar. Desactiva
-el registro de planes (`auto_explain.log_min_duration = -1` si está cargado).
+y para cualquier usuario de ejecución cuya contraseña vayas a rotar. Configura
+`debug_print_parse`, `debug_print_rewritten` y `debug_print_plan` en `off`.
+Configura `auto_explain.log_min_duration = -1` si el módulo está cargado.
 Excluye esas cuentas de la auditoría de parámetros y de los proxies que registran
 SQL en las conexiones del proveedor y de dcctl. dcctl indica los ajustes inseguros
 de PostgreSQL, pero no puede verificar todas las extensiones ni los proxies.
@@ -304,7 +313,7 @@ usuario de ejecución que cambia su propia contraseña, así que dcctl vuelve a
 comprobar las credenciales antes de eliminar nada. Después elimina solo los
 Secrets preparados que registra el recibo de ciclo de vida, reinicia ambos
 servicios con las credenciales actuales y reabre ambas rutas. Si se interrumpe,
-repite el mismo comando.
+sigue los pasos de recuperación anteriores y repite el mismo comando de aborto.
 
 dcctl se niega a abortar en cuanto una credencial ha cambiado, y siempre que no
 puede demostrar que ninguna lo ha hecho. Una base de datos que ya no acepta las

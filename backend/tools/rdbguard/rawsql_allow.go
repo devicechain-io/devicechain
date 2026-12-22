@@ -26,6 +26,86 @@ package rdbguard
 //   - candidates: the automation reconciler's one cross-tenant READ, which returns hints only.
 //   - qualification: read-only, tenant-bound projections of the disposable handoff rig's owner databases.
 var rawSQLAllowList = []siteEntry{
+	// --- isolated PostgreSQL writer admission fixtures (integration only) ---
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Compatibility", Count: 4,
+		Why: "the warm legacy upsert and purge witness name the two fixture tenants peer and victim " +
+			"explicitly in a fresh owner database and check their projections after erasure. " +
+			"The instance floor and registration rows carry an always-NULL tenant marker and are read whole",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Catalog", Count: 1,
+		Why: "the test plants fixed trigger and grant defects inside rollback-only transactions",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 25,
+		Why: "legacy upserts and readback bind the literal tenant peer in a disposable database. " +
+			"Other probes change only the instance floor and login registrations, whose tenant marker " +
+			"is always NULL, issue zero-row DELETEs on fixture tables to exercise the statement guard " +
+			"before any row can be touched, refuse a registration TRUNCATE, or swap the guard routine " +
+			"for a planted control and restore it",
+	},
+
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "revokeWhileWaiting", Count: 4,
+		Why: "the READ COMMITTED revocation witness changes only this login's registration, whose tenant " +
+			"marker is always NULL, and inserts one row for a literal fixture tenant bound as a parameter " +
+			"in a disposable database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "SnapshotBeforeInstall", Count: 10,
+		Why: "strict snapshots opened before installation read and write literal fixture tenants in a " +
+			"disposable database; the other statements raise the instance floor or swap the guard routine " +
+			"for a planted control",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "tryRaise", Count: 1,
+		Why: "the instance floor row only, whose tenant marker is always NULL, and rolled back",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "legacyRows", Count: 1,
+		Why: "reads whole fixture tables, named by the test, in a fresh owner database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "raiseNeedsTheLock", Count: 1,
+		Why: "fixed attempts on the instance floor, whose tenant marker is always NULL, each rolled back",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "raiseMeetsReadersAndPurge", Count: 2,
+		Why: "locks the instance floor and deletes for a literal tenant that has no row, in a disposable database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "onlyOwnerWrites", Count: 1,
+		Why: "the control plants a PUBLIC insert grant on a fixture table inside a rolled-back " +
+			"transaction; it reads and writes no row",
+	},
+
+	{
+		Path: "backend/core/test/writeradmission/overlap.go", Func: "InstallOverlaps", Count: 1,
+		Why: "the control locks fixed fixture tables in a disposable database and touches no row",
+	},
+	{
+		Path: "backend/core/test/writeradmission/overlap.go", Func: "installResumes", Count: 2,
+		Why: "locks a fixture table and upserts the literal fixture tenant peer in a disposable database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/overlap.go", Func: "overlap", Count: 2,
+		Why: "the half-done transactions insert for the literal fixture tenant peer or delete for the literal " +
+			"tenant victim, in a disposable database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/replay.go", Func: "HistoricalReplay", Count: 4,
+		Why: "removes and rereads one migration marker, which belongs to no tenant, restores an earlier " +
+			"routine in a rolled-back transaction, and weakens one guard trigger of a disposable " +
+			"database as a control",
+	},
+
+	// --- ddl-catalog: the lock step of a migration ---
+	{
+		Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTable", Count: 2,
+		Why: "LOCK TABLE over a name the calling migration states in code. It reads and writes no row",
+	},
+
 	// --- qualification ---
 	{
 		Path: "backend/core/test/handoffqual/durable.go", Func: "readProjection", Count: 1,
@@ -253,13 +333,13 @@ var rawSQLAllowList = []siteEntry{
 	},
 	{
 		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.syncEnforcingFloors", Count: 2,
-		Why: "ranks the enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
+		Why: "orders the overdue enforcing tenant IDs of one shard's database, then rechecks a claimed page in a new snapshot. " +
 			"The floor joins bind the tenant and the owner's placement and erasure epochs, and both return only tenant IDs",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.writeFloorBatch", Count: 1,
-		Why: "finds busy floor keys for the claimed tenants. Both reads bind the same tenant list and " +
-			"the comparison includes tenant_id, placement_epoch and incarnation. Returns tenant IDs only",
+		Path: "backend/services/command-delivery/model/control_floor_batch.go", Func: "Api.lockStoredFloors", Count: 1,
+		Why: "locks the stored floors that one claimed page replaces. Both reads bind the same exact keys " +
+			"(tenant_id, placement_epoch, incarnation), and it returns tenant IDs only",
 	},
 
 	// --- tenant-write ---
@@ -704,12 +784,6 @@ var rawJoinAllowList = []siteEntry{
 		Path: "backend/services/device-management/model/api_group_members.go", Func: "Api.IsGroupMember", Count: 1,
 		Why: "joins entity_relationship_types by the relationship's type id, a key written under a " +
 			"tenant-scoped write that resolves the type by token in the same tenant",
-	},
-	{
-		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.rosterEntries", Count: 2,
-		Why: "joins device_types and device_profiles through the device's type id and the type's " +
-			"profile id, keys written under tenant-scoped writes that resolve both by token in the " +
-			"same tenant",
 	},
 	{
 		Path: "backend/services/device-management/model/api_detect_reconcile.go", Func: "Api.DeviceThresholdAttributePage", Count: 1,
