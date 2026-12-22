@@ -346,6 +346,8 @@ func TestCrlPostgresMixedWritesNeitherDeadlockNorDriftTheCounter(t *testing.T) {
 			problems.Store(msg, true)
 		}
 	}
+	// A busy refusal wrote nothing and is tried again, as a client would; anything else is judged by record.
+	try := func(run func() error) { record(retryWhileBusy(run)) }
 	stop := time.Now().Add(6 * time.Second)
 	var wg sync.WaitGroup
 	for w := 0; w < 6; w++ {
@@ -357,23 +359,23 @@ func TestCrlPostgresMixedWritesNeitherDeadlockNorDriftTheCounter(t *testing.T) {
 				switch (w + i) % 5 {
 				case 0, 1:
 					n := number.Add(1)
-					_, err := f.putVia(api, f.ca.crl(t, crlSpec{number: big.NewInt(n), revoked: revokedSerials(big.NewInt(n), big.NewInt(n+1000))}))
-					record(err)
+					body := f.ca.crl(t, crlSpec{number: big.NewInt(n), revoked: revokedSerials(big.NewInt(n), big.NewInt(n+1000))})
+					try(func() error { _, err := f.putVia(api, body); return err })
 				case 2:
-					_, err := api.DeleteDeviceRevocationList(f.ctx, "maker", is.Key, is.Name)
-					record(err)
+					try(func() error { _, err := api.DeleteDeviceRevocationList(f.ctx, "maker", is.Key, is.Name); return err })
 				case 3:
 					fp := strings.Repeat(fmt.Sprintf("%x", (w*7+i)%15), 64)
 					if i%2 == 0 {
-						record(f.revokeFingerprint(api, fp))
+						try(func() error { return f.revokeFingerprint(api, fp) })
 					} else {
-						_, err := api.UnrevokeDeviceCertificate(f.ctx, "maker", fp)
-						record(err)
+						try(func() error { _, err := api.UnrevokeDeviceCertificate(f.ctx, "maker", fp); return err })
 					}
 				case 4:
 					mode := []string{"ENTRIES", "REQUIRE_CURRENT"}[i%2]
-					_, err := api.UpdateDeviceTrustAnchor(f.ctx, "maker", &DeviceTrustAnchorUpdateRequest{RevocationMode: modeOf(mode)})
-					record(err)
+					try(func() error {
+						_, err := api.UpdateDeviceTrustAnchor(f.ctx, "maker", &DeviceTrustAnchorUpdateRequest{RevocationMode: modeOf(mode)})
+						return err
+					})
 				}
 			}
 		}()
