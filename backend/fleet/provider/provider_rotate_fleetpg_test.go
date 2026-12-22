@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"strconv"
@@ -36,7 +37,8 @@ type stalledLogin struct {
 	final []byte
 }
 
-func startStalledLogin(t *testing.T, dsn, database, user, password string) *stalledLogin {
+// settings are startup parameters any client may choose for its own session.
+func startStalledLogin(t *testing.T, dsn, database, user, password string, settings map[string]string) *stalledLogin {
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	conn, err := net.DialTimeout("tcp", u.Host, 5*time.Second)
@@ -44,7 +46,9 @@ func startStalledLogin(t *testing.T, dsn, database, user, password string) *stal
 	t.Cleanup(func() { conn.Close() })
 	require.NoError(t, conn.SetDeadline(time.Now().Add(3*time.Minute)))
 	fe := pgproto3.NewFrontend(conn, conn)
-	fe.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersionNumber, Parameters: map[string]string{"user": user, "database": database}})
+	params := map[string]string{"user": user, "database": database}
+	maps.Copy(params, settings)
+	fe.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersionNumber, Parameters: params})
 	require.NoError(t, fe.Flush())
 	msg, err := fe.Receive()
 	require.NoError(t, err)
@@ -225,7 +229,7 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 	t.Run("a handshake stalled across the commit does not open a session", func(t *testing.T) {
 		t.Parallel()
 		f, _, user := setup(t)
-		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword)
+		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword, nil)
 		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
 		require.NoError(t, err)
 		require.True(t, changed)
@@ -238,7 +242,7 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 	t.Run("a handshake completed after the commit does not survive", func(t *testing.T) {
 		t.Parallel()
 		f, roots, user := setup(t)
-		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword)
+		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword, nil)
 		opened := make(chan bool, 1)
 		started := false
 		committed := func(ctx context.Context) error {
@@ -264,6 +268,31 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 		require.True(t, started, "the fence never saw the commit")
 		require.True(t, <-opened, "the held handshake did not open a session, so this case proves nothing")
 		require.False(t, stalled.alive(), "a session opened with the old password after the change survived the rotation")
+	})
+
+	// A client may ask its own backend to pause after authentication
+	// (post_auth_delay). PostgreSQL has accepted the old password by then,
+	// but pg_stat_activity does not list the backend until the pause ends,
+	// long after authentication_timeout. It must not open a session later.
+	t.Run("a login paused after authentication does not survive", func(t *testing.T) {
+		t.Parallel()
+		f, _, user := setup(t)
+		paused := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword,
+			map[string]string{"post_auth_delay": "100"})
+		result := make(chan bool, 1)
+		go func() { result <- paused.finish() && paused.alive() }()
+		// The backend holds a lock on its database only once it has passed
+		// authentication, so this waits for the state the case is about.
+		var pid int64
+		require.Eventually(t, func() bool {
+			return f.fleet.Gorm.Raw(`SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.objid
+WHERE l.locktype = 'object' AND l.classid = 'pg_database'::regclass AND d.datname = ?
+AND l.pid NOT IN (SELECT pid FROM pg_stat_activity)`, f.Fleet.Database).Scan(&pid).Error == nil && pid != 0
+		}, 10*time.Second, 50*time.Millisecond, "no backend is paused after authentication, so this case proves nothing")
+		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, <-result, "a login accepted with the old password before the change opened a session after the rotation")
 	})
 
 	// A holder with a session from before the commit keeps ending every
