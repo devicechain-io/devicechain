@@ -519,6 +519,22 @@ func operationRow(tx *gorm.DB, b unitswap.Binding) *gorm.DB {
 	return tx.Model(&UnitReplacement{}).Where("tenant_id = ? AND operation = ? AND device_id = ? AND expected = ?", b.Tenant, b.Operation, b.DeviceID, b.Expected)
 }
 
+// An older deleter can leave a prepared row behind, even after discovery
+// or between two owner replies. Re-pin the original ID before each close
+// and drain. Release both locks before calling out. Only replacement-aware
+// deleters respect the outstanding operation across that gap, so rollout
+// qualification must still exclude older writers before enablement.
+func (api *Api) checkPreparedUnit(ctx context.Context, b unitswap.Binding) error {
+	db := api.RDB.DB(ctx)
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return gorm.ErrInvalidTransaction
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		_, err := lockPreparedUnit(tx, b)
+		return err
+	}, readCommittedTx(db)...)
+}
+
 // Record each reply separately. A lost response replays the same owner
 // operation. Concurrent outbox drivers may only fill the same empty slot.
 func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
@@ -550,6 +566,11 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 		}
 		if stamp != nil {
 			continue
+		}
+		if generation == 0 {
+			if err := api.checkPreparedUnit(ctx, b); err != nil {
+				return err
+			}
 		}
 		ack, err := api.Replacement.Exchange(ctx, owner, b, generation)
 		if err != nil {
@@ -586,8 +607,12 @@ func (api *Api) RecoverReplacements(ctx context.Context) error {
 	if api.Replacement == nil {
 		return unitswap.ErrUnavailable
 	}
+	// Leave orphaned preparations as history without retrying them forever.
+	// Committed releases still belong to the original owner gates.
+	db := api.RDB.DB(ctx)
+	live := db.Model(&Device{}).Select("id")
 	var pending []UnitReplacement
-	if err := api.RDB.DB(ctx).Where("commands_closed IS NULL OR updates_closed IS NULL OR (generation IS NOT NULL AND (commands_released IS NULL OR updates_released IS NULL))").Find(&pending).Error; err != nil {
+	if err := db.Where("((commands_closed IS NULL OR updates_closed IS NULL) AND device_id IN (?)) OR (generation IS NOT NULL AND (commands_released IS NULL OR updates_released IS NULL))", live).Find(&pending).Error; err != nil {
 		return err
 	}
 	var failures error
@@ -597,19 +622,30 @@ func (api *Api) RecoverReplacements(ctx context.Context) error {
 	return failures
 }
 
-func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
+func lockPreparedUnit(tx *gorm.DB, b unitswap.Binding) (UnitReplacement, error) {
+	var op UnitReplacement
 	gen, err := lockUnit(tx, b.DeviceID)
+	if err != nil {
+		return op, err
+	}
+	if gen != b.Expected {
+		return op, unitswap.ErrBlocked
+	}
+	if err := operationRow(tx, b).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&op).Error; err != nil {
+		return op, err
+	}
+	if op.Generation != nil {
+		return op, unitswap.ErrBlocked
+	}
+	return op, nil
+}
+
+func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
+	op, err := lockPreparedUnit(tx, b)
 	if err != nil {
 		return err
 	}
-	if gen != b.Expected {
-		return unitswap.ErrBlocked
-	}
-	var op UnitReplacement
-	if err := operationRow(tx, b).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&op).Error; err != nil {
-		return err
-	}
-	if op.Generation != nil || op.CommandsClosed == nil || op.UpdatesClosed == nil {
+	if op.CommandsClosed == nil || op.UpdatesClosed == nil {
 		return unitswap.ErrBlocked
 	}
 	if err := api.Replacement.Qualify(tx, b); err != nil {
