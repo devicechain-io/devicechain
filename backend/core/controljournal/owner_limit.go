@@ -39,12 +39,18 @@ type OwnerLimit struct {
 }
 
 func (l *OwnerLimit) Take(source string, now time.Time) bool {
+	return l.takeLeaving(source, now, 0, 0)
+}
+
+// takeLeaving keeps part of the same global and per-source allowances
+// available for priority requests. Both classes share the window boundary.
+func (l *OwnerLimit) takeLeaving(source string, now time.Time, reserve, reservePerSource int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.held == nil || (l.window > 0 && !now.Before(l.ends)) {
 		l.held, l.count, l.ends = make(map[string]int), 0, now.Add(l.window)
 	}
-	if l.count >= l.total || l.held[source] >= l.perSource {
+	if l.count >= l.total-reserve || l.held[source] >= l.perSource-reservePerSource {
 		return false
 	}
 	l.count++
