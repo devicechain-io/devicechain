@@ -124,8 +124,11 @@ are checked across the same upgrade. The release also requires strict intent,
 DR with and without automation, HarborPulse, OTA, X.509, decoder, HA, sharelink,
 token ceilings, both bulk-change nightly platforms, the 100k opt-in compatibility
 roll, the deprecation window, and migration verify and replay on PG16 and PG17.
-The claims gate requires stamped SHADOW, guard migration and old-writer
-overlap. Claims enforcement stays compiled off.
+
+[HarborPulse](harborpulse-rig.sh) runs 48 scenarios with all controls enabled,
+including the clean and witness runs. The default batch size of 12 gives four
+batches. The [stamped runner](stamped-candidate-rig.sh) sets `DC_HPRIG_BATCH=4`
+for 12 batches. The release job has a six-hour timeout.
 
 Separate candidate fixtures run the interrupted upgrade and the continuity
 stages for held replay, signed evidence and automation carry. Each receipt
@@ -135,6 +138,25 @@ persisted as beta, stops the stamped rewrite after the first update, and
 resumes from the same checkpoint. It checks both objects in etcd, including
 their spec, status, metadata and UIDs. Run its recorded controls with
 `bash hack/instance-storage-rewrite-rig.sh selftest`.
+
+### Claims evidence
+
+`hack/upgrade-rig.sh claims` runs the SHADOW overlap rehearsal. It checks guard
+migrations and readiness with old writers present, and expects all nine
+unproven route exclusions. Claims enforcement stays compiled off.
+
+The release workflow separately requires a live `claims-qualification` receipt.
+Run `bash hack/claims-release-qualification-rig.sh selftest` for the offline
+judges. The live run requires the attested RC artifacts, the exact RC checkout
+and workflow run and attempt, and a serving driver that can exercise writer
+admission at PREPARE and STAGE. It runs on a Linux/amd64 drill VM against
+`v1.18.0` first and then the approved v1.18 patch if different, with a private
+kind cluster and about two hours per pair. The stamped runner reads the live
+receipt and its evidence from `DC_CLAIMS_QUALIFICATION_DIR`. The serving driver
+and production writer admission are missing from this tree, so the live gate
+remains blocked. The end-to-end activation drill is a separate run.
+See the [qualification rig](claims-release-qualification-rig.sh) for the
+live command and artifact inputs.
 
 ### Prepare the F6L scale fixtures
 

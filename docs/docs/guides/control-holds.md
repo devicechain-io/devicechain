@@ -4,7 +4,7 @@ title: Control holds
 
 # Control holds
 
-A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. Pending holds and enforcement are in Preview.
+A control hold is a person's recorded claim on a device, or on a published version of a dynamic device group: *this person holds these points, for this reason, until this time*. The original recorded-hold operations have been covered by the [versioning policy](../deployment/versioning-policy.md#preview-interfaces) since v1.13. The GraphQL schema exposes Preview fields for pending holds. This release records holds immediately and creates no pending holds.
 
 :::warning A hold records. It refuses nothing in this release.
 
@@ -156,6 +156,6 @@ The journal records the claim decision and the actual enqueue or committed attri
 
 ## Check tenant readiness {#control-readiness}
 
-With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on. Enforcement is off, so placing a hold records it immediately. The Preview pending-hold fields are present in the schema, and no pending holds are created yet. Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
+With an instance administrator identity token carrying `tenant:read`, query `tenantControlAdmissionReadiness(tenant: ...)` on the admin GraphQL endpoint. Use `effectiveMode` and `blockers` to inspect the current state. A readiness result never turns enforcement on. Enforcement is off in this release. Wait for user-management to finish rolling out before interpreting a transient `DATABASE_GUARD_MISSING` result.
 
 The optional writer inventory is off by default. To include it in readiness checks, set `claimReadinessCensus.enabled: true` in the instance values and apply them with `dcctl upgrade --values`. The upgrade identity must be allowed to create the namespace Role and RoleBinding for pod inventory. When `dcctl` supplies the verified release image list, it also needs permission to create the ClusterRole and binding for Kubernetes TokenReviews and node reads, and a Role and RoleBinding in the `kube-node-lease` namespace for reading node leases. The namespace Role also allows reading the `dc-nats` StatefulSet. New command-delivery replicas must verify their container and node through user-management before serving. This check needs Kubernetes 1.30 or newer. On an older cluster, `dcctl` refuses `claimReadinessCensus.enabled: true` before it changes anything. Use the instance’s `dc-nats` service on port 4222. Unknown images and unverified containers can still count as possible old writers. Local builds, custom registries or tags, and upgrades retaining older image pins omit the verified list. The census has no effect on whether a hold blocks an operation.
